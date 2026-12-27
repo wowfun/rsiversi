@@ -97,7 +97,7 @@ test("history, an older page and live settlement share a cursor and release read
   assert.equal(controller.canOfferAction("older"),true);
   assert.deepEqual(controller.turnUsage("older"), first);
   function publish(seq, body) {
-    observe({body:{kind:"fact",durable_fact_seq:seq,fact:{seq,timestamp_ms:2890,body:{turn_id:"current",...body}}}});
+    observe({target:"first",body:{kind:"fact",durable_fact_seq:seq,fact:{seq,timestamp_ms:2890,body:{turn_id:"current",...body}}}});
   }
   const settlement = {type:"model_attempt_settled",effect_id:"hidden",purpose:"context_compaction",attempt};
   publish(16,settlement);

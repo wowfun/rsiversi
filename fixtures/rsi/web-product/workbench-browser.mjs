@@ -569,7 +569,7 @@ export async function selectBlankWorkspace(page, id) {
 export async function fixtureDefaultWorkspace(page, home) {
   const selector = '[data-action="select-blank-workspace"]';
   await page.waitForFunction(key => !!document.querySelector(key)?.value, selector);
-  const result = await rsiApi(page, protocols.workspace, 'workspace', 'list', 6, 'read', {after:null, limit:2});
+  const result = await rsiApi(page, protocols.workspace, 'workspace', 'list', 7, 'read', {after:null, limit:2});
   assert.equal(result.status, 200);
   assert.equal(result.body.records.length, 1);
   const [record] = result.body.records;
@@ -584,7 +584,7 @@ export function workspaceKey(workspace) {
 }
 
 export async function registerWorkspace(page, cwd) {
-  const resp = await rsiApi(page, protocols.workspace, 'workspace', 'register', 6, 'mutation', {
+  const resp = await rsiApi(page, protocols.workspace, 'workspace', 'register', 7, 'mutation', {
     location: { kind: 'local' },
     path: cwd,
   });

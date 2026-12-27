@@ -269,15 +269,12 @@ session paths in the [paired visual and operation checks](../parity-bench/README
     During a deliberately held read, it checks that fixed Escape still
     works and configurable chords stay inactive.
   - `permission-verify.mjs` checks the mounted chooser and General settings against an isolated Host. It checks that opening and cancelling from the blank composer create no Session, then selects Read Only before the first prompt and checks the projected policy, draft text and shared directory. Menu geometry samples follow viewport layout. Contrast and theme captures wait for the requested workbench theme. It checks the compact permission and model icons and context controls at touch widths, including touches on the card edge and between controls, keyboard focus and space for the last reply. It also verifies current and future Session policy, cancellation, stale edits, actual file admission and recovery after restart. The current Session can confirm Auto-Review, see that it is paused under Full access, and disable it after restart. A fresh Session retains its ordinary default. The browser regression checks saving a decision and forgetting its exact scope in both locales.
-  - `agent-preset-verify.mjs` checks visible preset descriptions and keyboard selection at desktop and touch widths. Each editor sends a single Space key and waits for the write to finish. A stale choice must report a conflict without activating a replacement radio. The first choice must survive a Host restart. It disables Coding Tools with Workflow selected and checks the visible choices, default correction, unchanged published Session and removal of the preference on reset. Its isolated model inspects actual tool catalogs with retrieval off and on. A project instruction marker distinguishes Standard from Chat and Minimal. No retrieval call is made. The fixture also exercises both help entry points, tab keys, return focus and narrow layouts. `agent-preset-edit-verify.mjs` checks keyboard scrolling of the named read-only source, forward and reverse focus order, touch targets, immutable copies, visual and TOML edits, rejection of invalid or stale work, explicit deletion, and default selection with the real Host and two registered devices. It waits for the change to finish before closing the editors. It checks hit targets for active buttons and focus and isolation during confirmation. Only explicit `--live` uses a real provider and requires its turn usage.
+  - `agent-preset-verify.mjs` checks visible preset descriptions and keyboard selection at desktop and touch widths. Each editor sends a single Space key and waits for the write to finish. A stale choice must report a conflict without activating a replacement radio. The first choice must survive a Host restart. It disables Coding Tools with PTC selected and checks the visible choices, default correction, unchanged published Session and removal of the preference on reset. Its isolated model inspects actual tool catalogs with retrieval off and on. A project instruction marker distinguishes Standard from Chat and Minimal. No retrieval call is made. The fixture also exercises both help entry points, tab keys, return focus and narrow layouts. `agent-preset-edit-verify.mjs` checks keyboard scrolling of the named read-only source, forward and reverse focus order, touch targets, immutable copies, visual and TOML edits, rejection of invalid or stale work, explicit deletion, and default selection with the real Host and two registered devices. It waits for the change to finish before closing the editors. It checks hit targets for active buttons and focus and isolation during confirmation. Only explicit `--live` uses a real provider and requires its turn usage.
   - Workbench interaction checks cover the turn outline across 200 turns
     with uneven heights. They check keyboard navigation, row identity, available
     space beside the reading width handle and clearance above the composer.
   - `child-chat-verify.mjs` verifies a delegated Agent in the side pane with a scripted provider. It checks the recorded child answer, a follow-up and targeted Turn cancellation, and verifies that quoting preserves the parent draft without adding a parent message.
-  - `workflow-verify.mjs` checks canonical `run_workflow` completion, restart durability, read-only child results beside the parent conversation, and Node child reaping on cancellation. Restart follows the successful parent turn for the first detached completion notice. This keeps the cancellation prompt separate from recovery of an interrupted parent turn.
-    The open Workflows extension must update the affected row without a manual
-    refresh. Opening that row confirms its exact run identity. Setup remains
-    reachable independently of the populated list.
+  - `ptc-verify.mjs` exercises an actual TypeScript coordinator through a private Host, checks its nested tool evidence, restart history and cancellation.
   - `sheet-verify.mjs` checks that a sheet with a stale saved result warns before
     selection, exposes the same description on the grid and preserves the
     displayed result on copy. Changing to a plain worksheet or opening
@@ -343,20 +340,10 @@ session paths in the [paired visual and operation checks](../parity-bench/README
   - `export-verify.mjs`: Authenticated `session/export/2/stream` conversation export downloads.
   - `automation-verify.mjs` runs the [same authorization and attempt checks](../desktop-product/README.md) in Chromium on Linux. Set `RSI_AUTOMATION_WEB_SEED`, `RSI_AUTOMATION_GRANT_PROBE` and `RSI_AUTOMATION_WEB_REPORT` to a fresh private seed, the Local helper and a new report directory. A second Device stays excluded after the grant. The result covers authenticated API calls and image decode.
   - `ssh-targets.mjs` checks Local operator grants, the SSH `sshd` and helper lifecycle, and revocation enforcement.
-- Workflow verification gives Node an explicit child environment. On Windows it
-  includes the operating system's `SystemRoot` so Node can initialize its crypto
-  provider. The fixture reads the selected conversation through `session/list-workflows`.
-  It checks the completed run again after a Host restart, opens that run in the
-  authenticated Workflows extension and checks the frozen script, recorded result
-  and admitted child entries. It verifies the recorded `run_workflow` tool output
-  in Chat without leaking raw child Session IDs, and opens the two admitted workflow
-  children from Session activity under Subagents to check their read-only side
-  conversations and `report_result` payloads against the recorded children. It
-  observes a second run in the open Workflows extension across a separate
-  cancellation request, without a manual refresh, then checks the recorded outcome
-  and the disappearance of the native Node process. Both outcomes must also appear
-  in the conversation's Tasks panel summary list.
-  The independent cancellation request starts a new Turn.
+- PTC verification supplies an explicit `RSI_TEST_NODE` and an allowlisted
+  environment. Windows passes the operating system's `SystemRoot`.
+  The product owns execution and process cleanup. The scripted provider
+  requires no model key.
   The live conversation check reads the operator's messages through `session/history`.
 
 The chat import check uses a synthetic version 3 ZIP with a branched conversation,

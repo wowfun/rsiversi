@@ -2,7 +2,7 @@ import { reviewChoiceLabel, sandboxLabels, t } from "../kernel/i18n.ts";
 import type { SlotAuthorityHandle, SlotOutletController, SlotRegistry } from "../kernel/slots.ts";
 import { icon } from "../primitives/icon.ts";
 import { renderSafeMarkdown } from "./markdown.ts";
-import type { PendingApprovalItem, PendingQuestionItem, WorkbenchController } from "../models/session-store.ts";
+import type { PendingApprovalItem, PendingQuestionItem, WorkbenchController, SessionViewController } from "../models/session-store.ts";
 
 const RECOMMENDED_SUFFIX = /\s*(?:\((?:recommended|推荐)\)|（(?:recommended|推荐)）)\s*$/i;
 
@@ -25,7 +25,7 @@ async function sendDecision(card: HTMLElement, controls: HTMLFieldSetElement, se
   }
 }
 
-function approvalCard(doc: Document, controller: WorkbenchController, approval: PendingApprovalItem, tool?: string) {
+function approvalCard(doc: Document, controller: WorkbenchController | SessionViewController, approval: PendingApprovalItem, tool?: string) {
   const card = doc.createElement("div");
   card.className = "rsi-interaction-card";
   card.dataset.approvalId = approval.id;
@@ -109,7 +109,7 @@ function approvalCard(doc: Document, controller: WorkbenchController, approval: 
   return {element:card, label};
 }
 
-function questionCard(doc: Document, controller: WorkbenchController, session: string, question: PendingQuestionItem) {
+function questionCard(doc: Document, controller: WorkbenchController | SessionViewController, session: string, question: PendingQuestionItem) {
   const form = doc.createElement("form");
   form.className = "rsi-interaction-card";
   form.dataset.questionId = question.id;
@@ -375,7 +375,7 @@ function questionCard(doc: Document, controller: WorkbenchController, session: s
   };
 }
 
-function reviewCard(doc: Document, controller: WorkbenchController, question: PendingQuestionItem,
+function reviewCard(doc: Document, controller: WorkbenchController | SessionViewController, question: PendingQuestionItem,
   review: NonNullable<PendingQuestionItem["review"]>) {
   const card = doc.createElement("section");
   card.className = "rsi-interaction-card";
@@ -421,13 +421,14 @@ interface Card {
   wait?: {deadline:number; bar:HTMLElement; remaining:HTMLElement; hold:HTMLButtonElement} | undefined;
 }
 
+let serial = 0;
+
 export function createInteractionCards(
-  zone: HTMLElement, controller: WorkbenchController, slots: SlotRegistry,
+  zone: HTMLElement, controller: WorkbenchController | SessionViewController, slots: SlotRegistry,
   detail?: SlotAuthorityHandle, actions?: SlotAuthorityHandle,
 ) {
   const doc = zone.ownerDocument;
   let previous = new Map<string, Card>();
-  let serial = 0;
   let timer:number | undefined;
 
   function countdown(card:Card, deadline:number | null, hold:()=>Promise<void>) {

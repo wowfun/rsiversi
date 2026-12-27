@@ -1067,8 +1067,9 @@ test("shared tasks read one expanded revision, abort on retirement and ignore la
   const {doc} = createFakeDoc();
   const reads = [];
   const panel = createSessionPanel({doc, slots:new SlotRegistry(), storage:null, onSelectSubagent() {}, onSelectFoldMode() {},
-    readTeamTask(target, task, signal) {
-      return new Promise((resolve, reject) => reads.push({target, task, signal, resolve, reject}));
+    readTeamTasks(target, tasks, signal) {
+      assert.equal(tasks.length,1);
+      return new Promise((resolve, reject) => reads.push({target, task:tasks[0], signal, resolve, reject}));
     }});
   const data = {sessionId:"parent",viewMode:"chat",foldMode:"standard",activeSessionRunning:false,
     location:{kind:"local"},cwd:"/",workspacePluginCount:0};
@@ -1096,8 +1097,8 @@ test("shared tasks read one expanded revision, abort on retirement and ignore la
   assert.equal(doc.activeElement, open);
   button(1).click();
   assert(reads[0].signal.aborted);
-  reads[0].resolve("Late result");
-  reads[1].resolve("Current result");
+  reads[0].resolve(["Late result"]);
+  reads[1].resolve(["Current result"]);
   await new Promise(setImmediate);
   assert.match(section.textContent, /Current result/);
   assert.doesNotMatch(section.textContent, /Late result/);
@@ -1114,7 +1115,7 @@ test("shared tasks read one expanded revision, abort on retirement and ignore la
   assert.doesNotMatch(section.textContent, /backend details/);
   const retry = section.querySelector('[data-team-retry]');
   retry.click();
-  reads[3].resolve(null);
+  reads[3].resolve([null]);
   await new Promise(setImmediate);
   assert.match(section.textContent, /no longer available/);
   button().click();
@@ -1154,13 +1155,13 @@ test("shared tasks show owner names, disclose a partial view and reset on a Sess
   assert.match(section.textContent, /10 of 33 complete/);
   assert.match(section.textContent, /17 more/);
   assert.match(section.querySelector("li").textContent, /In progress · Reviewer/);
-  assert.equal(section.querySelectorAll("li").length, 5);
+  assert.equal(section.querySelectorAll("li").length, 4);
   section.querySelector("[data-team-fold]").click();
   assert.equal(section.querySelectorAll("li").length, 16);
   panel.update({...data,sessionId:"child",details:undefined});
   assert.equal(panel.panel.querySelector('[data-panel-section="shared-tasks"]'),null);
   panel.setTeam("child",{total:16,completed:0,tasks,enabled:true});
-  assert.equal(section.querySelectorAll("li").length, 5);
+  assert.equal(section.querySelectorAll("li").length, 4);
   panel.setTeam("child",undefined);
   assert.equal(panel.panel.querySelector('[data-panel-section="shared-tasks"]'),null);
   panel.dispose();
@@ -2970,9 +2971,9 @@ test("session telemetry reads the host's model usage, descendant activity and re
         last_context: {input_tokens: 110, description: {profile: {context_window_tokens: 8192}}},
       }}};
       assert.match(path, /\/session\/agent-subtree\/1\/read$/);
-      const idle = {has_open_turn: false, has_active_activation: false, has_waking_message: false, has_active_program: false};
-      return {body: {session: {...idle, session_id: "selected", has_open_turn: true}, descendants: [
-        {task_name: "Build", parent_session_id: "c", execution_owner:{kind:"program_run"}, status: {...idle, session_id: "a", has_active_program: true}},
+      const idle = {has_open_turn: false, has_active_activation: false, has_waking_message: false};
+      return {target:payload.target,body: {session: {...idle, session_id: "selected", has_open_turn: true}, descendants: [
+        {task_name: "Build", parent_session_id: "c", execution_owner:{kind:"one_shot"}, status: {...idle, session_id: "a", has_active_activation: true}},
         {task_name: "Review", parent_session_id: "selected", execution_owner:{kind:"turn_activation"}, status: {...idle, session_id: "b", has_waking_message: true}}, {task_name: "Idle", parent_session_id: "selected", status: {...idle, session_id: "c"}},
       ]}};
     },
@@ -3193,40 +3194,40 @@ test("composer permission control follows Host defaultPermission live when unset
   assert.match(control.button.textContent, /只读/);
 });
 
-test("agent tool disclosures render exact Rust wire shapes for spawn, wait, list, send/followup, interrupt, and read_agent_result", () => {
+test("agent disclosures render the seven control results without treating old receipts as live state", () => {
   setLocale("en");
   const {doc} = createFakeDoc();
   const opened = [];
   const open = (id, label) => opened.push([id, label]);
 
-  // 1. spawn_agent: { session_id, message_id, path } — no hardcoded Running badge on settled history.
+  // 1. subagent: { session_id, message_id, path } — no hardcoded Running badge on settled history.
   const spawn = createToolDisclosure(doc, {
     id: "tool-1",
     role: "tool",
-    toolName: "spawn_agent",
+    toolName: "subagent",
     toolMeta: { taskName: "worker-alpha", message: "Inspect the repository" },
-    toolResult: { value: { session_id: "child-1", message_id: "msg-1", path: ["worker-alpha"] } },
+    toolResult: { value: { session_id: "child-1", message_id: "msg-1", path: [1] } },
     text: "",
   }, undefined, undefined, undefined, undefined, open);
   assert.match(spawn.element.querySelector("summary").textContent, /Create subagent.*worker-alpha/);
   spawn.element.open = true;
   spawn.setMounted(true);
-  assert.equal(spawn.element.querySelector(".rsi-tool-details-badge"), null, "settled spawn_agent must not pin a Running badge");
+  assert.equal(spawn.element.querySelector(".rsi-tool-details-badge"), null, "settled subagent must not pin a Running badge");
   assert.match(spawn.element.textContent, /msg-1/);
   const openBtn = spawn.element.querySelector('[data-action="open-subagent-sidebar"]');
   assert.ok(openBtn);
   openBtn.onclick();
   assert.deepEqual(opened, [["child-1", "worker-alpha"]]);
 
-  // 2. wait_agent: { status: "changed" | "timed_out" | "no_progress" }
+  // 2. The caller's inbox owns the wait result.
   const wait = createToolDisclosure(doc, {
     id: "tool-2",
     role: "tool",
     toolName: "wait_agent",
-    toolResult: { value: { status: "changed" } },
+    toolResult: { value: { timedOut: false } },
     text: "",
   });
-  assert.match(wait.element.querySelector("summary").textContent, /Wait ended/);
+  assert.match(wait.element.querySelector("summary").textContent, /Input ready/);
 
   // 3. list_agents: { agents: [{ session_id, parent_session_id, task_name, path, state: "running"|"ready"|"idle" }] }
   const list = createToolDisclosure(doc, {
@@ -3235,10 +3236,12 @@ test("agent tool disclosures render exact Rust wire shapes for spawn, wait, list
     toolName: "list_agents",
     toolResult: {
       value: {
+        self: "root",
         agents: [
-          { session_id: "child-run", parent_session_id: "root", task_name: "runner", path: ["runner"], state: "running" },
-          { session_id: "child-rdy", parent_session_id: "root", task_name: "queued-worker", path: ["queued-worker"], state: "ready" },
-          { session_id: "child-idl", parent_session_id: "root", task_name: "done-worker", path: ["done-worker"], state: "idle" },
+          { session_id: "root", parent_session_id: null, task_name: null, path: [], state: "running" },
+          { session_id: "child-run", parent_session_id: "root", task_name: "runner", path: [1], state: "running" },
+          { session_id: "child-rdy", parent_session_id: "root", task_name: "queued-worker", path: [2], state: "ready" },
+          { session_id: "child-idl", parent_session_id: "root", task_name: "done-worker", path: [3], state: "idle" },
         ],
       },
     },
@@ -3249,11 +3252,12 @@ test("agent tool disclosures render exact Rust wire shapes for spawn, wait, list
   const badges = list.element.querySelectorAll(".rsi-tool-details-badge");
   assert.deepEqual(badges.map(b => [b.textContent, b.dataset.tone ?? "neutral"]), [
     ["Running", "info"],
+    ["Running", "info"],
     ["Ready", "warning"],
     ["Inactive", "neutral"],
   ]);
 
-  // 4. send_message / followup_task: { message_id, state: "pending" | "claimed" | "discarded" }
+  // 4. send_message: { message_id, state: "pending" | "claimed" | "discarded" }
   for (const [state, label, tone] of [
     ["pending", "Queued", "info"],
     ["claimed", "Delivered", "success"],
@@ -3301,27 +3305,16 @@ test("agent tool disclosures render exact Rust wire shapes for spawn, wait, list
   terminal.setMounted(true);
   assert.equal(terminal.element.querySelector(".rsi-tool-details-badge").textContent, "Already finished");
 
-  // 6. read_agent_result: { locator: { child_session_id, ... }, offset, total_bytes, complete, fragment }
-  const readRes = createToolDisclosure(doc, {
-    id: "tool-read-1",
-    role: "tool",
-    toolName: "read_agent_result",
-    toolMeta: { target: "child-9" },
-    toolResult: {
-      value: {
-        locator: { child_session_id: "child-9", activation_id: "a1", turn_id: "t1", fact_seq: 3 },
-        offset: 0,
-        total_bytes: 18,
-        next_offset: null,
-        complete: true,
-        fragment: "{\"ok\":true}",
-      },
-    },
-    text: "",
-  }, undefined, undefined, undefined, undefined, open);
-  assert.match(readRes.element.querySelector("summary").textContent, /Read subagent result.*child-9/);
-  readRes.element.open = true;
-  readRes.setMounted(true);
-  assert.equal(readRes.element.querySelector(".rsi-tool-details-badge").textContent, "Complete");
-  assert.match(readRes.element.textContent, /"ok":true/);
+  const models = createToolDisclosure(doc, {
+    id: "tool-models", role:"tool", text:"", toolName:"list_subagent_models",
+    toolResult:{value:{models:[{deployment:"test",model:"chat"}],has_more:false}},
+  });
+  models.element.open = true;
+  models.setMounted(true);
+  assert.match(models.element.textContent, /test \/ chat/);
+  const fork = createToolDisclosure(doc, {
+    id:"tool-fork", role:"tool", text:"", toolName:"subagent_fork",
+    toolResult:{value:{session_id:"child-2", message_id:"msg-2",path:[2]}},
+  });
+  assert.match(fork.element.querySelector("summary").textContent, /Fork subagent/);
 });

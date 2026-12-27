@@ -286,11 +286,6 @@ uses one `session/history/11/read` with limit one and the exclusive cursor
 immediately after the indicated Fact. The result stays with the mounted
 detail. A Session change or a different record invalidates a pending read.
 
-The Tasks inspector reads workflow run summaries through `session/list-workflows`
-without polling or a separate workflow subscription. Detailed workflow reads,
-live state updates, cancellation and frozen script/result fragments flow through
-the Service extensions `Workflows` surface.
-
 While the slash or skill menu is open, the composer reads
 `rsi.workspace-skills` with one `session/resource/1/read` List request
 for the attached Session. It displays only the returned human catalog.
@@ -521,12 +516,15 @@ Widening an open drawer keeps its displayed page and keyboard focus.
 
 Multi-tab live terminals address `session/terminal-shells/1/read`,
 `session/terminal/5/mutation`, `session/terminal-input/2/mutation`, and
-`session/terminal-output/5/stream` under the [Session API](../../../crates/rsi/session-api/README.md).
+`session/terminal-output/6/stream` under the [Session API](../../../crates/rsi/session-api/README.md).
 Input uses the Session API's raw binary format, one write at a time per
 terminal. Only an acknowledged prefix advances the cursor. Reconnecting
 follows the current output cursor and leaves uncertain input unsent.
 The mux requests the [binary page format](../../../crates/rsi/session-api/README.md)
 and feeds the attachment directly to the [VT100 screen](renderers.md).
+A terminal updates only its own title and palette from the optional
+appearance snapshot. An explicit rename takes precedence over a shell title.
+A metadata-only event consumes no terminal byte cursor.
 Only the attachment holding the matching controller epoch answers live
 cursor position queries. It uses the shell's own serialized input path,
 including when another tab is selected. A page waits for its batched
@@ -569,11 +567,12 @@ current location, physical parent and single name. On an uncertain result
 show the Host error and let the user reread the parent. Never replay
 creation automatically. A dismissed form cannot adopt a late result.
 
-`Open in` is local only. A workspace requests `directory-picker/apps/1/read`
-on demand. The first Settings dialog checks `settings-document/1/read` without
+`Open in` is local only. File and workspace controls share one
+`directory/open-targets/2/read` on demand. Only the launch mutation carries
+a path. Opening a file menu never probes a path on the Host. The first Settings dialog checks `settings-document/1/read` without
 enumerating apps. Both reads are shared within the workbench. These reads
 and the `open-app/1`, `reveal/1` and `open-settings/1` mutations
-share [Directory Picker v9](../../../crates/rsi/directory-picker-api/README.md).
+share [Directory Picker v11](../../../crates/rsi/directory-picker-api/README.md).
 A Settings handoff sends null, never a client path, and shares the pending
 desktop action with workspace launches. It does not change the saved launcher.
 Workspace file browsing, mutations (`files/{create,write,rename,delete}/2/mutation`),
@@ -635,14 +634,12 @@ pending target. The loaded viewer can reveal another line in place.
 Find runs directly inside the active viewer container (or inside the opaque
 sandboxed frame when previewing HTML).
 
-A file action uses still-observed bytes or a fresh authorized read.
-The Mux binary view uses an ordinary `ArrayBuffer` and can start after
-a frame header. The Files pane hands that view directly to the browser
-writer or `Blob` constructor. Download requests the original file. One temporary
-URL belongs to the pane until replacement or disposal. Save As shares
-the browser picker with Session export. A picker cancellation reads
-nothing. An admitted write uses the original byte range and aborts the
-writer on failure. The pane requests a clipboard write during activation,
+Browser downloads use a [pinned Session file URL](../../../crates/rsi-api/http/README.md).
+Save As shares the browser picker with Session export and streams the response
+to the selected writable. Picker cancellation reads nothing. A failed or
+interrupted response aborts the destination. Desktop handles both actions
+and outbound native drags via its [file bridge](../../../crates/rsi/desktop-bridge/README.md).
+The pane requests a clipboard write during activation,
 supplying a promised PNG. It reads uncached images through the workspace
 image endpoint with its byte, pixel and type checks. Existing PNG data
 passes through. Other supported raster images are decoded and converted
@@ -673,29 +670,42 @@ first navigation and withdraws it when covered. Closing the panel,
 changing workspaces or leaving the document releases native guests.
 Address checkpoints grant no access to the previous workspace's data.
 
-Only expanding a Shared task requests its [description](../../../crates/rsi/session-api/README.md).
-The activity panel ties the response to the Session, task ID and task revision.
+The activity panel requests [descriptions](../../../crates/rsi/session-api/README.md)
+only for inspected Shared tasks. It batches up to 16 task revisions per
+`session/team-tasks/2` request and fetches any suffix omitted from a bounded
+page. Each answer belongs to the attached Session, task ID and revision.
 Closing the row or panel, changing Sessions, hiding the board or replacing
 that revision retires the read and its text. Unrelated activity does not
 reload details. A failed read offers a retry.
 
-A child conversation in the right pane must belong to the selected parent's
-Agent subtree. A mounted activity row already holds that parent's inspection,
-including admitted workflow children (`execution_owner.kind = program`).
-Its initial history read uses the selected descendant directly. Refresh always
-repeats the subtree check. Paging continues the admitted child's own history cursor.
+## Independent conversation views
 
-[Subtree membership and retirement](../../../crates/rsi-agent/store-protocol/README.md)
-prevent reparenting or reusing a retired Session identity. Each history page
-still requires the device's Session access and a live target. Closing the
-pane or changing parents cancels the read. For a delegated Agent with
-`execution_owner.kind = turn_activation` the open pane follows the child's
-durable facts from the history watermarks. It releases that observation on
-refresh or close. Other records use the explicit history reader alone.
-Continuation uses the same user submission and uncertain-outcome receipt
-lookup as the main conversation, addressed to the child. Cancelling uses
-the observed Turn ID. Neither operation rebinds the parent or changes its
-model. The Host still enforces Session access.
+Each mounted conversation has a `SessionViewController` bound to one
+`targetSessionId`. It owns the transcript, pending tools, live decoder,
+Fact and Control cursors, command predecessor, interactions, usage and
+in-flight reads for that view. Its draft owns its media queue, upload
+destination, per-message model and retry identity. All views share the
+document transport and Host capabilities. Only the primary view drives
+navigation, workspace plugins, live surfaces and workspace review. Switching
+the primary target never redirects, cancels or adopts an open side reply.
+Closing a view tears down its reads, subscriptions and queued paint. An
+unsent side draft stays with its target in memory.
+
+Opening a descendant from the activity panel can use its inspected subtree
+entry. Opening a saved descendant, refreshing or reconnecting repeats the
+subtree check against the original parent. A dragged root must be a root
+in its own history reply. Neither a saved key nor a label grants access.
+[Session access and membership](../../../crates/rsi/session-api/README.md)
+are always enforced by the Host. Reads, live replies and uploads must belong
+to the view's target. Continuation is available only to roots and activation
+children. Stop in an embedded view addresses the observed Turn ID.
+
+An interaction stream is attached to a target but can include approvals
+owned by descendants. Keep the owning Session ID and approval ID together
+through display, hold, decision and removal. Remembered rules use the
+owner's command predecessor. Questions belong to the attached root,
+including a root open in a side pane. A stale answer can settle its original
+request but cannot clear a replacement card or update another view.
 
 ## Sidebar preference
 
@@ -800,3 +810,12 @@ closing Settings. The workbench keeps its dismissible outcome visible across
 that close, with no invitation data or extra subscription. The owner can
 select the link manually when clipboard access fails. The panel warns about
 sharing an invitation and about HTTP on non-loopback addresses.
+
+### Sidebar history search
+
+Navigation titles come from the current in-memory directory and authorized
+metadata reads. [Message search](../../../crates/rsi/history-api/README.md)
+retains one subscription while its query is current. Edits, selecting a result
+and closing the sidebar cancel the subscription. Later callbacks for an older
+query are discarded. A revoked stream clears the affected results. Neither
+queries nor highlights are persisted by the document.

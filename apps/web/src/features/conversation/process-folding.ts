@@ -228,7 +228,7 @@ export function assembleConversationTurns(
       ? current.body.find(item => {
           const s = item.notice?.kind === "context" ? item.notice.source : undefined;
           return s === "agent" || s === "completion" || s === "continuation"
-            || s === "program" || s === "application";
+            || s === "application";
         })
       : undefined;
     const anchorEntryId = firstUser?.id ?? triggerEntry?.id ?? finalAssistantEntry?.id ?? current.body[0]!.id;

@@ -259,7 +259,7 @@ async function exercise(locale, width, height, colorScheme) {
     const write = await rsiApi(accepted, protocols.settings, 'settings', 'set_fields', 2, 'mutation',
       {namespace:'rsi.shell', expected:{scope_id, revision}, fields:{output_bytes:1000}});
     assert.equal(write.status, 401);
-    const workspace = await rsiApi(accepted, protocols.workspaceDefault, 'workspace-default', 'initialize', 3, 'mutation', {});
+    const workspace = await rsiApi(accepted, protocols.workspaceDefault, 'workspace-default', 'initialize', 4, 'mutation', {});
     assert.equal(workspace.status, 401);
     const location = {kind:'local'};
     const picker = await rsiApi(accepted, protocols.picker, 'directory-picker', 'status', 2, 'read', {location,request:null});

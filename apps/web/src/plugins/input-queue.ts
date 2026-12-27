@@ -16,6 +16,11 @@ type Receipt = {
   outcome:{result:"withdrawn" | "replaced" | "rejected"; message_id?:string};
 };
 
+function unknownOutcome(error: unknown) {
+  return error instanceof MuxCallError && (error.kind === "outcome_unknown" ||
+    (error.detail as {code?:string} | null)?.code === "queue_outcome_unknown");
+}
+
 async function change(mux: MuxClient, target: string, row: QueueSlot, replacement?: string) {
   const mutation = replacement === undefined
     ? {action:"withdraw"}
@@ -26,8 +31,7 @@ async function change(mux: MuxClient, target: string, row: QueueSlot, replacemen
     const reply = await mux.call<{body:Receipt}>(api + "mutate-queue/3/mutation", {target,input});
     receipt = reply.body;
   } catch (error) {
-    if (!(error instanceof MuxCallError) || !(error.kind === "outcome_unknown" ||
-      (error.detail as {code?:string} | null)?.code === "queue_outcome_unknown")) throw error;
+    if (!unknownOutcome(error)) throw error;
     const reply = await mux.call<{body:Receipt|null}>(api + "queue-mutation-status/1/read", {target,input:input.operation_id});
     receipt = reply.body;
   }
@@ -141,6 +145,43 @@ export function createInputQueue(doc: Document, mux: MuxClient, slots: SlotRegis
     }).catch(failed);
   }
 
+  let resumeAt: number | undefined;
+  function resumeButton(title: Element, target: string) {
+    const button = doc.createElement("button");
+    button.type = "button";
+    button.className = "rsi-btn-ghost";
+    button.dataset.action = "queue.resume";
+    button.textContent = t("queue.resume");
+    type Intent = {operation_id:string; expected_control_seq:number};
+    let retry: Intent | undefined;
+    button.onclick = async () => {
+      if (resumeAt === undefined || button.disabled) return;
+      const input = retry ?? {operation_id:randomHex(), expected_control_seq:resumeAt};
+      button.disabled = true;
+      try {
+        const reply = await mux.call<{body:Intent & {control_seq:number}}>(
+          api + "resume-queue/1/mutation", {target,input},
+        );
+        if (!button.isConnected) return;
+        const receipt = reply.body;
+        if (receipt.operation_id !== input.operation_id || receipt.expected_control_seq !== input.expected_control_seq) {
+          retry = input;
+          title.textContent = t("queue.unknown");
+        } else if (receipt.control_seq !== input.expected_control_seq + 1) {
+          retry = undefined;
+          title.textContent = t("queue.newer");
+        } else return; // The observed Control owns the UI transition.
+      } catch (error) {
+        if (!button.isConnected) return;
+        retry = unknownOutcome(error) ? input : undefined;
+        title.textContent = retry ? t("queue.unknown") : error instanceof Error ? error.message : String(error);
+      }
+      button.disabled = false;
+      button.textContent = t(retry ? "queue.retryResume" : "queue.resume");
+    };
+    return button;
+  }
+
   function render(target: string | null, queue: InputQueue) {
     if (session !== target || !queue.items.length) reset();
     session = target;
@@ -148,15 +189,26 @@ export function createInputQueue(doc: Document, mux: MuxClient, slots: SlotRegis
     if (!region) {
       region = doc.createElement("section");
       region.className = "rsi-input-queue";
+      const header = doc.createElement("header");
       const title = doc.createElement("strong");
       title.setAttribute("role", "status");
-      region.append(title);
+      header.append(title);
+      region.append(header);
       release = slots.register({pluginId:"workbench", id:"queue", slot:"conversation.input.dock", order:10,
         render(host) { host.append(region!); }});
     }
-    const title = region.firstElementChild!;
-    const caption = t(queue.paused ? "queue.paused" : "queue.waiting");
-    if (title.textContent !== caption) title.textContent = caption;
+    const header = region.firstElementChild!;
+    const title = header.firstElementChild!;
+    const resume = title.nextElementSibling;
+    resumeAt = queue.pausedAt;
+    if (resumeAt !== undefined && !resume) {
+      title.textContent = t("queue.paused");
+      header.append(resumeButton(title, target));
+    } else if (resumeAt === undefined) {
+      if (resume === doc.activeElement) focusPrompt();
+      resume?.remove();
+      title.textContent = t("queue.waiting");
+    }
     const focused = (doc.activeElement as HTMLElement | null)?.dataset?.queueSlot;
     for (const [i, row] of queue.items.entries()) {
       let button = region.children[i + 1] as HTMLButtonElement | undefined;

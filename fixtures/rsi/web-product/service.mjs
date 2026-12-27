@@ -167,14 +167,11 @@ async function startProvider(onRequest, scriptedTurn) {
         assert(body.tools.some(item => item.function.name === tool.name));
         name = tool.name;
         argumentsValue = tool.input;
-      } else if (!completedTool && prompt.includes("WORKFLOW_CHILD_")) {
-        name="report_result"; argumentsValue={n:prompt.includes("LEFT")?19:23};
-      } else if (!completedTool && prompt.includes("WORKFLOW_FIXTURE_")) {
-        name="run_workflow";
-        const task = side => ({message:`WORKFLOW_CHILD_${side}`,output_schema:{type:'object',properties:{n:{type:'integer'}},required:['n'],additionalProperties:false}});
-        const script=prompt.includes("CANCEL") ? "await workflow.phase('Await cancellation',{pid:process.pid}); await new Promise(()=>{}); return {};"
-          : `await workflow.phase('Collect evidence',{jobs:2}); const rows=await workflow.parallel([()=>workflow.agent(${JSON.stringify(task('LEFT'))}),()=>workflow.agent(${JSON.stringify(task('RIGHT'))})]); return await workflow.pipeline([async rows=>({total:rows.reduce((sum,row)=>sum+row.value.n,0)})],rows);`;
-        argumentsValue={script,background:true};
+      } else if (!completedTool && prompt.includes("PTC_FIXTURE_")) {
+        name = "run_code";
+        argumentsValue = prompt.includes("CANCEL")
+          ? {description:"Wait for cancellation", code:"await tools.read({path:'ptc.txt'}); await new Promise(()=>{})"}
+          : {description:"Count the input lines", code:"const data = await tools.read({path:'ptc.txt'}); const rows: number = data.value.total_lines; ({total: rows * 21})"};
       } else if (!completedTool && prompt.includes("delegate to Markdown reviewer")) {
         name="spawn_agent"; argumentsValue={role:"reviewer",task_name:`reviewer-${requests.length}`,message:"Review the isolated sample and return a concise finding."};
       } else if (!completedTool && prompt.includes("start an external delegation")) {

@@ -944,17 +944,25 @@ test("history groups native replies under one label, looks up missing sessions o
           lookups.push(body.sessions);
           return { entries: [{ session: "older", metadata: { title: "Saved title", archived: true } }, null] };
         }
-        return {
-          kind: "matches",
-          progress: { discovery_complete: true, pending_sources: 0 },
+        throw new Error(path);
+      },
+      subscribe(path, body, handlers) {
+        assert.ok(path.endsWith("/history/search-stream/1/stream"));
+        handlers.onItem({
+          type: "matches",
           matches: ["loaded", "older", "remote", "missing", "older", "remote"].map((id, i) => ({
             label: "Workspace",
             scope: { conversation: { kind: id === "remote" ? "external" : "native", id } },
             hit: { preview: "match " + i },
+            highlights:[{start:0,end:5}],
           })),
-        };
+        });
+        handlers.onItem({type:"done",progress:{discovery_complete:true,pending_sources:0}});
+        handlers.onEnd();
+        return () => {};
       },
     },
+    async searchConversations(){return {entries:[],next:null,can_archive:false};},
     async selectSession(item) { selected = item; },
   };
   const search = createHistorySearch(doc, controller, () => {});
@@ -980,7 +988,7 @@ test("history groups native replies under one label, looks up missing sessions o
   }
 });
 
-test("history search cancels the title request and uses the displayed result and discovery cursors", async () => {
+test("live history starts alongside title search and resumes result or discovery cursors", async () => {
   const { doc, win } = createFakeEnv();
   const prevWindow = globalThis.window;
   const prevHTMLElement = globalThis.HTMLElement;
@@ -998,28 +1006,25 @@ test("history search cancels the title request and uses the displayed result and
   const controller = {
     store,
     mux: {
-      async call(path, body, signal) {
-        muxCalls.push({ path, body, signal });
-        if (path.endsWith("/history/discover_query/2/mutation") || path.endsWith("/history/query/2/read")) {
-          const partial = muxCalls.length < 3;
-          return {
-            kind: "matches",
-            progress: {
-              discovery_complete: !partial,
-              pending_sources: Number(partial),
-              metadata_unavailable: false,
-              capacity_limited: false,
-              continuation: partial ? "index-" + muxCalls.length : null,
-            },
-            matches: [{
-              label: "Session One",
-              scope: { workspace: "ws-1", conversation: { kind: "native", id: "s-1" } },
-              hit: { preview: "BODY_ONLY_TOKEN_42 matched in message" },
-            }],
-            next: muxCalls.length === 1 ? { after: "hit-1" } : null,
-          };
-        }
-        throw new Error(`unexpected mux call: ${path}`);
+      subscribe(path, body, handlers) {
+        assert.ok(path.endsWith("/history/search-stream/1/stream"));
+        const request={path,body,cancelled:false};
+        muxCalls.push(request);
+        const n=muxCalls.filter(c=>c.body.query==="BODY_ONLY_TOKEN_42").length;
+        const partial = n < 3;
+        queueMicrotask(()=>{
+          if (request.cancelled) return;
+          if (n) handlers.onItem({type:"matches",matches:[{
+            label:"Session One",scope:{workspace:"ws-1",conversation:{kind:"native",id:"s-1"}},
+            hit:{preview:"🔥BODY_ONLY_TOKEN_42 matched in message"},highlights:[{start:2,end:20}],
+          }]});
+          handlers.onItem({type:"done",progress:{
+            discovery_complete:!partial,pending_sources:Number(partial),metadata_unavailable:false,capacity_limited:false,
+            continuation:partial?"index-"+n:null,
+          },next:n===1?{after:"hit-1"}:null});
+          handlers.onEnd();
+        });
+        return ()=>{request.cancelled=true;};
       },
     },
     async searchConversations(query) {
@@ -1056,12 +1061,14 @@ test("history search cancels the title request and uses the displayed result and
     input.dispatchEvent({ type: "input", isComposing: false });
     assert.ok(runTitleSearch);
     form.dispatchEvent({ type: "submit" });
-    assert.equal(runTitleSearch, undefined, "message submission must cancel the pending title read");
+    assert.equal(runTitleSearch, undefined, "Enter must flush the debounce immediately");
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(muxCalls.filter(c => c.path.includes("discover_query/2/mutation")).length, 1);
-    assert.equal(muxCalls.filter(c => c.path.includes("query/2/read")).length, 0);
+    assert.equal(muxCalls.length,2);
+    assert.equal(muxCalls[0].cancelled,true);
+    assert.deepEqual(titleSearchCalls,["session one","body_only_token_42"]);
     const rows = dialog.querySelector("[data-history='messages']");
     assert.equal(rows.children.length, 1);
+    assert.equal(rows.querySelector("mark").textContent,"BODY_ONLY_TOKEN_42");
     dialog.querySelector("footer").children[0].click();
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(rows.children.length, 1);
@@ -1074,16 +1081,15 @@ test("history search cancels the title request and uses the displayed result and
     input.value = "another query";
     form.dispatchEvent({ type: "submit" });
     await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(muxCalls.map(({body}) => [body.operation, body.after]), [
-      ["discover_query", null], ["query", {after:"hit-1"}],
-      ["discover_query", "index-2"], ["discover_query", null],
+    assert.deepEqual(muxCalls.map(({body}) => [body.after,body.continuation]), [
+      [null,null], [null,null], [{after:"hit-1"},null], [null,"index-2"], [null,null],
     ]);
     input.value = "cancelled";
     form.dispatchEvent({ type: "submit" });
     const last = muxCalls.at(-1);
-    assert.equal(last.signal.aborted, false);
+    assert.equal(last.cancelled, false);
     search.dispose();
-    assert.equal(last.signal.aborted, true);
+    assert.equal(last.cancelled, true);
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(rows.children.length, 0);
   } finally {
@@ -1618,7 +1624,7 @@ test("workspace browser aligns workspace header actions, menu, and blank rows", 
     {},
     id => calls.push(["rename-session", id]),
     {
-      renameWorkspace: (w, title) => calls.push(["rename-ws", w.id, title]),
+      editWorkspace: w => calls.push(["edit-ws", w.id]),
       deleteWorkspace: (w, title) => calls.push(["delete-ws", w.id, title]),
       archiveWorkspace: (id, name) => calls.push(["archive-ws", id, name]),
       canRevealWorkspace: () => false,
@@ -1666,7 +1672,7 @@ test("workspace browser aligns workspace header actions, menu, and blank rows", 
   assert.deepEqual(
     items.map(el => [el.dataset.menuAction, el.textContent, el.disabled === true]),
     [
-      ["rename", "重命名", false],
+      ["edit", "编辑工作区…", false],
       ["reveal", "在文件夹显示", true],
       ["archive-all", "归档所有会话", false],
       ["delete", "删除工作区", false],

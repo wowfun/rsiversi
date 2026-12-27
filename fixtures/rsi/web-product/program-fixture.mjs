@@ -14,7 +14,7 @@ export async function configureProgram({config,node=process.env.RSI_TEST_NODE}) 
   }
   await writeFile(profile, source + `\n[[steps]]\nkind="patch"\ntarget="program-runtime"\nconfig_json=${JSON.stringify(JSON.stringify(runtime))}\n[[steps]]\nkind="patch"\ntarget="program-runtime"\nenabled=true\n`);
   const settings=JSON.parse(await readFile(join(config,'settings.json'),'utf8'));
-  settings['rsi.agent-presets']={default:'workflow'};
+  settings['rsi.agent-presets']={default:'ptc'};
   await writeFile(join(config,'settings.json'),JSON.stringify(settings));
 }
 
@@ -68,10 +68,4 @@ for row in rows.values():
 print(json.dumps({"owner":owner,"selected":found,"descendants":descendants,"failures":failures}))`;
   const result=JSON.parse(execFileSync('python3',['-c',script,String(service.foregroundPids[0]),namespacePid===undefined?'':String(namespacePid)],{encoding:'utf8'}));
   return diagnostic?result:result.selected;
-}
-
-// Matches the Session UI's actual cancelling feedback, including its casing.
-export function assertNoPendingWorkflowCleanup(text) {
-  assert.doesNotMatch(text, /cleanup pending/i,
-    'terminal readback must clear pending cleanup feedback');
 }

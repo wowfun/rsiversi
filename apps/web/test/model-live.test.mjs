@@ -54,9 +54,9 @@ test("the transcript hands off each live reply only when its own settlement arri
     emit(id,"conversation",2,{state:"committed",fact_seq:seq},[]);
     assert.equal(state(),beforeMarker);
   }
-  observe({body:{kind:"fact",durable_fact_seq:4,fact:settled(3,"a","conversation")}});
+  observe({target:"s",body:{kind:"fact",durable_fact_seq:4,fact:settled(3,"a","conversation")}});
   assert.deepEqual(state().liveEntries.map(e => e.effectId),["b"]);
-  observe({body:{kind:"fact",durable_fact_seq:4,fact:settled(4,"b","conversation",{v:2,retain_context:false,records:[]})}});
+  observe({target:"s",body:{kind:"fact",durable_fact_seq:4,fact:settled(4,"b","conversation",{v:2,retain_context:false,records:[]})}});
   assert.deepEqual(state().liveEntries,[]);
   assert.deepEqual(state().entries.map(e => e.effectId),["reply","a"]);
   assert.deepEqual(state().entries.map(e => e.id),["assistant-t/reply","assistant-t/a"]);
@@ -248,7 +248,7 @@ test("a Turn terminal cannot cancel a queued abandonment or the next live reply"
       if (nextTurn) deliver({...page, turn_id:"next", effect_id:"other"});
       assert.equal(queued.size, 1);
       if (mode === "error") model.onError({kind:"disconnected"});
-      observations.onItem({body:{kind:"fact", durable_fact_seq:1,
+      observations.onItem({target:"s",body:{kind:"fact", durable_fact_seq:1,
         fact:{seq:1, type:"turn_terminal", turn_id:"t"}}});
       for (const frame of queued.values()) frame();
       assert.deepEqual(state().liveEntries.map(item => item.effectId),nextTurn ? ["other"] : []);

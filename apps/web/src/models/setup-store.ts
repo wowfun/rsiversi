@@ -14,7 +14,7 @@ export interface AgentPresetRow {
 }
 
 export function requiresCodingTools(row: Pick<AgentPresetRow,"source" | "id">) {
-  return row.source === "system" && (row.id === "workflow" || row.id === "minimal");
+  return row.source === "system" && (row.id === "ptc" || row.id === "minimal");
 }
 
 export interface AgentPresetControl {

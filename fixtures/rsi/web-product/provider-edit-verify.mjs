@@ -255,7 +255,7 @@ try {
   await second.locator('[data-action="new-session"]').click();
   assert.equal(await second.locator('.rsi-session-item.is-active').getAttribute('data-session-id'), active);
   const freshId = 'sess_' + 'b'.repeat(32);
-  const wsList = await rsiApi(second, protocols.workspace, 'workspace', 'list', 6, 'read', {after:null, limit:2});
+  const wsList = await rsiApi(second, protocols.workspace, 'workspace', 'list', 7, 'read', {after:null, limit:2});
   assert.equal(wsList.status, 200, wsList.rawText);
   const wsId = wsList.body.records[0].id;
   const created = await rsiApi(second, protocols.session, 'session', 'create', 12, 'mutation', {

@@ -74,6 +74,9 @@ export type WorkbenchIcon =
   | "switcher-chevrons"
   | "activity-done"
   | "activity-waiting"
+  | "activity-failed"
+  | "activity-canceled"
+  | "activity-inactive"
   | "plugin-artwork-subagent"
   | "plugin-artwork-search"
   | "plugin-artwork-loop"
@@ -826,6 +829,24 @@ const ICONS: Readonly<Record<WorkbenchIcon, IconDef>> = {
       ["circle", 8, 8, 6.333],
       ["path", "M5.25 8.15L7.1 10L10.95 6.15"],
     ],
+  },
+  "activity-failed": {
+    viewBox: "0 0 16 16",
+    strokeWidthRegular: 1.333,
+    strokeWidthMedium: 1.5,
+    nodes: [["circle", 8, 8, 6.333], ["path", "M5.75 5.75L10.25 10.25M10.25 5.75L5.75 10.25"]],
+  },
+  "activity-canceled": {
+    viewBox: "0 0 16 16",
+    strokeWidthRegular: 1.333,
+    strokeWidthMedium: 1.5,
+    nodes: [["circle", 8, 8, 6.333], ["path", "M5.4 5.4L10.6 10.6"]],
+  },
+  "activity-inactive": {
+    viewBox: "0 0 16 16",
+    strokeWidthRegular: 1.333,
+    strokeWidthMedium: 1.5,
+    nodes: [["circle", 8, 8, 6.333], ["path", "M5.35 8H10.65"]],
   },
   "activity-waiting": {
     viewBox: "0 0 16 16",

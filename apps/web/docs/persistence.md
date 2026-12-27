@@ -4,10 +4,18 @@ The [Profile](../../../crates/rsi/client-preferences/README.md) owns language
 and appearance. The workbench reads neither preference from browser storage.
 The document keeps custom shortcuts in one origin-private file. It creates zero
 IndexedDB draft journals and retains no API credentials or full exported Session
-transcripts in client state. Unsent side replies belong to the target child
+transcripts in client state. Unsent side replies belong to the target Session
 in memory, including a pending submission's retry identity. They survive
-sibling switches without sharing the primary draft. Sending releases the
+parent and sibling switches without sharing the primary draft. Sending releases the
 reply and its model override.
+
+The browser tab stores only edited answers to still-open ordinary questions
+in `sessionStorage["rsi.questions.v1/<session>"]` to survive reload. A draft
+must match the Host epoch, device, Session, Turn, request and prompt count.
+Saving reads and replaces only that Session’s edited answers. A blank answer
+set, successful submission or request retirement removes its entry. Signing
+out clears these keys. Closing the tab ends rescue. Closed reviews never
+enter storage.
 
 The origin-private file `rsi-shortcuts.json` stores changed command bindings
 for the active `(desktop|web):(macos|windows|linux)` profile. An empty string
@@ -135,11 +143,22 @@ Presentation-only layout and transcript view preferences live in browser-local
 Column widths last for the current window. Neither resizing a column nor
 adapting to viewport changes writes a preference.
 
-Session-specific inspector state lasts only for the workbench mount. Keep
-the selection and document coordinates (path or Fact sequence) in memory.
-Plan and summary tabs re-read their source from the Session. Do not write
-them, their bodies or transient tab IDs to application storage. Browser
-checkpoints above retain their separate window-level ownership.
+`rsi.sidebar-right.v1` holds optional inspector layout preferences in
+localStorage. Keep the 32 most recently used Session layouts, each at most
+4 KiB of JSON. Save completed user edits to the panel order, split, pinned
+Start tab, selection and floating rectangles. Showing or hiding an unpinned Start page by itself, opening a fresh session,
+reading a checkpoint and adapting the layout to the viewport cause no
+writes. Returning to the default removes that Session. Ignore unavailable
+storage and malformed or oversized checkpoints.
+
+The only durable target keys are built-in view names and history document
+kinds with their Fact sequence. On activation resolve every target against
+the current authenticated Session through its usual Host read. Never use
+a saved key as a grant, start a shell or submit a mutation on restore.
+File paths, side-chat titles and targets, browser and plugin handles, PTY
+coordinates, transient tab IDs, document bodies, drafts and the geometry
+undo stack stay out of this record. Browser address preferences retain
+their separate ownership.
 
 ## Chat archive ownership
 

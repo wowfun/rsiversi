@@ -1,67 +1,76 @@
 import type { MuxClient } from "../kernel/mux-client.ts";
 import type { PendingQuestionItem } from "./session-store.ts";
 
-const key = "rsi.questions.v1";
-type Draft = {session:string; turn:string; id:string; page:number; answers:string[]};
+const prefix = "rsi.questions.v1/";
+type Draft = {turn:string; id:string; page:number; answers:string[]};
 
-// One origin belongs to one signed-in device. Read on edits, so different
-// tabs can keep answers for different conversations without a storage listener.
+function matches(d:Draft, question:PendingQuestionItem) {
+  return !question.review && d.turn === question.turn_id && d.id === question.id &&
+    d.answers.length === question.questions.length;
+}
+
 export function questionDrafts(mux: MuxClient) {
   let signedOut = false;
-  function read(): Draft[] {
+  function clear(session:string) {
+    try { sessionStorage.removeItem(prefix + session); } catch {}
+  }
+
+  function read(session:string): Draft[] {
     if (signedOut) return [];
     try {
-      const stored = globalThis.localStorage?.getItem(key);
+      const stored = globalThis.sessionStorage?.getItem(prefix + session);
       if (!stored) return [];
-      const {host,device,drafts} = JSON.parse(stored);
+      const {host, device, drafts} = JSON.parse(stored);
       if (host === mux.hostEpoch && device === mux.deviceId && Array.isArray(drafts)) {
-        return drafts.filter(d => d && typeof d.session === "string" && typeof d.turn === "string" &&
-          typeof d.id === "string" && Array.isArray(d.answers) && d.answers.length <= 3 &&
+        return drafts.filter(d => d && typeof d.turn === "string" && typeof d.id === "string" &&
+          Array.isArray(d.answers) && d.answers.length <= 3 &&
           d.answers.every((a:unknown) => typeof a === "string" && a.length <= 65536) &&
           Number.isInteger(d.page) && d.page >= 0 && d.page < d.answers.length);
       }
-      clear();
-    } catch { clear(); }
+    } catch { /* The browser can deny storage. */ }
+    clear(session);
     return [];
   }
 
-  function clear() {
-    try { globalThis.localStorage?.removeItem(key); } catch {}
-  }
-
-  function write(drafts:Draft[]) {
-    if (!drafts.length) return clear();
+  function write(session:string, drafts:Draft[]) {
+    if (!drafts.length) return clear(session);
     if (signedOut || !mux.hostEpoch || !mux.deviceId) return;
     try {
-      globalThis.localStorage.setItem(key, JSON.stringify({host:mux.hostEpoch,device:mux.deviceId,drafts}));
-    } catch { /* Keep the form usable without persistent storage. */ }
+      sessionStorage.setItem(prefix + session, JSON.stringify({host:mux.hostEpoch, device:mux.deviceId, drafts}));
+    } catch { /* The form stays usable when storage is full or unavailable. */ }
   }
 
-  function matches(d:Draft, question:PendingQuestionItem) {
-    return d.id === question.id && d.turn === question.turn_id && !question.review;
+  function retain(session:string, keep:(draft:Draft) => boolean) {
+    const drafts = read(session);
+    if (!drafts.length) return;
+    const active = drafts.filter(keep);
+    if (active.length !== drafts.length) write(session, active);
   }
 
   return {
-    signOut() { signedOut = true; clear(); },
+    signOut() {
+      signedOut = true;
+      try {
+        for (let i = sessionStorage.length - 1; i >= 0; i--) {
+          const key = sessionStorage.key(i);
+          if (key?.startsWith(prefix)) sessionStorage.removeItem(key);
+        }
+      } catch {}
+    },
     restore(session:string, question:PendingQuestionItem) {
-      return read().find(d => d.session === session && matches(d, question) && d.answers.length === question.questions.length);
+      if (!question.review) return read(session).find(d => matches(d,question));
     },
     save(session:string, question:PendingQuestionItem, page:number, answers:string[]) {
       if (question.review) return;
-      const drafts = read().filter(d => d.session !== session || !matches(d, question));
-      if (answers.some(Boolean)) drafts.push({session, turn:question.turn_id, id:question.id, page, answers});
-      write(drafts);
+      const drafts = read(session).filter(d => !matches(d,question));
+      if (answers.some(Boolean)) drafts.push({turn:question.turn_id, id:question.id, page, answers});
+      write(session, drafts);
     },
     reconcile(session:string, live:PendingQuestionItem[]) {
-      const drafts = read();
-      if (!drafts.length) return;
-      const active = drafts.filter(d => d.session !== session || live.some(q => matches(d,q)));
-      if (active.length !== drafts.length) write(active);
+      retain(session, draft => live.some(question => matches(draft,question)));
     },
-    settled(session:string, id:string) {
-      const drafts = read();
-      const active = drafts.filter(d => d.session !== session || d.id !== id);
-      if (active.length !== drafts.length) write(active);
+    settled(session:string, question:PendingQuestionItem) {
+      if (!question.review) retain(session, draft => !matches(draft,question));
     },
   };
 }

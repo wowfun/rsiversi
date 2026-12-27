@@ -11,13 +11,14 @@ export interface QueueSlot {
 
 export interface InputQueue {
   readonly items: readonly QueueSlot[];
-  readonly paused: boolean;
+  /** Last applied control while this queue is suspended. */
+  readonly pausedAt?: number;
 }
 
-export const emptyQueue: InputQueue = {items: [], paused: false};
+export const emptyQueue: InputQueue = {items: []};
 
-export function restoredQueue(pending?: QueueSlot[], paused = false): InputQueue {
-  return pending?.length ? {items:pending, paused} : emptyQueue;
+export function restoredQueue(pending?: QueueSlot[], pausedAt?: number): InputQueue {
+  return pending?.length ? {items:pending, pausedAt} : emptyQueue;
 }
 
 export function removeQueued(queue: InputQueue, id: string): InputQueue {
@@ -44,7 +45,8 @@ type Control =
   | {type:"message_accepted"; seq:number; message:{source:{type:string}; message_id:string; content:QueueBlock[]}}
   | {type:"message_successor"; predecessor_id:string; successor_id:string}
   | {type:"message_claimed" | "message_discarded"; message_id:string}
-  | {type:"inbox_paused" | "inbox_resumed"};
+  | {type:"inbox_paused" | "inbox_resumed"}
+  | {type:"queue_resume_recorded"; receipt:{expected_control_seq:number; control_seq:number}};
 
 export function submitting(queue: InputQueue, id: string, preview: string): InputQueue {
   if (queue.items.some(item => item.message_id === id)) return queue;
@@ -53,7 +55,8 @@ export function submitting(queue: InputQueue, id: string, preview: string): Inpu
 }
 
 export function queueControl(queue: InputQueue, running: boolean, record: unknown): InputQueue {
-  const event = record as Control | undefined;
+  const event = record as (Control & {seq:number}) | undefined;
+  if (queue.pausedAt !== undefined && event) queue = {...queue, pausedAt:event.seq};
   switch (event?.type) {
     case "message_accepted": {
       const message = event.message;
@@ -85,8 +88,12 @@ export function queueControl(queue: InputQueue, running: boolean, record: unknow
     case "message_discarded":
       return removeQueued(queue, event.message_id);
     case "inbox_paused":
+      return queue.items.length ? {...queue, pausedAt:event.seq} : queue;
+    case "queue_resume_recorded":
+      return event.receipt.expected_control_seq + 1 === event.receipt.control_seq
+        ? {items:queue.items} : queue;
     case "inbox_resumed":
-      return queue.items.length ? {...queue, paused:event.type === "inbox_paused"} : queue;
+      return queue.items.length ? {items:queue.items} : queue;
     default:
       return queue;
   }

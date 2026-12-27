@@ -1,0 +1,103 @@
+import { icon } from "../../primitives/icon.ts";
+
+type ActivityStatus = "running" | "waiting" | "attention" | "done" | "canceled" | "failed" | "inactive";
+
+export function activityStatusIcon(doc: Document, status: ActivityStatus) {
+  const node = status === "running" ? doc.createElement("span") :
+    icon(doc, status === "attention" ? "alert" : `activity-${status}`);
+  if (status === "running") node.classList.add("rsi-subagent-running-dot");
+  node.dataset.activityIcon = status;
+  node.setAttribute("aria-hidden", "true");
+  return node;
+}
+
+export const ACTIVE_ROW_LIMIT = 4;
+export const PANEL_ROW_LIMIT = 10;
+
+type ActivityGroup = { total: number; active: number; fold: (collapsed: boolean) => void };
+
+export function foldPanelGroups(groups: ActivityGroup[]) {
+  let visible = 0;
+  for (const group of groups) visible += group.total;
+  const hidden = (group: ActivityGroup) => group.total - Math.min(group.active, ACTIVE_ROW_LIMIT);
+  if (visible > PANEL_ROW_LIMIT) groups.reverse().sort((a,b) => hidden(a) - hidden(b));
+  for (const group of groups) {
+    const count = hidden(group);
+    const fold = visible > PANEL_ROW_LIMIT && count >= 2;
+    if (fold) visible -= count;
+    group.fold(fold);
+  }
+}
+
+// The card lives only while its trigger is focused or hovered. Requests belong to the
+// visible body, so a click can promote an in-flight task read to an inline description.
+export function createPanelDetails(doc: Document, area: "team" | "job") {
+  const card = doc.createElement("div");
+  card.id = "rsi-" + area + "-hover";
+  card.popover = "manual";
+  card.className = "rsi-panel-details-card";
+  card.setAttribute("role", "tooltip");
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let anchor: HTMLElement | undefined;
+  let release: (() => void) | undefined;
+
+  function close(trigger?: HTMLElement) {
+    if (trigger && trigger !== anchor) return;
+    clearTimeout(timer);
+    anchor?.removeAttribute("aria-describedby");
+    anchor = undefined;
+    release?.();
+    release = undefined;
+    if (card.isConnected) {
+      doc.removeEventListener("keydown", escape, true);
+      doc.removeEventListener("scroll", scrolled, true);
+      card.remove();
+      card.replaceChildren();
+    }
+  }
+  function scrolled(event: Event) {
+    if (event.target !== card) close();
+  }
+  function escape(event: KeyboardEvent) {
+    if (event.key !== "Escape") return;
+    event.stopPropagation();
+    close();
+  }
+  function leave() {
+    clearTimeout(timer);
+    if (card.isConnected) timer = setTimeout(close, 140);
+    else close();
+  }
+  card.onpointerenter = () => clearTimeout(timer);
+  card.onpointerleave = leave;
+
+  function bind(trigger: HTMLElement, show: (card: HTMLElement) => (() => void) | void) {
+    function enter() {
+      clearTimeout(timer);
+      if (anchor === trigger && card.isConnected) return;
+      close();
+      anchor = trigger;
+      timer = setTimeout(() => {
+        if (!trigger.isConnected || trigger.getAttribute("aria-expanded") === "true") return;
+        release = show(card) ?? undefined;
+        if (!card.childElementCount) return;
+        doc.body.append(card);
+        card.showPopover();
+        trigger.setAttribute("aria-describedby", card.id);
+        const rect = trigger.getBoundingClientRect();
+        const viewport = doc.documentElement;
+        const left = rect.left - card.offsetWidth - 8;
+        card.style.left = Math.max(8, left > 8 ? left :
+          Math.min(rect.right + 8, viewport.clientWidth - card.offsetWidth - 8)) + "px";
+        card.style.top = Math.max(8, Math.min(rect.top, viewport.clientHeight - 280)) + "px";
+        doc.addEventListener("keydown", escape, true);
+        doc.addEventListener("scroll", scrolled, true);
+      }, 350);
+    }
+    trigger.onpointerenter = event => { if (event.pointerType !== "touch") enter(); };
+    trigger.onpointerleave = () => { if (trigger === anchor) leave(); };
+    trigger.onfocus = () => { if (trigger.matches(":focus-visible")) enter(); };
+    trigger.onblur = () => close(trigger);
+  }
+  return {bind, close};
+}

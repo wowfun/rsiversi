@@ -3,9 +3,10 @@ import test from "node:test";
 import {questionDrafts} from "../src/models/question-drafts.ts";
 
 test("ordinary question drafts survive reload, expire with their Host and never return after sign out", () => {
-  const before = Object.getOwnPropertyDescriptor(globalThis,"localStorage");
+  const before = Object.getOwnPropertyDescriptor(globalThis,"sessionStorage");
   const data = new Map();
-  Object.defineProperty(globalThis,"localStorage",{configurable:true,value:{
+  Object.defineProperty(globalThis,"sessionStorage",{configurable:true,value:{
+    get length(){ return data.size; },key:i=>[...data.keys()][i],
     getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v),removeItem:k=>data.delete(k),
   }});
   try {
@@ -31,11 +32,15 @@ test("ordinary question drafts survive reload, expire with their Host and never 
     a.save("a",q,0,["Red",""]);
     assert.equal(questionDrafts({...mux,hostEpoch:"new"}).restore("a",q),undefined);
     assert.equal(data.size,0);
+    const next = {...q,turn_id:"next"};
+    a.save("a",next,0,["Fresh",""]);
+    a.settled("a",q);
+    assert.equal(a.restore("a",next).answers[0],"Fresh");
     a.signOut();
     a.save("a",q,0,["late pagehide",""]);
     assert.equal(data.size,0);
   } finally {
-    if (before) Object.defineProperty(globalThis,"localStorage",before);
-    else delete globalThis.localStorage;
+    if (before) Object.defineProperty(globalThis,"sessionStorage",before);
+    else delete globalThis.sessionStorage;
   }
 });

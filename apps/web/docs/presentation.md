@@ -91,7 +91,7 @@ navigation commands belong to the workbench in both environments.
 Start groups workspace tools as rounded cards (Workspace files, New terminal,
 optional Browser, and More tools for Diff Review, Tasks, Browser toggle on Web,
 and plugins) and hosts the `sidebar.right.tab.guide` extension slots. Choosing
-a card replaces the Start tab with that destination. The tab context menu
+a card replaces Start unless the user has pinned it. The tab context menu
 offers Close, Close Other Tabs and Close Tabs to the Right alongside plugin
 menu items. Escape returns focus to the originating tab.
 Closable tabs support close buttons and middle-click actions.
@@ -111,7 +111,7 @@ buttons in the replacement have a 44 pixel minimum on touch devices.
 At 560 pixels of available panel width the split action opens another open side
 chat beside an active side chat when available, Diff Review beside other views,
 or Files beside Diff Review; tab drags to the trailing split zone and Session
-row drops onto an open dock can also place any `RightDockTab` into the secondary
+row drops onto the dock can also place any `RightDockTab` into the secondary
 split pane with its own tab strip header. The action to close
 an existing split stays available as the panel narrows. Opening or closing
 the secondary pane keeps the primary view mounted. Resizing to a phone
@@ -130,7 +130,13 @@ accept input again and the handle releases any remaining capture.
 Geometry changes preserve focus, pane contents,
 and active subscriptions. A floating panel stays within the viewport with
 20 pixels of top clearance, shrinking below its preferred minimum to fit.
-No split position is written to storage.
+Drag a tab along the strip to reorder it, into the trailing zone to split
+or outside the inspector to float just that tab. Each floating tab can
+move or return independently. Compact drawers collect the floating tabs.
+Dragging a local Session row reveals a drop zone at the right edge even
+with the inspector collapsed. Undo and redo in the dock affect only
+geometry and order. Closing or losing access to a target prevents its
+restoration. See [inspector persistence](persistence.md).
 
 The Workspace Files navigator keeps search, search settings and two labelled, single-line
 icon buttons for creating a file or folder in one row. Its toolbar and
@@ -154,7 +160,12 @@ child returns focus to its parent item. A second Escape dismisses the menu.
 Tab closes both levels and continues from the trigger. Removing the row
 retires its menu.
 
-Files group New File and New Folder under New in this folder. Directory
+Every file opens in its own document tab with its own scroll, find and
+selection state. A resizable navigator pushes the viewer at wide sizes,
+overlays it in a narrow pane and fills a phone drawer. The navigator
+groups search results under expandable parent folders and follows the
+Session's Local or SSH execution location. Files group New File and New
+Folder under New in this folder. Directory
 rows keep both actions at the top level. Files offer original-byte Download, Save As when the
 browser can choose a destination, and Copy Image for raster files when
 the clipboard accepts image items. Save As asks for the destination
@@ -175,9 +186,19 @@ OOXML preview, Markdown (`Rendered | Source` toggle + YAML Frontmatter table),
 Sandboxed HTML (`Preview | Static Safe | Source` inside `/preview-local.html`), Image/SVG (`<img>` Blob URL +
 `25%–400%` `ZoomControls` + grab/grabbing pan), and syntax-highlighted Code &
 `Unified | Split` Diff with non-copied line numbers (also available in the Review
-pane). In Split mode, the file picker, notices and review toolbar
+pane). Code and diff use nine syntax categories with GitHub light and dark
+palettes. Find offers case, whole-word and regular-expression matches and
+reports 10,000+ for larger sets. Both axes of a split diff scroll together.
+Show changed spans within a line. In Split mode, the file picker, notices and review toolbar
 above the two columns keep their height. The columns share the remaining
 space and retain at least six lines.
+
+PDF, images and office pages share floating zoom controls. Fit may go
+below 10% for wide pages and never enlarges a page. Sideways PDF rotation
+preserves the point on the page across the changed scroll axis. A damaged
+page offers a notice without blocking adjacent pages. Spreadsheet sheets
+sit below the grid. Preserve cell widths and merges and show a formula
+warning by the formula bar for unsupported evaluations.
 
 Image Fit limits the picture to the available width without enlarging it.
 Actual size selects 100% and the adjacent percentage always reports
@@ -312,7 +333,8 @@ drawer with Escape or the backdrop returns focus to its toggle in
 the current header or window menu.
 
 In expanded navigation the panel shortcuts share a vertical scroll area with
-the session directory or inline session search. On coarse pointers panel shortcuts
+the session directory or inline session search. Closing inline search restores
+the shortcut scroll position and the directory’s visible row. On coarse pointers panel shortcuts
 and their pin controls have a minimum target of 44 by 44 CSS pixels.
 The shortcuts can scroll out of view to make room for rows. Keep the brand, New Session and footer outside this
 area. A vertical wheel gesture first moves the shortcuts away, then scrolls
@@ -686,7 +708,10 @@ A changed Session, completed Turn, pending approval or question, other key,
 focus or pointer interaction breaks the sequence. Composition, terminal
 input, dialogs, suggestion lists, menus and open overlays keep their own
 Escape handling.
-The paused queue explains how to resume it. Activating a queued item reads
+A paused queue offers **Resume queue** next to the retained inputs.
+The action binds the displayed Session and Control cursor. A lost reply
+keeps that operation available for an identical retry. A newer Stop never
+inherits the earlier operation. Activating a queued item reads
 that exact message. A single text block can be edited in place. Mixed
 content remains intact and can be withdrawn as a unit. An edit preserves the
 original delivery and invocation settings. Editing or removing a pending
@@ -767,8 +792,9 @@ chevron on hover while collapsed and an up chevron when expanded, without a
 native marker or left border bar). Structured data expands one branch at a time,
 in pages. Never stringify a record just to show its collapsed preview. Inspecting
 the arguments of a local program reads the original intent on demand. For
-`run_code`, show the highlighted JavaScript body and the original arguments
-as alternative views. An inherited row cannot use its coordinates to read
+`run_code`, show the highlighted TypeScript body and the original arguments
+as alternative views. Chat shows the program's returned JSON or a concise
+failure. The recorded-result disclosure retains enforcement evidence. An inherited row cannot use its coordinates to read
 the current Session. Expanded tool results use recorded output. Shell results
 render a rounded terminal card (`[data-terminal]`) with a run-state dot, working
 directory prompt label and authored command lines (`[data-terminal-banner]`), a
@@ -779,13 +805,12 @@ file read names the path from its result. Byte reads use the recorded page
 heading, including its byte range. Expanding either read shows the returned
 page. Searches keep their coverage notes, patch results
 display only the recorded hunks, Web results show the recorded sources, and
-Todo results list their declared states. Subagent tool rows (`spawn_agent`,
-`wait_agent`, `list_agents`, `send_message`, `followup_task`, `interrupt_agent`,
-and `read_agent_result`) use the leading agents glyph, localized tool titles and
-single-line summaries (task name, wait outcome, agent count, or target identifier),
-and expand into structured detail cards built from the tools' wire result shapes
-with labeled fields, status badges, optional collapsible task or message content,
-and an inline `Open in sidebar` action when a child Session ID is recorded. A successful `report_result` disclosure
+Todo results list their declared states. [Subagent tools](../../../crates/rsi-agent/tools/README.md)
+use the leading agents glyph and localized titles. A summary distinguishes
+fresh and forked tasks, availability of input, tree size or message target.
+The tree includes the root. A recorded child Session ID can open in the
+sidebar. Details show the recorded fields, states and task text. The model
+catalog shows deployment and model names. A successful `report_result` disclosure
 shows the submitted JSON object. An external Agent start, follow-up, cancel
 or close receipt names the operation, endpoint, state observed at that moment
 and local conversation ID. These snapshots do not imply a live connection,
@@ -961,9 +986,8 @@ Switching conversations scopes outstanding answers to their original Session.
 A live countdown uses the Host deadline. Take time requests a hold across
 clients. Only the Host settles expiry. Multi-question cards show one prompt
 at a time, with progress, Back and Next. Answers survive paging, refresh
-and reconnection for that request. Only edited drafts enter local storage,
-scoped to the Host, Session and request. Clearing, retirement or submission
-removes them. Closed reviews keep their binding and feedback in memory.
+and reconnection for that request using [tab-local draft rescue](persistence.md).
+Closed reviews keep their binding and feedback in memory.
 Ordinary questions preserve the operator's nonblank answers verbatim.
 Choosing an option fills the editable answer. An option indicates selection
 visually and to assistive technology while the answer exactly matches it.
@@ -1072,7 +1096,7 @@ displayed conversation in the current grouping. Long errors wrap inside the side
 In flat view the heading reads Sessions. The 36px Workspace section header
 exposes an inline search button, a `View options` (`200px` menu) trigger
 grouping `Group by` (`workspace`, `workspace-tree` with `--rsi-workspace-indent`
-parent folder hierarchy, or `flat`), `Order by` (`manual` or `updated`), and
+nearest same-machine ancestor groups, or `flat`), `Order by` (`manual` or `updated`), and
 `Filter sessions` (`default` hide archived, `show` archived inline in caption
 ink, or `only` archived with an action to view active sessions, persisted lazily
 in `rsi.workspace.view`), and `Add workspace`. Clicking search expands in place
@@ -1095,12 +1119,12 @@ rename fallback), swap the resting compact relative timestamp and pin mark to
 reordering, and right-sidebar subagent/session drops. Pin and archive icons
 sit at the center of their buttons. A saved pin stays visible.
 Pinning is independent of permission to archive. A registered workspace's
-context menu offers **Rename** (`workspace/rename/6`), **Reveal in folder**
+context menu offers **Edit workspace…** (`workspace/update/7`), **Reveal in folder**
 (`directory-picker/reveal/1`, disabled when unavailable or for remote
 workspaces), **Archive all sessions** (`navigation/archive-workspace/1`,
 disabled when no active unarchived conversations exist or archiving is not
 permitted), and—after a separator—destructive **Delete workspace**
-(`workspace/delete/6`, confirming before removing the registration while keeping
+(`workspace/delete/7`, confirming before removing the registration while keeping
 folder files and moving its conversations to Ungrouped). In workspace grouping,
 saved conversations within the same workspace can be reordered manually via
 `navigation/reorder-session/1`
@@ -1112,6 +1136,21 @@ A pending pin change belongs to the row's original Session. Up and Down
 step between flat titles without opening a conversation. On fine pointers
 unpinned row actions appear on hover or keyboard focus. Touch users always
 have access to those actions.
+
+Workspace rows accept drag reordering within their visible siblings. Alt+Up
+and Alt+Down give the same actions to keyboard users. Each move publishes
+the shared Host order. A focusable folder heading exposes its path and
+additional folders in a hover card. A collapsed tree branch hides its
+sessions and nested groups together.
+
+Edit workspace accepts repeated titles. Its ordered folder rows show names
+and parent directories, with a Main folder badge on the first of multiple
+folders. Users can add, remove or set a main folder while keeping at least
+one. Folder status refreshes on open, saved membership changes, window focus
+and an invalid save. Unavailable folders can be removed but cannot become
+main. Save sends only changed fields, keeps errors and drafts in the dialog
+on failure, and ignores the Enter key during composition. The dialog explains
+that folder changes take effect for existing conversations at their next Turn.
 
 In either directory grouping the row's leading area shows live work, a
 pending request or uncertain ownership. An unread completion gets a small
@@ -1131,7 +1170,7 @@ Search opens in place of the directory in the left sidebar. Its launcher and
 keyboard shortcut expand a collapsed rail or open the compact drawer. Repeating
 the shortcut focuses the existing search. A wide workbench keeps the selected
 conversation visible and usable. Results scroll below a fixed search field,
-message search button and archive filter. Closing the sidebar releases the
+archive filter and an accessible search action. Closing the sidebar releases the
 search, including pending requests. Opening search scrolls the full search
 area into view. Search text and results stay in memory
 only while search is open.
@@ -1146,11 +1185,13 @@ preceding scan returned no visible rows. When a title search observes a changed
 Navigation metadata revision, the sidebar rereads the saved directory and pin
 order. Directory updates keep sidebar controls mounted so keyboard focus can
 return to the opener. Subsequent local searches use the updated directory. Editing or closing cancels the
-previous search. Composing text with an IME waits for commitment. Enter or the
-Search messages button explicitly starts [History discovery and message
-search](../../../crates/rsi/history/README.md). Discovery can advance a durable
-index, so typing alone performs only the local filter and Navigation read.
-Message results replace title matches. Native hits share one conversation
+previous search. Composing text with an IME waits for commitment. The same
+debounce starts a [History stream](../../../crates/rsi/history-api/README.md)
+in parallel with saved title matches. Pressing Enter submits immediately.
+The archive filter limits the view to archived title matches. Streamed
+message results appear below local and saved conversation titles. Plain
+text highlights use the server's UTF-16 spans. Credentials stay masked.
+Native hits share one conversation
 button across pages in order of first match. Each matching message keeps its
 own masked excerpt in result order. External hits open different original
 records and keep separate buttons. Within a page, missing native labels share one
@@ -1464,22 +1505,18 @@ input and takeover. Closing a terminal ends that shell. The tab stays
 until the Host confirms the close. On failure the user can retry.
 
 For Local sessions where the caller holds Host desktop authority and the Host
-exposes verified installed applications (`directory-picker/apps/1/read`), the
-Session Header, file preview and presented files offer an **Open in** split
-button (file manager, VS Code, Cursor, Zed, JetBrains IDEs, and system
-terminals). File targets query `directory-picker/file-apps/1/read` (offering the
-OS default opener, verified editors and file manager while omitting
-directory-only terminals). Launcher controls lazily fetch verified icons via
+exposes verified installed applications (`directory/open-targets/2/read`), the
+Session header menu, file preview and presented files offer **Open in** (file manager, VS Code, Cursor, Zed, JetBrains IDEs, and system
+terminals). File targets offer the OS default opener, verified editors and Reveal in
+the file manager. A Default badge marks the selected handler. The **Open locally** shortcut
+opens the current workspace. Launcher controls lazily fetch verified icons via
 `directory-picker/app-icon/1/read` once per app ID and fall back to built-in
 glyphs when unavailable. Local Web sessions whose Host reports `native_pick`
 also offer the native OS folder picker (`directory-picker/pick-native/1/mutation`)
-inside the workspace directory dialog. The file toolbar and narrow conversation headers use a compact
-icon split button. Narrow headers use the same quiet treatment as the
-neighboring view controls, highlighting the two actions separately on
-hover and keyboard focus. Both halves stay aligned, and the launch button retains
-the selected app name in its accessible label and tooltip. Wider conversation
-headers show the label inline. Active Jobs sit beside the conversation title
-so their arrival does not displace either launch action or a view tab.
+inside the workspace directory dialog. The file toolbar and presented files use
+a compact icon split button. If a file cannot be previewed, a larger button
+shows the selected launcher beside Retry. The accessible label and tooltip
+identify the target and launcher.
 The controls share one catalog, application menu and pending launch. Updating
 the same target keeps its open menu and keyboard focus. Leaving that target
 or starting a launch retires the menu. The split buttons unmount when the
@@ -1536,10 +1573,10 @@ the same path again keeps a pending read or a live preview. If the read
 failed or the file is no longer observed, selecting it reads fresh bytes.
 Rendered Markdown shows supported workspace-relative images with their
 alternative text. For a missing or disallowed image retain the text.
-HTML Preview applies direct local stylesheets. Source offers the original
-document and any linked classic scripts as readable text. Static Safe
-remains the initial view. Remote dependencies and script execution are
-unavailable in this viewer.
+Static Safe is the default HTML view. Preview runs scripts in an isolated
+frame and applies direct local stylesheets. The control describes this
+before activation. Source offers the original document and any linked
+classic scripts as readable text. Remote dependencies stay unavailable.
 A failed preview offers a retry in place, including when opened without
 the file tree. A timeout has its own localized explanation.
 An installed presentation can handle the selected file before the
@@ -1683,23 +1720,15 @@ coverage, a pending capture, an expired interval and an unavailable
 comparison have distinct labels. Only a complete comparison can show no
 text changes. An interrupted read offers another attempt in Review.
 
-The Tasks inspector reads workflow runs for the selected Session through
-`session/list-workflows`. The list shows each run's current phase or identifier,
-recorded outcome or active state, and any progress or outcome note, and offers
-continuation and retry. Detailed workflow inspection—including setup readiness,
-live cancellation status, admitted children, frozen script and recorded result—lives
-in the Service extensions `Workflows` surface. Admitted workflow children also
-appear in Session activity under Subagents so their read-only conversation can
-open beside the parent. A recorded `run_workflow` tool disclosure in Chat renders
-its recorded tool output without extra workflow detail requests. Closing the
-inspector or switching Sessions releases its reads and rows.
 When the root projects [Team](../../../crates/rsi-agent/team/README.md), the
 model menu shows an Agent teamwork root cell with its saved state that drills
 into a settings pane with the toggle and explanation.
 When enabled the model button carries a Team label beside the icon. Compact
 buttons retain the icon and accessible description. A confirmed mode change
 shows a dismissible status in Chat under the same lifetime as other command
-results. The button continues to reflect the saved projection.
+results. The button continues to reflect the saved projection. Settings owns
+the default for new sessions. While a disable confirmation is pending,
+the composer blocks competing changes.
 Only the owner can change it. A disable action after a model request explains
 the change to available tools and the potential cache cost before confirming.
 The model menu closes before the confirmation opens with Cancel focused.
@@ -1711,16 +1740,24 @@ and reflects the saved projection. It never clears tasks or interrupts Agents.
 Session activity shows Shared tasks with a task-count pill below Subagents when
 the board is enabled and nonempty. Tasks identify state in text, including
 pending work blocked by dependencies. Each row toggles its description and owner
-attribution by pointer, Enter or Space; when the owner is a live subagent, its
+attribution by pointer, Enter or Space. Fetch requested task descriptions
+together at the displayed revisions and discard stale replies. When the owner is a live subagent, its
 owner control opens that subagent's side chat. One row expands at a time,
 keeping its control and the start of the description in view. The focus ring
 stays clear of adjacent text. Unassigned
-work has an explicit label. A partial projection shows the remaining count. Large groups fold after five rows. Closing the panel
-keeps the current Session's group expansion choice in memory.
+work has an explicit label. A partial projection shows the remaining count.
+On hover or keyboard focus a detail card shows the description on demand.
+Activating that row keeps its description open inline. The panel aims for
+ten activity rows across all groups. When necessary, sections fold to the
+first four live rows, starting with the group that would hide the fewest
+rows. A group must hide at least two rows to fold. Lower groups fold first
+on ties. Users can expand a folded group. Running, waiting, attention,
+inactive, completed, failed and cancelled work have distinct icons.
+Environment shows extra workspace folders beneath the primary directory.
 The model menu and activity section share the existing projection stream.
 Neither task state nor open controls go to browser storage.
 
-An admitted workflow child, a subagent in Session activity, or a Session dragged
+A subagent in Session activity, or a Session dragged
 from primary navigation can open its conversation beside the parent as an
 independent side-chat tab, including two side-chat tabs split side by side. The
 right pane shows the child's own recorded messages—waking non-human turn
@@ -1732,28 +1769,28 @@ when paginated or inspecting multiple siblings. If refresh cannot reopen the chi
 the pane clears its previous rows and cursor. Replacing a child presentation
 keeps loaded pages. If the outgoing presentation had focus, it returns
 to Refresh. On touch screens the actions within this pane have a 44 pixel
-minimum target. A breadcrumb lets the user return to the parent or switch
-to a sibling in the inspected tree when multiple siblings are present.
+minimum target. An accessible lineage tree lets the user return to the parent
+or inspect another descendant without first changing the primary Session.
 Following an ordinary delegated Agent
 from the activity list also exposes the sibling switcher in its main header.
 A side answer offers Quote in main chat in its action bar. This appends a
 removable quote without overwriting or sending the parent's draft.
 
-An activation-owned subagent supports follow-up messages. Its side composer
-matches the main input card chrome and offers an optional model for that message
-only. Stop addresses the displayed running Turn, keeping queued inputs intact.
-One-shot, program and plugin records and children with unknown ownership omit
-the editable composer (showing a read-only completion banner for settled
-one-shot subagents). The parent keeps its
-selection and composer. Closing the pane or switching parent Sessions
-releases outstanding reads. The pane retains no messages in browser storage.
+An activation-owned subagent or a root opened beside another conversation
+supports follow-up messages. Its side composer offers file attachments and a
+model override for one message. Interaction cards belong to their displayed
+conversation. Show timing and token counts only when supplied by the Host. Stop addresses the displayed running Turn, keeping queued inputs intact.
+One-shot and plugin records and children with unknown ownership omit
+the editable composer and display a read-only banner. The parent keeps its
+selection and composer. Changing the main conversation leaves open side
+conversations attached to their own targets. Closing a pane releases its reads. The pane retains no messages in browser storage.
 The open Session panel shows background jobs from the attached Session.
 Opening Tasks moves this section into the inspector for more space. Closing
 Tasks returns it to a visible panel. Live jobs appear first. Finished jobs share a disclosure that starts
 folded while work is running. An empty roster occupies no space. A visible
 job shows elapsed time up to now or settlement. Hover or focus reveals its
-bounded command label. The preview preserves ANSI color and emphasis. Each group initially shows five jobs
-when at least two additional rows would be hidden. A failed subscription
+description. The preview preserves ANSI color and emphasis. Stop requires
+a second press on the same live job. Losing focus or pressing Escape disarms it. A failed subscription
 offers Retry. A live job with an originating Tool or a finished job with
 retained output opens a bounded terminal preview (`[data-terminal]`, omitting the
 duplicate card run-state dot while wrapping command and output lines inside a
@@ -2590,7 +2627,8 @@ An open panel or Trajectory keeps the list glyph. Completed work contributes
 no count. The Jobs action opens Tasks directly.
 
 The built-in panel initially shows the collapsible Environment section with the
-compact working folder row (`name · parent`), any SSH target, current activity,
+compact working folder row (`name · parent`), additional folders as connected
+child rows, any SSH target, current activity,
 shared tasks and background jobs. Environment stays first, and clicking any
 section header collapses or expands that section. When at least two other
 sections have content, use their handles to drag them, press Up or Down on a
@@ -2697,16 +2735,14 @@ leaves the dock preference intact.
 Opening a fresh inspector shows a single quiet Start tab. Its Workspace files,
 New terminal, and optional Browser cards describe the workspace they act on,
 and More tools opens Diff Review, Tasks, Web Browser toggle, and plugins.
-Picking a destination replaces Start with that tab (or focuses an already open
-tab and closes Start), and the `+` button in the tab strip opens a new Start
+Picking a destination opens its tab and closes unpinned Start, and the `+` button in the tab strip opens a new Start
 tab whenever none is present. A Session with no open tabs starts on this page.
 
 The right pane keeps each Session's selected tab and open documents while
 switching Sessions in this window. A file, plan or compaction summary gets
 one tab per source. Opening the same source selects its existing tab.
 Close by button, middle click or context menu. Keep the selected tab visible
-and restore focus to its neighbor on close. Only the selected document
-mounts its viewer. A delayed file read must preserve the focus chosen after
+and restore focus to its neighbor on close. Hidden tabs draw no focus. A delayed file read must preserve the focus chosen after
 it began, including the Close control when reopening the inspector. Browser
 addresses remain an explicit window preference.
 

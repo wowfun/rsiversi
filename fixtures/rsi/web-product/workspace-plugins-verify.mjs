@@ -78,7 +78,7 @@ try {
   const draft = await rsiApi(editor, protocols.session, 'session', 'workspace-conversation', 1, 'mutation',
     {workspace_id:id, fresh:'retained-notes', agent_preset_id:null});
   assert.equal(draft.status, 200, draft.rawText);
-  const removed = await rsiApi(editor, protocols.workspace, 'workspace', 'delete', 6, 'mutation', {id});
+  const removed = await rsiApi(editor, protocols.workspace, 'workspace', 'delete', 7, 'mutation', {id});
   assert.equal(removed.status, 200, removed.rawText);
   assert.equal(removed.body, true);
   await editor.reload();

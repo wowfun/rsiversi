@@ -5,7 +5,7 @@ import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 import { sessionMenu } from "./session-menu.ts";
 import { formatCompactRelativeTime, sessionPreview } from "./session-preview.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
-import { conversationTitle, searchRow, workspaceLabels, type WorkspaceLabel } from "../models/navigation.ts";
+import { conversationTitle, searchRow, workspaceLabels, workspaceParents, type WorkspaceLabel } from "../models/navigation.ts";
 import {
   sameWorkspace,
   sortSessionsForFlatList,
@@ -29,7 +29,7 @@ import { createVirtualList, type VirtualListAnchor, type VirtualListController }
 export type { WorkspaceArchivedFilter, WorkspaceGroupBy, WorkspaceOrderBy, WorkspaceViewOptions };
 
 export interface WorkspaceRowMenuCallbacks {
-  renameWorkspace?(workspace: WorkspaceItem): void;
+  editWorkspace?(workspace: WorkspaceItem): void;
   deleteWorkspace?(workspace: WorkspaceItem, displayTitle: string): void;
   archiveWorkspace?(workspaceId: string, name: string): void;
   revealWorkspace?(workspace: WorkspaceItem): Promise<void> | void;
@@ -47,38 +47,6 @@ interface Group {
 
 const pageSize = 5;
 const attentionLimit = 50;
-
-function computeWorkspaceTreeDepths(workspaces: readonly WorkspaceItem[]): Map<string, number> {
-  const depths = new Map<string, number>();
-  const normalized = workspaces.map(ws => ({
-    id: ws.id,
-    location: ws.location,
-    cleanPath: ws.path.replace(/[\\/]+$/, ""),
-  }));
-  for (const current of normalized) {
-    if (!current.cleanPath) {
-      depths.set(current.id, 0);
-      continue;
-    }
-    let depth = 0;
-    for (const candidate of normalized) {
-      if (candidate.id === current.id || !candidate.cleanPath) continue;
-      const sameLoc = current.location.kind === "local"
-        ? candidate.location.kind === "local"
-        : candidate.location.kind === "ssh" && candidate.location.target === current.location.target;
-      if (!sameLoc) continue;
-      if (
-        current.cleanPath.length > candidate.cleanPath.length &&
-        (current.cleanPath.startsWith(candidate.cleanPath + "/") ||
-          current.cleanPath.startsWith(candidate.cleanPath + "\\"))
-      ) {
-        depth++;
-      }
-    }
-    depths.set(current.id, Math.min(6, depth));
-  }
-  return depths;
-}
 
 export function findSidebarControl(root: HTMLElement, control: HTMLElement | null) {
   if (!control) return null;
@@ -383,6 +351,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   }
 
   function hide() {
+    closeWorkspaceCard();
     if (!watchers) return;
     for (const stop of watchers) stop();
     watchers = undefined;
@@ -876,6 +845,58 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     return child.nextSibling;
   }
 
+  let card: HTMLElement | undefined;
+  let peekTimer: ReturnType<typeof setTimeout> | undefined;
+  function closeWorkspaceCard() {
+    clearTimeout(peekTimer);
+    if (!card) return;
+    card.remove();
+    card = undefined;
+    doc.removeEventListener("scroll", closeWorkspaceCard, true);
+    doc.removeEventListener("keydown", closeWorkspaceCard);
+    doc.defaultView?.removeEventListener("resize", closeWorkspaceCard);
+  }
+
+  function showWorkspaceCard(anchor: HTMLElement, workspace: WorkspaceItem) {
+    closeWorkspaceCard();
+    peekTimer = setTimeout(() => {
+      if (!anchor.isConnected || !doc.defaultView) return;
+      const bounds = anchor.getBoundingClientRect();
+      card = doc.createElement("aside");
+      card.className = "rsi-workspace-preview";
+      card.setAttribute("aria-hidden", "true");
+      const title = doc.createElement("strong");
+      title.textContent = workspace.name;
+      card.append(title);
+      if (workspace.location.kind === "ssh") card.append(workspace.location.target);
+      for (const path of [workspace.path, ...workspace.extraPaths]) {
+        const line = doc.createElement("div");
+        line.className = "rsi-hover-path";
+        line.textContent = path;
+        card.append(line);
+      }
+      doc.body.append(card);
+      const {innerWidth, innerHeight} = doc.defaultView;
+      card.style.left = Math.max(8, Math.min(root.getBoundingClientRect().right + 6, innerWidth - card.offsetWidth - 8)) + "px";
+      card.style.top = Math.max(8, Math.min(bounds.top, innerHeight - card.offsetHeight - 8)) + "px";
+      doc.addEventListener("scroll", closeWorkspaceCard, true);
+      doc.addEventListener("keydown", closeWorkspaceCard);
+      doc.defaultView.addEventListener("resize", closeWorkspaceCard);
+    }, 450);
+  }
+
+  let dragged: string | undefined;
+  let parentOf = new Map<string, string>();
+  const workspaceSiblings = new Map<string, string[]>();
+  async function moveWorkspace(id: string, before: string | null) {
+    if (id === before) return;
+    try {
+      await controller.moveWorkspace(id, before);
+    } catch (error) {
+      controller.store.setState(s => ({...s, lastError:error instanceof Error ? error.message : String(error)}));
+    }
+  }
+
   function createSection(key: string) {
     const section = doc.createElement("div");
     section.setAttribute("role", "group");
@@ -884,6 +905,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     heading.className = "rsi-workspace-row";
     heading.dataset.rowKey = `workspace:${key || "ungrouped"}`;
     section.append(heading);
+    let branch: HTMLDivElement | undefined;
     const toggle = button("toggle-workspace", "");
     toggle.dataset.workspaceId = key;
     toggle.className = "rsi-disclosure";
@@ -925,11 +947,11 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
         );
         const actions: ContextAction[] = [
           {
-            id: "rename",
-            label: t("workspace.rename"),
+            id: "edit",
+            label: t("workspace.edit"),
             icon: "edit-outline",
-            disabled: !workspaceMenuCallbacks.renameWorkspace,
-            onSelect: () => workspaceMenuCallbacks.renameWorkspace?.(ws),
+            disabled: !workspaceMenuCallbacks.editWorkspace,
+            onSelect: () => workspaceMenuCallbacks.editWorkspace?.(ws),
           },
         ];
         if (ws.location.kind === "local" && workspaceMenuCallbacks.revealWorkspace) {
@@ -983,7 +1005,55 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       label.className = "rsi-session-title";
       select.append(label);
       select.dataset.workspaceId = key;
-      select.onclick = () => toggleExpanded();
+      select.onclick = () => { closeWorkspaceCard(); toggleExpanded(); };
+      const siblings = () => workspaceSiblings.get(parentOf.get(key) ?? "")!;
+      select.setAttribute("aria-keyshortcuts", "Alt+ArrowUp Alt+ArrowDown");
+      select.onkeydown = event => {
+        if (!event.altKey || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
+        event.preventDefault();
+        const order = siblings();
+        const i = order.indexOf(key);
+        if (event.key === "ArrowUp" && i > 0) void moveWorkspace(key, order[i - 1]!);
+        if (event.key === "ArrowDown" && i < order.length - 1) void moveWorkspace(key, order[i + 2] ?? null);
+      };
+      heading.draggable = true;
+      heading.ondragstart = event => {
+        if (!event.dataTransfer) return;
+        closeWorkspaceCard();
+        dragged = key;
+        event.dataTransfer.setData("application/x-rsi-workspace", key);
+        event.dataTransfer.effectAllowed = "move";
+      };
+      heading.ondragend = () => {
+        dragged = undefined;
+        delete heading.dataset.dropAt;
+      };
+      const canDrop = () => dragged && dragged !== key && parentOf.get(dragged) === parentOf.get(key);
+      const afterRow = (event: DragEvent) => {
+        const bounds = heading.getBoundingClientRect();
+        return event.clientY > bounds.top + bounds.height / 2;
+      };
+      heading.ondragover = event => {
+        if (!canDrop()) return;
+        event.preventDefault();
+        heading.dataset.dropAt = afterRow(event) ? "after" : "before";
+      };
+      heading.ondragleave = () => { delete heading.dataset.dropAt; };
+      heading.ondrop = event => {
+        delete heading.dataset.dropAt;
+        if (!canDrop()) return;
+        event.preventDefault();
+        const order = siblings();
+        void moveWorkspace(dragged!, afterRow(event) ? order[order.indexOf(key) + 1] ?? null : key);
+        dragged = undefined;
+      };
+      select.onpointerenter = event => {
+        if (event.pointerType !== "touch" && !dragged) showWorkspaceCard(select, group.record!);
+      };
+      select.onpointerleave = closeWorkspaceCard;
+      select.onfocus = () => { if (select.matches(":focus-visible")) showWorkspaceCard(select, group.record!); };
+      select.onblur = closeWorkspaceCard;
+
       const actions = doc.createElement("span");
       actions.className = "rsi-ws-row-actions";
       const moreBtn = button("workspace-actions", "");
@@ -1028,10 +1098,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
 
       return (ws: WorkspaceLabel, active: boolean, currentDraft: boolean) => {
         if (label.textContent !== ws.name) label.textContent = ws.name;
-        if (select.title !== ws.path) {
-          select.title = ws.path;
-          select.setAttribute("aria-description", ws.path);
-        }
+        select.setAttribute("aria-description", [ws.path, ...(group.record?.extraPaths ?? []), t("workspace.reorderHint")].join("\n"));
         heading.classList.toggle("is-active-workspace", active);
         if (active) select.setAttribute("aria-current", "true");
         else select.removeAttribute("aria-current");
@@ -1069,9 +1136,10 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
 
     function draw(shown = 0) {
       const {activeWorkspaceId} = controller.store.getSnapshot();
-      const limit = rowsShown.get(key) ?? (key === activeWorkspaceId || !key || group.hasPin ||
+      const limit = rowsShown.get(key) ?? (key === activeWorkspaceId || !key || !!branch || group.hasPin ||
         (viewOptions.archivedFilter === "only" && group.rows.length > 0) ? pageSize : 0);
       toggle.setAttribute("aria-expanded", String(limit > 0));
+      if (branch) branch.hidden = !limit;
       const desired = limit > 0 ? "folder-open" : "folder";
       if (folderGlyph?.getAttribute("data-icon") !== desired) {
         folderGlyph?.remove();
@@ -1088,7 +1156,8 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       if (!children) {
         children = doc.createElement("ul");
         children.className = "rsi-session-list";
-        section.append(children);
+        if (branch) section.insertBefore(children, branch);
+        else section.append(children);
       }
       const list = children;
       const leading = (draftRow ? 1 : 0) + (group.activeBlank ? 1 : 0);
@@ -1156,10 +1225,16 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       for (const wrapper of visible.values()) releaseRow(wrapper);
     }
 
-    return {section, draw, releaseRows, update(next: Group, depth = 0) {
+    return {section, draw, releaseRows, update(next: Group, nested: boolean) {
       group = next;
-      if (depth > 0) section.style.setProperty("--rsi-workspace-indent", `${depth * 12}px`);
-      else section.style.removeProperty("--rsi-workspace-indent");
+      if (nested && !branch) {
+        branch = doc.createElement("div");
+        branch.className = "rsi-workspace-children";
+        section.append(branch);
+      } else if (!nested && branch) {
+        branch.remove();
+        branch = undefined;
+      }
       const {activeWorkspaceId, activeSessionId} = controller.store.getSnapshot();
       const active = key === activeWorkspaceId;
       const name = group.workspace?.name ?? t("nav.otherSessions");
@@ -1171,6 +1246,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       }
       else select.textContent = name;
       draw();
+      return branch;
     }};
   }
 
@@ -1245,7 +1321,6 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     clearFlatVirtual();
     const groups = new Map<string, Group>();
     const byId = new Map(workspaces.map(ws => [ws.id, ws]));
-    const treeDepths = groupBy === "workspace-tree" ? computeWorkspaceTreeDepths(workspaces) : undefined;
     for (const [id, workspace] of labels(workspaces)) {
       groups.set(id, {workspace, record: byId.get(id), rows:[], required:[], hasPin:false});
     }
@@ -1326,15 +1401,31 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       view.section.remove();
       sections.delete(key);
     }
-    let cursor = root.firstChild;
-    for (const [key, group] of groups) {
-      let view = sections.get(key);
-      if (!view) {
-        view = createSection(key);
-        sections.set(key, view);
+    parentOf = groupBy === "workspace-tree"
+      ? workspaceParents(workspaces.filter(ws => groups.has(ws.id)))
+      : new Map();
+    workspaceSiblings.clear();
+    for (const key of groups.keys()) {
+      const parent = parentOf.get(key) ?? "";
+      const siblings = workspaceSiblings.get(parent);
+      if (siblings) siblings.push(key);
+      else workspaceSiblings.set(parent, [key]);
+    }
+    const branches: [HTMLElement, string[]][] = [[root, workspaceSiblings.get("") ?? []]];
+    while (branches.length) {
+      const [parent, siblings] = branches.pop()!;
+      let cursor = parent.firstChild;
+      for (const key of siblings) {
+        let view = sections.get(key);
+        if (!view) {
+          view = createSection(key);
+          sections.set(key, view);
+        }
+        const nested = key ? workspaceSiblings.get(key) : undefined;
+        const branch = view.update(groups.get(key)!, !!nested);
+        cursor = place(parent, view.section, cursor);
+        if (branch && nested) branches.push([branch, nested]);
       }
-      view.update(group, treeDepths?.get(key) ?? 0);
-      cursor = place(root, view.section, cursor);
     }
     revealPage = offset => {
       if (!offset) return root.querySelector<HTMLElement>(".rsi-session-item");

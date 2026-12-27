@@ -1,0 +1,467 @@
+import type { createDockStore } from "../../kernel/dockkit.ts";
+import { t } from "../../kernel/i18n.ts";
+import type { SlotAuthorityHandle, SlotRegistry } from "../../kernel/slots.ts";
+import type { Subagent, SubagentCatalog } from "../../models/session-observations.ts";
+import { isPublished, type ConversationEntry, type SessionViewController, type WorkbenchController } from "../../models/session-store.ts";
+import { modelDisplayName, modelRouteKey, type ModelRefWire } from "../../models/setup-store.ts";
+import { createSearchableModelPicker } from "../composer/model-selection.ts";
+import { icon } from "../../primitives/icon.ts";
+import { createAttachmentRow } from "../../plugins/attachment-row.ts";
+import { createInteractionCards } from "../../plugins/interaction-cards.ts";
+import { renderSafeMarkdown } from "../../plugins/markdown.ts";
+import { formatTimestampClock } from "../../plugins/message-clock.ts";
+import { createUserText } from "../secret-mask/user-message.ts";
+import { agentBreadcrumb, renderTurnTrigger } from "./session-activity.ts";
+import { assembleConversationTurns, projectFoldedChatItems, stepSummary, turnOutcome, type FoldedChatItem } from "./process-folding.ts";
+import { renderNotice } from "./plan-view.ts";
+import { createToolDisclosure } from "./tool-output.ts";
+import { copyButton } from "./copy-button.ts";
+
+type Thumbnail = Parameters<typeof createAttachmentRow>[3];
+
+function action(doc: Document, label: string, glyph?: Parameters<typeof icon>[1]) {
+  const button = doc.createElement("button");
+  button.type = "button";
+  button.className = "rsi-btn-ghost";
+  if (glyph) {
+    button.setAttribute("aria-label", button.title = label);
+    button.append(icon(doc, glyph));
+  } else button.textContent = label;
+  return button;
+}
+
+function mountComposer(doc: Document, controller: WorkbenchController, view: SessionViewController, thumbnail: Thumbnail) {
+  const {draft} = view.store.getSnapshot();
+  const form = doc.createElement("form");
+  form.className = "rsi-child-composer";
+  const card = doc.createElement("div");
+  card.className = "rsi-child-composer-card";
+  const input = doc.createElement("textarea");
+  input.placeholder = t("composer.placeholder");
+  input.setAttribute("aria-label", t("childChat.prompt"));
+  input.rows = 1;
+  input.value = draft.text;
+  const pickerInput = doc.createElement("input");
+  pickerInput.type = "file";
+  pickerInput.multiple = true;
+  pickerInput.hidden = true;
+  function attach(files: Iterable<File>) {
+    for (const file of files) void view.attachFile(file);
+  }
+  const attachments = createAttachmentRow(view, input, undefined, thumbnail, attach);
+  const plus = action(doc, t("composer.command.file"), "add");
+  plus.className = "rsi-composer-icon rsi-child-plus";
+  plus.onclick = () => pickerInput.click();
+  pickerInput.onchange = () => {
+    if (pickerInput.files) attach(pickerInput.files);
+    pickerInput.value = "";
+    input.focus();
+  };
+  const model = action(doc, "");
+  model.classList.add("rsi-child-model-trigger");
+  const modelText = doc.createElement("span");
+  model.append(modelText, icon(doc, "chevron-down"));
+  model.setAttribute("aria-expanded", "false");
+  const cancel = action(doc, t("composer.cancel"));
+  const submit = action(doc, t("composer.send"), "arrow-up");
+  submit.type = "submit";
+  submit.className = "rsi-composer-icon rsi-send";
+  const right = doc.createElement("div");
+  right.className = "rsi-child-composer-right";
+  right.append(cancel, submit);
+  const actions = doc.createElement("div");
+  actions.className = "rsi-child-composer-bar";
+  actions.append(plus, pickerInput, model, right);
+  card.append(attachments.element, input, actions);
+  form.append(card);
+
+  let picker: ReturnType<typeof createSearchableModelPicker> | undefined;
+  function closePicker() {
+    picker?.dispose();
+    picker = undefined;
+    model.setAttribute("aria-expanded", "false");
+  }
+  function updateSubmit() {
+    const {files, uploading} = draft.media.getSnapshot();
+    submit.disabled = !!draft.submitting || !!uploading || !files.every(isPublished) ||
+      (!files.length && !draft.text.trim());
+  }
+  function render() {
+    const busy = !!draft.submitting;
+    if (busy) closePicker();
+    input.readOnly = model.disabled = plus.disabled = busy;
+    if (input.value !== draft.text) input.value = draft.text;
+    const setup = controller.setup.store.getSnapshot();
+    modelText.textContent = draft.messageModel
+      ? modelDisplayName(setup.modelDisplayNames, draft.messageModel) : t("childChat.modelShort");
+    model.title = draft.messageModel ? modelRouteKey(draft.messageModel) : t("childChat.model");
+    model.hidden = !setup.configuredModels.length;
+    cancel.hidden = !view.runningTurn;
+    updateSubmit();
+  }
+  cancel.onclick = async () => {
+    cancel.disabled = true;
+    try { await view.stop(); }
+    catch (error) { view.setError(error); }
+    finally { cancel.disabled = false; }
+  };
+  function choose(ref: ModelRefWire | null) {
+    draft.messageModel = ref;
+    closePicker();
+    render();
+    model.focus();
+  }
+  model.onclick = () => {
+    if (picker) return closePicker();
+    const setup = controller.setup;
+    const {configuredModels, latestDescription, modelDisplayNames} = setup.store.getSnapshot();
+    picker = createSearchableModelPicker({
+      doc, id: "rsi-side-model-" + view.targetSessionId,
+      describeCached: ref => setup.cachedDescription(modelRouteKey(ref)),
+      displayNameFor: ref => modelDisplayName(setup.store.getSnapshot().modelDisplayNames, ref),
+      onSelect: choose,
+    });
+    picker.update(configuredModels, draft.messageModel, latestDescription, modelDisplayNames);
+    if (draft.messageModel) {
+      const reset = action(doc, t("childChat.model"));
+      reset.onclick = () => choose(null);
+      picker.container.append(reset);
+    }
+    card.insertBefore(picker.container, actions);
+    model.setAttribute("aria-expanded", "true");
+    picker.searchInput.focus();
+    picker.reveal();
+  };
+  input.oninput = () => {
+    draft.text = input.value;
+    updateSubmit();
+  };
+  input.onpaste = event => {
+    if (event.clipboardData?.files.length) {
+      event.preventDefault();
+      attach(event.clipboardData.files);
+    }
+  };
+  form.onkeydown = event => {
+    if (event.isComposing || event.keyCode === 229) return;
+    if (event.key === "Escape" && picker) {
+      event.preventDefault();
+      event.stopPropagation();
+      closePicker();
+      model.focus();
+    } else if (event.target === input && event.key === "Enter" && !event.shiftKey &&
+      (event.ctrlKey || event.metaKey || controller.preferences.store.getSnapshot().web.submit_key === "enter")) {
+      event.preventDefault();
+      if (!submit.disabled) form.requestSubmit();
+    }
+  };
+  form.onsubmit = event => {
+    event.preventDefault();
+    if (submit.disabled || !form.isConnected) return;
+    input.focus();
+    void view.send().finally(render);
+    render();
+  };
+  const unwatchMedia = draft.media.subscribe(() => { attachments.update(); updateSubmit(); });
+  const unwatchSetup = controller.setup.store.subscribe(render);
+  render();
+  return {form, render, dispose() {
+    unwatchMedia();
+    unwatchSetup();
+    closePicker();
+    form.remove();
+  }};
+}
+
+function mountHistory(
+  host: HTMLElement, controller: WorkbenchController, view: SessionViewController, slots: SlotRegistry,
+  owner: SlotAuthorityHandle | undefined, quote: (text: string) => void, thumbnail: Thumbnail,
+  trail?: HTMLElement,
+) {
+  const doc = host.ownerDocument;
+  const copy = (text: string) => controller.desktopBridge?.copyText(text) ?? navigator.clipboard.writeText(text);
+  const region = doc.createElement("section");
+  region.className = "rsi-child-chat";
+  region.dataset.sidebarChat = view.targetSessionId;
+  region.setAttribute("aria-label", t("childChat.title"));
+  const earlier = action(doc, t("history.earlier"));
+  earlier.className = "rsi-btn";
+  earlier.onclick = () => void view.loadEarlierHistory();
+  const refresh = action(doc, t("tasks.refresh"), "refresh-sm");
+  refresh.onclick = () => void view.refresh();
+  const header = doc.createElement("div");
+  header.className = "rsi-child-history-actions";
+  if (trail) header.append(trail);
+  header.append(earlier, refresh);
+  const body = doc.createElement("div");
+  body.className = "rsi-child-history";
+  const scroll = doc.createElement("ol");
+  scroll.setAttribute("role", "list");
+  const live = doc.createElement("div");
+  live.className = "rsi-child-live";
+  const notice = doc.createElement("p");
+  notice.setAttribute("role", "status");
+  const interactions = doc.createElement("div");
+  interactions.className = "rsi-side-interactions";
+  interactions.hidden = true;
+  const cards = createInteractionCards(interactions, view, slots);
+  const readOnly = doc.createElement("div");
+  readOnly.className = "rsi-subagent-readonly";
+  readOnly.textContent = t("childChat.readOnly");
+  region.append(header, body, notice, interactions, readOnly);
+  host.append(region);
+  const {render: renderUser, conceal} = createUserText();
+  const props = (valid: () => boolean) => {
+    conceal();
+    return {
+      childSessionId: view.targetSessionId,
+      placeHistory(element: HTMLElement) { if (valid()) element.append(scroll, live); },
+    };
+  };
+  const focusOnRemoval = () => refresh.focus({preventScroll:true});
+  const mountFallback = (element: HTMLElement) =>
+    slots.mountFactory("conversation.content", element, props, {focusOnRemoval});
+  const outlet = owner?.mountOutlet(body, {
+    props, mountFallback, onSelection(_layer, restore) { if (restore) focusOnRemoval(); },
+  });
+  const release = outlet ? () => outlet.dispose() : mountFallback(body);
+  const disclosures = new Map<string, number | boolean>();
+  const tools = new Map<HTMLElement, ReturnType<typeof createToolDisclosure>>();
+  let composer: ReturnType<typeof mountComposer> | undefined;
+  let previous: ReturnType<typeof view.store.getSnapshot> | undefined;
+  let rows = new Map<string, {entry?:ConversationEntry; row: HTMLElement}>();
+
+  function rowFor(entry: ConversationEntry, reasoning = false) {
+    const row = doc.createElement("li");
+    if (entry.notice?.kind === "context") row.append(renderTurnTrigger(doc, entry));
+    else if (entry.notice) renderNotice(row, entry);
+    else if (entry.role === "tool") {
+      const tool = createToolDisclosure(doc, entry);
+      row.append(tool.element);
+      tool.setMounted(true);
+      tools.set(row, tool);
+    } else {
+      row.className = "rsi-entry-" + entry.role;
+      row.setAttribute("aria-label", t("trajectory." + entry.role));
+      if (reasoning && entry.reasoning) {
+        const text = doc.createElement("div");
+        text.className = "rsi-entry-reasoning";
+        renderSafeMarkdown(text, entry.reasoning);
+        row.append(text);
+      }
+      const content = doc.createElement("div");
+      content.className = "rsi-entry-body";
+      if (entry.role === "user") renderUser(content, entry.text);
+      else renderSafeMarkdown(content, entry.text);
+      row.append(content);
+      for (const file of entry.files ?? []) {
+        row.append(thumbnail(file, "rsi-attachment-thumb") ?? file.name);
+      }
+      if (!entry.text) return row;
+      const actions = doc.createElement("div");
+      actions.className = "rsi-entry-actions";
+      actions.append(copyButton(doc, "message", () => entry.text, copy));
+      if (entry.role === "assistant") {
+        const button = action(doc, t("childChat.quote"), "share");
+        button.classList.add("rsi-msg-action", "rsi-quote-answer");
+        button.onclick = () => { if (button.isConnected) quote(entry.text); };
+        actions.append(button);
+        const tokens = entry.turnId && view.usage.result(entry.turnId)?.tokens;
+        if (tokens) {
+          const count = (tokens.input_tokens ?? 0) + (tokens.output_tokens ?? 0);
+          const usage = doc.createElement("span");
+          usage.className = "rsi-composer-stat rsi-child-turn-usage";
+          usage.append(icon(doc, "tokens"), t("stats.tokens", {count}));
+          actions.append(usage);
+        }
+      }
+      const stamp = formatTimestampClock(entry.timestampMs);
+      if (stamp) {
+        const time = doc.createElement("time");
+        time.dateTime = stamp.dateTime;
+        time.textContent = stamp.label;
+        actions.append(time);
+      }
+      row.append(actions);
+    }
+    return row;
+  }
+
+  function fold(item: Extract<FoldedChatItem, {kind:"turn-fold" | "tool-fold"}>, old?:HTMLElement) {
+    const row = old ?? doc.createElement("li");
+    row.className = "rsi-child-fold-item";
+    const turn = item.kind === "turn-fold" ? item : undefined;
+    const key = turn?.turnKey ?? item.key;
+    const limit = item.kind === "tool-fold" ? item.limit : undefined;
+    if (!old) {
+      const container = doc.createElement("div");
+      container.className = "rsi-turn-fold";
+      const button = action(doc, "");
+      button.className = "rsi-turn-fold-toggle";
+      const label = doc.createElement("span");
+      label.className = "rsi-turn-fold-label";
+      const chevron = icon(doc, "chevron-down");
+      chevron.classList.add("rsi-turn-fold-chevron");
+      button.append(label, chevron);
+      container.append(button);
+      row.append(container);
+    }
+    const outcome = turn?.turnId ? turnOutcome(view.usage.result(turn.turnId)) : undefined;
+    const button = row.querySelector("button")!;
+    button.firstElementChild!.textContent = item.kind === "turn-fold" ? outcome ?? stepSummary(item)
+      : t(limit ? "tool.showMore" : item.count === 1 ? "tool.oneSubcall" : "tool.subcalls", {count:item.count});
+    if (!limit) button.setAttribute("aria-expanded", String(item.expanded));
+    button.onclick = () => {
+      disclosures.set(key, limit ? limit * 2 : !item.expanded);
+      renderHistory();
+    };
+    return row;
+  }
+  function renderHistory() {
+    const {entries, inheritedEntries, activeSessionRunning} = view.store.getSnapshot();
+    const pref = controller.preferences.displayStore.getSnapshot();
+    const turns = assembleConversationTurns(entries, previous?.entries, false, false);
+    const projection = projectFoldedChatItems(turns, {
+      viewMode:pref.transcript_view, collapseTiming:pref.collapse_timing, foldedReplies:pref.folded_replies,
+    }, disclosures, {lastTurnRunning:activeSessionRunning});
+    const next: typeof rows = new Map();
+    let before = scroll.firstElementChild;
+    function insert(key:string, row:HTMLElement, entry?:ConversationEntry) {
+      if (row === before) before = row.nextElementSibling;
+      else scroll.insertBefore(row, before);
+      next.set(key, {row,entry});
+    }
+    function message(entry:ConversationEntry, reasoning = false) {
+      if (entry.notice?.kind === "system_prompt" || (entry.notice?.kind === "context" &&
+        entry.notice.source !== "agent" && entry.notice.source !== "completion")) return;
+      const key = reasoning && entry.reasoning ? "reason:" + entry.id : entry.id;
+      const old = rows.get(key);
+      insert(key, old?.entry === entry ? old.row : rowFor(entry, reasoning), entry);
+    }
+    for (const entry of inheritedEntries) message(entry);
+    for (const item of projection) {
+      if (item.kind === "entry") message(item.entry, item.showReasoning);
+      else if (item.kind === "turn-trigger") message(item.entry);
+      else if (item.kind === "turn-fold" || item.kind === "tool-fold") insert(item.key, fold(item, rows.get(item.key)?.row));
+    }
+    for (const [key,{row}] of rows) if (next.get(key)?.row !== row) {
+      conceal(row);
+      tools.get(row)?.setMounted(false);
+      tools.delete(row);
+      row.remove();
+    }
+    rows = next;
+  }
+  function render() {
+    const snap = view.store.getSnapshot();
+    const {historyLoaded, loadingEarlierHistory, entries, liveEntries, lastError} = snap;
+    const changed = entries !== previous?.entries || snap.inheritedEntries !== previous.inheritedEntries ||
+      snap.activeSessionRunning !== previous.activeSessionRunning;
+    const stick = !previous?.historyLoaded || (!previous.loadingEarlierHistory && body.scrollHeight - body.scrollTop <= body.clientHeight + 4);
+    if (changed) renderHistory();
+    if (liveEntries !== previous?.liveEntries) {
+      live.textContent = liveEntries.length > 1 ? liveEntries.map(entry => entry.text || entry.reasoning).join("\n")
+        : liveEntries[0]?.text || liveEntries[0]?.reasoning || "";
+    }
+    if (snap.approvals !== previous?.approvals || snap.questions !== previous.questions) cards.render();
+    if (changed || lastError !== previous?.lastError || loadingEarlierHistory !== previous?.loadingEarlierHistory) {
+      earlier.hidden = snap.earlierHistoryBefore === null;
+      earlier.disabled = loadingEarlierHistory;
+      refresh.disabled = !historyLoaded && !lastError;
+      header.hidden = !!trail && earlier.hidden && !lastError && !trail.childElementCount;
+      readOnly.hidden = !historyLoaded || view.writable;
+      if (view.writable) {
+        if (!composer) {
+          composer = mountComposer(doc, controller, view, thumbnail);
+          region.append(composer.form);
+        } else composer.render();
+      } else {
+        composer?.dispose();
+        composer = undefined;
+      }
+    }
+    const message = lastError ?? (historyLoaded && !rows.size && !liveEntries.length ? t("childChat.empty") : "");
+    if (notice.textContent !== message) notice.textContent = message;
+    notice.hidden = !message;
+    if (stick) body.scrollTop = body.scrollHeight;
+    previous = snap;
+  }
+  const unsubscribe = view.store.subscribe(render);
+  const unsubscribeDisplay = controller.preferences.displayStore.subscribe(renderHistory);
+  const unsubscribeOwner = controller.hostOwner.subscribe(() => cards.render(true));
+  render();
+  return () => {
+    unsubscribe();
+    unsubscribeDisplay();
+    unsubscribeOwner();
+    composer?.dispose();
+    cards.dispose();
+    for (const tool of tools.values()) tool.setMounted(false);
+    conceal();
+    release();
+    region.remove();
+  };
+}
+
+export function createSideChat(
+  controller: WorkbenchController, slots: SlotRegistry, dock: ReturnType<typeof createDockStore>,
+  owner: SlotAuthorityHandle | undefined, quote: (text: string) => void, thumbnail: Thumbnail,
+) {
+  const records = new Map<string, {view: SessionViewController; agent?: Subagent; tree?: SubagentCatalog["byParent"]}>();
+  const retained = new Set<string>();
+  function open(
+    parent: string | undefined, target: string | Subagent, label: string, tree?: SubagentCatalog["byParent"],
+    options?: { split?: boolean },
+  ) {
+    if (parent && controller.store.getSnapshot().activeSessionId !== parent) return;
+    const agent = typeof target === "string" ? undefined : target;
+    const id = typeof target === "string" ? target : target.sessionId;
+    if (!records.has(id)) records.set(id, {view:controller.openSessionView(parent,target), agent, tree});
+    dock.openChatTab({id, parentId:parent, title:label, readOnly:agent && !agent.continuable}, options);
+  }
+  function openSession(id:string, label:string, options?:{split?:boolean}) {
+    open(undefined, id, label, undefined, options);
+  }
+  function release(id:string) {
+    retained.delete(id);
+    records.get(id)?.view.dispose();
+    records.delete(id);
+  }
+  function close(id?: string) {
+    if (id) {
+      release(id);
+      dock.closeChatTabs(item => item.id === id);
+    } else {
+      for (const {view} of records.values()) view.dispose();
+      records.clear();
+      retained.clear();
+      dock.closeChatTabs();
+    }
+  }
+  function mountPane(host: HTMLElement, id: string) {
+    retained.delete(id);
+    const primary = controller.store.getSnapshot().activeSessionId;
+    if (!records.has(id)) {
+      const tab = dock.store.getSnapshot().chatTabs.find(item => item.id === id);
+      if (!tab) return () => {};
+      records.set(id, {view: controller.openSessionView(tab.parentId, id)});
+    }
+    const {view,agent,tree} = records.get(id)!;
+    const trail = agent && tree ? agentBreadcrumb(host.ownerDocument, {agent,tree,root:view.parentSessionId!}, () => close(id), sibling => {
+      if (sibling.sessionId === id) return;
+      close(id);
+      open(view.parentSessionId, sibling, sibling.taskName || sibling.sessionId, tree);
+    }) : undefined;
+    const stop = mountHistory(host, controller, view, slots, owner, quote, thumbnail, trail);
+    return () => {
+      stop();
+      if (records.get(id)?.view !== view) return;
+      if (primary === controller.store.getSnapshot().activeSessionId) release(id);
+      else {
+        retained.add(id);
+        if (retained.size > 6) release(retained.values().next().value!);
+      }
+    };
+  }
+  return {open, openSession, close, mountPane, release};
+}

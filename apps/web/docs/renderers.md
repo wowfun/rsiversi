@@ -263,9 +263,9 @@ and enforce the complete client composition contract:
   presents the read-only list. Its fallback uses `conversation.content`.
   Both receive `childSessionId` and `placeHistory(element)` to place the
   one native list within the presentation. Authorization, paging, status
-  and Refresh stay with the parent. The renderer has no write or paging
+  and Refresh stay with the target view. The renderer has no write or paging
   capability. Replacement reuses the same list and conceals revealed
-  ranges. Failed refresh, closure and parent changes retire the presentation.
+  ranges. Failed refresh and closure retire the presentation.
 - The Session panel owns two Session lists, `conversation.session.panel.environment.row`
   and `conversation.session.panel.section`. Both receive `presentation`
   (`docked` or `overlay`) and `dismissOverlay`, which only closes the overlay
@@ -755,7 +755,14 @@ and enforce the complete client composition contract:
     or non-collapsed `Selection` endpoints, and supports `ArrowUp`/`ArrowDown`
     focus traversal.
   - `dockkit.ts` owns the multi-tab, split (up to two panes, ratio 0.2–0.8),
-    floating and fullscreen layouts, preview cancellation and the two-entry
+    independent per-tab floats and fullscreen layouts. A foreground open
+    selects a target. Background opens either defer rendering until selected
+    or eagerly mount without moving focus. The grid positions existing tab
+    hosts in place across layout changes. Keep at most six hidden mounts in
+    recency order. Superseded contributions, closed tabs and invalidated
+    targets release their resources immediately. Geometry history refers
+    only to live tabs and never reopens a closed target. The same kernel
+    owns preview cancellation and the two-entry
     Files cache. The [Session Files reader](../../../crates/rsi/session-files/README.md)
     bounds file bytes before transfer. A Files pane retains at most 16 MiB per
     entry. The pane alone decides recency and eviction. It holds the small
@@ -769,7 +776,10 @@ and enforce the complete client composition contract:
     and `placeContent(element)` to position the native controls, rows
     or toggle glyph. Keep the controls within that factory's host. The
     Files pane owns search, prompts, selection, the toggle button,
-    directory observations and mutations. A replacement can wrap the
+    directory observations and mutations. Mounted navigators for the same
+    Session and byte path share the current directory pages, invalidation
+    stream and any pending read. The final consumer cancels the stream,
+    aborts the read and releases those pages. A replacement can wrap the
     same nodes without fetching or rebuilding a directory. Mount
     `sidebar.right.tab.files.actions` only while the navigator is visible.
     Its `absolutePath` is the current local workspace root or null.
@@ -805,6 +815,11 @@ and enforce the complete client composition contract:
     child `<iframe>`, and creates an opaque `sandbox="allow-scripts"` iframe on
     first HTML preview (`.html` / `.htm`), overlapping the read with loading
     `/preview-local.html`.
+    The Files tab owns navigation. Each document tab owns its viewer and
+    lazily reveals a resizable navigator. Session Files reads carry the
+    target's location and byte-exact path. Use the authenticated Session
+    file URL for a browser download and the native file reference for
+    Desktop staging. Never persist a file body, title or path in the dock.
     A file opens on activation. A pointer press alone starts neither a
     preview read nor a watch. The navigator, Chat and comparison actions
     share the pending read and the displayed, watched preview for the
@@ -821,7 +836,7 @@ and enforce the complete client composition contract:
     frame stays laid out, invisible and outside pointer and keyboard
     interaction. Closing resets the viewer, releasing per-document listeners, observers,
     workers, highlights and Blob URLs. Leaving HTML resets the opaque frame
-    in place, discarding the sanitized ShadowRoot and any Blob URLs without
+    in place, retiring the sandboxed child document and any Blob URLs without
     tearing down the shared frame.
     Preview controls and text follow the workbench color scheme while open,
     including explicit overrides of the system preference. The text canvas
@@ -853,27 +868,39 @@ and enforce the complete client composition contract:
     coalesced selectable text layers, virtualized
     spreadsheets that keep the mounted cells while scrolling within the same
     row and column window, paginated OOXML, progressive viewport-first
-    `content-visibility: auto` chunked Markdown (`32` eager blocks) +
-    Frontmatter, sandboxed HTML, zoomed/panned `<img>` Blob URLs, and
+    `content-visibility: auto` chunked GitHub-flavored Markdown (`32` eager blocks),
+    sandboxed HTML, zoomed/panned `<img>` Blob URLs, and
     syntax-highlighted source. Keep the original text selectable, with
     one text node per unseen chunk. Expand a chunk's lines and syntax when
     near the viewport or when revealing a line or match. Cancel its observer
     and release highlights on mode or document changes. The viewer also
-    supports Unified/Split diffs. Revoke all `Blob` URLs when resetting
+    uses the shared Markdown grammar with inline HTML represented as text.
+    The YAML syntax tree supplies frontmatter fields. Collections and aliases
+    keep their original spelling without resolving references. Invalid mappings
+    stay visible as verbatim YAML. The source viewer
+    uses a shared nine-category tokenizer with line state across chunks
+    and CSS Custom Highlight ranges owned by each mounted viewer. Find
+    handles case-sensitive, whole-word and regex options. It stores 10,001
+    offset pairs in a Uint32Array, steps beyond the prefix on demand and
+    labels larger sets 10,000+. Unified and split diffs
+    share inner-line comparison and synchronize column scrolling. Revoke all `Blob` URLs when resetting
     or retiring a document and on `pagehide`.
     The viewer passes the exact image byte view directly to the Blob constructor.
     Image zoom uses intrinsic width and a scrollable, non-shrinking surface.
     A fixed-width percentage keeps the zoom buttons in place across steps.
     The stage captures a single drag pointer until release or cancellation.
     Reset retires the image and its resize observer. Touch uses native scrolling.
-  - HTML opens in Static Safe mode. DOMPurify produces the display tree
-    directly inside the opaque preview document. Styles and data images may
-    render. Active content, nested documents, navigation targets and metadata
-    directives are excluded before mounting. Preview is an explicit choice
-    within the same network-isolated sandbox. Preview mounts styles and body
-    contents once in document order, including local stylesheets collected
-    by the [owning pane](runtime.md). Source shows the original text and
-    directly referenced classic scripts. Scripts remain inert in every mode.
+  - Child frames have no native bridge authority. The parent verifies
+    the source window and allows only UI navigation chords.
+    HTML opens in Static Safe mode. Inside the opaque preview frame a fresh
+    child iframe uses an empty sandbox, a no-script CSP and DOMPurify.
+    Styles and data images may render. Preview is an explicit choice which
+    replaces that child with an opaque `sandbox="allow-scripts"` document.
+    It can run inline code and classic scripts collected alongside local
+    stylesheets by the [owning pane](runtime.md). Neither child receives
+    native bindings, network, form, worker, popup or navigation permissions.
+    Changing mode discards the previous child. Source shows the original text
+    and directly referenced scripts and stylesheets.
     The opaque document receives the finite assets with the original file.
     It cannot request files. Markdown images use local Blob URLs released
     with that document. No viewer follows nested CSS or module imports.
@@ -892,7 +919,9 @@ and enforce the complete client composition contract:
   - Ignore application strings (OSC, DCS, APC, PM and SOS) through their
     terminator or cancellation even when split across writes. No string
     content becomes visible text or terminal input. The [Host output
-    filter](../../../crates/rsi-pty/README.md) owns the byte limit.
+    filter](../../../crates/rsi-pty/README.md) owns the byte limit and
+    publishes only typed title and RGB overrides. Reset colors return
+    to the current theme. Each terminal has independent overrides.
   - For a standard cursor position query (CSI 6 n), the parser reports the
     one-based row and column at that byte, before subsequent output moves
     the cursor. Replies contain only the generated position report. The

@@ -1,3 +1,4 @@
+import type { DirectoryListing } from "./directory-listing.ts";
 import type { PermissionPolicy } from "./setup-store.ts";
 import { t } from "../kernel/i18n.ts";
 import { createStore } from "../kernel/store.ts";
@@ -29,6 +30,7 @@ export type McpSummary = {
 
 export interface Job {
   id: string;
+  description?: string;
   origin: string | null;
   name: string;
   status: "running" | "stopping" | "completed" | "failed" | "outcome_unknown" | "cancelled";
@@ -193,7 +195,7 @@ export function observeSession(controller: WorkbenchController, target: string) 
       );
     } catch (error) { failed(error instanceof Error ? error.message : String(error)); }
   }
-  return {target, jobs, preset, plan, goal, team, todos, permission, owner, requestOwner, retry: connect, dispose: disconnect,
+  return {target, directories:new Map<string,DirectoryListing>(), jobs, preset, plan, goal, team, todos, permission, owner, requestOwner, retry: connect, dispose: disconnect,
     setScope(next: Scope) {
       if (next === scope) return;
       scope = next;

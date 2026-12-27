@@ -35,7 +35,7 @@ import {
   type DraftKind,
   type RenameTarget,
 } from "./navigation.ts";
-import { createStore } from "../kernel/store.ts";
+import { createStore, type ReadableStore } from "../kernel/store.ts";
 import { t } from "../kernel/i18n.ts";
 import { AttachmentRefused, publishFileAttachment, type PublishedFileRef } from "../kernel/streaming-upload.ts";
 import {
@@ -57,7 +57,7 @@ import {
   type ModelRefWire,
   type PermissionMode,
 } from "./setup-store.ts";
-import type { Vt100Screen } from "../features/terminal/vt100.ts";
+import type { Vt100Screen, TerminalAppearance } from "../features/terminal/vt100.ts";
 
 let vt100ModulePromise: Promise<typeof import("../features/terminal/terminal-pane.ts")> | undefined;
 function loadVt100Module() {
@@ -85,6 +85,8 @@ type CreatedConversation = {
 
 interface WorkspaceRecord {
   id: string;
+  extra_paths?: string[];
+  environment_revision: number;
   name?: string | null;
   coordinates: WorkspaceCoordinates;
 }
@@ -107,13 +109,28 @@ function workspaceItem(record: WorkspaceRecord): WorkspaceItem {
   const { path, location } = record.coordinates;
   return {
     id: record.id, name: record.name ?? (pathLeaf(path) || directoryLabel(path).name),
-    path, location,
+    path, location, extraPaths: record.extra_paths ?? [], environmentRevision: record.environment_revision,
   };
 }
 
 export interface WorkspaceItem extends WorkspaceCoordinates {
   id: string;
   name: string;
+  extraPaths: string[];
+  environmentRevision: number;
+}
+
+function orderedWorkspaces(workspaces: WorkspaceItem[], ids: readonly string[]): WorkspaceItem[] {
+  const byId = new Map(workspaces.map(item => [item.id, item]));
+  const ordered: WorkspaceItem[] = [];
+  for (const id of ids) {
+    const item = byId.get(id);
+    if (item) {
+      ordered.push(item);
+      byId.delete(id);
+    }
+  }
+  return ordered.concat([...byId.values()]);
 }
 
 function emptyWorkspacePlugins(workspace?: WorkspaceItem) {
@@ -352,7 +369,7 @@ export interface RecordedToolResult {
   raw: {text:string; more:boolean};
 }
 
-type ContextSource = "command" | "program" | "application" | "continuation" | "agent" | "completion"
+type ContextSource = "command" | "application" | "continuation" | "agent" | "completion"
   | "agent_instructions" | "skill_catalog" | "user_skill_invocation" | "runtime_context" | "plugin_context" | "step_inputs";
 
 export type ConversationNotice =
@@ -437,6 +454,7 @@ export interface PendingQuestionPrompt {
 }
 
 export interface PendingQuestionItem {
+  session_id: string;
   deadline_ms: number | null;
   id: string;
   turn_id: string;
@@ -696,23 +714,19 @@ function extractAgentToolMeta(name: string, args: unknown): ToolIntentMeta | und
     return typeof v === "string" && v.trim() ? v.trim() : undefined;
   };
   switch (name) {
-    case "spawn_agent": {
+    case "subagent":
+    case "subagent_fork": {
       const taskName = str("task_name");
       const message = str("message");
       return taskName || message ? { taskName, message } : undefined;
     }
-    case "send_message":
-    case "followup_task": {
+    case "send_message": {
       const target = str("target");
       const message = str("message");
       return target || message ? { target, message } : undefined;
     }
     case "interrupt_agent": {
       const target = str("target");
-      return target ? { target } : undefined;
-    }
-    case "read_agent_result": {
-      const target = str("child_session_id");
       return target ? { target } : undefined;
     }
     case "bash":
@@ -1008,17 +1022,10 @@ interface AttachmentPreview {
   drafts?: Set<PublishedFileRef>;
 }
 
-interface ChildReply {
-  text: string;
-  model: ModelRefWire | null;
-  retry: UncertainSubmission | null;
-  error: string | null;
-  sending?: Promise<boolean>;
-}
-
 const inactiveDraftReminder = 64;
 
 class ComposerDraft {
+  messageModel: ModelRefWire | null = null;
   text = "";
   quotes: string[] = [];
   preset: Pick<AgentPresetRow, "id" | "name" | "source"> | null = null;
@@ -1104,6 +1111,605 @@ interface HistoryPageSnapshot {
   before: number | null;
 }
 
+async function readHistoryPage(
+  mux: MuxClient,
+  sessionId: string,
+  before: number | null,
+  includeCoordinates = false,
+  signal?: AbortSignal,
+  options?: {limit:number; includeInherited:boolean},
+): Promise<HistoryPageSnapshot> {
+  type Reply = {
+    target: string;
+    coordinates?: WorkspaceCoordinates;
+    has_inherited?: boolean;
+    body: {
+      entries: HistoryEntryWire[];
+      last_settled_seq?: number;
+      turn_usage?: TurnUsagePage;
+      is_root: boolean;
+      unmatched_tool_intents?: HistoryPageSnapshot["unmatchedToolIntents"];
+      pending?: QueueSlot[];
+      inbox_paused?: boolean;
+      running?: boolean;
+      last_terminal_turn?: string;
+      durable_seq: number;
+      durable_control_seq: number;
+      next_before_seq?: number;
+    };
+  };
+  const reply = await mux.call<Reply>(
+    `/api/v2/${SESSION_API}/session/conversation-history/14/read`,
+    {
+      target: sessionId,
+      input: {
+        before,
+        limit: options?.limit ?? (before === null ? 32 : 128),
+        include_inherited: options?.includeInherited ?? true,
+        ...(includeCoordinates && { include_coordinates: true }),
+      },
+    },
+    signal,
+  );
+  if (reply.target !== sessionId) {
+    throw new Error("Session history target mismatch");
+  }
+  const {
+    entries,
+    last_settled_seq = 0,
+    unmatched_tool_intents = [],
+    running = false,
+    last_terminal_turn,
+    durable_seq,
+    durable_control_seq,
+    next_before_seq: nextCursor = null,
+  } = reply.body;
+  if (
+    !Array.isArray(entries) ||
+    !Number.isSafeInteger(durable_seq) ||
+    durable_seq < 0 ||
+    !Number.isSafeInteger(last_settled_seq) || last_settled_seq < 0 || last_settled_seq > durable_seq ||
+    !Number.isSafeInteger(durable_control_seq) ||
+    durable_control_seq < 0 ||
+    (nextCursor !== null &&
+      (!Number.isSafeInteger(nextCursor) ||
+        nextCursor <= 0 ||
+        (before !== null && nextCursor >= before)))
+  ) {
+    throw new Error("Invalid session history page");
+  }
+  return {
+    coordinates: reply.coordinates,
+    entries,
+    turnUsage: reply.body.turn_usage,
+    isRoot: reply.body.is_root === true,
+    lastSettledSeq: last_settled_seq,
+    unmatchedToolIntents: Array.isArray(unmatched_tool_intents) ? unmatched_tool_intents : [],
+    queue: restoredQueue(reply.body.pending, reply.body.inbox_paused ? durable_control_seq : undefined),
+    running: Boolean(running),
+    lastTerminalTurn: typeof last_terminal_turn === "string" ? last_terminal_turn : undefined,
+    durableSeq: durable_seq,
+    durableControlSeq: durable_control_seq,
+    hasInherited: reply.has_inherited === true,
+    before: nextCursor,
+  };
+}
+
+type SessionViewState = Pick<WorkbenchModelState,
+  "activeSessionId" | "draft" | "queue" | "entries" | "liveEntries" | "historyLoaded" | "lastTerminalTurn" |
+  "activeSessionRunning" | "completedThrough" | "earlierHistoryBefore" | "inheritedEntries" |
+  "loadingEarlierHistory" | "approvals" | "questions" | "lastError">;
+
+interface SessionViewStore extends ReadableStore<SessionViewState> {
+  setState(update:<S extends SessionViewState>(state:S) => S):void;
+}
+
+interface PrimaryEvents {
+  published(): Pick<WorkbenchModelState, "activeSummary" | "sessions"> | undefined;
+  workspaceChange(turn:string):void;
+  surfaces():void;
+  terminal(failure?:string):void;
+}
+
+/** A view never follows changes to the workbench's main selection. */
+export class SessionViewController {
+  readonly targetSessionId:string;
+  readonly parentSessionId?:string;
+  readonly store: SessionViewStore;
+  readonly usage:TurnUsageWindow;
+  readonly #owner:WorkbenchController;
+  readonly #pendingTools:PendingTools = new Map();
+  #scope = new AbortController();
+  #stopInteractions?: () => void;
+  #stopModel?: () => void;
+  #stopObservation?: () => void;
+  #liveFrame?: number;
+  #liveDirty = false;
+  #durableTurnRunning = false;
+  #interactionRead = 0;
+  #disposed = false;
+  #writable = false;
+  #attaching = false;
+  onDispose?: () => void;
+  isRoot = false;
+  commandRevision:CommandRevisionWire | null = null;
+  factSeq = 0;
+  runningTurn?:string;
+
+  constructor(owner:WorkbenchController, target:string, store: SessionViewStore, usage:TurnUsageWindow, parent?:string) {
+    this.#owner = owner;
+    this.targetSessionId = target;
+    this.parentSessionId = parent;
+    this.store = store;
+    this.usage = usage;
+  }
+
+  get signal() { return this.#scope.signal; }
+  get observing() { return !!this.#stopObservation; }
+  get writable() { return this.#writable && !this.signal.aborted; }
+  get mux() { return this.#owner.mux; }
+  get hostOwner() { return this.#owner.hostOwner; }
+  get questionDrafts() { return this.#owner.questionDrafts; }
+  requestHostOwner(target:string) { this.#owner.requestHostOwner(target); }
+
+  observeRevision(revision:CommandRevisionWire) {
+    this.commandRevision = laterRevision(this.commandRevision, revision);
+  }
+
+  acceptPage(page:HistoryPageSnapshot, running = page.running) {
+    this.usage.include(page.turnUsage);
+    this.isRoot = page.isRoot;
+    this.factSeq = page.durableSeq;
+    this.#durableTurnRunning = running;
+    this.runningTurn = running ? page.entries.findLast(row => row.turn_id)?.turn_id : undefined;
+    if (page.durableControlSeq) this.observeRevision({kind:"durable",control_seq:page.durableControlSeq});
+    for (const intent of page.unmatchedToolIntents) rememberTool(this.#pendingTools, intent);
+  }
+
+  async refresh(inspected?:Subagent) {
+    if (this.#disposed) return;
+    if (this.signal.aborted || this.#attaching || this.store.getSnapshot().historyLoaded) {
+      this.disconnect();
+      this.#scope = new AbortController();
+    }
+    this.#attaching = true;
+    const {signal, targetSessionId:id, parentSessionId:parent} = this;
+    try {
+      const continuable = parent ? inspected?.continuable ?? await this.#owner.descendantCanContinue(parent,id,signal) : false;
+      if (signal.aborted) return;
+      const page = await readHistoryPage(this.mux,id,null,false,signal,{limit:32,includeInherited:!parent});
+      if (signal.aborted) return;
+      if (page.isRoot !== !parent) throw Error(t("childChat.outsideTree"));
+      this.#writable = page.isRoot || continuable;
+      this.acceptPage(page);
+      this.store.setState(s => ({...s, historyLoaded:true, entries:transcript(page.entries.map(historyEntry)),
+        queue:page.queue, activeSessionRunning:page.running, lastTerminalTurn:page.lastTerminalTurn,
+        earlierHistoryBefore:page.before ?? (page.hasInherited ? {interval:0,before:null} : null),
+        lastError:s.draft.error}));
+      if (signal.aborted) return;
+      if (this.mux.connected) this.follow(page);
+      else await this.refreshInteractions();
+    } catch (error) {
+      if (!signal.aborted) this.store.setState(s => ({...s,lastError:sessionErrorMessage(error)}));
+    } finally {
+      if (!signal.aborted) this.#attaching = false;
+    }
+  }
+
+  follow(page:HistoryPageSnapshot, primary?:PrimaryEvents) {
+    const {targetSessionId:target, signal} = this;
+    const liveDecoder = new ModelLiveDecoder();
+    const {durableSeq, durableControlSeq} = page;
+    let readInteractionLists = false;
+    const resumeWithLists = () => {
+      if (signal.aborted || !this.mux.connected) return;
+      readInteractionLists = true;
+      void this.refreshInteractions();
+    };
+    this.#stopInteractions = this.mux.subscribe<{
+      target:string; body: {approvals: Waiting<PendingApprovalItem>[]; questions: Waiting<PendingQuestionItem>[]};
+    }>(
+      `/api/v2/${SESSION_API}/session/interactions/3/stream`, { target, input: null },
+      {
+        onItem: ({target:reply,body}) => {
+          if (signal.aborted) return;
+          if (reply !== target || body.questions.some(q => q.request.session_id !== target)) {
+            throw Error("Interaction target mismatch");
+          }
+          const approvals = pending<PendingApprovalItem>(body.approvals);
+          const questions = pending<PendingQuestionItem>(body.questions);
+          this.questionDrafts.reconcile(target, questions);
+          this.store.setState(s => !s.approvals.length && !s.questions.length && !approvals.length && !questions.length
+            ? s : {...s, approvals, questions});
+        },
+        onError: err => { if (err.kind !== "disconnected") resumeWithLists(); },
+        onEnd: resumeWithLists,
+      },
+    );
+    const reconciler = new LiveTurnReconciler(page.lastSettledSeq);
+    const flushLiveEntries = () => {
+      if (signal.aborted) return;
+      this.#liveFrame = undefined;
+      this.#liveDirty = false;
+      const liveEntries = reconciler.visibleLiveMessages();
+      this.store.setState(s => ({
+        ...s, liveEntries,
+        activeSessionRunning: this.#durableTurnRunning || liveEntries.length > 0,
+      }));
+    };
+    this.#stopModel = this.mux.subscribe<{ target: unknown; body: ModelLivePage }>(
+      `/api/v2/${SESSION_API}/session/model-observe/6/stream`,
+      { target, input: null },
+      {
+        onItem: ({target: reply, body}, binary) => {
+          if (signal.aborted) return;
+          if (reply !== target || body.session_id !== target) throw Error("Model stream target mismatch");
+          if (binary.length) throw Error("Unexpected binary model data");
+          if (body.purpose === "context_compaction") return;
+          const snapshot = liveDecoder.push(body);
+          const prevLive = this.store.getSnapshot().liveEntries;
+          if (snapshot && reconciler.applyLiveSnapshot(snapshot, this.factSeq)) {
+            const firstVisibleContent =
+              (snapshot.content.text.length > 0 || snapshot.content.reasoning.length > 0) &&
+              !prevLive.some(item => item.id === snapshot.id && (item.text.length > 0 || Boolean(item.reasoning)));
+            if (typeof window === "undefined") {
+              flushLiveEntries();
+            } else if (this.#liveFrame === undefined || firstVisibleContent) {
+              if (this.#liveFrame !== undefined) {
+                window.cancelAnimationFrame(this.#liveFrame);
+              }
+              flushLiveEntries();
+              this.#liveFrame = window.requestAnimationFrame(() => {
+                this.#liveFrame = undefined;
+                if (this.#liveDirty) flushLiveEntries();
+              });
+            } else {
+              this.#liveDirty = true;
+            }
+          }
+        },
+        onEnd: () => {
+          if (signal.aborted) return;
+          this.#stopModel = undefined;
+          liveDecoder.finish();
+        },
+        onError: () => {
+          if (signal.aborted) return;
+          this.#stopModel = undefined;
+          liveDecoder.resetForReconnect();
+        },
+      },
+    );
+    this.#stopObservation = this.mux.subscribe<{ target: unknown; body: Record<string, unknown> }>(
+      `/api/v2/${SESSION_API}/session/observe/10/stream`,
+      { target, input: { control_seq: durableControlSeq, fact_seq: durableSeq } },
+      {
+        onItem: wrapper => {
+          if (signal.aborted) return;
+          if (wrapper.target !== target) throw Error("Observation target mismatch");
+          const obs = wrapper.body;
+          if (obs?.kind === "control" && typeof obs.durable_control_seq === "number") {
+            this.observeRevision({kind:"durable", control_seq:obs.durable_control_seq});
+            const state = this.store.getSnapshot();
+            const record = obs.record as {
+              type:"domain_state_committed"; commit:{source:{type:string; turn_id?:string}};
+            } | {
+              type:"message_claimed"; claimed_fact_seq:number;
+            } | undefined;
+            if (record?.type === "domain_state_committed" && record.commit?.source?.type === "workspace_changes_recorded" && record.commit.source.turn_id) {
+              primary?.workspaceChange(record.commit.source.turn_id);
+            }
+            const queue = queueControl(state.queue, state.activeSessionRunning, record);
+            if (record?.type === "message_claimed" && record.claimed_fact_seq > this.factSeq) {
+              this.#durableTurnRunning = true;
+            }
+            const running = this.#durableTurnRunning || state.activeSessionRunning;
+            if (queue !== state.queue || running !== state.activeSessionRunning) {
+              this.store.setState(s => ({...s, queue, activeSessionRunning:running}));
+            }
+          } else if (obs?.kind === "fact" && obs.fact && typeof obs.fact === "object") {
+            const fact = obs.fact as Record<string, unknown>;
+            if (typeof fact.seq !== "number" || fact.seq <= this.factSeq) return;
+            const published = this.factSeq ? undefined : primary?.published();
+            const factSeq = this.factSeq = fact.seq;
+            const signals = projectConversationFact(fact, this.usage, this.#pendingTools);
+            const terminal = signals.kind === "turn_terminal";
+            if (readInteractionLists && (signals.kind === "tool_intent" || signals.kind === "tool_started" ||
+                signals.kind === "tool_result" || signals.kind === "tool_rejected" || terminal)) {
+              void this.refreshInteractions();
+            }
+            const { entry } = signals;
+            const retired = signals.settledId !== undefined && reconciler.markDurableSettled(signals.settledId, fact.seq);
+            if (published || entry || retired || terminal || signals.sawTurnAccepted) {
+              if (retired) this.#cancelLiveFrame();
+              if (terminal) {
+                this.#durableTurnRunning = false;
+                this.runningTurn = undefined;
+              } else if (signals.sawTurnAccepted) {
+                this.#durableTurnRunning = true;
+                this.runningTurn = signals.turnId;
+              }
+              this.store.setState(s => {
+                const liveEntries = retired ? reconciler.visibleLiveMessages() : s.liveEntries;
+                let entries = s.entries;
+                if (entry) {
+                  const pending = signals.messageId && `optimistic-${signals.messageId}`;
+                  const index = pending ? entries.findLastIndex(current => current.id === pending) : -1;
+                  entries = index < 0 ? appendEntry(entries, entry) : entries.with(index, entry);
+                }
+                return {
+                  ...s, ...published, liveEntries, entries,
+                  lastTerminalTurn: terminal ? signals.turnId : s.lastTerminalTurn,
+                  completedThrough: terminal ? factSeq : s.completedThrough,
+                  activeSessionRunning: this.#durableTurnRunning || liveEntries.length > 0,
+                };
+              });
+              if (primary && (entry?.historicalSurface || terminal)) primary.surfaces();
+              if (terminal) primary?.terminal(signals.failureCode);
+            }
+          }
+        },
+        onError: err => {
+          if (signal.aborted) return;
+          this.#stopObservation = undefined;
+          if (err.kind !== "disconnected") this.store.setState(s => ({ ...s, lastError: err.message }));
+        },
+        onEnd: () => {
+          if (!signal.aborted) this.#stopObservation = undefined;
+        },
+      },
+    );
+  }
+
+  async loadEarlierHistory(): Promise<void> {
+    const { activeSessionId, earlierHistoryBefore, loadingEarlierHistory } = this.store.getSnapshot();
+    if (!activeSessionId || earlierHistoryBefore === null || loadingEarlierHistory) return;
+    const {signal} = this;
+    this.store.setState(s => ({ ...s, loadingEarlierHistory: true }));
+    try {
+      if (typeof earlierHistoryBefore === "object") {
+        const target = activeSessionId;
+        const cursor = earlierHistoryBefore;
+        type Page = {source:string | null; messages:InheritedMessage[]; earlier:InheritedCursor | null};
+        const reply = await this.mux.call<{target:typeof target; body:Page}>(
+          `/api/v2/${SESSION_API}/session/inherited-history/2/read`, {target, input:cursor}, signal);
+        if (signal.aborted) return;
+        if (reply.target !== activeSessionId) {
+          throw Error("Inherited history target mismatch");
+        }
+        const {source, messages, earlier} = reply.body;
+        if (!Array.isArray(messages) || (messages.length && !source) || (earlier && !(
+          (earlier.interval === cursor.interval + 1 && earlier.before === null) ||
+          (earlier.interval === cursor.interval && earlier.before !== null && Number.isSafeInteger(earlier.before) &&
+            earlier.before > 0 && (cursor.before === null || earlier.before < cursor.before))
+        ))) throw Error("Invalid inherited history page");
+        const entries: ConversationEntry[] = messages.map(row => ({
+          id:`inherited-${source}-${row.seq}-${row.role}`, role:row.role, text:row.text, imported:row.imported,
+          reasoning:row.reasoning, isError:row.is_error, previewOnly:row.truncated,
+        }));
+        this.store.setState(s => ({...s, inheritedEntries:entries.concat(s.inheritedEntries),
+          earlierHistoryBefore:earlier, loadingEarlierHistory:false}));
+        return;
+      }
+      const page = await readHistoryPage(this.mux, activeSessionId, earlierHistoryBefore, false, signal, this.parentSessionId ? {limit:128, includeInherited:false} : undefined);
+      if (signal.aborted) return;
+      this.usage.include(page.turnUsage);
+      const older = page.entries.map(historyEntry);
+      const intents = page.unmatchedToolIntents;
+      this.store.setState(s => {
+        let merged = prependEntries(older, s.entries);
+        if (intents.length) {
+          for (const intent of intents) rememberTool(this.#pendingTools, intent);
+          let remaining = intents.length;
+          for (let i = older.length; i < merged.length; i++) {
+            const entry = merged.at(i)!;
+            if (entry.role !== "tool" || entry.intentSeq !== undefined || !entry.turnId || !entry.effectId) continue;
+            const intent = takeTool(this.#pendingTools, entry.turnId, entry.effectId);
+            if (!intent) continue;
+            merged = merged.with(i, {
+              ...entry, toolName:intent.name, intentSeq:intent.intent_seq, subcall:intent.subcall,
+              historicalSurface:entry.isError ? undefined : intent.historical_surface,
+            });
+            if (--remaining === 0) break;
+          }
+          for (const {turn_id} of intents) {
+            if (this.usage.result(turn_id)?.end) this.#pendingTools.delete(turn_id);
+          }
+        }
+        return {
+          ...s,
+          entries: merged,
+          lastTerminalTurn: s.lastTerminalTurn ?? page.lastTerminalTurn,
+          earlierHistoryBefore: page.before ?? (page.hasInherited ? {interval:0, before:null} : null),
+          loadingEarlierHistory: false,
+        };
+      });
+    } catch (err) {
+      if (!signal.aborted) this.store.setState(s => ({
+        ...s, loadingEarlierHistory: false, lastError: err instanceof Error ? err.message : String(err),
+      }));
+    }
+  }
+
+  async refreshInteractions(): Promise<void> {
+    const {targetSessionId:target, signal} = this;
+    const read = ++this.#interactionRead;
+    const load = async <T extends {deadline_ms:number|null}>(route: string): Promise<T[] | undefined> => {
+      try {
+        const reply = await this.mux.call<{target:string; body: Waiting<T>[]}>(`/api/v2/${SESSION_API}/session/${route}/read`, {target, input:null}, signal);
+        if (reply.target !== target) throw Error("Interaction target mismatch");
+        return pending<T>(reply.body);
+      } catch (err) {
+        const code = err instanceof MuxCallError ? (err.detail as {code?: string} | null)?.code : undefined;
+        if (code === "unauthorized" || code === "not_found") return [];
+        return undefined;
+      }
+    };
+    const [approvals, questions] = await Promise.all([
+      load<PendingApprovalItem>("approvals/2"), load<PendingQuestionItem>("questions/3"),
+    ]);
+    if (signal.aborted || read !== this.#interactionRead || (!approvals && !questions)) return;
+    if (questions?.some(q => q.session_id !== target)) return;
+    if (questions) this.questionDrafts.reconcile(target,questions);
+    this.store.setState(s => ({...s, approvals: approvals ?? s.approvals, questions: questions ?? s.questions}));
+  }
+
+  async #decide(operation:string, input:unknown) {
+    const target = this.targetSessionId;
+    const reply = await this.mux.call<{target:string;body:boolean}>(
+      `/api/v2/${SESSION_API}/session/${operation}/mutation`, {target, input});
+    if (reply.target !== target || typeof reply.body !== "boolean") throw Error(t("interaction.unavailable"));
+    return reply.body;
+  }
+
+  async holdInteraction(input: HoldInteraction): Promise<void> {
+    const {signal} = this;
+    if (signal.aborted) return;
+    try {
+      const held = await this.#decide("hold-interaction/1",input);
+      if (signal.aborted) return;
+      if (!held) {
+        this.store.setState(s => ({...s,lastError:t("interaction.unavailable")}));
+        await this.refreshInteractions();
+        return;
+      }
+      // HTTP-only clients receive no stream notification.
+      this.store.setState(s => input.kind === "approval"
+        ? {...s,approvals:s.approvals.map(a => a.id === input.id && a.subject.session_id === input.owner ? {...a,deadline_ms:null} : a)}
+        : {...s,questions:s.questions.map(q => q.id === input.id ? {...q,deadline_ms:null} : q)});
+    } catch (error) {
+      if (!signal.aborted) this.store.setState(s => ({...s,lastError:error instanceof Error ? error.message : String(error)}));
+    }
+  }
+
+  async answerApproval(item: PendingApprovalItem, approved: boolean, rememberTool?: string): Promise<boolean> {
+    const {targetSessionId:target, signal} = this;
+    if (signal.aborted) return false;
+    try {
+      const accepted = await this.#decide("answer-approval/1", {
+        owner:item.subject.session_id, id:item.id, decision:approved ? "allow_once" : "deny",
+      });
+      if (!signal.aborted) this.store.setState(s => ({
+        ...s,
+        approvals: s.approvals.filter(a => a.id !== item.id || a.subject.session_id !== item.subject.session_id
+          || a.review?.request_sha256 !== item.review?.request_sha256),
+        lastError: accepted ? s.lastError : t("interaction.unavailable"),
+      }));
+      if (accepted && rememberTool && item.review?.can_remember && this.hostOwner.getSnapshot()) {
+        const {request_sha256, cwd, sandbox, execution} = item.review;
+        const location = execution?.binding.location ?? {kind:"local"};
+        try {
+          await this.#owner.rememberApproval(item.subject.session_id, target === item.subject.session_id ? this.commandRevision : null, {allow:approved, scope:{
+            tool_name:rememberTool, request_sha256, coordinates:{location,path:cwd}, sandbox,
+            target_revision:execution?.binding.target_revision,
+            workspace:execution?.workspace !== cwd ? execution?.workspace : undefined,
+          }});
+        } catch (error) {
+          if (!signal.aborted) this.store.setState(s => ({
+            ...s, lastError:t("approval.unsaved", {error:error instanceof Error ? error.message : String(error)}),
+          }));
+        }
+      }
+      return accepted;
+    } catch (err) {
+      if (!signal.aborted) this.store.setState(s => ({
+        ...s,
+        lastError: String(err instanceof Error ? err.message : err),
+      }));
+      return false;
+    }
+  }
+
+  async answerQuestion(questionId: string, answer: QuestionAnswer): Promise<boolean> {
+    const {targetSessionId:target, signal} = this;
+    if (signal.aborted || this.parentSessionId) return false;
+    const question = this.store.getSnapshot().questions.find(q => q.id === questionId);
+    if (!question || question.session_id !== target) return false;
+    if (!answer.review && (!answer.answers.length || answer.answers.some(text => !text.trim()))) {
+      this.store.setState(s => ({ ...s, lastError: t("question.incomplete") }));
+      return false;
+    }
+    try {
+      const accepted = await this.#decide("answer-question/2", {id:questionId, answer});
+      this.questionDrafts.settled(target, question);
+      if (!signal.aborted) this.store.setState(s => ({
+        ...s,
+        questions: s.questions.filter(q => q.id !== questionId || q.turn_id !== question.turn_id || q.review?.binding !== answer.review?.binding),
+        lastError: accepted ? s.lastError : t("interaction.unavailable"),
+      }));
+      return accepted;
+    } catch (err) {
+      if (!signal.aborted) this.store.setState(s => ({
+        ...s,
+        lastError: String(err instanceof Error ? err.message : err),
+      }));
+      return false;
+    }
+  }
+
+  attachFile(file: UploadSource, retry?:DraftFile) {
+    if (!this.writable) return Promise.resolve(null);
+    return this.#owner.attachFile(file,retry,this.store.getSnapshot());
+  }
+
+  removePendingAttachment(file:DraftFile) {
+    this.#owner.removePendingAttachment(file,this.store.getSnapshot().draft);
+  }
+
+  async send() {
+    const {draft} = this.store.getSnapshot();
+    if (!this.writable || draft.submitting) return false;
+    const {restoreText} = await this.#owner.submitPrompt(draft.text,"next_turn",this);
+    if (restoreText !== undefined) return false;
+    draft.text = "";
+    return true;
+  }
+
+  setError(error:unknown) {
+    if (!this.signal.aborted) this.store.setState(s => ({...s,lastError:sessionErrorMessage(error)}));
+  }
+
+  async stop() {
+    if (!this.runningTurn || !this.writable) return;
+    await this.mux.call(`/api/v2/${SESSION_API}/session/cancel/5/mutation`, {
+      target:this.targetSessionId, input:{target:{kind:"turn",id:this.runningTurn},reason:"user"},
+    });
+  }
+
+  #cancelLiveFrame(): void {
+    this.#liveDirty = false;
+    if (this.#liveFrame === undefined) return;
+    window.cancelAnimationFrame(this.#liveFrame);
+    this.#liveFrame = undefined;
+  }
+
+  disconnect() {
+    if (this.signal.aborted) return;
+    this.#scope.abort();
+    this.#writable = false;
+    this.#stopInteractions?.();
+    this.#stopModel?.();
+    this.#stopObservation?.();
+    this.#stopInteractions = this.#stopModel = this.#stopObservation = undefined;
+    this.#cancelLiveFrame();
+    this.#pendingTools.clear();
+    this.usage.clear();
+    this.factSeq = 0;
+    this.commandRevision = null;
+    this.runningTurn = undefined;
+    if (this.onDispose && !this.#disposed) this.store.setState(s => ({...s,historyLoaded:false,entries:[],
+      inheritedEntries:[],liveEntries:[],approvals:[],questions:[],activeSessionRunning:false,queue:emptyQueue,
+      earlierHistoryBefore:null,loadingEarlierHistory:false,lastError:null}));
+  }
+
+  dispose() {
+    this.#disposed = true;
+    this.disconnect();
+    this.onDispose?.();
+    this.onDispose = undefined;
+  }
+}
+
 export class WorkbenchController {
   readonly mux: MuxClient;
   readonly questionDrafts: ReturnType<typeof questionDrafts>;
@@ -1148,9 +1754,10 @@ export class WorkbenchController {
   });
 
   #selectionSeq = 0;
-  #attachAbort?: AbortController;
+  #primary?: SessionViewController;
   #pendingStreamAttach?: { run: () => void; cancel: () => void };
-  #interactionRead = 0;
+  readonly #sideViews = new Set<SessionViewController>();
+  readonly #sideDrafts = new Map<string, ComposerDraft>();
   #workspacePluginRead?: AbortController;
   #workspacePluginWatch?: () => void;
   #prefillSeq = 0;
@@ -1164,28 +1771,26 @@ export class WorkbenchController {
   #workspaceRead?: Promise<void>;
   onTurnFailure?: (code: string) => void;
   readonly #turnUsage = new TurnUsageWindow();
-  #rootSession = false;
-  canOfferAction(turn: string) { return this.#rootSession && this.#turnUsage.answered(turn); }
-
-  #includePageUsage(page: HistoryPageSnapshot) {
-    this.#turnUsage.include(page.turnUsage);
-    this.#rootSession = page.isRoot;
-  }
+  canOfferAction(turn: string) { return !!this.#primary?.isRoot && this.#turnUsage.answered(turn); }
   get usageVersion() { return this.#turnUsage.version; }
   turnUsage(turn: string) { return this.#turnUsage.complete(turn); }
   turnResult(turn: string) { return this.#turnUsage.result(turn); }
+  get #observedFactSeq() { return this.#primary?.factSeq ?? 0; }
+  get #commandRevision() { return this.#primary?.commandRevision ?? null; }
 
-  readonly #pendingTools: PendingTools = new Map();
-  #stopInteractions?: () => void;
-  #stopModel?: () => void;
-  #liveFrame?: number;
-  #liveDirty = false;
-  #stopObservation?: () => void;
+  #currentView() {
+    const id = this.store.getSnapshot().activeSessionId;
+    if (!id) return;
+    if (this.#primary?.targetSessionId !== id) {
+      this.#primary?.dispose();
+      this.#primary = new SessionViewController(this, id, this.store, this.#turnUsage);
+    }
+    return this.#primary;
+  }
+
   #stopSurfaces?: () => void;
   #stopNavigationObserve?: () => void;
   #lastObservedNavRevision: string | null = null;
-  #durableTurnRunning = false;
-  #observedFactSeq = 0;
   #terminals: ActiveTerminalBinding[] = [];
   #activeTerminalKey: string | null = null;
   #firstTerminal: Promise<boolean> | null = null;
@@ -1193,10 +1798,8 @@ export class WorkbenchController {
   #terminalScreenListeners = new Set<() => void>();
   #composerKey = "workspace:";
   #inactiveComposers = new Map<string, ComposerDraft>();
-  readonly #childReplies = new Map<string, ChildReply>();
   #modelEdit = 0;
   #modelFromMeterSeq?: number;
-  #commandRevision: CommandRevisionWire | null = null;
   readonly #modelRequests = new Map<string, {
     request_id: string;
     expected_revision: CommandRevisionWire;
@@ -1234,6 +1837,7 @@ export class WorkbenchController {
       mountedWorkspacePlugins: connected ? s.mountedWorkspacePlugins : [],
     }));
     if (!connected) {
+      for (const side of this.#sideViews) side.disconnect();
       this.#recentRead?.abort();
       this.#ownerRead?.abort();
       this.#ownerRead = undefined;
@@ -1251,7 +1855,10 @@ export class WorkbenchController {
       this.attention.connect();
       const { activeSessionId } = this.store.getSnapshot();
       this.#watchWorkspacePlugins();
-      if (this.#wasDisconnected) void this.refreshRecentSessions();
+      if (this.#wasDisconnected) {
+        void this.refreshRecentSessions();
+        for (const side of this.#sideViews) void side.refresh();
+      }
       if (this.#wasDisconnected && activeSessionId) {
         void this.#attachSession(activeSessionId);
         for (const tab of this.#terminals) {
@@ -1333,7 +1940,7 @@ export class WorkbenchController {
     try {
       const snapshot = await this.mux.call<SessionSurfacesSnapshotWire>(
         `/api/v2/${SESSION_SURFACES_API}/session-surfaces/get/1/read`,
-        {session_id:sessionId}, this.#attachAbort?.signal,
+        {session_id:sessionId}, this.#primary?.signal,
       );
       if (seq === this.#selectionSeq && !this.#stopSurfaces) this.#publishSurfaces(sessionId, snapshot);
     } catch {
@@ -1355,7 +1962,7 @@ export class WorkbenchController {
     return this.mux.call(
       `/api/v2/${SESSION_SURFACES_API}/session-surfaces/read-workspace-text/1/read`,
       {session_id:activeSessionId, path, expected_workspace_id:expectedWorkspaceId ?? activeWorkspaceId ?? undefined},
-      this.#attachAbort?.signal,
+      this.#primary?.signal,
     );
   }
 
@@ -1522,14 +2129,17 @@ export class WorkbenchController {
     const initial = this.store.getSnapshot().workspaces;
     try {
       let workspaces: WorkspaceItem[] = [];
+      let order: string[] | undefined;
       let after: { after_order: number } | null = null;
       do {
-        const page: { records: WorkspaceRecord[]; next: typeof after } = await this.mux.call(
-          `/api/v2/${WORKSPACE_API}/workspace/list/6/read`, { after, limit: 256 },
+        const page: { records: WorkspaceRecord[]; next: typeof after; display_order?: string[] } = await this.mux.call(
+          `/api/v2/${WORKSPACE_API}/workspace/list/7/read`, { after, limit: 256, include_order: !after },
         );
+        if (!after) order = page.display_order;
         for (const record of page.records) workspaces.push(workspaceItem(record));
         after = page.next;
       } while (after);
+      if (order) workspaces = orderedWorkspaces(workspaces, order);
       if (initialSessions && !initial.length && !workspaces.length) {
         // Only first use depends on the session directory. A later selection owns the view.
         await initialSessions;
@@ -1537,7 +2147,7 @@ export class WorkbenchController {
         if (current.sessions.length || current.activeSessionId || current.recentError ||
             current.workspaces !== initial || selection !== this.#selectionSeq) return;
         const prepared = await this.mux.call<WorkspaceRecord | null>(
-          `/api/v2/${WORKSPACE_DEFAULT_API}/workspace-default/initialize/3/mutation`, {},
+          `/api/v2/${WORKSPACE_DEFAULT_API}/workspace-default/initialize/4/mutation`, {},
         ).catch(error => {
           if (error instanceof MuxCallError && error.kind === "api" &&
               (error.detail as {code?: string})?.code === "unauthorized") return null;
@@ -1613,32 +2223,45 @@ export class WorkbenchController {
 
   async registerWorkspace(location: WorkspaceLocation, path: string): Promise<string> {
     const record = await this.mux.call<WorkspaceRecord>(
-      `/api/v2/${WORKSPACE_API}/workspace/register/6/mutation`, { location, path },
+      `/api/v2/${WORKSPACE_API}/workspace/register/7/mutation`, { location, path },
     );
     const workspace = workspaceItem(record);
     this.store.setState(s => ({
       ...s,
-      workspaces: [...s.workspaces.filter(item => item.id !== workspace.id), workspace],
+      workspaces: s.workspaces.some(item => item.id === workspace.id)
+        ? s.workspaces.map(item => item.id === workspace.id ? workspace : item)
+        : [workspace, ...s.workspaces],
     }));
     return workspace.id;
   }
 
-  async renameWorkspace(workspaceId: string, name: string): Promise<WorkspaceItem> {
+  async moveWorkspace(id: string, before: string | null): Promise<void> {
+    const order = await this.mux.call<{ids: string[]}>(
+      `/api/v2/${WORKSPACE_API}/workspace/insert_before/7/mutation`, {id, before},
+    );
+    this.store.setState(s => ({...s, workspaces: orderedWorkspaces(s.workspaces, order.ids)}));
+  }
+
+  checkWorkspaceFolders(id: string, folders: string[], signal: AbortSignal): Promise<("ok" | "missing_directory")[]> {
+    return this.mux.call(`/api/v2/${WORKSPACE_API}/workspace/check-folders/7/read`, {id, folders}, signal);
+  }
+
+  async updateWorkspace(workspaceId: string, change: {name?: string; folders?: string[]}): Promise<WorkspaceItem> {
     const record = await this.mux.call<WorkspaceRecord>(
-      `/api/v2/${WORKSPACE_API}/workspace/rename/6/mutation`, { id: workspaceId, name },
+      `/api/v2/${WORKSPACE_API}/workspace/update/7/mutation`, { id: workspaceId, ...change },
     );
     const workspace = workspaceItem(record);
     this.store.setState(s => ({
       ...s,
       workspaces: s.workspaces.map(item => item.id === workspace.id ? workspace : item),
-      activeWorkspace: s.activeWorkspaceId === workspace.id ? workspace : s.activeWorkspace,
+      activeWorkspace: !s.activeSessionId && s.activeWorkspaceId === workspace.id ? workspace : s.activeWorkspace,
     }));
     return workspace;
   }
 
   async deleteWorkspace(workspaceId: string): Promise<boolean> {
     const deleted = await this.mux.call<boolean>(
-      `/api/v2/${WORKSPACE_API}/workspace/delete/6/mutation`, { id: workspaceId },
+      `/api/v2/${WORKSPACE_API}/workspace/delete/7/mutation`, { id: workspaceId },
     );
     this.#inactiveComposers.delete(`workspace:${workspaceId}`);
     const state = this.store.getSnapshot();
@@ -1673,7 +2296,8 @@ export class WorkbenchController {
   }
 
   hasUnsentDrafts(): boolean {
-    if (this.#childReplies.size || this.store.getSnapshot().draft.hasUnsentWork) return true;
+    if (this.store.getSnapshot().draft.hasUnsentWork) return true;
+    for (const draft of this.#sideDrafts.values()) if (draft.hasUnsentWork) return true;
     for (const draft of this.#inactiveComposers.values()) if (draft.hasUnsentWork) return true;
     return false;
   }
@@ -2027,7 +2651,7 @@ export class WorkbenchController {
     const state = this.store.getSnapshot();
     const alreadyAttached = reusable.sessionId === state.activeSessionId &&
       state.historyLoaded &&
-      (!this.mux.connected || Boolean(this.#stopObservation || this.#pendingStreamAttach));
+      (!this.mux.connected || Boolean(this.#primary?.observing || this.#pendingStreamAttach));
     if (alreadyAttached) return true;
 
     const outcome = await this.#attachSession(reusable);
@@ -2185,7 +2809,9 @@ export class WorkbenchController {
         ? this.#selectComposer(`session:${sessionId}`, inherit) : undefined;
       if (draft) {
         ++this.#selectionSeq;
-        this.#commandRevision = {kind:"draft", revision};
+        this.#disposeSessionStreams();
+        this.#primary = new SessionViewController(this, sessionId, this.store, this.#turnUsage);
+        this.#primary.observeRevision({kind:"draft", revision});
       }
       if (preset && opening.draft.preset === preset) opening.draft.preset = null;
       this.store.setState(s => ({
@@ -2227,7 +2853,7 @@ export class WorkbenchController {
         let before = typeof earlierHistoryBefore === "number" ? earlierHistoryBefore : null;
         let latest = this.store.getSnapshot().lastTerminalTurn;
         while (!latest && before !== null) {
-          const page = await this.#readHistoryPage(activeSessionId, before, false, this.#attachAbort?.signal);
+          const page = await readHistoryPage(this.mux, activeSessionId, before, false, this.#primary?.signal);
           if (selection !== this.#selectionSeq) return null;
           latest = this.store.getSnapshot().lastTerminalTurn ?? page.lastTerminalTurn;
           before = page.before;
@@ -2245,7 +2871,7 @@ export class WorkbenchController {
     const state = this.store.getSnapshot();
     const sessionId = typeof selection === "string" ? selection : selection.sessionId;
     if (sessionId === state.activeSessionId
-      && this.mux.connected && (this.#stopObservation || this.#pendingStreamAttach)) {
+      && this.mux.connected && (this.#primary?.observing || this.#pendingStreamAttach)) {
       if (typeof selection !== "string" && selection !== state.activeSummary) {
         this.store.setState(s => ({...s, activeSummary:selection}));
       }
@@ -2278,9 +2904,7 @@ export class WorkbenchController {
     const sessionId = typeof selection === "string" ? selection : selection.sessionId;
     const seq = ++this.#selectionSeq;
     this.#disposeSessionStreams();
-    const attachAbort = new AbortController();
-    this.#attachAbort = attachAbort;
-    const liveDecoder = new ModelLiveDecoder();
+    const view = this.#primary = new SessionViewController(this, sessionId, this.store, this.#turnUsage);
 
     const snap = this.store.getSnapshot();
     const sameSession = sessionId === snap.activeSessionId;
@@ -2291,7 +2915,7 @@ export class WorkbenchController {
     const draft = this.#selectComposer(`session:${sessionId}`);
     const bindingPending = sameSession && !snap.historyLoaded;
 
-    const read = this.#readHistoryPage(sessionId, null, !coordinates, attachAbort.signal);
+    const read = readHistoryPage(this.mux, sessionId, null, !coordinates, view.signal);
     const selectedLabel = typeof selection === "string"
       ? item ?? (sameSession ? snap.activeSummary : undefined)
       : selection;
@@ -2326,8 +2950,7 @@ export class WorkbenchController {
       if (seq !== this.#selectionSeq) return "superseded";
       const current = this.store.getSnapshot();
       const pending = bindingPending && current.entries.length ? Array.from(current.entries) : undefined;
-      this.#includePageUsage(page);
-      if (page.durableControlSeq > 0) this.#observeControlRevision(page.durableControlSeq);
+
       const entries = page.entries.map(row => {
         if (pending?.length && row.message_id) {
           const id = `optimistic-${row.message_id}`;
@@ -2343,8 +2966,7 @@ export class WorkbenchController {
         }
         running ||= current.activeSessionRunning;
       }
-      this.#durableTurnRunning = running;
-      this.#observedFactSeq = page.durableSeq;
+      view.acceptPage(page, running);
       const resolved = page.coordinates && sessionWorkspace(
         current, current.sessions === sessions ? item : current.sessions.find(row => row.sessionId === sessionId), page.coordinates,
       );
@@ -2364,186 +2986,36 @@ export class WorkbenchController {
       }));
       return { error };
     }
-    const { durableSeq, durableControlSeq } = page;
-    for (const intent of page.unmatchedToolIntents) rememberTool(this.#pendingTools, intent);
-
-    if (page.hasInherited && page.before === null) void this.loadEarlierHistory();
+    if (page.hasInherited && page.before === null) void view.loadEarlierHistory();
 
     const startLiveSubscriptions = () => {
-      if (seq !== this.#selectionSeq) return;
+      if (view.signal.aborted) return;
       // Publishing history lets a visible meter claim the initial model read.
       if (this.#modelFromMeterSeq !== seq) void this.refreshSessionModelAndRevision(sessionId, seq);
-      if (this.mux.connected) {
-        const target = sessionId;
-        let readInteractionLists = false;
-        const resumeWithLists = () => {
-          if (seq !== this.#selectionSeq || !this.mux.connected) return;
-          readInteractionLists = true;
-          void this.refreshInteractions(sessionId, seq);
-        };
-        this.#stopInteractions = this.mux.subscribe<{
-          body: {approvals: Waiting<PendingApprovalItem>[]; questions: Waiting<PendingQuestionItem>[]};
-        }>(
-          `/api/v2/${SESSION_API}/session/interactions/3/stream`, { target, input: null },
-          {
-            onItem: ({body}) => {
-              if (seq !== this.#selectionSeq) return;
-              const approvals = pending<PendingApprovalItem>(body.approvals);
-              const questions = pending<PendingQuestionItem>(body.questions);
-              this.questionDrafts.reconcile(target, questions);
-              this.store.setState(s => !s.approvals.length && !s.questions.length && !approvals.length && !questions.length
-                ? s : {...s, approvals, questions});
-            },
-            onError: err => { if (err.kind !== "disconnected") resumeWithLists(); },
-            onEnd: resumeWithLists,
-          },
-        );
-        const reconciler = new LiveTurnReconciler(page.lastSettledSeq);
-        const flushLiveEntries = () => {
-          if (seq !== this.#selectionSeq) return;
-          this.#liveFrame = undefined;
-          this.#liveDirty = false;
-          const liveEntries = reconciler.visibleLiveMessages();
-          this.store.setState(s => ({
-            ...s, liveEntries,
-            activeSessionRunning: this.#durableTurnRunning || liveEntries.length > 0,
-          }));
-        };
-        this.#stopModel = this.mux.subscribe<{ target: unknown; body: ModelLivePage }>(
-          `/api/v2/${SESSION_API}/session/model-observe/6/stream`,
-          { target, input: null },
-          {
-            onItem: ({target: reply, body}, binary) => {
-              if (seq !== this.#selectionSeq) return;
-              if (reply !== target || body.session_id !== target) throw Error("Model stream target mismatch");
-              if (binary.length) throw Error("Unexpected binary model data");
-              if (body.purpose === "context_compaction") return;
-              const snapshot = liveDecoder.push(body);
-              const prevLive = this.store.getSnapshot().liveEntries;
-              if (snapshot && reconciler.applyLiveSnapshot(snapshot, this.#observedFactSeq)) {
-                const firstVisibleContent =
-                  (snapshot.content.text.length > 0 || snapshot.content.reasoning.length > 0) &&
-                  !prevLive.some(item => item.id === snapshot.id && (item.text.length > 0 || Boolean(item.reasoning)));
-                if (typeof window === "undefined") {
-                  flushLiveEntries();
-                } else if (this.#liveFrame === undefined || firstVisibleContent) {
-                  if (this.#liveFrame !== undefined) {
-                    window.cancelAnimationFrame(this.#liveFrame);
-                  }
-                  flushLiveEntries();
-                  this.#liveFrame = window.requestAnimationFrame(() => {
-                    this.#liveFrame = undefined;
-                    if (this.#liveDirty) flushLiveEntries();
-                  });
-                } else {
-                  this.#liveDirty = true;
-                }
-              }
-            },
-            onEnd: () => {
-              if (seq !== this.#selectionSeq) return;
-              this.#stopModel = undefined;
-              liveDecoder.finish();
-            },
-            onError: () => {
-              if (seq !== this.#selectionSeq) return;
-              this.#stopModel = undefined;
-              liveDecoder.resetForReconnect();
-            },
-          },
-        );
-        this.#stopObservation = this.mux.subscribe<{ target: unknown; body: Record<string, unknown> }>(
-          `/api/v2/${SESSION_API}/session/observe/10/stream`,
-          { target, input: { control_seq: durableControlSeq, fact_seq: durableSeq } },
-          {
-            onItem: wrapper => {
-              if (seq !== this.#selectionSeq) return;
-              const obs = (wrapper?.body ?? wrapper) as Record<string, unknown>;
-              if (obs?.kind === "control" && typeof obs.durable_control_seq === "number") {
-                this.#observeControlRevision(obs.durable_control_seq);
-                const state = this.store.getSnapshot();
-                const record = obs.record as {
-                  type:"workspace_changes_recorded"; turn_id:string;
-                } | {
-                  type:"message_claimed"; claimed_fact_seq:number;
-                } | undefined;
-                if (record?.type === "workspace_changes_recorded" && record.turn_id) {
-                  if (state.reviewStatus === "loading" || this.#reviewRead) this.#recordedReviewTurn = record.turn_id;
-                  if (state.reviewStatus === "pending" && state.reviewPage?.turn === record.turn_id) {
-                    void this.loadDiffReview({kind:"open", turn:state.reviewTurn, path:state.reviewFile ?? undefined});
-                  }
-                }
-                const queue = queueControl(state.queue, state.activeSessionRunning, record);
-                if (record?.type === "message_claimed" && record.claimed_fact_seq > this.#observedFactSeq) {
-                  this.#durableTurnRunning = true;
-                }
-                const running = this.#durableTurnRunning || state.activeSessionRunning;
-                if (queue !== state.queue || running !== state.activeSessionRunning) {
-                  this.store.setState(s => ({...s, queue, activeSessionRunning:running}));
-                }
-              } else if (obs?.kind === "fact" && obs.fact && typeof obs.fact === "object") {
-                const fact = obs.fact as Record<string, unknown>;
-                if (typeof fact.seq !== "number" || fact.seq <= this.#observedFactSeq) return;
-                const published = this.#observedFactSeq ? undefined : this.#publishedLabels(this.store.getSnapshot().activeSummary);
-                const factSeq = this.#observedFactSeq = fact.seq;
-                const signals = projectConversationFact(fact, this.#turnUsage, this.#pendingTools);
-                const terminal = signals.kind === "turn_terminal";
-                if (readInteractionLists && (signals.kind === "tool_intent" || signals.kind === "tool_started" ||
-                    signals.kind === "tool_result" || signals.kind === "tool_rejected" || terminal)) {
-                  void this.refreshInteractions(sessionId, seq);
-                }
-                const { entry } = signals;
-                const retired = signals.settledId !== undefined && reconciler.markDurableSettled(signals.settledId, fact.seq);
-                if (published || entry || retired || terminal || signals.sawTurnAccepted) {
-                  if (retired) this.#cancelLiveFrame();
-                  if (terminal) {
-                    this.#durableTurnRunning = false;
-                  } else if (signals.sawTurnAccepted) {
-                    this.#durableTurnRunning = true;
-                  }
-                  this.store.setState(s => {
-                    const liveEntries = retired ? reconciler.visibleLiveMessages() : s.liveEntries;
-                    let entries = s.entries;
-                    if (entry) {
-                      const pending = signals.messageId && `optimistic-${signals.messageId}`;
-                      const index = pending ? entries.findLastIndex(current => current.id === pending) : -1;
-                      entries = index < 0 ? appendEntry(entries, entry) : entries.with(index, entry);
-                    }
-                    return {
-                      ...s, ...published, liveEntries, entries,
-                      lastTerminalTurn: terminal ? signals.turnId : s.lastTerminalTurn,
-                      completedThrough: terminal ? factSeq : s.completedThrough,
-                      activeSessionRunning: this.#durableTurnRunning || liveEntries.length > 0,
-                    };
-                  });
-                  if (entry?.historicalSurface || terminal) {
-                    this.#ensureSurfacesSubscription(sessionId, seq);
-                    if (!this.#stopSurfaces) {
-                      void this.#refreshSessionSurfaces(sessionId, seq);
-                    }
-                  }
-                  if (signals.failureCode) this.onTurnFailure?.(signals.failureCode);
-                  if (terminal && (this.#recentRead || !this.#touchListedSessionActivity(sessionId))) {
-                    void this.refreshRecentSessions();
-                  }
-                }
-              }
-            },
-            onError: err => {
-              if (seq !== this.#selectionSeq) return;
-              this.#stopObservation = undefined;
-              if (err.kind !== "disconnected") this.store.setState(s => ({ ...s, lastError: err.message }));
-            },
-            onEnd: () => {
-              if (seq === this.#selectionSeq) this.#stopObservation = undefined;
-            },
-          },
-        );
-        this.#ensureSurfacesSubscription(sessionId, seq);
-      } else {
-        void this.refreshInteractions(sessionId, seq);
+      if (!this.mux.connected) {
+        void view.refreshInteractions();
         void this.#refreshSessionSurfaces(sessionId, seq);
+        return;
       }
+      view.follow(page, {
+        published: () => this.#publishedLabels(this.store.getSnapshot().activeSummary),
+        workspaceChange: turn => {
+          const state = this.store.getSnapshot();
+          if (state.reviewStatus === "loading" || this.#reviewRead) this.#recordedReviewTurn = turn;
+          if (state.reviewStatus === "pending" && state.reviewPage?.turn === turn) {
+            void this.loadDiffReview({kind:"open", turn:state.reviewTurn, path:state.reviewFile ?? undefined});
+          }
+        },
+        surfaces: () => {
+          this.#ensureSurfacesSubscription(sessionId, seq);
+          if (!this.#stopSurfaces) void this.#refreshSessionSurfaces(sessionId, seq);
+        },
+        terminal: code => {
+          if (code) this.onTurnFailure?.(code);
+          if (this.#recentRead || !this.#touchListedSessionActivity(sessionId)) void this.refreshRecentSessions();
+        },
+      });
+      this.#ensureSurfacesSubscription(sessionId, seq);
     };
 
     if (typeof requestAnimationFrame === "function") {
@@ -2603,250 +3075,19 @@ export class WorkbenchController {
     this.#stopSurfaces = stop;
   }
 
-  async readChildHistory(root: string, target: string | Subagent, before: number | null, signal: AbortSignal) {
-    let continuable = false;
-    if (typeof target !== "string") continuable = target.continuable;
-    else if (!root || root === target) continuable = true;
-    else if (before === null) {
-      if (this.store.getSnapshot().sessions.some(item => item.sessionId === target)) {
-        continuable = true;
-      } else {
-        const {body} = await this.#readAgentSubtree(root, signal);
-        const row = body.descendants.find(row => row.status.session_id === target);
-        if (!row) throw new Error(t("childChat.outsideTree"));
-        continuable = row.execution_owner?.kind === "turn_activation";
-      }
-    }
-    const child = typeof target === "string" ? target : target.sessionId;
-    const page = await this.#readHistoryPage(child, before, false, signal, {limit:32, includeInherited:false});
-    return {
-      before:page.before,
-      continuable,
-      turnUsage:page.turnUsage,
-      entries:page.entries.map(historyEntry),
-      runningTurn:page.running ? page.entries.findLast(entry => entry.turn_id)?.turn_id : undefined,
-      follow:continuable && before === null ? (
-        changed: (entry: ConversationEntry | undefined, running: string | undefined, terminal: boolean) => void,
-        failed: (reason: string) => void,
-      ) => {
-        const tools: PendingTools = new Map();
-        for (const intent of page.unmatchedToolIntents) rememberTool(tools, intent);
-        const input = {control_seq:page.durableControlSeq, fact_seq:page.durableSeq};
-        return this.mux.subscribe<{body:{kind:string; fact:Record<string,unknown>}}>(
-          `/api/v2/${SESSION_API}/session/observe/10/stream`, {target:child, input}, {
-            onItem({body}) {
-              if (body.kind !== "fact") return;
-              const fact = projectConversationFact(body.fact, undefined, tools);
-              if (fact.entry || fact.sawTurnAccepted || fact.kind === "turn_terminal") {
-                changed(fact.entry, fact.sawTurnAccepted ? fact.turnId : undefined, fact.kind === "turn_terminal");
-              }
-            },
-            onError(error) { failed(error.message); },
-          });
-      } : undefined,
-    };
-  }
-
-  async #readHistoryPage(
-    sessionId: string,
-    before: number | null,
-    includeCoordinates = false,
-    signal?: AbortSignal,
-    options?: {limit:number; includeInherited:boolean},
-  ): Promise<HistoryPageSnapshot> {
-    type Reply = {
-      target: string;
-      coordinates?: WorkspaceCoordinates;
-      has_inherited?: boolean;
-      body: {
-        entries: HistoryEntryWire[];
-        last_settled_seq?: number;
-        turn_usage?: TurnUsagePage;
-        is_root: boolean;
-        unmatched_tool_intents?: HistoryPageSnapshot["unmatchedToolIntents"];
-        pending?: QueueSlot[];
-        inbox_paused?: boolean;
-        running?: boolean;
-        last_terminal_turn?: string;
-        durable_seq: number;
-        durable_control_seq: number;
-        next_before_seq?: number;
-      };
-    };
-    const reply = await this.mux.call<Reply>(
-      `/api/v2/${SESSION_API}/session/conversation-history/14/read`,
-      {
-        target: sessionId,
-        input: {
-          before,
-          limit: options?.limit ?? (before === null ? 32 : 128),
-          include_inherited: options?.includeInherited ?? true,
-          ...(includeCoordinates && { include_coordinates: true }),
-        },
-      },
-      signal,
-    );
-    if (reply.target !== sessionId) {
-      throw new Error("Session history target mismatch");
-    }
-    const {
-      entries,
-      last_settled_seq = 0,
-      unmatched_tool_intents = [],
-      running = false,
-      last_terminal_turn,
-      durable_seq,
-      durable_control_seq,
-      next_before_seq: nextCursor = null,
-    } = reply.body;
-    if (
-      !Array.isArray(entries) ||
-      !Number.isSafeInteger(durable_seq) ||
-      durable_seq < 0 ||
-      !Number.isSafeInteger(last_settled_seq) || last_settled_seq < 0 || last_settled_seq > durable_seq ||
-      !Number.isSafeInteger(durable_control_seq) ||
-      durable_control_seq < 0 ||
-      (nextCursor !== null &&
-        (!Number.isSafeInteger(nextCursor) ||
-          nextCursor <= 0 ||
-          (before !== null && nextCursor >= before)))
-    ) {
-      throw new Error("Invalid session history page");
-    }
-    return {
-      coordinates: reply.coordinates,
-      entries,
-      turnUsage: reply.body.turn_usage,
-      isRoot: reply.body.is_root === true,
-      lastSettledSeq: last_settled_seq,
-      unmatchedToolIntents: Array.isArray(unmatched_tool_intents) ? unmatched_tool_intents : [],
-      queue: restoredQueue(reply.body.pending, reply.body.inbox_paused),
-      running: Boolean(running),
-      lastTerminalTurn: typeof last_terminal_turn === "string" ? last_terminal_turn : undefined,
-      durableSeq: durable_seq,
-      durableControlSeq: durable_control_seq,
-      hasInherited: reply.has_inherited === true,
-      before: nextCursor,
-    };
-  }
-
   async loadEarlierHistory(): Promise<void> {
-    const { activeSessionId, earlierHistoryBefore, loadingEarlierHistory } = this.store.getSnapshot();
-    if (!activeSessionId || earlierHistoryBefore === null || loadingEarlierHistory) return;
-    const selection = this.#selectionSeq;
-    this.store.setState(s => ({ ...s, loadingEarlierHistory: true }));
-    try {
-      if (typeof earlierHistoryBefore === "object") {
-        const target = activeSessionId;
-        const cursor = earlierHistoryBefore;
-        type Page = {source:string | null; messages:InheritedMessage[]; earlier:InheritedCursor | null};
-        const reply = await this.mux.call<{target:typeof target; body:Page}>(
-          `/api/v2/${SESSION_API}/session/inherited-history/2/read`, {target, input:cursor});
-        if (selection !== this.#selectionSeq) return;
-        if (reply.target !== activeSessionId) {
-          throw Error("Inherited history target mismatch");
-        }
-        const {source, messages, earlier} = reply.body;
-        if (!Array.isArray(messages) || (messages.length && !source) || (earlier && !(
-          (earlier.interval === cursor.interval + 1 && earlier.before === null) ||
-          (earlier.interval === cursor.interval && earlier.before !== null && Number.isSafeInteger(earlier.before) &&
-            earlier.before > 0 && (cursor.before === null || earlier.before < cursor.before))
-        ))) throw Error("Invalid inherited history page");
-        const entries: ConversationEntry[] = messages.map(row => ({
-          id:`inherited-${source}-${row.seq}-${row.role}`, role:row.role, text:row.text, imported:row.imported,
-          reasoning:row.reasoning, isError:row.is_error, previewOnly:row.truncated,
-        }));
-        this.store.setState(s => ({...s, inheritedEntries:entries.concat(s.inheritedEntries),
-          earlierHistoryBefore:earlier, loadingEarlierHistory:false}));
-        return;
-      }
-      const page = await this.#readHistoryPage(activeSessionId, earlierHistoryBefore, false, this.#attachAbort?.signal);
-      if (selection !== this.#selectionSeq) return;
-      this.#includePageUsage(page);
-      const older = page.entries.map(historyEntry);
-      const intents = page.unmatchedToolIntents;
-      this.store.setState(s => {
-        let merged = prependEntries(older, s.entries);
-        if (intents.length) {
-          for (const intent of intents) rememberTool(this.#pendingTools, intent);
-          let remaining = intents.length;
-          for (let i = older.length; i < merged.length; i++) {
-            const entry = merged.at(i)!;
-            if (entry.role !== "tool" || entry.intentSeq !== undefined || !entry.turnId || !entry.effectId) continue;
-            const intent = takeTool(this.#pendingTools, entry.turnId, entry.effectId);
-            if (!intent) continue;
-            merged = merged.with(i, {
-              ...entry, toolName:intent.name, intentSeq:intent.intent_seq, subcall:intent.subcall,
-              historicalSurface:entry.isError ? undefined : intent.historical_surface,
-            });
-            if (--remaining === 0) break;
-          }
-          for (const {turn_id} of intents) {
-            if (this.#turnUsage.result(turn_id)?.end) this.#pendingTools.delete(turn_id);
-          }
-        }
-        return {
-          ...s,
-          entries: merged,
-          lastTerminalTurn: s.lastTerminalTurn ?? page.lastTerminalTurn,
-          earlierHistoryBefore: page.before ?? (page.hasInherited ? {interval:0, before:null} : null),
-          loadingEarlierHistory: false,
-        };
-      });
-    } catch (err) {
-      if (selection === this.#selectionSeq) this.store.setState(s => ({
-        ...s, loadingEarlierHistory: false, lastError: err instanceof Error ? err.message : String(err),
-      }));
-    }
+    await this.#primary?.loadEarlierHistory();
   }
 
-  async refreshInteractions(
-    sessionId: string,
-    expectedSeq = this.#selectionSeq,
-  ): Promise<void> {
-    const target = sessionId;
-    const read = ++this.#interactionRead;
-    const load = async <T extends {deadline_ms:number|null}>(route: string): Promise<T[] | undefined> => {
-      try {
-        const reply = await this.mux.call<{body: Waiting<T>[]}>(`/api/v2/${SESSION_API}/session/${route}/read`, {target, input:null});
-        return pending<T>(reply.body);
-      } catch (err) {
-        const code = err instanceof MuxCallError ? (err.detail as {code?: string} | null)?.code : undefined;
-        if (code === "unauthorized" || code === "not_found") return [];
-        return undefined;
-      }
-    };
-    const [approvals, questions] = await Promise.all([
-      load<PendingApprovalItem>("approvals/2"), load<PendingQuestionItem>("questions/3"),
-    ]);
-    if (expectedSeq !== this.#selectionSeq || read !== this.#interactionRead || (!approvals && !questions)) return;
-    if (questions) this.questionDrafts.reconcile(sessionId,questions);
-    this.store.setState(s => ({...s, approvals: approvals ?? s.approvals, questions: questions ?? s.questions}));
+  async refreshInteractions(target:string):Promise<void> {
+    if (this.store.getSnapshot().activeSessionId === target) await this.#currentView()?.refreshInteractions();
   }
 
   async holdInteraction(input: HoldInteraction): Promise<void> {
-    const target = this.store.getSnapshot().activeSessionId;
-    if (!target) return;
-    const selection = this.#selectionSeq;
-    try {
-      const {body} = await this.mux.call<{body:boolean}>(`/api/v2/${SESSION_API}/session/hold-interaction/1/mutation`, {target,input});
-      if (selection !== this.#selectionSeq) return;
-      if (!body) {
-        this.store.setState(s => ({...s,lastError:t("interaction.unavailable")}));
-        await this.refreshInteractions(target,selection);
-        return;
-      }
-      // HTTP-only clients receive no stream notification.
-      this.store.setState(s => input.kind === "approval"
-        ? {...s,approvals:s.approvals.map(a => a.id === input.id && a.subject.session_id === input.owner ? {...a,deadline_ms:null} : a)}
-        : {...s,questions:s.questions.map(q => q.id === input.id ? {...q,deadline_ms:null} : q)});
-    } catch (error) {
-      if (selection === this.#selectionSeq) this.store.setState(s => ({...s,lastError:error instanceof Error ? error.message : String(error)}));
-    }
+    await this.#currentView()?.holdInteraction(input);
   }
 
-  async #rememberApproval(owner: string, rule: PermissionRule) {
-    const current = this.store.getSnapshot().activeSessionId === owner && this.#commandRevision;
+  async rememberApproval(owner:string, current:CommandRevisionWire | null, rule:PermissionRule) {
     const revision = current && current.kind === "durable" ? current : (await this.listSessionCommands(owner)).revision;
     if (revision?.kind !== "durable") throw new Error(t("interaction.unavailable"));
     await this.dispatchSessionCommand(owner, {
@@ -2856,85 +3097,17 @@ export class WorkbenchController {
     });
   }
 
-  async answerApproval(item: PendingApprovalItem, approved: boolean, rememberTool?: string): Promise<boolean> {
-    const { activeSessionId } = this.store.getSnapshot();
-    if (!activeSessionId) return false;
-    const selection = this.#selectionSeq;
-    const target = activeSessionId;
-    try {
-      const {body: accepted} = await this.mux.call<{body: boolean}>(`/api/v2/${SESSION_API}/session/answer-approval/1/mutation`, {
-        target,
-        input: {
-          owner: item.subject.session_id,
-          id: item.id,
-          decision: approved ? "allow_once" : "deny",
-        },
-      });
-      if (selection === this.#selectionSeq) this.store.setState(s => ({
-        ...s,
-        approvals: s.approvals.filter(a => a.id !== item.id || a.subject.session_id !== item.subject.session_id
-          || a.review?.request_sha256 !== item.review?.request_sha256),
-        lastError: accepted ? s.lastError : t("interaction.unavailable"),
-      }));
-      if (accepted && rememberTool && item.review?.can_remember && this.hostOwner.getSnapshot()) {
-        const {request_sha256, cwd, sandbox, execution} = item.review;
-        const location = execution?.binding.location ?? {kind:"local"};
-        try {
-          await this.#rememberApproval(item.subject.session_id, {allow:approved, scope:{
-            tool_name:rememberTool, request_sha256, coordinates:{location,path:cwd}, sandbox,
-            target_revision:execution?.binding.target_revision,
-            workspace:execution?.workspace !== cwd ? execution?.workspace : undefined,
-          }});
-        } catch (error) {
-          if (selection === this.#selectionSeq) this.store.setState(s => ({
-            ...s, lastError:t("approval.unsaved", {error:error instanceof Error ? error.message : String(error)}),
-          }));
-        }
-      }
-      return accepted;
-    } catch (err) {
-      if (selection === this.#selectionSeq) this.store.setState(s => ({
-        ...s,
-        lastError: String(err instanceof Error ? err.message : err),
-      }));
-      return false;
-    }
+  answerApproval(item: PendingApprovalItem, approved: boolean, rememberTool?: string): Promise<boolean> {
+    return this.#currentView()?.answerApproval(item, approved, rememberTool) ?? Promise.resolve(false);
   }
 
-  async answerQuestion(questionId: string, answer: QuestionAnswer): Promise<boolean> {
-    const { activeSessionId } = this.store.getSnapshot();
-    if (!activeSessionId) return false;
-    const selection = this.#selectionSeq;
-    if (!answer.review && (!answer.answers.length || answer.answers.some(text => !text.trim()))) {
-      this.store.setState(s => ({ ...s, lastError: t("question.incomplete") }));
-      return false;
-    }
-    const target = activeSessionId;
-    try {
-      const {body: accepted} = await this.mux.call<{body: boolean}>(
-        `/api/v2/${SESSION_API}/session/answer-question/2/mutation`, {
-          target, input: {id: questionId, answer},
-        },
-      );
-      this.questionDrafts.settled(target, questionId);
-      if (selection === this.#selectionSeq) this.store.setState(s => ({
-        ...s,
-        questions: s.questions.filter(q => q.id !== questionId || q.review?.binding !== answer.review?.binding),
-        lastError: accepted ? s.lastError : t("interaction.unavailable"),
-      }));
-      return accepted;
-    } catch (err) {
-      if (selection === this.#selectionSeq) this.store.setState(s => ({
-        ...s,
-        lastError: String(err instanceof Error ? err.message : err),
-      }));
-      return false;
-    }
+  answerQuestion(questionId: string, answer: QuestionAnswer): Promise<boolean> {
+    return this.#currentView()?.answerQuestion(questionId, answer) ?? Promise.resolve(false);
   }
 
-  async submitPrompt(text: string, delivery: Delivery = "next_turn"): Promise<{ restoreText?: string }> {
-    const snap = this.store.getSnapshot();
-    this.#flushPendingStreamAttach();
+  async submitPrompt(text: string, delivery: Delivery = "next_turn", side?: SessionViewController): Promise<{ restoreText?: string }> {
+    const snap = (side?.store ?? this.store).getSnapshot();
+    if (!side) this.#flushPendingStreamAttach();
     const draft = snap.draft;
     const {quotes} = draft;
     const hasText = quotes.length > 0 || /\S/.test(text);
@@ -2949,7 +3122,7 @@ export class WorkbenchController {
     if (references.length) draft.references.setState([]);
     try {
       const prompt = serializePromptWithQuotes(quotes, text);
-      if (await this.#submitDraft(snap, prompt, hasText, attachments, references, delivery)) return {};
+      if (await this.#submitDraft(snap, prompt, hasText, attachments, references, delivery, side)) return {};
       if (!draft.text) draft.text = text;
       if (quotes.length) draft.quotes = draft.quotes.length ? quotes.concat(draft.quotes) : quotes;
       if (attachments.length) draft.media.setState(s => ({...s, files:[...attachments, ...s.files]}));
@@ -3016,12 +3189,13 @@ export class WorkbenchController {
   }
 
   async #submitDraft(
-    snap: WorkbenchModelState,
+    snap: SessionViewState & {activeWorkspaceId?:string | null},
     text: string,
     hasText: boolean,
     attachments: PublishedFileRef[],
     references: DraftReference[],
     delivery: Delivery,
+    side?: SessionViewController,
   ): Promise<boolean> {
     const draft = snap.draft;
     let { activeSessionId, historyLoaded } = snap;
@@ -3033,9 +3207,11 @@ export class WorkbenchController {
       }
       historyLoaded = current.historyLoaded;
     }
-    const selected = () => this.store.getSnapshot().activeSessionId === activeSessionId;
-
-    const message = this.#userMessage(draft.retry, null, delivery, text, hasText, attachments, references);
+    const signal = (side ?? this.#primary)?.signal;
+    const selected = () => !signal?.aborted && (side || this.store.getSnapshot().activeSessionId === activeSessionId);
+    const store: SessionViewStore = side?.store ?? this.store;
+    const override = draft.messageModel && {model:draft.messageModel, reasoning_effort:null};
+    const message = this.#userMessage(draft.retry, override, delivery, text, hasText, attachments, references);
     const {input} = message;
     const messageId = input.message_id;
     const optimisticId = `optimistic-${messageId}`;
@@ -3043,7 +3219,7 @@ export class WorkbenchController {
       const label = hasText ? text : attachments.length
         ? attachments.map(a => `[${a.name}]`).join(" ")
         : references.map(r => `@${r.label}`).join(" ");
-      this.store.setState(s => {
+      store.setState(s => {
         if (s.activeSessionRunning || s.queue.items.length) {
           return {...s, queue:submitting(s.queue, messageId, label)};
         }
@@ -3057,6 +3233,11 @@ export class WorkbenchController {
     if (result !== "failed") {
       const reload = !historyLoaded || result === "reconciled";
       if (attachments.length) this.#retainSubmittedPreviews(attachments);
+      draft.messageModel = null;
+      if (side) {
+        if (reload && selected()) await side.refresh();
+        return true;
+      }
       if (selected()) {
         if (reload) await this.#attachSession(activeSessionId);
         else this.#ensureSurfacesSubscription(activeSessionId, this.#selectionSeq);
@@ -3067,46 +3248,40 @@ export class WorkbenchController {
       return true;
     }
     if (selected()) {
-      this.store.setState(s => ({
+      store.setState(s => ({
         ...s,
         queue: removeQueued(s.queue, messageId),
         entries: transcript(flatEntries(s.entries).filter(e => e.id !== optimisticId)), lastError: draft.error,
       }));
-      if (!historyLoaded && this.mux.connected) await this.#attachSession(activeSessionId);
+      if (!side && !historyLoaded && this.mux.connected) await this.#attachSession(activeSessionId);
     }
     return false;
   }
 
-  childReply(target: string) {
-    const draft: ChildReply = this.#childReplies.get(target) ?? {text:"", model:null, retry:null, error:null};
-    const retain = () => {
-      if (draft.text || draft.sending) this.#childReplies.set(target, draft);
-      else this.#childReplies.delete(target);
+  openSessionView(parentSessionId: string | undefined, target: string | Subagent) {
+    const id = typeof target === "string" ? target : target.sessionId;
+    const draft = this.#sideDrafts.get(id) ?? new ComposerDraft();
+    this.#sideDrafts.set(id, draft);
+    const store = createStore<SessionViewState>({
+      activeSessionId:id, draft, queue:emptyQueue, historyLoaded:false,
+      entries:[], inheritedEntries:[], earlierHistoryBefore:null, loadingEarlierHistory:false,
+      liveEntries:[], approvals:[], questions:[], activeSessionRunning:false, lastError:null,
+    });
+    const view = new SessionViewController(this, id, store, new TurnUsageWindow(), parentSessionId);
+    this.#sideViews.add(view);
+    view.onDispose = () => {
+      this.#sideViews.delete(view);
+      if (!draft.retained) this.#sideDrafts.delete(id);
     };
-    return {
-      draft,
-      edit(text: string) {
-        draft.text = text;
-        retain();
-      },
-      send: () => {
-        if (draft.sending) return draft.sending;
-        const override = draft.model && {model:draft.model, reasoning_effort:null};
-        const message = this.#userMessage(draft.retry, override, "next_turn", draft.text, true, [], []);
-        draft.sending = this.#sendUserMessage(target, draft, message).then(result => {
-          draft.sending = undefined;
-          if (result === "failed") return false;
-          draft.text = "";
-          draft.model = null;
-          retain();
-          return true;
-        });
-        return draft.sending;
-      },
-      stop: (turn: string) => this.mux.call(`/api/v2/${SESSION_API}/session/cancel/5/mutation`, {
-        target, input: {target:{kind:"turn", id:turn}, reason:"user"},
-      }),
-    };
+    void view.refresh(typeof target === "string" ? undefined : target);
+    return view;
+  }
+
+  async descendantCanContinue(parent:string, target:string, signal:AbortSignal) {
+    const {body} = await this.#readAgentSubtree(parent, signal);
+    const row = body.descendants.find(item => item.status.session_id === target);
+    if (!row) throw new Error(t("childChat.outsideTree"));
+    return row.execution_owner?.kind === "turn_activation";
   }
 
   async cancelActiveTurn(): Promise<void> {
@@ -3130,8 +3305,8 @@ export class WorkbenchController {
     }
   }
 
-  async attachFile(file: UploadSource, retry?: DraftFile): Promise<PublishedFileRef | null> {
-    const {draft, activeSessionId} = this.store.getSnapshot();
+  async attachFile(file: UploadSource, retry?: DraftFile, view?:SessionViewState): Promise<PublishedFileRef | null> {
+    const {draft, activeSessionId} = view ?? this.store.getSnapshot();
     const media = draft.media;
     const state = media.getSnapshot();
     const index = retry ? state.files.indexOf(retry) : state.files.length;
@@ -3181,8 +3356,8 @@ export class WorkbenchController {
     }
   }
 
-  removePendingAttachment(file: DraftFile): void {
-    const {media} = this.store.getSnapshot().draft;
+  removePendingAttachment(file: DraftFile, draft = this.store.getSnapshot().draft): void {
+    const {media} = draft;
     const state = media.getSnapshot();
     const index = state.files.indexOf(file);
     if (index < 0) return;
@@ -3329,17 +3504,20 @@ export class WorkbenchController {
     return snapshot;
   }
 
-  #readAgentSubtree(sessionId: string, signal?: AbortSignal) {
-    return this.mux.call<{
+  async #readAgentSubtree(sessionId: string, signal?: AbortSignal) {
+    const reply = await this.mux.call<{
+      target:string;
       body: {
         session: {has_open_turn: boolean};
-        descendants: Array<{task_name: string; parent_session_id: string; execution_owner: {kind:string}; status: {
+        descendants: Array<{task_name: string; parent_session_id: string; execution_owner?: {kind:string}; status: {
           session_id: string;
           has_open_turn: boolean; has_active_activation: boolean;
-          has_waking_message: boolean; has_active_program: boolean;
+          has_waking_message: boolean;
         }}>;
       };
     }>(`/api/v2/${SESSION_API}/session/agent-subtree/1/read`, {target: sessionId, input: null}, signal);
+    if (reply.target !== sessionId) throw Error(t("childChat.outsideTree"));
+    return reply;
   }
 
   async readSessionPanelDetails(sessionId: string, signal?: AbortSignal): Promise<SessionPanelDetails> {
@@ -3348,7 +3526,7 @@ export class WorkbenchController {
     const {session, descendants} = result.body;
     const catalog: SubagentCatalog = {byParent: new Map(), activeCount: 0};
     for (const {status, parent_session_id, task_name, execution_owner} of descendants) {
-      const running = status.has_open_turn || status.has_active_activation || status.has_active_program;
+      const running = status.has_open_turn || status.has_active_activation;
       const activity = running ? "running" : status.has_waking_message ? "waiting" : "idle";
       if (activity !== "idle") catalog.activeCount++;
       let siblings = catalog.byParent.get(parent_session_id);
@@ -3362,11 +3540,19 @@ export class WorkbenchController {
     return {runningTurns: session.has_open_turn ? 1 : 0, subagents: catalog};
   }
 
-  async readTeamTask(target: string, {id, revision}: TeamTask, signal: AbortSignal) {
-    const { body } = await this.mux.call<{body: string | null}>(
-      `/api/v2/${SESSION_API}/session/team-task/1/read`, {target, input:{id, revision}}, signal,
-    );
-    return body;
+  async readTeamTasks(target: string, tasks: readonly TeamTask[], signal: AbortSignal) {
+    const descriptions: (string | null)[] = [];
+    while (descriptions.length < tasks.length) {
+      const start = descriptions.length;
+      const input = tasks.slice(start, start + 16).map(({id, revision}) => ({id, revision}));
+      const {target:reply, body} = await this.mux.call<{target:string; body:(string | null)[]}>(
+        `/api/v2/${SESSION_API}/session/team-tasks/2/read`, {target, input}, signal,
+      );
+      if (target !== reply || !Array.isArray(body) || !body.length || body.length > input.length ||
+          body.some(value => value !== null && typeof value !== "string")) throw new Error("Invalid Team task page");
+      descriptions.push(...body);
+    }
+    return descriptions;
   }
 
   async readMcpSummary(signal: AbortSignal): Promise<McpSummary | null> {
@@ -3521,7 +3707,7 @@ export class WorkbenchController {
   async recordedFact(seq: number, signal: AbortSignal) {
     const target = this.store.getSnapshot().activeSessionId;
     if (!target) throw new Error(t("history.unavailable"));
-    const attachment = this.#attachAbort?.signal;
+    const attachment = this.#primary?.signal;
     const reply = await this.mux.call<{
       target:string; body:{facts:({seq:number; timestamp_ms:number; type:string} & Record<string,unknown>)[]};
     }>(`/api/v2/${SESSION_API}/session/history/11/read`, {target,input:{before:seq + 1,limit:1}},
@@ -3535,7 +3721,7 @@ export class WorkbenchController {
     const target = this.store.getSnapshot().activeSessionId;
     if (!target || !intentSeq || !factSeq) return;
     return async (signal: AbortSignal) => {
-      const attachment = this.#attachAbort?.signal;
+      const attachment = this.#primary?.signal;
       const { body } = await this.mux.call<{ body: RecordedToolResult }>(
         `/api/v2/${SESSION_API}/session/tool-result/1/read`,
         { target, input: {
@@ -3740,7 +3926,7 @@ export class WorkbenchController {
     return this.#terminals.map(tab => ({
       key: tab.key,
       shell: tab.shell,
-      title: tab.title,
+      title: tab.title ?? tab.screen.shellTitle ?? null,
       phase: tab.phase,
       sandbox: tab.sandbox,
       hasControl: tab.hasControl,
@@ -4121,6 +4307,7 @@ export class WorkbenchController {
           size?: { rows: number; columns: number };
         };
         attachment: string;
+        appearance?: TerminalAppearance;
         cursor: number;
         next_cursor: number;
         stream_epoch: number;
@@ -4128,7 +4315,7 @@ export class WorkbenchController {
       };
     };
     binding.stopObserving = this.mux.subscribe<Page>(
-      `/api/v2/${SESSION_API}/session/terminal-output/5/stream`,
+      `/api/v2/${SESSION_API}/session/terminal-output/6/stream`,
       {
         target,
         input: {
@@ -4152,6 +4339,8 @@ export class WorkbenchController {
               output.next_cursor - output.cursor !== bytes.length) {
             throw new Error("Invalid terminal output coordinates");
           }
+          const previousTitle = binding.screen.shellTitle;
+          if (output.appearance || output.reset) binding.screen.setAppearance(output.appearance ?? {});
           if (output.reset) binding.screen.reset();
           if (output.terminal.size) {
             binding.serverCols = output.terminal.size.columns;
@@ -4164,7 +4353,7 @@ export class WorkbenchController {
           binding.cursor = output.next_cursor;
           binding.streamEpoch = output.stream_epoch;
 
-          let metaChanged = false;
+          let metaChanged = binding.title === null && previousTitle !== binding.screen.shellTitle;
           if (output.terminal.phase && output.terminal.phase.state !== binding.phase.state) {
             binding.phase = output.terminal.phase;
             metaChanged = true;
@@ -4304,12 +4493,8 @@ export class WorkbenchController {
     return laterRevision(this.#commandRevision, expected);
   }
 
-  #observeControlRevision(control_seq: number) {
-    this.#observeRevision({ kind: "durable", control_seq });
-  }
-
   #observeRevision(revision: CommandRevisionWire) {
-    this.#commandRevision = laterRevision(this.#commandRevision, revision);
+    this.#currentView()?.observeRevision(revision);
   }
 
   async sessionPreset(target: string, signal: AbortSignal) {
@@ -4675,32 +4860,15 @@ export class WorkbenchController {
     }
   }
 
-  #cancelLiveFrame(): void {
-    this.#liveDirty = false;
-    if (this.#liveFrame === undefined) return;
-    window.cancelAnimationFrame(this.#liveFrame);
-    this.#liveFrame = undefined;
-  }
-
   #disposeSessionStreams(): void {
-    this.#durableTurnRunning = false;
-    this.#observedFactSeq = 0;
-    this.#pendingTools.clear();
-    this.#turnUsage.clear();
-    this.#rootSession = false;
-    this.#attachAbort?.abort();
-    this.#attachAbort = undefined;
+    this.#primary?.dispose();
+    this.#primary = undefined;
     this.#pendingStreamAttach?.cancel();
     this.#pendingStreamAttach = undefined;
-    this.#commandRevision = null;
     this.#reviewRead?.abort();
     this.#recordedReviewTurn = undefined;
-    this.#stopInteractions?.();
-    this.#stopModel?.();
-    this.#cancelLiveFrame();
-    this.#stopObservation?.();
     this.#stopSurfaces?.();
-    this.#stopInteractions = this.#stopModel = this.#stopObservation = this.#stopSurfaces = undefined;
+    this.#stopSurfaces = undefined;
   }
 
   dispose(): void {
@@ -4725,6 +4893,8 @@ export class WorkbenchController {
     this.#clearAttachmentPreviews();
     this.#stopWorkspacePlugins();
     this.#disposeSessionStreams();
+    for (const side of this.#sideViews) side.dispose();
+    this.#sideDrafts.clear();
     this.mux.close();
   }
 }

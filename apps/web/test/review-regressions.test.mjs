@@ -5,7 +5,7 @@ import { MuxCallError } from "../src/kernel/mux-client.ts";
 import { SlotRegistry } from "../src/kernel/slots.ts";
 import { SetupController } from "../src/models/setup-store.ts";
 import { createModelsSettingsController } from "../src/plugins/models-settings.ts";
-import { openRenameWorkspace } from "../src/plugins/workspace-dialogs.ts";
+import { openEditWorkspace } from "../src/plugins/workspace-dialogs.ts";
 import { createSearchableModelPicker } from "../src/features/composer/model-selection.ts";
 
 globalThis.CSS ??= { escape: value => String(value).replace(/["\\]/g, "\\$&") };
@@ -452,6 +452,7 @@ test("findings #41 and #44: workspace rename prefills raw stored name, delegates
   let nextError = null;
   const sshWs = {
     id: "ws-ssh",
+    extraPaths: [],
     name: "api",
     path: "/srv/api",
     location: { kind: "ssh", target: "box" },
@@ -464,13 +465,14 @@ test("findings #41 and #44: workspace rename prefills raw stored name, delegates
   };
   const controller = {
     store: { getSnapshot: () => ({ workspaces: [sshWs, sameNameWs] }) },
-    async renameWorkspace(id, name) {
+    async checkWorkspaceFolders() { return ["ok"]; },
+    async updateWorkspace(id, {name}) {
       if (nextError) throw nextError;
       renames.push([id, name]);
     },
   };
 
-  openRenameWorkspace(root, controller, sshWs, () => false);
+  openEditWorkspace(root, controller, sshWs, () => false, () => {});
   const dialog = root.querySelector("dialog");
   assert.ok(dialog);
   const input = dialog.querySelector("input");

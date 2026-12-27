@@ -1,0 +1,135 @@
+import { paired } from './paired-env.mjs';
+import assert from 'node:assert/strict';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { chromium, firefox } from 'playwright';
+import { startService, waitUntil } from './service.mjs';
+import { configureProgram, nativePrograms } from './program-fixture.mjs';
+import {
+  openWorkspaceSession,
+  connectWithLocalLaunch,
+  createWorkspaceSession,
+  launchBrowserOptions,
+  readSessionHistory,
+  waitForWorkbench,
+  submitSessionPrompt,
+} from './workbench-browser.mjs';
+import { browserNames, recordTaskFailure } from './task-checks.mjs';
+import { cleanupAll } from './cleanup.mjs';
+
+const report = process.env.RSI_WEB_REPORT;
+assert(report && process.env.RSI_TEST_NODE, 'new report and explicit RSI_TEST_NODE required');
+await mkdir(report, { recursive: false });
+const binary = process.env.RSI_WEB_BINARY ?? paired.binary;
+const assets = process.env.RSI_WEB_ASSETS ?? paired.assets;
+await writeFile(join(report, 'binary.json'), JSON.stringify({ sha256: await paired.sha256() }));
+
+const results = [];
+for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
+  if (!browserNames(process.env.RSI_WEB_BROWSER).includes(name)) continue;
+  const folder = join(report, name);
+  await mkdir(folder);
+  let service, browser, page;
+  const errors = [];
+  try {
+    service = await startService({
+      binary,
+      assets,
+      report: folder,
+      localWeb: true,
+      foregroundHost: true,
+      configure: configureProgram,
+    });
+    browser = await engine.launch(launchBrowserOptions());
+    const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1440, height: 900 } });
+    page = await context.newPage();
+    page.setDefaultTimeout(30_000);
+    page.on('pageerror', error => errors.push(error.message));
+
+    await connectWithLocalLaunch(page, service.launchUrl);
+    await writeFile(join(service.workspace, 'ptc.txt'), 'first\nsecond');
+    const { sessionId, workspace, header } = await createWorkspaceSession(page, service.workspace);
+    assert.equal(header.agent_preset_id, 'ptc');
+    const facts = async () => (await readSessionHistory(page, sessionId)).facts.map(fact => fact.body ?? fact);
+    const approval = page.locator('.rsi-interaction-card[data-approval-id] [data-action="approve-tool"]').first();
+    async function start(prompt) {
+      assert.deepEqual(await nativePrograms(service), [], 'no idle Node processes');
+      await submitSessionPrompt(page, sessionId, prompt, 'next_turn');
+    }
+    async function settled(turn, status) {
+      await waitUntil(async () => {
+        if (await approval.isVisible()) await approval.click();
+        const events = await facts();
+        const terminal = events.filter(event => event.type === 'turn_terminal')[turn];
+        if (!terminal) return false;
+        assert.equal(terminal.outcome.status, status, JSON.stringify(terminal.outcome));
+        return true;
+      }, status + ' PTC turn', 90_000);
+      assert.deepEqual(await nativePrograms(service), [], 'Node reaped before settlement');
+    }
+    async function verifyResult() {
+      const events = await facts();
+      const results = events.filter(event => event.type === 'tool_result');
+      assert.equal(results.length, 2);
+      assert(results.every(event => event.result.is_error === false), JSON.stringify(results));
+      assert.equal(results[0].result.value.total_lines, 2);
+      assert.deepEqual(results[1].result.value, {total:42});
+    }
+
+    await start('PTC_FIXTURE_COMPLETE');
+    await page.reload();
+    await waitForWorkbench(page);
+    await openWorkspaceSession(page, workspace, sessionId);
+    await settled(0, 'completed');
+    await verifyResult();
+    await service.restart();
+    await connectWithLocalLaunch(page, service.launchUrl);
+    await openWorkspaceSession(page, workspace, sessionId);
+    await verifyResult();
+    const tool = page.locator('.rsi-tool-result[data-tool-name="run_code"]');
+    const fold = page.locator('.rsi-turn-fold-toggle[aria-expanded="false"]');
+    await tool.or(fold).first().waitFor();
+    if (!await tool.isVisible()) await fold.first().click();
+    await tool.locator(':scope > summary').click();
+    const output = tool.locator(':scope > div .rsi-tool-output');
+    assert.deepEqual(JSON.parse(await output.innerText()), {total:42});
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({width, height: 900});
+      await output.scrollIntoViewIfNeeded();
+      assert(await output.evaluate(node => [node, document.documentElement].every(el => el.scrollWidth <= el.clientWidth + 1)));
+      await page.screenshot({path:join(folder,'result-' + width + '.png')});
+    }
+    await page.setViewportSize({width:1440, height:900});
+    await tool.locator(':scope > summary').click();
+    await start('PTC_FIXTURE_CANCEL');
+    const completedReads = async () => (await facts()).filter(event =>
+      event.type === 'tool_result' && event.result.value?.total_lines === 2).length;
+    let pid;
+    await waitUntil(async () => {
+      if (await approval.isVisible()) await approval.click();
+      const nodes = await nativePrograms(service);
+      if (!nodes.length) return false;
+      assert.equal(nodes.length, 1);
+      pid = nodes[0].pid;
+      return await completedReads() === 2;
+    }, 'single foreground Node process after a successful subcall');
+    await page.locator('[data-action="stop-turn"]').click();
+    await settled(1, 'cancelled');
+    assert.equal(await completedReads(), 2);
+    await page.screenshot({path:join(folder,'cancelled.png')});
+    await service.restart();
+    await connectWithLocalLaunch(page, service.launchUrl);
+    await openWorkspaceSession(page, workspace, sessionId);
+    assert.equal(await completedReads(), 2, 'cancelled turn never reruns settled calls');
+    assert.deepEqual(await nativePrograms(service), [], 'no Node process after reopen');
+    assert.deepEqual(errors, []);
+    results.push({scope:'ptc',browser:name,version:browser.version(),pid,restoredTotal:42, completedReads:2, cancelled:true, ok:true});
+  } catch (error) {
+    await recordTaskFailure(page, folder, { error: String(error), errors });
+    throw error;
+  } finally {
+    await cleanupAll(() => browser?.close(), () => service?.close());
+  }
+}
+
+await writeFile(join(report, 'result.json'), JSON.stringify({ ok: true, family: paired.family, results }, null, 2));

@@ -58,7 +58,7 @@ test('registration returns the canonical record and cannot hide a failed mutatio
   let writes = 0;
   const page = {async evaluate(_, {targetPath}) {
     if (targetPath.includes('describe')) return {status:200, body:{wire_version:2, host_epoch:'a'.repeat(32)}};
-    if (targetPath.endsWith('/workspace/register/6/mutation') && ++writes === 2) return {status:503};
+    if (targetPath.endsWith('/workspace/register/7/mutation') && ++writes === 2) return {status:503};
     return {status:200, body:record};
   }};
   const registered = await registerWorkspace(page, '/alias');

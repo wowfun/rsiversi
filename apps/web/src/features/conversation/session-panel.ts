@@ -1,5 +1,6 @@
 import type { SessionMetrics } from "../../models/usage.ts";
 import type { TeamSummary, SessionPanelDetails, McpSummary, Subagent } from "../../models/session-observations.ts";
+import { foldPanelGroups } from "./panel-activity.ts";
 import { createPanelSections } from "./section-order.ts";
 import { createSharedTasks } from "./shared-tasks.ts";
 import { createSessionActivity, type ActivitySlots } from "./session-activity.ts";
@@ -25,6 +26,7 @@ export interface SessionPanelViewData {
   sessionId: string | null;
   viewMode: "chat" | "trajectory";
   cwd?: string;
+  extraPaths?: readonly string[];
   location?: WorkspaceLocation;
   workspacePluginCount: number;
   activeSessionRunning: boolean;
@@ -123,10 +125,17 @@ export interface SessionPanelController {
   setFoldMode(mode: TranscriptViewMode): void;
   setSandbox(mode: SandboxMode): void;
   setTeam(target: string | undefined, board?: TeamSummary): void;
-  showJobs(region: HTMLElement): void;
+  showJobs(jobs?: JobGroup): void;
   update(data: SessionPanelViewData): void;
   resize(stageWidth: number, readingWidth: number): void;
   dispose(): void;
+}
+
+interface JobGroup {
+  region: HTMLElement;
+  active: number;
+  total: number;
+  fold(collapsed?: boolean): void;
 }
 
 export interface SessionPanelOptions {
@@ -144,7 +153,7 @@ export interface SessionPanelOptions {
   onEndInsetChange?: (insetPx: number) => void;
   onVisibilityChange?: (visible: boolean) => void;
   onDetailsOpen?: () => void;
-  readTeamTask: WorkbenchController["readTeamTask"];
+  readTeamTasks: WorkbenchController["readTeamTasks"];
   readMcpSummary?: (signal: AbortSignal) => Promise<McpSummary | null>;
 }
 
@@ -224,7 +233,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       sharedTasks?.clear();
       return;
     }
-    sharedTasks ??= createSharedTasks(doc, options.readTeamTask, options.onInspectSubagent);
+    sharedTasks ??= createSharedTasks(doc, options.readTeamTasks, options.onInspectSubagent);
     sharedTasks.update(teamSession, board, lastData.details?.subagents);
     ordered.append(sharedTasks.element, t("team.shared"));
   }
@@ -281,7 +290,28 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   envBody.className = "rsi-panel-section-body rsi-panel-env-body";
   const rows = doc.createElement("div");
   const sections = doc.createElement("div");
-  const ordered = createPanelSections(sections, storage);
+  const ordered = createPanelSections(sections, storage, foldGroups);
+  let jobs: JobGroup | undefined;
+  function foldGroups() {
+    const groups = [];
+    for (const section of sections.children) {
+      if (section === jobs?.region) {
+        groups.push(jobs);
+      } else if (section === sharedTasks?.element && board) {
+        let active = 0;
+        for (const task of board.tasks) if (task.status !== "completed") active++;
+        groups.push({total:board.tasks.length, active, fold:sharedTasks.fold});
+      } else if (section === activity?.element && lastData.sessionId) {
+        const branches = lastData.details?.subagents?.byParent;
+        const roots = branches?.get(lastData.sessionId);
+        if (!roots) continue;
+        let active = 0;
+        for (const root of roots) if (root.status !== "idle" || branches?.has(root.sessionId)) active++;
+        groups.push({total:roots.length, active, fold:activity.fold});
+      }
+    }
+    foldPanelGroups(groups);
+  }
   type Owner = {presentation: "docked" | "overlay"};
   const {slots} = options;
   const list = {tag:"div", focusOnRemoval} as const;
@@ -321,6 +351,9 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   folderPath.append(name, origin);
   folder.append(icon(doc, "folder"), folderPath, icon(doc, "chevron-down"));
   folder.addEventListener("click", toggleDetails);
+  const extras = doc.createElement("div");
+  extras.className = "rsi-session-folders";
+  let renderedExtras: readonly string[] | undefined;
   const details = doc.createElement("div");
   details.className = "rsi-session-details";
   details.hidden = true;
@@ -329,7 +362,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   const usage = doc.createElement("section");
   usage.className = "rsi-session-panel-section";
   usage.dataset.panelSection = "usage";
-  envBody.append(details, rows);
+  envBody.append(extras, details, rows);
   environment.append(envBody);
 
   const mcpLine = doc.createElement("p");
@@ -454,11 +487,6 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     toggleButton.title = toggleLabel;
     panel.hidden = !effectiveOpen;
     panel.dataset.mode = layoutMode;
-    const paneMain = panel.closest<HTMLElement>(".rsi-pane-main");
-    if (paneMain) {
-      if (effectiveOpen) paneMain.dataset.sessionPanel = layoutMode;
-      else delete paneMain.dataset.sessionPanel;
-    }
     panel.setAttribute("aria-label", t("sessionPanel.title"));
     if ((previousMode === "docked") !== (layoutMode === "docked")) {
       onEndInsetChange?.(layoutMode === "docked" ? SESSION_PANEL_DOCK_RESERVE : 0);
@@ -576,10 +604,24 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   function renderPanelBody(): void {
     updateIndicators();
     if (!hasNativeBody()) return;
-    const {cwd, location} = lastData;
+    const {cwd, location, extraPaths} = lastData;
+    if (extraPaths !== renderedExtras) {
+      renderedExtras = extraPaths;
+      extras.replaceChildren();
+      extraPaths?.forEach((path, index) => {
+        const child = doc.createElement("div");
+        child.className = "rsi-session-folder child" + (index === extraPaths.length - 1 ? " last" : "");
+        child.title = path;
+        const text = doc.createElement("bdi");
+        text.className = "rsi-session-folder-name";
+        text.textContent = directoryLabel(path).name;
+        child.append(icon(doc, "folder"), text);
+        extras.append(child);
+      });
+    }
     heading.title.textContent = t("sessionPanel.environment");
     if (cwd && location) {
-      if (!folder.parentNode) envBody.insertBefore(folder, details);
+      if (!folder.parentNode) envBody.insertBefore(folder, extras);
       const label = directoryLabel(cwd);
       name.textContent = label.name;
       const parentText = location.kind === "ssh"
@@ -604,6 +646,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       releaseActivity();
     }
     showSharedTasks();
+    foldGroups();
   }
 
   function renderDetails() {
@@ -774,15 +817,21 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       sandboxVal.dataset.sessionSandbox = mode || "default";
       sandboxVal.textContent = t(sandboxLabels[mode]);
     },
-    showJobs(region) {
-      region.dataset.panelSection = "background-jobs";
-      ordered.append(region, t("tasks.jobs"));
+    showJobs(next) {
+      if (!next && !jobs) return;
+      jobs = next;
+      if (next) {
+        next.region.dataset.panelSection = "background-jobs";
+        ordered.append(next.region, t("tasks.jobs"));
+      }
+      foldGroups();
     },
     setTeam(target, next) {
       if (teamSession === target && board === next) return;
       teamSession = target;
       board = next;
       showSharedTasks();
+      if (hasNativeBody()) foldGroups();
     },
     resize(stageWidth, readingWidth) {
       const room = hasDockRoom(stageWidth, readingWidth);
@@ -812,7 +861,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
         if (changedLocale) renderFoldControls();
         else if (previous.foldMode !== data.foldMode) selectFold(data.foldMode);
       }
-      if (!remounted && (viewChanged || previous.cwd !== data.cwd || environmentChanged ||
+      if (!remounted && (viewChanged || previous.cwd !== data.cwd || previous.extraPaths !== data.extraPaths || environmentChanged ||
           previous.activeSessionRunning !== data.activeSessionRunning ||
           previous.waitingForInput !== data.waitingForInput ||
           previous.details !== data.details)) renderPanelBody();
@@ -825,7 +874,6 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       if (aside) aside.dispose();
       else if (environment.parentNode === panel) releaseBody();
       heading.actions?.dispose();
-      delete panel.closest<HTMLElement>(".rsi-pane-main")?.dataset.sessionPanel;
       panel.remove();
       toggleButton.remove();
       contextMeterPill.remove();

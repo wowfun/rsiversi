@@ -2,6 +2,7 @@ import { isActiveJob, type Job, type SessionObservations } from "../models/sessi
 import { t } from "../kernel/i18n.ts";
 import type { MuxClient } from "../kernel/mux-client.ts";
 import { decodeBase64Strict } from "../kernel/base64.ts";
+import { activityStatusIcon, ACTIVE_ROW_LIMIT, createPanelDetails } from "../features/conversation/panel-activity.ts";
 import { durationLabel } from "../primitives/duration.ts";
 import { icon } from "../primitives/icon.ts";
 import { createTerminalBlock } from "../primitives/terminal-block.ts";
@@ -98,6 +99,22 @@ export function createBackgroundJobs(doc: Document, mux: MuxClient, roster: Sess
   const summary = doc.createElement("summary");
   finished.append(summary);
   const mounted = new Map<string, Row>();
+  const hover = createPanelDetails(doc, "job");
+  let armed: HTMLButtonElement | undefined;
+  let expiry: ReturnType<typeof setTimeout> | undefined;
+  function disarm() {
+    if (!armed) return;
+    clearTimeout(expiry);
+    armed.removeAttribute("aria-description");
+    delete armed.dataset.armed;
+    armed.replaceChildren(icon(doc, "stop"));
+    armed = undefined;
+  }
+  function release(row: Row) {
+    if (selected === row) collapse();
+    if (armed === row.stop) disarm();
+    hover.close(row.heading);
+  }
   let selected: Row | undefined;
   let closeOutput: (() => void) | undefined;
   function collapse() {
@@ -110,7 +127,7 @@ export function createBackgroundJobs(doc: Document, mux: MuxClient, roster: Sess
     let row = mounted.get(job.id);
     if (!row || row.job.origin !== job.origin || (row.heading.tagName === "BUTTON") !== observable) {
       if (row) {
-        if (selected === row) collapse();
+        release(row);
         row.node.remove();
       }
       const node = doc.createElement("li");
@@ -128,6 +145,15 @@ export function createBackgroundJobs(doc: Document, mux: MuxClient, roster: Sess
       heading.append(dot, name, state, elapsed);
       node.append(heading);
       const created: Row = { node, heading, dot, name, state, elapsed, job };
+      hover.bind(heading, card => {
+        const title = doc.createElement("strong");
+        title.textContent = created.job.name;
+        const description = doc.createElement("p");
+        description.textContent = created.job.description ?? "";
+        const status = doc.createElement("small");
+        status.textContent = t("tasks." + created.job.status) + " · " + created.elapsed.textContent;
+        card.append(title, description, status);
+      });
       if (heading instanceof HTMLButtonElement) {
         heading.type = "button";
         heading.setAttribute("aria-expanded", "false");
@@ -137,6 +163,7 @@ export function createBackgroundJobs(doc: Document, mux: MuxClient, roster: Sess
         chevron.append(icon(doc, "chevron-down"));
         node.append(chevron);
         heading.onclick = () => {
+          hover.close();
           const closing = selected === created;
           collapse();
           if (!closing) {
@@ -144,13 +171,21 @@ export function createBackgroundJobs(doc: Document, mux: MuxClient, roster: Sess
             closeOutput = openOutput(created, mux, target);
           }
         };
-      }
+      } else heading.tabIndex = 0;
       mounted.set(job.id, created);
       row = created;
     }
+    if (row.job.description !== job.description || row.job.name !== job.name || row.job.status !== job.status) {
+      hover.close(row.heading);
+    }
     row.job = job;
-    row.dot.dataset.status = job.status;
-    if (row.name.textContent !== job.name) row.name.textContent = row.heading.title = job.name;
+    if (row.dot.dataset.status !== job.status) {
+      row.dot.dataset.status = job.status;
+      row.dot.replaceChildren(activityStatusIcon(doc, job.status === "stopping" ? "waiting" :
+        job.status === "completed" ? "done" : job.status === "outcome_unknown" ? "attention" :
+        job.status === "cancelled" ? "canceled" : job.status));
+    }
+    if (row.name.textContent !== job.name) row.name.textContent = job.name;
     if (job.finished_ms !== null) showElapsed(row, job.finished_ms);
     const status = t(`tasks.${job.status}`);
     if (row.state.textContent !== status) row.state.textContent = status;
@@ -160,7 +195,26 @@ export function createBackgroundJobs(doc: Document, mux: MuxClient, roster: Sess
         button.type = "button";
         button.className = "rsi-btn rsi-job-stop";
         button.append(icon(doc, "stop"));
-        button.onclick = async () => {
+        button.onblur = disarm;
+        button.onkeydown = event => {
+          if (event.key !== "Escape" || armed !== button) return;
+          event.stopPropagation();
+          disarm();
+        };
+        button.onpointerleave = event => {
+          if (event.pointerType !== "touch" && armed === button) disarm();
+        };
+        button.onclick = async event => {
+          if (armed !== button) {
+            disarm();
+            armed = button;
+            button.dataset.armed = "";
+            button.textContent = t("tasks.stopJob");
+            button.setAttribute("aria-description", t("tasks.confirmStop"));
+            if (event.pointerType === "touch") expiry = setTimeout(disarm, 4000);
+            return;
+          }
+          disarm();
           button.disabled = true;
           notice.textContent = "";
           try {
@@ -180,6 +234,7 @@ export function createBackgroundJobs(doc: Document, mux: MuxClient, roster: Sess
       row.stop.title = t("tasks.stopJob");
       row.stop.setAttribute("aria-label", t("tasks.stopNamedJob", { name: job.name }));
     } else if (row.stop) {
+      if (armed === row.stop) disarm();
       const focused = doc.activeElement === row.stop;
       row.stop.remove();
       row.stop = undefined;
@@ -187,6 +242,7 @@ export function createBackgroundJobs(doc: Document, mux: MuxClient, roster: Sess
     }
     return row.node;
   }
+  let folded: boolean | undefined;
   function group(parent: HTMLElement) {
     const list = doc.createElement("ul");
     list.className = "rsi-file-list";
@@ -198,9 +254,10 @@ export function createBackgroundJobs(doc: Document, mux: MuxClient, roster: Sess
     let rows: Job[] = [];
     function render() {
       const visible = parent !== finished || finished.open;
-      const folds = rows.length > 6;
+      const limit = folded === undefined ? 5 : ACTIVE_ROW_LIMIT;
+      const folds = folded === undefined ? rows.length > 6 : folded && rows.length > limit;
       more.hidden = !visible || !folds;
-      const end = !visible ? 0 : folds && !expanded ? 5 : rows.length;
+      const end = !visible ? 0 : folds && !expanded ? limit : rows.length;
       for (let index = 0; index < end; index++) {
         const row = jobRow(rows[index]!);
         const current = list.children.item(index);
@@ -208,7 +265,7 @@ export function createBackgroundJobs(doc: Document, mux: MuxClient, roster: Sess
       }
       while (list.children.length > end) list.lastElementChild!.remove();
       if (folds) {
-        more.textContent = expanded ? t("tasks.lessJobs") : t("tasks.moreJobs", { count: rows.length - 5 });
+        more.textContent = expanded ? t("tasks.lessJobs") : t("tasks.moreJobs", { count: rows.length - limit });
         more.setAttribute("aria-expanded", String(expanded));
       }
     }
@@ -260,7 +317,7 @@ export function createBackgroundJobs(doc: Document, mux: MuxClient, roster: Sess
   function releaseHidden() {
     for (const [id, row] of mounted) {
       if (region.contains(row.node)) continue;
-      if (selected === row) collapse();
+      release(row);
       mounted.delete(id);
     }
     syncClock();
@@ -302,7 +359,15 @@ export function createBackgroundJobs(doc: Document, mux: MuxClient, roster: Sess
     region,
     target,
     refresh,
+    fold(next?: boolean) {
+      if (folded === next) return;
+      folded = next;
+      if (folded) finished.open = false;
+      refresh();
+    },
     dispose() {
+      disarm();
+      hover.close();
       unsubscribeOwner();
       collapse();
       clearInterval(timer);

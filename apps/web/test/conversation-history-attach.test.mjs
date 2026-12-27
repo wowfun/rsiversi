@@ -172,9 +172,9 @@ test("post-paint deferred subscriptions replay from snapshot watermarks with sin
         text: "Arrived in gap",
       },
     };
-    observeSub.handlers.onItem({ body: { kind: "fact", durable_fact_seq: 100, fact: { seq: 100, body: { type: "turn_accepted", turn_id: "turn-10", text: "Duplicate" } } } });
-    observeSub.handlers.onItem({ body: { kind: "fact", durable_fact_seq: 101, fact: textEvent } });
-    observeSub.handlers.onItem({ body: { kind: "fact", durable_fact_seq: 102, fact: { seq: 102, body: { type: "turn_terminal", turn_id: "turn-11" } } } });
+    observeSub.handlers.onItem({ target: "sess_live", body: { kind: "fact", durable_fact_seq: 100, fact: { seq: 100, body: { type: "turn_accepted", turn_id: "turn-10", text: "Duplicate" } } } });
+    observeSub.handlers.onItem({ target: "sess_live", body: { kind: "fact", durable_fact_seq: 101, fact: textEvent } });
+    observeSub.handlers.onItem({ target: "sess_live", body: { kind: "fact", durable_fact_seq: 102, fact: { seq: 102, body: { type: "turn_terminal", turn_id: "turn-11" } } } });
 
     assert.deepEqual(
       controller.store.getSnapshot().entries.map(e => e.text),

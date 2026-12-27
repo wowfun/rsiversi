@@ -335,7 +335,7 @@ test("opening a settled session takes its model from the first meter page and ke
     });
     await controller.selectSession("first");
     assert.deepEqual(separate, []);
-    observed({body:{kind:"control", durable_control_seq:8}});
+    observed({target:"first",body:{kind:"control", durable_control_seq:8}});
     if (mode === "switched") await controller.selectSession("second");
     if (mode === "edited") await controller.selectSessionModel(selection("first"));
     if (mode === "failed") reading.reject(new Error("meter unavailable"));
@@ -377,7 +377,7 @@ test("history resumes both streams and later controls advance the model predeces
   let publications = 0;
   const unsubscribe = controller.store.subscribe(() => publications++);
   for (let seq = 9; seq <= 240; seq++) {
-    observe({body:{kind:"control", record:{seq}, durable_control_seq:240}});
+    observe({target:"here",body:{kind:"control", record:{seq}, durable_control_seq:240}});
   }
   unsubscribe();
   modelRead.resolve({body:{revision:{kind:"durable",control_seq:7},current_model:{

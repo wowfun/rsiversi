@@ -490,8 +490,8 @@ function program(doc:Document, args:Record<string,unknown>) {
   section.className = "rsi-record-program";
   const control = doc.createElement("button");
   control.type = "button";
-  const source = doc.createTextNode(args.script as string);
-  const code = createFenceBlock(doc, source, "js");
+  const source = doc.createTextNode(args.code as string);
+  const code = createFenceBlock(doc, source, "ts");
   const pre = doc.createElement("pre");
   pre.tabIndex = 0;
   pre.append(source);
@@ -579,7 +579,7 @@ function inspector(doc:Document, entry:Entry, controller:WorkbenchController, in
       if (entry.role === "tool") {
         if (source.type !== "tool_intent" || source.effect_id !== entry.effectId) throw new Error();
         const args = source.arguments as Record<string,unknown>;
-        const input = script && typeof args?.script === "string" ? program(doc,args) : jsonTree(doc,args);
+        const input = script && typeof args?.code === "string" ? program(doc,args) : jsonTree(doc,args);
         const label = doc.createElement("strong");
         label.textContent = t("trajectory.arguments");
         targetBody.replaceChildren(label,input);

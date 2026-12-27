@@ -270,7 +270,7 @@ try {
   await preview.getByRole('button', {name:'Close file preview'}).click();
   await chooseConversationAction(page, '[data-dock-tab="files"]');
   await chooseConversationAction(page, '[data-dock-tab="tasks"]');
-  await page.getByRole('region', {name:'Conversation workflows'}).getByText('No workflow runs in this conversation').waitFor();
+  await page.getByText('No background jobs in this conversation').waitFor();
   const jobs = page.locator('[data-section="background-jobs"][aria-busy="false"]');
   await jobs.waitFor({state:'attached'});
   assert.equal(await jobs.isHidden(), true, 'The Host acknowledged an empty background job roster');

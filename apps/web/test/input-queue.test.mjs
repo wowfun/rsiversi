@@ -20,17 +20,17 @@ test("pending arrivals use durable acceptance order and edits keep the first slo
   assert.deepEqual(ids(), ["peer", "b", "a"]);
   apply(accepted("a", 4));
   assert.equal(queue.items[1].preview, "B");
-  apply({type:"inbox_paused"});
-  apply({type:"message_successor",predecessor_id:"peer",successor_id:"edit"});
+  apply({type:"inbox_paused",seq:5});
+  apply({type:"message_successor",seq:6,predecessor_id:"peer",successor_id:"edit"});
   apply(accepted("edit", 7, "changed"));
   assert.deepEqual(ids(), ["edit","b","a"]);
   assert.equal(queue.items[0].slot_id, "peer");
   assert.equal(queue.items[0].accepted_control_seq, 7);
   assert.equal(queue.items[0].preview, "changed");
-  assert.equal(queue.paused, true);
+  assert.equal(queue.pausedAt, 7);
   apply({type:"message_discarded", message_id:"a"});
   apply({type:"inbox_resumed"});
-  assert.equal(queue.paused, false);
+  assert.equal(queue.pausedAt, undefined);
   apply({type:"message_claimed", message_id:"b"});
   apply({type:"message_claimed", message_id:"edit"});
   assert.equal(queue, emptyQueue);
@@ -38,10 +38,29 @@ test("pending arrivals use durable acceptance order and edits keep the first slo
 });
 
 test("snapshot entries are not duplicated on a submission retry", () => {
-  const queue = restoredQueue([{slot_id:"slot",slot_seq:2,message_id:"edit",accepted_control_seq:4}],true);
+  const queue = restoredQueue([{slot_id:"slot",slot_seq:2,message_id:"edit",accepted_control_seq:4}],5);
   assert.equal(submitting(queue, "edit", "again"), queue);
   assert.equal(queueControl(emptyQueue, false, accepted("idle",1)), emptyQueue);
   assert.equal(blockLabel({type:"file",file:{name:"notes.txt"}}), "[notes.txt]");
+});
+
+test("resume uses the displayed cut and stale receipts cannot undo another stop", () => {
+  let queue = restoredQueue([{message_id:"pending",accepted_control_seq:2}],3);
+  const apply = (seq, expected_control_seq) => {
+    queue = queueControl(queue, false, {type:"queue_resume_recorded", seq,
+      receipt:{expected_control_seq, control_seq:seq}});
+  };
+  apply(4,3);
+  assert.equal(queue.pausedAt, undefined);
+  queue = queueControl(queue,false,{type:"inbox_paused",seq:5});
+  assert.equal(queue.pausedAt, 5);
+  apply(6,3);
+  assert.equal(queue.pausedAt, 6);
+  queue = queueControl(queue,false,{type:"domain_state_committed",seq:7});
+  assert.equal(queue.pausedAt, 7);
+  apply(8,7);
+  assert.equal(queue.pausedAt, undefined);
+  assert.equal(queue.items[0].message_id, "pending");
 });
 
 function referenceWorkbench(t, receipt) {

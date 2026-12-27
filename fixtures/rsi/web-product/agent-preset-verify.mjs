@@ -64,7 +64,7 @@ try {
     assert.equal(await choice.inputValue(), 'standard');
     const roster = page.locator('.rsi-preset-roster');
     assert.deepEqual(await roster.locator('input').evaluateAll(nodes => nodes.map(node => node.value)),
-      ['standard','chat','workflow','minimal','deploy-check','notes']);
+      ['standard','chat','ptc','minimal','creator','deploy-check','notes']);
     const cards = roster.getByRole('listitem');
     const chat = cards.nth(1);
     const details = chat.getByRole('button',{name:/Mode details|模式说明/});
@@ -113,7 +113,7 @@ try {
   assert(publishedRequests > 0);
   await chooseDefaultPreset(first.page, 'notes');
   assert.equal(await first.choice.inputValue(), 'notes');
-  await chooseDefaultPreset(second.page, 'workflow');
+  await chooseDefaultPreset(second.page, 'creator');
   await second.page.getByRole('status').filter({hasText:/changed in another window|其他窗口已更改/}).waitFor();
   assert.equal(await second.choice.inputValue(), 'notes');
   for (const [i, {page}] of editors.entries()) {
@@ -153,9 +153,9 @@ try {
   const presetsTab = reopened.locator('[data-settings-tab="agent-presets"]');
   const generalTab = reopened.locator('[data-settings-tab="general"]');
   await presetsTab.click();
-  await chooseDefaultPreset(reopened, 'workflow');
+  await chooseDefaultPreset(reopened, 'creator');
   const active = reopened.locator('.rsi-preset-roster input:checked:enabled');
-  assert.equal(await active.inputValue(),'workflow');
+  assert.equal(await active.inputValue(),'creator');
   await generalTab.click();
   const coding = reopened.locator('#rsi-setting-coding-tools');
   await coding.uncheck();

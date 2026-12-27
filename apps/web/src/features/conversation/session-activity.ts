@@ -2,6 +2,7 @@ import { localeStore, t } from "../../kernel/i18n.ts";
 import { icon, type WorkbenchIcon } from "../../primitives/icon.ts";
 import type { SlotAuthorityHandle, SlotOutletController, SlotRegistry } from "../../kernel/slots.ts";
 import type { ConversationEntry } from "../../models/session-store.ts";
+import { activityStatusIcon, ACTIVE_ROW_LIMIT, PANEL_ROW_LIMIT } from "./panel-activity.ts";
 import { formatTimestampClock } from "../../plugins/message-clock.ts";
 
 import type { Subagent, SubagentCatalog } from "../../models/session-observations.ts";
@@ -26,14 +27,7 @@ function renderStatusGlyph(doc: Document, status: Subagent["status"]): HTMLEleme
   const wrap = doc.createElement("span");
   wrap.className = "rsi-subagent-status-glyph";
   wrap.dataset.status = status;
-  if (status === "running") {
-    const dot = doc.createElement("span");
-    dot.className = "rsi-subagent-running-dot";
-    dot.setAttribute("aria-hidden", "true");
-    wrap.append(dot);
-  } else {
-    wrap.append(icon(doc, status === "waiting" ? "activity-waiting" : "activity-done"));
-  }
+  wrap.append(activityStatusIcon(doc, status === "idle" ? "inactive" : status));
   const sr = doc.createElement("span");
   sr.className = "rsi-sr-only";
   sr.textContent = t("sessionPanel." + status);
@@ -193,6 +187,7 @@ export function createSessionActivity(doc: Document, registry: SlotRegistry, slo
   let catalog: SubagentCatalog | undefined;
   let root: ActivityLevel | undefined;
   let previousLocale = localeStore.getSnapshot();
+  let folded = false;
   function mountLevel(host: HTMLElement, parent: string): ActivityLevel {
     let rows = new Map<string, ReturnType<typeof subagentRow>>();
     let fold: HTMLButtonElement | undefined;
@@ -212,7 +207,7 @@ export function createSessionActivity(doc: Document, registry: SlotRegistry, slo
       const hadFocus = focused && (focused === fold || host.contains(focused));
       const branches = catalog?.byParent;
       const agents = branches?.get(parent) ?? [];
-      if (agents.length > 10) {
+      if (parent === session ? folded : agents.length > PANEL_ROW_LIMIT) {
         if (!fold) {
           fold = doc.createElement("button");
           fold.type = "button";
@@ -240,7 +235,7 @@ export function createSessionActivity(doc: Document, registry: SlotRegistry, slo
         if (refresh || !existing) row.update(agent, branches!.get(agent.sessionId)?.length ?? 0);
         const before = host.children[index++];
         if (before !== row.element) host.insertBefore(row.element, before ?? null);
-        if (fold && !expanded && index === 4) break;
+        if (fold && !expanded && index === ACTIVE_ROW_LIMIT) break;
       }
       for (const row of previous.values()) row.dispose();
       if (hadFocus && !focused.isConnected) (fold ?? host.querySelector("button"))?.focus({preventScroll:true});
@@ -262,6 +257,11 @@ export function createSessionActivity(doc: Document, registry: SlotRegistry, slo
   };
   return {
     element, clear,
+    fold(next: boolean) {
+      if (folded === next) return;
+      folded = next;
+      root?.update();
+    },
     update(sessionId: string | null, runningTurns: number, next: SubagentCatalog | undefined) {
       if (session !== sessionId) clear();
       session = sessionId;
@@ -273,6 +273,7 @@ export function createSessionActivity(doc: Document, registry: SlotRegistry, slo
       subagents.textContent = t("sessionPanel.subagents");
       if (next === catalog && localeStore.getSnapshot() === previousLocale) return;
       catalog = next;
+      if (session && !root) folded = (next?.byParent.get(session)?.length ?? 0) > PANEL_ROW_LIMIT;
       previousLocale = localeStore.getSnapshot();
       if (session && (root || catalog?.byParent.has(session))) {
         root ??= mountLevel(list, session);
@@ -284,12 +285,13 @@ export function createSessionActivity(doc: Document, registry: SlotRegistry, slo
 
 export interface AgentLocation {
   agent: Subagent;
-  siblings: readonly Subagent[];
+  root: string;
+  tree: SubagentCatalog["byParent"];
 }
 
 export function agentBreadcrumb(doc: Document, location: AgentLocation, parent: () => void,
   select: (agent: Subagent) => void) {
-  const {agent, siblings} = location;
+  const {agent,root,tree} = location;
   const trail = doc.createElement("span");
   trail.className = "rsi-agent-path";
   const back = doc.createElement("button");
@@ -299,25 +301,116 @@ export function agentBreadcrumb(doc: Document, location: AgentLocation, parent: 
   back.onclick = parent;
   const sep = doc.createElement("span");
   sep.className = "rsi-agent-sep";
-  sep.setAttribute("aria-hidden", "true");
+  sep.setAttribute("aria-hidden","true");
   sep.textContent = "/";
-  const switcher = doc.createElement("span");
+  const switcher = doc.createElement("button");
+  switcher.type = "button";
   switcher.className = "rsi-agent-switcher";
-  const current = doc.createElement("select");
-  current.setAttribute("aria-label", t("childChat.siblings"));
-  for (const sibling of siblings) {
-    const item = doc.createElement("option");
-    item.textContent = sibling.taskName || sibling.sessionId;
-    item.value = sibling.sessionId;
-    item.selected = agent.sessionId === sibling.sessionId;
-    current.append(item);
+  switcher.setAttribute("aria-haspopup","tree");
+  switcher.setAttribute("aria-expanded","false");
+  const label = doc.createElement("span");
+  label.textContent = agent.taskName || agent.sessionId;
+  switcher.title = label.textContent;
+  switcher.setAttribute("aria-label",t("childChat.siblings") + " · " + label.textContent);
+  switcher.append(label,icon(doc,"switcher-chevrons"));
+  const popover = doc.createElement("div");
+  popover.className = "rsi-agent-tree";
+  popover.popover = "auto";
+  popover.setAttribute("role","tree");
+  popover.setAttribute("aria-label",t("childChat.siblings"));
+  switcher.popoverTargetElement = popover;
+  let current:HTMLElement | undefined;
+  function focus(row:HTMLElement | undefined) {
+    if (!row) return;
+    if (current) current.tabIndex = -1;
+    current = row;
+    row.tabIndex = 0;
+    row.focus();
   }
-  current.onchange = () => select(siblings[current.selectedIndex]!);
-  current.disabled = siblings.length < 2;
-  switcher.append(current, icon(doc, "switcher-chevrons"));
-  trail.append(back, sep, switcher);
+  function branch(parent:HTMLElement, id:string, level:number) {
+    for (const child of tree.get(id) ?? []) {
+      const item = doc.createElement("div");
+      item.setAttribute("role","treeitem");
+      item.setAttribute("aria-level",String(level));
+      item.setAttribute("aria-selected",String(agent.sessionId === child.sessionId));
+      item.setAttribute("aria-label",child.taskName || child.sessionId);
+      item.dataset.agentId = child.sessionId;
+      item.tabIndex = -1;
+      if (agent.sessionId === child.sessionId) current = item;
+      const line = doc.createElement("div");
+      const nested = tree.get(child.sessionId)?.length;
+      let group:HTMLElement | undefined;
+      if (nested) {
+        const arrow = icon(doc,"chevron-right");
+        arrow.onclick = event => {
+          event.stopPropagation();
+          toggle(!group!.hidden);
+          focus(item);
+        };
+        line.append(arrow);
+        group = doc.createElement("div");
+        group.setAttribute("role","group");
+        item.setAttribute("aria-expanded","true");
+        branch(group,child.sessionId,level+1);
+      }
+      function toggle(hidden:boolean) {
+        group!.hidden = hidden;
+        item.setAttribute("aria-expanded",String(!hidden));
+      }
+      line.append(renderStatusGlyph(doc,child.status),child.taskName || child.sessionId);
+      line.onclick = () => {
+        popover.hidePopover();
+        if (child.sessionId !== agent.sessionId) select(child);
+        else switcher.focus();
+      };
+      item.onkeydown = event => {
+        if (event.target !== item) return;
+        switch (event.key) {
+          case "ArrowLeft":
+            if (group && !group.hidden) toggle(true);
+            else focus(item.parentElement?.closest<HTMLElement>('[role="treeitem"]') ?? undefined);
+            break;
+          case "ArrowRight":
+            if (group?.hidden) toggle(false);
+            else focus(group?.firstElementChild as HTMLElement | undefined);
+            break;
+          case "Enter": case " ": line.click(); break;
+          case "ArrowDown": case "ArrowUp": case "Home": case "End": {
+            const rows = [...popover.querySelectorAll<HTMLElement>('[role="treeitem"]')].filter(row => !row.closest("[hidden]"));
+            const index = rows.indexOf(item);
+            focus(event.key === "Home" ? rows[0] : event.key === "End" ? rows.at(-1) :
+              rows[index + (event.key === "ArrowDown" ? 1 : -1)]);
+            break;
+          }
+          default: return;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+      };
+      item.append(line);
+      if (group) item.append(group);
+      parent.append(item);
+    }
+  }
+  popover.addEventListener("beforetoggle",event => {
+    const open = event.newState === "open";
+    switcher.setAttribute("aria-expanded",String(open));
+    if (!open) return;
+    if (!popover.childElementCount) branch(popover,root,1);
+    const rect = switcher.getBoundingClientRect();
+    popover.style.top = Math.round(rect.bottom+4)+"px";
+    popover.style.left = Math.max(8,Math.min(rect.left,doc.documentElement.clientWidth-288))+"px";
+    queueMicrotask(() => focus(current ?? popover.firstElementChild as HTMLElement));
+  });
+  switcher.onkeydown = event => {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    event.preventDefault();
+    popover.showPopover();
+  };
+  trail.append(back,sep,switcher,popover);
   return trail;
 }
+
 
 function triggerMeta(entry: ConversationEntry): { glyph: WorkbenchIcon; titleKey: string; compact?: boolean } {
   const source = entry.notice?.kind === "context" ? entry.notice.source : "application";
@@ -332,7 +425,6 @@ function triggerMeta(entry: ConversationEntry): { glyph: WorkbenchIcon; titleKey
     if (/fail|error/i.test(body)) return { glyph: "agents-outline", titleKey: "trigger.subagentFailed" };
     return { glyph: "agents-outline", titleKey: "trigger.subagent" };
   }
-  if (source === "program") return { glyph: "clock", titleKey: "trigger.schedule" };
   return { glyph: "context-injection-outline", titleKey: "trigger.request" };
 }
 

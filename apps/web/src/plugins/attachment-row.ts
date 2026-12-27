@@ -1,10 +1,10 @@
 import type { SlotAuthorityHandle } from "../kernel/slots.ts";
 import type { PublishedFileRef } from "../kernel/streaming-upload.ts";
-import { isPublished, type DraftFile, type WorkbenchController } from "../models/session-store.ts";
+import { isPublished, type DraftFile, type WorkbenchController, type SessionViewController } from "../models/session-store.ts";
 import { icon } from "../primitives/icon.ts";
 import { t } from "../kernel/i18n.ts";
 
-export function createAttachmentRow(controller: WorkbenchController, promptInput: HTMLTextAreaElement,
+export function createAttachmentRow(controller: WorkbenchController | SessionViewController, promptInput: HTMLTextAreaElement,
     owner: SlotAuthorityHandle | undefined, attachmentThumbnail: (file: PublishedFileRef, className: string) => HTMLButtonElement | undefined,
     attachFiles: (files: Iterable<File>) => void) {
   const doc = promptInput.ownerDocument;
@@ -19,7 +19,6 @@ export function createAttachmentRow(controller: WorkbenchController, promptInput
   element.append(extension, strip, status);
   let listed: DraftFile[] = [];
   let custom = false;
-  let pendingRenderTimer: ReturnType<typeof setTimeout> | 0 = 0;
   const cardFiles = new WeakMap<HTMLElement, DraftFile>();
   const cardPendingEls = new WeakMap<HTMLElement, { progress?: HTMLProgressElement; retry?: HTMLButtonElement }>();
 
@@ -120,29 +119,9 @@ export function createAttachmentRow(controller: WorkbenchController, promptInput
     return card;
   }
 
-  function renderNative(immediate = false) {
+  function renderNative() {
     const media = controller.store.getSnapshot().draft.media.getSnapshot();
     const files = custom ? media.files.filter(file => !isPublished(file) && file.error) : media.files;
-    const win = doc.defaultView;
-    if (
-      !immediate &&
-      typeof win?.requestAnimationFrame === "function" &&
-      typeof win?.setTimeout === "function" &&
-      files.length > listed.length &&
-      files.some((f, idx) => idx >= listed.length && !isPublished(f) && Boolean(f.abort) && f.bytes <= 256 * 1024)
-    ) {
-      if (!pendingRenderTimer) {
-        pendingRenderTimer = win.setTimeout(() => {
-          pendingRenderTimer = 0;
-          if (element.isConnected) renderNative(true);
-        }, 48);
-      }
-      return;
-    }
-    if (pendingRenderTimer) {
-      win?.clearTimeout?.(pendingRenderTimer);
-      pendingRenderTimer = 0;
-    }
     const label = media.uploading && !custom ? t("composer.uploading") : "";
     if (status.textContent !== label) status.textContent = label;
     if (files === listed) return;

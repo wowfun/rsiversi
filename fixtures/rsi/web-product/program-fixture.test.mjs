@@ -5,9 +5,9 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawn,spawnSync} from 'node:child_process';
 import {once} from 'node:events';
-import {assertNoPendingWorkflowCleanup,configureProgram,nativePrograms} from './program-fixture.mjs';
+import {configureProgram,nativePrograms} from './program-fixture.mjs';
 
-test('Program setup requires explicit Node and emits one valid Workflow Host patch', async () => {
+test('Program setup requires explicit Node and emits one valid PTC Host patch', async () => {
   const config = await mkdtemp(join(tmpdir(),'rsi-program-config-'));
   try {
     const profile = join(config,'host-profiles/fixture/host.profile.toml');
@@ -28,17 +28,12 @@ test('Program setup requires explicit Node and emits one valid Workflow Host pat
       assert.deepEqual(patches,[{kind:'patch',target:'program-runtime',config_json:JSON.stringify(runtime)},{kind:'patch',target:'program-runtime',enabled:true}]);
       const settings=JSON.parse(await readFile(join(config,'settings.json'),'utf8'));
       assert.equal(settings.fixture,true);
-      assert.deepEqual(settings['rsi.agent-presets'],{default:'workflow'});
+      assert.deepEqual(settings['rsi.agent-presets'],{default:'ptc'});
     }
   } finally { await rm(config,{recursive:true,force:true}); }
 });
 
-test('terminal cleanup check rejects the real pending feedback as a positive control', () => {
-  assert.throws(() => assertNoPendingWorkflowCleanup('Cancelling · cleanup pending'), /terminal readback/);
-  assertNoPendingWorkflowCleanup('Cancelled');
-});
-
-test('native Workflow snapshots follow the foreground Host with a separate launcher', {skip:!['linux','win32'].includes(process.platform)}, async () => {
+test('native PTC snapshots follow the foreground Host with a separate launcher', {skip:!['linux','win32'].includes(process.platform)}, async () => {
   const program=spawn(process.execPath,['-e','process.stdin.resume()'],{stdio:['pipe','ignore','ignore']});
   const exited=once(program,'exit');
   try {

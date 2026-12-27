@@ -157,7 +157,10 @@ test("late registry pages bind a searched Session only to its attached execution
     onStatusChange() {}, subscribe() { return () => {}; }, close() {},
     async callRaw(path) { attachmentReads.push(path); throw Error("unexpected attachment read"); },
     async call(path, request) {
-      if (path.includes("/workspace/list/")) return {records:[local,remote],next:null};
+      if (path.includes("/workspace/list/")) {
+        assert.equal(request.include_order, true);
+        return {records:[local,remote],next:null,display_order:[remote.id,local.id]};
+      }
       if (path.includes("/workspace-plugins/list/")) {
         scans.push(request.workspace_id);
         return {workspace_id:request.workspace_id, supported_location:false, plugins:[]};
@@ -177,6 +180,7 @@ test("late registry pages bind a searched Session only to its attached execution
     assert.equal(draft.text, "", "Opening history must not take the first unsent prompt");
     await controller.refreshWorkspaces();
     assert.equal(controller.store.getSnapshot().activeWorkspaceId, remote.id);
+    assert.deepEqual(controller.store.getSnapshot().workspaces.map(item => item.id), [remote.id, local.id]);
     assert.equal(controller.store.getSnapshot().draft, draft);
     await controller.selectSession("unregistered");
     await controller.refreshWorkspaces();
@@ -467,7 +471,7 @@ test("WorkbenchController projects inline loaded workspace plugins with zero loa
       if (path.includes("workspace-plugins/load/")) {
         throw new Error("Unexpected N+1 workspace-plugins/load/1 RPC");
       }
-      if (path.endsWith("/workspace/list/6/read")) {
+      if (path.endsWith("/workspace/list/7/read")) {
         return {
           records: [
             {

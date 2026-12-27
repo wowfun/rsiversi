@@ -177,7 +177,8 @@ export function workspaceHeaderActions(root: HTMLElement, controller: WorkbenchC
 export function openWorkspacePicker(
   root: HTMLElement,
   controller: WorkbenchController,
-  conversation: "recent" | "blank" | "create" | ((id: string) => void),
+  conversation: "recent" | "blank" | "create" | ((id: string) => void) |
+    { location: WorkspaceLocation; pickFolder(path: string): void },
   bridge: DesktopBridgeClient,
   slots: SlotRegistry,
   owner: SlotAuthorityHandle | undefined,
@@ -185,6 +186,7 @@ export function openWorkspacePicker(
 ) {
   const doc = root.ownerDocument;
   const opener = doc.activeElement;
+  const picking = typeof conversation === "object" ? conversation : undefined;
   const dialog = doc.createElement("dialog");
   dialog.className = "rsi-workspace-picker";
   dialog.setAttribute("aria-labelledby", "rsi-workspace-heading");
@@ -243,6 +245,11 @@ export function openWorkspacePicker(
 
   async function register(location: WorkspaceLocation, path: string, live: () => boolean) {
     if (busy || !live()) return;
+    if (typeof conversation === "object") {
+      conversation.pickFolder(path);
+      dialog.close();
+      return;
+    }
     busy = true;
     outlet.disabled = true;
     pluginCancel.disabled = true;
@@ -301,7 +308,11 @@ export function openWorkspacePicker(
     sshBrowse.className = "rsi-btn rsi-dir-ssh-browse";
     sshBrowse.textContent = t("workspace.browse");
     sshBrowse.hidden = true;
-    locationBar.append(sshTarget, sshBrowse, location);
+    if (picking) {
+      location.value = picking.location.kind;
+      if (picking.location.kind === "ssh") sshTarget.value = picking.location.target;
+      locationBar.textContent = picking.location.kind === "ssh" ? picking.location.target : t("workspace.local");
+    } else locationBar.append(sshTarget, sshBrowse, location);
     titleRow.append(heading, locationBar);
 
     const crumbBar = doc.createElement("div");
@@ -376,9 +387,9 @@ export function openWorkspacePicker(
     let editZoneBtn: HTMLButtonElement | undefined;
 
     const live = () => dialog.open && scope.isConnected;
-    const selectedLocation = (): WorkspaceLocation => location.value === "ssh"
+    const selectedLocation = (): WorkspaceLocation => picking?.location ?? (location.value === "ssh"
       ? { kind: "ssh", target: sshTarget.value }
-      : { kind: "local" };
+      : { kind: "local" });
     const currentTargetPath = () =>
       selectedEntry?.path ??
       parentListing?.path ??
@@ -1099,7 +1110,8 @@ export function openWorkspacePicker(
           navigate();
         } else {
           render();
-          sshTarget.focus();
+          if (picking) navigate();
+          else sshTarget.focus();
         }
       }
       return {
@@ -1240,7 +1252,7 @@ export function openWorkspacePicker(
     if (opener instanceof HTMLElement && root.contains(opener) && opener.checkVisibility()) {
       opener.focus();
     } else {
-      if (typeof conversation === "function") return;
+      if (typeof conversation !== "string") return;
       const fallback = { create: "new-session", blank: "select-blank-workspace", recent: "add-workspace" };
       root.querySelector<HTMLElement>(`[data-action="${fallback[conversation]}"]`)?.focus();
     }

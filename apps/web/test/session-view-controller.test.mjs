@@ -1,0 +1,196 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { WorkbenchController } from "../src/models/session-store.ts";
+import { mockUpload } from "./upload-fixture.mjs";
+
+const flush = () => new Promise(resolve => setImmediate(resolve));
+const child = sessionId => ({sessionId, parentId:"parent", continuable:true});
+const waiting = request => ({request, deadline_ms:null});
+const approval = owner => waiting({id:"same",subject:{session_id:owner,turn_id:"t",effect_id:"e"}});
+const question = (session_id,turn_id="t") => waiting({session_id,turn_id,id:"q",questions:[{id:"c",prompt:"Color?"}]});
+function history(target, seq = 1) {
+  return {target,body:{is_root:!target.startsWith("child"),durable_seq:seq,durable_control_seq:seq + 10,
+    entries:[{role:"user",turn_id:"t",fact_seq:seq,text:"Initial " + target}]}};
+}
+
+function setup(call) {
+  const listeners = new Map();
+  const requests = [];
+  const signals = [];
+  function stream(target,name) {
+    const listener = listeners.get(target + "/" + name);
+    assert(listener, "No subscription for " + target + "/" + name);
+    return listener;
+  }
+  const controller = new WorkbenchController({
+    connected:true, onStatusChange:() => () => {}, close() {},
+    bootstrapIdentity:async () => ({hostEpoch:"fixture",deviceId:"device"}),
+    subscribe(path,req,handlers) {
+      const key = req.target + "/" + path.split("/").at(-3);
+      assert(!listeners.has(key), "Duplicate subscription for " + key);
+      listeners.set(key,{...handlers,input:req.input});
+      return () => { assert(listeners.delete(key)); };
+    },
+    async call(path,req,signal) {
+      const op = path.split("/").at(-3);
+      if (signal) signals.push(signal);
+      requests.push({op,...req});
+      const response = call?.(op,req,signal);
+      if (response !== undefined) return response;
+      return op === "conversation-history" ? history(req.target) : {target:req.target,body:[]};
+    },
+  });
+  return {controller,stream,listeners,requests,signals};
+}
+
+test("independent side views keep both cursors, live replies, approvals and uploads across main selection", async t => {
+  const response = Promise.withResolvers();
+  const decision = Promise.withResolvers();
+  const sent = [];
+  mockUpload(t, (_url, {headers,body}) => {
+    sent.push([headers["x-rsi-session-id"],body]);
+    return response.promise;
+  });
+  const {controller,stream,listeners,requests} = setup((op,req) => {
+    if (op === "answer-approval") return decision.promise;
+    if (op === "answer-question") return {target:req.target,body:true};
+    if (op === "conversation-history") return history(req.target, req.target === "childB" ? 9 : 1);
+  });
+  t.after(() => controller.dispose());
+  await controller.selectSession("parent");
+  const a = controller.openSessionView("parent",child("childA"));
+  const b = controller.openSessionView("parent",child("childB"));
+  const root = controller.openSessionView(undefined,"side");
+  await flush();
+  const before = stream("parent","observe");
+  const first = stream("childA","observe");
+  assert.deepEqual(first.input,{fact_seq:1,control_seq:11});
+  assert.deepEqual(stream("childB","observe").input,{fact_seq:9,control_seq:19});
+  const file = new File(["Hi"],"note.txt");
+  const upload = b.attachFile(file);
+  b.store.getSnapshot().draft.text = "B only";
+  stream("childA","interactions").onItem({target:"childA",body:{
+    approvals:[approval("childA"),approval("grandchild")],questions:[],
+  }});
+  const answering = a.answerApproval(a.store.getSnapshot().approvals[1],true);
+  assert.deepEqual(requests.at(-1),{op:"answer-approval",target:"childA",
+    input:{id:"same",owner:"grandchild",decision:"allow_once"}});
+  await controller.selectSession("other");
+  assert(!listeners.has("parent/observe"));
+  before.onItem({target:"parent",body:{kind:"fact",fact:{seq:99,type:"turn_accepted",text:"stale"}}});
+  assert.equal(stream("childA","observe"),first);
+  for (const [target,seq] of [["childA",2],["childB",10]]) {
+    const observe = stream(target,"observe").onItem;
+    observe({target,body:{kind:"control",durable_control_seq:seq+10,record:{seq:seq+10}}});
+    observe({target,body:{kind:"fact",fact:{seq,type:"turn_accepted",turn_id:"t",text:target}}});
+    stream(target,"model-observe").onItem({target,body:{
+      session_id:target, turn_id:"t",effect_id:"e",purpose:"conversation",revision:1,index:0,offset:0,
+      count:1,events:1,encoded_bytes:4200,status:{state:"streaming"},after_seq:seq,
+      records:[{k:"text",i:0,t0:0,s:["Reply " + target]}],
+    }},new Uint8Array());
+  }
+  assert.deepEqual([a.factSeq,b.factSeq],[2,10]);
+  assert.deepEqual([a.commandRevision.control_seq,b.commandRevision.control_seq],[12,20]);
+  assert.equal(a.store.getSnapshot().liveEntries[0].text,"Reply childA");
+  assert.equal(b.store.getSnapshot().liveEntries[0].text,"Reply childB");
+  assert.throws(() => first.onItem({target:"childB",body:{kind:"control",durable_control_seq:500}}),/target/);
+  assert.equal(a.commandRevision.control_seq,12);
+  assert.throws(() => stream("side","interactions").onItem({
+    target:"side",body:{approvals:[],questions:[question("other")]},
+  }),/target/);
+  stream("side","interactions").onItem({target:"side",body:{approvals:[],questions:[question("side")]}});
+  assert.equal(await a.answerQuestion("q",{answers:["Blue"]}),false);
+  assert.equal(await root.answerQuestion("q",{answers:["Red"]}),true);
+  assert.deepEqual(requests.at(-1),{op:"answer-question",target:"side",input:{id:"q",answer:{answers:["Red"]}}});
+  assert.deepEqual(sent,[["childB",file]]);
+  const receipt = {id:"9".repeat(64),name:file.name,bytes:file.size};
+  response.resolve(Response.json(receipt));
+  decision.resolve({target:"childA",body:true});
+  assert.equal(await answering,true);
+  assert.deepEqual(await upload,receipt);
+  assert.deepEqual(a.store.getSnapshot().approvals.map(q => q.subject.session_id),["childA"]);
+  assert.deepEqual(b.store.getSnapshot().draft.media.getSnapshot(),{files:[receipt],uploading:0});
+  assert.equal(b.store.getSnapshot().draft.text,"B only");
+  for (const other of [controller,a,root]) {
+    const snap = other.store.getSnapshot();
+    assert.equal(snap.draft.text,"");
+    assert.deepEqual(snap.draft.media.getSnapshot(),{files:[],uploading:0});
+  }
+  assert.deepEqual(controller.store.getSnapshot().entries.map(e => e.text),["Initial other"]);
+  a.dispose();
+  assert(a.signal.aborted);
+  assert(!listeners.has("childA/model-observe"));
+  assert(listeners.has("childB/observe"));
+  controller.dispose();
+  assert.equal(listeners.size,0);
+});
+
+test("overlapping refresh cancels stale history, revoked descendants cannot submit, and disposal releases reads", async () => {
+  const first = Promise.withResolvers();
+  const latest = Promise.withResolvers();
+  let reads = 0;
+  const {controller,listeners,signals} = setup((op,req) => {
+    if (op === "conversation-history" && req.target === "side") return ++reads === 1 ? first.promise : latest.promise;
+    if (op === "agent-subtree") return {target:req.target,body:{descendants:[]}};
+  });
+  const a = controller.openSessionView(undefined,"side");
+  const oldSignal = a.signal;
+  const reload = a.refresh();
+  assert(oldSignal.aborted);
+  latest.resolve(history("side",9));
+  first.resolve(history("side",3));
+  await reload;
+  await flush();
+  assert.equal(a.factSeq,9);
+  assert.equal(listeners.size,3);
+  const removed = controller.openSessionView("parent","child-removed");
+  await flush();
+  assert.equal(removed.writable,false);
+  assert(removed.store.getSnapshot().lastError);
+  const readOnly = controller.openSessionView("parent",{...child("child-done"),continuable:false});
+  await flush();
+  assert.equal(readOnly.store.getSnapshot().historyLoaded,true);
+  assert.equal(readOnly.writable,false);
+  assert.equal(await readOnly.send(),false);
+  controller.dispose();
+  assert.equal(listeners.size,0);
+  assert(signals.every(signal => signal.aborted));
+});
+
+test("a delayed question receipt cannot retire the same ID on a later turn", async () => {
+  const receipt = Promise.withResolvers();
+  const {controller,stream} = setup(op => op === "answer-question" ? receipt.promise : undefined);
+  const root = controller.openSessionView(undefined,"side");
+  await flush();
+  const publish = turn => stream("side","interactions").onItem({target:"side",body:{
+    approvals:[],questions:[question("side",turn)],
+  }});
+  publish("one");
+  const request = root.answerQuestion("q",{answers:["Yes"]});
+  publish("two");
+  receipt.resolve({target:"side",body:true});
+  assert.equal(await request,true);
+  assert.equal(root.store.getSnapshot().questions[0].turn_id,"two");
+  controller.dispose();
+});
+
+test("team descriptions are matched by target and revision with bounded positional continuation", async () => {
+  const tasks = Array.from({length:19},(_,id) => ({id,revision:id+40,subject:"Ignored"}));
+  const {controller,requests} = setup((op,{target,input}) => {
+    assert.equal(op,"team-tasks");
+    assert(input.length <= 16);
+    assert.deepEqual(input[0],{id:input[0].id,revision:input[0].id + 40});
+    if (target === "stale") return {target:"other",body:["stale"]};
+    if (target === "empty") return {target,body:[]};
+    return {target,body:input.slice(0,7).map(({id}) => id % 3 ? String(id) : null)};
+  });
+  const signal = new AbortController().signal;
+  const result = await controller.readTeamTasks("team",tasks,signal);
+  assert.deepEqual(result,tasks.map(({id}) => id % 3 ? String(id) : null));
+  assert.deepEqual(requests.map(({input}) => input.length),[16,12,5]);
+  for (const target of ["stale","empty"]) {
+    await assert.rejects(controller.readTeamTasks(target,tasks,signal),/Invalid Team task page/);
+  }
+  controller.dispose();
+});

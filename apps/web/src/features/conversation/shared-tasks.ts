@@ -1,11 +1,12 @@
 import { localeStore, t } from "../../kernel/i18n.ts";
 import type { Subagent, SubagentCatalog, TeamSummary, TeamTask } from "../../models/session-observations.ts";
 import type { WorkbenchController } from "../../models/session-store.ts";
+import { activityStatusIcon, ACTIVE_ROW_LIMIT, PANEL_ROW_LIMIT, createPanelDetails } from "./panel-activity.ts";
 import { icon } from "../../primitives/icon.ts";
 
 export function createSharedTasks(
   doc: Document,
-  read: WorkbenchController["readTeamTask"],
+  read: WorkbenchController["readTeamTasks"],
   onInspectSubagent?: (agent: Subagent) => void,
 ) {
   const section = doc.createElement("section");
@@ -31,9 +32,10 @@ export function createSharedTasks(
   let session: string;
   let board: TeamSummary | undefined;
   let roster: SubagentCatalog | undefined;
-  let names: Map<string, string> | undefined;
   let agentsById: Map<string, Subagent> | undefined;
   let expanded = false;
+  let folded = false;
+  const hover = createPanelDetails(doc, "team");
   let locale = localeStore.getSnapshot();
   let rows = new Map<number, ReturnType<typeof makeRow>>();
   let selected: ReturnType<typeof makeRow> | undefined;
@@ -55,7 +57,7 @@ export function createSharedTasks(
   retry.className = "rsi-btn-ghost";
   detail.append(description, ownerRow, retry);
 
-  function close() {
+  function releaseSelection() {
     request?.abort();
     request = undefined;
     selected?.button.setAttribute("aria-expanded", "false");
@@ -64,16 +66,16 @@ export function createSharedTasks(
     detail.remove();
   }
 
-  importSubagentType();
-  function importSubagentType() {}
+  function close() {
+    hover.close();
+    if (selected) releaseSelection();
+  }
 
   function ensureRosterIndex() {
-    if (names || !roster) return;
-    names = new Map();
+    if (agentsById || !roster) return;
     agentsById = new Map();
     for (const agents of roster.byParent.values()) {
       for (const agent of agents) {
-        names.set(agent.sessionId, agent.taskName);
         agentsById.set(agent.sessionId, agent);
       }
     }
@@ -95,16 +97,16 @@ export function createSharedTasks(
     }
   }
 
-  async function show(row: ReturnType<typeof makeRow>) {
+  async function show(row: ReturnType<typeof makeRow>, parent: HTMLElement = row.element) {
     selected = row;
-    row.button.setAttribute("aria-expanded", "true");
-    if (detail.parentNode !== row.element) row.element.append(detail);
+    if (parent === row.element) row.button.setAttribute("aria-expanded", "true");
+    if (detail.parentNode !== parent) parent.append(detail);
     description.textContent = t("team.loading");
     renderOwnerRow(row.task.owner);
     retry.hidden = true;
     request = new AbortController();
     const {signal} = request;
-    const text = await read(session, row.task, signal).catch(() => undefined);
+    const text = (await read(session, [row.task], signal).catch(() => undefined))?.[0];
     if (signal.aborted) return;
     request = undefined;
     if (text === undefined) {
@@ -114,7 +116,7 @@ export function createSharedTasks(
     } else {
       description.textContent = text ?? t("team.changed");
     }
-    row.element.scrollIntoView({block:"nearest"});
+    if (detail.parentNode === row.element) row.element.scrollIntoView({block:"nearest"});
   }
   retry.onclick = () => {
     if (!selected) return;
@@ -126,7 +128,7 @@ export function createSharedTasks(
     if (!id) return t("team.unassigned");
     if (id === session) return t("team.lead");
     ensureRosterIndex();
-    return names?.get(id) || id;
+    return agentsById?.get(id)?.taskName || id;
   }
 
   function makeRow(task: TeamTask) {
@@ -139,7 +141,22 @@ export function createSharedTasks(
     button.append(subject, info, icon(doc, "chevron-down"));
     element.append(button);
     const row = {element, button, subject, info, task};
+    hover.bind(button, card => {
+      if (selected) return;
+      const title = doc.createElement("strong");
+      title.textContent = row.task.subject;
+      card.append(title);
+      void show(row, card);
+      return () => { if (detail.parentNode === card) releaseSelection(); };
+    });
     button.onclick = () => {
+      if (selected === row && detail.parentNode !== element) {
+        element.append(detail);
+        button.setAttribute("aria-expanded", "true");
+        hover.close();
+        element.scrollIntoView({block:"nearest"});
+        return;
+      }
       const opening = selected !== row;
       close();
       if (opening) void show(row);
@@ -155,12 +172,15 @@ export function createSharedTasks(
     headingProgress.textContent = ` · ${progressText}`;
     heading.title = progressText;
     const tasks = board.tasks;
-    const fold = tasks.length > 10;
-    const count = fold && !expanded ? 5 : tasks.length;
+    let count = 0;
     const previous = rows;
     rows = new Map();
-    for (let i = 0; i < count; i++) {
-      const task = tasks[i]!;
+    for (const task of tasks) {
+      if (folded && !expanded) {
+        if (count === ACTIVE_ROW_LIMIT) break;
+        if (task.status === "completed") continue;
+      }
+      const i = count++;
       const existing = previous.get(task.id);
       const row = existing ?? makeRow(task);
       previous.delete(task.id);
@@ -171,11 +191,10 @@ export function createSharedTasks(
         row.task = task;
         const state = task.blocked ? "blocked" : task.status;
         row.info.textContent = t("team." + state) + " · " + ownerName(task.owner);
-        row.button.title = row.info.textContent;
         if (!existing || state !== row.element.dataset.status) {
           row.element.dataset.status = state;
-          const symbol = icon(doc, state === "completed" ? "check" : state === "blocked" ? "alert" :
-            state === "in_progress" ? "refresh-sm" : "clock");
+          const symbol = activityStatusIcon(doc, state === "completed" ? "done" : state === "blocked" ? "attention" :
+            state === "in_progress" ? "running" : "waiting");
           if (existing) row.button.firstElementChild!.replaceWith(symbol);
           else row.button.prepend(symbol);
         }
@@ -187,7 +206,7 @@ export function createSharedTasks(
       if (selected === row) close();
       row.element.remove();
     }
-    expand.hidden = !fold;
+    expand.hidden = !folded;
     expand.setAttribute("aria-expanded", String(expanded));
     expand.textContent = expanded ? t("team.less") : t("team.more", {count:tasks.length});
     remainder.hidden = tasks.length === board.total;
@@ -203,7 +222,6 @@ export function createSharedTasks(
     close();
     board = undefined;
     roster = undefined;
-    names = undefined;
     agentsById = undefined;
     rows.clear();
     list.replaceChildren();
@@ -211,16 +229,21 @@ export function createSharedTasks(
   }
   return {
     element:section, clear,
+    fold(next: boolean) {
+      if (next === folded) return;
+      folded = next;
+      render();
+    },
     update(target: string, tasks: TeamSummary, agents?: SubagentCatalog) {
       if (session !== target) {
         clear();
         expanded = false;
+        folded = tasks.tasks.length > PANEL_ROW_LIMIT;
         session = target;
       }
       const language = localeStore.getSnapshot();
       const refreshLabels = roster !== agents || locale !== language;
       if (roster !== agents) {
-        names = undefined;
         agentsById = undefined;
       }
       if (board !== tasks || refreshLabels) {

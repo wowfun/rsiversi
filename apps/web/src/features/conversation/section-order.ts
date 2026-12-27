@@ -30,7 +30,7 @@ export function sectionOrder(saved: string[], registered: string[]) {
   return result;
 }
 
-export function createPanelSections(host: HTMLElement, storage: SessionPanelStorage | null) {
+export function createPanelSections(host: HTMLElement, storage: SessionPanelStorage | null, onOrderChange?: () => void) {
   const doc = host.ownerDocument;
   let saved: string[] | undefined;
   let registered = builtins;
@@ -61,6 +61,7 @@ export function createPanelSections(host: HTMLElement, storage: SessionPanelStor
     let cursor = 0;
     saved = ids.map(id => positions.has(id) ? live[cursor++]! : id);
     arrange();
+    onOrderChange?.();
     handle.focus();
     try {
       if (saved.every((id, i) => registered[i] === id)) storage?.removeItem(preference);

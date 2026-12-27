@@ -58,18 +58,24 @@ export async function checkTurnOutline(page, locale) {
     assert.equal(await tabStop.getAttribute('data-turn-number'), last);
     await capture('restored');
     const transcript = page.locator('.rsi-transcript');
-    const anchor = page.locator('[data-entry-id="question-150"]');
     await page.locator('#rsi-tab-trajectory').click();
-    await transcript.evaluate(el => { el.scrollTop = el.scrollHeight * .75; });
-    await anchor.waitFor();
-    await anchor.evaluate(el => el.scrollIntoView({block:'start'}));
+    await transcript.evaluate(el => { el.scrollTop = (el.scrollHeight - el.clientHeight) * .75; });
+    await settle();
+    const anchor = await transcript.evaluate(el => {
+      const middle = el.getBoundingClientRect().top + el.clientHeight / 2;
+      const rows = [...el.querySelectorAll('[data-entry-id^="question-"]')];
+      const row = rows.find(item => item.getBoundingClientRect().top >= middle);
+      row?.scrollIntoView({block:'start'});
+      return row?.dataset.entryId;
+    });
+    assert.match(anchor, /^question-1[45]\d$/, 'a real middle-window user row must be mounted');
     await settle();
     await page.locator('#rsi-tab-chat').click();
     await settle();
-    const landing = await transcript.evaluate(el => {
-      const row = el.querySelector('[data-entry-id="question-150"]');
+    const landing = await transcript.evaluate((el, id) => {
+      const row = el.querySelector('[data-entry-id="' + id + '"]');
       return row ? row.getBoundingClientRect().top - el.getBoundingClientRect().top : null;
-    });
+    }, anchor);
     assert(landing !== null && Math.abs(landing) < 2, 'Saved reading position landed at ' + landing);
     await tabStop.focus();
     for (const [key, number] of [['End',200], ['ArrowUp',199], ['Home',1], ['ArrowDown',2]]) {

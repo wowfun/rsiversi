@@ -109,18 +109,17 @@ test("deterministic provider keeps user routing and Tool continuation separate f
           const first = (await response.text()).split('\n').find(line => line.startsWith('data: '));
           return JSON.parse(first.slice(6)).choices[0].delta;
         };
-        const input = user('WORKFLOW_FIXTURE_COMPLETE');
+        const input = user('PTC_FIXTURE_COMPLETE');
         const contexts = [user('Current time sampled before this model request: fixture'), user('Current runtime context: fixture')];
         const initial = await request([input, ...contexts]);
-        assert.equal(initial.tool_calls[0].function.name, 'run_workflow');
-        assert.match(JSON.parse(initial.tool_calls[0].function.arguments).script, /Collect evidence/);
-        const next = await request([user('WORKFLOW_FIXTURE_CANCEL'), {role:'assistant', content:'Earlier turn complete'}, input, ...contexts]);
-        assert.match(JSON.parse(next.tool_calls[0].function.arguments).script, /Collect evidence/);
+        assert.equal(initial.tool_calls[0].function.name, 'run_code');
+        assert.match(JSON.parse(initial.tool_calls[0].function.arguments).code, /await tools.read/);
+        const next = await request([user('PTC_FIXTURE_CANCEL'), {role:'assistant', content:'Earlier turn complete'}, input, ...contexts]);
+        assert.match(JSON.parse(next.tool_calls[0].function.arguments).code, /await tools.read/);
         const continuation = await request([input, ...contexts, {role:'assistant', tool_calls:initial.tool_calls}, {role:'tool', content:'{}'}, user('Refreshed context')]);
         assert.equal(continuation.content, 'The tool result has been reviewed. The conversation can continue.');
-        const child = await request([input, {role:'assistant', content:'Earlier turn complete'}, user('WORKFLOW_CHILD_LEFT'), ...contexts]);
-        assert.equal(child.tool_calls[0].function.name, 'report_result');
-        assert.deepEqual(JSON.parse(child.tool_calls[0].function.arguments), {n:19});
+        const cancel = await request([input, {role:'assistant', content:'Earlier turn complete'}, user('PTC_FIXTURE_CANCEL'), ...contexts]);
+        assert.match(JSON.parse(cancel.tool_calls[0].function.arguments).code, /new Promise/);
         throw finished;
       },
     }), error => error === finished);

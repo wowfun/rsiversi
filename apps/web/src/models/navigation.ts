@@ -237,3 +237,29 @@ export function workspaceLabels(workspaces: WorkspaceItem[], defaultName = t("wo
   }
   return labels;
 }
+
+/** A workspace belongs to the nearest registered main folder on its machine. */
+export function workspaceParents(workspaces: Iterable<WorkspaceItem>): Map<string, string> {
+  const paths = new Map<string, string>();
+  const parents = new Map<string, string>();
+  const rows = Array.from(workspaces, item => {
+    const host = item.location.kind === "local" ? "" : item.location.target;
+    const path = item.path.startsWith("/") ? item.path : item.path.replaceAll("\\", "/");
+    const key = host + "\0";
+    paths.set(key + path, item.id);
+    return {id: item.id, key, path};
+  });
+  for (const {id, key, path} of rows) {
+    const root = path.startsWith("/") ? 1 : 3;
+    let end = path.length;
+    while (end > root) {
+      end = Math.max(root, path.lastIndexOf("/", end - 1));
+      const parent = paths.get(key + path.slice(0, end));
+      if (parent) {
+        parents.set(id, parent);
+        break;
+      }
+    }
+  }
+  return parents;
+}

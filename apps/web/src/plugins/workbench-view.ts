@@ -8,7 +8,8 @@ import { mountPresentations } from "./presentations.ts";
 import { changedFilesCard, showComparisonCounts, showTotals } from "../features/conversation/changed-files-card.ts";
 import { createTodoDock, previousTodos } from "../features/composer/todo-dock.ts";
 import { mountHistoryDocument, planCard, noticeLabel, renderNotice, writtenPlan, type OpenHistory } from "../features/conversation/plan-view.ts";
-import { createInspectorTabs, inspectorKey, mountInspectorStart } from "./inspector-tabs.ts";
+import { createTabHostPool } from "../kernel/tab-host.ts";
+import { createInspectorTabs, inspectorKey, inspectorTabTitle, mountInspectorStart } from "./inspector-tabs.ts";
 import { createInteractionCards } from "./interaction-cards.ts";
 import { createSettingsLauncher, settingsOnboarding } from "./settings-launcher.ts";
 import { singleRootSlot } from "./single-root-slot.ts";
@@ -19,7 +20,7 @@ import { createReadingWidthController } from "../features/conversation/reading-w
 import { createMessageSlots, focusCopy, releaseGallery, releaseMessage, releaseUser, type MessageRow } from "../features/conversation/message-slots.ts";
 import { createConversationViews } from "../features/conversation/views.ts";
 import { agentBreadcrumb, renderTurnTrigger, type AgentLocation } from "../features/conversation/session-activity.ts";
-import type { createChildChat } from "../features/conversation/child-chat.ts";
+import type { createSideChat } from "../features/conversation/side-chat.ts";
 import type { createToolDisclosure } from "../features/conversation/tool-output.ts";
 import type { SessionMetrics } from "../models/usage.ts";
 import { createSessionPanel } from "../features/conversation/session-panel.ts";
@@ -51,9 +52,7 @@ import { createTeamCommandRow, createTeamMode } from "../features/composer/team-
 import { createInputQueue } from "./input-queue.ts";
 import { createGoalBar } from "./goal-bar.ts";
 import { createBackgroundJobs } from "./background-jobs.ts";
-import { mountTasks } from "./tasks.ts";
 import { observeSession, type SessionObservations, type SessionPanelDetails } from "../models/session-observations.ts";
-import { clearReviewHighlights } from "../primitives/syntax-highlight.ts";
 import type { ReviewView } from "./review-lines.ts";
 import { mountWorkspaceFiles, syncPreviewTheme } from "./workspace-files.ts";
 import type { WorkspaceFileSelection } from "./document-preview.ts";
@@ -92,6 +91,8 @@ import {
   isGuideTab,
   maxInspectorWidth,
   pluginDockKey,
+  primaryTabs,
+  type DockFloatRect,
   rightDockTabDatasetValue,
   rightDockTabEquals,
   selectedDocument,
@@ -181,9 +182,9 @@ function loadReviewLinesModule() {
   }));
 }
 
-let childChatModPromise: Promise<typeof import("../features/conversation/child-chat.ts")> | undefined;
-function loadChildChatModule() {
-  return (childChatModPromise ??= import("../features/conversation/child-chat.ts"));
+let sideChatModPromise: Promise<typeof import("../features/conversation/side-chat.ts")> | undefined;
+function loadSideChatModule() {
+  return (sideChatModPromise ??= import("../features/conversation/side-chat.ts"));
 }
 
 let sessionSurfacesModCache: typeof import("./session-surfaces-view.ts") | undefined;
@@ -253,7 +254,6 @@ import { renderedMarkdownPrefix, renderSafeMarkdown, streamMarkdown } from "./ma
 import { openFeedback } from "./message-feedback.ts";
 import { transcriptClocks } from "./message-clock.ts";
 import type { createSessionSurfacesCoordinator } from "./session-surfaces-view.ts";
-const WORKSPACE_SURFACE_PLUGIN_ID = "workspace-plugin";
 import type { SettingsDialogController, SettingsTabId } from "./settings-view.ts";
 import { installWorkbenchComposition } from "./core-factories.ts";
 
@@ -344,7 +344,7 @@ export function mountWorkbenchApp(
   rightAside.className = "rsi-pane-right";
   rightAside.setAttribute("aria-label", t("nav.workspaceInspector"));
 
-  const inspectorDrag = createPanelDrag(doc);
+  const inspectorDrag = createPanelDrag(doc,dock);
   const inspectorSize = createWidthDivider(rightAside, inspectorDrag.bind, {
     className: "rsi-inspector-divider", edge: "left", minimum: RIGHTBAR_MIN,
     resize: width => shell.style.setProperty("--rsi-inspector-width", width + "px"),
@@ -363,13 +363,13 @@ export function mountWorkbenchApp(
     const state = dock.store.getSnapshot();
     sidebarSize.divider.hidden = !state.leftOpen || state.sidebarMode === "drawer";
     if (!sidebarSize.divider.hidden) {
-      sidebarSize.sync(maxSidebarWidth(window.innerWidth, state.rightOpen && !state.floatMode), sidebarWidth);
+      sidebarSize.sync(maxSidebarWidth(window.innerWidth, state.rightOpen), sidebarWidth);
     }
     syncInspectorWidth();
   }
   function syncInspectorWidth() {
     const state = dock.store.getSnapshot();
-    if (state.rightOpen && !state.isCompactViewport && !state.floatMode) {
+    if (state.rightOpen && !state.isCompactViewport) {
       const sidebar = state.leftOpen ? sidebarWidth : windowMenu ? 0 : SIDEBAR_COLLAPSED;
       const viewport = window.innerWidth;
       inspectorSize.sync(maxInspectorWidth(viewport, sidebar), Math.round(viewport * RIGHTBAR_DEFAULT_RATIO));
@@ -424,8 +424,9 @@ export function mountWorkbenchApp(
   }
 
   let agentLocation: AgentLocation | undefined;
-  function openAgent({agent, siblings}: AgentLocation) {
-    agentLocation = {agent, siblings};
+  function openAgent(location: AgentLocation) {
+    const {agent} = location;
+    agentLocation = location;
     void controller.selectSession(agent.sessionId);
   }
 
@@ -433,10 +434,10 @@ export function mountWorkbenchApp(
     const summary = activeSummary();
     const title = conversationTitle(summary?.title ?? null, summary?.draftKind);
     if (agentLocation) {
-      const {agent, siblings} = agentLocation;
+      const {agent,root,tree} = agentLocation;
       if (!conversationHeading.firstElementChild?.classList.contains("rsi-agent-path")) {
         conversationHeading.replaceChildren(agentBreadcrumb(doc, agentLocation,
-          () => void controller.selectSession(agent.parentId), sibling => openAgent({agent:sibling, siblings})));
+          () => void controller.selectSession(agent.parentId), sibling => openAgent({agent:sibling,root,tree})));
       }
     } else if (summary?.draftKind) {
       if (conversationHeading.firstChild === renameTitle || conversationHeading.textContent !== title) conversationHeading.textContent = title;
@@ -650,18 +651,6 @@ export function mountWorkbenchApp(
       if (!pluginTabs.has(key)) pluginTabs.set(key, item);
     }
   };
-  let mountedRightPlugin: {
-    item: RegisteredSlotContribution;
-    sessionId: string | null;
-    content: HTMLElement;
-    dispose(): void;
-  } | undefined;
-  function unmountRightPlugin() {
-    const previous = mountedRightPlugin;
-    mountedRightPlugin = undefined;
-    previous?.dispose();
-  }
-
   const permissionPresets = createPermissionPresets(doc, (command, mode, revision) =>
     controller.executeSessionCommand(command, mode, revision),
     updateComposer);
@@ -739,39 +728,39 @@ export function mountWorkbenchApp(
     },
   });
 
-  let realChildChat: ReturnType<typeof createChildChat> | undefined;
-  let realChildChatPromise: Promise<ReturnType<typeof createChildChat> | undefined> | undefined;
-  const ensureChildChat = () => {
-    if (realChildChat) return Promise.resolve(realChildChat);
-    return (realChildChatPromise ??= loadChildChatModule().then(mod => {
+  let realSideChat: ReturnType<typeof createSideChat> | undefined;
+  let realSideChatPromise: Promise<ReturnType<typeof createSideChat> | undefined> | undefined;
+  const ensureSideChat = () => {
+    if (realSideChat) return Promise.resolve(realSideChat);
+    return (realSideChatPromise ??= loadSideChatModule().then(mod => {
       if (workbenchDisposed) return undefined;
-      return (realChildChat ??= mod.createChildChat(
+      return (realSideChat ??= mod.createSideChat(
         controller, slots, dock, composition.handles["sidebar.chat.conversation"], text => {
           quotePreview.addQuote(text);
           if (dock.store.getSnapshot().isCompactViewport) dock.toggleRight();
           promptInput.focus();
-        },
+        }, attachmentThumbnail,
       ));
     }));
   };
-  const childChat = {
-    open(...args: Parameters<ReturnType<typeof createChildChat>["open"]>) {
-      if (realChildChat) {
-        realChildChat.open(...args);
+  const sideChat = {
+    open(...args: Parameters<ReturnType<typeof createSideChat>["open"]>) {
+      if (realSideChat) {
+        realSideChat.open(...args);
         return;
       }
-      void ensureChildChat().then(cc => cc?.open(...args));
+      void ensureSideChat().then(cc => cc?.open(...args));
     },
-    openSession(...args: Parameters<ReturnType<typeof createChildChat>["openSession"]>) {
-      if (realChildChat) {
-        realChildChat.openSession(...args);
+    openSession(...args: Parameters<ReturnType<typeof createSideChat>["openSession"]>) {
+      if (realSideChat) {
+        realSideChat.openSession(...args);
         return;
       }
-      void ensureChildChat().then(cc => cc?.openSession(...args));
+      void ensureSideChat().then(cc => cc?.openSession(...args));
     },
     close(id?: string) {
-      if (realChildChat) {
-        realChildChat.close(id);
+      if (realSideChat) {
+        realSideChat.close(id);
         return;
       }
       if (!dock.store.getSnapshot().chatTabs.length) return;
@@ -779,10 +768,10 @@ export function mountWorkbenchApp(
       else dock.closeChatTabs();
     },
     mountPane(host: HTMLElement, id: string): () => void {
-      if (realChildChat) return realChildChat.mountPane(host, id);
+      if (realSideChat) return realSideChat.mountPane(host, id);
       let cancelled = false;
       let disposeInner: (() => void) | undefined;
-      void ensureChildChat().then(cc => {
+      void ensureSideChat().then(cc => {
         if (!cancelled && cc && host.isConnected) disposeInner = cc.mountPane(host, id);
       });
       return () => {
@@ -796,12 +785,12 @@ export function mountWorkbenchApp(
     slots,
     panelSlots: composition.handles,
     onSelectSubagent(agent) {
-      openAgent({agent, siblings:panelDetails!.subagents!.byParent.get(agent.parentId)!});
+      openAgent({agent,root:controller.store.getSnapshot().activeSessionId!,tree:panelDetails!.subagents!.byParent});
     },
     onInspectSubagent(agent) {
       const parent = controller.store.getSnapshot().activeSessionId;
-      if (parent) childChat.open(parent, agent, agent.taskName || agent.sessionId,
-        panelDetails?.subagents?.byParent.get(agent.parentId));
+      if (parent) sideChat.open(parent, agent, agent.taskName || agent.sessionId,
+        panelDetails?.subagents?.byParent);
     },
     onSelectFoldMode: mode => {
       controller.preferences.setDisplay("transcript_view", mode);
@@ -817,7 +806,7 @@ export function mountWorkbenchApp(
       if (open) void refreshPanelDetails();
       else panelAbort?.abort();
     },
-    readTeamTask: (target, task, signal) => controller.readTeamTask(target, task, signal),
+    readTeamTasks: controller.readTeamTasks.bind(controller),
     readMcpSummary: signal => controller.readMcpSummary(signal),
   });
 
@@ -1148,6 +1137,7 @@ export function mountWorkbenchApp(
       sessionId: transcript.hidden ? null : state.activeSessionId,
       viewMode: state.viewMode,
       cwd: sessionCwd(state),
+      extraPaths: state.workspaces.find(ws => ws.id === state.activeWorkspaceId)?.extraPaths,
       location: state.activeWorkspace?.location,
       workspacePluginCount: state.mountedWorkspacePlugins.length,
       activeSessionRunning: state.activeSessionRunning && !waitingForInput,
@@ -1489,7 +1479,11 @@ export function mountWorkbenchApp(
     () => Boolean(panelArea.hidden), slots, composition.handles,
     id => { void import("./rename-session.ts").then(m => m.openRenameSession(shell, controller, id, isCompositionKey)); },
     {
-      renameWorkspace: ws => { void import("./workspace-dialogs.ts").then(m => m.openRenameWorkspace(shell, controller, ws, isCompositionKey)); },
+      editWorkspace: ws => {
+        void import("./workspace-dialogs.ts").then(m => m.openEditWorkspace(shell, controller, ws, isCompositionKey,
+          pickFolder => openWorkspacePicker(shell, controller, {location: ws.location, pickFolder}, bridge, slots,
+            composition.handles["workspace.picker.directoryFlow"], t("workspace.addFolder"))));
+      },
       deleteWorkspace: (ws, displayTitle) => { void import("./workspace-dialogs.ts").then(m => m.openDeleteWorkspace(shell, controller, ws, displayTitle)); },
       archiveWorkspace,
       canRevealWorkspace: async ws => {
@@ -1507,22 +1501,18 @@ export function mountWorkbenchApp(
   workspaceBrowser.root.addEventListener("dragstart",event=>{
     const row = event.target instanceof HTMLElement && event.target.closest<HTMLButtonElement>(".rsi-session-item[draggable=true]");
     if (!row) return;
-    const {activeSessionId,draft,sessions} = controller.store.getSnapshot();
+    const {activeSessionId,sessions} = controller.store.getSnapshot();
     const item = sessions.find(session=>session.sessionId === row.dataset.sessionId);
-    if (!event.dataTransfer || !item) {
+    if (!event.dataTransfer || !item || item.draftKind) {
       event.preventDefault();
       return;
     }
-    if (item.workspaceId && !item.draftKind && !item.archived) {
-      try {
-        event.dataTransfer.setData(REORDER_MIME, JSON.stringify({ workspaceId: item.workspaceId, sessionId: item.sessionId }));
-      } catch {}
-    }
-    if (item.sessionId !== activeSessionId && composerAddressable() && canReference(draft.references.getSnapshot(), item.sessionId)) {
+    if (item.sessionId !== activeSessionId) {
       fileTransfers.beginDrag(row,event.dataTransfer,{sourceSessionId:item.sessionId,label:item.title ?? item.sessionId});
-    } else if (!item.workspaceId || item.draftKind || item.archived) {
-      event.preventDefault();
     }
+    if (item.workspaceId && !item.archived) {
+      event.dataTransfer.setData(REORDER_MIME,JSON.stringify({workspaceId:item.workspaceId,sessionId:item.sessionId}));
+    } else if (item.sessionId === activeSessionId) event.preventDefault();
   });
   workspaceBrowser.root.addEventListener("dragover", event => {
     if (!event.dataTransfer?.types?.includes(REORDER_MIME)) return;
@@ -2155,6 +2145,7 @@ export function mountWorkbenchApp(
   const directoryHost = doc.createElement("div");
   directoryHost.className = "rsi-directory-host";
   let directoryScroll = 0;
+  let shortcutScroll = 0;
   function mountDirectory(host: HTMLElement) {
     if (!dock.store.getSnapshot().leftOpen) {
       toolbar?.closeMenu();
@@ -2229,13 +2220,10 @@ export function mountWorkbenchApp(
     historySearch.dispose();
     historySearch.element.remove();
     historySearch = undefined;
+    sidebarScroll.removeAttribute("data-search");
     if (dock.store.getSnapshot().leftOpen) {
-      if (!slots.contributionsFor("sidebar.workspaces").length && directoryHost.childElementCount > 0) {
-        directoryHost.hidden = false;
-      } else {
-        directoryHost.hidden = false;
-        showDirectory(true);
-      }
+      showDirectory(true);
+      sidebarScroll.scrollTop = shortcutScroll;
     }
   }
   function searchConversations() {
@@ -2246,6 +2234,8 @@ export function mountWorkbenchApp(
     dismissNotice();
     const opener = doc.activeElement instanceof HTMLElement ? doc.activeElement : null;
     const expand = !dock.store.getSnapshot().leftOpen;
+    shortcutScroll = sidebarScroll.scrollTop;
+    sidebarScroll.setAttribute("data-search", "");
     historySearch = createHistorySearch(doc, controller, selected => {
       if (expand || (selected && dock.store.getSnapshot().sidebarMode === "drawer")) dock.toggleLeft();
       else clearHistorySearch();
@@ -2260,11 +2250,7 @@ export function mountWorkbenchApp(
       }
     });
     if (expand) dock.toggleLeft();
-    else if (!slots.contributionsFor("sidebar.workspaces").length && directoryHost.childElementCount > 0) {
-      directoryHost.hidden = true;
-    } else {
-      showDirectory(false);
-    }
+    else showDirectory(false);
     directorySection.append(historySearch.element);
     historySearch.focus();
   }
@@ -2518,13 +2504,7 @@ export function mountWorkbenchApp(
     if (directoryHost.parentElement !== directorySection) directorySection.prepend(directoryHost);
     sidebarScroll.replaceChildren(panels.root, directorySection, sidebarScrollFade);
     leftAside.append(brandBar, newAction?.element ?? newBtn, sidebarScroll, footer);
-    if (historySearch && !slots.contributionsFor("sidebar.workspaces").length) {
-      showDirectory(true);
-      directoryHost.hidden = true;
-    } else {
-      directoryHost.hidden = false;
-      showDirectory(!historySearch);
-    }
+    showDirectory(!historySearch);
     settingsSlot.show(true);
     showFooterSlots(true);
     sidebarMark.show(true);
@@ -2562,12 +2542,12 @@ export function mountWorkbenchApp(
   }
 
   function activateInspectorTab(tab: RightDockTab, explicit: boolean) {
-    if (tab.kind !== "builtin" || customPane) return;
+    if (tab.kind !== "builtin" || rightbar?.covered || primaryHost()?.custom) return;
     if (tab.tab === "review") {
       void loadReviewLinesModule();
       if (explicit || controller.store.getSnapshot().reviewStatus === "idle") void controller.loadDiffReview();
     } else if (explicit && tab.tab === "terminal") {
-      const fitted = readPane?.fit?.();
+      const fitted = primaryHost()?.controls?.fit?.();
       void controller.openTerminal(fitted?.cols, fitted?.rows);
     }
   }
@@ -2688,27 +2668,38 @@ export function mountWorkbenchApp(
   };
   function updateTodos() { todoDock.update(observations?.todos.getSnapshot() ?? null); }
   let jobList: ReturnType<typeof createBackgroundJobs> | undefined;
+  const noJobs = doc.createElement("p");
+  noJobs.setAttribute("role", "status");
   let tasksHost: HTMLElement | undefined;
   function syncJobList(refresh = false) {
     const snapshot = observations?.jobs.getSnapshot();
     const inPanel = sessionPanel.hasNativeBody() &&
       (snapshot?.active.length || snapshot?.finished.length || snapshot?.error);
     const host = tasksHost ?? (inPanel ? sessionPanel.panel : null);
+    if (tasksHost) {
+      noJobs.hidden = Boolean(snapshot?.error || snapshot?.active.length || snapshot?.finished.length);
+      if (!noJobs.hidden) noJobs.textContent = t(snapshot === null ? "workspace.loading" : "tasks.noJobs");
+    }
     if (jobList && (!host || observations?.target !== jobList.target)) {
       jobList.dispose();
       jobList = undefined;
     }
+    if (tasksHost || !host) sessionPanel.showJobs();
     if (!observations || !host) return;
     if (!jobList) {
       jobList = createBackgroundJobs(doc, controller.mux, observations);
       refresh = true;
     }
     if (refresh) jobList.refresh();
-    if (jobList.region.parentNode === host) return;
     if (tasksHost) {
+      if (jobList.region.parentNode === host) return;
+      jobList.fold();
       delete jobList.region.dataset.panelSection;
       host.prepend(jobList.region);
-    } else sessionPanel.showJobs(jobList.region);
+    } else if (snapshot) {
+      sessionPanel.showJobs({ region:jobList.region, active:snapshot.active.length,
+        total:snapshot.active.length + snapshot.finished.length, fold:jobList.fold });
+    }
   }
   function updateJobCount() {
     syncJobList(true);
@@ -3611,7 +3602,7 @@ export function mountWorkbenchApp(
             if (!parentId) return;
             const siblings = panelDetails?.subagents?.byParent.get(parentId);
             const matched = siblings?.find(item => item.sessionId === sessionId);
-            childChat.open(parentId, matched ?? sessionId, matched?.taskName || label, siblings);
+            sideChat.open(parentId, matched ?? sessionId, matched?.taskName || label, panelDetails?.subagents?.byParent);
           }
         : undefined;
       const readShellIntent = !row.inherited && (entry.toolName === "bash" || entry.toolName === "pwsh") && entry.intentSeq !== undefined
@@ -3726,7 +3717,6 @@ export function mountWorkbenchApp(
       article.appendChild(actions);
     }
     if (row.actions && !entry.streaming) {
-      if (entry.role === "assistant") clocks.append(row.actions, entry.timestampMs);
       if (codingTools) {
         const inspect = messageAction("list",t("trajectory.jump"),() => {
           controller.store.setState(s => ({...s,viewMode:"trajectory"}));
@@ -3735,6 +3725,7 @@ export function mountWorkbenchApp(
         inspect.dataset.action = "inspect-trajectory";
         row.actions.append(inspect);
       }
+      if (entry.role === "assistant") clocks.append(row.actions, entry.timestampMs);
     }
     if (viewMode === "trajectory") addRecordToggle(row, entry, toggle);
     if (toggleFocused && toggle?.isConnected) toggle.focus({ preventScroll: true });
@@ -4829,32 +4820,35 @@ export function mountWorkbenchApp(
     try {
       select();
       if (rightbar?.covered) renderRightDock();
-      else if (customPane) paneOutlet?.show(false);
+      else if (primaryHost()?.custom) primaryHost()?.outlet?.show(false);
     } finally { nativeRequest = false; }
   }
 
   const openHistoryDocument:OpenHistory = ({type, seq}) =>
     requestPane(() => dock.openDocument({type, seq, id:type + "-" + seq}));
 
-  function openPresentedFile(file?: WorkspaceFileSelection) {
-    if (!file) return openNativeInspector("files");
+  function openPresentedFile(file?: WorkspaceFileSelection, split = false) {
+    if (!file) return split ? dock.openInSplit({kind:"builtin",tab:"files"}) : openNativeInspector("files");
     const active = selectedDocument(dock.store.getSnapshot());
+    const readPane = primaryHost()?.controls;
     if (readPane?.openFile && active?.type === "file" && active.path === file.path && active.line === file.line) {
       void readPane.openFile(file);
       return;
     }
-    requestPane(() => dock.openDocument({type:"file", ...file, id:"file-" + file.path}));
+    requestPane(() => dock.openDocument({type:"file", ...file, id:"file-" + file.path},{split}));
   }
 
-  let readPane: {
-    tab: "guide" | "files" | "tasks" | "terminal" | "document" | "chat";
+  interface PaneControls {
+    tab: "guide" | "files" | "tasks" | "terminal" | "document" | "chat" | "plugin" | "browser" | "review";
     closePreview?: () => void;
     layout?: (compact: boolean) => void;
     openFile?: (file: WorkspaceFileSelection) => Promise<void>;
     syncFiles?: () => void;
-    dispose: () => void; sync?: () => void; fit?: () => { cols: number; rows: number } | undefined; focusFiles?: () => void;
-  } | undefined;
-  let syncSecondaryFiles: (() => void) | undefined;
+    dispose: () => void; sync?: () => void; fit?: () => { cols: number; rows: number } | undefined; focusFiles?: (path?:string) => void;
+  }
+  const tabHosts = createTabHostPool(createInspectorHost);
+  const primaryHost = () => tabHosts.get(dock.store.getSnapshot().rightTab);
+
   function releaseBrowsers() {
     for (const entry of mountedBrowsers.values()) entry.handle.dispose();
     mountedBrowsers.clear();
@@ -4871,19 +4865,13 @@ export function mountWorkbenchApp(
   }
 
   let dockTabs: ReturnType<typeof buildDockHeader> | undefined;
-  let paneOutlet: SlotOutletController | undefined;
-  let customPane = false;
-  function releasePrimary() {
-    readPane?.dispose();
-    readPane = undefined;
-    paneOutlet?.dispose();
-    paneOutlet = undefined;
-    customPane = false;
-  }
   function releaseDockViews() {
-    releasePrimary();
-    clearSecondary();
-    releaseReview();
+    inspectorDrag.cancel();
+    tabHosts.clear();
+    secondaryHeader?.dispose();
+    secondaryHeader = undefined;
+    splitSize.divider.remove();
+    rightAside.style.gridTemplateColumns = "";
     dockTabs?.dispose();
     dockTabs = undefined;
   }
@@ -4928,7 +4916,7 @@ export function mountWorkbenchApp(
       return;
     }
     if (tab.kind === "chat") {
-      childChat.close(tab.id);
+      sideChat.close(tab.id);
       return;
     }
     dock.closeTab(tab);
@@ -4949,7 +4937,7 @@ export function mountWorkbenchApp(
     writeWebSidebarBrowserEnabled(browserFeatureEnabled);
     if (!browserFeatureEnabled) releaseBrowsers();
     dock.resetBrowserTabs(browserFeatureEnabled ? loadBrowserCheckpoints(browserOrigin) : []);
-    if (readPane?.tab === "guide") renderRightDock();
+    if (primaryHost()?.controls?.tab === "guide") renderRightDock();
   }
 
   transcript.addEventListener("click", event => {
@@ -4963,77 +4951,141 @@ export function mountWorkbenchApp(
     mountedBrowsers.get(dock.openBrowserTab())?.handle.loadUrl(link.href);
   });
 
-  function buildDockHeader(dockState: DockLayoutState) {
+  function dragDockTab(tab: RightDockTab, event: PointerEvent) {
+    const state = dock.store.getSnapshot();
+    if (!event.isPrimary || event.button !== 0 || state.isCompactViewport) return;
+    const chip = event.currentTarget as HTMLElement;
+    const {pointerId} = event;
+    const listeners = new AbortController();
+    const {signal} = listeners;
+    const bounds = rightAside.getBoundingClientRect();
+    let destination: RightDockTab | undefined;
+    let over: HTMLElement | undefined;
+    let dragging = false;
+
+    function end() {
+      listeners.abort();
+      if (chip.hasPointerCapture(pointerId)) chip.releasePointerCapture(pointerId);
+      over?.removeAttribute("data-drag-over");
+      delete rightAside.dataset.dropZone;
+      chip.removeAttribute("data-dragging");
+    }
+    function move(e: PointerEvent) {
+      if (pointerId !== e.pointerId) return;
+      if (!dragging) {
+        if (Math.hypot(e.clientX - event.clientX, e.clientY - event.clientY) < 6) return;
+        dragging = true;
+        chip.setPointerCapture(pointerId);
+        chip.dataset.dragging = "";
+      }
+      const hit = doc.elementFromPoint(e.clientX,e.clientY)?.closest<HTMLElement>("[data-dock-strip-tab]");
+      if (over !== hit) {
+        over?.removeAttribute("data-drag-over");
+        over = hit ?? undefined;
+        if (over) over.dataset.dragOver = "";
+        destination = over ? state.openTabs.find(item => rightDockTabDatasetValue(item) === over!.dataset.dockStripTab) : undefined;
+      }
+      const outside = e.clientX < bounds.left || e.clientX >= bounds.right || e.clientY < bounds.top || e.clientY > bounds.bottom;
+      if (destination || outside) delete rightAside.dataset.dropZone;
+      else rightAside.dataset.dropZone = e.clientX >= bounds.left + bounds.width*0.55 ? "right" : "center";
+    }
+    window.addEventListener("pointermove",move,{signal});
+    window.addEventListener("pointercancel",end,{signal});
+    window.addEventListener("blur",end,{signal});
+    window.addEventListener("pointerup",e => {
+      if (pointerId !== e.pointerId) return;
+      move(e);
+      const zone = rightAside.dataset.dropZone;
+      end();
+      if (!dragging || !chip.isConnected) return;
+      const suppress = (click:MouseEvent) => { click.stopImmediatePropagation(); click.preventDefault(); };
+      chip.addEventListener("click",suppress,true);
+      setTimeout(() => chip.removeEventListener("click",suppress,true),0);
+      if (destination) dock.moveTab(tab,destination);
+      else if (zone === "right") dock.openInSplit(tab);
+      else if (zone === "center") selectInspectorTab(tab,false);
+      else dock.floatTab(tab,{x:e.clientX - 64,y:e.clientY - 20,width:Math.min(bounds.width,580),height:640});
+    },{signal});
+  }
+
+  function buildDockHeader(dockState: DockLayoutState, secondary = false) {
     const header = doc.createElement("div");
     header.className = "rsi-dock-header";
-    const grip = doc.createElement("span");
-    grip.className = "rsi-dock-grip";
+    if (secondary) header.classList.add("rsi-dock-secondary-header");
     const tabs = createInspectorTabs(doc, pluginTabs, slots, composition.handles, {
+      secondary,
       select: (tab, keyboard) => selectInspectorTab(tab, keyboard),
-      close: closeInspectorTab,
-      closeOthers: closeOtherInspectorTabs,
-      closeRight: closeRightInspectorTabs,
+      close: closeInspectorTab, closeOthers: closeOtherInspectorTabs, closeRight: closeRightInspectorTabs,
+      pinGuide: dock.pinGuide, splitWith:dock.openInSplit, drag:dragDockTab,
     });
     const addTabBtn = iconButton("add", t("dock.addTab"), () => {
-      selectInspectorTab({ kind: "builtin", tab: "guide" }, false);
+      if (secondary) dock.openInSplit({kind:"builtin",tab:"guide"});
+      else selectInspectorTab({kind:"builtin",tab:"guide"},false);
     });
     addTabBtn.className = "rsi-dock-add";
     addTabBtn.dataset.dockAction = "add-tab";
-
+    const pin = iconButton("pin", t("dock.pinGuide"),dock.pinGuide);
+    pin.className = "rsi-dock-icon-btn";
+    pin.dataset.dockAction = "pin-guide";
     const fill = doc.createElement("div");
     fill.className = "rsi-dock-fill";
-
     const splitBtn = iconButton("split", t("dock.split"), dock.toggleSplit);
     splitBtn.className = "rsi-dock-icon-btn";
     splitBtn.dataset.dockAction = "split";
-
-    const floatBtn = iconButton("float", t("dock.float"), () => dock.toggleFloat(window.innerWidth, window.innerHeight));
+    const floatBtn = iconButton("float", t("dock.float"), () => {
+      const state = dock.store.getSnapshot();
+      dock.floatTab(secondary && state.secondaryTab || state.rightTab);
+    });
     floatBtn.className = "rsi-dock-icon-btn";
-    floatBtn.dataset.dockAction = "float";
-
+    floatBtn.dataset.dockAction = secondary ? "float-secondary" : "float";
     const fullscreenBtn = iconButton("fullscreen", t("dock.fullscreen"), dock.toggleFullscreen);
     fullscreenBtn.className = "rsi-dock-icon-btn";
     fullscreenBtn.dataset.dockAction = "fullscreen";
-
     const closeBtn = inspectorClose();
     closeBtn.className = "rsi-dock-icon-btn";
-
     const chrome = doc.createElement("div");
     chrome.className = "rsi-dock-chrome";
-    chrome.append(floatBtn, fullscreenBtn, closeBtn);
-
-    header.append(grip, tabs.strip, addTabBtn, fill, splitBtn, chrome);
+    chrome.append(floatBtn);
+    chrome.append(fullscreenBtn,closeBtn);
+    header.append(tabs.strip,pin,addTabBtn,fill);
+    if (!secondary) header.append(splitBtn);
+    header.append(chrome);
 
     let lastFullscreen: boolean | undefined;
     function syncControls(state: DockLayoutState) {
-      tabs.update(state);
+      const rightTab = secondary && state.secondaryTab || state.rightTab;
+      const openTabs = secondary ? [rightTab] : primaryTabs(state);
+      tabs.update({...state,rightTab,openTabs});
       addTabBtn.hidden = state.openTabs.some(isGuideTab);
+      pin.hidden = !isGuideTab(rightTab);
+      pin.setAttribute("aria-pressed",String(state.guidePinned));
+      pin.title = t(state.guidePinned ? "dock.unpinGuide" : "dock.pinGuide");
+      pin.setAttribute("aria-label",pin.title);
       splitBtn.setAttribute("aria-pressed", String(state.secondaryTab !== null));
-      floatBtn.setAttribute("aria-pressed", String(state.floatMode));
+      splitBtn.title = t(state.secondaryTab ? "dock.unsplit" : "dock.split");
+      splitBtn.setAttribute("aria-label",splitBtn.title);
+      floatBtn.hidden = isGuideTab(rightTab) && openTabs.length === 1;
       if (lastFullscreen !== state.fullscreen) {
         lastFullscreen = state.fullscreen;
         fullscreenBtn.setAttribute("aria-pressed", String(state.fullscreen));
         const fsLabel = t(state.fullscreen ? "dock.exitFullscreen" : "dock.fullscreen");
         fullscreenBtn.title = fsLabel;
-        fullscreenBtn.setAttribute("aria-label", fsLabel);
-        fullscreenBtn.replaceChildren(icon(doc, state.fullscreen ? "exit-fullscreen" : "fullscreen"));
+        fullscreenBtn.setAttribute("aria-label",fsLabel);
+        fullscreenBtn.replaceChildren(icon(doc,state.fullscreen ? "exit-fullscreen" : "fullscreen"));
       }
     }
     syncControls(dockState);
-
-    inspectorDrag.bind(grip, event => {
-      const state = dock.store.getSnapshot();
-      const { x, y, width, height } = state.floatRect;
-      return move => dock.setFloatRect({
-        x: x + move.clientX - event.clientX, y: y + move.clientY - event.clientY, width, height,
-      }, window.innerWidth, window.innerHeight);
-    });
-
-    return { header, closeBtn, update: syncControls, dispose: tabs.dispose };
+    return { header, closeBtn, update:syncControls, dispose() { tabs.dispose(); header.remove(); } };
   }
 
-  let secondaryDispose: (() => void) | undefined;
-  const splitSize = createSplitDivider(rightAside, dock.setSplitRatio, inspectorDrag.bind);
+  let secondaryHeader: ReturnType<typeof buildDockHeader> | undefined;
+  const splitSize = createSplitDivider(rightAside,dock.setSplitRatio,inspectorDrag.bind);
+  rightAside.addEventListener("keydown", event => {
+    if (event.isComposing || event.defaultPrevented || event.altKey || !(event.ctrlKey || event.metaKey) ||
+        event.code !== "KeyZ" || (event.target as Element).closest("textarea,input,[contenteditable=true],[data-terminal]")) return;
+    if (event.shiftKey ? dock.redo() : dock.undo()) event.preventDefault();
+  });
+
 
   function openComparison(turn:string, path?:string) {
     openNativeInspector("review");
@@ -5074,16 +5126,17 @@ export function mountWorkbenchApp(
 
   let reviewView: ReviewView = {mode:"unified", page:1};
 
+  let clearReviewHighlights: (() => void) | undefined;
   let reviewActions: (() => void) | undefined;
   function releaseReview() {
     reviewActions?.();
     reviewActions = undefined;
-    clearReviewHighlights();
+    clearReviewHighlights?.();
+    clearReviewHighlights = undefined;
   }
 
   function renderReviewResult(content: HTMLElement, state: WorkbenchModelState, fileControls?: HTMLElement) {
-    reviewActions?.();
-    reviewActions = undefined;
+    releaseReview();
     const owner = composition.handles["deliverables.review.file.actions"];
     const path = state.reviewFile;
     if (owner && path && state.reviewStatus === "ready") {
@@ -5140,7 +5193,7 @@ export function mountWorkbenchApp(
       content.appendChild(empty);
     } else if (state.reviewHunks.length) {
       if (reviewLinesModCache) {
-        reviewLinesModCache.renderReviewLines(content, state.reviewHunks, reviewView, state.reviewFile ?? undefined, fileControls);
+        clearReviewHighlights = reviewLinesModCache.renderReviewLines(content, state.reviewHunks, reviewView, state.reviewFile ?? undefined, fileControls);
       } else {
         if (fileControls) content.prepend(fileControls);
         void loadReviewLinesModule().then(() => {
@@ -5158,7 +5211,6 @@ export function mountWorkbenchApp(
       return;
     }
     if (fileControls) content.prepend(fileControls);
-    clearReviewHighlights();
   }
 
   function renderReviewPane(content: HTMLElement, closeBtn: HTMLElement, state: WorkbenchModelState) {
@@ -5216,172 +5268,68 @@ export function mountWorkbenchApp(
     }
   }
 
-  function positionInspector(state: DockLayoutState) {
-    const {x, y, width, height} = state.floatRect;
-    const floating = state.floatMode && state.rightOpen;
-    rightAside.style.left = floating ? `${x}px` : "";
-    rightAside.style.top = floating ? `${y}px` : "";
-    rightAside.style.width = floating ? `${width}px` : "";
-    rightAside.style.height = floating ? `${height}px` : "";
-  }
-
   function layoutInspector(state: DockLayoutState) {
-    rightAside.classList.toggle("is-floating", state.rightOpen && state.floatMode);
-    rightAside.classList.toggle("is-fullscreen", state.rightOpen && state.fullscreen);
-    inspectorSize.divider.hidden = rightAside.hidden || state.floatMode || state.fullscreen;
-    positionInspector(state);
-  }
-
-  function updateDockAction(action: string, active: boolean) {
-    const button = rightAside.querySelector(`[data-dock-action="${action}"]`);
-    button?.setAttribute("aria-pressed", String(active));
-  }
-
-  function clearSecondary() {
-    inspectorDrag.cancel();
-    secondaryDispose?.();
-    secondaryDispose = undefined;
-    splitSize.divider.remove();
-    rightAside.querySelector(".rsi-dock-secondary")?.remove();
+    rightAside.classList.toggle("is-floating-only",!state.rightOpen);
+    rightAside.classList.toggle("is-fullscreen",state.rightOpen && state.fullscreen);
+    inspectorSize.divider.hidden = rightAside.hidden || !state.rightOpen || state.fullscreen;
   }
 
   function mountFiles(content: HTMLElement, close: HTMLButtonElement, sessionId: string, file?: WorkspaceFileSelection) {
     return mountWorkspaceFiles(content, close, controller, observationsFor(sessionId)!, fileTransfers, localLauncher,
-      slots, composition.handles, file, openPresentedFile);
-  }
-
-  function parseDraggedDockTab(tabId: string, state: DockLayoutState): RightDockTab | undefined {
-    return state.openTabs.find(item => rightDockTabDatasetValue(item) === tabId);
-  }
-
-  rightAside.addEventListener("dragover", event => {
-    const types = event.dataTransfer?.types;
-    if (!types) return;
-    const hasSession = types.includes("application/x-rsi-session");
-    const hasTab = types.includes("application/x-rsi-dock-tab");
-    if (!hasSession && !hasTab) return;
-    event.preventDefault();
-    const rect = rightAside.getBoundingClientRect();
-    const onRightZone = rect.width > 0 && event.clientX >= rect.left + rect.width * 0.55;
-    rightAside.dataset.dropZone = onRightZone && !dock.store.getSnapshot().isCompactViewport ? "right" : "center";
-  });
-  rightAside.addEventListener("dragleave", event => {
-    if (!rightAside.contains(event.relatedTarget as Node | null)) delete rightAside.dataset.dropZone;
-  });
-  rightAside.addEventListener("drop", event => {
-    const dt = event.dataTransfer;
-    const zone = rightAside.dataset.dropZone;
-    delete rightAside.dataset.dropZone;
-    if (!dt) return;
-    const sessionPayload = dt.getData("application/x-rsi-session");
-    if (sessionPayload) {
-      event.preventDefault();
-      let draggedId = sessionPayload;
-      let draggedTitle = sessionPayload;
-      try {
-        const parsed = JSON.parse(sessionPayload) as { sessionId?: string; title?: string };
-        if (parsed?.sessionId) {
-          draggedId = parsed.sessionId;
-          draggedTitle = parsed.title || parsed.sessionId;
+      slots, composition.handles, file, selected => {
+        const split = !!content.closest(".rsi-dock-secondary");
+        openPresentedFile(selected, split);
+        if (!selected && file) {
+          dock.closeDocument("file-" + file.path);
+          const layout = dock.store.getSnapshot();
+          const focused = split ? layout.secondaryTab : layout.rightTab;
+          if (focused) tabHosts.get(focused)?.controls?.focusFiles?.(file.path);
         }
-      } catch {
-        const found = controller.store.getSnapshot().sessions.find(s => s.sessionId === sessionPayload);
-        if (found?.title) draggedTitle = found.title;
-      }
-      if (draggedId && draggedId !== controller.store.getSnapshot().activeSessionId) {
-        childChat.openSession(draggedId, draggedTitle, { split: zone === "right" });
-      }
+      });
+  }
+
+  const dropZone = doc.createElement("div");
+  dropZone.className = "rsi-session-drop";
+  dropZone.hidden = true;
+  shell.append(dropZone);
+  function clearSessionDrop() {
+    dropZone.hidden = true;
+    delete rightAside.dataset.dropZone;
+  }
+  shell.addEventListener("dragover",event => {
+    const transfer = event.dataTransfer;
+    if (!transfer?.types.includes("application/x-rsi-session") || !fileTransfers.canDrop(transfer)) return;
+    const state = dock.store.getSnapshot();
+    dropZone.hidden = state.rightOpen;
+    if (!dropZone.hidden && !dropZone.textContent) dropZone.textContent = t("dock.dropChat");
+    const target = event.target as Node;
+    if (!rightAside.contains(target) && !dropZone.contains(target)) {
+      delete rightAside.dataset.dropZone;
       return;
     }
-    const tabId = dt.getData("application/x-rsi-dock-tab");
-    if (tabId) {
-      event.preventDefault();
-      const tab = parseDraggedDockTab(tabId, dock.store.getSnapshot());
-      if (tab && zone === "right") dock.openInSplit(tab);
-      else if (tab) selectInspectorTab(tab, false);
+    event.preventDefault();
+    const rect = rightAside.getBoundingClientRect();
+    rightAside.dataset.dropZone = state.rightOpen && !state.isCompactViewport &&
+      event.clientX >= rect.left + rect.width*0.55 ? "right" : "center";
+  });
+  shell.addEventListener("dragleave",event => {
+    if (!shell.contains(event.relatedTarget as Node | null)) clearSessionDrop();
+  });
+  shell.addEventListener("dragend",clearSessionDrop);
+  shell.addEventListener("drop",event => {
+    const split = rightAside.dataset.dropZone === "right";
+    clearSessionDrop();
+    const target = event.target as Node;
+    if ((!rightAside.contains(target) && !dropZone.contains(target)) ||
+        !event.dataTransfer?.types.includes("application/x-rsi-session")) return;
+    event.preventDefault();
+    const current = controller.store.getSnapshot();
+    const item = fileTransfers.acceptDrop(current.activeSessionId,event.dataTransfer);
+    if (item && typeof item !== "string" && current.sessions.some(session => session.sessionId === item.sourceSessionId)) {
+      sideChat.openSession(item.sourceSessionId,item.label,{split});
     }
   });
 
-  function showSecondary(dockState: DockLayoutState) {
-    const secTab = dockState.secondaryTab;
-    if (!secTab || rightAside.hidden || rightbar?.covered) return;
-    const primaryTabs = secTab.kind === "chat"
-      ? dockState.openTabs.filter(item => !rightDockTabEquals(item, secTab))
-      : dockState.openTabs;
-    if (primaryTabs.length !== dockState.openTabs.length) {
-      dockTabs?.update({ ...dockState, openTabs: primaryTabs });
-    }
-    splitSize.sync(dockState.splitRatio);
-    splitSize.divider.setAttribute("aria-label", t("dock.resizeSplit"));
-    const secondary = doc.createElement("div");
-    secondary.className = "rsi-dock-body rsi-dock-secondary";
-    const state = controller.store.getSnapshot();
-    if (secTab.kind === "chat") {
-      secondary.id = "rsi-inspector-secondary";
-      secondary.classList.add("has-header");
-      const secHeader = doc.createElement("div");
-      secHeader.className = "rsi-dock-header";
-      const guideTab: RightDockTab = { kind: "builtin", tab: "guide" };
-      const secTabs = createInspectorTabs(doc, pluginTabs, slots, composition.handles, {
-        secondary: true,
-        select: tab => {
-          if (isGuideTab(tab)) dock.openInSplit(guideTab);
-        },
-        close: tab => {
-          if (isGuideTab(tab)) {
-            secTabs.update({ ...dockState, openTabs: [secTab], rightTab: secTab });
-            secAdd.hidden = false;
-            return;
-          }
-          dock.toggleSplit();
-          closeInspectorTab(tab);
-        },
-        closeOthers: closeOtherInspectorTabs,
-        closeRight: closeRightInspectorTabs,
-      });
-      secTabs.update({ ...dockState, openTabs: [guideTab, secTab], rightTab: secTab });
-      const secAdd = iconButton("add", t("dock.addTab"), () => {
-        dock.openInSplit(guideTab);
-      });
-      secAdd.className = "rsi-dock-add";
-      secAdd.hidden = true;
-      const secFill = doc.createElement("div");
-      secFill.className = "rsi-dock-fill";
-      const secFs = iconButton(dockState.fullscreen ? "exit-fullscreen" : "fullscreen",
-        t(dockState.fullscreen ? "dock.exitFullscreen" : "dock.fullscreen"), dock.toggleFullscreen);
-      secFs.className = "rsi-dock-icon-btn";
-      const secClose = inspectorClose();
-      secClose.className = "rsi-dock-icon-btn";
-      const secChrome = doc.createElement("div");
-      secChrome.className = "rsi-dock-chrome";
-      secChrome.append(secFs, secClose);
-      secHeader.append(secTabs.strip, secAdd, secFill, secChrome);
-      const secBody = doc.createElement("div");
-      secBody.className = "rsi-dock-secondary-body";
-      const unmountChat = childChat.mountPane(secBody, secTab.id);
-      secondary.append(secHeader, secBody);
-      secondaryDispose = () => {
-        unmountChat();
-        secTabs.dispose();
-        dockTabs?.update(dock.store.getSnapshot());
-      };
-    } else if (secTab.kind === "builtin" && secTab.tab === "review") {
-      renderReviewResult(secondary, state);
-      secondaryDispose = releaseReview;
-    } else if (state.activeSessionId) {
-      const close = rightAside.querySelector<HTMLButtonElement>('[data-action="close-inspector"]')!;
-      const files = mountWorkspaceFiles(secondary, close, controller, observationsFor(state.activeSessionId)!,
-        fileTransfers, localLauncher, slots, composition.handles);
-      syncSecondaryFiles = files.syncFiles;
-      secondaryDispose = () => {
-        syncSecondaryFiles = undefined;
-        files.dispose();
-      };
-    } else {
-      secondary.textContent = t("files.session");
-    }
-    rightAside.append(splitSize.divider, secondary);
-  }
 
   let rightbar: ReturnType<typeof mountPresentations> | undefined;
   let focusWasInRightbar = false;
@@ -5419,8 +5367,6 @@ export function mountWorkbenchApp(
 
   function presentInspector(state: DockLayoutState) {
     if (rightbar?.covered) {
-      unmountRightPlugin();
-      customPane = true;
       const header = doc.createElement("div");
       header.className = "rsi-dock-header";
       const close = inspectorClose();
@@ -5429,8 +5375,8 @@ export function mountWorkbenchApp(
       rightAside.replaceChildren(header, barContent);
       return;
     }
-    renderPrimaryPane(state);
-    showSecondary(state);
+    barContent.parentElement?.replaceChildren();
+    syncInspectorPanes(state);
     revealSelectedTab();
   }
 
@@ -5453,14 +5399,13 @@ export function mountWorkbenchApp(
 
   function renderRightDock() {
     const dockState = dock.store.getSnapshot();
-    rightAside.hidden = !panelArea.hidden || !dockState.rightOpen;
+    rightAside.hidden = !panelArea.hidden || (!dockState.rightOpen && !dockState.floating.length && !dockState.eagerTab);
     inspectorSize.divider.setAttribute("aria-label", t("dock.resize"));
     layoutInspector(dockState);
     renderDrawerScrim();
     releaseRightDock();
     if (rightAside.hidden) {
       if (bridge.isDesktop && !dockState.rightOpen) releaseBrowsers();
-      unmountRightPlugin();
       rightAside.replaceChildren();
       return;
     }
@@ -5481,77 +5426,164 @@ export function mountWorkbenchApp(
     presentInspector(dockState);
   }
 
-  function mountPluginPane(key: string, content: HTMLElement) {
-    const item = pluginTabs.get(key);
-    const previous = mountedRightPlugin;
-    if (previous && previous.item === item &&
-        (item.pluginId === WORKSPACE_SURFACE_PLUGIN_ID || previous.sessionId === slots.activeSessionId)) {
-      return previous.content;
-    }
-    unmountRightPlugin();
-    content.dataset.slot = "sidebar.right.tab";
-    content.dataset.pluginTabKey = key;
-    if (item) {
-      const host = doc.createElement("div");
-      host.className = "rsi-plugin-dock-container";
-      host.dataset.pluginId = item.pluginId;
-      host.dataset.contributionId = item.id;
-      content.replaceChildren(host);
-      const dispose = slots.mountContribution(item, host, `right-tab:${key}`);
-      mountedRightPlugin = {item, sessionId:slots.activeSessionId, content, dispose};
-    }
-    return content;
+  interface InspectorHost {
+    readonly element:HTMLElement;
+    readonly transient:boolean;
+    outlet?:SlotOutletController;
+    content?:HTMLElement;
+    controls?:PaneControls;
+    floating?:HTMLElement;
+    custom?:boolean;
+    dispose():void;
   }
 
-  function renderPrimaryPane(dockState: DockLayoutState, previous?: HTMLElement) {
-    const {header, closeBtn} = dockTabs ??= buildDockHeader(dockState);
+  function createInspectorHost(tab:RightDockTab):InspectorHost {
+    const element = doc.createElement("div");
+    element.className = "rsi-dock-host";
+    const tabId = rightDockTabDatasetValue(tab);
+    element.dataset.dockHost = tabId;
+    const host:InspectorHost = {
+      element,
+      get transient() {
+        return !!host.custom || tab.kind === "plugin" || (tab.kind === "builtin" &&
+          (tab.tab === "guide" || tab.tab === "tasks" || tab.tab === "review"));
+      },
+      dispose() {
+        host.controls?.layout?.(false);
+        host.controls?.dispose();
+        host.outlet?.dispose();
+        host.controls = undefined;
+        host.outlet = undefined;
+      },
+    };
     const owner = composition.handles["sidebar.right.pane.tab"];
-    const tab = dockState.rightTab;
-    let displayed: HTMLElement | undefined;
-
-    function present(layer: HTMLElement | null, restore = false) {
-      if (layer !== displayed) {
-        if (layer && displayed) {
-          restore ||= displayed.contains(doc.activeElement);
-          readPane?.layout?.(false);
-          readPane?.dispose();
-          readPane = undefined;
-          if (tab.kind === "builtin" && tab.tab === "review") releaseReview();
-        }
-        customPane = !!layer;
-        if (layer) unmountRightPlugin();
-        const layout = dock.store.getSnapshot();
-        const pane = layer ?? mountNativePane(layout, controller.store.getSnapshot(), header, closeBtn);
-        pane.classList.add("rsi-dock-body");
-        pane.id = "rsi-inspector-content";
-        pane.setAttribute("role", "tabpanel");
-        pane.setAttribute("aria-labelledby", "rsi-inspector-selected");
-        if (displayed) displayed.replaceWith(pane);
-        else if (previous) previous.replaceWith(pane);
-        else if (pane.parentNode === rightAside) rightAside.firstElementChild!.replaceWith(header);
-        else rightAside.replaceChildren(header, pane);
-        if (displayed && !layer) activateInspectorTab(tab, false);
-        displayed = pane;
-        readPane?.layout?.(layout.isCompactViewport && !layout.secondaryTab);
+    function present(layer:HTMLElement|null, restore = false) {
+      if (host.content === layer || (!layer && host.content && !host.custom)) return;
+      const before = host.content;
+      if (before) {
+        restore ||= before.contains(doc.activeElement);
+        host.controls?.layout?.(false);
+        host.controls?.dispose();
+        host.controls = undefined;
+      }
+      host.custom = !!layer;
+      const layout = dock.store.getSnapshot();
+      const pane = layer ?? mountNativePane(host,{...layout,rightTab:tab},controller.store.getSnapshot(),
+        dockTabs!.header,dockTabs!.closeBtn);
+      pane.classList.add("rsi-dock-body");
+      pane.setAttribute("role","tabpanel");
+      if (before) before.replaceWith(pane);
+      else element.append(pane);
+      host.content = pane;
+      if (before) {
+        positionHost(tab,host,layout);
+        if (!layer && !element.hidden) activateInspectorTab(tab,false);
       }
       if (restore) doc.getElementById("rsi-inspector-selected")?.focus();
     }
-
-    if (!owner || nativeRequest) return present(null);
-    const tabId = rightDockTabDatasetValue(tab);
-    paneOutlet = owner.mountOutlet(doc.createElement("div"), {
-      visible:false, entryKey:inspectorKey(tab), instanceId:tabId,
-      props:valid => ({tabId, showNative() { if (valid()) paneOutlet?.show(false); }}),
-      onSelection(layer, restore) { if (paneOutlet) present(layer, restore); },
-    });
-    paneOutlet.show(true);
+    if (!owner || nativeRequest) present(null);
+    else {
+      host.outlet = owner.mountOutlet(doc.createElement("div"), {
+        visible:false, entryKey:inspectorKey(tab),instanceId:tabId,
+        props:valid => ({tabId,showNative() { if (valid()) host.outlet?.show(false); }}),
+        onSelection(layer,restore) { if (host.outlet) present(layer,restore); },
+      });
+      host.outlet.show(true);
+    }
+    rightAside.append(element);
+    return host;
   }
 
-  function mountNativePane(dockState: DockLayoutState, state: WorkbenchModelState,
+  function buildFloatHeader(tab:RightDockTab) {
+    const header = doc.createElement("div");
+    header.className = "rsi-dock-header";
+    const grip = doc.createElement("span");
+    grip.className = "rsi-dock-grip";
+    const title = doc.createElement("span");
+    title.className = "rsi-float-title";
+    const back = iconButton("float",t("dock.dockTab"),()=> dock.dockTab(tab));
+    back.className = "rsi-dock-icon-btn";
+    back.dataset.dockAction = "dock";
+    const close = iconButton("close",t("dock.closeTab"),()=>closeInspectorTab(tab));
+    close.className = "rsi-dock-icon-btn";
+    header.append(grip,title,back,close);
+    inspectorDrag.bind(grip,event => {
+      const rect = dock.store.getSnapshot().floating.find(item => item.tab === tab)!.rect;
+      return move => dock.setFloatRect(tab,{...rect,x:rect.x + move.clientX - event.clientX,y:rect.y + move.clientY - event.clientY});
+    });
+    return header;
+  }
+
+  function positionFloat(element:HTMLElement,rect:DockFloatRect) {
+    element.style.left = rect.x + "px";
+    element.style.top = rect.y + "px";
+    element.style.width = rect.width + "px";
+    element.style.height = rect.height + "px";
+  }
+
+  function positionHost(tab:RightDockTab,host:InspectorHost,layout:DockLayoutState) {
+    const {element,content} = host;
+    if (!content) return;
+    const primary = layout.rightOpen && tab === layout.rightTab;
+    const secondary = layout.rightOpen && tab === layout.secondaryTab;
+    const float = layout.floating.find(item => item.tab === tab);
+    const id = primary ? "rsi-inspector-content" : secondary ? "rsi-inspector-secondary" : "";
+    if (id) {
+      content.id = id;
+      content.setAttribute("aria-labelledby",primary ? "rsi-inspector-selected" : "rsi-inspector-secondary-selected");
+    } else {
+      content.removeAttribute("id");
+      content.removeAttribute("aria-labelledby");
+    }
+    element.classList.toggle("rsi-dock-secondary",secondary);
+    element.classList.toggle("is-floating",!!float);
+    if (float) {
+      if (!host.floating) {
+        host.floating = buildFloatHeader(tab);
+        element.prepend(host.floating);
+      }
+      const title = inspectorTabTitle(tab,layout,pluginTabs);
+      host.floating.querySelector(".rsi-float-title")!.textContent = title;
+      content.setAttribute("aria-label",title);
+      positionFloat(element,float.rect);
+    } else if (host.floating) {
+      host.floating.remove();
+      host.floating = undefined;
+      content.removeAttribute("aria-label");
+      element.removeAttribute("style");
+    }
+    host.controls?.layout?.(primary && layout.isCompactViewport && !layout.secondaryTab);
+  }
+
+  function syncInspectorPanes(layout:DockLayoutState) {
+    if (rightbar?.covered) return;
+    if (!dockTabs) {
+      dockTabs = buildDockHeader(layout);
+      rightAside.prepend(dockTabs.header);
+    } else dockTabs.update(layout);
+    dockTabs.header.hidden = !layout.rightOpen;
+    if (layout.rightOpen && layout.secondaryTab) {
+      if (!secondaryHeader) {
+        secondaryHeader = buildDockHeader(layout,true);
+        splitSize.divider.setAttribute("aria-label",t("dock.resizeSplit"));
+        rightAside.append(splitSize.divider,secondaryHeader.header);
+      } else secondaryHeader.update(layout);
+      splitSize.sync(layout.splitRatio);
+    } else if (secondaryHeader) {
+      secondaryHeader.dispose();
+      secondaryHeader = undefined;
+      splitSize.divider.remove();
+      rightAside.style.gridTemplateColumns = "";
+    }
+    tabHosts.sync(layout);
+    for (const [tab,host] of tabHosts.entries()) positionHost(tab,host,layout);
+  }
+
+
+  function mountNativePane(entryHost: InspectorHost, dockState: DockLayoutState, state: WorkbenchModelState,
     header: HTMLElement, closeBtn: HTMLButtonElement) {
     const content = doc.createElement("div");
     if (dockState.rightTab.kind === "browser") {
-      unmountRightPlugin();
       const tabId = dockState.rightTab.id;
       const meta = dockState.browserTabs.find(b => b.id === tabId);
       content.classList.add("rsi-dock-body-browser");
@@ -5601,31 +5633,46 @@ export function mountWorkbenchApp(
         mountedBrowsers.set(tabId, mounted);
       }
       content.append(mounted.host);
+      entryHost.controls = {tab:"browser",dispose() {
+        if (mountedBrowsers.get(tabId) !== mounted) return;
+        mounted!.handle.dispose();
+        mountedBrowsers.delete(tabId);
+      }};
       return content;
     }
 
     if (dockState.rightTab.kind === "chat") {
-      unmountRightPlugin();
-      readPane = {
+      entryHost.controls = {
         tab: "chat",
-        dispose: childChat.mountPane(content, dockState.rightTab.id),
+        dispose: sideChat.mountPane(content, dockState.rightTab.id),
       };
       return content;
     }
 
     if (dockState.rightTab.kind === "plugin") {
-      return mountPluginPane(dockState.rightTab.key, content);
+      const key = dockState.rightTab.key;
+      const item = pluginTabs.get(key);
+      content.dataset.slot = "sidebar.right.tab";
+      content.dataset.pluginTabKey = key;
+      if (item) {
+        const host = doc.createElement("div");
+        host.className = "rsi-plugin-dock-container";
+        host.dataset.pluginId = item.pluginId;
+        host.dataset.contributionId = item.id;
+        content.append(host);
+        entryHost.controls = {tab:"plugin",dispose:slots.mountContribution(item,host,"right-tab:"+key)};
+      }
+      return content;
     }
 
-    unmountRightPlugin();
     const item = selectedDocument(dockState);
     if (item && item.type !== "file") {
-      readPane = {tab:"document", ...mountHistoryDocument(content, item, controller, copyText, markdownFiles)};
+      entryHost.controls = {tab:"document", ...mountHistoryDocument(content, item, controller, copyText, markdownFiles)};
       return content;
     }
     const activeBuiltinTab = dockState.rightTab.kind === "builtin" ? dockState.rightTab.tab : "files";
     if (activeBuiltinTab === "guide") {
-      readPane = {
+      entryHost.controls = {
         tab: "guide",
         dispose: mountInspectorStart({
           host: content,
@@ -5645,12 +5692,13 @@ export function mountWorkbenchApp(
     } else if (activeBuiltinTab === "files") {
       const { activeSessionId: sessionId } = state;
       if (sessionId) {
-        readPane = {tab:"files", ...mountFiles(content, closeBtn, sessionId, item)};
+        entryHost.controls = {tab:"files", ...mountFiles(content, closeBtn, sessionId, item)};
       } else {
         content.textContent = t("files.session");
       }
     } else if (activeBuiltinTab === "review") {
       renderReviewPane(content, closeBtn, state);
+      entryHost.controls = {tab:"review",dispose:releaseReview};
     } else if (activeBuiltinTab === "terminal") {
       let resolvedPane: ReturnType<typeof import("../features/terminal/terminal-pane.ts")["mountTerminalPane"]> | undefined;
       let terminalDisposed = false;
@@ -5667,7 +5715,7 @@ export function mountWorkbenchApp(
           options.popoverTargetElement?.remove();
           options.replaceWith(strip);
           options = undefined;
-          content.before(header);
+          rightAside.prepend(header);
         } else {
           const panel = doc.createElement("div");
           panel.popover = "auto";
@@ -5700,24 +5748,25 @@ export function mountWorkbenchApp(
           resolvedPane?.dispose();
         },
       };
-      readPane = entry;
+      entryHost.controls = entry;
       void loadTerminalPaneModule().then(({ mountTerminalPane }) => {
-        if (terminalDisposed || workbenchDisposed || readPane !== entry) return;
+        if (terminalDisposed || workbenchDisposed) return;
         resolvedPane = mountTerminalPane(content, controller);
         if (desiredCompact !== undefined) applyCompactLayout(resolvedPane, desiredCompact);
         resolvedPane.sync();
       });
     } else {
       const { activeSessionId: sessionId } = state;
-      const dispose = mountTasks(content, controller, observationsFor(sessionId));
+      observationsFor(sessionId);
       tasksHost = content;
+      tasksHost.append(noJobs);
       syncJobList();
-      readPane = {
+      entryHost.controls = {
         tab: "tasks",
         dispose() {
           tasksHost = undefined;
           syncJobList();
-          dispose();
+          noJobs.remove();
         },
       };
     }
@@ -5925,7 +5974,6 @@ export function mountWorkbenchApp(
       recalledSeq = undefined;
       trajectoryFilter.value = "";
       trajectoryQuery = undefined;
-      childChat.close();
       // The slot switch synchronously rebinds visible controls to the new Session.
       if (frameHero) showChoices(false);
       views?.dispose();
@@ -6009,7 +6057,7 @@ export function mountWorkbenchApp(
     if (!sessionChanged && next.viewMode !== prevModel.viewMode) views?.selectNative();
     const stagePanelsChanged =
       sessionChanged || next.viewMode !== prevModel.viewMode ||
-      next.activeWorkspace !== prevModel.activeWorkspace ||
+      next.activeWorkspace !== prevModel.activeWorkspace || next.workspaces !== prevModel.workspaces ||
       next.activeSessionRunning !== prevModel.activeSessionRunning ||
       next.approvals !== prevModel.approvals ||
       next.questions !== prevModel.questions ||
@@ -6089,15 +6137,12 @@ export function mountWorkbenchApp(
             previousInteraction !== interactionKey)) stackOutlet?.update();
       }
     }
-    const {rightOpen, rightTab, secondaryTab} = dock.store.getSnapshot();
-    const splitReview = rightOpen && secondaryTab?.kind === "builtin" && secondaryTab.tab === "review";
-    const tab = rightOpen && !customPane && rightTab.kind === "builtin" ? rightTab.tab : null;
-    if (historyOpened && (tab === "review" || splitReview)) {
-      void controller.loadDiffReview();
-    }
+    const dockSnapshot = dock.store.getSnapshot();
+    const reviewTab = dockSnapshot.openTabs.find(tab => tab.kind === "builtin" && tab.tab === "review");
+    const reviewHost = reviewTab && tabHosts.get(reviewTab);
+    if (historyOpened && reviewHost && !reviewHost.custom) void controller.loadDiffReview();
     if (!sessionChanged && (next.connected !== prevModel.connected || historyOpened)) {
-      readPane?.syncFiles?.();
-      syncSecondaryFiles?.();
+      for (const [,host] of tabHosts.entries()) host.controls?.syncFiles?.();
     }
     const reviewChanged = next.reviewStatus !== prevModel.reviewStatus || next.reviewFiles !== prevModel.reviewFiles ||
       next.reviewFile !== prevModel.reviewFile || next.reviewHunks !== prevModel.reviewHunks;
@@ -6115,21 +6160,12 @@ export function mountWorkbenchApp(
     if (workspaceChanged) releaseBrowsers();
     if (sessionChanged || workspaceChanged) {
       renderRightDock();
-    } else if (tab === "review" && reviewChanged && !rightAside.hidden) {
-      renderReviewPane(rightAside.querySelector(".rsi-dock-body")!,
-        rightAside.querySelector('[data-action="close-inspector"]')!, next);
-    } else if (splitReview && reviewChanged) {
-      const secondary = rightAside.querySelector<HTMLElement>(".rsi-dock-secondary");
-      if (secondary) { secondary.replaceChildren(); renderReviewResult(secondary, next); }
+    } else if (reviewChanged && reviewHost?.content && !reviewHost.custom && dockTabs) {
+      renderReviewPane(reviewHost.content,dockTabs.closeBtn,next);
     }
-    if (tab === "terminal") {
-      if (
-        next.terminalCatalog !== prevModel.terminalCatalog ||
-        next.terminalTabs !== prevModel.terminalTabs ||
-        next.activeTerminalKey !== prevModel.activeTerminalKey
-      ) {
-        readPane?.sync?.();
-      }
+    if (next.terminalCatalog !== prevModel.terminalCatalog || next.terminalTabs !== prevModel.terminalTabs ||
+        next.activeTerminalKey !== prevModel.activeTerminalKey) {
+      for (const [,host] of tabHosts.entries()) host.controls?.sync?.();
     }
   });
 
@@ -6159,100 +6195,60 @@ export function mountWorkbenchApp(
   });
 
   const unsubDock = dock.store.subscribe(() => {
-    const next = dock.store.getSnapshot();
-    const compactChanged = next.isCompactViewport !== prevDock.isCompactViewport;
-    const sidebarChanged = next.leftOpen !== prevDock.leftOpen || next.sidebarMode !== prevDock.sidebarMode;
-    if (sidebarChanged || compactChanged || next.rightOpen !== prevDock.rightOpen ||
-        next.floatMode !== prevDock.floatMode) syncColumns();
+    const previous = prevDock;
+    const next = prevDock = dock.store.getSnapshot();
+    const compactChanged = next.isCompactViewport !== previous.isCompactViewport;
+    const sidebarChanged = next.leftOpen !== previous.leftOpen || next.sidebarMode !== previous.sidebarMode;
+    const primaryChanged = next.rightOpen !== previous.rightOpen || next.rightTab !== previous.rightTab;
+    const tabsChanged = next.openTabs !== previous.openTabs || next.browserTabs !== previous.browserTabs ||
+      next.chatTabs !== previous.chatTabs || next.documents !== previous.documents;
+    if (sidebarChanged || compactChanged || next.rightOpen !== previous.rightOpen) syncColumns();
     if (sidebarChanged) renderLeftSidebar();
     else if (compactChanged) renderDrawerScrim();
-    const primaryChanged = next.rightOpen !== prevDock.rightOpen || !rightDockTabEquals(next.rightTab, prevDock.rightTab);
-    const secondaryChanged = (next.secondaryTab === null) !== (prevDock.secondaryTab === null)
-      || (next.secondaryTab !== null && prevDock.secondaryTab !== null && !rightDockTabEquals(next.secondaryTab, prevDock.secondaryTab));
-    const documentsChanged = next.documents !== prevDock.documents;
-    const chatTitlesChanged =
-      next.chatTabs !== prevDock.chatTabs &&
-      (next.chatTabs.length !== prevDock.chatTabs.length ||
-        next.chatTabs.some(
-          (tab, idx) =>
-            tab.id !== prevDock.chatTabs[idx]?.id ||
-            tab.title !== prevDock.chatTabs[idx]?.title,
-        ));
-    const browserTitlesChanged =
-      next.browserTabs !== prevDock.browserTabs &&
-      (next.browserTabs.length !== prevDock.browserTabs.length ||
-        next.browserTabs.some(
-          (tab, idx) =>
-            tab.id !== prevDock.browserTabs[idx]?.id ||
-            tab.target?.title !== prevDock.browserTabs[idx]?.target?.title,
-        ));
-    const tabsChanged = next.openTabs !== prevDock.openTabs || browserTitlesChanged || chatTitlesChanged || documentsChanged;
-    if (
-      !compactChanged &&
-      !sidebarChanged &&
-      !primaryChanged &&
-      !secondaryChanged &&
-      !tabsChanged &&
-      next.splitRatio === prevDock.splitRatio &&
-      next.floatMode === prevDock.floatMode &&
-      next.fullscreen === prevDock.fullscreen &&
-      next.floatRect === prevDock.floatRect
-    ) {
-      prevDock = next;
-      return;
-    }
     if (primaryChanged || tabsChanged) clearChoices();
-    if (compactChanged || next.rightOpen !== prevDock.rightOpen) syncHeaderEdges(next);
-    if (slots.activeSessionId !== observedModel.activeSessionId) {
-      // The Session switch already released both panes. Remount after rebinding the slots.
-      prevDock = next;
+    if (compactChanged || next.rightOpen !== previous.rightOpen) syncHeaderEdges(next);
+    if (slots.activeSessionId !== observedModel.activeSessionId) return;
+    if (next.chatTabs !== previous.chatTabs) {
+      for (const chat of previous.chatTabs) {
+        if (!next.chatTabs.some(item => item.id === chat.id)) realSideChat?.release(chat.id);
+      }
+    }
+
+    const hidden = !panelArea.hidden || (!next.rightOpen && !next.floating.length && !next.eagerTab);
+    if (hidden !== rightAside.hidden || (!hidden && !dockTabs && !rightbar?.covered)) {
+      renderRightDock();
       return;
     }
-    if (primaryChanged && (!dockTabs || (!rightbar && rightAside.hidden) || !next.rightOpen)) {
-      renderRightDock();
-    } else {
-      if (secondaryChanged) clearSecondary();
-      if (primaryChanged || tabsChanged || secondaryChanged || next.floatMode !== prevDock.floatMode || next.fullscreen !== prevDock.fullscreen) {
-        dockTabs?.update(next);
+    if (hidden || rightbar?.covered) return;
+    const splitChanged = next.secondaryTab !== previous.secondaryTab;
+    const floatChanged = next.floating !== previous.floating;
+    if (primaryChanged || splitChanged || compactChanged || next.fullscreen !== previous.fullscreen) {
+      inspectorDrag.cancel();
+      renderDrawerScrim();
+      layoutInspector(next);
+    }
+    if (tabsChanged || primaryChanged || splitChanged || compactChanged || next.guidePinned !== previous.guidePinned ||
+        next.fullscreen !== previous.fullscreen || next.eagerTab !== previous.eagerTab ||
+        (floatChanged && next.floating.length !== previous.floating.length)) {
+      const existing = primaryHost();
+      syncInspectorPanes(next);
+      const doc = next.documents !== previous.documents && selectedDocument(next);
+      if (existing && doc && doc.type === "file" && doc !== selectedDocument(previous)) {
+        void existing.controls?.openFile?.(doc);
       }
-      const file = readPane?.tab === "files" && (primaryChanged || documentsChanged)
-        ? selectedDocument(next) : undefined;
-      if (file?.type === "file" && (primaryChanged || selectedDocument(prevDock) !== file)) {
-        void readPane!.openFile!(file);
-        revealSelectedTab();
-      } else if (primaryChanged && readPane?.tab === "files" && next.rightTab.kind === "builtin" && next.rightTab.tab === "files") {
-        readPane.closePreview!();
-        revealSelectedTab();
-      } else if (primaryChanged) {
-        const previous = doc.getElementById("rsi-inspector-content")!;
-        readPane?.layout?.(false);
-        releasePrimary();
-        if (prevDock.rightTab.kind === "builtin" && prevDock.rightTab.tab === "review") releaseReview();
-        renderPrimaryPane(next, previous);
-        revealSelectedTab();
-      } else if (secondaryChanged || compactChanged) {
-        readPane?.layout?.(next.isCompactViewport && !next.secondaryTab);
+      if (primaryChanged) revealSelectedTab();
+      if (splitChanged && next.secondaryTab?.kind === "builtin" && next.secondaryTab.tab === "review") {
+        void controller.loadDiffReview();
       }
-      if (secondaryChanged) {
-        updateDockAction("split", next.secondaryTab !== null);
-        showSecondary(next);
-      } else if (next.splitRatio !== prevDock.splitRatio) {
-        splitSize.sync(next.splitRatio);
-      }
-      if (next.floatMode !== prevDock.floatMode || next.fullscreen !== prevDock.fullscreen) {
-        inspectorDrag.cancel();
-        layoutInspector(next);
-        updateDockAction("float", next.floatMode);
-        updateDockAction("fullscreen", next.fullscreen);
-      } else if (next.floatRect !== prevDock.floatRect) {
-        positionInspector(next);
+    } else if (floatChanged) {
+      for (const {tab,rect} of next.floating) {
+        const host = tabHosts.get(tab);
+        if (host) positionFloat(host.element,rect);
       }
     }
-    if (secondaryChanged && next.secondaryTab?.kind === "builtin" && next.secondaryTab.tab === "review" && !rightbar?.covered) {
-      void controller.loadDiffReview();
-    }
-    prevDock = next;
+    if (next.splitRatio !== previous.splitRatio && next.secondaryTab) splitSize.sync(next.splitRatio);
   });
+
 
   const unsubLocale = localeStore.subscribe(() => {
     desktopMenu?.localize();
@@ -6307,17 +6303,15 @@ export function mountWorkbenchApp(
 
   readPluginTabs();
   const unsubInspectorSlots = slots.subscribe("sidebar.right.tab", () => {
+    const before = new Map(pluginTabs);
     readPluginTabs();
     clearChoices();
-    const previous = dock.store.getSnapshot();
-    dock.reconcilePluginTabs(pluginTabs);
-    if (previous === dock.store.getSnapshot()) {
-      dockTabs?.update(previous);
-      if (previous.rightTab.kind === "plugin" && mountedRightPlugin &&
-          mountedRightPlugin.item !== pluginTabs.get(previous.rightTab.key)) {
-        mountPluginPane(previous.rightTab.key, mountedRightPlugin.content);
-      }
+    for (const [tab] of tabHosts.entries()) {
+      if (tab.kind === "plugin" && before.get(tab.key) !== pluginTabs.get(tab.key)) tabHosts.release(tab);
+      else if (isGuideTab(tab)) tabHosts.release(tab);
     }
+    dock.reconcilePluginTabs(pluginTabs);
+    if (dockTabs) syncInspectorPanes(dock.store.getSnapshot());
   });
 
   const unsubBridge = bridge.bindLifecycle();
@@ -6509,8 +6503,8 @@ export function mountWorkbenchApp(
           controller.store.setState(s => ({...s, lastError:t("files.session")}));
           return;
         }
-        if (!readPane?.focusFiles) openNativeInspector("files");
-        readPane?.focusFiles?.();
+        if (!primaryHost()?.controls?.focusFiles) openNativeInspector("files");
+        primaryHost()?.controls?.focusFiles?.();
       },
     });
     shortcuts.register({
@@ -6766,7 +6760,7 @@ export function mountWorkbenchApp(
       onboarding.dispose();
       removePluginSettingsLink();
       removePresetSettings?.();
-      childChat.close();
+      sideChat.close();
       actionCards.reset();
       removeRemoteSettings();
       removeGeneralSettings?.();
@@ -6813,7 +6807,6 @@ export function mountWorkbenchApp(
       showOverlay(undefined);
       panels.setLayout(undefined);
       panels.dispose();
-      unmountRightPlugin();
       unsubKey();
       unsubTitlebarDrag?.();
       unsubNativeFileDrop();

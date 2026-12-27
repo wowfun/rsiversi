@@ -852,9 +852,9 @@ test("WorkbenchController keeps Session permissions, selection fencing, FileRef 
       }
       if (path.includes("session/questions")) {
         return {
-          body: [
+          target: payload.target, body: [
             {
-              deadline_ms:null,request:{id: "q-multi",
+              deadline_ms:null,request:{session_id:payload.target, id: "q-multi",
               questions: [
                 { id: "c1", prompt: "Color?", options: ["Teal", "Blue"] },
                 { id: "c2", prompt: "Why?", options: [] },
@@ -864,7 +864,7 @@ test("WorkbenchController keeps Session permissions, selection fencing, FileRef 
         };
       }
       if (path.includes("session/approvals")) {
-        return { body: [] };
+        return { target:payload.target, body: [] };
       }
       if (path.includes("session/answer-question")) {
         if (payload.input.answer.answers[0] === "FAIL") {
@@ -1898,7 +1898,7 @@ test("one interaction subscription updates pending cards independently of tool f
   await controller.selectSession("root");
   const facts = streams.find(s => s.path.includes("/session/observe/"));
   for (const [i, type] of ["tool_intent","tool_started","tool_result","turn_terminal"].entries()) {
-    facts.handlers.onItem({body:{kind:"fact", durable_fact_seq:i+1, fact:{seq:i+1, body:{type}}}});
+    facts.handlers.onItem({target:"root",body:{kind:"fact", durable_fact_seq:i+1, fact:{seq:i+1, body:{type}}}});
   }
   assert.equal(calls.filter(c => /\/session\/(approvals|questions)\//.test(c.path)).length, 0);
   const interactionStreams = streams.filter(s => s.path.includes("/interactions/3/stream"));
@@ -1919,7 +1919,7 @@ test("one interaction subscription updates pending cards independently of tool f
   const current = streams.find(s => s.path.includes("/interactions/") && s.req.target === "other");
   publish(current, [approval("other")], []);
   publish(source, [], []);
-  receipt.resolve({body:true});
+  receipt.resolve({target:"root",body:true});
   assert.equal(await answering, true);
   assert.equal(controller.store.getSnapshot().approvals.length, 1);
 });
@@ -1927,7 +1927,7 @@ test("one interaction subscription updates pending cards independently of tool f
 test("an unavailable approval receipt dismisses only the answered request and reports its status", async () => {
   const controller = new WorkbenchController({
     onStatusChange: () => () => {}, subscribe: () => () => {},
-    call: async () => ({body:false}),
+    call: async () => ({target:"root",body:false}),
   });
   const item = owner => ({subject:{session_id:owner}, id:"same", action:"Read", reason:"Check file"});
   const own = item("root"), sibling = item("child");
@@ -1939,7 +1939,7 @@ test("an unavailable approval receipt dismisses only the answered request and re
 
 test("pending list reads preserve cards on a transient failure and clear revoked access", async () => {
   const pending = {id:"read", subject:{session_id:"root"}, action:"Read", reason:"Check the title"};
-  const question = {id:"q", turn_id:"turn", questions:[{id:"name", prompt:"Name?", options:[]}]};
+  const question = {session_id:"root", id:"q", turn_id:"turn", questions:[{id:"name", prompt:"Name?", options:[]}]};
   let mode = "initial";
   const controller = new WorkbenchController({
     connected:false, onStatusChange: () => () => {},
@@ -1948,9 +1948,9 @@ test("pending list reads preserve cards on a transient failure and clear revoked
       if (path.includes("/approvals/")) {
         if (mode === "revoked") throw new MuxCallError("api", "Permission withdrawn", {code:"unauthorized"});
         if (mode === "offline") throw new MuxCallError("disconnected", "Offline");
-        return {body:[{request:pending,deadline_ms:null}]};
+        return {target:req.target,body:[{request:pending,deadline_ms:null}]};
       }
-      if (path.includes("/questions/")) return {body:mode === "initial" ? [{request:question,deadline_ms:null}] : []};
+      if (path.includes("/questions/")) return {target:req.target,body:mode === "initial" ? [{request:question,deadline_ms:null}] : []};
       return {body:[]};
     },
   });
@@ -2255,7 +2255,7 @@ test("forking the latest ended turn ignores unfinished attempts and stops on a s
   assert.equal(await pending,"child");
   assert.equal(projected,0,"a fork lookup reads the cursor without projecting unused messages");
   assert.deepEqual(forks[0],{source_session_id:"parent",point:{kind:"through_turn",turn_id:"latest"},turns:"all"});
-  observe({body:{kind:"fact",durable_fact_seq:13,fact:terminal(13,"running")}});
+  observe({target:"parent",body:{kind:"fact",durable_fact_seq:13,fact:terminal(13,"running")}});
   await controller.forkLatestTurn();
   assert.equal(forks[1].point.turn_id,"running");
   assert.deepEqual(olderReads,[10]);
@@ -2301,7 +2301,7 @@ test("selecting the attached conversation keeps its live streams and active summ
   assert.deepEqual([histories,subscriptions,closes], [2,attached,0]);
   for (let seq = 1; seq <= 6; seq++) {
     surfaces.onEnd();
-    observer.onItem({body:{kind:"fact", durable_fact_seq:seq, fact:{seq, body:{type:"turn_terminal",turn_id:"turn-"+seq}}}});
+    observer.onItem({target:"root",body:{kind:"fact", durable_fact_seq:seq, fact:{seq, body:{type:"turn_terminal",turn_id:"turn-"+seq}}}});
   }
   assert.equal(subscriptions,attached+6);
   await controller.selectSession("root");
@@ -2349,7 +2349,7 @@ test("the first Fact retires the draft before settlement, even if a blank naviga
   await controller.selectSession("first");
   check("first", "shared");
   const late = controller.refreshRecentSessions();
-  publish({body:{kind:"fact",fact:{seq:1,body:{type:"turn_accepted",turn_id:"first-turn"}}}});
+  publish({target:"first",body:{kind:"fact",fact:{seq:1,body:{type:"turn_accepted",turn_id:"first-turn"}}}});
   assert.equal(current().activeSessionRunning, true);
   check("first", undefined);
   pending.resolve({entries:sessions.map(row => ({session:row.sessionId, path:row.cwd, metadata:{title:null}, blank:true}))});
@@ -2379,11 +2379,11 @@ test("human claims in one turn resolve only their own optimistic message", async
   controller.store.setState(s => ({...s,entries:["alpha","beta"].map(id => ({
     id:"optimistic-" + id, role:"user", text:"the same text",
   }))}));
-  const claim = (seq, source, text) => publish({body:{kind:"fact", durable_fact_seq:seq, fact:{seq,
+  const claim = (seq, source, text) => publish({target:"root",body:{kind:"fact", durable_fact_seq:seq, fact:{seq,
     type:"input_message_claimed", turn_id:"one-turn", source, content:[{type:"text",text}],
   }}});
   const ids = () => controller.store.getSnapshot().entries.filter(row => row.role === "user").map(e => e.id);
-  const claimed = () => publish({body:{kind:"control", durable_control_seq:1,
+  const claimed = () => publish({target:"root",body:{kind:"control", durable_control_seq:1,
     record:{type:"message_claimed",message_id:"alpha",claimed_fact_seq:2}}});
   claimed();
   assert(controller.store.getSnapshot().activeSessionRunning);
@@ -2396,7 +2396,7 @@ test("human claims in one turn resolve only their own optimistic message", async
   assert.deepEqual(ids(), ["user-2","user-3"]);
   const file = {type:"file", file:{name:"map.png", id:"a".repeat(64), bytes:12}};
   for (const [seq, content] of [[4, [file]], [5, [{type:"text",text:"left "}, file, {type:"text",text:"right"}]]]) {
-    publish({body:{kind:"fact", durable_fact_seq:seq, fact:{seq, type:"input_message_claimed",
+    publish({target:"root",body:{kind:"fact", durable_fact_seq:seq, fact:{seq, type:"input_message_claimed",
       turn_id:"one-turn", source:{type:"human",message_id:"mixed-"+seq}, content}}});
   }
   const all = controller.store.getSnapshot().entries;
@@ -2406,7 +2406,7 @@ test("human claims in one turn resolve only their own optimistic message", async
   assert.deepEqual(rows.slice(2).map(e => [e.text,e.promptText,e.files]), [
     ["[map.png]", "", [file.file]], ["left \n[map.png]\nright", "left right", [file.file]],
   ]);
-  publish({body:{kind:"fact",fact:{seq:6,type:"turn_terminal",turn_id:"one-turn"}}});
+  publish({target:"root",body:{kind:"fact",fact:{seq:6,type:"turn_terminal",turn_id:"one-turn"}}});
   claimed();
   assert.equal(controller.store.getSnapshot().activeSessionRunning,false);
 });
@@ -2431,10 +2431,10 @@ test("live tool results retain intent metadata from the opening and earlier hist
   });
   await controller.selectSession("cross-cut");
   await controller.loadEarlierHistory();
-  observe({body:{kind:"fact",fact:{seq:4,type:"tool_intent",effect_id:"read",turn_id:"other",name:"unrelated"}}});
-  observe({body:{kind:"fact",fact:{seq:5,type:"turn_terminal",turn_id:"other",outcome:{status:"cancelled"}}}});
+  observe({target:"cross-cut",body:{kind:"fact",fact:{seq:4,type:"tool_intent",effect_id:"read",turn_id:"other",name:"unrelated"}}});
+  observe({target:"cross-cut",body:{kind:"fact",fact:{seq:5,type:"turn_terminal",turn_id:"other",outcome:{status:"cancelled"}}}});
   for (const [seq,effect_id] of [[6,"read"],[7,"mount"]]) {
-    observe({body:{kind:"fact", fact:{seq,type:"tool_result",effect_id,turn_id:"t",timestamp_ms:seq*10,
+    observe({target:"cross-cut",body:{kind:"fact", fact:{seq,type:"tool_result",effect_id,turn_id:"t",timestamp_ms:seq*10,
       result:{value:null,content:[],is_error:false}}}});
   }
   const [read,mount] = controller.store.getSnapshot().entries;
@@ -2470,8 +2470,8 @@ test("recorded value reads bind the paired local facts and stop at the attachmen
     },
   });
   await controller.selectSession("first");
-  observe({body:{kind:"fact",fact:{seq:4,type:"tool_intent",turn_id:"t",effect_id:"e",name:"echo"}}});
-  observe({body:{kind:"fact",fact:{seq:5,type:"tool_result",turn_id:"t",effect_id:"e",result:{value:32}}}});
+  observe({target:"first",body:{kind:"fact",fact:{seq:4,type:"tool_intent",turn_id:"t",effect_id:"e",name:"echo"}}});
+  observe({target:"first",body:{kind:"fact",fact:{seq:5,type:"tool_result",turn_id:"t",effect_id:"e",result:{value:32}}}});
   const [history,live] = controller.store.getSnapshot().entries;
   assert.equal(controller.recordedToolFor({factSeq:3}), undefined);
   assert.deepEqual([history.intentSeq, live.intentSeq], [1,4]);
@@ -2694,15 +2694,15 @@ test("a workspace change resumes only its pending review and preserves the reque
   let observe;
   const history = () => ({entries:[], durable_control_seq:0, durable_seq:0, running:false});
   const publish = turn_id => observe({body:{kind:"control",durable_control_seq:7,
-    record:{type:"workspace_changes_recorded", turn_id}}});
+    record:{type:"domain_state_committed",commit:{source:{type:"workspace_changes_recorded", turn_id}}}}});
   let pending = true;
   let racing = false;
   const controller = new WorkbenchController({
     onStatusChange: () => () => {},
     connected:true,
     close() {},
-    subscribe(path, _, {onItem}) {
-      if (path.endsWith("/session/observe/10/stream")) observe = onItem;
+    subscribe(path, {target}, {onItem}) {
+      if (path.endsWith("/session/observe/10/stream")) observe = item => onItem({target,...item});
       return () => {};
     },
     async call(path, request) {
@@ -2746,7 +2746,7 @@ test("a workspace change resumes only its pending review and preserves the reque
   await open();
   const stale = observe;
   await controller.selectSession("new");
-  stale({body:{kind:"control",durable_control_seq:8,record:{type:"workspace_changes_recorded",turn_id:"edited"}}});
+  stale({body:{kind:"control",durable_control_seq:8,record:{type:"domain_state_committed",commit:{source:{type:"workspace_changes_recorded",turn_id:"edited"}}}}});
   publish("edited");
   assert.deepEqual(calls, ["latest"]);
   controller.dispose();
@@ -2835,7 +2835,7 @@ test("live history and reattachment retain notice addresses, with one read for a
     {type:"step_ended",turn_id:"t",outcome:{status:"max_tokens"}},
     {type:"manual_compaction",event:{stage:"settled",attempt}},
   ];
-  facts.forEach((body, i) => publish({body:{kind:"fact",fact:{seq:i+1,body}}}));
+  facts.forEach((body, i) => publish({target:"first",body:{kind:"fact",fact:{seq:i+1,body}}}));
   const entries = () => controller.store.getSnapshot().entries;
   const expected = entries().map(row => row.notice);
   assert.deepEqual(expected.map(item => item.kind), ["system_prompt","compaction","context","retry","max_tokens","compact_command"]);
@@ -2916,9 +2916,14 @@ test("child replies isolate drafts and use the original message after a lost ack
   const calls = [];
   let original;
   const controller = new WorkbenchController({
+    connected: true, subscribe: () => () => {},
     onStatusChange: () => () => {},
     close() {},
     async call(path, {target, input}) {
+      if (path.includes("/conversation-history/")) return {target,body:{
+        durable_seq:3,durable_control_seq:1,running:true,is_root:false,
+        entries:[{turn_id:"turn-3",role:"user",text:"Unfinished",fact_seq:3}],
+      }};
       calls.push([target, path.split("/").at(-3)]);
       if (path.includes("/submit/")) {
         if (!original) {
@@ -2934,26 +2939,34 @@ test("child replies isolate drafts and use the original message after a lost ack
     },
   });
   const parent = controller.store.getSnapshot();
-  const first = controller.childReply("first");
-  first.edit("Run the checks");
-  first.draft.model = {deployment:"lab",model:"reader"};
+  const open = async sessionId => {
+    const view = controller.openSessionView("parent", {sessionId, continuable:true});
+    await new Promise(resolve => setImmediate(resolve));
+    return view;
+  };
+  const first = await open("first");
+  first.store.getSnapshot().draft.text = "Run the checks";
+  first.store.getSnapshot().draft.messageModel = {deployment:"lab",model:"reader"};
   assert(controller.hasUnsentDrafts());
   const request = first.send();
-  const sibling = controller.childReply("second");
-  assert.equal(sibling.draft.text, "");
+  const sibling = await open("second");
+  assert.equal(sibling.store.getSnapshot().draft.text, "");
   assert.equal(await request, false);
-  assert.equal(first.draft.error, "Lost");
-  const reopened = controller.childReply("first");
-  assert.equal(reopened.draft.text, "Run the checks");
+  assert.equal(first.store.getSnapshot().draft.error, "Lost");
+  first.dispose();
+  const reopened = await open("first");
+  const {draft} = reopened.store.getSnapshot();
+  assert.equal(draft.text, "Run the checks");
   assert.equal(await reopened.send(), true);
   assert.deepEqual(original.model, {deployment:"lab",model:"reader"});
   assert.deepEqual(original.content, [{kind:"text",text:"Run the checks"}]);
-  assert.equal(reopened.draft.model, null);
-  assert.equal(reopened.draft.text, "");
+  assert.equal(draft.messageModel, null);
+  assert.equal(draft.text, "");
   assert(!controller.hasUnsentDrafts());
-  await reopened.stop("turn-3");
+  await reopened.stop();
   assert.deepEqual(calls,[["first","submit"],["first","message-status"],["first","submit"],["first","cancel"]]);
   assert.equal(controller.store.getSnapshot(), parent);
+  controller.dispose();
 });
 
 test("attachment progress stays off the draft store and failed items retain order until resolved", async t => {
@@ -3025,7 +3038,7 @@ test("saved approval decisions require an owner and an accepted answer, even for
         calls.push({path,req});
         if (path.endsWith("/answer-approval/1/mutation")) {
           if (response === "lost") throw Error("lost answer");
-          return {body:response};
+          return {target:req.target,body:response};
         }
         if (path.endsWith("/commands/2/read")) return {body:{revision:{kind:"durable",control_seq:19}}};
         throw Error("stale rule command");
@@ -3070,7 +3083,7 @@ test("a delayed approval receipt never saves to a newly selected Session", async
   controller.store.setState(s => ({...s, activeSessionId:"first",approvals:[item]}));
   const sent = controller.answerApproval(item, true, "read_file");
   controller.store.setState(s => ({...s, activeSessionId:"next", approvals:[]}));
-  answer.resolve({body:true});
+  answer.resolve({target:"first",body:true});
   assert(await sent);
   assert.equal(writes.length,1);
   assert.equal(writes[0].target,"first");
@@ -3250,7 +3263,7 @@ test("New Session reuses an eligible workspace blank, coalesces concurrent click
   }
 });
 
-test("WorkbenchController renameWorkspace and deleteWorkspace update store state via workspace/6 RPCs", async () => {
+test("WorkbenchController updateWorkspace and deleteWorkspace update store state via workspace/7 RPCs", async () => {
   const calls = [];
   const wsA = { id: "ws_a", name: "alpha", coordinates: { location: { kind: "local" }, path: "/repo/alpha" } };
   const wsB = { id: "ws_b", name: "beta", coordinates: { location: { kind: "local" }, path: "/repo/beta" } };
@@ -3262,10 +3275,10 @@ test("WorkbenchController renameWorkspace and deleteWorkspace update store state
     async ensureHostEpoch() { return "ep_ws"; },
     async call(path, req) {
       calls.push({ path, req });
-      if (path.endsWith("/workspace/rename/6/mutation")) {
+      if (path.endsWith("/workspace/update/7/mutation")) {
         return { ...wsA, name: req.name };
       }
-      if (path.endsWith("/workspace/delete/6/mutation")) {
+      if (path.endsWith("/workspace/delete/7/mutation")) {
         return true;
       }
       return {};
@@ -3284,7 +3297,7 @@ test("WorkbenchController renameWorkspace and deleteWorkspace update store state
       activeWorkspace: { id: "ws_a", name: "alpha", location: { kind: "local" }, path: "/repo/alpha" },
     }));
 
-    const renamed = await controller.renameWorkspace("ws_a", "alpha-renamed");
+    const renamed = await controller.updateWorkspace("ws_a", {name: "alpha-renamed"});
     assert.equal(renamed.name, "alpha-renamed");
     assert.equal(controller.store.getSnapshot().workspaces[0].name, "alpha-renamed");
     assert.equal(controller.store.getSnapshot().activeWorkspace?.name, "alpha-renamed");
@@ -3296,8 +3309,8 @@ test("WorkbenchController renameWorkspace and deleteWorkspace update store state
     assert.deepEqual(
       calls.map(c => [c.path.split("/").slice(-3).join("/"), c.req]),
       [
-        ["rename/6/mutation", { id: "ws_a", name: "alpha-renamed" }],
-        ["delete/6/mutation", { id: "ws_a" }],
+        ["update/7/mutation", { id: "ws_a", name: "alpha-renamed" }],
+        ["delete/7/mutation", { id: "ws_a" }],
       ],
     );
   } finally {

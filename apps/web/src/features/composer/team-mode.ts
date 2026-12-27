@@ -80,32 +80,40 @@ export function createTeamMode(
     state.textContent = t(team.value.enabled ? "team.on" : "team.off");
     note.textContent = t(owner === false ? "team.readonly" : "team.explanation");
     toggle.checked = team.value.enabled;
-    toggle.disabled = owner !== true || saving !== undefined;
+    toggle.disabled = owner !== true || !!saving || !!dialog;
   }
 
   async function commit(team: ProjectedTeam) {
     saving = team;
     render();
-    const accepted = await save(!team.value.enabled, team.revision);
-    if (saving !== team) return;
-    if (!accepted || session?.team.getSnapshot() !== team) saving = undefined;
-    render();
+    let accepted = false;
+    try {
+      accepted = await save(!team.value.enabled, team.revision);
+    } finally {
+      if (saving === team && (!accepted || session?.team.getSnapshot() !== team)) {
+        saving = undefined;
+        render();
+      }
+    }
   }
 
   function confirmDisable(team: ProjectedTeam) {
     menu.hidePopover();
     const origin = session;
-    dialog = showConfirmation(doc, {
+    const confirmation = dialog = showConfirmation(doc, {
       action: "confirm-disable-team",
       title: t("team.disable"),
       message: t("team.disableNote"),
       confirm: t("team.confirm"),
     }, confirmed => {
-      if (origin !== session) return;
+      if (dialog !== confirmation) return;
       dialog = undefined;
+      render();
+      if (origin !== session) return;
       selector.focus();
-      if (confirmed && session?.team.getSnapshot() === team) void commit(team);
+      if (confirmed && !toggle.disabled && session?.team.getSnapshot() === team) void commit(team);
     });
+    render();
   }
 
   cell.onclick = () => {
@@ -119,6 +127,7 @@ export function createTeamMode(
     const team = session?.team.getSnapshot();
     if (!team) return;
     toggle.checked = team.value.enabled;
+    if (toggle.disabled) return;
     if (team.value.enabled && hasRequests()) confirmDisable(team);
     else void commit(team);
   };
@@ -134,6 +143,7 @@ export function createTeamMode(
         session = next;
         saving = undefined;
         dialog?.close();
+        dialog = undefined;
       }
       if (saving && session?.team.getSnapshot() !== saving) saving = undefined;
       render();

@@ -238,6 +238,61 @@ async function checkFilePrompts(browser, origin, locale) {
   }
 }
 
+async function checkLocalFrameIsolation(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    let network = 0;
+    await page.route("**/preview-local.html",async route => {
+      const response = await route.fetch();
+      await route.fulfill({response,headers:{...response.headers(),
+        "content-security-policy":"sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline' blob:; img-src data: blob:; font-src blob: data:; connect-src 'none'; worker-src blob:; frame-src 'none'; base-uri 'none'; object-src 'none'; frame-ancestors "+origin+"; form-action 'none'",
+      }});
+    });
+    await page.route("**/blocked-by-preview",route => { network++; return route.abort(); });
+    await page.goto(origin + "/workbench");
+    await page.setContent('<iframe sandbox="allow-scripts" src="/preview-local.html"></iframe>');
+    await page.evaluate(locale => {
+      window.__TAURI_INTERNALS__ = {invoke(){ throw Error("Native IPC must be inaccessible"); }};
+      const html = '<h1>Quarterly</h1><link rel="stylesheet" href="local.css"><script src="local.js"></script>' +
+        '<script>document.querySelector("h1").textContent = window.local; ' +
+        'fetch("/blocked-by-preview").catch(()=>document.body.dataset.blocked="true");</script>' +
+        '<iframe src="/blocked-by-preview"></iframe><a href="/blocked-by-preview">Blocked</a>';
+      document.querySelector("iframe").contentWindow.postMessage({
+        name:"report.html",mime:"text/html",bytes:new TextEncoder().encode(html),locale,assets:new Map([
+          ["local.js",{kind:"script",data:'window.local="Executed";'}],
+          ["local.css",{kind:"stylesheet",data:"h1{color:rgb(11,93,83)}"}],
+        ]),
+      },"*");
+    },locale);
+    const outer = page.frameLocator("iframe");
+    const inner = outer.frameLocator("iframe.html-sandbox-host");
+    const staticTitle = inner.getByRole("heading",{name:"Quarterly"});
+    await staticTitle.waitFor();
+    assert.equal(await outer.locator("iframe").getAttribute("sandbox"),"");
+    assert.equal(await inner.locator("script, iframe, [href]").count(),0);
+    await outer.locator(".preview-bar button").nth(1).click();
+    const title = inner.getByRole("heading",{name:"Executed"});
+    await title.waitFor();
+    await inner.locator('body[data-blocked="true"]').waitFor();
+    assert.equal(await title.evaluate(el=>getComputedStyle(el).color),"rgb(11, 93, 83)");
+    assert.equal(await outer.locator("iframe").getAttribute("sandbox"),"allow-scripts");
+    const refused = el => {
+      if (window.origin !== "null" || window.__TAURI_INTERNALS__) return false;
+      try { window.top.__TAURI_INTERNALS__.invoke(); }
+      catch (error) { return error.name === "SecurityError"; }
+      return false;
+    };
+    assert.equal(await title.evaluate(refused),true);
+    assert.equal(await outer.locator("body").evaluate(refused),true);
+    await outer.locator(".preview-bar button").nth(2).click();
+    await outer.locator("pre").waitFor();
+    assert.equal(await outer.locator("iframe").count(),0);
+    await outer.locator(".preview-bar button").first().click();
+    await staticTitle.waitFor();
+    assert.equal(network,0);
+  } finally { await page.close(); }
+}
+
 async function checkImageViewer(context, origin, locale) {
   const page = await context.newPage();
   try {
@@ -304,7 +359,8 @@ async function checkImageViewer(context, origin, locale) {
       return width < 275 && document.querySelector(".meta-pill").textContent === Math.round(width / 8) + "%";
     });
     await send('<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="500"/>');
-    await frame.waitForFunction(() => document.querySelector("img")?.naturalWidth === 2000);
+    await frame.waitForFunction(() => document.querySelector("img")?.naturalWidth === 2000
+      && document.querySelector(".meta-pill")?.textContent);
     assert.equal(await buttons.nth(1).isDisabled(),true);
     const smallFit = await size();
     await stage.dispatchEvent("wheel", {ctrlKey:true, deltaY:40});
@@ -362,7 +418,7 @@ async function checkPreviewDeadline(browser, origin, locale, stall) {
   await chooseConversationAction(page, 'button[data-dock-tab="files"]');
   await page.locator('.rsi-file-dir-summary').filter({hasText:'docs'}).click();
   const reads = () => page.evaluate(() =>
-    window.__E2E__.rpcLog.filter(call => call.path.endsWith('/files/document/3/read')).length);
+    window.__E2E__.rpcLog.filter(call => call.path.endsWith('/files/read-lines/1/read')).length);
   const watches = () => page.evaluate(() => Array.from(window.__E2E__.fileWatches, w => w.input.path).sort());
   const frame = Promise.withResolvers();
   if (stall === 'watch') await page.evaluate(p => { window.__E2E__.stallWatch = p; }, entryPath);
@@ -400,7 +456,7 @@ async function checkPreviewDeadline(browser, origin, locale, stall) {
     const host = page.frameLocator('.rsi-file-preview iframe').locator('.html-sandbox-host');
     await host.waitFor();
     if (stall === 'changed') {
-      assert.equal(await host.evaluate(el => el.shadowRoot?.textContent?.trim()), 'Replaced after the timeout');
+      assert.equal((await host.contentFrame().locator('body').innerText()).trim(), 'Replaced after the timeout');
     }
   } else {
     const body = page.locator('.rsi-file-preview .rsi-inline-preview pre');
@@ -447,7 +503,7 @@ async function checkFloatingBrowserDrag(page, frame) {
   await page.mouse.up();
   assert.deepEqual(await grip.boundingBox(), moved);
   assert.equal(await hitsFrame(), true);
-  await toggle.click();
+  await page.locator('[data-dock-action="dock"]').click();
 }
 
 async function checkSidebarBrowser(browser, origin, locale) {
@@ -472,9 +528,9 @@ async function checkSidebarBrowser(browser, origin, locale) {
     return route.fulfill({contentType:"text/html",body:"<p>Local fixture</p>",
       headers:host === "blocked.example" ? {"X-Frame-Options":"DENY"} : {}});
   });
-  const action = name => page.locator(`[data-browser-action="${name}"]`);
+  const action = name => page.locator(`#rsi-inspector-content [data-browser-action="${name}"]`);
   const columns = page.locator('[data-dock-strip-tab^="browser:"]');
-  const address = page.locator(".rsi-browser-address");
+  const address = page.locator("#rsi-inspector-content .rsi-browser-address");
   const writes = () => page.evaluate(() => window.checkpoints);
   const open = () => chooseConversationAction(page,'[data-action="new-browser-tab"]');
   const toggle = () => chooseConversationAction(page,'[data-action="toggle-web-browser"]');
@@ -520,7 +576,7 @@ async function checkSidebarBrowser(browser, origin, locale) {
       const strip = rect(".rsi-dock-tablist");
       const active = rect('[data-dock-strip-tab][aria-selected="true"]');
       return {
-        address:rect(".rsi-browser-address").width,
+        address:rect("#rsi-inspector-content .rsi-browser-address").width,
         visible:active.right <= strip.right + 1 && active.left >= strip.left - 1,
         small:[...document.querySelectorAll(".rsi-browser-toolbar button, .rsi-dock-header button")].filter(el => {
           const box = el.getBoundingClientRect();
@@ -649,6 +705,10 @@ import { SlotRegistry } from "/document/assets/kernel/slots.js";
 import { WorkbenchController } from "/document/assets/models/session-store.js";
 import { mountWorkbenchApp } from "/document/assets/plugins/workbench-view.js";
 
+// Each fresh navigation starts an independent fixture. Reload exercises the stored geometry.
+if (performance.getEntriesByType("navigation")[0]?.type === "navigate" && localStorage.getItem("rsi.sidebar-right.v1") !== null) {
+  localStorage.removeItem("rsi.sidebar-right.v1");
+}
 const wsA = "1".repeat(64);
 const wsB = "2".repeat(64);
 const shaV1 = "a".repeat(64);
@@ -752,7 +812,7 @@ const mockMux = {
   async ensureHostEpoch() { return "ep_chromium"; },
   async bootstrapIdentity() { return { deviceId: "dev_chromium", hostEpoch: "ep_chromium" }; },
   async callRaw(path, req) {
-    if (path.endsWith("/files/document/3/read") || path.endsWith("/files/workspace-image/1/read")) {
+    if (path.endsWith("/files/read-lines/1/read") || path.endsWith("/files/workspace-image/1/read")) {
       rpcLog.push({ path, req });
       if (window.__E2E__.failFileRead) throw new Error("File read interrupted");
       const image = path.endsWith("/workspace-image/1/read");
@@ -837,6 +897,9 @@ const mockMux = {
         invocation_sha256:"e".repeat(64),outcome:{kind:"committed",control_seq:43}}};
     }
     if (path.endsWith("/session/stop-background-job/1/mutation")) return {target:req.target, body:null};
+    if (path.endsWith("/session/team-tasks/2/read")) {
+      return {target:req.target, body:req.input.map(({id,revision}) => "Read proposal " + id + "/" + revision)};
+    }
     if (path.endsWith("/mcp-configuration/status/1/read")) {
       const probe = window.__E2E__.mcpStatus;
       if (probe && !probe.reads++) throw new Error("Status unavailable");
@@ -849,8 +912,9 @@ const mockMux = {
         coordinates:{location:{kind:"local"},path:"/repo/a/checkout"},
       }}};
     }
-    if (path.endsWith("/directory-picker/apps/1/read")) return [
+    if (path.endsWith("/directory/open-targets/2/read")) return [
       {id:"file-manager",label:"Explorer",category:"file_manager"},
+      {id:"system-default",label:"Default app",category:"system_default"},
       {id:"vscode",label:"VS Code",category:"editor"},
     ];
     if (path.endsWith("/directory-picker/settings-document/1/read")) return true;
@@ -1004,63 +1068,6 @@ const mockMux = {
       stream.handlers.onItem({kind:"complete", pages:1});
       return true;
     }
-    if (path.endsWith("/session/read-workflow/2/read")) {
-      const {run_id, children_offset, expected_control_seq, result_offset, script_offset} = req.input;
-      const blob = result_offset !== null || script_offset !== null;
-      const env = window.__E2E__;
-      const revision = env.workflowRunning ? "9007199254740992" : "9007199254740993";
-      const requested = blob ? children_offset === 17 && (result_offset === null || script_offset === null)
-        : children_offset === 0 || children_offset === 16;
-      if (run_id !== "run-1" || req.target !== "sess_a" || !requested ||
-          expected_control_seq !== (children_offset ? revision : null)) {
-        throw new Error("Invalid workflow page coordinates");
-      }
-      if (window.__E2E__.holdWorkflowPage) {
-        await new Promise(resolve => signal.addEventListener("abort", () => {
-          window.__E2E__.workflowReadAborted = true;
-          resolve();
-        }, {once:true}));
-      }
-      if (children_offset && window.__E2E__.staleWorkflow) throw new Error("Workflow revision changed");
-      const run = {session_id:req.target,run_id,phase:"Review notes",progress:"Checked the notes",children:17,
-        started:true,outcome:env.workflowRunning ? null : {status:"completed"},control_seq:revision,
-        result_ref:env.workflowRunning ? null : {bytes:15},script_ref:{bytes:20}};
-      if (!children_offset && env.holdFirstWorkflowRead) {
-        env.holdFirstWorkflowRead = false;
-        await new Promise(resolve => { env.releaseDetail = resolve; });
-      }
-      if (blob) {
-        if (result_offset !== null && result_offset !== 0 && result_offset !== 3) throw new Error("Expected UTF-8 byte offset");
-        const result = result_offset === null ? null : {offset:result_offset,
-          next_offset:result_offset ? null : 3, fragment:result_offset ? " <em>ok</em>" : "界"};
-        const script = script_offset === null ? null : {offset:0, next_offset:null, fragment:'return "<b>safe</b>"'};
-        return {target:req.target,body:{run,children:[],children_offset,next_children_offset:null,result,script}};
-      }
-      return {target:req.target,body:{run,result:null,script:null,
-        children:Array.from({length:children_offset ? 1 : 16},(_,i) => ({ordinal:children_offset+i+1,
-          session_id:"sess_child_"+(children_offset+i+1),receipt:{outcome:{status:"completed"}}})),
-        children_offset,next_children_offset:children_offset ? null : 16}};
-    }
-    if (path.endsWith("/session/list-workflows/3/read")) {
-      if (req.input?.limit !== 16 || req.input?.cursor !== null) throw new Error("Invalid workflow history request");
-      if (!window.__E2E__.retryWorkflowList) throw new Error("Workflow history is unavailable");
-      return {target:req.target,body:{next:null,runs:[
-        {run_id:"run-1",phase:"Review notes",started:true,outcome:{status:"completed"}},
-      ]}};
-    }
-    if (path.endsWith("/history/discover_query/2/mutation") || path.endsWith("/history/query/2/read")) {
-      const paging = req.query === "paged query";
-      const second = req.operation === "query";
-      const incomplete = paging && req.after !== "resume-after-page-two";
-      return { kind: "matches",
-        progress: { discovery_complete: !incomplete, pending_sources: Number(incomplete), metadata_unavailable: false,
-          capacity_limited: false, continuation: incomplete ? (second ? "resume-after-page-two" : "resume-after-page-one") : null },
-        next: incomplete && !second ? {after:"64"} : null,
-        matches: [{ label: "/repo/b", scope: { workspace: wsB, conversation: paging
-          ? {kind:"native",id:"sess_b"} : { kind: "external", id: "External conversation" } },
-          hit: { preview: second ? "second page" : "indexed excerpt" } }],
-      };
-    }
     if (path.endsWith("/history/read/2/read")) return { kind: "original", text: "Source-owned original", has_more: false };
     if (path.endsWith("/directory-picker/create/2/mutation")) {
       if (req.request.name === 'uncertain') throw new MuxCallError("outcome_unknown","Creation acknowledgement missing");
@@ -1078,13 +1085,14 @@ const mockMux = {
         entries:req.request.path ? [] : [{name:"demo",path:"/srv/demo",hidden:false,symlink:false}],
         truncated: false, unrepresentable: false };
     }
-    if (path.endsWith("/workspace/register/6/mutation")) {
+    if (path.endsWith("/workspace/register/7/mutation")) {
       if (req.path === "/shared") await new Promise(resolve => { window.__E2E__.acceptShared = resolve; });
       if (req.path === "/denied") throw new Error("Folder unavailable");
       return { id: "ws_extra", coordinates: { location: req.location, path: req.path } };
     }
-    if (path.endsWith("/workspace/list/6/read")) {
+    if (path.endsWith("/workspace/list/7/read")) {
       return {
+        display_order: [wsA, wsB],
         records: [
           { id: wsA, name: "Repo A", coordinates: { location: { kind: "local" }, path: "/repo/a" } },
           { id: wsB, name: "Repo B", coordinates: { location: { kind: "local" }, path: "/repo/b" } },
@@ -1300,15 +1308,15 @@ const mockMux = {
     if (path.endsWith("/session/history/11/read")) {
       if (req.input.before === 13 && req.input.limit === 1) {
         return {target:req.target,body:{facts:[{seq:12,timestamp_ms:40,type:"tool_intent",effect_id:"program",
-          arguments:{script:"const result = 42; return result;",nested:Array.from({length:5000},(_,n)=>({n}))}}]}};
+          arguments:{code:"const result: number = 42; result",nested:Array.from({length:5000},(_,n)=>({n}))}}]}};
       }
       if (req.input.before !== 3 || req.input.limit !== 1) throw Error("Unexpected history window");
       return {target:req.target,body:{facts:[{seq:2,timestamp_ms:1,type:"model_attempt_settled",purpose:"context_compaction",
         attempt:{v:2,records:[{k:"text",i:0,s:["## Stored summary"]}]}}]}};
     }
     if (path.includes("session/conversation-history/14") && (req.target === "sess_child_1" ||
-        (req.target === "second" && window.__E2E__.continuations)) && req.input.limit===32) {
-      if (req.input.limit !== 32 || req.input.include_inherited !== false) throw Error("Unexpected child history request");
+        (req.target === "second" && window.__E2E__.continuations)) && req.input.include_inherited === false) {
+      if (req.input.limit !== (req.input.before === null ? 32 : 128)) throw Error("Unexpected child history request");
       if (window.__E2E__.holdChildHistory) {
         await new Promise(resolve => signal.addEventListener("abort", () => {
           window.__E2E__.childHistoryAborted = true; resolve();
@@ -1384,6 +1392,28 @@ const mockMux = {
     return {};
   },
   subscribe(path, req, handlers) {
+    if (path.endsWith("/history/search-stream/1/stream")) {
+      window.__E2E__.rpcLog.push({path,req});
+      const paging = req.query === "paged query";
+      const second = Boolean(req.after);
+      const incomplete = paging && req.continuation !== "resume-after-page-two";
+      let cancelled=false;
+      queueMicrotask(()=>{
+        if(cancelled) return;
+        handlers.onItem({type:"matches",
+          matches:[{label:"/repo/b",scope:{workspace:wsB,conversation:paging
+            ? {kind:"native",id:"sess_b"} : {kind:"external",id:"External conversation"}},
+            hit:{preview:second?"second page":"indexed excerpt"}, highlights:second?[{start:7,end:11}]:[]}],
+        });
+        handlers.onItem({type:"done",
+          progress:{discovery_complete:!incomplete,pending_sources:Number(incomplete),metadata_unavailable:false,
+            capacity_limited:false,continuation:incomplete?(second?"resume-after-page-two":"resume-after-page-one"):null},
+          next:incomplete&&!second?{after:"64"}:null,
+        });
+        handlers.onEnd?.();
+      });
+      return ()=>{cancelled=true;};
+    }
     if (path.includes('/files/watch/')) {
       if (!path.endsWith("/files/watch/2/stream") || req.input.scope !== "entry") throw Error("Unexpected file watch");
       const watches = window.__E2E__.fileWatches ??= new Set();
@@ -1496,12 +1526,14 @@ const bridge = {
 };
 
 const controller = new WorkbenchController(mockMux);
+// A restored inspector can subscribe and read synchronously during mount.
+window.__E2E__ = {controller,slots,bridge,rpcLog,sessionPresets,streams,wsA,wsB};
 const app = mountWorkbenchApp(document.getElementById("root"), { controller, slots, bridge });
 await controller.initialize();
 await controller.selectSession("sess_a");
 
 const {ModelLiveDecoder} = await import('/document/assets/models/model-live.js');
-window.__E2E__ = {
+Object.assign(window.__E2E__, {
   textStream() {
     const decoder = new ModelLiveDecoder();
     let source = "", events = 0, cursor;
@@ -1525,19 +1557,11 @@ window.__E2E__ = {
       return cursor;
     };
   },
-  wsA,
-  wsB,
-  controller,
-  slots,
   app,
-  rpcLog,
-  sessionPresets,
-  streams,
-  bridge,
   setExportMode(m) { exportMode = m; },
   getDockStats() { return { dockMountCount, dockDisposeCount }; },
   removeInitialScratchpad,
-};
+});
 `,
     'utf8',
   );
@@ -1591,17 +1615,21 @@ window.__E2E__ = {
     const webWinUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36';
     const context = await browser.newContext({ locale, userAgent: webWinUa, viewport: { width: 390, height: 844 } });
     await checkImageViewer(context, serverOrigin, locale);
+    await checkLocalFrameIsolation(context, serverOrigin, locale);
     for (const compact of [true,false]) {
       const owner = await browser.newContext({locale,hasTouch:compact,isMobile:compact,viewport:compact?{width:390,height:844}:{width:1440,height:900}});
       const tab = await owner.newPage();
       tab.on('pageerror', error => pageErrors.push(error.message));
       await tab.goto(serverOrigin+"/workbench");
-      await tab.waitForFunction(()=>Boolean(window.__E2E__));
+      await tab.waitForFunction(()=>Boolean(window.__E2E__)).catch(error => {
+        assert.deepEqual(pageErrors, []);
+        throw error;
+      });
       await checkSavedApproval(tab,locale,compact);
       await checkTerminalReturn(tab,locale,compact);
       await owner.close();
     }
-    await checkSidebarWidth(context,serverOrigin);
+    await checkSidebarWidth(browser,serverOrigin, locale, webWinUa);
     await checkPreviewRace(browser,serverOrigin,locale);
     for (const stall of ['watch','frame','changed']) await checkPreviewDeadline(browser,serverOrigin,locale,stall);
     await checkFilePrompts(browser,serverOrigin,locale);
@@ -1710,6 +1738,7 @@ window.__E2E__ = {
     await checkSettingsMarks(context, serverOrigin, locale);
     await checkRightbar(context, serverOrigin, locale);
     await checkInspectorGuide(context, serverOrigin, locale);
+    await checkInspectorLayoutReload(context, serverOrigin);
     await checkTabMenu(context, serverOrigin, locale);
     await checkDocumentBodies(context, serverOrigin, locale);
     await checkDocumentActions(context, serverOrigin, locale);
@@ -1736,6 +1765,7 @@ window.__E2E__ = {
     await checkActivityGlyph(context, serverOrigin, locale);
     await checkChatAside(context, serverOrigin, locale);
     await checkPanelSections(context, serverOrigin, locale);
+    await checkTeamBoard(context, serverOrigin, locale);
     await checkPanelJobs(context, serverOrigin, locale);
     await checkSectionOrder(context, serverOrigin, locale);
     await checkConnectorTabs(context, serverOrigin, locale);
@@ -3241,14 +3271,7 @@ window.__E2E__ = {
     assert.equal(await page.locator('[data-section="background-jobs"]').evaluate(el => el === document.activeElement), true);
     assert.equal(await page.evaluate(() => [...window.__E2E__.streams.values()].filter(s =>
       s.path.endsWith('/session/surface-observe/8/stream') && s.req.input.sources === 40).length), 1);
-    const workflows = page.getByRole('region', {name:locale === 'en' ? 'Conversation workflows' : '会话工作流'});
-    await workflows.getByText('Workflow history is unavailable').waitFor();
     assert.equal(await page.evaluate(() => [...window.__E2E__.streams.values()].filter(s => s.path.includes('/scheduled-tasks-observe/')).length), 0);
-    await page.evaluate(() => { window.__E2E__.retryWorkflowList = true; });
-    await workflows.getByRole('button', {name:locale === 'en' ? 'Refresh' : '刷新'}).click();
-    await workflows.getByText('Review notes').waitFor();
-    await workflows.getByText(locale === 'en' ? 'Completed' : '已完成', {exact:true}).waitFor();
-    assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.filter(x => x.path.includes('/read-workflow/')).length), 0);
     const jobs = page.locator('[data-section="background-jobs"]');
     await emitJobs([]);
     assert.equal(await jobs.isHidden(), true);
@@ -3276,6 +3299,15 @@ window.__E2E__ = {
     assert.equal(await jobs.getByRole('button', {name:/Saved notes/}).count(), 0);
     const stopJob = jobs.getByRole('button', {name:locale === 'en' ? 'Stop Preparing the report' : '停止Preparing the report'});
     await stopJob.focus();
+    await stopJob.press('Enter');
+    assert.equal(await stopJob.isDisabled(), false);
+    assert.equal(await stopJob.getAttribute('data-armed'), '');
+    await stopJob.press('Escape');
+    assert.equal(await stopJob.getAttribute('data-armed'), null);
+    await stopJob.press('Enter');
+    await peek.focus();
+    assert.equal(await stopJob.getAttribute('data-armed'), null);
+    await stopJob.press('Enter');
     await stopJob.press('Enter');
     assert.equal(await stopJob.isDisabled(), true);
     assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog.filter(({path}) =>
@@ -3317,8 +3349,8 @@ window.__E2E__ = {
     await page.evaluate(() => {
       window.__E2E__.reviewPending = false;
       const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/observe/10/stream'));
-      stream.handlers.onItem({body:{kind:"control",durable_control_seq:13,
-        record:{type:"workspace_changes_recorded",turn_id:"changed"}}});
+      stream.handlers.onItem({target:stream.req.target,body:{kind:"control",durable_control_seq:13,
+        record:{type:"domain_state_committed",commit:{source:{type:"workspace_changes_recorded",turn_id:"changed"}}}}});
     });
     const readyFile = page.locator('[data-review-control="file"]');
     await readyFile.waitFor();
@@ -3735,7 +3767,7 @@ window.__E2E__ = {
     await diffRow.filter({hasText:'+++ one.txt'}).waitFor();
     assert.deepEqual(await remoteScopes(), [expectedRemoteKey]);
     const catalogReads = () => page.evaluate(() => window.__E2E__.rpcLog
-      .filter(call => call.path.endsWith('/directory-picker/apps/1/read')).length);
+      .filter(call => call.path.endsWith('/directory/open-targets/2/read')).length);
     const revealName = locale === 'en' ? 'Show workspace in file manager' : '在文件管理器中显示工作区';
     const reveal = page.getByRole('button', {name:revealName});
     const beforeRemoteFiles = await catalogReads();
@@ -3957,10 +3989,10 @@ window.__E2E__ = {
     await page.waitForFunction(() => window.__E2E__.fileWatches.size === 1);
     assert.deepEqual(await watchPaths(), ['']);
     await docs.click();
-    const preview = page.locator('.rsi-file-preview');
+    const preview = page.locator('.rsi-dock-host:not([hidden]) .rsi-file-preview');
     const frame = preview.locator('.rsi-inline-preview');
     const documentReads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(call =>
-      call.path.endsWith('/files/document/3/read')).length);
+      call.path.endsWith('/files/read-lines/1/read')).length);
     const beforePreview = await documentReads();
     await notes.hover();
     await page.mouse.down();
@@ -4016,12 +4048,13 @@ window.__E2E__ = {
     const chooseApp = preview.locator('[data-action="open-in-app-menu"]');
     await chooseApp.press('ArrowDown');
     const menuFocus = () => page.evaluate(() => document.activeElement?.dataset.openAppId);
-    assert.equal(await menuFocus(), 'file-manager');
+    assert.equal(await menuFocus(), 'system-default');
     await page.keyboard.press('ArrowUp');
-    assert.equal(await menuFocus(), 'vscode');
+    assert.equal(await menuFocus(), 'file-manager');
     await page.keyboard.press('Escape');
     assert(await chooseApp.evaluate(el => el === document.activeElement));
     await chooseApp.press('ArrowUp');
+    await page.keyboard.press('ArrowUp');
     await page.keyboard.press('Enter');
     assert.deepEqual(await appLaunches(), [{app_id:'vscode', path:'/repo/a/docs/notes.txt'}]);
     assert.match(await preview.locator('[data-action="open-in-app"]').textContent(), /VS Code/);
@@ -4082,10 +4115,10 @@ window.__E2E__ = {
     assert.equal(moved.y - start.y, 48);
     const wideViewport = page.viewportSize();
     await page.setViewportSize({...wideViewport, height:240});
-    await page.waitForFunction(() => document.querySelector('#rsi-inspector').getBoundingClientRect().bottom <= innerHeight,
+    await page.waitForFunction(() => document.querySelector('.rsi-dock-host.is-floating').getBoundingClientRect().bottom <= innerHeight,
       undefined, {timeout:3000});
     await page.setViewportSize(wideViewport);
-    await floatButton.click();
+    await page.locator('[data-dock-action="dock"]').click();
     assert(await originalFrame.evaluate(el => el.isConnected));
     assert.equal(await fileReads(), firstReads);
     await frame.locator("pre").waitFor();
@@ -4227,7 +4260,7 @@ window.__E2E__ = {
     const oldFiles = await preview.evaluateHandle(pane => ({
       pane,
       reveal: pane.querySelector('.rsi-file-nav-header button:last-child'),
-      toggle: pane.querySelector('header [aria-controls="rsi-file-navigator"]'),
+      toggle: pane.querySelector('header [aria-controls^="rsi-file-navigator"]'),
       back: pane.querySelector('header button:last-child'),
     }));
     const beforeClose = await revealCalls();
@@ -4774,7 +4807,7 @@ window.__E2E__ = {
     await query.fill('paged query');
     await query.press('Enter');
     await search.getByRole('button', {name:locale === 'en' ? 'More results' : '更多结果'}).click();
-    await search.getByText('second page', {exact:true}).waitFor();
+    assert.equal(await search.locator('[data-history="messages"] mark').textContent(), 'page');
     const grouped = search.locator('[data-history="messages"] > div');
     assert.equal(await grouped.count(), 1);
     assert.equal(await grouped.locator('button[data-session-id="sess_b"]').count(), 1);
@@ -4784,9 +4817,9 @@ window.__E2E__ = {
     await search.locator('[data-action="index-history"]').waitFor({state:'detached'});
     assert.equal(await search.locator('[data-history="messages"] > div').count(), 1);
     assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog
-      .filter(({req}) => req?.query === 'paged query' && req.operation)
-      .map(({req}) => [req.operation, req.after])), [
-      ['discover_query', null], ['query', {after:'64'}], ['discover_query', 'resume-after-page-two'],
+      .filter(({path,req}) => path.endsWith("/history/search-stream/1/stream") && req?.query === 'paged query')
+      .map(({req}) => [req.after, req.continuation])), [
+      [null, null], [{after:'64'},null], [null,'resume-after-page-two'],
     ]);
     await query.press('Escape');
     await search.waitFor({state:'detached'});
@@ -6336,13 +6369,19 @@ async function checkAuxiliaryMasks(context, origin) {
       const {controller}=env;
       const example="gh"+"p_"+"q".repeat(36);
       const request=controller.mux.call.bind(controller.mux);
-      controller.mux.call=(path,...args)=>path.endsWith("/history/discover_query/2/mutation")
-        ? Promise.resolve({matches:[{scope:{conversation:{kind:"external",id:"source"}},
-          hit:{preview:example},label:"History"}],progress:{discovery_complete:true,pending_sources:0}})
+      controller.mux.call=(path,...args)=>path.endsWith("/session/conversation-history/14/read") && args[0].target==="child"
+        ? Promise.resolve({target:"child",body:{is_root:true,durable_seq:1,durable_control_seq:0,entries:[{role:"user",fact_seq:1,text:example}]}})
         : request(path,...args);
-      controller.readChildHistory=async()=>({before:null,entries:[{role:"user",text:example}]});
-      const {createChildChat}=await import("/document/assets/features/conversation/child-chat.js");
-      env.openHistory=createChildChat(controller,env.slots,env.app.dock);
+      const subscribe=controller.mux.subscribe.bind(controller.mux);
+      controller.mux.subscribe=(path,body,handlers)=>{
+        if (!path.endsWith("/history/search-stream/1/stream")) return subscribe(path,body,handlers);
+        handlers.onItem({type:"matches",matches:[{scope:{conversation:{kind:"external",id:"source"}},
+          hit:{preview:example},highlights:[{start:0,end:example.length}],label:"History"}]});
+        handlers.onItem({type:"done",progress:{discovery_complete:true,pending_sources:0}});
+        handlers.onEnd?.();
+        return ()=>{};
+      };
+      env.openHistory=env.app.dock;
     });
     const inspect=async root=>{
       const control=root.locator(".rsi-mask-toggle");
@@ -6366,13 +6405,13 @@ async function checkAuxiliaryMasks(context, origin) {
     await input.fill("Other");
     await expired(match);
     await input.press("Escape");
-    await page.evaluate(()=>window.__E2E__.openHistory.open("sess_a","child","Child"));
+    await page.evaluate(()=>window.__E2E__.openHistory.openChatTab({id:"child",title:"Child"}));
     const child=page.locator(".rsi-child-chat");
     const initial=await inspect(child);
     await child.locator(".rsi-child-history-actions button:visible").first().click();
     await expired(initial);
     const again=await inspect(child);
-    await page.evaluate(()=>window.__E2E__.openHistory.close());
+    await page.evaluate(()=>window.__E2E__.openHistory.closeChatTabs());
     await expired(again);
     console.info("mask retirement",JSON.stringify({search:1,child:2}));
   } finally { await page.close(); }
@@ -7812,7 +7851,7 @@ async function checkGeneralChoices(context, origin, locale) {
       const f = window.__E2E__;
       f.extraPresets = [
         {id:"minimal",name:"Minimal",description:null,source:"system",broken:null},
-        {id:"workflow",name:"My workflow",description:null,source:"configured",broken:null},
+        {id:"ptc",name:"My PTC",description:null,source:"configured",broken:null},
       ];
       const catalog = await f.controller.setup.readAgentPresets();
       await f.controller.setup.setDefaultPreset("minimal",catalog.version);
@@ -7831,7 +7870,7 @@ async function checkGeneralChoices(context, origin, locale) {
     const presets = page.locator(".rsi-preset-roster");
     await presets.locator('input[value="standard"]:checked').waitFor();
     assert.equal(await presets.locator('input[value="minimal"]').count(),0);
-    assert.equal(await presets.locator('input[value="workflow"]').count(),1);
+    assert.equal(await presets.locator('input[value="ptc"]').count(),1);
     await close();
     await page.evaluate(() => {
       const {controller} = window.__E2E__;
@@ -8432,6 +8471,29 @@ async function checkRightbar(context, origin, locale) {
   } finally { await page.close(); }
 }
 
+async function checkInspectorLayoutReload(context, origin) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:1440,height:900});
+    await page.goto(origin + "/workbench");
+    await page.locator("[data-action=open-inspector]").click();
+    await page.locator("[data-dock-action=pin-guide]").click();
+    await page.locator("[data-guide=files]").click();
+    const search = page.locator("[data-dock-host=files] input[type=search]");
+    await search.fill("private query");
+    const saved = await page.evaluate(() => localStorage.getItem("rsi.sidebar-right.v1"));
+    assert(saved && saved.includes("guide") && !saved.includes("private query"));
+    await page.reload();
+    await search.waitFor();
+    assert.equal(await search.inputValue(),"");
+    assert.equal(await page.evaluate(() => window.__E2E__.app.dock.store.getSnapshot().guidePinned),true);
+    await page.setViewportSize({width:390,height:844});
+    await page.reload();
+    await page.waitForFunction(() => !!window.__E2E__);
+    assert.equal(await page.evaluate(() => window.__E2E__.app.dock.store.getSnapshot().rightOpen),false);
+  } finally { await page.close(); }
+}
+
 async function checkInspectorGuide(context, origin, locale) {
   const page=await context.newPage();
   try {
@@ -8653,7 +8715,7 @@ async function checkDocumentBodies(context, origin, locale) {
     },locale);
     const work=()=>page.evaluate(()=>{
       const env=window.__E2E__;
-      return [env.rpcLog.filter(c=>/files\/(document|workspace-body|tree)\//.test(c.path)).length,
+      return [env.rpcLog.filter(c=>/files\/(read-lines|read-bytes|workspace-body|tree)\//.test(c.path)).length,
         env.fileWatches?.size??0,document.querySelectorAll(".rsi-file-viewer :is(iframe, .rsi-inline-preview):not([hidden])").length];
     });
     const cards=page.locator(".rsi-delivery-card");
@@ -8683,7 +8745,7 @@ async function checkDocumentBodies(context, origin, locale) {
     await frame.waitFor();
     const opened=await work();
     assert.deepEqual(opened,[1,1,1]);
-    assert(await page.locator('[aria-controls="rsi-file-navigator"]').evaluate(el=>el===document.activeElement));
+    assert(await page.locator('#rsi-inspector-content [aria-controls^="rsi-file-navigator"]').evaluate(el=>el===document.activeElement));
     assert.deepEqual(await pane.locator('[data-slot="sidebar.right.tab.document"]').evaluate(el=>[el.hidden,el.childElementCount]),[true,0]);
     await page.evaluate(()=>{const env=window.__E2E__;env.remove=env.addView("late","","text");});
     await button("late").waitFor();
@@ -8707,7 +8769,7 @@ async function checkDocumentBodies(context, origin, locale) {
 
 async function checkDocumentActions(context, origin, locale) {
   const page=await context.newPage();
-  const reads=()=>page.evaluate(()=>window.__E2E__.rpcLog.filter(c=>c.path.endsWith("/files/document/3/read")).length);
+  const reads=()=>page.evaluate(()=>window.__E2E__.rpcLog.filter(c=>c.path.endsWith("/files/read-lines/1/read")).length);
   try {
     await page.setViewportSize({width:336,height:780});
     await page.goto(origin+"/workbench");
@@ -8733,13 +8795,13 @@ async function checkDocumentActions(context, origin, locale) {
       env.app.dock.selectRightTab({kind:"builtin",tab:"files"});
     },locale);
     const nav=page.locator("#rsi-file-navigator");
-    const note=nav.getByRole("button",{name:"notes.txt",exact:true});
+    const note=page.getByRole("button",{name:"notes.txt",exact:true});
     await nav.locator(".rsi-file-dir-summary").click();
     await note.click();
     const retry=page.locator('[data-doc="unpreviewable"]');
     const locate=page.locator('[data-doc="actions"]');
     const text=page.locator('[data-doc="text"]');
-    const toggle=page.locator('[aria-controls="rsi-file-navigator"]');
+    const toggle=page.locator('#rsi-inspector-content [aria-controls^="rsi-file-navigator"]');
     await retry.waitFor();
     assert(await locate.isVisible());
     const retryHeight=(await retry.boundingBox()).height;
@@ -8767,7 +8829,7 @@ async function checkDocumentActions(context, origin, locale) {
     }),["text","txt","notes.txt","docs/notes.txt",false]);
     const height=(await text.boundingBox()).height;
     if(await page.evaluate(()=>matchMedia("(pointer:coarse)").matches)) assert(Math.min(retryHeight,height)>=44);
-    assert(await page.locator(".rsi-file-preview").evaluate(el=>el.scrollWidth<=el.clientWidth));
+    assert(await page.locator("#rsi-inspector-content .rsi-file-preview").evaluate(el=>el.scrollWidth<=el.clientWidth));
     if(process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"doc-actions-"+locale+".png")});
     await text.focus();
     await page.evaluate(()=>window.__E2E__.removeText());
@@ -8790,7 +8852,7 @@ async function checkDocumentActions(context, origin, locale) {
 
 async function checkDeliveryActions(context, origin, locale) {
   const page=await context.newPage();
-  const reads=()=>page.evaluate(()=>window.__E2E__.rpcLog.filter(c=>c.path.endsWith("/files/document/3/read")).map(c=>c.req.input));
+  const reads=()=>page.evaluate(()=>window.__E2E__.rpcLog.filter(c=>c.path.endsWith("/files/read-lines/1/read")).map(c=>c.req.input.path));
   try {
     await page.setViewportSize({width:390,height:812});
     await page.goto(origin+"/workbench");
@@ -8956,8 +9018,8 @@ async function checkNavigatorParts(context, origin, locale) {
     const search=nav.getByRole("searchbox");
     const folder=nav.locator(".rsi-file-dir-summary");
     const action=nav.locator('[data-slot="sidebar.right.tab.files.actions"] button');
-    const note=nav.getByRole("button",{name:"notes.txt",exact:true});
-    const toggle=page.locator('[aria-controls="rsi-file-navigator"]');
+    const note=page.getByRole("button",{name:"notes.txt",exact:true});
+    const toggle=page.locator('#rsi-inspector-content [aria-controls^="rsi-file-navigator"]');
     const reads=()=>page.evaluate(()=>window.__E2E__.rpcLog.filter(c=>c.path.endsWith("/files/tree/1/read")).length);
     await folder.press("Enter");
     await note.waitFor();
@@ -9258,7 +9320,7 @@ async function checkInspectorPeers(context, origin, locale) {
     const frame=side.locator(".rsi-inline-preview pre");
     await frame.waitFor();
     await frame.evaluate(el=>{window.beforeSwitch=el;});
-    const docReads=()=>page.evaluate(()=>window.__E2E__.rpcLog.filter(c=>c.path.endsWith("/files/document/3/read")).length);
+    const docReads=()=>page.evaluate(()=>window.__E2E__.rpcLog.filter(c=>c.path.endsWith("/files/read-lines/1/read")).length);
     const before=await docReads();
     await page.locator('[data-dock-strip-tab="review"]').click();
     assert(await frame.evaluate(el=>window.beforeSwitch===el));
@@ -9266,6 +9328,8 @@ async function checkInspectorPeers(context, origin, locale) {
     if(process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"retained-"+locale+".png")});
     await page.locator('[data-dock-strip-tab="files"]').click();
     assert.equal(await selected.getAttribute("data-dock-strip-tab"),"files");
+    assert(await frame.evaluate(el=>window.beforeSwitch===el));
+    await page.locator('[data-dock-action="split"]').click();
     assert.equal(await page.locator(".rsi-dock-secondary").count(),0);
     assert.equal(await page.locator(".rsi-dock-header").count(),1);
   } finally { await page.close(); }
@@ -10181,7 +10245,7 @@ async function checkTurnActions(context, origin, locale) {
     await page.goto(origin+"/workbench");
     const chat=page.locator("#rsi-conversation-transcript");
     const controls=chat.locator("[data-finish]");
-    const reads=()=>page.evaluate(()=>window.__E2E__.rpcLog.filter(call=>call.path.includes("/files/document/")).length);
+    const reads=()=>page.evaluate(()=>window.__E2E__.rpcLog.filter(call=>call.path.includes("/files/read-lines/")).length);
     const observed=()=>page.evaluate(()=>window.__E2E__.endings.map(ctx=>[ctx.props.turn.id,
       ctx.props.turn.number,ctx.props.seq,ctx.isActionValid()]));
     await page.evaluate(()=>{
@@ -10235,8 +10299,8 @@ async function checkTurnActions(context, origin, locale) {
     assert.equal(await reads(),before);
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"turn-actions-"+locale+".png")});
     await notes.press("Enter");
-    await page.waitForFunction(()=>window.__E2E__.rpcLog.some(call=>call.path.includes("/files/document/") &&
-      call.req.input===new TextEncoder().encode("Notes/笔记 1.txt").toHex()));
+    await page.waitForFunction(()=>window.__E2E__.rpcLog.some(call=>call.path.includes("/files/read-lines/") &&
+      call.req.input.path===new TextEncoder().encode("Notes/笔记 1.txt").toHex()));
     await page.locator('#rsi-inspector [data-action="close-inspector"]').first().click();
     await page.locator("#rsi-tab-trajectory").click();
     assert((await observed()).every(row=>!row[3]));
@@ -11807,9 +11871,9 @@ async function checkSessionPreset(context, origin, locale) {
     assert(await page.locator('.rsi-input-queue').isVisible());
     assert(await page.locator('.rsi-empty-state').isHidden());
     assert.deepEqual(await log('preset-view'),prior,'First send and queued input need no preset read');
-    await observe.evaluate(({handlers}) => {
+    await observe.evaluate(({handlers, req}) => {
       const [{message_id}] = window.__E2E__.controller.store.getSnapshot().queue.items;
-      handlers.onItem({kind:'control',durable_control_seq:2,record:{type:'message_discarded',message_id}});
+      handlers.onItem({target:req.target,body:{kind:'control',durable_control_seq:2,record:{type:'message_discarded',message_id}}});
     });
     assert(await page.locator('.rsi-empty-state').isVisible());
     assert.equal((await log('preset-view')).length,prior.length+1);
@@ -13350,8 +13414,8 @@ async function checkToolResults(page, locale) {
       ['todo_write', {todos:[{status:'in_progress',content:'Review the build'}]}],
       ['todo_write', {todos:[]}],
       ['custom_tool', {extra:{count:42}}],
-      ['run_workflow',{run:{run_id:'run-1',session_id:'sess_a'},outcome:{status:'completed'},detached:false,value:42}],
-      ['run_workflow',{run:{run_id:'elsewhere',session_id:'sess_b'}},'Recorded foreign locator'],
+      ['run_code',42],
+      ['custom_tool',{value:17},'Recorded text'],
       ['report_result',{answer:42}],
       ['external_agent',{operation:'start',conversation:'peer-one',data:{id:'peer-one',endpoint:'research',status:'ready',generation:1}}],
       ['external_agent',{operation:'follow_up',conversation:'peer-two',data:{id:'peer-two',endpoint:'notes',status:'unknown'}}],
@@ -13441,7 +13505,7 @@ async function checkToolResults(page, locale) {
     assert.equal(JSON.parse(await (await open(7)).innerText()).value.extra.count, 42);
     await close(7);
     assert.equal(await rpcCount(), count);
-    assert.equal(await (await open(9)).innerText(),'Recorded foreign locator');
+    assert.equal(await (await open(9)).innerText(),'Recorded text');
     assert.equal(await rpcCount(), count);
     await close(9);
     assert.deepEqual(JSON.parse(await (await open(10)).innerText()),{answer:42});
@@ -13464,8 +13528,8 @@ async function checkToolResults(page, locale) {
     assert.equal(await numbered.locator('pre').textContent(), 'L9: const example = "L3: text";\nL10: export {};');
     await close(15);
     assert.equal(await rpcCount(), count);
-    const workflowOutput = await open(8);
-    assert.equal(JSON.parse(await workflowOutput.innerText()).value.value, 42);
+    const programOutput = await open(8);
+    assert.equal(JSON.parse(await programOutput.innerText()), 42);
     assert.equal(await rpcCount(), count);
     await close(8);
     assert.deepEqual(external, []);
@@ -13656,7 +13720,7 @@ async function checkToolResults(page, locale) {
     await custom.focus();
     const controls=await childPane.locator("button:visible").evaluateAll(buttons=>buttons.map(b=>b.getBoundingClientRect().height));
     console.info("child actions",JSON.stringify(controls));
-    if (await page.evaluate(()=>matchMedia("(pointer:coarse)").matches)) assert(controls.length===2 && controls.every(h=>h>=44));
+    if (await page.evaluate(()=>matchMedia("(pointer:coarse)").matches)) assert(controls.length>=2 && controls.every(h=>h>=44));
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"child-view-"+locale+".png")});
     await page.evaluate(()=>window.__E2E__.removeView());
     await factory.waitFor();
@@ -13714,9 +13778,9 @@ async function checkToolResults(page, locale) {
     const apps = () => page.evaluate(() => window.__E2E__.rpcLog
       .filter(call => call.path.endsWith('/directory-picker/open-app/1/mutation')).map(call => call.req));
     const reads = () => page.evaluate(() => window.__E2E__.rpcLog
-      .filter(call => call.path.endsWith('/directory-picker/apps/1/read')).length);
+      .filter(call => call.path.endsWith('/directory/open-targets/2/read')).length);
     const requests = await reads(), launches = (await apps()).length;
-    assert.match(await local.first().getAttribute('aria-label'), /Explorer.*笔记 1\.txt/);
+    assert.match(await local.first().getAttribute('aria-label'), /(Default app|默认应用).*笔记 1\.txt/);
     assert.match(await choose.first().getAttribute('aria-label'), /笔记 1\.txt/);
     for (const width of [320,640,390]) {
       await page.setViewportSize({width,height:844});
@@ -13743,6 +13807,8 @@ async function checkToolResults(page, locale) {
     await choose.first().press('ArrowUp');
     const menu = cards.getByRole('menu');
     const code = menu.getByRole('menuitemradio',{name:'VS Code'});
+    assert.equal(await menu.locator('small').textContent(),zh?'默认':'Default');
+    await page.keyboard.press('ArrowUp');
     assert(await code.evaluate(el => el === document.activeElement));
     await code.press('Escape');
     assert(await choose.first().evaluate(el => el === document.activeElement));
@@ -13758,8 +13824,8 @@ async function checkToolResults(page, locale) {
     await page.evaluate(() => { window.__E2E__.holdApp = false; window.__E2E__.finishApp(false); });
     await cards.getByRole('status').getByText(zh ? /请先查看主机桌面/ : /Check the Host desktop/).waitFor();
     await choose.nth(1).press('ArrowDown');
-    await menu.getByRole('menuitemradio',{name:'Explorer'}).press('Enter');
-    assert.match(await local.first().getAttribute('aria-label'), /Explorer/);
+    await menu.getByRole('menuitem',{name:zh ? '在文件管理器中显示' : 'Reveal in file manager'}).press('Enter');
+    assert.match(await local.first().getAttribute('aria-label'), /VS Code/);
     assert.equal(await cards.getByRole('status').count(),0);
     assert.deepEqual((await apps()).slice(launches+2),[{app_id:'file-manager',path:'/repo/a/Diagram.svg'}]);
     assert.equal(await reads(),requests);
@@ -13786,13 +13852,13 @@ async function checkToolResults(page, locale) {
     assert.equal(await rpcCount(),beforeExpansion);
     const beforeTree = await page.evaluate(() => window.__E2E__.rpcLog.filter(entry => entry.path.includes('/files/tree/')).length);
     await previews.first().press('Enter');
-    await page.waitForFunction(() => window.__E2E__.rpcLog.some(entry => entry.path.includes('/files/document/') &&
-      entry.req?.input === new TextEncoder().encode('Notes/笔记 1.txt').toHex()));
+    await page.waitForFunction(() => window.__E2E__.rpcLog.some(entry => entry.path.includes('/files/read-lines/') &&
+      entry.req?.input.path === new TextEncoder().encode('Notes/笔记 1.txt').toHex()));
     assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.filter(entry => entry.path.includes('/files/tree/')).length),beforeTree);
     await page.locator('#rsi-inspector .rsi-file-viewer .rsi-inline-preview:not([hidden])').waitFor();
     const watching = () => page.evaluate(() => Array.from(window.__E2E__.fileWatches, r => r.input.path));
     assert.deepEqual(await watching(), ['Notes/笔记 1.txt']);
-    await page.locator('#rsi-inspector [aria-controls="rsi-file-navigator"]').click();
+    await page.locator('#rsi-inspector [aria-controls^="rsi-file-navigator"]').click();
     assert.deepEqual(await watching(), ['Notes/笔记 1.txt','']);
     await page.locator('#rsi-inspector [data-action="close-inspector"]').click();
     assert.deepEqual(await watching(), []);
@@ -15007,7 +15073,7 @@ async function checkStreamingMarkdown(page) {
 async function checkCodeFenceHighlights(page) {
   const result = await page.evaluate(async () => {
     const { streamMarkdown, renderSafeMarkdown } = await import('/document/assets/plugins/markdown.js');
-    const { applyCssHighlights, clearReviewHighlights } = await import('/document/assets/primitives/syntax-highlight.js');
+    const { applyCssHighlights } = await import('/document/assets/primitives/syntax-highlight.js');
     const host = document.createElement('div');
     host.style.cssText = 'position:fixed;top:120vh;left:0;width:340px;background:var(--rsi-surface)';
     document.body.append(host);
@@ -15035,15 +15101,18 @@ async function checkCodeFenceHighlights(page) {
       renderSafeMarkdown(other, '```js\nlet x = 1;\n```\n```unknown\nlet y\n```\n```ts\nconst ' + 'x'.repeat(1000) + '\n```');
       await paint();
       const counts = [...other.querySelectorAll('pre code')].map(code => source(code.firstChild).length);
-      applyCssHighlights([{ textNode:text, text:text.data, offset:0 }], 'ts');
-      clearReviewHighlights();
+      const paintPane = () => applyCssHighlights([{ textNode:text, text:text.data, offset:0 }], 'ts');
+      const firstPane = paintPane(), secondPane = paintPane();
+      firstPane();
+      const split = [...CSS.highlights.get('rsi-tok-kw')].filter(range => range.startContainer === text).length;
+      secondPane();
       other.remove();
       const retained = source(text).length;
       render('Replaced');
-      return { offscreen, growing, stable, counts, retained, released:source(text).length === 0 };
+      return { offscreen, growing, stable, counts, retained, split, released:source(text).length === 0 };
     } finally { host.remove(); }
   });
-  assert.deepEqual(result, {offscreen:0, growing:['const', 'return'], stable:true, counts:[1,0,0], retained:2, released:true});
+  assert.deepEqual(result, {offscreen:0, growing:['const', 'return'], stable:true, counts:[1,0,0], retained:2, split:2, released:true});
 }
 
 async function checkCodeBlockLayout(page) {
@@ -15863,7 +15932,7 @@ async function checkPendingQuestion(page, locale) {
   assert.equal(await answer.inputValue(),"Teal");
   await answer.press("Enter");
   assert.equal(await notes.inputValue(),'  Quiet · 柔和  ');
-  assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem("rsi.questions.v1")).drafts[0].page),1);
+  assert.equal(await page.evaluate(()=>JSON.parse(sessionStorage.getItem("rsi.questions.v1/" + window.__E2E__.controller.store.getSnapshot().activeSessionId)).drafts[0].page),1);
   const calls = () => page.evaluate(() => window.__E2E__.rpcLog.filter(x => x.req?.input?.id === "choices" &&
     x.path.includes("/session/answer-question/")).map(x => x.req.input.answer));
   await card.evaluate(form => { form.requestSubmit(); form.requestSubmit(); });
@@ -15879,7 +15948,7 @@ async function checkPendingQuestion(page, locale) {
   assert.equal((await calls()).length,2);
   await page.evaluate(() => window.__E2E__.settleReview(true));
   await card.waitFor({state:'detached'});
-  assert.equal(await page.evaluate(()=>localStorage.getItem("rsi.questions.v1")),null);
+  assert.equal(await page.evaluate(()=>sessionStorage.getItem("rsi.questions.v1/" + window.__E2E__.controller.store.getSnapshot().activeSessionId)),null);
 }
 
 async function checkClosedReview(page, locale) {
@@ -17354,7 +17423,7 @@ async function checkTrajectoryInspection(context, origin, locale) {
     const source = call.locator(".rsi-record-program pre");
     await source.waitFor();
     assert(await inspect.evaluate(el=>el.scrollWidth<=el.clientWidth && el.scrollHeight<=el.clientHeight));
-    assert.equal(await source.textContent(),"const result = 42; return result;");
+    assert.equal(await source.textContent(),"const result: number = 42; result");
     await page.waitForFunction(()=>CSS.highlights.get("rsi-md-kw")?.size);
     assert.equal(await readCount(),1);
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"trajectory-code-"+locale+".png")});
@@ -17452,8 +17521,8 @@ async function checkConversationKeys(browser, origin, locale, userAgent) {
   } finally { await page.close(); }
 }
 
-async function checkSidebarWidth(context,origin) {
-  const page = await context.newPage();
+async function checkSidebarWidth(browser,origin,locale,userAgent) {
+  const page = await browser.newPage({locale, userAgent});
   try {
     await page.addInitScript(()=>{
       window.storageChanges = [];
@@ -17553,14 +17622,18 @@ async function checkChildFollowUp(context, origin, locale, compact = false) {
     const pane = page.locator('.rsi-child-chat');
     const editor = pane.locator('.rsi-child-composer');
     const input = editor.locator('textarea');
-    const agent = pane.locator('.rsi-agent-path select');
+    const switchTo = async (scope,id) => {
+      await scope.locator('.rsi-agent-switcher').click();
+      const tree = scope.getByRole('tree');
+      await tree.locator('[data-agent-id="' + id + '"]').press("Enter");
+    };
     await input.fill("Review the changes");
     assert.deepEqual(await streamTargets(), ["sess_a","sess_child_1"]);
-    await agent.selectOption('second');
+    await switchTo(pane,'second');
     await input.waitFor();
     assert.equal(await input.inputValue(), "");
     assert.deepEqual(await streamTargets(), ["second","sess_a"]);
-    await agent.selectOption('sess_child_1');
+    await switchTo(pane,'sess_child_1');
     await input.waitFor();
     assert.equal(await input.inputValue(), "Review the changes");
     await editor.locator('[aria-expanded=false]').click();
@@ -17571,11 +17644,11 @@ async function checkChildFollowUp(context, origin, locale, compact = false) {
     assert.equal(submission.target, "sess_child_1");
     assert.deepEqual(submission.input.model, {deployment:"lab",model:"reasoner"});
     assert.deepEqual(submission.input.content, [{kind:"text",text:"Review the changes"}]);
-    await page.evaluate(() => {
+    await page.evaluate(input => {
       const live = [...window.__E2E__.streams.values()].find(s=>s.path.includes("/session/observe/") && s.req.target==="sess_child_1");
-      live.handlers.onItem({target:live.req.target,body:{kind:"fact",fact:{seq:3,body:{type:"turn_accepted",
-        turn_id:"current",text:"Review the changes"}}}});
-    });
+      live.handlers.onItem({target:live.req.target,body:{kind:"fact",fact:{seq:3,body:{type:"input_message_claimed",
+        turn_id:"current",source:{type:"human",message_id:input.message_id},content:input.content}}}});
+    },submission.input);
     await pane.getByText("Review the changes",{exact:true}).waitFor();
     assert.equal(await input.inputValue(), "");
     const stop=editor.getByRole("button",{name:locale==="en"?"Stop":"停止",exact:true});
@@ -17588,15 +17661,15 @@ async function checkChildFollowUp(context, origin, locale, compact = false) {
     await pane.getByRole("button",{name:locale==="en"?"Quote in main chat":"引用到主对话"}).click();
     assert.equal(await prompt.inputValue(), "Keep the parent draft");
     assert.match(await page.locator('.rsi-quote-chip').textContent(),/Review \*\*complete\*\*/);
-    if (!compact) await pane.locator('.rsi-agent-path button').click();
+    if (!compact) await pane.locator('.rsi-agent-parent').click();
     await pane.waitFor({state:"detached"});
     assert.deepEqual(await streamTargets(), ["sess_a"]);
     if (!compact) {
       await activity.getByRole('button',{name:"Review",exact:true}).click();
-      const active = page.locator("#rsi-conversation-heading .rsi-agent-path select");
-      await active.selectOption("second");
-      assert.equal(await active.inputValue(),"second");
-      await page.locator("#rsi-conversation-heading .rsi-agent-path button").click();
+      const heading = page.locator("#rsi-conversation-heading");
+      await switchTo(heading,"second");
+      await page.waitForFunction(() => window.__E2E__.controller.store.getSnapshot().activeSessionId === "second");
+      await heading.locator(".rsi-agent-parent").click();
       assert.equal(await prompt.inputValue(), "Keep the parent draft");
     }
   } finally { await page.close(); }
@@ -17687,6 +17760,59 @@ async function checkFileIntake(context, origin, locale) {
   }
 }
 
+async function checkTeamBoard(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:1960,height:880});
+    await page.goto(origin + '/workbench');
+    const panel = page.locator('[data-session-panel]');
+    await panel.waitFor();
+    await page.evaluate(() => {
+      const {controller,streams} = window.__E2E__;
+      controller.store.setState(s => ({...s, workspaces:s.workspaces.map(ws => ws.id === s.activeWorkspaceId
+        ? {...ws,extraPaths:["/tmp/design","/tmp/screenshots"]} : ws)}));
+      const stream = [...streams.values()].find(s => s.path.endsWith('/session/surface-observe/8/stream'));
+      const tasks = [
+        {id:2,revision:3,subject:"Review the layout",owner:stream.req.target,status:"in_progress"},
+        {id:3,revision:1,subject:"Check typography",blocked:true,status:"pending"},
+        {id:4,revision:9,subject:"Publish the guide",status:"pending"},
+        {id:5,revision:4,subject:"Collect screenshots",status:"completed"},
+      ];
+      const value = {enabled:true,total:4,completed:1,tasks};
+      stream.handlers.onItem({target:stream.req.target,source:"projections",body:{
+        cursor:{kind:"durable",control_seq:87,fact_seq:40},
+        entries:[{producer:"rsi.team.view",content:{kind:"value",value}}],
+      }});
+    });
+    assert.equal(await panel.locator(".rsi-session-folder.child.last").textContent(),"screenshots");
+    const rows = panel.locator(".rsi-shared-tasks li");
+    await rows.first().waitFor();
+    assert.deepEqual(await rows.locator("[data-activity-icon]").evaluateAll(nodes =>
+      nodes.map(node => node.dataset.activityIcon)),["running","attention","waiting","done"]);
+    const countReads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(({path}) =>
+      path.endsWith("/session/team-tasks/2/read")).length);
+    assert.equal(await countReads(),0);
+    const row = rows.first().locator(":scope > button");
+    await row.hover();
+    await page.locator("#rsi-team-hover").getByText("Read proposal 2/3").waitFor();
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({
+      path:join(process.env.RSI_WEB_REPORT, `team-board-${locale}.png`),
+    });
+    await row.click();
+    await rows.first().getByText("Read proposal 2/3").waitFor();
+    assert.equal(await countReads(),1);
+    await row.press("Enter");
+    const next = rows.nth(1).locator(":scope > button");
+    await next.focus();
+    await page.locator("#rsi-team-hover").getByText("Read proposal 3/1").waitFor();
+    await page.keyboard.press("Escape");
+    await page.locator("#rsi-team-hover").waitFor({state:"hidden"});
+    assert.equal(await countReads(),2);
+  } finally {
+    await page.close();
+  }
+}
+
 async function checkPanelJobs(context, origin, locale) {
   const page = await context.newPage();
   try {
@@ -17699,7 +17825,7 @@ async function checkPanelJobs(context, origin, locale) {
       const env = window.__E2E__;
       const stream = [...env.streams.values()].find(s => s.path.endsWith('/session/surface-observe/8/stream'));
       env.started ??= Date.now() - 63000;
-      const job = {id:'build',origin:'run',name,status,started_ms:env.started,
+      const job = {id:'build',origin:'run',name,description:'Validating the package',status,started_ms:env.started,
         finished_ms:finished_ms == null ? null : env.started + finished_ms,output_retained:true};
       stream.handlers.onItem({target:stream.req.target,source:'background_jobs',body:[job]});
     },{name:command,status,finished_ms});
@@ -17707,7 +17833,12 @@ async function checkPanelJobs(context, origin, locale) {
     const region = page.locator('[data-section="background-jobs"]');
     await panel.locator('.rsi-job-heading').waitFor();
     const heading = region.locator('.rsi-job-heading');
-    assert.equal(await heading.getAttribute('title'),command);
+    await heading.hover();
+    const card = page.locator("#rsi-job-hover");
+    await card.getByText("Validating the package").waitFor();
+    assert.equal(await card.locator("strong").textContent(),command);
+    await page.keyboard.press("Escape");
+    await card.waitFor({state:"hidden"});
     const clock = region.locator('time');
     const elapsed = await clock.textContent();
     await page.waitForFunction(value => document.querySelector('.rsi-job-heading time').textContent !== value,elapsed);
