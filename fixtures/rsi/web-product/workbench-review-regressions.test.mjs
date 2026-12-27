@@ -10144,6 +10144,13 @@ async function checkFenceLayers(context, origin, locale) {
   } finally { await page.close(); }
 }
 
+async function revealStep(page) {
+  for (const action of ['toggle-turn-fold','toggle-step-fold']) {
+    const folded = page.locator('[data-action="'+action+'"][aria-expanded="false"]');
+    if (await folded.isVisible()) await folded.click();
+  }
+}
+
 async function checkToolImages(context, origin, locale) {
   const page = await context.newPage();
   try {
@@ -10175,8 +10182,7 @@ async function checkToolImages(context, origin, locale) {
     const toggle=row=>row.locator(".rsi-tool-result > summary");
     const live=()=>page.evaluate(()=>window.__E2E__.galleries.map(c=>c.isActionValid()));
     const count=()=>page.evaluate(()=>window.__E2E__.rpcLog.length);
-    const fold=page.locator('[data-action="toggle-turn-fold"][aria-expanded="false"]');
-    if (await fold.isVisible()) await fold.click();
+    await revealStep(page);
     await first.waitFor();
     const before=await count();
     if (await page.evaluate(()=>matchMedia("(pointer:coarse)").matches)) {
@@ -12586,7 +12592,7 @@ async function checkBrandSlots(context, origin, locale) {
     });
     assert(await wideLauncher.evaluate(el => el.isConnected && document.activeElement === el));
     await page.keyboard.press('Control+Comma');
-    const settings = page.getByRole('dialog');
+    const settings = page.getByRole('dialog', {name:/^(Settings|设置)$/});
     await settings.waitFor();
     assert.equal(await page.getByRole('dialog', {name:locale === 'en' ? 'Settings' : '设置', exact:true}).count(), 1);
     const close = settings.getByRole('button', {name:locale === 'en' ? 'Close' : '关闭', exact:true});
@@ -13916,13 +13922,7 @@ async function checkToolResults(page, locale) {
       store.setState(s => ({...s,viewMode:'chat', entries:[{...s.entries[10], intentSeq:9,turnId:"inspect-tool"}]}));
     });
     const inspect = details(10).locator('[data-action="inspect-tool"]');
-    async function revealStep() {
-      for (const action of ['toggle-turn-fold','toggle-step-fold']) {
-        const folded = page.locator('[data-action="'+action+'"][aria-expanded="false"]');
-        if (await folded.isVisible()) await folded.click();
-      }
-    }
-    await revealStep();
+    await revealStep(page);
     await inspect.focus();
     await inspect.press('Enter');
     await page.waitForFunction(() => window.__E2E__.controller.store.getSnapshot().viewMode === "trajectory");
@@ -13937,7 +13937,7 @@ async function checkToolResults(page, locale) {
       }]}));
     });
     const shellRow = page.locator('details[data-tool-name="bash"][data-phase="running"]');
-    await revealStep();
+    await revealStep(page);
     const previewCount = () => page.evaluate(() => [...window.__E2E__.streams.values()]
       .filter(s => s.path.includes('/session/job-output/')).length);
     const command = shellRow.locator(':scope > summary');
@@ -13970,7 +13970,7 @@ async function checkToolResults(page, locale) {
         {id:'nested-answer',turnId:'nested-turn',role:'assistant',text:'Both files read.'},
       ]}));
     });
-    await revealStep();
+    await revealStep(page);
     const group = page.locator('[data-action="toggle-subcalls"]');
     await group.waitFor();
     assert.equal(await group.textContent(), zh ? '读取文件 ×2' : 'Read file ×2');
