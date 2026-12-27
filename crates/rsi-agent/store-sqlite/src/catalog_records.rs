@@ -61,12 +61,8 @@ pub(super) const FR_END: &str = "fr;";
 pub(super) const CD_PREFIX: &str = "cd:";
 pub(super) const CD_END: &str = "cd;";
 
-const fn is_zero_u64(value: &u64) -> bool {
-    *value == 0
-}
-
-const fn is_false(value: &bool) -> bool {
-    !*value
+pub(super) fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,19 +102,19 @@ impl<T: AsRef<str>> CatalogCheckpointMeta<T> {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct SessionMeta<T> {
-    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub fs: u64,
-    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub cs: u64,
-    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub lb: u64,
-    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub ls: u64,
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub p: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub t: Option<T>,
-    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub ds: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wd: Option<T>,
@@ -513,7 +509,7 @@ pub(super) struct PendingMessageRecord<'a> {
     pub at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slot: Option<QueueSlot>,
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub o: bool,
 }
 
@@ -832,9 +828,9 @@ impl PurgeOperationRecord {
 pub(super) struct SessionTombstoneRecord {
     pub op: String,
     pub st: String,
-    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub pf: u64,
-    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub pc: u64,
 }
 

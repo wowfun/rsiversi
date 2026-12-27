@@ -6,6 +6,7 @@ mod records;
 
 use std::borrow::Cow;
 
+use super::catalog_records::is_default;
 #[cfg(not(windows))]
 use super::filesystem;
 use super::session_index_pages::{PageBounds, PagedIndexCache};
@@ -45,7 +46,7 @@ pub(super) const MAXIMUM_TAIL_FRAME_BLOB_BYTES: usize = 512 * 1024;
 const MAXIMUM_SEGMENT_RAW_BYTES: usize = MAXIMUM_SESSION_FACT_BYTES + 64 * 1024;
 /// Maximum `.intent` file payload bytes inside `sessions/staging`.
 const MAXIMUM_INTENT_FILE_BYTES: usize = 4096;
-/// Multi-session tail-seal batch size (`LIMIT 4096` per SQLite commit + group-committed sync).
+/// Session tails sealed together per transaction and filesystem sync.
 const SEAL_BATCH_LIMIT: usize = 4096;
 /// Shared newline-delimited staging manifest for multi-session log extensions.
 const BATCH_INTENT_FILE_NAME: &str = "batch.intent";
@@ -62,18 +63,6 @@ const STREAM_FACTS_CONTROL_LRU_BYTES: usize = 4 * 1024 * 1024;
 pub(super) const MODEL_EFFECT_INTENT: u8 = 1;
 pub(super) const MODEL_EFFECT_STARTED: u8 = 2;
 pub(super) const MODEL_EFFECT_SETTLED: u8 = 4;
-
-const fn is_zero_u64(val: &u64) -> bool {
-    *val == 0
-}
-
-const fn is_zero_u32(val: &u32) -> bool {
-    *val == 0
-}
-
-const fn is_false(val: &bool) -> bool {
-    !*val
-}
 
 pub(super) fn model_effect_bit(stage: rsi_agent_session_protocol::LanguageAttemptStage<'_>) -> u8 {
     use rsi_agent_session_protocol::LanguageAttemptStage;
@@ -165,7 +154,7 @@ pub(super) struct IndexedTurn {
     pub terminal_control_seq: Option<u64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub model_effects: BTreeMap<String, u8>,
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub has_spilled_effects: bool,
 }
 
@@ -226,17 +215,17 @@ pub(super) struct IndexedCommandFact {
 /// slices spilled into `session_index_pages` when `page_count > 0`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct SessionIndex {
-    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub page_count: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub page_bounds: Vec<PageBounds>,
-    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub first_turn_ord: u32,
-    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub base_fact_seq: u64,
-    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub base_control_seq: u64,
-    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub spilled_queue_mutations: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub segments: Vec<LogSegmentMeta>,
@@ -1214,7 +1203,7 @@ impl LogRollbackJournal {
         Ok(())
     }
 
-    /// Disarms rollback after SQLite `transaction.commit()` succeeds and removes staged `.intent` markers.
+    /// Disarms rollback and removes staged `.intent` markers after a successful commit.
     pub(super) fn commit(&mut self) {
         self.committed = true;
         if let Some(staging_dir) = &self.staging_dir {
@@ -1914,9 +1903,9 @@ fn prepare_sealed_chunks_in_memory(
     let prev_log_bytes = *log_bytes;
     let mut frames = Vec::with_capacity(chunks.len() + usize::from(prev_log_bytes == 0));
     if *log_bytes == 0 {
-        let frame0 = compress_sealed_frame(&read_header_frame(connection, session_id)?)?;
-        *log_bytes = frame0.len() as u64;
-        frames.push(frame0);
+        let header = compress_sealed_frame(&read_header_frame(connection, session_id)?)?;
+        *log_bytes = header.len() as u64;
+        frames.push(header);
     }
     for chunk in chunks {
         let compressed = compress_sealed_frame(&chunk.raw)?;
@@ -2170,14 +2159,10 @@ pub(super) fn seal_all_open_tails_with_limit(
             }
             out
         };
-        if batch_ids.is_empty() {
+        let Some(last) = batch_ids.last() else {
             break;
-        }
-        after = batch_ids
-            .last()
-            .expect("non-empty batch")
-            .as_str()
-            .to_owned();
+        };
+        last.as_str().clone_into(&mut after);
         let mut journal = LogRollbackJournal::new(root);
         let tx = crate::begin_write(connection)?;
         let mut pending_writes = Vec::with_capacity(batch_ids.len());
@@ -3416,7 +3401,7 @@ pub(super) fn verify_session_log_file(
 }
 
 /// Writes `<sha256>.<generation>.ckpt.zst` as a single checksummed Zstandard frame (or raw when
-/// incompressible), syncing both the file and its shard directory before SQLite publication.
+/// incompressible), syncing both the file and its shard directory before catalog publication.
 pub(super) fn write_checkpoint_file(
     root: &Path,
     session_id: &SessionId,
@@ -3627,6 +3612,7 @@ mod frame_tests {
 
     #[test]
     fn conversation_keeps_authored_step_inputs_and_token_limits() {
+        use rsi_agent_session_protocol::StepOutcome;
         let conversation = FactReadMode::ConversationOnly;
         assert!(conversation.includes(br#"{"type":"step_inputs_prepared","decision":{"messages":[{"kind":"added","message":{}}]}}"#));
         assert!(!conversation.includes(br#"{"type":"step_inputs_prepared","decision":{"messages":[{"kind":"claimed","claim":{}}]}}"#));
@@ -3638,7 +3624,6 @@ mod frame_tests {
             })
             .unwrap()
         };
-        use rsi_agent_session_protocol::StepOutcome;
         let limit = step(StepOutcome::MaxTokens);
         assert!(conversation.includes(&limit));
         assert!(!conversation.includes(&step(StepOutcome::Completed)));

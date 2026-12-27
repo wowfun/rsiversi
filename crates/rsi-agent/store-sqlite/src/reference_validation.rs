@@ -1,5 +1,8 @@
 //! Store-generation coverage proof maintained on demand for reference maintenance.
-use super::*;
+use super::{
+    Arc, AtomicU64, Connection, Mutex, Ordering, Result, SqliteStore, StoreInner, Transaction,
+    reference_index, sql_error,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Stamp {

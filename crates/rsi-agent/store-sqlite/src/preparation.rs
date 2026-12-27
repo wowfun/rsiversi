@@ -1,6 +1,6 @@
 //! Validation proofs and bounded in-use ownership, independent of payload admission.
 
-use super::*;
+use super::{Arc, Result, SESSION_PIN_CAPACITY, SessionId, SqliteStore, StoreError, StoreInner};
 use rsi_agent_store_protocol::SessionValidationLease;
 
 impl StoreInner {

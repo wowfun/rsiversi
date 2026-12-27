@@ -8,7 +8,24 @@ use rsi_agent_session_protocol::{MAXIMUM_QUEUE_MUTATION_RECEIPT_BYTES, QueueOper
 const MAXIMUM_RECEIPT_CONTROL_BYTES: usize = MAXIMUM_QUEUE_MUTATION_RECEIPT_BYTES + 1024;
 
 pub(super) fn count(index: &SessionIndex) -> usize {
-    (index.spilled_queue_mutations as usize).saturating_add(index.queue_mutations.len())
+    usize::try_from(index.spilled_queue_mutations)
+        .unwrap_or(usize::MAX)
+        .saturating_add(index.queue_mutations.len())
+}
+
+#[test]
+fn receipt_count_never_wraps_after_spilling() {
+    let mut index = SessionIndex {
+        spilled_queue_mutations: u64::MAX,
+        ..SessionIndex::default()
+    };
+    index.queue_mutations.insert("last".into(), 1);
+    assert_eq!(count(&index), usize::MAX);
+    index.spilled_queue_mutations = u64::from(u32::MAX) + 1;
+    assert_eq!(
+        count(&index),
+        usize::try_from(u64::from(u32::MAX) + 2).unwrap_or(usize::MAX)
+    );
 }
 
 pub(super) fn receipt_position(index: &SessionIndex, operation: &QueueOperationId) -> Option<u64> {
