@@ -1,13 +1,24 @@
 //! Reject corrupt indexed text while it is still borrowed from `SQLite`.
 
-use rusqlite::{Row, types::ValueRef};
+use rusqlite::{
+    Row,
+    types::{Type, ValueRef},
+};
 
 pub(super) fn borrowed_bytes<'a>(
     row: &'a Row<'_>,
     index: usize,
     limit: usize,
 ) -> rusqlite::Result<&'a [u8]> {
-    let value = row.get_ref(index)?;
+    limited_bytes(row, index, limit, row.get_ref(index)?)
+}
+
+fn limited_bytes<'a>(
+    row: &Row<'_>,
+    index: usize,
+    limit: usize,
+    value: ValueRef<'a>,
+) -> rusqlite::Result<&'a [u8]> {
     let ValueRef::Text(bytes) = value else {
         return Err(rusqlite::Error::InvalidColumnType(
             index,
@@ -34,10 +45,9 @@ pub(super) fn optional_borrowed_bytes<'a>(
     index: usize,
     limit: usize,
 ) -> rusqlite::Result<Option<&'a [u8]>> {
-    if matches!(row.get_ref(index)?, ValueRef::Null) {
-        Ok(None)
-    } else {
-        borrowed_bytes(row, index, limit).map(Some)
+    match row.get_ref(index)? {
+        ValueRef::Null => Ok(None),
+        value => limited_bytes(row, index, limit, value).map(Some),
     }
 }
 
@@ -46,11 +56,12 @@ pub(super) fn borrowed_text<'a>(
     index: usize,
     limit: usize,
 ) -> rusqlite::Result<&'a str> {
-    let value = row.get_ref(index)?;
-    let bytes = borrowed_bytes(row, index, limit)?;
-    std::str::from_utf8(bytes).map_err(|error| {
-        rusqlite::Error::FromSqlConversionFailure(index, value.data_type(), error.into())
-    })
+    decoded_text(index, borrowed_bytes(row, index, limit)?)
+}
+
+fn decoded_text(index: usize, bytes: &[u8]) -> rusqlite::Result<&str> {
+    std::str::from_utf8(bytes)
+        .map_err(|error| rusqlite::Error::FromSqlConversionFailure(index, Type::Text, error.into()))
 }
 
 pub(super) fn bounded_text(row: &Row<'_>, index: usize, limit: usize) -> rusqlite::Result<String> {
@@ -70,16 +81,43 @@ pub(super) fn optional_borrowed_text<'a>(
     index: usize,
     limit: usize,
 ) -> rusqlite::Result<Option<&'a str>> {
-    if matches!(row.get_ref(index)?, ValueRef::Null) {
-        Ok(None)
-    } else {
-        borrowed_text(row, index, limit).map(Some)
-    }
+    optional_borrowed_bytes(row, index, limit)?
+        .map(|bytes| decoded_text(index, bytes))
+        .transpose()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn optional_and_required_text_share_the_borrowed_column_checks() {
+        let connection = rusqlite::Connection::open_in_memory().unwrap();
+        connection
+            .query_row(
+                "SELECT NULL, '树', CAST(x'ff' AS TEXT), x'61', 0",
+                [],
+                |row| {
+                    assert_eq!(optional_borrowed_bytes(row, 0, 0)?, None);
+                    assert_eq!(optional_borrowed_text(row, 0, 0)?, None);
+                    assert!(matches!(
+                        borrowed_text(row, 0, 1),
+                        Err(rusqlite::Error::InvalidColumnType(0, _, Type::Null))
+                    ));
+                    assert_eq!(optional_borrowed_text(row, 1, 3)?, Some("树"));
+                    assert!(optional_borrowed_text(row, 1, 2).is_err());
+                    assert_eq!(optional_borrowed_bytes(row, 2, 1)?, Some(&[0xff][..]));
+                    assert!(matches!(
+                        optional_borrowed_text(row, 2, 1),
+                        Err(rusqlite::Error::FromSqlConversionFailure(2, Type::Text, _))
+                    ));
+                    assert!(optional_borrowed_text(row, 3, 1).is_err());
+                    assert!(optional_borrowed_text(row, 4, 1).is_err());
+                    Ok(())
+                },
+            )
+            .unwrap();
+    }
 
     #[test]
     fn borrowed_boundary_rejects_bytes_types_and_invalid_utf8() {

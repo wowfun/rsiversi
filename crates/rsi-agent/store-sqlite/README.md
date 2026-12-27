@@ -190,8 +190,9 @@ the writer transaction and check the expected sequences before decoding the
 compressed index. Fact-only appends require the Fact sequence. Atomic Agent
 appends also require the control sequence. Creation sets the initial activity
 timestamp from the Header. A single typed decoder checks the compact
-catalog metadata. Readers borrow strings while they are bound to a row
-and own the fields they retain after releasing that row. The Header
+catalog metadata. The reader selects each requested text column once,
+checks its SQLite type and byte bound while borrowed, and decodes UTF-8
+only for a requested string. It owns fields retained beyond that row. The Header
 projection checks the indexed location and path against the decoded Header
 without serializing it again. New log lines copy the admitted body bytes into the Store's existing envelope.
 A normalized input claim retains its compact acceptance reference. Recovered
