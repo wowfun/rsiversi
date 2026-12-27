@@ -34,9 +34,6 @@ export async function publishFileAttachment(
   signal?: AbortSignal,
   progress?: (loaded: number) => void,
 ): Promise<PublishedFileRef> {
-  if (file.size > MAXIMUM_STREAMING_FILE_BYTES) {
-    throw new AttachmentRefused(t("composer.uploadLimit"));
-  }
   const uploadName = sanitizeLeafUploadName(file.name);
   const headers: Record<string, string> = {
     "x-rsi-csrf": "1",

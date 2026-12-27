@@ -688,8 +688,11 @@ with bytes retained by its own document tab may also supply a `DownloadURL`
 with its export name and original bytes.
 Dragging starts no read. A new drag, drop, cancellation, Session switch,
 pane disposal or `pagehide` retires the gesture and its temporary URL.
-External file drops use the regular attachment flow. Browser file publication
-sends the original Blob via same-origin XMLHttpRequest. Browser progress
+External file drops use the regular attachment flow. A file over the
+32 MiB publication limit gets a removable refusal in pick order before
+identity lookup or transfer. The draft retains no bytes for this refusal.
+Browser file publication sends the original Blob via same-origin
+XMLHttpRequest. Browser progress
 updates only the active upload control. Completion and failure update the
 owning draft even after a Session switch. Cancelling an upload does not
 retract a Host publication that already completed.

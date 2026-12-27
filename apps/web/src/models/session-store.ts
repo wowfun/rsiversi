@@ -40,7 +40,7 @@ import {
 } from "./navigation.ts";
 import { createStore, type ReadableStore } from "../kernel/store.ts";
 import { t } from "../kernel/i18n.ts";
-import { AttachmentRefused, publishFileAttachment, type PublishedFileRef } from "../kernel/streaming-upload.ts";
+import { AttachmentRefused, MAXIMUM_STREAMING_FILE_BYTES, publishFileAttachment, type PublishedFileRef } from "../kernel/streaming-upload.ts";
 import {
   assistantEntryId,
   LiveTurnReconciler,
@@ -3414,10 +3414,14 @@ export class WorkbenchController {
     const state = media.getSnapshot();
     const index = retry ? state.files.indexOf(retry) : state.files.length;
     if (index < 0) return null;
+    const name = file.name || "attachment.bin";
+    if (file.size > MAXIMUM_STREAMING_FILE_BYTES) {
+      const error = t("composer.uploadLimit");
+      media.setState({files:state.files.toSpliced(index, retry ? 1 : 0, {name,bytes:file.size,error}), uploading:state.uploading});
+      return null;
+    }
     const abort = new AbortController();
-    const pending: Exclude<DraftFile, PublishedFileRef> = {
-      name:file.name || "attachment.bin", bytes:file.size, source:file, abort,
-    };
+    const pending: Exclude<DraftFile, PublishedFileRef> = {name, bytes:file.size, source:file, abort};
     const onProgress = (bytes: number) => {
       pending.loaded = bytes;
       pending.report?.(bytes);

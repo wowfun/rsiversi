@@ -2990,6 +2990,28 @@ test("child replies isolate drafts and use the original message after a lost ack
   controller.dispose();
 });
 
+test("an oversized file becomes a removable refusal before bootstrap or upload", async t => {
+  const controller = new WorkbenchController({
+    onStatusChange() {}, close() {},
+    bootstrapIdentity() { assert.fail("unexpected identity lookup"); },
+    peekBootstrapIdentity() { assert.fail("unexpected upload preparation"); },
+  });
+  t.after(() => controller.dispose());
+  const media = controller.store.getSnapshot().draft.media;
+  const states = [];
+  media.subscribe(() => states.push(media.getSnapshot()));
+  const file = {name:"large.jpg",type:"image/jpeg",size:32 * 1024 * 1024 + 1};
+  assert.equal(await controller.attachFile(file),null);
+  assert.equal(states.length,1);
+  assert.equal(states[0].uploading,0);
+  const [refusal] = states[0].files;
+  assert.match(refusal.error,/32 MiB/);
+  assert.equal(refusal.name,file.name);
+  assert.equal(refusal.source,undefined);
+  controller.removePendingAttachment(refusal);
+  assert.deepEqual(media.getSnapshot().files,[]);
+});
+
 test("attachment progress stays off the draft store and failed items retain order until resolved", async t => {
   const sent = [], requests = [];
   mockUpload(t, (_, {body}, xhr) => {
