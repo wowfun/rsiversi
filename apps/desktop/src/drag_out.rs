@@ -6,7 +6,11 @@ use tokio::sync::{Semaphore, oneshot};
 
 static STAGING: Semaphore = Semaphore::const_new(64 * 1024 * 1024);
 
-fn stage(name: &str, bytes: &[u8]) -> std::io::Result<tempfile::TempDir> {
+async fn stage(
+    name: &str,
+    response: reqwest::Response,
+    stop: &tokio_util::sync::CancellationToken,
+) -> Result<tempfile::TempDir, String> {
     let mut builder = tempfile::Builder::new();
     builder.prefix("rsi-drag-");
     #[cfg(unix)]
@@ -14,8 +18,11 @@ fn stage(name: &str, bytes: &[u8]) -> std::io::Result<tempfile::TempDir> {
         use std::os::unix::fs::PermissionsExt as _;
         builder.permissions(std::fs::Permissions::from_mode(0o700));
     }
-    let dir = builder.tempdir()?;
-    std::fs::write(dir.path().join(name), bytes)?;
+    let dir = builder.tempdir().map_err(crate::error)?;
+    crate::save::stage(dir.path(), response, stop)
+        .await?
+        .persist_noclobber(dir.path().join(name))
+        .map_err(crate::error)?;
     Ok(dir)
 }
 
@@ -23,17 +30,19 @@ pub(super) async fn start(
     owner: &Bridge,
     view: &Webview,
     name: &str,
-    bytes: &[u8],
+    source: &rsi_desktop_bridge::SessionFile,
 ) -> Result<serde_json::Value, String> {
     let _active = owner.tasks.token();
     if owner.stop.is_cancelled() {
         return Err("Desktop is closing".into());
     }
-    let charge = u32::try_from(bytes.len().max(4096)).expect("bounded file");
+    let response = crate::save::source(owner, view, source).await?;
+    let length = response.content_length().ok_or("Missing file length")?;
+    let charge = u32::try_from(length.max(4096)).map_err(|_| "Native drag staging area is full")?;
     let permit = STAGING
         .try_acquire_many(charge)
         .map_err(|_| "Native drag staging area is full")?;
-    let dir = tokio::task::block_in_place(|| stage(name, bytes)).map_err(crate::error)?;
+    let dir = stage(name, response, &owner.stop).await?;
     let path = dir.path().join(name);
     let (completed, result) = oneshot::channel();
     offer(view, path, completed)?;
@@ -163,9 +172,23 @@ fn offer(_: &Webview, _: PathBuf, _: Completion) -> Result<(), String> {
     Err("File dragging requires Linux or Windows".into())
 }
 
-#[test]
-fn temporary_drag_copy_preserves_bytes_and_is_removed_on_release() {
-    let dir = stage("drag.txt", b"test\0data").unwrap();
+#[tokio::test]
+async fn mid_drag_replacement_keeps_the_private_copy_until_release() {
+    let original = tempfile::tempdir().unwrap();
+    let file = original.path().join("drag.txt");
+    std::fs::write(&file, b"test\0data").unwrap();
+    let response = reqwest::Response::from(tauri::http::Response::new(reqwest::Body::from(
+        std::fs::read(&file).unwrap(),
+    )));
+    let dir = stage(
+        "drag.txt",
+        response,
+        &tokio_util::sync::CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    std::fs::remove_file(&file).unwrap();
+    std::fs::write(&file, b"replacement").unwrap();
     let path = dir.path().join("drag.txt");
     assert_eq!(std::fs::read(&path).unwrap(), b"test\0data");
     #[cfg(unix)]

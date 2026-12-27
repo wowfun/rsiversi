@@ -28,10 +28,16 @@ impl PluginFactory for SessionFilesApiFactory {
             plan.local::<ExecutionResolverContract>()?,
         )
         .map_err(|error| MetaError::Activation(error.to_string()))?;
+        let download = plan
+            .context()
+            .provide_local::<rsi_api_protocol::StreamingDownloadContract>(
+                api.streaming_download(),
+            )?;
         plan.defer(
             "retire Session Files API",
             Box::new(move || {
                 Box::pin(async move {
+                    drop(download);
                     api.close().await;
                     Ok(())
                 })

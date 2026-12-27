@@ -315,7 +315,8 @@ impl Harness {
             },
         )
         .await
-        .unwrap();
+        .unwrap()
+        .with_streaming_download(api.streaming_download());
         let stop = CancellationToken::new();
         let task = tokio::spawn(server.serve(stop.clone()));
         let transport = Arc::new(
@@ -370,6 +371,8 @@ impl Harness {
                 self.origin,
                 match operation {
                     "open" => rsi_session_files::FilesOperation::Open,
+                    "read-lines" => rsi_session_files::FilesOperation::ReadLines,
+                    "read-bytes" => rsi_session_files::FilesOperation::ReadBytes,
                     "read" => rsi_session_files::FilesOperation::Read,
                     "list" => rsi_session_files::FilesOperation::List,
                     "release" => rsi_session_files::FilesOperation::Release,
@@ -1109,4 +1112,155 @@ async fn tree_search_and_reference_completion_recheck_live_grants_before_cache_h
     harness.reads.available.store(true, Ordering::SeqCst);
 
     harness.close().await;
+}
+
+impl Harness {
+    fn download(
+        &self,
+        method: reqwest::Method,
+        device: u8,
+        path: &[u8],
+    ) -> reqwest::RequestBuilder {
+        let scope = self.origin.strip_prefix("http://").unwrap();
+        let cookie = format!("{}={TOKEN}",rsi_api_http::browser_cookie_name(scope));
+        let selector = serde_json::json!({
+            "target":self.target(), "input":{"path":hex::encode(path),"location":{"kind":"local"}}
+        });
+        reqwest::Client::builder()
+            .no_proxy()
+            .timeout(std::time::Duration::from_secs(5))
+            .build()
+            .unwrap()
+            .request(method, format!("{}/api/v2/session-file", self.origin))
+            .query(&[
+                ("device", DeviceId::from_bytes([device; 16]).as_str()),
+                ("file", &selector.to_string()),
+            ])
+            .header("Cookie", cookie)
+    }
+}
+
+#[tokio::test]
+async fn session_file_http_checks_origin_cookie_device_pin_and_one_version_ranges() {
+    let _serial = SERIAL.lock().await;
+    let h = Harness::start().await;
+    let request = |method, device| {
+        h.download(method, device, b"file")
+            .header("sec-fetch-site", "same-origin")
+    };
+    let get = || request(reqwest::Method::GET, 1);
+    for denied in [
+        h.download(reqwest::Method::GET, 1, b"file"),
+        request(reqwest::Method::GET, 2),
+        get().header("origin", "https://other.example"),
+        get().bearer_auth(TOKEN),
+        get().header(
+            "X-Rsi-Expected-Device",
+            DeviceId::from_bytes([2; 16]).as_str(),
+        ),
+    ] {
+        assert_eq!(denied.send().await.unwrap().status(), 401);
+    }
+    assert_eq!(h.reads.calls.load(Ordering::SeqCst), 0);
+    h.reader.gate.store(true, Ordering::SeqCst);
+    let head = request(reqwest::Method::HEAD, 1).send().await.unwrap();
+    assert_eq!(head.status(), 200);
+    assert_eq!(head.headers()["content-length"], "12");
+    let etag = head.headers()["etag"].clone();
+    assert!(head.bytes().await.unwrap().is_empty());
+    assert_eq!(h.reader.entered.available_permits(), 0);
+    h.reader.gate.store(false, Ordering::SeqCst);
+    for (range, expected, start) in [
+        ("bytes=0-4", b"hello".as_slice(), 0),
+        ("bytes=5-6", b"\0\xff".as_slice(), 5),
+        ("bytes=-5", b"world".as_slice(), 7),
+        ("bytes=7-", b"world".as_slice(), 7),
+    ] {
+        let reply = get()
+            .header("range", range)
+            .header("if-range", &etag)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), 206);
+        assert_eq!(
+            reply.headers()["content-range"],
+            format!("bytes {start}-{}/12", start + expected.len() - 1)
+        );
+        assert_eq!(reply.headers()["x-content-type-options"], "nosniff");
+        assert!(reply.bytes().await.unwrap().as_ref() == expected);
+    }
+    let invalid = get().header("range", "bytes=12-").send().await.unwrap();
+    assert_eq!(invalid.status(), 416);
+    assert_eq!(invalid.headers()["content-range"], "bytes */12");
+    std::fs::write(h.temporary.path().join("file"), b"replacement").unwrap();
+    let replaced = get()
+        .header("range", "bytes=3-7")
+        .header("if-range", &etag)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(replaced.status(), 200);
+    assert_ne!(replaced.headers()["etag"], etag);
+    assert_eq!(replaced.bytes().await.unwrap().as_ref(), b"replacement");
+    h.close().await;
+}
+
+#[tokio::test]
+async fn mid_range_device_revocation_cancels_in_flight_native_page() {
+    let _serial = SERIAL.lock().await;
+    let h = Harness::start().await;
+    h.reader.gate.store(true, Ordering::SeqCst);
+    let request = h
+        .download(reqwest::Method::GET, 1, b"file")
+        .header("sec-fetch-site", "same-origin")
+        .header("range", "bytes=3-6");
+    let waiter = tokio::spawn(async move { request.send().await?.bytes().await });
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        h.reader.entered.acquire(),
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .forget();
+    let token = h.reader.cancellation.lock().unwrap().take().unwrap();
+    h.auth.0.cancel();
+    tokio::time::timeout(std::time::Duration::from_secs(3), token.cancelled())
+        .await
+        .unwrap();
+    assert!(waiter.await.unwrap().is_err());
+    h.close().await;
+}
+
+#[tokio::test]
+async fn file_windows_bind_the_exact_host_and_reject_non_text() {
+    let _serial = SERIAL.lock().await;
+    let h = Harness::start().await;
+    let window = |name: &str, range: serde_json::Value| {
+        serde_json::json!({
+            "target": h.target(), "input":{"path":hex::encode(name), "location":{"kind":"local"},"range":range}
+        })
+    };
+    let bytes = window("file", serde_json::json!({"offset":5,"length":2}));
+    let page = h.raw("read-bytes", bytes.clone(), true).await;
+    assert_eq!(page.status(), 200);
+    assert!(page.bytes().await.unwrap().ends_with(b"\0\xff"));
+    let mut other = bytes;
+    other["input"]["location"] = serde_json::json!({"kind":"ssh","target":"remote"});
+    assert!(!h.raw("read-bytes", other, true).await.status().is_success());
+    assert!(
+        !h.raw("read-lines", window("file", serde_json::json!({})), true)
+            .await
+            .status()
+            .is_success()
+    );
+    let mut body = "x".repeat(MAXIMUM_FILE_PAGE_BYTES - 2);
+    body.push_str("\nβeta\nlast\n");
+    std::fs::write(h.temporary.path().join("SKILL.md"), body).unwrap();
+    let lines = window("SKILL.md", serde_json::json!({"offset":2,"limit":1}));
+    let page = h.raw("read-lines", lines, true).await;
+    assert_eq!(page.status(), 200);
+    assert!(page.bytes().await.unwrap().ends_with("βeta".as_bytes()));
+    h.close().await;
 }

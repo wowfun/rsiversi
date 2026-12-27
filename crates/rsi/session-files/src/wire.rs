@@ -30,6 +30,10 @@ pub enum FilesOperation {
     Document,
     /// Read the original bytes of a workspace file for a viewer.
     WorkspaceBody,
+    /// Read UTF-8 lines from one Session file.
+    ReadLines,
+    /// Read bytes from one Session file.
+    ReadBytes,
     /// Page filtered workspace directory entries.
     Tree,
     /// Stream workspace text files for bounded matches.
@@ -60,6 +64,8 @@ impl FilesOperation {
             Self::WorkspaceImage => ("workspace-image", 1),
             Self::Document => ("document", 3),
             Self::WorkspaceBody => ("workspace-body", 2),
+            Self::ReadLines => ("read-lines", 1),
+            Self::ReadBytes => ("read-bytes", 1),
             Self::Tree => ("tree", 1),
             Self::Search => ("search", 1),
             Self::CompleteReference => ("complete-reference", 2),
@@ -93,8 +99,8 @@ impl FilesOperation {
                 Self::Image | Self::WorkspaceImage => {
                     rsi_files_protocol::MAXIMUM_FILE_BODY_BYTES + 1024
                 }
-                Self::Document => crate::MAXIMUM_DOCUMENT_BYTES + 1024,
-                Self::WorkspaceBody => crate::MAXIMUM_PREVIEW_BYTES + 1024,
+                Self::Document | Self::ReadLines => crate::MAXIMUM_DOCUMENT_BYTES + 1024,
+                Self::WorkspaceBody | Self::ReadBytes => crate::MAXIMUM_PREVIEW_BYTES + 1024,
                 Self::CompleteReference
                 | Self::Create
                 | Self::Write
@@ -222,7 +228,8 @@ pub(super) struct CompleteReference {
 }
 impl Input for CompleteReference {
     fn validate(&self) -> rsi_files_protocol::Result<()> {
-        if self.query.len() > crate::MAXIMUM_REFERENCE_QUERY_BYTES || self.query.contains('\0')
+        if self.query.len() > crate::MAXIMUM_REFERENCE_QUERY_BYTES
+            || self.query.contains('\0')
             || self.search.as_ref().is_some_and(|options| {
                 options.excluded_paths.len() > 128
                     || options.excluded_paths.iter().any(|path| {

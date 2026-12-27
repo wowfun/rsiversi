@@ -292,3 +292,22 @@ changes, so the caller must inspect the tree before retrying.
   Queue overflow signals
   a refresh through the same channel as changes. A change batch that would
   exceed the response bound also reports a required refresh.
+
+## Reading one file
+
+`files/read-lines/1` and `files/read-bytes/1` are authenticated Data reads.
+Both take `{target,input:{path,location,range?}}` where path is the same
+hexadecimal relative path as open, and location is the exact local or SSH
+location of the Session. They require a [Session](../session/README.md)
+read grant for that one file. No client file handle or host pathname can
+redirect a grant. A line range uses a one-based offset and a line limit.
+A byte range uses a zero-based offset and byte length. Omission requests the
+bounded complete document or preview, including its final newline. Windows
+use raw binary frames with offset, total byte length, EOF and version metadata.
+Text rejects NUL and invalid UTF-8. An offset beyond EOF yields an empty page.
+
+The [HTTP download route](../../rsi-api/http/README.md) receives the same
+target and input, without a range object. The server retains one opened file
+and the Session and Execution leases, rechecks its version on every page and
+releases its token on completion, disconnect, revocation or shutdown. No
+download ticket, copy or path is persisted by the service.

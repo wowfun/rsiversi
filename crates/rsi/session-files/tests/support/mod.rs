@@ -92,6 +92,7 @@ fn target() -> SessionId {
 }
 fn file(kind: FileKind) -> OpenedFile {
     OpenedFile {
+        version: None,
         executable: false,
         path: RelativePath::new(b"sub").unwrap(),
         token: 0_u128.into(),

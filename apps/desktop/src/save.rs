@@ -198,59 +198,149 @@ async fn await_selection<T>(
     }
 }
 
-#[derive(Default)]
-pub(super) struct SaveAs(Mutex<Option<(String, PathBuf)>>);
+pub(super) async fn source(
+    owner: &crate::native_bridge::Bridge,
+    view: &tauri::Webview,
+    source: &rsi_desktop_bridge::SessionFile,
+) -> Result<reqwest::Response, String> {
+    static CLIENT: std::sync::LazyLock<Result<reqwest::Client, reqwest::Error>> =
+        std::sync::LazyLock::new(|| {
+            reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .read_timeout(std::time::Duration::from_secs(60))
+                .build()
+        });
+    let client = CLIENT.as_ref().map_err(crate::error)?;
+    let mut url = owner
+        .origin
+        .join("/api/v2/session-file")
+        .map_err(crate::error)?;
+    let cookie_name = rsi_api_http::browser_cookie_name(url.authority());
+    // Tauri's cookie API is synchronous and can block on the UI thread.
+    let cookies =
+        tokio::task::block_in_place(|| view.cookies_for_url(url.clone())).map_err(crate::error)?;
+    let cookie = cookies
+        .into_iter()
+        .find(|cookie| cookie.name() == cookie_name)
+        .ok_or("The main window is no longer connected")?;
+    let file = serde_json::json!({
+        "target": source.target,
+        "input": {"location": source.location, "path": source.path}
+    });
+    url.query_pairs_mut()
+        .append_pair("device", source.device.as_str())
+        .append_pair("file", &file.to_string());
+    let request = client
+        .get(url)
+        .header("Origin", owner.origin.origin().ascii_serialization())
+        .header("Sec-Fetch-Site", "same-origin")
+        .header("Cookie", format!("{cookie_name}={}", cookie.value()));
+    let response = tokio::select! {
+        biased;
+        () = owner.stop.cancelled() => return Err("Desktop is closing".into()),
+        response = request.send() => response.map_err(|error| crate::error(error.without_url()))?,
+    };
+    if response.status() != reqwest::StatusCode::OK {
+        return Err(format!("Session file unavailable ({})", response.status()));
+    }
+    Ok(response)
+}
 
-impl SaveAs {
-    pub async fn pick(
-        &self,
-        app: &tauri::AppHandle,
-        name: &str,
-        stop: &CancellationToken,
-    ) -> Result<serde_json::Value, String> {
-        let Some(path) = choose(app.clone(), "Save As", name, stop).await? else {
-            return Ok(serde_json::Value::Null);
+pub(super) async fn stage(
+    directory: &std::path::Path,
+    mut response: reqwest::Response,
+    stop: &CancellationToken,
+) -> Result<tempfile::NamedTempFile, String> {
+    use tokio::io::AsyncWriteExt as _;
+    let temp = tempfile::NamedTempFile::new_in(directory).map_err(crate::error)?;
+    let (handle, path) = temp.into_parts();
+    let mut writer = tokio::fs::File::from_std(handle);
+    // The HTTP driver rejects an incomplete Content-Length before EOF.
+    loop {
+        let chunk = tokio::select! {
+            biased;
+            () = stop.cancelled() => return Err("Desktop is closing".into()),
+            chunk = response.chunk() => chunk.map_err(|error| crate::error(error.without_url()))?,
         };
-        let mut random = [0u8; 32];
-        getrandom::fill(&mut random).map_err(crate::error)?;
-        let token = hex::encode(random);
-        *self.0.lock().expect("file selection") = Some((token.clone(), path));
-        Ok(serde_json::Value::String(token))
+        let Some(chunk) = chunk else {
+            break;
+        };
+        writer.write_all(&chunk).await.map_err(crate::error)?;
     }
+    writer.flush().await.map_err(crate::error)?;
+    Ok(tempfile::NamedTempFile::from_parts(
+        writer.into_std().await,
+        path,
+    ))
+}
 
-    pub fn take(&self, token: &str) -> Result<PathBuf, String> {
-        self.0
-            .lock()
-            .expect("file selection")
-            .take_if(|(current, _)| current == token)
-            .map(|(_, path)| path)
-            .ok_or_else(|| "No matching Save As selection".into())
+pub(super) async fn save_file(
+    owner: &crate::native_bridge::Bridge,
+    view: &tauri::Webview,
+    name: &str,
+    mode: rsi_desktop_bridge::FileSaveMode,
+    file: &rsi_desktop_bridge::SessionFile,
+) -> Result<serde_json::Value, String> {
+    use rsi_desktop_bridge::FileSaveMode;
+    let _active = owner.tasks.token();
+    let app = view.app_handle();
+    let destination = match mode {
+        FileSaveMode::SaveAs => choose(app.clone(), "Save As", name, &owner.stop).await?,
+        FileSaveMode::Download => {
+            let directory = app.path().download_dir();
+            #[cfg(target_os = "linux")]
+            let directory =
+                directory.or_else(|_| app.path().home_dir().map(|home| home.join("Downloads")));
+            Some(directory.map_err(crate::error)?.join(name))
+        }
+    };
+    publish(destination, mode, source(owner, view, file), &owner.stop).await
+}
+
+async fn publish(
+    destination: Option<PathBuf>,
+    mode: rsi_desktop_bridge::FileSaveMode,
+    source: impl Future<Output = Result<reqwest::Response, String>>,
+    stop: &CancellationToken,
+) -> Result<serde_json::Value, String> {
+    use rsi_desktop_bridge::FileSaveMode;
+    let Some(path) = destination else {
+        return Ok(serde_json::json!({"status":"cancelled","path":null}));
+    };
+    let directory = path
+        .parent()
+        .ok_or("A save destination requires a directory")?;
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("Invalid destination name")?;
+    if matches!(mode, FileSaveMode::Download) {
+        tokio::fs::create_dir_all(directory)
+            .await
+            .map_err(crate::error)?;
     }
+    let file = stage(directory, source.await?, stop).await?;
+    let path = match mode {
+        FileSaveMode::SaveAs => tokio::task::spawn_blocking(move || {
+            file.as_file().sync_data()?;
+            file.persist(&path)?;
+            Ok::<_, std::io::Error>(path)
+        })
+        .await
+        .map_err(crate::error)?
+        .map_err(crate::error)?,
+        FileSaveMode::Download => download(directory, name, file).map_err(crate::error)?,
+    };
+    Ok(serde_json::json!({"status":"saved","path":path.to_string_lossy()}))
 }
 
-fn stage(directory: &std::path::Path, bytes: &[u8]) -> std::io::Result<tempfile::NamedTempFile> {
-    use std::io::Write as _;
-    let mut file = tempfile::NamedTempFile::new_in(directory)?;
-    file.write_all(bytes)?;
-    Ok(file)
-}
-
-pub(super) fn replace(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
-    let file = stage(parent, bytes)?;
-    file.as_file().sync_data()?;
-    file.persist(path)?;
-    Ok(())
-}
-
-pub(super) fn download(
+fn download(
     directory: &std::path::Path,
     name: &str,
-    bytes: &[u8],
-) -> std::io::Result<()> {
+    mut file: tempfile::NamedTempFile,
+) -> std::io::Result<PathBuf> {
     use std::path::Path;
-    std::fs::create_dir_all(directory)?;
-    let mut file = stage(directory, bytes)?;
     let source = Path::new(name);
     let stem = source.file_stem().and_then(|s| s.to_str()).unwrap_or(name);
     let extension = &name[stem.len()..];
@@ -258,7 +348,7 @@ pub(super) fn download(
     let mut n = 1u64;
     loop {
         match file.persist_noclobber(&path) {
-            Ok(_) => return Ok(()),
+            Ok(_) => return Ok(path),
             Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
                 file = error.file;
                 path.set_file_name(format!("{stem} ({n}){extension}"));
@@ -273,13 +363,100 @@ pub(super) fn download(
 mod tests {
     use super::*;
 
-    #[test]
-    fn downloads_keep_collisions_and_save_as_replaces_only_a_consumed_selection() {
+    use rsi_desktop_bridge::FileSaveMode;
+    use std::future::ready;
+
+    fn contents(bytes: &'static [u8]) -> impl Future<Output = Result<reqwest::Response, String>> {
+        ready(Ok(reqwest::Response::from(tauri::http::Response::new(
+            reqwest::Body::from(bytes),
+        ))))
+    }
+
+    #[tokio::test]
+    async fn truncated_http_stream_cannot_replace_a_chosen_destination() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!(
+            "http://{}/api/v2/session-file",
+            listener.local_addr().unwrap()
+        );
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0; 1024];
+            assert!(socket.read(&mut request).await.unwrap() > 0);
+            socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\nConnection: close\r\n\r\npartial",
+                )
+                .await
+                .unwrap();
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("export.txt");
+        std::fs::write(&path, b"untouched").unwrap();
+        let request = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(url);
+        let response = request.send().await.unwrap();
+        assert!(
+            publish(
+                Some(path.clone()),
+                FileSaveMode::SaveAs,
+                ready(Ok(response)),
+                &CancellationToken::new()
+            )
+            .await
+            .is_err()
+        );
+        server.await.unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"untouched");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn cancelled_save_as_does_not_open_the_source() {
+        let result = publish(
+            None,
+            FileSaveMode::SaveAs,
+            async { panic!("cancelled chooser read the file") },
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            result,
+            serde_json::json!({"status":"cancelled","path":null})
+        );
+    }
+
+    #[tokio::test]
+    async fn downloads_keep_collisions_and_save_as_replaces_only_the_chosen_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("说明.txt");
+        let stop = CancellationToken::new();
         std::fs::write(&path, b"original").unwrap();
-        download(dir.path(), "说明.txt", b"first").unwrap();
-        download(dir.path(), "说明.txt", b"").unwrap();
+        let first = publish(
+            Some(path.clone()),
+            FileSaveMode::Download,
+            contents(b"first"),
+            &stop,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            first,
+            serde_json::json!({"status":"saved","path":dir.path().join("说明 (1).txt")})
+        );
+        publish(
+            Some(path.clone()),
+            FileSaveMode::Download,
+            contents(b""),
+            &stop,
+        )
+        .await
+        .unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"original");
         assert_eq!(
             std::fs::read(dir.path().join("说明 (1).txt")).unwrap(),
@@ -291,22 +468,46 @@ mod tests {
                 .len(),
             0
         );
-        let selected = SaveAs(Mutex::new(Some(("current".into(), path.clone()))));
-        assert!(selected.take("stale").is_err());
-        replace(&selected.take("current").unwrap(), b"updated").unwrap();
-        assert!(selected.take("current").is_err());
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        assert!(
+            publish(
+                Some(path.clone()),
+                FileSaveMode::SaveAs,
+                contents(b"cancelled"),
+                &cancelled
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"original");
+        publish(
+            Some(path.clone()),
+            FileSaveMode::SaveAs,
+            contents(b"updated"),
+            &stop,
+        )
+        .await
+        .unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"updated");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 3);
     }
 
     #[cfg(unix)]
-    #[test]
-    fn download_reserves_a_distinct_name_when_destination_is_a_link() {
+    #[tokio::test]
+    async fn download_reserves_a_distinct_name_when_destination_is_a_link() {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("target");
         std::fs::write(&target, b"original").unwrap();
         std::os::unix::fs::symlink(&target, dir.path().join(".env")).unwrap();
-        download(dir.path(), ".env", b"copy").unwrap();
+        publish(
+            Some(dir.path().join(".env")),
+            FileSaveMode::Download,
+            contents(b"copy"),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
         assert_eq!(std::fs::read(target).unwrap(), b"original");
         assert_eq!(std::fs::read(dir.path().join(".env (1)")).unwrap(), b"copy");
     }

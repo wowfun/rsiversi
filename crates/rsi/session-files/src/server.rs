@@ -1,4 +1,5 @@
 mod display_read;
+mod file_read;
 mod ignore_rules;
 mod local;
 mod mutations;
@@ -41,6 +42,7 @@ const SCRATCH_BYTES: usize =
     4 * rsi_agent_session_protocol::MAXIMUM_SESSION_HEADER_BYTES + 4 * wire::MAXIMUM_RESPONSE_BYTES;
 #[derive(Debug)]
 struct Services {
+    retiring: CancellationToken,
     reads: Arc<dyn SessionReads>,
     resolver: Arc<dyn ExecutionResolver>,
     owners: Arc<FileOwners>,
@@ -313,9 +315,7 @@ fn finite<I: FiniteRead>(services: &Arc<Services>) -> Arc<dyn ApiHandler> {
 /// Owns Files API registrations, without owning Session or native reader state.
 #[derive(Debug)]
 pub struct SessionFilesApi {
-    owners: Arc<FileOwners>,
-    reference_cache: Arc<ReferenceIndexCache>,
-    watch_hub: Arc<WatchHub>,
+    services: Arc<Services>,
     registrations: Vec<ApiRegistration>,
 }
 
@@ -545,6 +545,7 @@ impl SessionFilesApi {
         resolver: Arc<dyn ExecutionResolver>,
     ) -> rsi_api_protocol::Result<Self> {
         let services = Arc::new(Services {
+            retiring: CancellationToken::new(),
             reads,
             resolver,
             owners: Arc::new(FileOwners::default()),
@@ -556,9 +557,6 @@ impl SessionFilesApi {
                 rsi_api_protocol::MAXIMUM_API_BYTES,
             )),
         });
-        let owners = services.owners.clone();
-        let reference_cache = services.reference_cache.clone();
-        let watch_hub = services.watch_hub.clone();
         let handlers = [
             (FilesOperation::Open, finite::<wire::Open>(&services)),
             (FilesOperation::Read, finite::<wire::Read>(&services)),
@@ -624,25 +622,38 @@ impl SessionFilesApi {
                 FilesOperation::Watch,
                 Arc::new(WatchHandler(services.clone())) as Arc<dyn ApiHandler>,
             ),
-            (FilesOperation::Release, release(owners.clone())),
+            (
+                FilesOperation::ReadLines,
+                Arc::new(file_read::PageHandler(services.clone(), true)),
+            ),
+            (
+                FilesOperation::ReadBytes,
+                Arc::new(file_read::PageHandler(services.clone(), false)),
+            ),
+            (FilesOperation::Release, release(services.owners.clone())),
         ];
         let mut registrations = Vec::with_capacity(handlers.len());
         for (operation, handler) in handlers {
             registrations.push(registrar.register(operation.spec(), handler)?);
         }
         Ok(Self {
-            owners,
-            reference_cache,
-            watch_hub,
+            services,
             registrations,
         })
     }
+
+    /// Opens an authenticated response under this Session Files generation.
+    pub fn streaming_download(&self) -> Arc<dyn rsi_api_protocol::StreamingDownloadHandler> {
+        self.services.clone()
+    }
+
     /// Retire admission and cancel all finite readers before dependencies retire.
     pub async fn close(self) {
+        self.services.retiring.cancel();
         futures_util::future::join_all(self.registrations.into_iter().map(ApiRegistration::close))
             .await;
-        self.owners.clear();
-        self.reference_cache.clear();
-        self.watch_hub.clear();
+        self.services.owners.clear();
+        self.services.reference_cache.clear();
+        self.services.watch_hub.clear();
     }
 }
