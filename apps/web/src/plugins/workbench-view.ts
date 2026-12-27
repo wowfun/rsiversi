@@ -3641,7 +3641,10 @@ export function mountWorkbenchApp(
       dispose() {
         if (row.restoreMasks) {
           userTextRenderer.conceal(el);
-          if (controller.store.getSnapshot().viewMode === "trajectory") userTextRenderer.forget(entry);
+          if (controller.store.getSnapshot().viewMode === "trajectory" &&
+              (!trajectoryQuery || trajectoryModCache!.matchesTrajectory(entry,trajectoryQuery))) {
+            userTextRenderer.forget(entry);
+          }
         }
         releaseMessage(row);
         removeReasoning(row);

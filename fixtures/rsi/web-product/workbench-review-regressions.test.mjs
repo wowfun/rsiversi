@@ -15179,6 +15179,7 @@ https://operator:${password}@example.invalid  `;
   assert(await filter.isHidden());
   assert(await article.isVisible());
   assert(await controls.first().isVisible());
+  assert.equal(await controls.first().getAttribute('aria-pressed'), 'true');
   await choices.getByRole('tab').last().click();
   assert.equal(await filter.inputValue(), '');
   await choices.getByRole('tab').first().click();
