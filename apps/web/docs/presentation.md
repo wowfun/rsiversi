@@ -2312,7 +2312,8 @@ model selector, configured provider rows and a full-width dashed add action.
 The Auxiliary models card follows the provider list and uses the same model
 catalog. Use a 22px heading line, 12px/18px guidance and 10px between
 sections. Keep both selector labels visible. Route options stay mounted
-across saves. Loading effort choices
+across saves. Unrelated setup updates leave the selected reasoning level and
+its options mounted. Loading effort choices
 for another route preserves a provider draft and its focus. Its default
 follows the primary conversation model. The Installed
 pages for Session titles, Auto review, Timeline reports and Translation each

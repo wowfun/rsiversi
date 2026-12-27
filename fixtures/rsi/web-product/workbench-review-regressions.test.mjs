@@ -9182,6 +9182,12 @@ async function checkAuxiliaryModels(context, origin, locale) {
     await effort.selectOption("low");
     await settled();
     assert(await choice.evaluate(option=>option.isConnected), "saving effort retains model options");
+    assert(await effort.evaluate(select => {
+      const { setup } = window.__E2E__.controller;
+      const selected = select.selectedOptions[0];
+      setup.store.setState(s => ({...s,receipts:[...s.receipts]}));
+      return selected === select.selectedOptions[0];
+    }), "unrelated provider receipts retain the selected effort option");
     const route={model:"vendor/chat:v1",deployment:"lab"};
     assert.deepEqual((await writes()).map(c=>c.value),[{model:route},{model:route,reasoning_effort:"low"}]);
     await model.selectOption("lab/vendor / chat:v1");

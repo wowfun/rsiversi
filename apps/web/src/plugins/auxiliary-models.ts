@@ -210,7 +210,8 @@ export function mountAuxiliaryModels(panel: HTMLElement, {mux, setup}: Pick<Work
     }
     if (next.configuredModels !== catalog.configuredModels || next.modelDisplayNames !== catalog.modelDisplayNames ||
         next.defaultModel !== catalog.defaultModel || next.allowed !== catalog.allowed ||
-        (next.latestDescription && modelRouteKey(next.latestDescription.model) === previewKey)) show();
+        (next.latestDescription !== catalog.latestDescription && next.latestDescription &&
+          modelRouteKey(next.latestDescription.model) === previewKey)) show();
     else catalog = next;
   });
   void load();
