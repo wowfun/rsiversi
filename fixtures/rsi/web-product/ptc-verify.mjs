@@ -1,6 +1,6 @@
 import { paired } from './paired-env.mjs';
 import assert from 'node:assert/strict';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium, firefox } from 'playwright';
 import { startService, waitUntil } from './service.mjs';
@@ -11,6 +11,7 @@ import {
   createWorkspaceSession,
   launchBrowserOptions,
   readSessionHistory,
+  rsiApi, protocols,
   waitForWorkbench,
   submitSessionPrompt,
 } from './workbench-browser.mjs';
@@ -38,7 +39,13 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
       report: folder,
       localWeb: true,
       foregroundHost: true,
-      configure: configureProgram,
+      async configure(input) {
+        await configureProgram(input);
+        const file = join(input.config,"settings.json");
+        const settings = JSON.parse(await readFile(file,"utf8"));
+        settings["rsi.agent"].require_approval = true;
+        await writeFile(file,JSON.stringify(settings));
+      },
     });
     browser = await engine.launch(launchBrowserOptions());
     const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1440, height: 900 } });
@@ -80,6 +87,21 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     await page.reload();
     await waitForWorkbench(page);
     await openWorkspaceSession(page, workspace, sessionId);
+    const card = page.locator('.rsi-interaction-card[data-approval-id]');
+    await approval.click();
+    const nested = card.filter({hasText: /"path":\s*"ptc.txt"/});
+    await nested.waitFor();
+    const id = await nested.getAttribute('data-approval-id');
+    const answer = (owner, id) => rsiApi(page, protocols.session, 'session', 'answer-approval', 1, 'mutation',
+      {target:sessionId,input:{owner,id,decision:'allow_once'}});
+    const wrongOwner = await answer('foreign-session',id);
+    assert(wrongOwner.status >= 400 && wrongOwner.status < 500, wrongOwner.rawText);
+    const wrongId = await answer(sessionId,'foreign-approval');
+    assert.equal(wrongId.status,200,wrongId.rawText);
+    assert.equal(wrongId.body.body,false);
+    assert.equal((await facts()).filter(event => event.type === 'tool_result').length,0);
+    await page.screenshot({path:join(folder,'read-approval.png')});
+    await nested.locator('[data-action="approve-tool"]').click();
     await settled(0, 'completed');
     await verifyResult();
     await service.restart();
@@ -123,7 +145,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     assert.equal(await completedReads(), 2, 'cancelled turn never reruns settled calls');
     assert.deepEqual(await nativePrograms(service), [], 'no Node process after reopen');
     assert.deepEqual(errors, []);
-    results.push({scope:'ptc',browser:name,version:browser.version(),pid,restoredTotal:42, completedReads:2, cancelled:true, ok:true});
+    results.push({scope:'ptc',browser:name,version:browser.version(),pid,restoredTotal:42, wrongOwner:wrongOwner.status, wrongId:wrongId.body.body, completedReads:2, cancelled:true, ok:true});
   } catch (error) {
     await recordTaskFailure(page, folder, { error: String(error), errors });
     throw error;
