@@ -35,13 +35,14 @@ impl ExecutionBackend for Backend {
         &self,
         request: ProcessRequest,
         environment: Vec<(OsString, OsString)>,
+        extra_workspaces: Vec<std::path::PathBuf>,
     ) -> Result<BackendPlan> {
         assert_eq!(request.program, self.program.program);
         assert_eq!(environment, self.program.environment);
         self.prepared.fetch_add(1, Ordering::SeqCst);
         let plan = self
             .sandbox
-            .confine(request)
+            .confine_workspace(request, extra_workspaces)
             .await
             .map_err(|e| ProcessError::InvalidInput(e.to_string()))?;
         Ok(BackendPlan::native(plan, environment))

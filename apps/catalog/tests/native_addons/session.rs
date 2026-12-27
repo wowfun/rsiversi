@@ -217,6 +217,7 @@ impl Sandbox for Gate {
             arguments: request.arguments.into_iter().map(Into::into).collect(),
             cwd: request.cwd,
             stamp: rsi_sandbox::EnforcementStamp {
+                extra_workspaces: vec![],
                 requested: request.mode,
                 backend: rsi_sandbox::SandboxBackend::Unconfined,
                 workspace: request.workspace,

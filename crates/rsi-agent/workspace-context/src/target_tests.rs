@@ -123,6 +123,7 @@ impl ExecutionBackend for Backend {
         &self,
         _: ProcessRequest,
         _: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+        _: Vec<std::path::PathBuf>,
     ) -> PResult<BackendPlan> {
         panic!("ordinary confinement hides host scratch")
     }
@@ -137,6 +138,7 @@ impl ExecutionBackend for Backend {
         Ok(BackendPlan::new(
             (),
             EnforcementStamp {
+                extra_workspaces: vec![],
                 requested: request.mode,
                 backend: SandboxBackend::Bubblewrap {
                     sha256: "a".repeat(64),

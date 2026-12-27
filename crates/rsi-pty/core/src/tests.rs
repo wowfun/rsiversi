@@ -1045,6 +1045,7 @@ fn spawn_spec() -> PtyProcessSpec {
                 arguments: vec![],
                 cwd: "/workspace".into(),
                 stamp: rsi_sandbox::EnforcementStamp {
+                    extra_workspaces: vec![],
                     requested: rsi_sandbox::SandboxMode::ReadOnly,
                     backend: rsi_sandbox::SandboxBackend::Bubblewrap {
                         sha256: "a".repeat(64),
@@ -1391,6 +1392,7 @@ async fn cancelled_create_waiter_does_not_release_the_inflight_child_during_reti
 }
 
 mod execution;
+mod osc;
 
 #[tokio::test]
 async fn admitted_creation_panic_is_unknown_and_releases_capacity_without_replay() {

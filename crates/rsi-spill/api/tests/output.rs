@@ -146,6 +146,7 @@ async fn local_capture(
                     arguments: Vec::new(),
                     cwd: path.into(),
                     stamp: EnforcementStamp {
+                        extra_workspaces: vec![],
                         requested: SandboxMode::DangerFullAccess,
                         backend: SandboxBackend::Unconfined,
                         workspace: path.into(),

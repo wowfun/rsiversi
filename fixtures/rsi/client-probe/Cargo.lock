@@ -1491,6 +1491,7 @@ dependencies = [
  "rsi-agent-composition-protocol",
  "rsi-agent-session-protocol",
  "rsi-agent-turn-protocol",
+ "rsi-counters",
  "rsi-meta",
  "rsi-tools-protocol",
  "serde",
@@ -1508,13 +1509,14 @@ dependencies = [
  "jsonschema",
  "rsi-ai-protocol",
  "rsi-approval-protocol",
+ "rsi-counters",
  "rsi-execution-protocol",
  "rsi-media-protocol",
  "rsi-meta-contract",
  "rsi-sandbox",
  "rsi-tools-protocol",
  "rsi-workspace-path",
- "schemars 1.2.2",
+ "rsi-workspace-protocol",
  "serde",
  "serde_json",
  "sha2",
@@ -1574,7 +1576,6 @@ dependencies = [
  "rsi-media-protocol",
  "rsi-meta-contract",
  "rsi-tools-protocol",
- "schemars 1.2.2",
  "serde",
  "serde_json",
  "sha2",
@@ -1585,10 +1586,6 @@ dependencies = [
 [[package]]
 name = "rsi-api-contract-build"
 version = "0.0.1"
-dependencies = [
- "serde",
- "serde_json",
-]
 
 [[package]]
 name = "rsi-api-protocol"
@@ -1601,9 +1598,9 @@ dependencies = [
  "getrandom 0.3.4",
  "hex",
  "rsi-api-contract-build",
+ "rsi-counters",
  "rsi-credentials-protocol",
  "rsi-meta-contract",
- "schemars 1.2.2",
  "serde",
  "serde_json",
  "thiserror",
@@ -1636,7 +1633,6 @@ dependencies = [
  "rsi-meta",
  "rsi-meta-contract",
  "rsi-workspace-path",
- "schemars 1.2.2",
  "serde",
  "serde_json",
  "thiserror",
@@ -1710,11 +1706,14 @@ dependencies = [
  "rsi-media-protocol",
  "rsi-spill",
  "rsi-tools-protocol",
- "schemars 1.2.2",
  "serde",
  "serde_json",
  "thiserror",
 ]
+
+[[package]]
+name = "rsi-counters"
+version = "0.0.1"
 
 [[package]]
 name = "rsi-credentials-protocol"
@@ -1722,7 +1721,6 @@ version = "0.0.1"
 dependencies = [
  "async-trait",
  "rsi-meta-contract",
- "schemars 1.2.2",
  "serde",
  "thiserror",
  "zeroize",
@@ -1750,7 +1748,6 @@ version = "0.0.1"
 dependencies = [
  "rsi-api-protocol",
  "rsi-workspace-path",
- "schemars 1.2.2",
  "serde",
  "thiserror",
 ]
@@ -1772,6 +1769,7 @@ dependencies = [
  "async-trait",
  "hex",
  "rsi-api-protocol",
+ "rsi-files-native-fs",
  "rsi-meta-contract",
  "rsi-workspace-path",
  "serde",
@@ -1803,11 +1801,19 @@ version = "0.0.1"
 dependencies = [
  "async-trait",
  "hex",
+ "rsi-host-paths",
  "rsi-meta",
  "rsi-meta-profile",
  "sha2",
  "thiserror",
  "tokio",
+]
+
+[[package]]
+name = "rsi-host-paths"
+version = "0.0.1"
+dependencies = [
+ "thiserror",
 ]
 
 [[package]]
@@ -1832,7 +1838,6 @@ dependencies = [
  "bytes",
  "rsi-api-protocol",
  "rsi-meta-contract",
- "schemars 1.2.2",
  "serde",
  "thiserror",
 ]
@@ -1940,7 +1945,7 @@ dependencies = [
  "async-trait",
  "rsi-meta-contract",
  "rsi-workspace-path",
- "schemars 1.2.2",
+ "rustix",
  "serde",
  "thiserror",
 ]
@@ -1958,8 +1963,8 @@ dependencies = [
  "image",
  "quick-xml",
  "rsi-agent-session-protocol",
- "rsi-api-contract-build",
  "rsi-api-protocol",
+ "rsi-counters",
  "rsi-execution",
  "rsi-files-native-fs",
  "rsi-files-protocol",
@@ -1991,6 +1996,7 @@ dependencies = [
  "rsi-approval-protocol",
  "rsi-conversation",
  "rsi-execution",
+ "rsi-files-protocol",
  "rsi-goal",
  "rsi-jobs",
  "rsi-media-protocol",
@@ -2017,7 +2023,6 @@ dependencies = [
  "hex",
  "rsi-api-protocol",
  "rsi-meta-contract",
- "schemars 1.2.2",
  "serde",
  "sha2",
  "thiserror",
@@ -2038,7 +2043,6 @@ dependencies = [
  "rsi-sandbox",
  "rsi-spill",
  "rsi-workspace-path",
- "schemars 1.2.2",
  "serde",
  "serde_json",
  "sha2",
@@ -2106,7 +2110,6 @@ dependencies = [
  "rsi-execution-protocol",
  "rsi-meta",
  "rsi-workspace-path",
- "schemars 1.2.2",
  "serde",
  "serde_json",
  "sha2",

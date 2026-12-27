@@ -92,6 +92,7 @@ pub async fn run_probe() -> Result<String, JsValue> {
         )
         .unwrap();
         let stamp = rsi_sandbox::EnforcementStamp {
+            extra_workspaces: vec![],
             requested: rsi_sandbox::SandboxMode::WorkspaceWrite,
             backend: rsi_sandbox::SandboxBackend::Bubblewrap {
                 sha256: "0".repeat(64),

@@ -33,6 +33,7 @@ impl Sandbox for TestSandbox {
             cwd: request.cwd,
             stdio: request.stdio,
             stamp: rsi_sandbox::EnforcementStamp {
+                extra_workspaces: vec![],
                 requested: request.mode,
                 backend: rsi_sandbox::SandboxBackend::Unconfined,
                 filesystem: rsi_sandbox::SandboxFileSystem::Unconfined,
