@@ -46,208 +46,279 @@ async function change(mux: MuxClient, target: string, row: QueueSlot, replacemen
       outcome.message_id !== mutation.new_message_id) throw new Error(t("queue.unknown"));
 }
 
-export function createInputQueue(doc: Document, mux: MuxClient, slots: SlotRegistry, focusPrompt: () => void) {
-  let release: (() => void) | undefined;
-  let region: HTMLElement | undefined;
-  let editor: HTMLDialogElement | undefined;
-  let session: string | null;
-  function restoreFocus(slot: string) {
-    const button = region?.querySelector<HTMLButtonElement>('[data-queue-slot="' + CSS.escape(slot) + '"]')
-      ?? region?.querySelector("button:not([aria-disabled])");
-    if (button) button.focus();
-    else focusPrompt();
-  }
-  function reset() {
-    editor?.close();
-    if (region?.contains(doc.activeElement) || editor?.isConnected) focusPrompt();
-    editor = undefined;
-    release?.();
-    release = region = undefined;
-    resumedThrough = undefined;
-  }
-  function open(row: QueueSlot, target: string) {
-    const dialog = doc.createElement("dialog");
-    editor = dialog;
-    dialog.className = "rsi-modal-form rsi-queue-dialog";
-    const heading = doc.createElement("h2");
-    heading.id = "rsi-queue-title";
-    heading.textContent = t("queue.message");
-    dialog.setAttribute("aria-labelledby", heading.id);
-    const text = doc.createElement("textarea");
-    text.className = "rsi-input";
-    text.rows = 5;
-    text.readOnly = true;
-    text.setAttribute("aria-label", heading.textContent);
-    const status = doc.createElement("p");
-    status.setAttribute("role", "status");
-    status.textContent = t("queue.loading");
-    const actions = doc.createElement("footer");
-    function button(id: string, run: () => void) {
-      const el = doc.createElement("button");
-      el.type = "button";
-      el.dataset.action = id;
-      el.className = "rsi-btn";
-      el.textContent = t(id);
-      el.onclick = run;
-      actions.append(el);
-      return el;
+type Rescue = (target: string, value: string) => void;
+
+export function createInputQueue(doc: Document, mux: MuxClient, slots: SlotRegistry, focusPrompt: () => void, rescue: Rescue) {
+  let view: ReturnType<typeof mount> | undefined;
+  function mount(target: string) {
+    const region = doc.createElement("section");
+    region.className = "rsi-input-queue";
+    region.setAttribute("aria-label", t("queue.waiting"));
+    const header = doc.createElement("header");
+    const title = doc.createElement("strong");
+    title.setAttribute("role", "status");
+    const toggle = doc.createElement("button");
+    toggle.type = "button";
+    toggle.dataset.action = "queue.toggle";
+    toggle.className = "rsi-btn-ghost";
+    const count = doc.createElement("span");
+    toggle.append(icon(doc,"clock"), count, icon(doc,"chevron-down"));
+    const list = doc.createElement("ul");
+    list.id = "rsi-queue-items";
+    toggle.setAttribute("aria-controls", list.id);
+    header.append(toggle, title);
+    region.append(header, list);
+    const release = slots.register({pluginId:"workbench", id:"queue", slot:"conversation.input.dock", order:10,
+      render(host) { host.append(region); }});
+    let queue: InputQueue;
+    let expanded = false;
+    let editor: {row: QueueSlot; retire(): void} | undefined;
+    const rows = new Map<string, HTMLButtonElement>();
+    toggle.onclick = () => { expanded = !expanded; renderRows(); };
+
+    function restoreFocus(slot: string) {
+      const button = rows.get(slot) ?? list.querySelector<HTMLButtonElement>("button:enabled");
+      if (button && !list.hidden) button.focus();
+      else if (!toggle.hidden) toggle.focus();
+      else focusPrompt();
     }
-    const withdraw = button("queue.withdraw", () => void submit());
-    withdraw.disabled = true;
-    button("common.cancel", () => dialog.close());
-    const save = button("queue.save", () => void submit(text.value));
-    save.classList.add("rsi-btn-primary");
-    save.hidden = true;
-    const read = new AbortController();
-    dialog.append(heading, text, status, actions);
-    dialog.onclose = () => {
-      read.abort();
-      dialog.remove();
-      if (editor === dialog) {
-        editor = undefined;
-        restoreFocus(row.slot_id);
-      }
-    };
-    doc.body.append(dialog);
-    dialog.showModal();
-    function failed(error: unknown) {
-      status.textContent = error instanceof Error ? error.message : String(error);
-    }
-    async function submit(replacement?: string) {
+
+    function open(row: QueueSlot, button: HTMLButtonElement) {
+      if (editor || !button.isConnected) return;
+      const field = doc.createElement("div");
+      field.className = "rsi-queue-editor";
+      const text = doc.createElement("textarea");
+      text.className = "rsi-input";
+      text.rows = 2;
       text.readOnly = true;
-      text.focus();
-      save.disabled = withdraw.disabled = true;
-      try {
-        await change(mux, target, row, replacement);
-        dialog.close();
-      } catch (error) {
-        failed(error);
-        withdraw.disabled = false;
-        text.readOnly = Boolean(save.hidden);
-        save.disabled = !text.value.trim();
+      text.setAttribute("aria-label", t("queue.message"));
+      const status = doc.createElement("div");
+      status.setAttribute("role", "status");
+      status.textContent = t("queue.loading");
+      const actions = doc.createElement("footer");
+      function action(id: string, run: () => void) {
+        const el = doc.createElement("button");
+        el.type = "button";
+        el.dataset.action = id;
+        el.className = "rsi-btn";
+        el.textContent = t(id);
+        el.onclick = run;
+        actions.append(el);
+        return el;
       }
-    }
-    type Body = {accepted_control_seq:number;message:{message_id:string;content:QueueBlock[]}};
-    void mux.call<{body:Body}>(api + "read-message/7/read", {target, input:{
-      message_id:row.message_id, accepted_control_seq:row.accepted_control_seq,
-    }}, read.signal).then(({body}) => {
-      if (body.message.message_id !== row.message_id || body.accepted_control_seq !== row.accepted_control_seq) {
-        throw new Error(t("queue.changed"));
-      }
-      const blocks = body.message.content;
-      const editable = blocks.length === 1 && blocks[0]!.type === "text";
-      text.value = blocks.map(blockLabel).join("\n");
-      withdraw.disabled = false;
-      text.readOnly = save.hidden = !editable;
-      status.textContent = editable ? "" : t("queue.mixed");
-      text.oninput = () => { save.disabled = !text.value.trim() || text.value === text.defaultValue; };
-      text.defaultValue = text.value;
-      save.disabled = true;
-    }).catch(failed);
-  }
-
-  let resumeAt: number | undefined;
-  let resumedThrough: number | undefined;
-  function resumeButton(title: Element, target: string) {
-    const button = doc.createElement("button");
-    button.type = "button";
-    button.className = "rsi-btn-ghost";
-    button.dataset.action = "queue.resume";
-    button.textContent = t("queue.resume");
-    type Intent = {operation_id:string; expected_control_seq:number};
-    let retry: Intent | undefined;
-    button.onclick = async () => {
-      if (resumeAt === undefined || button.disabled) return;
-      const input = retry ?? {operation_id:randomHex(), expected_control_seq:resumeAt};
-      button.disabled = true;
-      try {
-        const reply = await mux.call<{body:Intent & {control_seq:number}}>(
-          api + "resume-queue/1/mutation", {target,input},
-        );
-        if (!button.isConnected) return;
-        const receipt = reply.body;
-        if (receipt.operation_id !== input.operation_id || receipt.expected_control_seq !== input.expected_control_seq) {
-          retry = input;
-          title.textContent = t("queue.unknown");
-        } else {
-          retry = undefined;
-          if (receipt.control_seq === input.expected_control_seq + 1 && resumeAt <= receipt.control_seq) {
-            resumedThrough = receipt.control_seq;
-            return; // The observed Control owns the UI transition.
-          }
-          title.textContent = t("queue.newer");
+      const withdraw = action("queue.withdraw", () => void submit());
+      const cancel = action("common.cancel", () => close(false));
+      const save = action("queue.save", () => void submit(text.value));
+      save.classList.add("rsi-btn-primary");
+      save.hidden = withdraw.disabled = true;
+      const read = new AbortController();
+      let busy = false;
+      const changed = () => text.value !== text.defaultValue && Boolean(text.value.trim());
+      function close(keep: boolean, retired = false) {
+        if (keep && !busy && changed()) rescue(target, text.value);
+        if (editor?.row !== row) return;
+        read.abort();
+        field.remove();
+        button.hidden = false;
+        editor = undefined;
+        toggle.disabled = false;
+        if (!retired) {
+          renderRows();
+          restoreFocus(row.slot_id);
         }
-      } catch (error) {
-        if (!button.isConnected) return;
-        retry = unknownOutcome(error) ? input : undefined;
-        title.textContent = retry ? t("queue.unknown") : error instanceof Error ? error.message : String(error);
       }
-      button.disabled = false;
-      button.textContent = t(retry ? "queue.retryResume" : "queue.resume");
-    };
-    return button;
+      async function submit(replacement?: string) {
+        if (busy || !field.isConnected) return;
+        busy = text.readOnly = cancel.disabled = save.disabled = withdraw.disabled = true;
+        text.focus();
+        try {
+          await change(mux, target, row, replacement);
+          busy = false;
+          close(replacement === undefined);
+        } catch (error) {
+          busy = false;
+          if (!field.isConnected) return close(true);
+          status.textContent = error instanceof Error ? error.message : String(error);
+          cancel.disabled = withdraw.disabled = false;
+          text.readOnly = Boolean(save.hidden);
+          save.disabled = !changed();
+        }
+      }
+      field.onkeydown = event => {
+        if (event.isComposing) return;
+        if (event.key === "Escape" || (event.key === "Enter" && event.target === text &&
+            !event.shiftKey && !save.hidden && !save.disabled)) {
+          event.preventDefault();
+          event.stopPropagation();
+          (event.key === "Escape" ? cancel : save).click();
+        }
+      };
+      field.append(text, status, actions);
+      editor = {row, retire: () => close(true, true)};
+      button.hidden = true;
+      button.after(field);
+      toggle.disabled = true;
+      for (const other of rows.values()) other.disabled = true;
+      text.focus();
+      type Body = {accepted_control_seq:number;message:{message_id:string;content:QueueBlock[]}};
+      void mux.call<{body:Body}>(api + "read-message/7/read", {target, input:{
+        message_id:row.message_id, accepted_control_seq:row.accepted_control_seq,
+      }}, read.signal).then(({body}) => {
+        if (read.signal.aborted) return;
+        if (body.message.message_id !== row.message_id || body.accepted_control_seq !== row.accepted_control_seq) {
+          throw new Error(t("queue.changed"));
+        }
+        const blocks = body.message.content;
+        const editable = blocks.length === 1 && blocks[0]!.type === "text";
+        text.value = text.defaultValue = blocks.map(blockLabel).join("\n");
+        withdraw.disabled = false;
+        text.readOnly = save.hidden = !editable;
+        status.textContent = editable ? "" : t("queue.mixed");
+        text.oninput = () => { save.disabled = !changed(); };
+      }).catch(error => { status.textContent = String(error); });
+    }
+
+    let resume: HTMLButtonElement | undefined;
+    let resumedThrough: number | undefined;
+    function resumeButton() {
+      const button = doc.createElement("button");
+      button.type = "button";
+      button.className = "rsi-btn rsi-btn-primary";
+      button.dataset.action = "queue.resume";
+      button.textContent = t("queue.resume");
+      type Intent = {operation_id:string; expected_control_seq:number};
+      let retry: Intent | undefined;
+      button.onclick = async () => {
+        if (queue.pausedAt === undefined || button.disabled) return;
+        const input = retry ?? {operation_id:randomHex(), expected_control_seq:queue.pausedAt};
+        button.disabled = true;
+        try {
+          const reply = await mux.call<{body:Intent & {control_seq:number}}>(
+            api + "resume-queue/1/mutation", {target,input},
+          );
+          if (!button.isConnected) return;
+          const receipt = reply.body;
+          if (receipt.operation_id !== input.operation_id || receipt.expected_control_seq !== input.expected_control_seq) {
+            retry = input;
+            title.textContent = t("queue.unknown");
+          } else {
+            retry = undefined;
+            if (receipt.control_seq === input.expected_control_seq + 1 && queue.pausedAt !== undefined && queue.pausedAt <= receipt.control_seq) {
+              resumedThrough = receipt.control_seq;
+              return; // The observed Control owns the UI transition.
+            }
+            title.textContent = t("queue.newer");
+          }
+        } catch (error) {
+          if (!button.isConnected) return;
+          retry = unknownOutcome(error) ? input : undefined;
+          title.textContent = retry ? t("queue.unknown") : error instanceof Error ? error.message : String(error);
+        }
+        button.disabled = false;
+        button.textContent = t(retry ? "queue.retryResume" : "queue.resume");
+      };
+      return button;
+    }
+
+    function renderRows() {
+      const many = queue.items.length > 1;
+      toggle.hidden = !many;
+      list.hidden = many && !expanded && !editor;
+      if (many) {
+        count.textContent = t("queue.waiting") + " · " + queue.items.length;
+        toggle.setAttribute("aria-expanded", String(!list.hidden));
+      }
+      if (list.hidden) {
+        if (rows.size) list.replaceChildren();
+        rows.clear();
+        return;
+      }
+      let next = list.firstElementChild;
+      for (const [index, row] of queue.items.entries()) {
+        let button = rows.get(row.slot_id);
+        if (!button) {
+          button = doc.createElement("button");
+          button.type = "button";
+          button.className = "rsi-btn-ghost";
+          button.dataset.queueSlot = row.slot_id;
+          button.append(icon(doc, "clock"), doc.createElement("span"), icon(doc, "edit-sm"));
+          doc.createElement("li").append(button);
+          rows.set(row.slot_id, button);
+        }
+        const item = button.parentElement!;
+        if (item === next) next = next.nextElementSibling;
+        else if (list.moveBefore && item.isConnected) list.moveBefore(item, next);
+        else list.insertBefore(item, next);
+        if (row.accepted_control_seq) {
+          button.removeAttribute("aria-disabled");
+          button.removeAttribute("tabindex");
+          button.onclick = () => open(row, button);
+        } else {
+          button.setAttribute("aria-disabled", "true");
+          button.tabIndex = -1;
+          button.onclick = null;
+        }
+        button.disabled = !!editor;
+        const label = button.children[1]!;
+        const preview = row.preview || t("queue.position", {number:index + 1});
+        if (label.textContent !== preview) label.textContent = preview;
+      }
+      while (next) {
+        const stale = next;
+        next = next.nextElementSibling;
+        rows.delete((stale.firstElementChild as HTMLElement).dataset.queueSlot!);
+        stale.remove();
+      }
+    }
+
+    function render(snapshot: InputQueue) {
+      queue = snapshot;
+      const focused = doc.activeElement;
+      const slot = (focused as HTMLElement | null)?.dataset?.queueSlot ??
+        (list.contains(focused) ? editor?.row.slot_id : undefined);
+      if (editor && !queue.items.some(row => row.message_id === editor!.row.message_id)) editor.retire();
+      if (editor || slot) expanded = true;
+      header.hidden = queue.items.length === 1 && queue.pausedAt === undefined;
+      if (queue.pausedAt === undefined) {
+        resumedThrough = undefined;
+        if (resume === focused) focusPrompt();
+        resume?.remove();
+        resume = undefined;
+        title.textContent = "";
+      } else if (!resume) {
+        title.textContent = t("queue.paused");
+        resume = resumeButton();
+        header.append(resume);
+      } else if (resumedThrough !== undefined && queue.pausedAt > resumedThrough) {
+        resumedThrough = undefined;
+        title.textContent = t("queue.newer");
+        resume.textContent = t("queue.resume");
+        resume.disabled = false;
+      }
+      renderRows();
+      if (slot && !list.contains(doc.activeElement)) {
+        if (editor && focused instanceof HTMLElement && focused.isConnected) focused.focus();
+        else restoreFocus(slot);
+      }
+      if (focused === toggle && toggle.hidden) list.querySelector<HTMLButtonElement>("button:enabled")?.focus();
+    }
+
+    function dispose() {
+      const inside = region.contains(doc.activeElement);
+      editor?.retire();
+      release();
+      if (inside) focusPrompt();
+    }
+    return {target, render, dispose};
   }
 
-  function render(target: string | null, queue: InputQueue) {
-    if (session !== target || !queue.items.length) reset();
-    session = target;
-    if (!target || !queue.items.length) return;
-    if (!region) {
-      region = doc.createElement("section");
-      region.className = "rsi-input-queue";
-      const header = doc.createElement("header");
-      const title = doc.createElement("strong");
-      title.setAttribute("role", "status");
-      header.append(title);
-      region.append(header);
-      release = slots.register({pluginId:"workbench", id:"queue", slot:"conversation.input.dock", order:10,
-        render(host) { host.append(region!); }});
-    }
-    const header = region.firstElementChild!;
-    const title = header.firstElementChild!;
-    const resume = title.nextElementSibling as HTMLButtonElement | null;
-    resumeAt = queue.pausedAt;
-    if (resumeAt === undefined) {
-      resumedThrough = undefined;
-      if (resume === doc.activeElement) focusPrompt();
-      resume?.remove();
-      title.textContent = t("queue.waiting");
-    } else if (!resume) {
-      title.textContent = t("queue.paused");
-      header.append(resumeButton(title, target));
-    } else if (resumedThrough !== undefined && resumeAt > resumedThrough) {
-      // A restored snapshot may skip straight to the next Stop.
-      resumedThrough = undefined;
-      title.textContent = t("queue.newer");
-      resume.textContent = t("queue.resume");
-      resume.disabled = false;
-    }
-    const focused = (doc.activeElement as HTMLElement | null)?.dataset?.queueSlot;
-    for (const [i, row] of queue.items.entries()) {
-      let button = region.children[i + 1] as HTMLButtonElement | undefined;
-      if (!button) {
-        button = doc.createElement("button");
-        button.className = "rsi-btn-ghost";
-        button.type = "button";
-        button.append(icon(doc, "clock"), doc.createElement("span"), icon(doc, "edit-sm"));
-        region.append(button);
-      }
-      button.dataset.queueSlot = row.slot_id;
-      if (row.accepted_control_seq) {
-        button.removeAttribute("aria-disabled");
-        button.removeAttribute("tabindex");
-        button.onclick = () => open(row, target);
-      } else {
-        button.setAttribute("aria-disabled", "true");
-        button.tabIndex = -1;
-        button.onclick = null;
-      }
-      const label = button.children[1]!;
-      const preview = row.preview || t("queue.position", {number:i + 1});
-      if (label.textContent !== preview) label.textContent = preview;
-    }
-    while (region.children.length > queue.items.length + 1) region.lastElementChild!.remove();
-    if (focused && (doc.activeElement as HTMLElement).dataset.queueSlot !== focused) restoreFocus(focused);
+  function dispose() {
+    view?.dispose();
+    view = undefined;
   }
-  return {render, dispose:reset};
+  function render(target: string | null, queue: InputQueue) {
+    if (target !== view?.target || !queue.items.length) dispose();
+    if (target && queue.items.length) (view ??= mount(target)).render(queue);
+  }
+  return {render, dispose};
 }

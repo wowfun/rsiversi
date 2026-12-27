@@ -25,9 +25,10 @@ async function focusedRow(tab) {
 const held = 'Please hold this turn';
 const first = 'This message is queued';
 const changed = '中文队列 ✓';
-const wake = 'Resume the pending turn';
+const wake = 'Follow up after the queued turn';
+const withdrawn = 'Withdraw this pending input';
 const row = '[data-queue-slot]:not([aria-disabled])';
-const editor = '.rsi-queue-dialog textarea';
+const editor = '.rsi-queue-editor textarea';
 const save = '[data-action="queue.save"]';
 const prompt = 'textarea[name=prompt]';
 const stop = '[data-action=stop-turn]';
@@ -61,7 +62,12 @@ try {
   await peer.locator(selected).click();
   await peer.locator(stop).waitFor();
   await send(page,first);
-  await peer.locator(row).filter({hasText:first}).waitFor();
+  await peer.locator(row).filter({hasText:first}).waitFor().catch(async error => {
+    await peer.screenshot({path:join(report,'peer.png')});
+    throw new Error(JSON.stringify({errors,peer:await peer.locator('.rsi-input-queue').allTextContents(),
+      owner:await page.locator('.rsi-input-queue').allTextContents(),provider:service.provider.requests.map(r=>r.prompt)}),{cause:error});
+  });
+  await peer.locator(prompt).fill('Peer note');
   await peer.locator(row).click();
   await readText(peer,first);
   await peer.locator(editor).fill('Stale peer edit');
@@ -75,19 +81,31 @@ try {
   await readText(page,first);
   await page.locator(editor).fill(changed);
   await page.locator(save).click();
-  await page.locator('.rsi-queue-dialog').waitFor({state:'hidden'});
+  await page.locator('.rsi-queue-editor').waitFor({state:'hidden'});
   await page.locator(row).filter({hasText:changed}).waitFor();
   await focusedRow(page);
   assert.equal(await original.evaluate(el => el === document.activeElement),true);
   await original.dispose();
-  await peer.locator(save).click();
-  await peer.locator('.rsi-queue-dialog [role=status]').filter({hasText:'changed or left'}).waitFor();
-  assert.equal(await peer.locator(editor + ':focus').inputValue(), 'Stale peer edit');
-  await peer.locator(editor).blur();
-  await peer.keyboard.press('Escape');
+  await peer.locator(editor).waitFor({state:'detached'});
+  assert.equal(await peer.locator(prompt).inputValue(), 'Peer note\n\nStale peer edit');
   await focusedRow(peer);
   assert.equal(await peer.locator(row).getAttribute('data-queue-slot'),slot);
   assert.equal(await peer.locator(row).innerText(),changed);
+  await send(page,withdrawn);
+  for (const tab of [page,peer]) {
+    const disclosure = tab.locator('[data-action="queue.toggle"]');
+    await disclosure.waitFor();
+    if (await disclosure.getAttribute('aria-expanded') === 'false') await disclosure.click();
+    await tab.locator(row).filter({hasText:withdrawn}).click();
+    await readText(tab,withdrawn);
+  }
+  await peer.locator(editor).fill('Peer revision');
+  await page.locator(editor).fill('My unsent revision');
+  await page.locator(editor).dispatchEvent('keydown', {key:'Enter', isComposing:true});
+  await page.locator('[data-action="queue.withdraw"]:enabled').click();
+  for (const tab of [page,peer]) await tab.locator(editor).waitFor({state:'detached'});
+  assert.equal(await peer.locator(prompt).inputValue(), 'Peer note\n\nStale peer edit\n\nPeer revision');
+  assert.equal(await page.locator(prompt).inputValue(), 'My unsent revision');
   await peer.close();
   await page.locator(prompt).fill(wake);
   const views=[];
@@ -140,10 +158,15 @@ try {
   assert.deepEqual(await page.locator('.rsi-entry-user .rsi-entry-body').allTextContents(),[held]);
   assert.equal(await page.locator(prompt).inputValue(),wake);
   assert.equal(service.provider.requests.length,1);
-  const outcomes = page.locator('.rsi-turn-outcome, [data-action="toggle-turn-fold"]');
-  await outcomes.filter({hasText:'Stopped'}).waitFor({timeout:5000});
-  await page.setViewportSize({width:1440,height:900});
-  await page.reload();
+  const outcomes = () => page.locator('.rsi-turn-outcome, [data-action="toggle-turn-fold"]');
+  await outcomes().filter({hasText:'Stopped'}).waitFor({timeout:5000});
+  const [oldHost] = service.foregroundPids;
+  await page.close();
+  await service.restart();
+  const [newHost] = service.foregroundPids;
+  assert(oldHost && newHost && oldHost !== newHost);
+  page = await context.newPage();
+  await connectWithLocalLaunch(page, service.launchUrl);
   await waitForWorkbench(page);
   await page.locator(selected).click();
   await page.locator('.rsi-input-queue strong').filter({hasText:'paused'}).waitFor();
@@ -153,11 +176,15 @@ try {
   await readText(page,changed);
   await page.screenshot({path:join(report,'queue-editor.png')});
   await page.keyboard.press('Escape');
+  await page.locator('[data-action="queue.resume"]').click();
+  await page.getByText('Reviewed: '+changed,{exact:false}).first().waitFor();
+  await page.locator(stop).waitFor({state:'hidden'});
+  assert.deepEqual(service.provider.requests.map(r => r.prompt),[held,changed]);
   await send(page,wake);
   await page.getByText('Reviewed: '+wake,{exact:false}).first().waitFor();
   await page.locator(stop).waitFor({state:'hidden'});
   await page.locator('.rsi-input-queue').waitFor({state:'detached'});
-  const status = await outcomes.allTextContents();
+  const status = await outcomes().allTextContents();
   assert.equal(status[0], 'Stopped');
   assert.equal(status.length, 3);
   for (const text of status.slice(1)) assert.match(text, /^Completed in \d+s$/);
@@ -166,7 +193,8 @@ try {
   assert.deepEqual(await page.locator('.rsi-entry-user .rsi-entry-body').allTextContents(),delivery);
   assert.deepEqual(errors,[]);
   await writeBrowserResult(join(report,'result.json'), browser, {
-    platform:process.platform,views,peerConflict:true,restoredFocus:true,sameControlAfterEdit:true,modalEscapeAfterBlur:true,paused:true,reloaded:true,status,delivery,
+    platform:process.platform,views,peerReplacement:true,withdrawalRescue:true,restoredFocus:true,sameControlAfterEdit:true,
+    paused:true,restartedHost:true,resumed:true,status,delivery,
   });
 } catch (error) {
   if (page) await page.screenshot({path:join(report,'failed.png')}).catch(() => {});
