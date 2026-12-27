@@ -2701,8 +2701,12 @@ explicit Profile preference. Other Profile changes apply during the save.
 A failed save restores the last accepted value for that field. Disconnect
 discards both previews.
 An unedited font field follows the Profile even while focused. A draft
-font value stays editable until committed. Devices with read access can
-inspect the shared values.
+font value stays editable until committed. Each size can be entered directly,
+adjusted with arrow keys or stepped by one pixel with the adjacent buttons.
+The controls reflect accepted values and disable at their respective limits.
+A step affects only its own role, including when several changes arrive
+before a save completes. Devices with read access can inspect the shared
+values but cannot adjust them.
 The three appearance options share a row when their group is at least 360 CSS
 pixels wide and stack vertically in narrower groups. Selectors fit their options.
 A group with less than 320 CSS pixels for content places selectors below
@@ -2714,10 +2718,11 @@ An adjacent disclosure exposes
 inline code, code blocks, diffs and tool output at 10–16 px (default 11), and
 terminal output at 10–20 px (default 13).
 On coarse pointers General gives each selector, the shortcut button,
-the font disclosure and editable fields at least 44 × 44 CSS pixels of hit
+the font disclosure, size buttons and editable fields at least 44 × 44 CSS pixels of hit
 area. Selectors and editable fields use text of at least 16 CSS pixels.
 The disclosure also accepts a comma-separated list of local font families for
-interface and conversation text, code, and terminal output. Enter or leaving
+interface and conversation text, code, and terminal output. Each family field
+describes where it applies and links to the shared list instructions. Enter or leaving
 the field applies the list. Enter during IME composition keeps the editor
 active. Each list precedes the role's built-in fallback fonts. Code and
 terminal stacks end in the generic `monospace` family to preserve cell widths

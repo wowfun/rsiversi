@@ -7288,21 +7288,38 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary {
   color: var(--rsi-text);
 }
 .rsi-preferences .rsi-field:has(.rsi-field-text) .rsi-select { padding-right: 38px; }
+#rsi-setting-lang { field-sizing: content; padding-inline: 14px 40px; }
 .rsi-preferences fieldset { min-width: 0; border: 0; margin: 16px 0; padding: 0; }
 .rsi-preferences legend { padding: 0 0 9px; }
 .rsi-font-row { display: flex; align-items: center; gap: 6px; padding: 17px 0 16px; border-top: 0.5px solid var(--rsi-border-l2); }
 .rsi-font-row > div { flex: 1; min-width: 0; padding-inline-end: 16px; }
-.rsi-font-row small { display: block; margin-top: 4px; font-size: 12px; line-height: 18px; color: var(--rsi-text-muted); }
-.rsi-font-row input {
-  width: 72px; min-height: 36px; text-align: center; font: inherit; color: inherit;
-  background: var(--rsi-settings-fill); border: 1px solid transparent; border-radius: 8px;
+:is(.rsi-font-row, .rsi-font-family-row) small { display: block; margin-top: 4px; font-size: 12px; line-height: 18px; color: var(--rsi-text-muted); }
+.rsi-font-stepper {
+  display: inline-flex;
+  flex: none;
+  background: var(--rsi-settings-fill);
+  border-radius: var(--rsi-radius-md);
 }
-.rsi-font-row input::-webkit-inner-spin-button { opacity: 1; }
-.rsi-font-row > span { color: var(--rsi-text-muted); }
+.rsi-font-stepper input, .rsi-font-stepper button {
+  padding: 0;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: center;
+  min-height: 36px;
+}
+.rsi-font-stepper input { appearance: textfield; width: 32px; font-variant-numeric: tabular-nums; }
+.rsi-font-stepper input::-webkit-inner-spin-button { appearance: none; }
+.rsi-font-stepper button { width: 24px; font-size: 16px; color: var(--rsi-text-muted); cursor: pointer; }
+.rsi-font-stepper button:disabled { opacity: .5; cursor: default; }
+.rsi-font-stepper button:enabled:is(:hover, :focus-visible) { background: var(--rsi-hover-bg); color: var(--rsi-text); }
+.rsi-font-row > span:last-of-type { color: var(--rsi-text-muted); }
 #rsi-font-list-help { display: block; color: var(--rsi-text-muted); border-top: 1px solid var(--rsi-border); padding-top: 12px; }
-.rsi-font-family-row { display: grid; gap: 6px; padding-block: 12px; }
+.rsi-font-family-row { display: grid; padding-block: 12px; }
 .rsi-font-family-row input {
-  width: 100%; min-width: 0; min-height: 36px; padding-inline: 12px; font: inherit; color: inherit;
+  width: 100%; min-width: 0; min-height: 36px; margin-top: 6px; padding-inline: 12px; font: inherit; color: inherit;
   background: var(--rsi-settings-fill); border: 1px solid transparent; border-radius: 8px;
 }
 .rsi-font-family-row input::placeholder { color: var(--rsi-text-muted); }
@@ -7339,6 +7356,7 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary {
 #rsi-edit-shortcuts { flex: none; min-height: 36px; padding-inline: 14px; }
 
 @media (pointer: coarse) {
+  .rsi-font-stepper :is(input, button) { width: 44px; min-height: 44px; }
   .rsi-font-toggle { width: 44px; height: 44px; margin: -4px -10px -4px -6px; }
   #rsi-edit-shortcuts { min-height: 44px; }
   .rsi-preferences .rsi-select, .rsi-font-row input, .rsi-font-family-row input {
@@ -7416,18 +7434,16 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary {
     margin-block-end: -4px;
   }
   .rsi-preferences .rsi-field:not(:has(.rsi-field-text)) { min-height: 69px; padding-block: 12px; }
-  .rsi-preferences .rsi-select,
-  .rsi-font-row input {
+  .rsi-preferences .rsi-select {
     border-block: 4px solid transparent;
     background-clip: padding-box;
     margin-block: -4px;
   }
 }
 @media (max-width: 767px) {
-  .rsi-font-row > div { padding-inline-end: 32px; }
-  .rsi-font-row input { border-radius: var(--rsi-radius-md); font-size: 14px; }
+  .rsi-font-row > div { padding-inline-end: 4px; }
   .rsi-font-row { gap: 4px; }
-  .rsi-preferences > :first-child .rsi-select { font-size: 14px; padding: 0 28px 0 12px; }
+  .rsi-preferences > :first-child .rsi-select { font-size: 14px; }
   .rsi-preferences .rsi-field:has(.rsi-field-text) .rsi-select { padding: 0 26px 0 10px; }
   .rsi-preferences .rsi-select-wrap > .rsi-icon { right: 8px; }
   .rsi-preferences > :first-child .rsi-select-wrap > .rsi-icon { right: 10px; width: 14px; height: 14px; }

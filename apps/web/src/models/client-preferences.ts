@@ -238,10 +238,11 @@ export function clientPreferences(mux: MuxClient, report: (error: string) => voi
     if (store.getSnapshot().locale === locale) return lastSave;
     return preview("locale", {locale}, undefined, current => current.locale === locale);
   }
-  function adjustFontSizes(delta: 1 | 0 | -1) {
+  function adjustFontSizes(delta: 1 | 0 | -1, role?: (typeof fontSizeRoles)[number]["field"]) {
     return edit("appearance", ({appearance}) => {
       let fields: Record<string,number> | undefined;
       for (const {field,min,max,initial} of fontSizeRoles) {
+        if (role && field !== role) continue;
         const value = delta === 0 ? initial : Math.max(min, Math.min(max, appearance[field] + delta));
         if (value !== appearance[field]) (fields ??= {})[field] = value;
       }

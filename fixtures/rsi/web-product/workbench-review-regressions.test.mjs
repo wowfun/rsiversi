@@ -2193,13 +2193,26 @@ Object.assign(window.__E2E__, {
       }
       const size = touchPage.locator('#rsi-setting-fontSize');
       assert(await size.evaluate(el => parseFloat(getComputedStyle(el).fontSize) >= 16));
+      const steps = size.locator("..").locator("button");
+      await touchTargets(steps, 2);
+      assert.deepEqual(await steps.evaluateAll(items => items.map(el => el.getAttribute("aria-label"))),
+        locale === "en" ? ["Decrease conversation font size","Increase conversation font size"] : ["减小对话字号","增大对话字号"]);
       const draftSize = () => touchPage.locator('.rsi-composer-input').evaluate(input => getComputedStyle(input).fontSize);
       for (const [selected, expected] of [[22, '22px'], [10, '16px'], [14, '16px']]) {
         await size.fill(String(selected));
         await size.press('Tab');
         await touchPage.waitForFunction(value => window.__E2E__.controller.preferences.store.getSnapshot().appearance.content_font_size === value, selected);
         assert.equal(await draftSize(), expected);
+        assert.equal(await steps.first().isDisabled(), selected === 10);
+        assert.equal(await steps.last().isDisabled(), selected === 22);
       }
+      await steps.last().tap();
+      await touchPage.waitForFunction(() => document.querySelector("#rsi-setting-fontSize").value === "15");
+      assert.equal(await touchPage.locator("#rsi-setting-codeFontSize").inputValue(),"11");
+      assert.equal(await touchPage.locator("#rsi-setting-terminalFontSize").inputValue(),"13");
+      await steps.first().tap();
+      await touchPage.waitForFunction(() => document.querySelector("#rsi-setting-fontSize").value === "14");
+      if (process.env.RSI_WEB_REPORT) await touchPage.screenshot({path:join(process.env.RSI_WEB_REPORT, "font-controls-"+locale+".png")});
       const textFont = touchPage.locator('#rsi-setting-textFontFamily');
       await textFont.tap();
       await touchTargets(textFont, 1);
@@ -13561,6 +13574,7 @@ async function checkSettingsSections(page, name) {
   assert(await page.locator('#rsi-theme-dark').isDisabled());
   assert(await page.locator('#rsi-setting-lang').isDisabled());
   assert.equal(await page.locator('#rsi-setting-fontSize').isEditable(), false);
+  assert.equal(await dialog.locator(".rsi-font-stepper button:enabled").count(), 0);
   await page.evaluate(() => {
     window.__E2E__.presetRead.resolve();
     window.__E2E__.controller.setup.store.setState(s => ({...s, allowed:true}));
@@ -13610,6 +13624,11 @@ async function checkSettingsSections(page, name) {
     const panel = input.closest('[role="tabpanel"]').getBoundingClientRect();
     return document.activeElement === input && field.top >= panel.top && field.bottom + 2 <= panel.bottom;
   }), 'Settings scrolls the focused font field and its ring into view');
+  assert.deepEqual(await dialog.locator('.rsi-font-family-row input').evaluateAll(fields => fields.map(input => {
+    const keys = input.getAttribute("aria-describedby").split(" ");
+    return keys[0] === input.id+"-help" && keys[1] === "rsi-font-list-help" &&
+      keys.every(key => document.getElementById(key).textContent.length > 0);
+  })), [true,true,true]);
   await family.fill('Language change draft');
   await family.evaluate(el => { window.__editingFamily = el; el.setSelectionRange(3, 9); });
   await page.evaluate(other => window.__E2E__.controller.preferences.saveLocale(other), displayed === 'en' ? 'zh-CN' : 'en');

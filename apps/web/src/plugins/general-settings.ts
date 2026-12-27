@@ -325,9 +325,17 @@ function appearanceRow(host: HTMLElement, controller: WorkbenchController) {
 function fontSizeRow(host: HTMLElement, controller: WorkbenchController) {
   const doc = host.ownerDocument;
   let settings = controller.preferences.store.getSnapshot().appearance;
-  const fields = new Map<keyof typeof settings, HTMLInputElement>();
+  const fields = new Map<keyof typeof settings, {
+    input: HTMLInputElement;
+    steps?: {less: HTMLButtonElement; more: HTMLButtonElement};
+  }>();
   const readOnly = () => !controller.preferences.store.getSnapshot().version || !controller.setup.store.getSnapshot().allowed;
   let locked = readOnly();
+  function fontDescription(input: HTMLInputElement, key: FontFamilyKey | FontSizeKey) {
+    const description = doc.createElement("small");
+    description.id = input.id + "-help";
+    return settingLabel(description, "settings." + key + ".help");
+  }
   function familyRow(key: FontFamilyKey) {
     const row = doc.createElement("div");
     row.className = "rsi-font-family-row";
@@ -342,7 +350,8 @@ function fontSizeRow(host: HTMLElement, controller: WorkbenchController) {
     const field = FONT_FAMILIES[key].field;
     input.defaultValue = settings[field];
     input.readOnly = locked;
-    input.setAttribute("aria-describedby", "rsi-font-list-help");
+    const description = fontDescription(input, key);
+    input.setAttribute("aria-describedby", description.id + " rsi-font-list-help");
     input.onblur = async () => {
       const draft = input.value;
       if (draft === input.defaultValue || input.readOnly) return;
@@ -353,9 +362,14 @@ function fontSizeRow(host: HTMLElement, controller: WorkbenchController) {
     input.onkeydown = event => {
       if (event.key === "Enter" && !event.isComposing && event.keyCode !== 229) input.blur();
     };
-    fields.set(field, input);
-    row.append(label, input);
+    fields.set(field, {input});
+    row.append(label, description, input);
     return row;
+  }
+  function syncSteps(input: HTMLInputElement, less: HTMLButtonElement, more: HTMLButtonElement) {
+    const current = Number(input.defaultValue);
+    less.disabled = input.readOnly || current <= Number(input.min);
+    more.disabled = input.readOnly || current >= Number(input.max);
   }
   function sizeRow(key: FontSizeKey) {
     const spec = FONT_SIZES[key];
@@ -378,16 +392,28 @@ function fontSizeRow(host: HTMLElement, controller: WorkbenchController) {
       }
       if (input.value === draft) input.valueAsNumber = controller.preferences.store.getSnapshot().appearance[spec.field];
     };
-    const description = doc.createElement("small");
-    description.id = input.id + "-help";
-    settingLabel(description, "settings." + key + ".help");
+    const description = fontDescription(input, key);
     input.setAttribute("aria-describedby", description.id);
     const text = doc.createElement("div");
     text.append(label, description);
     const unit = doc.createElement("span");
     unit.textContent = "px";
-    row.append(text, input, unit);
-    fields.set(spec.field, input);
+    const controls = doc.createElement("span");
+    controls.className = "rsi-font-stepper";
+    const step = (delta: -1 | 1) => {
+      const button = doc.createElement("button");
+      button.type = "button";
+      button.textContent = delta < 0 ? "−" : "+";
+      settingLabel(button, "settings." + key + (delta < 0 ? ".decrease" : ".increase"), "aria-label");
+      button.onclick = () => { void controller.preferences.adjustFontSizes(delta, spec.field); };
+      return button;
+    };
+    const less = step(-1);
+    const more = step(1);
+    controls.append(less, input, more);
+    syncSteps(input, less, more);
+    row.append(text, controls, unit);
+    fields.set(spec.field, {input, steps:{less, more}});
     return row;
   }
   const textSize = sizeRow("fontSize");
@@ -406,7 +432,8 @@ function fontSizeRow(host: HTMLElement, controller: WorkbenchController) {
       const help = doc.createElement("small");
       help.id = "rsi-font-list-help";
       settingLabel(help, "settings.fontListHelp");
-      expanded.append(help, familyRow("textFontFamily"), familyRow("codeFontFamily"), sizeRow("codeFontSize"),
+      expanded.append(help, familyRow("textFontFamily"),
+        familyRow("codeFontFamily"), sizeRow("codeFontSize"),
         familyRow("terminalFontFamily"), sizeRow("terminalFontSize"));
     }
     toggle.setAttribute("aria-expanded", String(!expanded.hidden));
@@ -417,15 +444,16 @@ function fontSizeRow(host: HTMLElement, controller: WorkbenchController) {
     const next = controller.preferences.store.getSnapshot().appearance;
     const nextLocked = readOnly();
     if (next === settings && locked === nextLocked) return;
-    for (const [key, input] of fields) {
+    for (const [key, {input, steps}] of fields) {
+      if (next[key] === settings[key] && locked === nextLocked) continue;
       if (locked !== nextLocked) {
         input.readOnly = nextLocked;
         if (nextLocked) input.value = String(next[key]);
       }
-      if (next[key] === settings[key]) continue;
       const value = String(next[key]);
       if (input.value === input.defaultValue || doc.activeElement !== input || input.readOnly) input.value = value;
       input.defaultValue = value;
+      if (steps) syncSteps(input, steps.less, steps.more);
     }
     settings = next;
     locked = nextLocked;
@@ -434,7 +462,10 @@ function fontSizeRow(host: HTMLElement, controller: WorkbenchController) {
   const access = controller.setup.store.subscribe(sync);
   return () => {
     toggle.onclick = null;
-    for (const input of fields.values()) input.onblur = input.onkeydown = input.onchange = null;
+    for (const {input, steps} of fields.values()) {
+      input.onblur = input.onkeydown = input.onchange = null;
+      if (steps) steps.less.onclick = steps.more.onclick = null;
+    }
     preference();
     access();
   };
