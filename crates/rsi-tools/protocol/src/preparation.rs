@@ -50,6 +50,7 @@ enum Plan {
 }
 impl ToolProcess {
     /// Pins producer settings to this single-use plan.
+    #[must_use]
     pub const fn with_limits(mut self, limits: ProcessLimits) -> Self {
         self.limits = Some(limits);
         self

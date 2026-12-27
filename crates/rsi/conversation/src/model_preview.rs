@@ -371,7 +371,7 @@ mod tests {
                 assert_eq!(before.started_ms, after.started_ms);
                 assert_eq!(before.ended_ms, after.ended_ms);
             }
-            let (answer, reasoning, truncated) = attempt.visible_text_prefixes(cap);
+            let (answer, reasoning, truncated) = attempt.visible_text_prefixes(cap, true);
             let (full, thoughts) = attempt.extract_visible_text_and_reasoning();
             assert_eq!(
                 answer,

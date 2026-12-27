@@ -186,7 +186,7 @@ async fn message(
             purpose: ModelEventPurpose::Conversation,
             ..
         } => {
-            (text, reasoning, truncated) = attempt.visible_text_prefixes(DISPLAY_BYTES);
+            (text, reasoning, truncated) = attempt.visible_text_prefixes(DISPLAY_BYTES, true);
             InheritedRole::Assistant
         }
         SessionFactBody::ToolResult { result, .. } => {

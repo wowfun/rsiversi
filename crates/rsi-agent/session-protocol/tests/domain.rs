@@ -166,10 +166,10 @@ fn input_only_commits_bind_provenance_and_cannot_be_emptied() {
         request_id: invocation.request_id.clone(),
         invocation_sha256: invocation.digest().unwrap(),
         ordinal: 0,
-        attribution: Some(MessageAttribution {
+        attribution: Some(std::sync::Arc::new(MessageAttribution {
             id: "original:context".into(),
             source: serde_json::json!({"kind":"plugin:context","label":"原始来源"}),
-        }),
+        })),
     };
     let input = CommandMessage {
         message: AgentMessage {

@@ -256,7 +256,9 @@ direct application/user inputs, independently of their native identity and
 provenance. Attribution has a nonempty safe-text ID of at most 256 UTF-8 bytes and structurally bounded JSON
 source; the complete attribution is at most 16 KiB of compact JSON. The same
 attribution and ordered text blocks enter the consumed input Fact and survive
-independent history replay and forks. No attribution value grants authority.
+independent history replay and forks. A command's optional attribution is
+shared when its provenance is copied in process, so retaining the message
+and its claim does not duplicate its JSON tree. No attribution value grants authority.
 Direct ingress records `Human` for user actions and `Application` for unattended
 submissions. Both reach the model as user messages. Only the former supplies
 initial human authority. Origin and attribution are part of the exact accepted message. Changing either while
@@ -383,7 +385,8 @@ Usage and the first nonempty output offset are available directly from packed
 records without replaying individual deltas. Text, reasoning and tool arguments
 all count as output. Visible answer and reasoning text are infallible projections
 of validated blocks in index order. A bounded read gives each field its own
-UTF-8 prefix, even when a later block received fragments first. The reader
+UTF-8 prefix, even when a later block received fragments first. Answer-only
+reads skip reasoning entirely. The reader
 borrows runs in their recorded order where possible and reorders references
 only for interleaved output. Tool arguments remain outside both fields.
 Cross-language consumers decode the typed JSON records directly.
@@ -793,7 +796,10 @@ Header. It does not apply to follow-up activations or descendants. The accepted
 value lives once in its ToolResult Fact; conclusion metadata, the Turn terminal,
 ActivationSettled and the parent's Completion carry bounded references only.
 References bind child, activation, Turn, exact Fact sequence, schema/value digests
-and a 2 KiB preview. Exact parent Completion lookup proves final successful
+and a 2 KiB preview. All three strings are immutable. Schema admission
+streams the size limit and digest without producing a display excerpt.
+Reading the schema digest borrows it from the compiled contract. Exact parent Completion
+lookup proves final successful
 activation settlement before the Kernel reads the referenced Fact. No latest
 result or history scan is authoritative. The complete encoded Completion message
 must fit the existing 8 KiB reservation.

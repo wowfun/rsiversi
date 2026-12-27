@@ -2330,7 +2330,7 @@ impl SessionHeader {
     pub fn completion_parent(&self) -> Option<&SessionId> {
         self.execution_owner().and_then(|owner| match owner {
             ExecutionOwner::Plugin { .. } => None,
-            owner => Some(owner.session_id()),
+            owner @ ExecutionOwner::TurnActivation { .. } => Some(owner.session_id()),
         })
     }
 

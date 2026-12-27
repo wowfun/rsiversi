@@ -147,7 +147,7 @@ impl CommandInput {
                 request_id: invocation.request_id.clone(),
                 invocation_sha256: digest.clone(),
                 ordinal: u32::try_from(ordinal).map_err(|_| ContributionError::Capacity)?,
-                attribution: input.attribution,
+                attribution: input.attribution.map(std::sync::Arc::new),
             };
             let message = AgentMessage {
                 message_id: source

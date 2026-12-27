@@ -167,7 +167,9 @@ fn language_event_json_len(event: &LanguageEvent) -> Result<usize> {
                 FinishReason::ContentFilter => 16,
                 FinishReason::Cancelled => 11,
             };
-            let replay_len = replay.as_ref().map_or(4, |ext| ext.encoded_len());
+            let replay_len = replay
+                .as_ref()
+                .map_or(4, rsi_ai_protocol::ProviderExtension::encoded_len);
             Ok(39 + reason_len + replay_len)
         }
         _ => compact_json_len(event),
@@ -562,16 +564,22 @@ impl ModelAttemptLog {
     /// Extracts the complete visible answer and reasoning in content-block order.
     #[must_use]
     pub fn extract_visible_text_and_reasoning(&self) -> (String, String) {
-        let (text, reasoning, _) = self.visible_text_prefixes(usize::MAX);
+        let (text, reasoning, _) = self.visible_text_prefixes(usize::MAX, true);
         (text, reasoning)
     }
 
-    /// Reads up to `maximum` UTF-8 bytes per field and reports any omitted text.
+    /// Reads up to `maximum` UTF-8 bytes per requested field and reports any truncation.
     #[must_use]
-    pub fn visible_text_prefixes(&self, maximum: usize) -> (String, String, bool) {
+    pub fn visible_text_prefixes(
+        &self,
+        maximum: usize,
+        include_reasoning: bool,
+    ) -> (String, String, bool) {
         let runs = self.records().iter().filter_map(|record| match record {
             ModelStreamRecord::Text { i, s, .. } => Some((*i, false, s.as_slice())),
-            ModelStreamRecord::Reasoning { i, s, .. } => Some((*i, true, s.as_slice())),
+            ModelStreamRecord::Reasoning { i, s, .. } if include_reasoning => {
+                Some((*i, true, s.as_slice()))
+            }
             _ => None,
         });
         let mut text = String::new();
@@ -2193,7 +2201,7 @@ mod tests {
             attempt.extract_visible_text_and_reasoning().0,
             "界alastpart"
         );
-        let (answer, _, more) = attempt.visible_text_prefixes(5);
+        let (answer, _, more) = attempt.visible_text_prefixes(5, false);
         assert_eq!(answer, "界al");
         assert!(more);
     }

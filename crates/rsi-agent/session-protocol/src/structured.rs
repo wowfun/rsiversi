@@ -25,7 +25,7 @@ pub struct OutputContract(std::sync::Arc<CompiledOutput>);
 struct CompiledOutput {
     schema: Value,
     validator: std::sync::OnceLock<std::result::Result<jsonschema::Validator, ()>>,
-    sha256: String,
+    sha256: Box<str>,
 }
 impl std::fmt::Debug for OutputContract {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -66,7 +66,7 @@ impl OutputContract {
     }
 
     fn admit(schema: Value, maximum_bytes: usize, annotations: bool) -> Result<Self> {
-        let encoded = bounded_json(&schema, maximum_bytes)?;
+        let sha256 = bounded_json(&schema, maximum_bytes, None)?;
         if schema.get("type").and_then(Value::as_str) != Some("object") {
             return Err(invalid("output schema root must have type object"));
         }
@@ -76,7 +76,7 @@ impl OutputContract {
         Ok(Self(std::sync::Arc::new(CompiledOutput {
             schema,
             validator: std::sync::OnceLock::new(),
-            sha256: encoded.sha256,
+            sha256,
         })))
     }
     /// Real input schema used by the reporting Tool.
@@ -84,8 +84,8 @@ impl OutputContract {
         &self.0.schema
     }
     /// Digest of the exact compact JSON schema bytes, including key order.
-    pub fn sha256(&self) -> String {
-        self.0.sha256.clone()
+    pub fn sha256(&self) -> &str {
+        &self.0.sha256
     }
     /// Validates one bounded value without fetching remote schemas.
     pub fn validate_value(&self, value: &Value) -> Result<()> {
@@ -116,13 +116,23 @@ impl OutputContract {
     }
     /// Produces bounded metadata only after successful value validation.
     pub fn summarize(&self, value: &Value) -> Result<StructuredResultSummary> {
-        let encoded = bounded_json(value, MAXIMUM_OUTPUT_VALUE_BYTES)?;
+        let mut preview = Vec::new();
+        let value_sha256 = bounded_json(value, MAXIMUM_OUTPUT_VALUE_BYTES, Some(&mut preview))?;
         self.validate_bounded_value(value)?;
-
+        // The encoder emits UTF-8. Only a cut through the final scalar can
+        // require a second conversion.
+        let preview = rsi_counters::observe!(Encoding, String::from_utf8(preview))
+            .or_else(|error| {
+                let end = error.utf8_error().valid_up_to();
+                let mut bytes = error.into_bytes();
+                bytes.truncate(end);
+                String::from_utf8(bytes)
+            })
+            .map_err(|_| invalid("output JSON encoding failed"))?;
         Ok(StructuredResultSummary {
-            schema_sha256: self.sha256(),
-            value_sha256: encoded.sha256,
-            preview: encoded.preview,
+            schema_sha256: self.0.sha256.clone(),
+            value_sha256,
+            preview: preview.into_boxed_str(),
         })
     }
 }
@@ -144,11 +154,11 @@ pub struct InitialOutputContract {
 #[serde(deny_unknown_fields)]
 pub struct StructuredResultSummary {
     /// Frozen schema SHA-256.
-    pub schema_sha256: String,
+    pub schema_sha256: Box<str>,
     /// SHA-256 of the exact compact JSON value bytes, including key order.
-    pub value_sha256: String,
+    pub value_sha256: Box<str>,
     /// UTF-8 bounded display excerpt, not an independently parseable value.
-    pub preview: String,
+    pub preview: Box<str>,
 }
 impl StructuredResultSummary {
     /// Validates metadata read from a durable boundary.
@@ -208,10 +218,6 @@ impl AgentResultRef {
 fn invalid(message: &str) -> SessionError {
     SessionError::Invalid(message.into())
 }
-struct Encoded {
-    sha256: String,
-    preview: String,
-}
 fn validate_structure(value: &Value, depth: usize, remaining: &mut usize) -> Result<()> {
     *remaining = remaining
         .checked_sub(1)
@@ -234,23 +240,27 @@ fn validate_structure(value: &Value, depth: usize, remaining: &mut usize) -> Res
     }
     Ok(())
 }
-fn bounded_json(value: &Value, maximum: usize) -> Result<Encoded> {
-    struct Encoder {
+fn bounded_json(value: &Value, maximum: usize, preview: Option<&mut Vec<u8>>) -> Result<Box<str>> {
+    struct Encoder<'a> {
         remaining: usize,
         hash: Sha256,
-        preview: Vec<u8>,
+        preview: Option<&'a mut Vec<u8>>,
     }
-    impl std::io::Write for Encoder {
+    impl std::io::Write for Encoder<'_> {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
             self.remaining = self
                 .remaining
                 .checked_sub(bytes.len())
                 .ok_or_else(|| std::io::Error::other("output JSON exceeds its byte limit"))?;
             self.hash.update(bytes);
-            let count = bytes
-                .len()
-                .min(MAXIMUM_OUTPUT_PREVIEW_BYTES - self.preview.len());
-            self.preview.extend_from_slice(&bytes[..count]);
+            if let Some(preview) = &mut self.preview
+                && preview.len() < MAXIMUM_OUTPUT_PREVIEW_BYTES
+            {
+                let count = bytes
+                    .len()
+                    .min(MAXIMUM_OUTPUT_PREVIEW_BYTES - preview.len());
+                preview.extend_from_slice(&bytes[..count]);
+            }
             Ok(bytes.len())
         }
         fn flush(&mut self) -> std::io::Result<()> {
@@ -261,21 +271,12 @@ fn bounded_json(value: &Value, maximum: usize) -> Result<Encoded> {
     let mut writer = Encoder {
         remaining: maximum,
         hash: rsi_counters::observe!(Hashing, Sha256::new()),
-        preview: Vec::new(),
+        preview,
     };
     rsi_counters::observe!(Serialization);
     serde_json::to_writer(&mut writer, value)
         .map_err(|_| invalid("output JSON exceeds its byte limit"))?;
-    // The complete encoding is UTF-8; only the bounded excerpt may split a codepoint.
-    rsi_counters::observe!(Encoding);
-    if let Err(error) = std::str::from_utf8(&writer.preview) {
-        writer.preview.truncate(error.valid_up_to());
-    }
-    Ok(Encoded {
-        sha256: format!("{:x}", writer.hash.finalize()),
-        preview: rsi_counters::observe!(Encoding, String::from_utf8(writer.preview))
-            .map_err(|_| invalid("output JSON encoding failed"))?,
-    })
+    Ok(format!("{:x}", writer.hash.finalize()).into_boxed_str())
 }
 fn validate_schema_keyword(key: &str, annotations: bool) -> Result<()> {
     if !annotations && matches!(key, "title" | "description" | "default" | "examples") {
@@ -508,10 +509,10 @@ mod tests {
             let encoded = serde_json::to_string(&value).unwrap();
             let summary = contract.summarize(&value).unwrap();
             assert_eq!(
-                summary.value_sha256,
+                summary.value_sha256.as_ref(),
                 format!("{:x}", Sha256::digest(encoded.as_bytes()))
             );
-            assert!(encoded.starts_with(&summary.preview));
+            assert!(encoded.starts_with(summary.preview.as_ref()));
             assert!(summary.preview.len() <= MAXIMUM_OUTPUT_PREVIEW_BYTES);
             assert!(
                 encoded.len() <= MAXIMUM_OUTPUT_PREVIEW_BYTES

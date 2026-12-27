@@ -52,7 +52,6 @@ impl CommandMessage {
         invocation: Option<&SessionCommandInvocation>,
         starter: Option<&CommandMessageSource>,
     ) -> Result<()> {
-        
         if inputs.len() > MAXIMUM_COMMAND_INPUTS {
             return Err(SessionError::Invalid("command input capacity".into()));
         }
@@ -140,7 +139,7 @@ pub struct CommandMessageSource {
     pub ordinal: u32,
     /// Original presentation metadata; native identity remains invocation-derived.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub attribution: Option<MessageAttribution>,
+    pub attribution: Option<std::sync::Arc<MessageAttribution>>,
 }
 const COMMAND_MESSAGE_PREFIX: &str = "command-";
 
