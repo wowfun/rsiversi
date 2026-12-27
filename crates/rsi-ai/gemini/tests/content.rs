@@ -87,6 +87,13 @@ async fn fixture() -> (
     (adapter, key, server)
 }
 
+fn messages(text: &str) -> Vec<Message> {
+    vec![
+        Message::system_text("system").unwrap(),
+        Message::user_text(text).unwrap(),
+    ]
+}
+
 #[tokio::test]
 async fn only_the_bound_live_tool_sequence_receives_function_signatures() {
     let (adapter, key, server) = fixture().await;
@@ -106,12 +113,6 @@ async fn only_the_bound_live_tool_sequence_receives_function_signatures() {
         active_session: true,
         session_id: Some("session".into()),
         ..Default::default()
-    };
-    let messages = |text| {
-        vec![
-            Message::system_text("system").unwrap(),
-            Message::user_text(text).unwrap(),
-        ]
     };
     let with_tools = LanguageRequest::new(messages("find"))
         .unwrap()

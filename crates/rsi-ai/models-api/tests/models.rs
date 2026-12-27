@@ -157,6 +157,26 @@ async fn server() -> Runtime {
     runtime
 }
 
+async fn reject_extra_request_fields(dispatch: &dyn ApiDispatch) {
+    let operation = dispatch
+        .operations()
+        .unwrap()
+        .into_iter()
+        .find(|operation| operation.id.domain() == "models")
+        .unwrap();
+    let invocation = dispatch
+        .admit(&operation.call(), CallOrigin::Local)
+        .unwrap();
+    let input = invocation
+        .input_budget()
+        .copy(br#"{"after":null,"limit":1,"extra":true}"#)
+        .unwrap();
+    assert!(matches!(
+        invocation.invoke(input).await,
+        Err(ApiError::Invalid(_))
+    ));
+}
+
 #[tokio::test]
 async fn real_router_registration_gates_and_pages_cross_the_domain_api_without_invocation() {
     let server = server().await;
@@ -207,28 +227,18 @@ async fn real_router_registration_gates_and_pages_cross_the_domain_api_without_i
     assert_eq!(first.models.len(), 256);
     assert!(first.models.iter().all(|model| model.deployment() == "a"));
     assert_eq!(
-        first.display_name(&ModelRef::new("a", "model-000").unwrap()),
-        Some("Model a-000")
-    );
-    assert_eq!(
-        first.display_name(&ModelRef::new("a", "model-001").unwrap()),
-        None
-    );
-    assert_eq!(
         describe_calls.load(std::sync::atomic::Ordering::SeqCst),
         0,
         "list_models must not describe any provider"
     );
-    let described = models
-        .describe_model(&ModelRef::new("a", "model-000").unwrap())
-        .await
-        .unwrap();
-    assert_eq!(described.display_name(), Some("Model a-000"));
-    let unnamed = models
-        .describe_model(&ModelRef::new("a", "model-001").unwrap())
-        .await
-        .unwrap();
-    assert_eq!(unnamed.display_name(), None);
+    for (name, expected) in [("model-000", Some("Model a-000")), ("model-001", None)] {
+        let model = ModelRef::new("a", name).unwrap();
+        assert_eq!(first.display_name(&model), expected);
+        assert_eq!(
+            models.describe_model(&model).await.unwrap().display_name(),
+            expected
+        );
+    }
     let second = models.list_models(first.models.last(), 256).await.unwrap();
     assert!(!second.has_more);
     assert_eq!(second.models.len(), 256);
@@ -239,23 +249,7 @@ async fn real_router_registration_gates_and_pages_cross_the_domain_api_without_i
             Err(ModelsError::Invalid(_))
         ));
     }
-    let operation = dispatch
-        .operations()
-        .unwrap()
-        .into_iter()
-        .find(|operation| operation.id.domain() == "models")
-        .unwrap();
-    let invocation = dispatch
-        .admit(&operation.call(), CallOrigin::Local)
-        .unwrap();
-    let input = invocation
-        .input_budget()
-        .copy(br#"{"after":null,"limit":1,"extra":true}"#)
-        .unwrap();
-    assert!(matches!(
-        invocation.invoke(input).await,
-        Err(ApiError::Invalid(_))
-    ));
+    reject_extra_request_fields(dispatch.as_ref()).await;
     drop(leases);
     assert!(
         models
@@ -285,17 +279,17 @@ async fn peer_pages_reject_duplicates_count_and_cursor_regression() {
         LanguageModelPage {
             models: vec![model.clone(), model.clone()],
             has_more: false,
-            display_names: Default::default(),
+            display_names: std::collections::BTreeMap::new(),
         },
         LanguageModelPage {
             models: vec![],
             has_more: true,
-            display_names: Default::default(),
+            display_names: std::collections::BTreeMap::new(),
         },
         LanguageModelPage {
             models: vec![model.clone()],
             has_more: false,
-            display_names: Default::default(),
+            display_names: std::collections::BTreeMap::new(),
         },
         LanguageModelPage {
             models: vec![ModelRef::new("b", "model").unwrap()],

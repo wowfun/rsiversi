@@ -61,6 +61,26 @@ impl LanguageAdapter for EnumeratedAdapter {
     }
 }
 
+async fn install_router(runtime: &Runtime) -> (rsi_meta::FiberHandle, rsi_meta::FiberHandle) {
+    let credentials = runtime
+        .root()
+        .apply(
+            linked("rsi.credentials.memory", Arc::new(MemoryCredentialsFactory)),
+            Value::Null,
+        )
+        .await
+        .unwrap();
+    let router = runtime
+        .root()
+        .apply(
+            linked("rsi.ai.language", Arc::new(LanguageRouterFactory)),
+            Value::Null,
+        )
+        .await
+        .unwrap();
+    (credentials, router)
+}
+
 #[tokio::test]
 async fn model_enumeration_pages_across_deployments_and_obeys_registration_gates() {
     let runtime = Runtime::default();
@@ -649,22 +669,7 @@ fn misreporting_registration(starts: Arc<AtomicUsize>) -> Arc<ProviderRegistrati
 #[tokio::test]
 async fn deferred_restore_rejects_retry_policy_drift_within_the_same_generation_number() {
     let runtime = Runtime::default();
-    let credentials = runtime
-        .root()
-        .apply(
-            linked("rsi.credentials.memory", Arc::new(MemoryCredentialsFactory)),
-            Value::Null,
-        )
-        .await
-        .unwrap();
-    let router = runtime
-        .root()
-        .apply(
-            linked("rsi.ai.language", Arc::new(LanguageRouterFactory)),
-            Value::Null,
-        )
-        .await
-        .unwrap();
+    let (credentials, router) = install_router(&runtime).await;
     let calls = runtime
         .root()
         .lookup_local::<LanguageCallContract>()
@@ -714,22 +719,7 @@ async fn deferred_restore_rejects_retry_policy_drift_within_the_same_generation_
 #[tokio::test]
 async fn deferred_provider_cannot_replace_the_pinned_call_snapshot_or_panic_the_caller() {
     let runtime = Runtime::default();
-    let credentials = runtime
-        .root()
-        .apply(
-            linked("rsi.credentials.memory", Arc::new(MemoryCredentialsFactory)),
-            Value::Null,
-        )
-        .await
-        .unwrap();
-    let router = runtime
-        .root()
-        .apply(
-            linked("rsi.ai.language", Arc::new(LanguageRouterFactory)),
-            Value::Null,
-        )
-        .await
-        .unwrap();
+    let (credentials, router) = install_router(&runtime).await;
     let calls = runtime
         .root()
         .lookup_local::<LanguageCallContract>()
@@ -778,22 +768,7 @@ async fn deferred_provider_cannot_replace_the_pinned_call_snapshot_or_panic_the_
 #[tokio::test]
 async fn provider_compatibility_precedes_credential_resolution() {
     let runtime = Runtime::default();
-    let credentials = runtime
-        .root()
-        .apply(
-            linked("rsi.credentials.memory", Arc::new(MemoryCredentialsFactory)),
-            Value::Null,
-        )
-        .await
-        .unwrap();
-    let router = runtime
-        .root()
-        .apply(
-            linked("rsi.ai.language", Arc::new(LanguageRouterFactory)),
-            Value::Null,
-        )
-        .await
-        .unwrap();
+    let (credentials, router) = install_router(&runtime).await;
     let calls = runtime
         .root()
         .lookup_local::<LanguageCallContract>()
@@ -840,22 +815,7 @@ async fn provider_compatibility_precedes_credential_resolution() {
 #[tokio::test]
 async fn exact_model_output_capacity_is_checked_before_missing_credentials() {
     let runtime = Runtime::default();
-    let credentials = runtime
-        .root()
-        .apply(
-            linked("rsi.credentials.memory", Arc::new(MemoryCredentialsFactory)),
-            Value::Null,
-        )
-        .await
-        .unwrap();
-    let router = runtime
-        .root()
-        .apply(
-            linked("rsi.ai.language", Arc::new(LanguageRouterFactory)),
-            Value::Null,
-        )
-        .await
-        .unwrap();
+    let (credentials, router) = install_router(&runtime).await;
     let calls = runtime
         .root()
         .lookup_local::<LanguageCallContract>()
@@ -907,22 +867,7 @@ async fn exact_model_output_capacity_is_checked_before_missing_credentials() {
 #[tokio::test]
 async fn route_visibility_is_gate_atomic_and_prepared_call_pins_provider_generation() {
     let runtime = Runtime::default();
-    let credentials = runtime
-        .root()
-        .apply(
-            linked("rsi.credentials.memory", Arc::new(MemoryCredentialsFactory)),
-            Value::Null,
-        )
-        .await
-        .unwrap();
-    let router = runtime
-        .root()
-        .apply(
-            linked("rsi.ai.language", Arc::new(LanguageRouterFactory)),
-            Value::Null,
-        )
-        .await
-        .unwrap();
+    let (credentials, router) = install_router(&runtime).await;
     let calls = runtime
         .root()
         .lookup_local::<LanguageCallContract>()
@@ -1015,22 +960,7 @@ async fn route_visibility_is_gate_atomic_and_prepared_call_pins_provider_generat
 #[tokio::test]
 async fn deferred_submission_resume_and_restore_are_reachable_through_language_call() {
     let runtime = Runtime::default();
-    let credentials = runtime
-        .root()
-        .apply(
-            linked("rsi.credentials.memory", Arc::new(MemoryCredentialsFactory)),
-            Value::Null,
-        )
-        .await
-        .unwrap();
-    let router = runtime
-        .root()
-        .apply(
-            linked("rsi.ai.language", Arc::new(LanguageRouterFactory)),
-            Value::Null,
-        )
-        .await
-        .unwrap();
+    let (credentials, router) = install_router(&runtime).await;
     let calls = runtime
         .root()
         .lookup_local::<LanguageCallContract>()
