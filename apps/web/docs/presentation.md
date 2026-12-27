@@ -1187,7 +1187,11 @@ clients. Only the Host settles expiry. Multi-question cards show one prompt
 at a time, with progress, Back and Next. Answers survive paging, refresh
 and reconnection for that request using [tab-local draft rescue](persistence.md).
 Closed reviews keep their binding and feedback in memory.
-Ordinary questions preserve the operator's nonblank answers verbatim.
+Ordinary questions preserve nonblank answers including whitespace and line
+breaks. Custom answers grow to six lines before scrolling within the field.
+Shift+Enter inserts a line break. Enter activates the current footer action
+unless an input method is composing text. Label the form for screen readers
+and show the selection hint only for multiple-choice prompts.
 A single-choice selection advances to the next question. Multiple-choice
 questions allow independent selections and explicit advancement. The last
 question always requires Submit. A custom answer remains editable. Combine multiple

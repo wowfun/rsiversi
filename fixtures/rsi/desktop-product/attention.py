@@ -61,9 +61,9 @@ def verify(script, click, enter, until, screenshot, report, requests):
 
     approve('ask_user')
     until(lambda: script('return !!document.querySelector(arguments[0])',
-                         [question + f' input[aria-label="{QUESTION}"]']))
-    click(question + ' .rsi-composer-group button')
-    assert script('return document.querySelector(arguments[0]).value', [question + ' input']) == 'Teal'
+                         [question + f' textarea[aria-label="{QUESTION}"]']))
+    click(question + ' .rsi-question-choice')
+    assert script('return document.querySelector(arguments[0]).value', [question + ' textarea']) == 'Teal'
     assert script('return document.querySelector(arguments[0])?.textContent',
                   [question + ' button[aria-pressed="true"]']) == 'Teal'
     screenshot('attention-native-question.png')

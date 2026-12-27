@@ -5176,7 +5176,7 @@ form.rsi-interaction-card[data-question-id] .rsi-review-controls {
   padding: 0 4px;
   border-radius: var(--rsi-radius-xs);
   background: light-dark(#e4edfd, #353638);
-  color: var(--rsi-accent);
+  color: var(--rsi-accent-ink);
   font-size: 11px;
   line-height: 18px;
   font-weight: 600;
@@ -5208,10 +5208,15 @@ form.rsi-interaction-card[data-question-id] .rsi-review-controls {
   border-color: var(--rsi-accent);
 }
 form.rsi-interaction-card[data-question-id] .rsi-input {
+  field-sizing: content;
+  display: block;
   flex: 1;
   min-width: 0;
   width: 100%;
   min-height: 24px;
+  max-height: 6lh;
+  resize: none;
+  overflow-wrap: anywhere;
   padding: 0;
   border: 0;
   border-radius: 0;
@@ -5219,6 +5224,7 @@ form.rsi-interaction-card[data-question-id] .rsi-input {
   font-size: 14px;
   line-height: 24px;
 }
+form.rsi-interaction-card[data-question-id] .rsi-question-custom-block .rsi-input { min-block-size: 48px; }
 form.rsi-interaction-card[data-question-id] .rsi-question-navigation {
   display: flex;
   align-items: center;
@@ -5250,6 +5256,12 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary {
   background: var(--rsi-text);
   color: var(--rsi-text-foreground);
   border: 0;
+  border-radius: var(--rsi-radius-sm);
+}
+form.rsi-interaction-card[data-question-id] .rsi-btn-primary:disabled {
+  color: var(--rsi-text-muted);
+  background: var(--rsi-surface-muted);
+  opacity: 1;
 }
 @media (max-width: 720px) {
   form.rsi-interaction-card[data-question-id] {
@@ -5376,7 +5388,12 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary {
   form.rsi-interaction-card[data-question-id] .rsi-question-header { padding-block-start: 0; }
   form.rsi-interaction-card[data-question-id] .rsi-question-choices { padding-block: 0; gap: 0; }
   form.rsi-interaction-card[data-question-id] .rsi-question-navigation { margin-block-start: 6px; flex-wrap: wrap; }
-  form.rsi-interaction-card[data-question-id] .rsi-question-custom-row { padding-block: 0; border-block: 0; align-items: center; }
+  form.rsi-interaction-card[data-question-id] .rsi-question-custom-row { padding-block: 0; border-block: 0; }
+  .rsi-question-custom-icon { margin-top: 12px; }
+  form.rsi-interaction-card[data-question-id] .rsi-question-custom-row .rsi-input {
+    padding-block: 10px;
+    max-height: calc(6lh + 20px);
+  }
 }
 
 .rsi-composer {

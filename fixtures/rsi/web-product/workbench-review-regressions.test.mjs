@@ -17647,37 +17647,57 @@ async function checkPendingQuestion(page, locale) {
   await choice.click();
   const checked = card.getByRole("checkbox",{checked:true});
   assert.equal(await checked.count(),1);
+  for (const mode of ["dark","light"]) {
+    await emulateTheme(page,mode);
+    const badge = await card.locator(".rsi-question-badge").evaluate(el => {
+      const {color,backgroundColor} = getComputedStyle(el);
+      return [color,backgroundColor];
+    });
+    assert(colorContrast(...badge) >= 4.5,badge.join(" on "));
+  }
   const contrast = card.getByRole('checkbox',{name:'Contrast'});
   await contrast.press('Space');
   await card.getByRole("checkbox",{name:/Labels/}).click();
   await card.getByRole("checkbox",{name:/File names/}).click();
   assert.equal(await checked.count(),2);
   await details.fill(' 色 ');
+  const oneLine = await details.evaluate(el => el.clientHeight);
+  await details.press("End");
+  await details.press("Shift+Enter");
+  await page.keyboard.insertText("柔和");
+  assert.equal(await details.inputValue(), " 色 \n柔和");
+  assert(await details.evaluate((el, height) => el.clientHeight > height && el.clientHeight === el.scrollHeight, oneLine));
+  for (const event of [{isComposing:true},{keyCode:229},{repeat:true}]) {
+    await details.dispatchEvent("keydown", {key:"Enter",...event});
+    assert(await details.isVisible());
+  }
   if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'questions-multi-'+locale+'.png')});
   await next.click();
   assert.equal(await notes.evaluate(el => el === document.activeElement),true);
-  await notes.fill('  Quiet · 柔和  ');
+  await notes.fill("abc\n".repeat(12));
+  assert(await notes.evaluate(el => el.scrollHeight > el.clientHeight && el.clientHeight >= 144));
+  await notes.fill('  Quiet ·\n柔和  ');
   await previous.click();
   assert.equal(await checked.count(),2);
-  assert.equal(await details.inputValue()," 色 ");
+  assert.equal(await details.inputValue()," 色 \n柔和");
   await previous.click();
   assert.equal(await answer.inputValue(),"Teal");
   await answer.press("Enter");
   await next.click();
-  assert.equal(await notes.inputValue(),'  Quiet · 柔和  ');
+  assert.equal(await notes.inputValue(),'  Quiet ·\n柔和  ');
   const saved = await page.evaluate(()=>JSON.parse(sessionStorage.getItem("rsi.questions.v1/" + window.__E2E__.controller.store.getSnapshot().activeSessionId)).drafts[0]);
   assert.equal(saved.page,2);
   assert.deepEqual(saved.selected,[[],[0,2],[]]);
   const calls = () => page.evaluate(() => window.__E2E__.rpcLog.filter(x => x.req?.input?.id === "choices" &&
     x.path.includes("/session/answer-question/")).map(x => x.req.input.answer));
   await card.evaluate(form => { form.requestSubmit(); form.requestSubmit(); });
-  assert.deepEqual(await calls(), [{answers:['Teal','Contrast\nFile\nnames\n 色 ','  Quiet · 柔和  ']}]);
+  assert.deepEqual(await calls(), [{answers:['Teal','Contrast\nFile\nnames\n 色 \n柔和','  Quiet ·\n柔和  ']}]);
   assert.equal(await card.getAttribute('aria-busy'),'true');
-  assert.equal(await card.locator('input:enabled, button:enabled').count(),0);
+  assert.equal(await card.locator('textarea:enabled, button:enabled').count(),0);
   await page.evaluate(() => window.__E2E__.settleReview("reject"));
-  await card.locator('input:enabled:visible').first().waitFor();
+  await card.locator('textarea:enabled:visible').first().waitFor();
   assert.equal(await card.getAttribute('aria-busy'), null);
-  assert.equal(await notes.inputValue(), '  Quiet · 柔和  ');
+  assert.equal(await notes.inputValue(), '  Quiet ·\n柔和  ');
   await page.evaluate(() => window.__E2E__.controller.clearError());
   await notes.press('Enter');
   assert.equal((await calls()).length,2);

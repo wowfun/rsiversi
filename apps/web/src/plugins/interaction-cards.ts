@@ -181,8 +181,8 @@ function questionCard(doc: Document, controller: WorkbenchController | SessionVi
     const prompt = doc.createElement("p");
     prompt.className = "rsi-question-prompt";
     prompt.textContent = item.prompt;
-    const input = doc.createElement("input");
-    input.type = "text";
+    const input = doc.createElement("textarea");
+    input.rows = 1;
     input.className = "rsi-input";
     input.setAttribute("aria-label",item.prompt);
     const options = doc.createElement("div");
@@ -236,6 +236,11 @@ function questionCard(doc: Document, controller: WorkbenchController | SessionVi
       if (!item.multi_select) for (const choice of choices) choice.button.ariaPressed = String(choice === match);
       custom.classList.toggle("is-active", !!input.value && !match);
     }
+    input.onkeydown = event => {
+      if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+      event.preventDefault();
+      if (!event.repeat) submit.click();
+    };
     input.oninput = () => {
       dirty = true;
       highlight();
@@ -292,7 +297,8 @@ function questionCard(doc: Document, controller: WorkbenchController | SessionVi
   }
   function label() {
     const item = question.questions[page]!;
-    title.textContent = body.hidden ? item.prompt : t(item.multi_select && item.options.length ? "question.multiple" : "question.title");
+    form.setAttribute("aria-label", t("question.title"));
+    title.textContent = body.hidden ? item.prompt : item.multi_select && item.options.length ? t("question.multiple") : "";
     for (const [button,key] of [[toggle,body.hidden ? "question.maximize" : "question.minimize"],
       [back,"question.back"],[forward,"page.next"]] as const) {
       button.title = t(key);
