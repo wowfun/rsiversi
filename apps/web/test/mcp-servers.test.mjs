@@ -1,0 +1,51 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { MuxCallError } from "../src/kernel/mux-client.ts";
+import { saveServers } from "../src/models/mcp-servers.ts";
+
+const version = {scope_id:"scope",revision:1};
+const change = {action:"upsert", server:{id:"saved"}, secrets:{bearer:"private marker"}};
+const saved = {version:{scope_id:"scope",revision:2},servers:[{id:"saved"}]};
+const signal = new AbortController().signal;
+
+test("a lost MCP credential save reconciles by one authorized read without resending the secret", async ()=>{
+  const calls = [];
+  const mux = {async call(path,body) {
+    calls.push([path,body]);
+    if (path.endsWith("/save/1/mutation")) throw new MuxCallError("outcome_unknown","lost");
+    return saved;
+  }};
+  assert.deepEqual(await saveServers(mux,version,change,signal),{state:"reconciled",saved,retained:false});
+  assert.equal(calls.length,2);
+  assert.deepEqual(calls[0][1],{expected:version,change});
+  assert.match(calls[1][0],/mcp-configuration\/read\/1\/read$/);
+  assert.deepEqual(calls[1][1],{});
+});
+
+test("a conflict preserves the draft, while pending reload adopts the saved definitions", async ()=>{
+  const error = new MuxCallError("domain","conflict");
+  let calls = 0;
+  const mux = {async call() {
+    if (++calls === 1) throw error;
+    return {saved, credentials_retained:true, convergence:{state:"pending_reload"}};
+  }};
+  await assert.rejects(saveServers(mux,version,change,signal),error);
+  assert.equal(calls,1);
+  assert.deepEqual(await saveServers(mux,version,change,signal),{state:"pending_reload",saved,retained:true});
+});
+
+test("a lost reviewed import is reconciled once and never duplicates selected servers", async () => {
+  const calls = [];
+  const servers = [{ id:"codex-tools", enabled:false, tools:[] }];
+  const mux = { async call(path, body) {
+    calls.push({path,body});
+    if (path.endsWith("/save/1/mutation")) throw new MuxCallError("outcome_unknown", "lost");
+    return {...saved, servers};
+  }};
+  const result = await saveServers(mux,version,{action:"import",servers},signal);
+  assert.equal(result.state,"reconciled");
+  assert.deepEqual(result.saved.servers,servers);
+  assert.equal(calls.length,2);
+  assert.deepEqual(calls[0].body,{expected:version,change:{action:"import",servers}});
+  assert.match(calls[1].path,/mcp-configuration\/read\/1\/read$/);
+});

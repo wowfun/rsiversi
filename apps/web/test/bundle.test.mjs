@@ -48,7 +48,6 @@ test("release workbench loads one JavaScript shell and stylesheet with source ma
   const jsAssets = [...files.keys()].filter(path => path.endsWith(".js")).sort();
   for (const required of [
     "assets/chat-import.js",
-    "assets/mcp-import.js",
     "assets/preview-layout.js",
     "assets/preview-xls.js",
     "assets/workbench.js",
@@ -66,7 +65,6 @@ test("release workbench loads one JavaScript shell and stylesheet with source ma
     jsAssets.every(path =>
       [
         "assets/chat-import.js",
-        "assets/mcp-import.js",
         "assets/preview-layout.js",
         "assets/preview-xls.js",
         "assets/workbench.js",
@@ -74,19 +72,15 @@ test("release workbench loads one JavaScript shell and stylesheet with source ma
     ),
     `unexpected top-level JS asset in ${JSON.stringify(jsAssets)}`,
   );
-  assert.doesNotMatch(files.get("index.html").toString(), /(?:chat|mcp)-import|preview-xls|katex|local-preview|models-settings/);
-  const mcp = JSON.parse(files.get("assets/mcp-import.js.map"));
-  assert.ok(mcp.sources.some(path => path.includes("smol-toml/")));
+  assert.doesNotMatch(files.get("index.html").toString(), /chat-import|preview-xls|katex|local-preview|models-settings/);
   const notices = files.get("assets/THIRD_PARTY_NOTICES.md").toString();
-  for (const [worker, license] of [["mcp", "smol-toml/LICENSE"], ["chat", "unzipit/LICENSE.md"]]) {
-    const name = worker + "-import-LICENSE.txt";
-    assert.ok(notices.includes(name));
-    assert.deepEqual(files.get("assets/" + name), await readFile(join(webDir, "node_modules", license)));
-  }
+  const license = "chat-import-LICENSE.txt";
+  assert.ok(notices.includes(license));
+  assert.deepEqual(files.get("assets/" + license), await readFile(join(webDir, "node_modules/unzipit/LICENSE.md")));
   const archive = JSON.parse(files.get("assets/chat-import.js.map"));
   assert.ok(archive.sources.some(path => path.includes("unzipit/")));
   const shell = JSON.parse(files.get("assets/workbench.js.map"));
-  assert.ok(!shell.sources.some(path => /(?:unzipit|smol-toml|katex|dompurify|fflate|saxes)\//.test(path)));
+  assert.ok(!shell.sources.some(path => /(?:unzipit|katex|dompurify|fflate|saxes)\//.test(path)));
   assert.ok(!shell.sources.some(path => path.includes("models-settings.ts") || path.includes("local-preview.js")));
   const katexChunk = chunkAssets.find(path => path.startsWith("assets/chunks/katex-"));
   const math = JSON.parse(files.get(`${katexChunk}.map`));

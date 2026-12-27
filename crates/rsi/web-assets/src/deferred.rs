@@ -63,7 +63,6 @@ pub(super) fn cold(path: &str) -> bool {
                 | "assets/preview-layout.js"
                 | "assets/preview-xls.js"
                 | "assets/chat-import.js"
-                | "assets/mcp-import.js"
         )
 }
 

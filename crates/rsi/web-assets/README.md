@@ -24,7 +24,7 @@ retained file capacity are admitted. When `rsi-build.json` is absent, top-level
 bundle files and public static assets under `assets/` (excluding `document/`, which
 belongs to `WebModuleGraph`) are discovered directly from the directory with
 no-follow directory traversal, and `desktop_bridge` is
-parsed from `<meta name="rsi-desktop-bridge" content="rsi.desktop.bridge/12">` in
+parsed from `<meta name="rsi-desktop-bridge" content="rsi.desktop.bridge/13">` in
 `index.html`. The surrounding HTML may contain any valid UTF-8 text. A missing
 descriptor fails pre-window Desktop admission. A declared root meta tag
 must also match the Desktop interface in a supplied pairing receipt. The root document must be `index.html`
@@ -76,7 +76,7 @@ complete bundle validates. Withdrawal fences escaped lookups; outstanding asset
 bytes retain their leases until delivery ends. The plugin remains RestartRequired.
 
 Workbench source maps, sandboxed HTML preview and plugin frames, fonts,
-plain-text notices, lazy code-split chunks, spreadsheet and delimited previews,
+plain-text notices, lazy code-split chunks, PDF and spreadsheet workers,
 math and optional import scripts defer byte retention until first use. Admission streams a bounded
 digest for directory sources and validates archive entries against their header.
 Leased `web_assets` workbenches use the package's declared paths, lengths and

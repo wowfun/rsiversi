@@ -18,13 +18,13 @@ import {
   type RetrievalProviders,
   type SettingsDescription,
 } from "./plugin-configuration.ts";
-import { mountMcpSettings } from "./plugin-mcp.ts";
 
-export const pluginPages = ["subagent", "search", "loop", "shell", "mcp", "diagnostics"] as const;
+export const pluginPages = ["subagent", "search", "loop", "shell", "titles", "mcp", "diagnostics"] as const;
 export type PluginPage = typeof pluginPages[number];
 
 const settings = {
   shell: { namespace: "rsi.shell", fields: [["timeout_ms", 1, 570000], ["output_bytes", 1, 262144]] },
+  titles: { namespace: "rsi.auxiliary-models", fields: [["generate_titles"]] },
   loop: { namespace: "rsi.agent-loop", fields: [["max_parallel_tool_calls", 1]] },
   subagent: { namespace: "rsi.subagent", fields: [["max_depth", 0, 8], ["max_live", 1, 4095]] },
   search: { namespace: "rsi.retrieval", fields: [["web_fetch"], ["web_search"]] },
@@ -35,13 +35,14 @@ export const pageArtwork: Record<PluginPage, WorkbenchIcon> = {
   search: "plugin-artwork-search",
   loop: "plugin-artwork-loop",
   shell: "plugin-artwork-terminal",
+  titles: "plugin-artwork-default",
   mcp: "plugin-artwork-default",
   diagnostics: "plugin-artwork-default",
 };
 
 export function mountPluginSettings(
   panel: HTMLElement,
-  page: PluginPage,
+  page: Exclude<PluginPage, "mcp">,
   mux: MuxClient,
   slots: SlotRegistry,
   back?: () => void,
@@ -73,9 +74,7 @@ export function mountPluginSettings(
   }
   const content = page === "diagnostics"
     ? diagnostics(body, mux)
-    : page === "mcp"
-      ? mountMcpSettings(body, mux, slots)
-      : options(body, mux, slots, settings[page]);
+    : options(body, mux, slots, settings[page]);
   return {
     dismiss: content.dismiss,
     dispose() {

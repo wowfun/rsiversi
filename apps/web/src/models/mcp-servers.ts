@@ -1,0 +1,71 @@
+import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
+import { CONFIG_API, type SettingsVersionWire } from "./setup-store.ts";
+
+interface Credential { owner: "rsi.mcp"; slot: string }
+interface BaseServer {
+  id: string;
+  enabled: boolean;
+  tools: string[];
+  resource_templates: boolean;
+}
+export interface HttpServer extends BaseServer {
+  transport: {
+    kind: "streamable_http";
+    url: string;
+    credential?: Credential | null;
+    oauth?: {authorization_endpoint: string; token_endpoint: string; client_id: string; scope?: string};
+  };
+}
+export type Environment = {kind:"literal"; value:string} | {kind:"credential"; reference:Credential};
+export interface StdioServer extends BaseServer {
+  transport: {
+    kind: "stdio";
+    program: string;
+    arguments: string[];
+    cwd: string;
+    environment: Record<string, Environment>;
+  };
+}
+export type Server = HttpServer | StdioServer;
+export interface Status { id:string; enabled:boolean; ready:boolean; tools:{name:string}[] }
+export interface Servers {
+  version: SettingsVersionWire;
+  can_manage_stdio: boolean;
+  servers: Server[];
+  status: {settings_pending:boolean; servers:Status[]};
+}
+export type Change =
+  | {action:"upsert"; server:Server; secrets?:Record<string,string>; confirm_stdio?:boolean}
+  | {action:"remove"; id:string}
+  | {action:"import"; servers:Server[]};
+export interface Scan {
+  source: "codex" | "claude_code" | "kimi_code" | "zcode" | "antigravity";
+  state: "read" | "missing" | "unreadable" | "invalid";
+  skipped: boolean;
+  candidates: {server:Server; disabled:boolean; project:boolean}[];
+}
+interface Receipt {
+  saved: Servers;
+  credentials_retained:boolean;
+  convergence: {state:"applied" | "pending_reload" | "failed"};
+}
+export type Probe = {state:"passed"; server:Status} | {state:"failed"; error:string};
+export function mcp<T>(mux: MuxClient, operation: string, request: unknown, signal?: AbortSignal) {
+  const effect = ["read", "scan", "status", "credential-status", "oauth-wait"].includes(operation) ? "read" : "mutation";
+  return mux.call<T>(`/api/v2/${CONFIG_API}/mcp-configuration/${operation}/1/${effect}`, request, signal);
+}
+
+export function readServers(mux:MuxClient, signal:AbortSignal) {
+  return mcp<Servers>(mux, "read", {}, signal);
+}
+
+/** Only the server's returned definitions replace a saved draft. A lost reply is reconciled by reading. */
+export async function saveServers(mux:MuxClient, expected:SettingsVersionWire, change:Change, signal:AbortSignal) {
+  try {
+    const result = await mcp<Receipt>(mux, "save", {expected, change}, signal);
+    return {saved:result.saved, state:result.convergence.state, retained:result.credentials_retained};
+  } catch (error) {
+    if (signal.aborted || !(error instanceof MuxCallError && error.kind === "outcome_unknown")) throw error;
+    return {saved:await readServers(mux, signal), state:"reconciled" as const, retained:false};
+  }
+}

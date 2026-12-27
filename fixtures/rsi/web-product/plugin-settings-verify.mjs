@@ -1,3 +1,4 @@
+import { openConnectors, serverSettings, verifyManagedMcp } from './mcp-editor-browser.mjs';
 import { replyToMcp } from './mcp-fixture.mjs';
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
@@ -10,11 +11,10 @@ import { connectWithDeviceReceipt, launchWorkbenchBrowser, writeBrowserResult, p
 const report = process.env.RSI_WEB_REPORT;
 await mkdir(report, {recursive:true});
 let service, browser, phase = 'startup';
-let requests = 0, holdRefresh;
+let requests = 0;
 const endpoint = createServer(async (request, response) => {
   requests++;
-  assert.equal(request.headers.authorization, undefined);
-  if (holdRefresh) await holdRefresh;
+  if (request.headers.authorization !== 'Bearer fixture-bearer') return response.writeHead(401).end();
   return replyToMcp(request,response);
 });
 await new Promise(resolve => endpoint.listen(0,'127.0.0.1',resolve));
@@ -38,8 +38,8 @@ async function exercise(locale) {
     assert.equal(response.status,200);
     return response.body;
   }
-  const detail = page.locator('[role=tabpanel]:visible .rsi-plugin-detail');
-  const shortcuts = page.locator('.rsi-plugin-shortcuts').filter({has:page.locator('[data-settings-page]')});
+  const detail = page.locator('[role=tabpanel]:visible .rsi-plugin-detail:visible');
+  const shortcuts = page.locator('.rsi-mine-rail');
   const button = name => detail.getByRole('button',{name,exact:true});
   const input = name => detail.locator('[name="' + name + '"]');
   const submit = () => detail.locator('button[type=submit]').click();
@@ -71,7 +71,18 @@ async function exercise(locale) {
   }
   await page.locator('[data-action=open-plugins]').click();
   await shortcuts.waitFor();
-  assert.equal(await shortcuts.locator('button').count(),6);
+  assert.equal(await shortcuts.locator('[data-settings-page]').count(),7);
+  await shortcuts.locator('[data-aux-row="custom-indexes"]').click();
+  const indexes = page.getByRole('switch',{name:/Custom plugin indexes|插件索引/});
+  if (await indexes.getAttribute('aria-checked') === 'false') await indexes.press('Space');
+  await page.locator('[data-plugin-tab=discover]').waitFor();
+  await page.locator('#rsi-plugins-features .rsi-plugin-back').click();
+  await open('titles');
+  const titles = await read('rsi.auxiliary-models');
+  await input('generate_titles').setChecked(!titles.value.generate_titles);
+  await save();
+  assert.equal((await read('rsi.auxiliary-models')).value.generate_titles,!titles.value.generate_titles);
+  await back();
   await open('diagnostics');
   assert(!(await input('diagnostics').isChecked()));
   await input('diagnostics').check();
@@ -210,201 +221,48 @@ async function exercise(locale) {
   await erased(gone);
   assert.equal(await status(),'missing');
   await page.setViewportSize(desktop);
-  phase = locale + ' MCP shortcut';
-  const connectors = page.locator('[data-plugin-tab=connectors]');
-  const add = button(zh ? '添加 HTTP 服务器':'Add HTTP server');
-  const edit = button(zh ? '编辑':'Edit');
-  const cancel = button(zh ? '取消':'Cancel');
-  const focused = target => target.evaluate(node => document.activeElement === node);
-  await open('mcp');
-  assert.equal(await connectors.getAttribute('aria-selected'), 'true');
-  await add.click();
-  await cancel.click();
-  assert(await focused(add));
-  await installed.click();
-  await connectors.click();
+  phase = locale + ' paired HTTP editor';
+  const servers = await openConnectors(page);
+  const add = servers.locator('[data-action=add-mcp-server]');
   await add.waitFor();
-  assert(await focused(connectors));
+  assert.equal((await serverSettings(page)).can_manage_stdio,false);
+  assert.equal(await servers.getByRole('button',{name:/Import servers|导入服务器/}).count(),0);
   await add.click();
+  assert.equal(await input('transport').count(),0);
   await input('id').fill('example');
   await input('url').fill(origin + '/mcp');
-  await installed.click();
-  await connectors.click();
-  assert.equal(await input('id').inputValue(), 'example');
   await input('enabled').check();
   await input('authentication').selectOption('oauth');
   await input('client_id').fill('public');
   await input('authorization_endpoint').fill(origin + '/authorize');
   await input('token_endpoint').fill(origin + '/token');
   await capture('mcp-oauth');
-  await input('authentication').selectOption('none');
+  await input('authentication').selectOption('bearer');
+  await input('secret').fill('fixture-bearer');
   const before = requests;
-  phase = locale + ' HTTP save';
+  phase = locale + ' HTTP secret save and probe';
   await submit();
-  await detail.locator('[data-server=example]').waitFor();
-  assert.equal(requests,before);
-  assert(await focused(edit));
-  await edit.click();
-  await cancel.click();
-  assert(await focused(edit));
-  const refresh = button(zh ? '刷新全部工具':'Refresh all tools');
-  phase = locale + ' tool discovery';
-  await refresh.click();
-  await detail.getByText(zh ? '已就绪':'Ready',{exact:true}).waitFor();
+  const probe = servers.locator('[data-action=probe-mcp]');
+  await probe.waitFor();
+  assert(await probe.isEnabled());
+  assert.equal(await input('secret').inputValue(),'');
+  assert(!JSON.stringify(await serverSettings(page)).includes('fixture-bearer'));
   assert(requests > before);
-  assert(await focused(refresh));
-  await edit.click();
+  const applied = requests;
+  await probe.click();
+  await servers.getByRole('status').filter({hasText:/Found 1 tools|找到 1 个工具/}).waitFor();
+  assert(requests > applied);
   await input('tool').check();
   await submit();
-  await detail.locator('[data-server=example]').waitFor();
-  const initial = requests;
-  const gate = Promise.withResolvers();
-  holdRefresh = gate.promise;
-  try {
-    await refresh.click();
-    await waitUntil(() => requests > initial, 'in-flight tool discovery');
-    await connectors.focus();
-  } finally {
-    holdRefresh = undefined;
-    gate.resolve();
-  }
-  await detail.getByText(zh ? '已就绪':'Ready',{exact:true}).waitFor();
-  assert(await focused(connectors));
-  assert.deepEqual((await read('rsi.mcp')).value.servers[0].tools,['read_example']);
-  const active = await api('mcp-configuration','status','read',{});
-  assert(active.body.servers.some(server => server.id === 'example' && server.tools.some(tool => tool.name === 'read_example' && tool.selected)));
+  await waitUntil(async ()=>(await serverSettings(page)).servers[0].tools.includes('read_example'),'tool saved');
   await page.setViewportSize(phone);
   await capture('mcp-phone');
-  await button(zh ? '删除':'Delete').click();
+  await button(zh ? '移除':'Remove').click();
   await button(zh ? '移除服务器':'Remove server').click();
-  await detail.locator('[data-server=example]').waitFor({state:'detached'});
-  assert.deepEqual((await read('rsi.mcp')).value.servers,[]);
-  assert(await focused(add));
-  await refresh.click();
-  await detail.getByText(zh ? '工具已刷新。':'Tools refreshed.',{exact:true}).waitFor();
-  phase = locale + ' MCP import review';
-  const beforeImport = requests;
-  const importer = button(zh ? '导入服务器…' : 'Import servers…');
-  const choices = input('candidate');
-  const choice = path => detail.locator('input[name=candidate][value="' + origin + path + '"]');
-  const choose = async (...files) => {
-    const picker = page.waitForEvent('filechooser');
-    await importer.click();
-    await (await picker).setFiles(files);
-  };
-  const file = (name, content) => ({name, mimeType:'text/plain',buffer:Buffer.from(content)});
-  const config = file('config.toml', [
-    '[mcp_servers.notes]',
-    'url = "' + origin + '/notes"',
-    'bearer_token_env_var = "private"',
-    '[mcp_servers.docs]',
-    'url = "' + origin + '/docs"',
-    'enabled = false',
-  ].join('\n'));
-  const projectPath = '/project/' + 'x'.repeat(93);
-  const claude = file('.claude.json', JSON.stringify({
-    mcpServers:{
-      notes:{type:'http',url:origin+'/wiki',headers:{Authorization:'private'}},
-      search:{type:'streamable-http',url:origin+'/search?set=all'},
-      command:{command:'private'},
-    },
-    projects:{'/private/example':{mcpServers:{project:{type:'http',url:origin+projectPath}}}},
-  }));
-  const one = button(zh ? '导入所选项（1）':'Import selected (1)');
-  const invalid = file('broken.toml','[private');
-  await choose(invalid);
-  await detail.getByText(zh ? /有文件无法读取/ : /Could not read a file/).waitFor();
-  assert(await focused(importer));
-  const many = Object.fromEntries(Array.from({length:65}, (_,i) => ['team-'+i,{type:'http',url:origin+'/mcp'}]));
-  await choose(file('teams.json', JSON.stringify({mcpServers:many})));
-  const tooMany = button(zh ? '导入所选项（65）' : 'Import selected (65)');
-  assert(await tooMany.isDisabled());
-  await choices.first().uncheck();
-  assert(await button(zh ? '导入所选项（64）' : 'Import selected (64)').isEnabled());
-  await cancel.click();
-  await choose(config,claude);
-  await one.waitFor();
-  assert.equal(await choices.count(),5);
-  assert(await focused(choice('/notes')));
-  assert(await choice('/notes').isChecked());
-  assert(!await choice('/docs').isChecked());
-  assert(!await choice(projectPath).isChecked());
-  assert(!await choice('/search?set=all').isChecked());
-  assert(!await detail.getByText(/private/).count());
-  const inView = node => {
-    const rect = node.getBoundingClientRect();
-    return node.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2));
-  };
-  assert(await one.evaluate(inView));
-  await capture('mcp-import-phone');
-  for (let index=1; index<5; index++) {
-    await page.keyboard.press('Tab');
-    assert(await focused(choices.nth(index)));
-    assert(await choices.nth(index).evaluate(inView));
-  }
-  await page.keyboard.press('Space');
-  assert(await choice(projectPath).isChecked());
-  await capture('mcp-import-long');
-  await choice('/wiki').check();
-  await installed.click();
-  await connectors.click();
-  assert(await focused(detail.locator('h2')));
-  assert(await choice('/wiki').isChecked());
-  assert(await choice(projectPath).isChecked());
-  assert(!await choice('/notes').isChecked());
-  await cancel.click();
-  assert(await focused(importer));
-  const original = await read('rsi.mcp');
-  assert.deepEqual(original.value.servers,[]);
+  await add.waitFor();
+  assert.deepEqual((await serverSettings(page)).servers,[]);
   await page.setViewportSize(desktop);
-  phase = locale + ' stale import';
-  await choose(config,claude);
-  await one.waitFor();
-  const existing = {id:'docs',enabled:false,tools:[],resource_templates:false,
-    transport:{kind:'streamable_http',url:origin+'/existing'}};
-  const concurrent = await api('settings','set_fields','mutation',{
-    namespace:'rsi.mcp',expected:{scope_id:original.scope_id,revision:original.revision},fields:{servers:[existing]},
-  });
-  assert.equal(concurrent.status,200);
-  await one.click();
-  await detail.getByText(zh ? /草稿已保留/ : /draft is still here/).waitFor();
-  assert(await choice('/notes').isChecked());
-  await button(zh ? '刷新':'Reload').click();
-  await detail.locator('[data-server=docs]').waitFor();
-  phase = locale + ' import save';
-  await choose(config,claude);
-  await one.waitFor();
-  assert(await choice('/docs').isDisabled());
-  await choice('/wiki').check();
-  await choice(projectPath).check();
-  await capture('mcp-import');
-  await button(zh ? '导入所选项（2）':'Import selected (2)').click();
-  const imported = detail.locator('[data-server=notes]');
-  await imported.waitFor();
-  assert(await focused(imported.getByRole('button',{name:zh?'编辑':'Edit'})));
-  const saved = (await read('rsi.mcp')).value.servers;
-  assert.deepEqual(saved.map(server => [server.id,server.enabled,server.transport.url]),
-    [['docs',false,origin+'/existing'],['notes',true,origin+'/wiki'],['project',true,origin+projectPath]]);
-  for (const server of saved.slice(1)) {
-    assert.equal(server.transport.kind,'streamable_http');
-    assert(!server.transport.credential && !server.transport.oauth && !server.resource_templates);
-    assert.deepEqual(server.tools,[]);
-  }
-  assert(!JSON.stringify(saved).includes('private'));
-  await choose(file('again.json',JSON.stringify({mcpServers:{notes:{type:'http',url:origin+'/wiki'}}})));
-  await detail.getByText(zh ? '这些服务器已配置。':'These servers are already configured.').waitFor();
-  assert.equal(await choices.count(),0);
-  assert.equal(requests,beforeImport);
-  for (const server of saved) {
-    const row = detail.locator('[data-server=' + server.id + ']');
-    await row.getByRole('button',{name:zh?'删除':'Delete',exact:true}).click();
-    await button(zh ? '移除服务器':'Remove server').click();
-    await row.waitFor({state:'detached'});
-  }
-  await refresh.click();
-  await detail.getByText(zh ? '工具已刷新。':'Tools refreshed.',{exact:true}).waitFor();
-  assert.equal(requests,beforeImport);
-  await installed.click();
+  await servers.locator('.rsi-plugin-back').click();
   await open('diagnostics');
   await input('diagnostics').check();
   await page.reload();
@@ -418,9 +276,13 @@ async function exercise(locale) {
 try {
   service = await startService({binary:paired.binary,assets:paired.assets,report});
   browser = await launchWorkbenchBrowser();
-  for (const locale of ['en','zh-CN']) await exercise(locale);
+  for (const locale of ['en','zh-CN']) {
+    await exercise(locale);
+    phase = locale + ' managed editor';
+    await verifyManagedMcp(browser,paired,locale,origin,report,shots);
+  }
   await writeBrowserResult(join(report,'result.json'), browser, {platform:process.platform,shots,
-    settingsPages:6,serverFocus:true,serverDraftKept:true,discardedCredentials:true,staleDraftKept:true,explicitMcpRefresh:true,mcpFileReview:true,importTabRetained:true,importStaleDraftKept:true,importSelectionSaved:true,selectedTool:true,clearedOnReload:true});
+    settingsPages:7,discardedCredentials:true,staleDraftKept:true,probeAfterSecret:true,managedScan:true,stdioCancelled:true,importSelectionSaved:true,selectedTool:true,clearedOnReload:true});
 } catch(error) {
   const line = error.stack?.match(/plugin-settings-verify.mjs:(\d+)/)?.[1];
   throw Error('Plugin settings failed in ' + phase + ' at line ' + line + ' (' + error.name + ')');

@@ -1,6 +1,9 @@
 import { t } from "../kernel/i18n.ts";
 import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
-import { pluginControls, mcp, type CredentialStatus, type HttpServer } from "./plugin-configuration.ts";
+import { mcp, type HttpServer } from "../models/mcp-servers.ts";
+import { packageOffer, installPackage } from "../models/package-market.ts";
+import { reviewPackage } from "./plugin-market.ts";
+import { pluginControls, settingsError, type CredentialStatus } from "./plugin-configuration.ts";
 
 interface Attempt { server: string; request_nonce: string }
 type Outcome = "connected" | "denied" | "changed" | "revoked" | "expired" | "cancelled" | "unavailable";
@@ -137,4 +140,43 @@ export function oauthEditor(section: HTMLElement, mux: MuxClient, signal: AbortS
   signal.addEventListener("abort", stop, { once: true });
   section.append(notice, actions);
   void read();
+}
+
+/** Resolve by package identity only after the operator chooses Review. */
+export function connectorDetail(host:HTMLElement, mux:MuxClient, signal:AbortSignal,
+    id:string, artwork:SVGSVGElement, addServer:()=>void) {
+  const {element,button} = pluginControls(host.ownerDocument);
+  const title = t("plugins.connector."+id);
+  const hero = element("div","","rsi-connector-detail");
+  const preview = element("div","","rsi-connector-preview");
+  preview.append(artwork);
+  const subtitle = element("p",t("plugins.connectorHelp."+id),"rsi-muted-note");
+  const notice = element("p");
+  notice.setAttribute("role","status");
+  const review = button(t("card.review"),()=>void open(),"rsi-btn-primary");
+  const setup = button(t("mcp.addServer"),addServer);
+  const controls = element("div","","rsi-inline-row");
+  controls.append(review,setup);
+  hero.append(preview,subtitle,controls,notice);
+  host.append(hero);
+  async function open() {
+    review.disabled = true;
+    notice.textContent = t("market.resolving");
+    try {
+      const name = "rsi.connector."+id.replace(/[A-Z]/g,letter=>"-"+letter.toLowerCase());
+      const offer = await packageOffer(mux,name,signal);
+      if (signal.aborted) return;
+      if (!offer) { notice.textContent = t("plugins.connectorUnavailable",{name:title});return; }
+      if (offer.item.selected === offer.item.digest) {
+        notice.textContent = t("market.installed",{name:title});
+        return;
+      }
+      const plan = await reviewPackage(host,mux,signal,offer.item,offer.listing,offer.item.selected);
+      if (!plan || !("operation_id" in plan)) {notice.textContent = "";return;}
+      const installed = await installPackage(mux,plan,signal);
+      if (!signal.aborted) notice.textContent = t(installed ? "market.installed" : "market.failed",{name:title});
+    } catch (error) {
+      if (!signal.aborted) notice.textContent = settingsError(error);
+    } finally {review.disabled = false;}
+  }
 }

@@ -175,14 +175,13 @@ export async function compileOwnedWorkbenchAssets({ minify = false, releaseVersi
   let entryRelPath;
   const { build } = await import("esbuild");
   const workers = await build({
-    absWorkingDir: webDir, entryPoints: ["viewers/preview-xls.js", "viewers/preview-layout.js", "workers/chat-import.js", "workers/mcp-import.js"],
+    absWorkingDir: webDir, entryPoints: ["viewers/preview-xls.js", "viewers/preview-layout.js", "workers/chat-import.js"],
     entryNames: "[name]", outdir: "assets",
     bundle: true, minify: true, sourcemap: "linked", format: "iife", write: false,
   });
   for (const file of workers.outputFiles) {
     files.set(relative(webDir, file.path).split("\\").join("/"), Buffer.from(file.contents));
   }
-  files.set("assets/mcp-import-LICENSE.txt", await readFile(join(webDir, "node_modules/smol-toml/LICENSE")));
   files.set("assets/chat-import-LICENSE.txt", await readFile(join(webDir, "node_modules/unzipit/LICENSE.md")));
   const licenseTexts = names => Promise.all(names.map(async name =>
     name + "\n\n" + await readFile(join(webDir, "node_modules", name, "LICENSE"), "utf8")));

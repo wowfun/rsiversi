@@ -3,18 +3,6 @@ import { t } from "../kernel/i18n.ts";
 import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
 import { CONFIG_API, MODELS_API, SETTINGS_API, type ModelRefWire, type SettingsVersionWire } from "../models/setup-store.ts";
 
-export interface HttpServer {
-  id: string;
-  enabled?: boolean;
-  tools?: string[];
-  resource_templates?: boolean;
-  transport: {
-    kind: "streamable_http";
-    url: string;
-    credential?: { owner: "rsi.mcp"; slot: string };
-    oauth?: { authorization_endpoint: string; token_endpoint: string; client_id: string; scope?: string };
-  };
-}
 export type Configuration<T> = SettingsVersionWire & { value: T };
 
 export interface SettingsDescription<T = Record<string, unknown>> {
@@ -87,11 +75,6 @@ export async function readModelRoutes(mux: MuxClient, signal: AbortSignal): Prom
     }
     after = next;
   }
-}
-
-export function mcp<T>(mux: MuxClient, operation: string, request: unknown, signal?: AbortSignal) {
-  const effect = ["status", "credential-status", "oauth-wait"].includes(operation) ? "read" : "mutation";
-  return mux.call<T>(`/api/v2/${CONFIG_API}/mcp-configuration/${operation}/1/${effect}`, request, signal);
 }
 
 export function settingsError(error: unknown) {
@@ -197,9 +180,8 @@ export function mountAccount(
   return dismiss;
 }
 
-export function credentialEditor(section: HTMLElement, mux: MuxClient, signal: AbortSignal, server?: HttpServer) {
+export function credentialEditor(section: HTMLElement, mux: MuxClient, signal: AbortSignal) {
   const {element, field, button} = pluginControls(section.ownerDocument);
-  const target = server ? {server: server.id, reference: server.transport.credential} : undefined;
   const state = element("p");
   state.setAttribute("role", "status");
   const actions = element("fieldset", "", "rsi-plugin-form");
@@ -207,7 +189,6 @@ export function credentialEditor(section: HTMLElement, mux: MuxClient, signal: A
   signal.addEventListener("abort", () => clearCredential(actions), {once:true});
 
   function call<T>(operation: "set" | "unset" | "status", secret?: string) {
-    if (target) return mcp<T>(mux, "credential-" + operation, secret ? {target, secret} : target, signal);
     const effect = operation === "status" ? "read" : "mutation";
     return mux.call<T>('/api/v2/' + CONFIG_API + '/exa-credential/' + operation + '/1/' + effect,
       secret ? {secret} : {}, signal);
@@ -218,7 +199,7 @@ export function credentialEditor(section: HTMLElement, mux: MuxClient, signal: A
     state.textContent = t(configured ? "connector.saved"
       : info.availability.kind === "missing" ? "connector.missing" : "connector.unavailable");
     if (!info.editable) return;
-    const secret = field("secret", t(server ? "mcp.secret" : "pluginSettings.exa"), "password");
+    const secret = field("secret", t("pluginSettings.exa"), "password");
     secret.input.autocomplete = "new-password";
     const put = button(t("settings.models.saveKey"), () => {
       const value = secret.input.value;
@@ -229,7 +210,7 @@ export function credentialEditor(section: HTMLElement, mux: MuxClient, signal: A
     actions.append(secret.row, put);
     if (configured) actions.append(button(t("connector.disconnect"), () => {
       secret.input.value = "";
-      state.textContent = t("connector.remove", {name: server?.id ?? "Exa"});
+      state.textContent = t("connector.remove", {name: "Exa"});
       const cancel = button(t("common.cancel"), () => {
         actions.replaceChildren();
         controls(info);
