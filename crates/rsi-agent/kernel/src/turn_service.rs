@@ -960,11 +960,6 @@ impl TurnService for AgentKernel {
                 "turn text must contain 1..={MAXIMUM_TURN_TEXT_BYTES} UTF-8 bytes"
             )));
         }
-        if let Some(model) = &model {
-            model
-                .validate()
-                .map_err(|error| TurnError::Invalid(error.to_string()))?;
-        }
         let header = session.header();
         let profile = header.settings();
         let sandbox = self.session_sandbox(&session, sandbox).await?;
@@ -987,9 +982,6 @@ impl TurnService for AgentKernel {
             model,
             request,
         } = request;
-        model
-            .validate()
-            .map_err(|error| TurnError::Invalid(error.to_string()))?;
         request
             .validate()
             .map_err(|error| TurnError::Invalid(error.to_string()))?;
@@ -2584,7 +2576,7 @@ fn spawn_selection(
     let source = request.caller.source_selection().ok_or_else(|| {
         TurnError::Invalid("spawn requires an authenticated Tool model origin".into())
     })?;
-    let selection = match &request.model {
+    Ok(match &request.model {
         Some(model) => rsi_agent_session_protocol::ModelSelection {
             model: model.clone(),
             reasoning_effort: request.reasoning_effort.clone(),
@@ -2601,11 +2593,7 @@ fn spawn_selection(
                 "child reasoning effort requires an explicit child model".into(),
             ));
         }
-    };
-    selection
-        .validate()
-        .map_err(|error| TurnError::Invalid(error.to_string()))?;
-    Ok(selection)
+    })
 }
 
 fn spawn_request_digest(

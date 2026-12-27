@@ -39,19 +39,13 @@ impl OutputBudgetTable {
     }
 
     fn validate(&self) -> Result<()> {
-        if self.0.len() > 256
-            || crate::compact_json_len(self)? > 64 * 1024
-        {
+        if self.0.len() > 256 || crate::compact_json_len(self)? > 64 * 1024 {
             return Err(SessionError::Invalid(
                 "output budgets exceed the bounded table capacity".into(),
             ));
         }
         let mut models = BTreeSet::new();
         for entry in &self.0 {
-            entry
-                .model
-                .validate()
-                .map_err(|error| SessionError::Invalid(error.to_string()))?;
             LanguageSettings::default()
                 .with_max_output_tokens(entry.max_output_tokens)
                 .map_err(|error| SessionError::Invalid(error.to_string()))?;

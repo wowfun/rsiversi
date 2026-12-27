@@ -99,12 +99,13 @@ fn frozen_output_policy_is_independent_of_selection_and_validated_on_decode() {
     .unwrap()
     .with_output_budgets(table.clone());
     assert_eq!(settings.output_budgets().cap(&default_model), None);
-    let settings = settings
-        .with_model_selection(ModelSelection {
-            model: selected_model.clone(),
-            reasoning_effort: None,
-        })
-        .unwrap();
+    let selected = settings.with_model_selection(ModelSelection {
+        model: selected_model.clone(),
+        reasoning_effort: None,
+    });
+    assert_eq!(settings.default_model(), &default_model);
+    assert_eq!(selected.default_model(), &selected_model);
+    let settings = selected;
     assert_eq!(settings.output_budgets(), &table);
     assert_eq!(settings.output_budgets().cap(&selected_model), Some(32768));
     let wire = serde_json::to_value(&settings).unwrap();
@@ -117,4 +118,21 @@ fn frozen_output_policy_is_independent_of_selection_and_validated_on_decode() {
         invalid["output_budgets"][0]["max_output_tokens"] = json!(cap);
         assert!(serde_json::from_value::<FrozenAgentSettings>(invalid).is_err());
     }
+}
+
+#[test]
+fn model_selection_checks_all_route_and_effort_identifiers_on_decode() {
+    let route = json!({"deployment":"fixture","model":"model"});
+    for invalid in [
+        json!({"model":{"deployment":"not valid","model":"model"}}),
+        json!({"model":{"deployment":"fixture","model":""}}),
+        json!({"model":route,"reasoning_effort":"not valid"}),
+        json!({"model":route,"reasoning_effort":"z".repeat(33)}),
+        json!({"model":route,"unexpected":0}),
+    ] {
+        assert!(serde_json::from_value::<ModelSelection>(invalid).is_err());
+    }
+    let valid = json!({"model":route,"reasoning_effort":"high"});
+    assert!(serde_json::from_value::<ModelSelection>(valid.clone()).is_ok());
+    assert!(serde_json::from_value::<ModelSelection>(json!(valid.to_string())).is_err());
 }

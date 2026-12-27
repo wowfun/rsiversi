@@ -100,9 +100,6 @@ impl LocalSessionHandle {
         })
     }
     pub(super) fn validate_model_selection(&self, selection: &ModelSelection) -> Result<()> {
-        selection
-            .validate()
-            .map_err(|error| SessionError::Invalid(error.to_string()))?;
         self.language
             .describe(&selection.model)
             .map_err(|error| map_ai_error(&error))?

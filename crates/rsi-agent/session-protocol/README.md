@@ -27,6 +27,12 @@ convertible to `SmolStr`. Wire and schema values remain strings. Decoding and
 direct construction apply the same nonempty ASCII grammar and
 `MAXIMUM_AGENT_IDENTIFIER_BYTES` bound.
 
+Model route and effort identifiers retain the invariants of their AI
+protocol constructors on decode. Messages and Turns check that an effort
+override names a model. Their owners and output-budget tables rely on the
+validated route. Provider support belongs to the
+[model selection plugin](../model-selection/README.md).
+
 A Tool settlement uses its Effect ID as the domain request ID. A staged
 BeforeStep uses its request ID as the external effect ID. These identities
 convert directly, preserving the same text. Neither identifies an authorized

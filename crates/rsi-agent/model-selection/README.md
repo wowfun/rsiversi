@@ -6,7 +6,11 @@ state is absent and falls back to the frozen Header baseline. Fork initializatio
 resets that domain; a child uses its own request-derived Header baseline.
 
 The command is structured-only (`composer_input: null`). Model and effort controls
-invoke it with typed arguments; generic composer menus and completions omit it.
+supply a `ModelSelection` object directly. A string containing JSON is not an
+invocation. Generic composer menus and completions omit it.
+`ModelRef` and `ReasoningEffortId` check identifiers during construction and
+decoding. Applying an immutable selection to child settings copies the other
+settings and preserves the parent. Adapter support is checked separately.
 
 Each Step captures one complete selection before preparing context. An explicit
 whole-Turn override has priority, then the current domain, then the Header.

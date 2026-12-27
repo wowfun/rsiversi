@@ -707,17 +707,10 @@ impl AgentMessage {
                 SessionError::Invalid("encoded Completion exceeds its reservation".into())
             })?;
         }
-        if self.options.reasoning_effort.is_some() && self.options.model.is_none() {
-            return Err(SessionError::Invalid(
-                "effort override requires an explicit model".into(),
-            ));
-        }
-        if let Some(model) = &self.options.model {
-            model
-                .validate()
-                .map_err(|error| SessionError::Invalid(error.to_string()))?;
-        }
-        Ok(())
+        validate_effort_override(
+            self.options.model.as_ref(),
+            self.options.reasoning_effort.as_ref(),
+        )
     }
 }
 
@@ -1633,12 +1626,19 @@ impl FrozenAgentSettings {
         self
     }
 
-    /// Freezes a complete validated selection without changing execution policy.
-    pub fn with_model_selection(mut self, selection: ModelSelection) -> Result<Self> {
-        selection.validate()?;
-        self.default_model = selection.model;
-        self.default_reasoning_effort = selection.reasoning_effort;
-        Ok(self)
+    /// Inherits the parent policy with the selected route and effort.
+    #[must_use]
+    pub fn with_model_selection(&self, selection: ModelSelection) -> Self {
+        Self {
+            settings_id: self.settings_id.clone(),
+            system_prompt: self.system_prompt.clone(),
+            default_model: selection.model,
+            default_reasoning_effort: selection.reasoning_effort,
+            sandbox: self.sandbox.clone(),
+            require_approval: self.require_approval,
+            pricing: self.pricing.clone(),
+            output_budgets: self.output_budgets.clone(),
+        }
     }
 
     /// Returns the creation-time sandbox default.
@@ -2200,7 +2200,7 @@ impl SessionHeader {
             created_at_ms,
             coordinates.clone(),
             self.data.agent_preset_id.clone(),
-            self.data.settings.clone().with_model_selection(selection)?,
+            self.data.settings.with_model_selection(selection),
         );
         child.bind_turn(origin)?;
         child
@@ -2240,10 +2240,7 @@ impl SessionHeader {
             target
                 .preset
                 .unwrap_or_else(|| self.data.agent_preset_id.clone()),
-            self.data
-                .settings
-                .clone()
-                .with_model_selection(target.selection)?,
+            self.data.settings.with_model_selection(target.selection),
         );
         child.fork_origin = Some(SessionOrigin::Agent {
             origin: ForkOrigin {
@@ -2973,7 +2970,7 @@ impl SessionFactBody {
                 ..
             } => {
                 validate_effort_override(model.as_ref(), reasoning_effort.as_ref())?;
-                validate_turn_acceptance(text, model.as_ref())
+                validate_turn_text(text)
             }
             Self::MessageTurnAccepted {
                 message_ids,
@@ -2982,7 +2979,7 @@ impl SessionFactBody {
                 ..
             } => {
                 validate_effort_override(model.as_ref(), reasoning_effort.as_ref())?;
-                validate_message_turn_acceptance(message_ids, model.as_ref())
+                validate_message_turn_acceptance(message_ids)
             }
             Self::InputMessageClaimed {
                 source, content, ..
@@ -3031,14 +3028,9 @@ impl SessionFactBody {
             }
             Self::StepEnded { outcome, .. } => outcome.validate(),
             Self::WorkspaceTouched { paths, .. } => validate_workspace_touch(paths),
-            Self::ImageRequested { model, request, .. } => {
-                model
-                    .validate()
-                    .map_err(|error| SessionError::Invalid(error.to_string()))?;
-                request
-                    .validate()
-                    .map_err(|error| SessionError::Invalid(error.to_string()))
-            }
+            Self::ImageRequested { request, .. } => request
+                .validate()
+                .map_err(|error| SessionError::Invalid(error.to_string())),
             Self::CancelRequested { reason, .. } => {
                 if let Some(reason) = reason {
                     reason.validate()?;
@@ -3260,15 +3252,7 @@ impl SessionFactBody {
     }
 }
 
-fn validate_turn_acceptance(text: &str, model: Option<&ModelRef>) -> Result<()> {
-    validate_turn_text(text)?;
-    validate_turn_model(model)
-}
-
-fn validate_message_turn_acceptance(
-    message_ids: &[MessageId],
-    model: Option<&ModelRef>,
-) -> Result<()> {
+fn validate_message_turn_acceptance(message_ids: &[MessageId]) -> Result<()> {
     if message_ids.is_empty()
         || message_ids.len() > MAXIMUM_PENDING_AGENT_MESSAGES
         || message_ids
@@ -3280,15 +3264,6 @@ fn validate_message_turn_acceptance(
         return Err(SessionError::Invalid(format!(
             "message Turn must claim 1..={MAXIMUM_PENDING_AGENT_MESSAGES} unique messages"
         )));
-    }
-    validate_turn_model(model)
-}
-
-fn validate_turn_model(model: Option<&ModelRef>) -> Result<()> {
-    if let Some(model) = model {
-        model
-            .validate()
-            .map_err(|error| SessionError::Invalid(error.to_string()))?;
     }
     Ok(())
 }

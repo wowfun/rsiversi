@@ -1,6 +1,6 @@
 //! Complete invocation selection shared by Headers, overrides and domain plugins.
 
-use crate::{FrozenAgentSettings, Result, SessionError};
+use crate::FrozenAgentSettings;
 use rsi_ai_protocol::{ModelRef, ReasoningEffortId};
 use serde::{Deserialize, Serialize};
 
@@ -18,12 +18,6 @@ impl ModelSelection {
     /// Pinned contribution identity for changing this selection in a Session.
     pub const COMMAND: &'static str = "rsi.model-selection.command";
 
-    /// Revalidates the complete route; effort is constructor/decode validated.
-    pub fn validate(&self) -> Result<()> {
-        self.model
-            .validate()
-            .map_err(|error| SessionError::Invalid(error.to_string()))
-    }
     /// Returns the immutable creation-time selection.
     pub fn baseline(settings: &FrozenAgentSettings) -> Self {
         Self {

@@ -63,6 +63,43 @@ async fn select(handle: &Arc<dyn rsi_session_protocol::SessionHandle>, request: 
     }).await.unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn structured_model_command_rejects_encoded_strings_and_arrays_without_a_revision() {
+    let fixture = fixture("http://127.0.0.1:1");
+    let running = fixture.boot().await;
+    let handle = create_standard_session(&running, &fixture, "selection-types").await;
+    let view = handle.model_selection().await.unwrap();
+    let selection = view.current_model.selection;
+    let command = rsi_session_protocol::SelectSessionModel {
+        request_id: DomainRequestId::new("selection-object").unwrap(),
+        expected_revision: view.revision,
+        selection,
+    }
+    .invocation()
+    .unwrap();
+    let model = &command.arguments.value()["model"];
+    let encoded = serde_json::Value::String(command.arguments.value().to_string());
+    let positional = serde_json::json!([model, null]);
+    for (id, value) in [
+        ("selection-string", encoded),
+        ("selection-array", positional),
+    ] {
+        let mut invalid = command.clone();
+        invalid.request_id = DomainRequestId::new(id).unwrap();
+        invalid.arguments = CommandArguments::new(value).unwrap();
+        let error = handle.execute_command(invalid).await.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("model-selection expects an object"),
+            "{error}"
+        );
+        assert_eq!(handle.commands().await.unwrap().revision(), view.revision);
+    }
+    handle.execute_command(command).await.unwrap();
+    assert!(running.shutdown().await.is_clean());
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Scenario {
     NextStep,

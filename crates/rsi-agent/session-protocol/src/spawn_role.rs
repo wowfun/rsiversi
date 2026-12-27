@@ -60,9 +60,6 @@ impl SpawnRoleSeed {
                 "invalid spawn definition source".into(),
             ));
         }
-        if let Some(model) = &self.model {
-            model.validate()?;
-        }
         validate_sha256("spawn definition digest", &self.sha256)
     }
 }

@@ -31,14 +31,13 @@ pub const VIEW: &str = "rsi.model-selection.view";
 /// An absent plugin is valid; a present invalid domain is never ignored.
 ///
 /// # Errors
-/// Rejects invalid selections, malformed domain state and unknown domain versions.
+/// Rejects malformed domain state and unknown domain versions.
 pub fn resolve_selection<'a>(
     header: &SessionHeader,
     domains: impl IntoIterator<Item = &'a rsi_agent_session_protocol::DomainSnapshot>,
     explicit: Option<&ModelSelection>,
 ) -> ContributionResult<ModelSelection> {
     if let Some(selection) = explicit {
-        selection.validate().map_err(invalid)?;
         return Ok(selection.clone());
     }
     if let Some(snapshot) = domains
@@ -51,7 +50,6 @@ pub fn resolve_selection<'a>(
         let selection: Option<ModelSelection> =
             serde::Deserialize::deserialize(snapshot.state().value()).map_err(invalid)?;
         if let Some(selection) = selection {
-            selection.validate().map_err(invalid)?;
             return Ok(selection);
         }
     }
@@ -60,12 +58,6 @@ pub fn resolve_selection<'a>(
 
 fn invalid(error: impl std::fmt::Display) -> ContributionError {
     ContributionError::Invalid(error.to_string())
-}
-#[allow(clippy::ref_option)] // Domain validators receive &T; this domain's T is Option<ModelSelection>.
-fn validate(value: &Option<ModelSelection>) -> Result<(), String> {
-    value.as_ref().map_or(Ok(()), |selection| {
-        selection.validate().map_err(|e| e.to_string())
-    })
 }
 
 /// Agent-only registration of selection state, command and typed view.
@@ -87,11 +79,11 @@ impl SessionCommand for Selection {
         if cancellation.is_cancelled() {
             return Err(ContributionError::Closed);
         }
-        let selection: ModelSelection = match arguments.value() {
-            serde_json::Value::String(text) => serde_json::from_str(text).map_err(invalid)?,
-            value => serde_json::from_value(value.clone()).map_err(invalid)?,
-        };
-        selection.validate().map_err(invalid)?;
+        if !arguments.value().is_object() {
+            return Err(invalid("model-selection expects an object"));
+        }
+        let selection: ModelSelection =
+            serde::Deserialize::deserialize(arguments.value()).map_err(invalid)?;
         self.language
             .describe(&selection.model)
             .map_err(invalid)?
@@ -99,15 +91,10 @@ impl SessionCommand for Selection {
             .reasoning_efforts()
             .resolve(selection.reasoning_effort.as_ref())
             .map_err(invalid)?;
-        let view = context
-            .domains
-            .iter()
-            .find(|view| view.snapshot.identity().id() == DOMAIN)
-            .ok_or_else(|| invalid("model selection state is missing"))?;
-        self.state.decode(&view.snapshot).map_err(invalid)?;
+        let (revision, _) = self.state.current(&context.domains).map_err(invalid)?;
         Ok(vec![
             self.state
-                .propose(view.revision, &Some(selection))
+                .propose(revision, &Some(selection))
                 .map_err(invalid)?,
         ]
         .into())
@@ -148,7 +135,7 @@ impl PluginFactory for ModelSelectionFactory {
         let definition = DomainDefinition::new(
             DomainIdentity::new(DOMAIN, CODEC_VERSION).expect("static domain"),
             &None::<ModelSelection>,
-            rsi_agent_composition_protocol::DomainValidation::NoReferences(validate),
+            rsi_agent_composition_protocol::DomainValidation::NoReferences(|_| Ok(())),
         )
         .map_err(|e| MetaError::Activation(e.to_string()))?
         .with_fork_policy(DomainForkPolicy::ResetToInitial);

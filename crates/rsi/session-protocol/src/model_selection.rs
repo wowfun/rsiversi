@@ -41,9 +41,6 @@ pub struct ModelSelectionRead {
 impl ModelSelectionRead {
     /// Validates route identity, effort support and bounded failure text.
     pub fn validate(&self) -> Result<()> {
-        self.selection
-            .validate()
-            .map_err(|error| SessionError::Invalid(error.to_string()))?;
         match &self.availability {
             ModelAvailability::Available { description } => {
                 description
