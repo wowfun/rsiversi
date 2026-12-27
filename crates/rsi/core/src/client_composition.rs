@@ -148,14 +148,10 @@ fn error(error: impl std::fmt::Display) -> RsiError {
 }
 
 #[cfg(unix)]
-pub(crate) fn linked_plugins() -> rsi_host::Result<Vec<String>> {
-    let (_, entries) = rsi_client_composition::domain_clients("native")?;
-    let mut plugins: Vec<_> = entries
-        .iter()
-        .map(|entry| entry.plugin().as_str().to_owned())
-        .collect();
-    plugins.push(HTTP_PLUGIN.into());
-    #[cfg(any(target_os = "linux", windows))]
-    plugins.push(LOCAL_PLUGIN.into());
-    Ok(plugins)
+pub(crate) fn linked_plugins() -> impl Iterator<Item = &'static str> {
+    rsi_client_composition::domain_plugin_ids().chain([
+        HTTP_PLUGIN,
+        #[cfg(target_os = "linux")]
+        LOCAL_PLUGIN,
+    ])
 }

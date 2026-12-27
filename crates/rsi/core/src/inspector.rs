@@ -15,12 +15,9 @@ pub(crate) struct InspectorFactory {
     declarations: OnceLock<Arc<[FactoryDeclaration]>>,
 }
 impl InspectorFactory {
-    pub(crate) fn freeze(
-        &self,
-        declarations: &[crate::AddonFactoryDescription],
-    ) -> rsi_host::Result<()> {
+    pub(crate) fn freeze(&self, declarations: &crate::StandardAddonSet) -> rsi_host::Result<()> {
         let values = declarations
-            .iter()
+            .descriptions()
             .map(|value| FactoryDeclaration {
                 addon: value.addon.clone(),
                 scope: match value.scope {

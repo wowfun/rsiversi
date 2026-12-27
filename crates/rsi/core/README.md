@@ -646,6 +646,11 @@ default model-context builder. Agent Profiles explicitly select one builder;
 the standard preset selects `rsi.agent.context.default`. Custom presets can
 select another declared builder. Missing or conflicting selections fail before
 the Agent generation becomes current.
+Declaring a resolved factory borrows its identity for the [Host check](../../rsi-host/README.md#frozen-inputs).
+Reserving client IDs reads the [domain declarations](../client-composition/README.md).
+A Service launch computes its key from the same linked Host that preflight
+accepted. The Inspector and name reservations borrow that assembly. Only an
+explicit preview collects the full descriptions for its caller.
 Every resulting Host catalog freezes before activation and rejects duplicate
 factory/fragment identities, including collisions with built-ins. Exact repeated
 marker declarations are shared; two Rust marker types claiming the same key are

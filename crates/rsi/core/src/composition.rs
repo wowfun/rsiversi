@@ -149,6 +149,13 @@ pub struct StandardCodingTools {
     execution_programs: std::collections::BTreeMap<String, rsi_execution::ResolvedProgram>,
 }
 
+#[derive(Debug)]
+pub(crate) struct ServiceBuild {
+    host: Host,
+    presets: AgentPresetLaunchIdentity,
+    addons: StandardAddonSet,
+}
+
 /// Pure standard Host/Profile preview and the exact owner-generation identity.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StandardHostPreview {
@@ -1211,16 +1218,19 @@ impl StandardComposition {
         &self,
         profile: &HostProfileDocument,
     ) -> crate::Result<StandardHostPreview> {
-        let (host, launch_key, factories) = self.host_identity(profile)?;
+        let service = self
+            .build_internal(false, None)
+            .map_err(|error| crate::RsiError::Boot(error.to_string()))?;
+        let launch_key = self.host_identity(profile, &service)?;
         let profile = match &profile.path {
-            Some(path) => host.preview_file(path),
-            None => host.preview(rsi_host::Profile::default()),
+            Some(path) => service.host.preview_file(path),
+            None => service.host.preview(rsi_host::Profile::default()),
         }
         .map_err(|error| crate::RsiError::Boot(format_host_error_with_edition(&error)))?;
         Ok(StandardHostPreview {
             launch_key,
             profile,
-            factories,
+            factories: service.addons.descriptions().cloned().collect(),
         })
     }
 
@@ -1228,24 +1238,23 @@ impl StandardComposition {
         &self,
         profile: &HostProfileDocument,
     ) -> crate::Result<HostLaunchKey> {
-        self.preflight_service(crate::service_program(profile), None)?;
-        self.host_identity(profile).map(|(_, key, _)| key)
+        let service = self.preflight_service(crate::service_program(profile), None)?;
+        self.host_identity(profile, &service)
     }
 
     fn host_identity(
         &self,
         profile: &HostProfileDocument,
-    ) -> crate::Result<(Host, HostLaunchKey, Vec<AddonFactoryDescription>)> {
-        let (host, presets, factories) = self
-            .build_internal(false, None)
-            .map_err(|error| crate::RsiError::Boot(error.to_string()))?;
-        let composition_digest = host
+        service: &ServiceBuild,
+    ) -> crate::Result<HostLaunchKey> {
+        let composition_digest = service
+            .host
             .composition_digest()
             .map_err(|error| crate::RsiError::Boot(error.to_string()))?;
-        let launch_key = HostLaunchKey::from_components(
+        HostLaunchKey::from_components(
             &composition_digest,
             profile,
-            &presets,
+            &service.presets,
             self.coding_tools
                 .as_ref()
                 .map(|tools| CodingToolsLaunchIdentity {
@@ -1258,14 +1267,12 @@ impl StandardComposition {
                         .map(ApplyPatchToolFactory::executable),
                 }),
         )
-        .map_err(|error| crate::RsiError::Boot(error.to_string()))?;
-        Ok((host, launch_key, factories))
+        .map_err(|error| crate::RsiError::Boot(error.to_string()))
     }
 
     /// Builds the generic Host without reading a Host Profile or activating plugins.
     pub fn build(self) -> rsi_host::Result<Host> {
-        self.build_internal(true, None)
-            .map(|(host, _presets, _factories)| host)
+        self.build_internal(true, None).map(|service| service.host)
     }
 
     /// Freezes the standard catalog for pure inspection without materializing preset assets.
@@ -1277,31 +1284,35 @@ impl StandardComposition {
         &self,
         program: rsi_host::ProfileProgram,
         launch_key: Option<&str>,
-    ) -> crate::Result<()> {
+    ) -> crate::Result<ServiceBuild> {
         #[cfg(unix)]
         let deferred = crate::native_addons::bootstrap::deferred(self, AddonScope::Service)?;
         #[cfg(not(unix))]
         let deferred = std::collections::BTreeSet::new();
-        self.preview_service(launch_key)
-            .map_err(|error| crate::RsiError::Boot(error.to_string()))?
+        let service = self
+            .build_internal(false, launch_key)
+            .map_err(|error| crate::RsiError::Boot(error.to_string()))?;
+        service
+            .host
             .profile_input(program)
             .map_err(|error| crate::RsiError::Boot(format_host_error_with_edition(&error)))?
             .preflight_linked(&deferred, |instance, plugin| {
                 plugin.as_str() == SESSION_FACTORY
                     || crate::STARTUP_OWNERS.contains(&instance.as_str())
             })
-            .map_err(|error| crate::RsiError::Boot(format_profile_error_with_edition(&error)))
+            .map_err(|error| crate::RsiError::Boot(format_profile_error_with_edition(&error)))?;
+        Ok(service)
     }
 
     pub(crate) fn preview_service(&self, launch_key: Option<&str>) -> rsi_host::Result<Host> {
         self.build_internal(false, launch_key)
-            .map(|(host, _presets, _factories)| host)
+            .map(|service| service.host)
     }
 
     #[cfg(any(target_os = "linux", windows))]
     pub(crate) fn build_daemon(self, launch_key: &str) -> rsi_host::Result<Host> {
         self.build_internal(true, Some(launch_key))
-            .map(|(host, _, _)| host)
+            .map(|service| service.host)
     }
 
     fn preset_catalog(
@@ -1389,11 +1400,7 @@ impl StandardComposition {
         &self,
         admit_storage: bool,
         local_api: Option<&str>,
-    ) -> rsi_host::Result<(
-        Host,
-        AgentPresetLaunchIdentity,
-        Vec<AddonFactoryDescription>,
-    )> {
+    ) -> rsi_host::Result<ServiceBuild> {
         let coding_tools_enabled = self.coding_tools.is_some();
         let paths = self.paths.clone();
         if admit_storage {
@@ -1696,38 +1703,40 @@ impl StandardComposition {
         let service_addon = builder.build()?;
         let frozen_digest = self.linked_agent_addons()?.digest_with(&service_addon);
         let addons = agent_addons.merged(service_addon)?;
-        let factories: Vec<_> = addons.descriptions().cloned().collect();
         #[cfg(unix)]
-        reserved
-            .set(self.linked_plugins(&factories)?)
-            .expect("new catalog reservation");
-        inspector.freeze(&factories)?;
+        if self.native_staging.is_none() {
+            reserved
+                .set(self.linked_plugins(&addons))
+                .expect("new catalog reservation");
+        }
+        inspector.freeze(&addons)?;
         let mut host =
             HostBuilder::new(paths).runtime_limits(crate::runtime_policy::runtime_limits());
         addons.register_into(&mut host, AddonScope::Service)?;
         host.define("rsi_standard_addons", json!(frozen_digest))?;
-        host.build().map(|host| (host, preset_identity, factories))
+        Ok(ServiceBuild {
+            host: host.build()?,
+            presets: preset_identity,
+            addons,
+        })
     }
 
     #[cfg(unix)]
     fn native_linked_plugins(&self) -> rsi_host::Result<std::collections::BTreeSet<String>> {
-        let (_, _, factories) = self.build_internal(false, None)?;
-        self.linked_plugins(&factories)
+        let service = self.build_internal(false, None)?;
+        Ok(self.linked_plugins(&service.addons))
     }
 
     #[cfg(unix)]
-    fn linked_plugins(
-        &self,
-        factories: &[AddonFactoryDescription],
-    ) -> rsi_host::Result<std::collections::BTreeSet<String>> {
-        Ok(factories
-            .iter()
+    fn linked_plugins(&self, addons: &StandardAddonSet) -> std::collections::BTreeSet<String> {
+        addons
+            .descriptions()
             .filter(|entry| matches!(entry.identity, rsi_meta::FactoryIdentity::Linked { .. }))
             .map(|entry| entry.plugin.clone())
             .chain(self.applications.plugins().iter().cloned())
-            .chain(crate::client_composition::linked_plugins()?)
+            .chain(crate::client_composition::linked_plugins().map(str::to_owned))
             .chain(std::iter::once("rsi.meta.profile".into()))
-            .collect())
+            .collect()
     }
 }
 
@@ -1748,7 +1757,7 @@ impl rsi_application::ProfileCatalogSource for ServiceCatalog {
             .map_err(|error| rsi_host::HostError::Bootstrap(error.to_string()))?;
         composition
             .build_internal(false, self.launch_key.as_deref())
-            .map(|(host, _, _)| Arc::new(host))
+            .map(|service| Arc::new(service.host))
     }
     fn changes(&self) -> tokio::sync::watch::Receiver<u64> {
         self.staging.manager.changes()
@@ -2742,6 +2751,36 @@ mod tests {
     use std::fs;
     #[cfg(unix)]
     use std::sync::{Arc, Barrier};
+
+    #[test]
+    #[cfg(any(target_os = "linux", windows))]
+    fn launch_and_explicit_preview_agree_without_materializing_storage() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let paths = HostPaths::new(
+            root.join("config"),
+            root.join("data"),
+            root.join("state"),
+            root.join("cache"),
+            root.join("tmp"),
+        )
+        .unwrap();
+        let applications = crate::ApplicationCatalogMetadata::default();
+        let profile = crate::ProfileCatalog::new(paths.clone(), applications.clone())
+            .host(&crate::HostProfileId::new("standard").unwrap())
+            .unwrap();
+        let composition = StandardComposition::new(paths, BTreeMap::new(), None, applications);
+        let launch = composition.host_launch_key(&profile).unwrap();
+        let preview = composition.preview_host(&profile).unwrap();
+        assert_eq!(launch, preview.launch_key);
+        assert!(
+            preview
+                .factories
+                .iter()
+                .any(|entry| entry.plugin == SESSION_FACTORY)
+        );
+        assert!(root.read_dir().unwrap().next().is_none());
+    }
 
     #[test]
     #[cfg(unix)]

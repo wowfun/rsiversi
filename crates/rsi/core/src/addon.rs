@@ -186,24 +186,17 @@ impl StandardAddonBuilder {
         scope: AddonScope,
         resolved: ResolvedFactory,
     ) -> rsi_host::Result<&mut Self> {
-        let mut validation = HostBuilder::without_paths("addon-validation");
-        validation.register_factory(resolved.clone())?;
-        let plugin = match resolved.identity() {
-            FactoryIdentity::Linked { plugin, .. } | FactoryIdentity::Native { plugin, .. } => {
-                plugin.as_str().to_owned()
-            }
-        };
-        if self.addon.factories.contains_key(&plugin) {
+        let limits = HostLimits::default();
+        let plugin = limits.validate_factory_identity(resolved.identity())?;
+        if self.addon.factories.contains_key(plugin.as_str()) {
             return Err(HostError::DuplicatePlugin {
-                plugin: plugin.into(),
+                plugin: plugin.clone(),
             });
         }
-        if self.addon.factories.len() >= HostLimits::default().maximum_factories {
-            return Err(capacity(
-                "addon factories",
-                HostLimits::default().maximum_factories,
-            ));
+        if self.addon.factories.len() >= limits.maximum_factories {
+            return Err(capacity("addon factories", limits.maximum_factories));
         }
+        let plugin = plugin.as_str().to_owned();
         let description = AddonFactoryDescription {
             addon: self.addon.id.clone(),
             plugin: plugin.clone(),
