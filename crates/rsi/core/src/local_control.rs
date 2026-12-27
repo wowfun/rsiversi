@@ -51,6 +51,7 @@ impl PluginFactory for Factory {
             .host_epoch
             .clone();
         let control = plan.local::<ProfileControlContract>()?;
+        let context = plan.context().clone();
         let policy = self.policy.clone();
         let builds = source_build::Manager::new(
             plan.local::<rsi_process::ProcessContract>()?,
@@ -80,6 +81,7 @@ impl PluginFactory for Factory {
                 }
                 let epoch = epoch.clone();
                 let control = control.clone();
+                let context = context.clone();
                 let policy = policy.clone();
                 let builds = builds.clone();
                 let leases = leases.clone();
@@ -102,6 +104,12 @@ impl PluginFactory for Factory {
                         Command::ParityCountersSnapshot { reset } => Reply::ParityCounters {
                             pid: std::process::id(),
                             counts: rsi_counters::snapshot(reset),
+                        },
+                        Command::ActiveWorkSummary {} => Reply::ActiveWorkSummary {
+                            turns: context.lookup_local::<rsi_agent_turn_protocol::SessionProjectionsContract>()
+                                .map_or(0, |sessions| sessions.running_count()),
+                            jobs: context.lookup_local::<rsi_jobs::JobsContract>()
+                                .map_or(0, |jobs| jobs.active_count()),
                         },
                         Command::Build { recipe } => {
                             let mut lease = match builds.acquire(recipe).await {
@@ -259,25 +267,51 @@ async fn request(
     .map_err(|_| {
         error("Host management endpoint is unavailable; restart the Host with this rsi build")
     })?;
-    let reply = tokio::time::timeout(Duration::from_secs(40), async {
-        encode_frame(
-            &mut stream,
-            &Request {
-                epoch: owner.host_epoch.clone(),
-                protocol: command.protocol(),
-                command,
-            },
-        )
-        .await?;
-        decode_frame::<Reply>(&mut stream).await
-    })
+    let reply = tokio::time::timeout(
+        Duration::from_secs(40),
+        exchange(&mut stream, owner, command),
+    )
     .await
-    .map_err(|_| error("Host management response deadline elapsed"))?
+    .map_err(|_| error("Host management response deadline elapsed"))??;
+    Ok((stream, reply))
+}
+
+async fn exchange(
+    stream: &mut Box<dyn LocalStream>,
+    owner: &HostOwnerMetadata,
+    command: Command,
+) -> crate::Result<Reply> {
+    encode_frame(
+        stream,
+        &Request {
+            epoch: owner.host_epoch.clone(),
+            protocol: command.protocol(),
+            command,
+        },
+    )
+    .await
     .map_err(error)?;
+    let reply = decode_frame::<Reply>(stream).await.map_err(error)?;
     if let Reply::Error { message } = &reply {
         return Err(error(message));
     }
-    Ok((stream, reply))
+    Ok(reply)
+}
+
+/// Inspect resident work before stopping the observed daemon. A broken
+/// management channel cannot delay the Lifecycle stop beyond a single second.
+pub async fn active_work_summary(owner: &HostOwnerMetadata) -> crate::Result<(usize, usize)> {
+    tokio::time::timeout(Duration::from_secs(1), async {
+        let mut stream = rsi_service_host::connect_local_service(owner, "manage")
+            .await
+            .map_err(error)?;
+        match exchange(&mut stream, owner, Command::ActiveWorkSummary {}).await? {
+            Reply::ActiveWorkSummary { turns, jobs } => Ok((turns, jobs)),
+            _ => Err(error("unexpected active work reply")),
+        }
+    })
+    .await
+    .map_err(|_| error("Host work inspection timed out"))?
 }
 /// A client-owned configuration observation lease; Drop closes its native stream.
 #[derive(Debug)]

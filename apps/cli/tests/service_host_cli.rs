@@ -649,7 +649,13 @@ async fn resident_host_shutdown_interrupts_active_work_but_retains_queued_and_pr
         client.until(|v| v["type"] == "message").await;
     }
     client.finish().await;
-    fixture.assert_success(&["host", "stop"]);
+    let stopped = fixture.assert_success(&["host", "stop"]);
+    let summary = String::from_utf8_lossy(&stopped.stderr);
+    assert!(
+        summary.contains("interrupts 1 open turn and 0 active jobs"),
+        "{summary}"
+    );
+    assert!(!summary.contains("eof-retained"));
     let mut resumed = JsonClient::start(&fixture, &["--resume", "eof-retained"]);
     resumed.until(|v| v["type"] == "session").await;
     // Resuming the Host schedules preserved input immediately, possibly before inspection.

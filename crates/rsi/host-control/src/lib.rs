@@ -29,6 +29,9 @@ pub enum Command {
         /// Exchange each reported value for zero.
         reset: bool,
     },
+    /// Observe what a stop would interrupt, without retaining a lease.
+    #[serde(rename = "host/active-work-summary/1")]
+    ActiveWorkSummary {},
     /// Reload the current Service source through its existing Profile controller.
     Reload {},
     /// Hold automatic configuration observation until this connection closes.
@@ -67,6 +70,13 @@ pub enum Reply {
         pid: u32,
         /// Array in paired fixture order.
         counts: [u64; 8],
+    },
+    /// Point-in-time process work. A job can belong to a running turn.
+    ActiveWorkSummary {
+        /// Resident Sessions with open Turns.
+        turns: usize,
+        /// Active Jobs including launch and cleanup.
+        jobs: usize,
     },
     /// One configuration observer is now owned by the connection.
     Watching {},
@@ -257,6 +267,31 @@ mod tests {
             ));
         }
     }
+    #[tokio::test]
+    async fn active_work_is_one_closed_observation_without_identifiers() {
+        let wire = r#"{"operation":"host/active-work-summary/1"}"#;
+        let command: Command = serde_json::from_str(wire).unwrap();
+        assert_eq!(command.protocol(), protocol_descriptor());
+        assert_eq!(serde_json::to_string(&command).unwrap(), wire);
+        let mut stream = Vec::new();
+        encode_frame(
+            &mut stream,
+            &Reply::ActiveWorkSummary { turns: 5, jobs: 11 },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            decode_frame::<Reply>(&mut stream.as_slice()).await.unwrap(),
+            Reply::ActiveWorkSummary { turns: 5, jobs: 11 }
+        ));
+        assert!(
+            serde_json::from_str::<Command>(
+                r#"{"operation":"host/active-work-summary/1","stop":true}"#
+            )
+            .is_err()
+        );
+    }
+
     #[tokio::test]
     async fn rejects_oversized_frames_and_unknown_operation_fields() {
         for size in [0, u32::try_from(MAX_FRAME).unwrap() + 1] {

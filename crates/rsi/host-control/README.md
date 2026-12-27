@@ -9,6 +9,14 @@ One outgoing frame owns its length prefix and payload together. The encoder
 enforces the limit as it writes and hands the complete frame to the stream
 once. There is no shared byte pool or preflight pass for this private reply.
 
+Before Host stop, restart or a core update, the initiating CLI can ask
+`host/active-work-summary/1` for counts of resident open turns and active jobs.
+This is one observation of the same published daemon epoch. It uses the live
+kernel and job registry without Store reads, watches, new leases or persisted
+results. Counts can overlap. No work identities or content cross this channel.
+The advisory reply neither locks admission nor changes Lifecycle v1 stop
+authority. A missing or incompatible observer cannot block an authorized stop.
+
 A watch request acknowledges one observation lease and then retains it until
 EOF, unexpected input or Host shutdown. It neither changes the Profile nor
 authorizes source compilation. Multiple clients share the existing Profile and

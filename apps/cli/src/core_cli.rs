@@ -1,7 +1,7 @@
 //! Explicit core replacement; all executable bytes pass ordinary package admission.
 use super::{OsString, RsiError, host_cli::start_replacement_host};
 use rsi_installation::upgrade::Upgrade as CoreUpgrade;
-use rsi_service_host::{HostOwnerMode, HostStartupLease, LifecycleIdentity, ServiceHostPaths};
+use rsi_service_host::{HostOwnerMode, HostStartupLease, LifecycleOwner, ServiceHostPaths};
 use std::path::PathBuf;
 
 use super::cli::CORE_HELP as HELP;
@@ -162,7 +162,7 @@ async fn execute(command: Command) -> rsi::Result<()> {
         return Err(failure);
     }
     if let Some(owner) = previous
-        && let Err(failure) = super::host_cli::stop_observed(&owner, false, true).await
+        && let Err(failure) = super::host_cli::stop_observed(owner, false, true).await
     {
         transaction.finish(false).map_err(error)?;
         return Err(failure);
@@ -190,10 +190,14 @@ async fn execute(command: Command) -> rsi::Result<()> {
     );
     Ok(())
 }
-fn active(host: &ServiceHostPaths) -> rsi::Result<Option<LifecycleIdentity>> {
-    match host.read_lifecycle_identity().map_err(error)? {
+fn active(host: &ServiceHostPaths) -> rsi::Result<Option<LifecycleOwner>> {
+    match host.read_lifecycle_owner().map_err(error)? {
         Some(owner) if owner.is_current().map_err(error)? => {
-            if owner.mode != HostOwnerMode::Daemon {
+            let mode = match &owner {
+                LifecycleOwner::Compatible(metadata) => metadata.mode,
+                LifecycleOwner::LifecycleOnly(identity) => identity.mode,
+            };
+            if mode != HostOwnerMode::Daemon {
                 return Err(error(
                     "close the embedded Host owner before core maintenance",
                 ));
@@ -210,7 +214,7 @@ async fn restore(
     startup: &HostStartupLease,
 ) -> rsi::Result<()> {
     if let Some(owner) = active(host)? {
-        super::host_cli::stop_observed(&owner, false, true).await?;
+        super::host_cli::stop_observed(owner, false, true).await?;
     }
     transaction.rollback().map_err(error)?;
     if transaction.was_running() {
