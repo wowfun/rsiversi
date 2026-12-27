@@ -2632,15 +2632,17 @@ The Plugins button follows the tab list in Settings. Tab reaches it and
 Enter or Space opens the My plugins view. Arrow keys stay within the settings
 tabs. Plugins also opens a full-bleed main-panel workspace (`[data-plugin-panel]`)
 from the sidebar or rail, topped by a 52px sticky bar (`0.5px` bottom border)
-carrying a Plugins heading or, once Custom plugin indexes have been saved,
-My plugins and Discover tabs. The right side holds a primary Add plugin split
-menu (`320px` menu with two-line action items and `plugins.add.actions` slot) on
-the right. On a compact screen Plugins can open the navigation
-drawer in place. Closing the drawer returns focus to its toggle. Back still
-returns to the conversation. Neither scrolling a long list nor resizing the
-window hides Back. Arrow keys move focus across the top tab list and Enter or
-Space selects a tab. On compact screens the shell navigation sits in its own 48px row above
-the plugin panel. Touch controls in the header provide 44 CSS pixels in each dimension.
+carrying a Plugins heading. Enabling Custom plugin indexes reveals My plugins
+and Discover tabs. The selection underline appears only when another tab is
+available. Refresh and Add plugin share the right side. Add plugin has a
+`320px` split menu with two-line actions and a `plugins.add.actions` slot.
+Back stays visible without hovering and returns to the conversation.
+Arrow keys move focus across the top tabs. Enter or Space selects a tab.
+On compact screens the navigation toggle and Back share a separate 48px
+row above the plugin panel. Closing the drawer restores focus to its toggle.
+Tabs wrap before they can push actions offscreen. The compact split
+button keeps its 32px appearance. Touch controls in the header provide
+44 CSS pixels in each dimension, with separate targets for the two actions.
 
 My plugins (`#rsi-plugins-installed`) presents a two-column split workspace
 (`grid-template-columns: var(--mine-sidebar-width, 228px) minmax(0, 1fr)`,

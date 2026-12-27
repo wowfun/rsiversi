@@ -12004,7 +12004,7 @@ button.rsi-history-notice { cursor: pointer; }
   justify-content: space-between;
   gap: 16px;
   height: 53px;
-  padding: 0 16px 0 20px;
+  padding: 0 16px;
   border-bottom: 0.5px solid var(--rsi-border-l3);
   background: var(--rsi-bg);
 }
@@ -12073,7 +12073,13 @@ button.rsi-history-notice { cursor: pointer; }
   color: var(--rsi-text);
   font-weight: 500;
 }
-.rsi-plugins-tabs button[aria-selected="true"]::after {
+.rsi-plugins-tabs:not(:has([aria-selected="false"])) > [data-plugin-tab="installed"] {
+  justify-content: flex-start;
+  font-size: 16px;
+  line-height: 24px;
+  padding-inline-start: 0;
+}
+.rsi-plugins-tabs:has([aria-selected="false"]) button[aria-selected="true"]::after {
   content: "";
   position: absolute;
   inset: auto 0 -0.5px;
@@ -12134,7 +12140,7 @@ button.rsi-history-notice { cursor: pointer; }
   height: 32px;
   padding: 0;
   border-radius: 0 var(--rsi-radius-md) var(--rsi-radius-md) 0;
-  border-inline-start-color: color-mix(in srgb, var(--rsi-bg) 24%, transparent);
+  box-shadow: inset 1px 0 0 color-mix(in srgb, var(--rsi-bg) 24%, transparent);
 }
 .rsi-plugins-add-caret .rsi-icon { width: 13px; height: 13px; }
 .rsi-plugins-add-menu {
@@ -12180,7 +12186,6 @@ button.rsi-history-notice { cursor: pointer; }
   border-radius: var(--rsi-radius-sm);
   color: var(--rsi-text-muted);
 }
-.rsi-plugins-close:not(:hover, :focus-visible) { opacity: 0; }
 .rsi-plugins h2 { margin: 0; font-size: 14px; line-height: 22px; font-weight: 500; color: var(--rsi-text); }
 .rsi-plugins-content {
   min-height: 0;
@@ -12635,18 +12640,13 @@ button.rsi-history-notice { cursor: pointer; }
 }
 @media (pointer: coarse) {
   .rsi-mine-search input { font-size: 16px; }
-  .rsi-plugins-tabs button,
-  .rsi-plugins-close,
+  .rsi-plugins > [data-plugin-panel] > header button,
   .rsi-mine-entry-btn,
   .rsi-mine-more-btn,
-  .rsi-mine-rail .rsi-plugin-shortcuts button:not(.rsi-mine-switch),
-  .rsi-plugins > [data-plugin-panel] > header [data-slot="shell.leading"] button {
+  .rsi-mine-rail .rsi-plugin-shortcuts button:not(.rsi-mine-switch) {
     min-width: 44px;
     min-height: 44px;
   }
-  .rsi-plugins-refresh::before { content: ""; position: absolute; inset: -8px; }
-  .rsi-plugins-add-btn::before,
-  .rsi-plugins-add-caret::before { content: ""; position: absolute; inset: -6px 0; }
   .rsi-plugins > [data-plugin-panel] > header [data-slot="shell.leading"] button {
     margin-inline-start: -10px;
     margin-block: -6px;
@@ -13454,10 +13454,9 @@ button.rsi-history-notice { cursor: pointer; }
   .rsi-plugins { padding-block-start: 48px; }
   .rsi-plugins > [data-plugin-panel] > header {
     display: grid;
-    grid-template-columns: 1fr auto auto;
-    grid-template-rows: 52px;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-rows: minmax(52px, auto);
     height: auto;
-    padding-inline: 20px 16px;
     gap: 0 8px;
   }
   .rsi-mine-switch { min-height: 20px; margin-inline-end: 8px; }
@@ -13466,19 +13465,37 @@ button.rsi-history-notice { cursor: pointer; }
   .rsi-plugins > [data-plugin-panel] > header [data-slot="shell.leading"] { position: absolute; inset: 0 auto auto 20px; height: 48px; display: flex; align-items: center; }
   .rsi-plugins > [data-plugin-panel] > header [data-slot="shell.leading"] button { margin-inline-start: -15px; }
   .rsi-plugins > [data-plugin-panel] > header [data-action="close-plugins"] { position: absolute; inset: 2px 6px auto auto; }
-  .rsi-plugins-tabs { grid-area: 1 / 1; align-items: center; height: 52px; gap: 18px; margin-inline-start: -6px; }
-  :lang(zh) [data-plugin-panel]:not([data-active-top-tab="discover"]) .rsi-plugins-tabs { margin-inline-start: -9px; }
-  [data-plugin-panel]:not([data-active-top-tab="discover"]) .rsi-plugins-tabs [data-plugin-tab="installed"] { font-size: 16px; line-height: 24px; padding-inline-start: 2px; }
-  :lang(zh) [data-plugin-panel]:not([data-active-top-tab="discover"]) .rsi-plugins-tabs [data-plugin-tab="installed"] { padding-inline-start: 0; }
-  [data-plugin-panel]:not([data-active-top-tab="discover"]) .rsi-plugins-tabs [role="tab"][aria-selected="true"]::after { display: none; }
-  .rsi-plugins-refresh { grid-area: 1 / 2; justify-self: end; align-self: center; margin-inline-end: 5px; min-width: 30px !important; min-height: 30px !important; width: 30px; height: 30px; padding: 0; border: 0.5px solid var(--rsi-border-l3); border-radius: var(--rsi-radius-md); color: var(--rsi-text); }
+  .rsi-plugins-tabs { grid-area: 1 / 1; align-items: center; flex-wrap: wrap; height: auto; min-height: 52px; gap: 0 18px; }
+  .rsi-plugins-tabs button { height: 44px; }
+  .rsi-plugins-refresh { grid-area: 1 / 2; justify-self: end; align-self: center; width: 30px; height: 30px; padding: 0; border-radius: var(--rsi-radius-md); }
   .rsi-plugins-refresh .rsi-icon { width: 13px; height: 13px; color: inherit; }
   .rsi-plugins-refresh > span { display: none; }
   .rsi-plugins-add-group { grid-area: 1 / 3; justify-self: end; align-self: center; }
-  .rsi-plugins-add-btn { padding: 0; width: 32px; min-width: 32px !important; min-height: 32px !important; height: 32px; }
+  .rsi-plugins-add-btn { padding: 0; width: 32px; }
   .rsi-plugins-add-btn > span { display: none; }
   .rsi-plugins-add-btn .rsi-icon { display: block; }
-  .rsi-plugins-add-caret { width: 32px; min-width: 32px !important; min-height: 32px !important; height: 32px; }
+  .rsi-plugins-add-caret { width: 32px; }
+}
+@media (width < 768px) and (pointer: coarse) {
+  .rsi-plugins > [data-plugin-panel] > header { padding-inline-end: 4px; column-gap: 0; }
+  .rsi-plugins-refresh {
+    border: 7px solid transparent;
+    border-radius: calc(var(--rsi-radius-md) + 7px);
+    box-shadow: inset 0 0 0 var(--rsi-coarse-hairline, 1px) var(--rsi-border-l3);
+  }
+  .rsi-plugins-add-btn, .rsi-plugins-add-caret {
+    border-block: 6px solid transparent;
+    border-inline: 0;
+    background-clip: padding-box;
+  }
+  .rsi-plugins-add-btn {
+    border-inline-start: 12px solid transparent;
+    border-radius: 20px 0 0 20px / 14px 0 0 14px;
+  }
+  .rsi-plugins-add-caret {
+    border-inline-end: 12px solid transparent;
+    border-radius: 0 20px 20px 0 / 0 14px 14px 0;
+  }
 }
 @media (max-height: 560px) {
   .rsi-plugins-content > section { padding-top: 12px; }

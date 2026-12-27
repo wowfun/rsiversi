@@ -57,6 +57,19 @@ async function exercise(locale, width, height, colorScheme) {
       assert.equal(await feature.getAttribute('aria-checked'),'false');
       await feature.press('Space');
     }
+    await discover.waitFor();
+    const header = page.locator('[data-plugin-panel] > header');
+    assert(await header.locator('[data-action=close-plugins]').evaluate(button =>
+      getComputedStyle(button).opacity === '1'), 'Back must be visible without hovering');
+    if (width < 500) {
+      await page.setViewportSize({width:280,height});
+      assert(await header.locator('button:visible').evaluateAll(buttons => buttons.every(button => {
+        const rect = button.getBoundingClientRect();
+        return rect.width >= 44 && rect.height >= 44 && rect.left >= 0 && rect.right <= innerWidth &&
+          button.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+      })), 'all plugin header actions must fit and remain usable at 280 pixels');
+      await page.setViewportSize({width,height});
+    }
     await discover.click();
     await panel.locator('summary:visible, .rsi-discover-empty button:visible').first().waitFor();
   }
