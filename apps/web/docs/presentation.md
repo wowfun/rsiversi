@@ -1960,7 +1960,13 @@ Reuse the current language's recommendation grid when returning to an
 empty list. Removed task rows and recommendations outside the active
 catalog cannot open a task or start a conversation.
 The list starts with active rules. Users can switch to paused, ended or all
-rules and search their prompts. Rows show the cadence, delivery state and next
+rules and search by title, linked Session ID or prompt. The link and the
+search result use the same conversation. A Session reminder links to its
+source. A Workspace task that creates a new Session each time links to
+the latest delivery. A task that reuses one links to its current receiving
+Session after the first confirmed delivery there. Changing that destination
+keeps prior conversations available in Records without linking to them
+from the rule. Rows show the cadence, delivery state and next
 scheduled time in the reader’s labeled time zone. Paused rules show their
 scheduled time without implying that the reminder is running. Calendar
 rows retain their cron expression and IANA time zone.

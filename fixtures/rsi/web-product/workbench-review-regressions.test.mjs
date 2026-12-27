@@ -3129,6 +3129,8 @@ Object.assign(window.__E2E__, {
       await page.keyboard.press('Enter');
       assert.equal(await row.count(), unfiltered);
       assert(await searchReminders.evaluate(el => el === document.activeElement));
+      await searchReminders.fill('SESS_A');
+      assert.equal(await row.count(), unfiltered, 'Session rules are found by their source');
       await searchReminders.fill('REVIEW NOTES');
       assert.equal(await row.count(), 1);
       await page.setViewportSize({width:390,height:844});
@@ -21018,6 +21020,11 @@ async function checkWorkspaceSchedule(context, origin, locale) {
       };
       const due_ms=Date.parse("2030-06-18T10:00:00Z");
       const delivery={message_id:"first",target_session_id:"sess_b",occurrence_ms:due_ms-120000,delivered_ms:due_ms-120000,available_ms:due_ms-60000};
+      window.retargetWorkspaceTask=target=>{
+        task={...task,target,revision:task.revision+1,last_delivery:delivery,
+          reminder:{...task.reminder,new_session_interval_secs:target==="new"?60:undefined}};
+        source.handlers.onItem([task]);
+      };
       window.atRunBoundary=offset=>{Date.now=()=>delivery.available_ms+offset;};
       window.workspaceChanges=[];
       mux.call=async (path,request,...rest)=>{
@@ -21146,6 +21153,10 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     await page.waitForFunction(()=>window.workspaceChanges.length===4);
     await action("reminder-actions").click();
     await action("run-reminder").click();
+    await query.fill("SESS_B");
+    assert(await row.isVisible(),"a reused destination is searchable after delivery");
+    await query.fill("");
+    await row.click();
     await page.locator("#rsi-task-records-tab").click();
     await page.locator(".rsi-delivery-history details summary").click();
     await page.getByText("Prior status",{exact:true}).waitFor();
@@ -21201,6 +21212,19 @@ async function checkWorkspaceSchedule(context, origin, locale) {
       assert.equal(await (id==="task-2"?saved:other).getAttribute("aria-current"),"true");
       assert(await page.locator("#rsi-selected-reminder").evaluate(el=>el===document.activeElement));
     }
+    await page.evaluate(()=>window.retargetWorkspaceTask("new"));
+    const moved=page.locator('[data-task-id="task-3"] button');
+    await query.fill("sess_b");
+    await moved.click();
+    assert(await action("open-reminder-session").isVisible(),"per-run tasks link to the latest delivery");
+    await query.fill("");
+    await moved.click();
+    await page.evaluate(()=>window.retargetWorkspaceTask("new_once"));
+    assert(await action("open-reminder-session").isHidden(),"a new destination cannot link to the old Session");
+    await page.locator("#rsi-task-records-tab").click();
+    await action("open-delivery").waitFor();
+    await query.fill("sess_b");
+    assert(await moved.isHidden(),"Records do not make an old destination searchable");
     const prior=await page.evaluate(async()=>{
       const {MuxCallError}=await import("/document/assets/kernel/mux-client.js");
       window.lostCreation=new MuxCallError("outcome_unknown","Create acknowledgement missing");

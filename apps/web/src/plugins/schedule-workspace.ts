@@ -15,6 +15,11 @@ type Update = {kind: "page"; index: number; sessions: ScheduleGroup[]} | {kind: 
 type SavedHistory = {prompt:string; prompts:string[]; records:{delivery:ReminderDelivery; manual:boolean; prompt?:number}[]; limit:number};
 const api = `/api/v2/${SESSION_API}/session/`;
 
+function linkedSession({group, workspace, delivery}: Entry) {
+  if (group) return group.position.session_id;
+  return workspace?.target === "new_once" ? workspace.reused_session_id : delivery?.target_session_id;
+}
+
 export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchController, slots: SlotRegistry,
   navigation: HTMLElement | null, close: () => void,
   create: (prompt: string) => void, openSession: (id: string) => void,
@@ -194,8 +199,8 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   detail.setAttribute("aria-labelledby", name.id);
   const info = doc.createElement("p");
   const session = button("open-reminder-session", () => {
-    const target=selected?.entry.group?.position.session_id??selected?.entry.delivery?.target_session_id;
-    if(target) openSession(target);
+    const target = selected && linkedSession(selected.entry);
+    if (target) openSession(target);
   });
   const actionsMenu=moreMenu("reminder-actions","schedule.taskActions");
   const toggle = button("toggle-reminder", () => void mutate("toggle"));
@@ -431,7 +436,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     name.textContent=rule.title || rule.prompt;
     info.hidden=false;
     info.textContent=view.metadata.textContent;
-    session.hidden=!group && !delivery?.target_session_id;
+    session.hidden = !linkedSession(view.entry);
     session.textContent=t(group && rule.new_session_interval_secs?"schedule.openSource":"schedule.openSession");
     if (delivery?.message_id !== lastShown) {
       resetHistory();
@@ -533,7 +538,10 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
       const {rule,executing,workspace,group}=entry;
       if(rule.consumed && !executing && !workspace?.pending) canClear=true;
       const state = rule.consumed ? "ended" : rule.active ? "active" : "paused";
-      if ((filter !== "all" && filter !== state) || (needle && !rule.prompt.toLocaleLowerCase().includes(needle) && !rule.title?.toLocaleLowerCase().includes(needle))) continue;
+      if (filter !== "all" && filter !== state) continue;
+      if (needle && !rule.title?.toLocaleLowerCase().includes(needle)
+        && !linkedSession(entry)?.toLocaleLowerCase().includes(needle)
+        && !rule.prompt.toLocaleLowerCase().includes(needle)) continue;
       const key=rowKey(rule.id,group?.position.session_id);
       let view = rows.get(key);
       const changed=workspace ? view?.entry.workspace?.revision!==workspace.revision : view?.entry.group!==group;
