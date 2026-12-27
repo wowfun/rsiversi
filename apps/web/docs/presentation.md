@@ -645,12 +645,13 @@ updates the editable blank Session shown when the action began if it still
 occupies the main view. A refused switch leaves the saved default intact
 and the refusal visible. Switching views, an already queued prompt, a
 private workspace draft or an existing conversation does not trigger that
-synchronization. Viewing a card reads just the
-selected source. Read-only sources offer selectable TOML and a user copy.
+synchronization. Viewing a card loads the editor and reads the selected
+source in parallel. The trigger indicates pending work and ignores repeat
+activation. Show the populated dialog only if the trigger still has focus
+in the active section. Read-only sources offer selectable TOML and a user copy.
 The source is a keyboard-scrollable region named by the dialog heading.
-The read-only view puts initial focus on Close beside Make a copy when
-the source arrives. Loading never moves focus away from a control the
-reader has chosen. The header Close button remains available when the
+The read-only view puts initial focus on Close beside Make a copy.
+The header Close button remains available when the
 footer turns into a copy form. Its ring stays clear of the heading even
 when the touch target expands.
 The copy action is secondary to reading. On narrow screens the new ID,

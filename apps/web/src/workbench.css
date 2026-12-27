@@ -9945,6 +9945,7 @@ select.rsi-models-input {
   min-width: 44px; min-height: 44px; margin-block: -4px; border: 0; border-radius: var(--rsi-radius-md); font-size: 12px; line-height: 22px; color: var(--rsi-text-tertiary);
 }
 .rsi-preset-roster footer .rsi-icon { width: 16px; height: 16px; }
+.rsi-preset-roster footer button[aria-busy] { cursor: progress; background: var(--rsi-border-l1); }
 .rsi-preset-roster footer button:last-child { margin-inline-start: auto; }
 .rsi-preset-roster footer button:last-child:not(:only-child) { margin-inline-end: -8px; }
 .rsi-preset-roster footer button:only-child { font-size: 13px; }

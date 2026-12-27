@@ -13907,8 +13907,23 @@ async function checkSettingsSections(page, name) {
   assert.deepEqual({...stale, calls:(await calls()) - beforeRetired},
     {detached:true, editor:false, guide:false, calls:0});
   const inspect = cards.nth(1).getByRole('button');
+  const beforeSource = await calls();
+  await page.evaluate(() => { window.__E2E__.presetRead = Promise.withResolvers(); });
   await inspect.press('Enter');
-  assert(await page.getByRole('dialog', {name:'Notebook · TOML',exact:true}).isVisible());
+  assert.equal(await inspect.getAttribute('aria-busy'), 'true');
+  assert.equal(await reader.count(), 0, 'no empty dialog while reading the document');
+  await inspect.press('Enter');
+  assert.equal(await calls(), beforeSource + 1, 'a repeated activation shares the pending read');
+  await broken.focus();
+  await page.evaluate(() => {
+    window.__E2E__.presetRead.resolve();
+    delete window.__E2E__.presetRead;
+  });
+  assert.equal(await inspect.getAttribute('aria-busy'), null);
+  assert.equal(await reader.count(), 0, 'late source cannot take focus from another card');
+  assert(await broken.evaluate(el => el === document.activeElement));
+  await inspect.press('Enter');
+  await page.getByRole('dialog', {name:'Notebook · TOML',exact:true}).waitFor();
   assert.equal(await reader.locator('pre').textContent(), '# notebook <b>literal text</b>');
   assert.equal(await reader.locator('pre b').count(), 0);
   assert(await reader.getByRole('region', {name:'Notebook · TOML'}).isVisible());
@@ -14045,7 +14060,8 @@ async function checkSettingsSections(page, name) {
   await page.evaluate(() => { delete window.__E2E__.presetAuthoring; });
   await page.evaluate(() => { window.__E2E__.presetRead = Promise.withResolvers(); });
   await inspect.click();
-  await reader.waitFor();
+  assert.equal(await inspect.getAttribute('aria-busy'), 'true');
+  assert.equal(await reader.count(), 0);
   await page.evaluate(() => { window.__E2E__.controller.setup.store.setState(s => ({...s, allowed:false})); });
   assert.equal(await presetTab.count(), 0);
   assert.equal(await general.getAttribute('aria-selected'), 'true');

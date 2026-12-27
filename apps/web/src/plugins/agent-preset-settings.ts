@@ -241,38 +241,44 @@ export function mountPresetSettingsSection(
     view.title = t("preset.view");
     view.setAttribute("aria-label", view.title + " · " + name);
     view.setAttribute("aria-haspopup", "dialog");
-    view.onclick = () => {
-      if (!host.contains(view)) return;
-      void loadPresetEditorModule().then(({ openPresetEditor }) => {
-        if (!host.contains(view)) return;
-        openPresetEditor(host, setup, row.id, name, async (action, target) => {
-          if (selection) {
-            await selection;
-            if (!pending.signal.aborted) void load(action === "copy" ? target : undefined);
-            return;
-          }
-          if (action === "refresh") { void load(); return; }
-          if (action === "copy") { void load(target); return; }
-          if (action === "delete") {
-            const feedback = t("preset.deleted", {name});
-            if (radio.checked) { void load(undefined, feedback); return; }
-            card.remove();
-            if (!list.childElementCount) {
-              if (!list.nextElementSibling?.matches(".rsi-preset-create") || row.source !== "user") {
-                list.previousElementSibling?.remove();
-              }
-              list.remove();
+    view.onclick = async () => {
+      if (!host.contains(view) || view.ariaBusy === "true") return;
+      view.focus();
+      view.ariaBusy = "true";
+      const [editor, source] = await Promise.allSettled([
+        loadPresetEditorModule(), setup.readPresetDocument(row.id, pending.signal),
+      ]);
+      view.removeAttribute("aria-busy");
+      if (!host.contains(view) || doc.activeElement !== view) return;
+      if (editor.status === "rejected") return message(t("preset.readError"));
+      if (source.status === "rejected") return message(editor.value.editFailure(source.reason));
+      editor.value.openPresetEditor(host, setup, source.value, name, async (action, target) => {
+        if (selection) {
+          await selection;
+          if (!pending.signal.aborted) void load(action === "copy" ? target : undefined);
+          return;
+        }
+        if (action === "refresh") { void load(); return; }
+        if (action === "copy") { void load(target); return; }
+        if (action === "delete") {
+          const feedback = t("preset.deleted", {name});
+          if (radio.checked) { void load(undefined, feedback); return; }
+          card.remove();
+          if (!list.childElementCount) {
+            if (!list.nextElementSibling?.matches(".rsi-preset-create") || row.source !== "user") {
+              list.previousElementSibling?.remove();
             }
-            roster.querySelector<HTMLInputElement>("input:checked")?.focus();
-            message(feedback);
-          } else {
-            diagnostic?.remove();
-            card.classList.remove("is-broken");
-            radio.disabled = false;
-            message(t("preset.saved", {name}));
+            list.remove();
           }
-        }, row.source === "system");
-      });
+          roster.querySelector<HTMLInputElement>("input:checked")?.focus();
+          message(feedback);
+        } else {
+          diagnostic?.remove();
+          card.classList.remove("is-broken");
+          radio.disabled = false;
+          message(t("preset.saved", {name}));
+        }
+      }, row.source === "system");
     };
     footer.append(view);
     card.append(label, footer);

@@ -5,7 +5,9 @@ import { MuxCallError } from "../kernel/mux-client.ts";
 import type { AgentPresetDraft, PresetWrite, SetupController } from "../models/setup-store.ts";
 import { renderSafeMarkdown } from "./markdown.ts";
 
-function editFailure(error: unknown) {
+type PresetSource = Awaited<ReturnType<SetupController["readPresetDocument"]>>;
+
+export function editFailure(error: unknown) {
   if (error instanceof MuxCallError) {
     if (error.kind === "outcome_unknown") return t("preset.uncertain");
     const detail = error.detail as {code?: string; reason?: string} | null;
@@ -115,10 +117,11 @@ export function openPresetGuide(
 }
 
 export function openPresetEditor(
-  host: HTMLElement, setup: SetupController, id: string, name: string,
+  host: HTMLElement, setup: SetupController, initial: PresetSource, name: string,
   onChange: (action: PresetWrite["action"] | "refresh", target: string) => void,
   systemPreset = false,
 ) {
+  const { id } = initial;
   const { doc, dialog, title, close } = presetDialog(host, systemPreset ? t("preset.view") + " · " + name : name + " · TOML");
   const request = new AbortController();
   const modes = doc.createElement("div");
@@ -189,7 +192,6 @@ export function openPresetEditor(
   };
   dialog.oncancel = event => { event.preventDefault(); leave(); };
   dialog.onclose = () => request.abort();
-  dialog.showModal();
 
   function working(operation?: typeof busy) {
     busy = operation;
@@ -262,29 +264,29 @@ export function openPresetEditor(
     message(t("files.loading"));
     try {
       const source = await setup.readPresetDocument(id, request.signal);
-      if (!dialog.open) return;
-      message();
-      dialog.classList.toggle("is-source", !source.revision);
-      if (!source.revision) {
-        const text = doc.createElement("pre");
-        text.tabIndex = 0;
-        text.setAttribute("role", "region");
-        if (systemPreset) text.setAttribute("aria-label", name + " · TOML");
-        else text.setAttribute("aria-labelledby", title.id);
-        text.textContent = source.content;
-        body.append(text);
-        const done = button(t("settings.close"), leave);
-        actions.append(button(t("preset.copy"), copy, "rsi-btn-ghost"), done);
-        if (doc.activeElement === close) done.focus();
-      } else {
-        edit(source, source.revision);
-      }
+      if (dialog.open) present(source);
     } catch (error) {
       if (dialog.open) message(editFailure(error));
     }
   }
 
-  function edit(source: Awaited<ReturnType<SetupController["readPresetDocument"]>>, expected: string) {
+  function present(source: PresetSource) {
+    message();
+    dialog.classList.toggle("is-source", !source.revision);
+    if (source.revision) return edit(source, source.revision);
+    const text = doc.createElement("pre");
+    text.tabIndex = 0;
+    text.setAttribute("role", "region");
+    if (systemPreset) text.setAttribute("aria-label", name + " · TOML");
+    else text.setAttribute("aria-labelledby", title.id);
+    text.textContent = source.content;
+    body.append(text);
+    const done = button(t("settings.close"), leave);
+    done.autofocus = true;
+    actions.append(button(t("preset.copy"), copy, "rsi-btn-ghost"), done);
+  }
+
+  function edit(source: PresetSource, expected: string) {
     title.textContent = name;
     let {content, controls} = source;
     let visual = controls.length > 0;
@@ -380,5 +382,6 @@ export function openPresetEditor(
     render();
   }
 
-  void load();
+  present(initial);
+  dialog.showModal();
 }
