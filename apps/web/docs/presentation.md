@@ -2833,8 +2833,9 @@ and Fetch provider descriptions. The available choices follow the
 selects its published provider or Disabled. Direct fetching is limited to
 public URLs. Each provider section and selector share a heading.
 The search hint follows the selection, explaining how to enable search
-when off and where queries and credentials are used when on. Disabling
-search preserves the saved key until it is explicitly removed. The native
+when off and where queries and credentials are used when on. The setup
+step is conditional because disabling search preserves the saved key
+until it is explicitly removed. The native
 Exa key disclosure has a 44 pixel target clear of the hint and stays
 usable if provider discovery fails. A retry refreshes the available choices
 without discarding edits or reading a credential. Credential controls read availability on demand, erase the

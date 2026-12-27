@@ -398,7 +398,7 @@ test("web search settings loads retrieval/providers/1 dynamically, retries after
   const hint = host.find(el => el.dataset.retrievalProvider === "exa");
   assert.equal(search.getAttribute("aria-describedby"), hint.id);
   const explanation = hint.textContent;
-  assert.match(explanation, /choose Exa Search/);
+  assert.match(explanation, /If this Host has no Exa API key.*send search queries to Exa.*choose Exa Search/);
   assert.equal(enable.disabled, false);
   assert.ok(host.find(el => el.dataset.retrievalProvider === "local"));
   search.value = "true";
