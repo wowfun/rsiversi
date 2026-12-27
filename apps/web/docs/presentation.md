@@ -1164,8 +1164,8 @@ in the header action menu opens the same form for the selected session
 without rating a reply. A brief status over the composer acknowledges
 a recorded submission. Failures leave the open form editable. The
 dialog preserves nonblank message notes verbatim. A concurrent edit shows the current result and leaves
-the operator's draft available for review. Switching sessions closes the
-dialog and keeps late replies scoped to their original answer.
+the operator's draft available for review. Closing the originating view closes
+the dialog and keeps late replies scoped to their original answer.
 The selected Session's observation controls the Stop button. Refreshing
 recent conversations updates their directories and activity order.
 Choosing the already open, connected Session in the sidebar or title search
@@ -2127,6 +2127,9 @@ Following an ordinary delegated Agent
 from the activity list also exposes the sibling switcher in its main header.
 A side answer offers Quote in main chat in its action bar. This appends a
 removable quote without overwriting or sending the parent's draft.
+A writable side conversation offers the same positive and negative
+feedback on its own settled answers as the main conversation. Its rating,
+form, acknowledgement and restored focus belong to that pane.
 
 An activation-owned subagent or a root opened beside another conversation
 supports follow-up messages. Its side composer offers file attachments and a

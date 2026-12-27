@@ -1,20 +1,22 @@
 import { t } from "../kernel/i18n.ts";
+import { icon } from "../primitives/icon.ts";
 import {
-  feedbackCategories, type AnswerFeedback, type ConversationEntry,
+  feedbackCategories, type AnswerFeedback, type SessionViewController,
   type FeedbackRating, type WorkbenchController,
 } from "../models/session-store.ts";
 
 function acknowledge(root:HTMLElement, message:string) {
-  root.querySelector(".rsi-feedback-toast")?.remove();
+  const host = root.querySelector(".rsi-composer, .rsi-child-composer") ?? root;
+  host.querySelector(".rsi-feedback-toast")?.remove();
   const notice = root.ownerDocument.createElement("div");
   notice.className = "rsi-feedback-toast";
   notice.setAttribute("role","status");
-  (root.querySelector(".rsi-composer") ?? root).append(notice);
+  host.append(notice);
   notice.textContent = message;
   setTimeout(()=>notice.remove(),2800);
 }
 
-type FeedbackEditor = NonNullable<ReturnType<WorkbenchController["feedbackFor"]>>;
+type FeedbackEditor = NonNullable<ReturnType<SessionViewController["feedbackFor"]>>;
 type FeedbackHead = ReturnType<FeedbackEditor["current"]>;
 
 function ratingLabel(head:FeedbackHead) {
@@ -22,23 +24,26 @@ function ratingLabel(head:FeedbackHead) {
 }
 
 export function messageFeedbackActions(
-  root:HTMLElement, controller:WorkbenchController, entry:ConversationEntry,
-  action:(glyph:"thumb-up" | "thumb-down", label:string, choose:()=>void) => HTMLButtonElement,
+  root:HTMLElement, controller:WorkbenchController, editor:FeedbackEditor,
 ) {
-  const editor = controller.feedbackFor(entry);
-  if (!editor) return [];
   let reading: Promise<void> | undefined;
   let busy = false;
   const buttons = (["positive","negative"] as const).map(rating => {
     const positive = rating === "positive";
-    const button = action(positive ? "thumb-up" : "thumb-down",
-      t(positive ? "feedback.helpful" : "feedback.unhelpful"), () => void choose(rating,button));
+    const button = root.ownerDocument.createElement("button");
+    button.type = "button";
+    button.className = "rsi-message-action";
+    const glyph = positive ? "thumb-up" : "thumb-down";
+    button.dataset.messageAction = glyph;
+    button.setAttribute("aria-label",t(positive ? "feedback.helpful" : "feedback.unhelpful"));
+    button.append(icon(root.ownerDocument, glyph));
+    button.onclick = () => void choose(rating,button);
     button.addEventListener("pointerenter", seed);
     button.addEventListener("focus", seed);
     return button;
   });
   function paint() {
-    const head = editor?.current();
+    const head = editor.current();
     for (const [i,button] of buttons.entries()) {
       const active = head?.rating === (i === 0 ? "positive" : "negative");
       button.setAttribute("aria-pressed", String(active));
@@ -47,7 +52,7 @@ export function messageFeedbackActions(
     }
   }
   function ensure() {
-    if (editor && editor.current() === undefined) {
+    if (editor.current() === undefined) {
       reading ??= editor.read().then(paint).finally(() => { reading = undefined; });
     }
     return reading;
@@ -57,10 +62,10 @@ export function messageFeedbackActions(
     void ensure()?.catch(() => {});
   }
   async function choose(rating:FeedbackRating, button:HTMLButtonElement) {
-    if (!editor || busy || !editor.currentSession()) return;
+    if (busy || editor.signal.aborted) return;
     busy = true;
     button.setAttribute("aria-busy","true");
-    const current = () => button.isConnected && editor.currentSession();
+    const current = () => button.isConnected && !editor.signal.aborted;
     try {
       await ensure();
       if (!current()) return;
@@ -87,9 +92,10 @@ export function messageFeedbackActions(
 
 export function openFeedback(root:HTMLElement, controller:WorkbenchController, opener:HTMLElement,
   answer?:{editor:FeedbackEditor; paint:()=>void; rating:FeedbackRating}) {
-  const session = controller.store.getSnapshot().activeSessionId;
-  if (!session) return;
-  const current = () => answer ? answer.editor.currentSession() : controller.store.getSnapshot().activeSessionId === session;
+  const view = controller.primaryView;
+  const source = answer?.editor ?? view;
+  if (!source || source.signal.aborted) return;
+  const {signal} = source;
   const doc = root.ownerDocument;
   const dialog = doc.createElement("dialog");
   dialog.className = "rsi-feedback";
@@ -178,7 +184,7 @@ export function openFeedback(root:HTMLElement, controller:WorkbenchController, o
     dialog.setAttribute("aria-busy",String(pending));
   }
   function done() {
-    if (!dialog.open || !current()) return;
+    if (!dialog.open || signal.aborted) return;
     dialog.close();
     acknowledge(root,t("feedback.sent"));
   }
@@ -188,7 +194,7 @@ export function openFeedback(root:HTMLElement, controller:WorkbenchController, o
     status.textContent = "";
     try {
       if (!answer) {
-        send ??= controller.prepareSessionFeedback(session!,selected,note.value);
+        send ??= controller.prepareSessionFeedback(view!.targetSessionId,selected,note.value);
         await send();
         done();
         return;
@@ -196,7 +202,7 @@ export function openFeedback(root:HTMLElement, controller:WorkbenchController, o
       const {editor,rating} = answer;
       const result = await editor.change(editor.current() ?? null,
         {rating,...(selected && {category:selected}),...(note.value.trim() && {note:note.value})});
-      if (!dialog.open || !result || !current()) return;
+      if (!dialog.open || !result || signal.aborted) return;
       answer.paint();
       if (result.status === "saved") done();
       else status.textContent = t("feedback.conflict",{rating:ratingLabel(result.current)});
@@ -207,13 +213,12 @@ export function openFeedback(root:HTMLElement, controller:WorkbenchController, o
     }
   }
   form.onsubmit = event => { event.preventDefault(); void update(); };
-  const unsubscribe = controller.store.subscribe(() => {
-    if (!current() && dialog.open) dialog.close();
-  });
+  const close = () => dialog.close();
+  signal.addEventListener("abort", close);
   dialog.addEventListener("close",()=>{
-    unsubscribe();
+    signal.removeEventListener("abort", close);
     dialog.remove();
-    if (!current()) return;
+    if (signal.aborted) return;
     opener.focus({preventScroll:true});
   },{once:true});
   dialog.showModal();

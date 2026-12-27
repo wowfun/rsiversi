@@ -3596,9 +3596,8 @@ export function mountWorkbenchApp(
       const actions = doc.createElement("div");
       actions.className = "rsi-entry-actions";
       actions.append(copyButton(doc, "message", () => entry.text, copyText));
-      if (!entry.imported && entry.factSeq) {
-        actions.append(...messageFeedbackActions(root, controller, entry, messageAction));
-      }
+      const editor = controller.primaryView?.feedbackFor(entry);
+      if (editor) actions.append(...messageFeedbackActions(root, controller, editor));
 
       const turnId = entry.turnId;
       if (turnId && !entry.imported) {

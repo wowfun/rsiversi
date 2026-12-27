@@ -316,7 +316,7 @@ session paths in the [paired visual and operation checks](../parity-bench/README
   - Workbench interaction checks cover the turn outline across 200 turns
     with uneven heights. They check keyboard navigation, row identity, available
     space beside the reading width handle and clearance above the composer.
-  - `child-chat-verify.mjs` verifies a delegated Agent in the side pane with a scripted provider. It checks the recorded child answer, a follow-up and targeted Turn cancellation, and verifies that quoting preserves the parent draft without adding a parent message.
+  - `child-chat-verify.mjs` verifies a delegated Agent in the side pane with a scripted provider. It checks the recorded child answer, a rating saved and retracted on its own Fact, a follow-up and targeted Turn cancellation. It verifies that the parent has no matching rating and that quoting preserves the parent draft without adding a parent message.
   - `ptc-verify.mjs` exercises an actual TypeScript coordinator through a private Host. It checks nested tool evidence and cancellation, compares first-output timing with recorded response fragments, and reopens the original request tools after a restart.
   - `sheet-verify.mjs` checks that a sheet with a stale saved result warns before
     selection, opens its warning from the formula bar, exposes the same description on the grid and preserves the

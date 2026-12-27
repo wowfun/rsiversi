@@ -1288,6 +1288,35 @@ export class SessionViewController {
   get questionDrafts() { return this.#owner.questionDrafts; }
   requestHostOwner(target:string) { this.#owner.requestHostOwner(target); }
 
+  #ratings?: WeakMap<ConversationEntry, {rating: FeedbackRating; version:number} | null>;
+
+  feedbackFor(entry:ConversationEntry) {
+    const {factSeq} = entry;
+    if (!factSeq || entry.imported) return;
+    const {signal, targetSessionId:target} = this;
+    const remember = (reply:string, saved:SavedAnswerFeedback | null) => {
+      if (reply !== target) throw Error(t("feedback.unconfirmed"));
+      const head = saved && {version:saved.version, rating:saved.value.rating};
+      if (!signal.aborted) (this.#ratings ??= new WeakMap()).set(entry,head);
+      return head;
+    };
+    return {
+      signal, current:() => this.#ratings?.get(entry),
+      read: async () => {
+        const reply = await this.mux.call<{target:string; body:SavedAnswerFeedback | null}>(
+          `/api/v2/${SESSION_API}/session/message-feedback/1/read`, {target, input:factSeq}, signal);
+        return remember(reply.target, reply.body);
+      },
+      change: async (observed:{version:number} | null, value:AnswerFeedback | null) => {
+        if (signal.aborted) return null;
+        const {target:reply,body} = await this.mux.call<{target:string; body:{status:"saved" | "conflict"; current:SavedAnswerFeedback | null}}>(
+          `/api/v2/${SESSION_API}/session/change-message-feedback/1/mutation`,
+          {target,input:{message_seq:factSeq, if_version:observed?.version ?? null, value}});
+        return {status:body.status,current:remember(reply,body.current)};
+      },
+    };
+  }
+
   async recordedFact(seq: number, signal: AbortSignal) {
     const target = this.targetSessionId;
     const reply = await this.mux.call<{
@@ -3886,38 +3915,6 @@ export class WorkbenchController {
       const result = await this.mux.call<{target:string;body:{status:"committed"|"conflict"}}>(
         `/api/v2/${SESSION_API}/session/append-plugin-records/1/mutation`, {target,input});
       if (result.target !== target || result.body.status !== "committed") throw Error(t("feedback.unconfirmed"));
-    };
-  }
-
-  readonly #ratings = new WeakMap<ConversationEntry, {rating: FeedbackRating; version:number} | null>();
-
-  feedbackFor(entry:ConversationEntry) {
-    const target = this.store.getSnapshot().activeSessionId;
-    const {factSeq} = entry;
-    if (!target || !factSeq) return null;
-    const selection = this.#selectionSeq;
-    const currentSession = () => this.#selectionSeq === selection
-      && this.store.getSnapshot().activeSessionId === target;
-    const remember = (saved:SavedAnswerFeedback | null) => {
-      const head = saved && {version:saved.version, rating:saved.value.rating};
-      if (currentSession()) this.#ratings.set(entry,head);
-      return head;
-    };
-    const current = () => this.#ratings.get(entry);
-    return {
-      currentSession, current,
-      read: async () => {
-        const {body} = await this.mux.call<{body:SavedAnswerFeedback | null}>(
-          `/api/v2/${SESSION_API}/session/message-feedback/1/read`, {target, input:factSeq}, this.#primary?.signal);
-        return remember(body);
-      },
-      change: async (observed:{version:number} | null, value:AnswerFeedback | null) => {
-        if (!currentSession()) return null;
-        const {body} = await this.mux.call<{body:{status:"saved" | "conflict"; current:SavedAnswerFeedback | null}}>(
-          `/api/v2/${SESSION_API}/session/change-message-feedback/1/mutation`,
-          {target,input:{message_seq:factSeq, if_version:observed?.version ?? null, value}});
-        return {status:body.status,current:remember(body.current)};
-      },
     };
   }
 

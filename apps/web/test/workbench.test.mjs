@@ -892,6 +892,7 @@ test("WorkbenchController keeps Session permissions, selection fencing, FileRef 
       if (path.includes("session/change-message-feedback")) {
         if (feedbackOutcomeMode === "conflict") {
           return {
+            target:payload.target,
             body: {
               status: "conflict",
               current: { version: 9, value: { rating: "negative" } },
@@ -899,13 +900,14 @@ test("WorkbenchController keeps Session permissions, selection fencing, FileRef 
           };
         }
         return {
+          target:payload.target,
           body: {
             status: "saved",
             current: { version: 2, value: { rating: "positive" } },
           },
         };
       }
-      if (path.includes("session/message-feedback")) return {body: null};
+      if (path.includes("session/message-feedback")) return {target:payload.target,body:null};
       return {};
     },
   };
@@ -987,7 +989,7 @@ test("WorkbenchController keeps Session permissions, selection fencing, FileRef 
   // 5. MessageFeedback conflict reconciles rating and version from server `current`!
   feedbackOutcomeMode = "conflict";
   const answer = controller.store.getSnapshot().entries.find(e => e.effectId === "eff-1");
-  const editor = controller.feedbackFor(answer);
+  const editor = controller.primaryView.feedbackFor(answer);
   assert.equal(await editor.read(), null);
   const conflict = await editor.change(null, { rating: "positive", category: "task-result", note: "  clear  " });
   assert.equal(conflict.status, "conflict");
@@ -996,7 +998,7 @@ test("WorkbenchController keeps Session permissions, selection fencing, FileRef 
   });
   const assistantEntry = controller.store.getSnapshot().entries.find(e => e.effectId === "eff-1");
   assert.equal(assistantEntry, answer, "a rating does not replace the transcript row");
-  assert.deepEqual(controller.feedbackFor(answer).current(), {rating:"negative",version:9});
+  assert.deepEqual(controller.primaryView.feedbackFor(answer).current(), {rating:"negative",version:9});
   const write = controller.prepareSessionFeedback(controller.store.getSnapshot().activeSessionId, "other","  header  ");
   await assert.rejects(write(), /Reply lost/);
   await write();

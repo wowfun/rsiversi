@@ -158,6 +158,49 @@ test("overlapping refresh cancels stale history, revoked descendants cannot subm
   assert(signals.every(signal => signal.aborted));
 });
 
+test("feedback on an exact answer follows its originating view, even across parent selection", async t => {
+  const receipt = Promise.withResolvers();
+  const {controller,requests} = setup((op,{target}) => {
+    if (op === "conversation-history") {
+      const page = history(target);
+      page.body.entries = [{role:"assistant",turn_id:"t",effect_id:"a",text:"Reply",fact_seq:1}];
+      return page;
+    }
+    if (op === "message-feedback") return target === "other" ? receipt.promise : {target,body:null};
+    if (op === "change-message-feedback") {
+      return {target,body:{status:"saved",current:{version:12,value:{rating:"positive"}}}};
+    }
+  });
+  t.after(() => controller.dispose());
+  await controller.selectSession("parent");
+  const side = controller.openSessionView("parent",child("childA"));
+  await flush();
+  const entry = side.store.getSnapshot().entries[0];
+  const editor = side.feedbackFor(entry);
+  assert.equal(side.feedbackFor({...entry,imported:true}),undefined);
+  assert.equal(editor.current(),undefined);
+  assert.equal(requests.filter(r=>r.op.includes("feedback")).length,0);
+  await controller.selectSession("other");
+  assert.equal(await editor.read(),null);
+  await editor.change(null,{rating:"positive"});
+  assert.deepEqual(requests.filter(r=>r.op.includes("feedback")),[
+    {target:"childA",op:"message-feedback",input:1},
+    {target:"childA",op:"change-message-feedback",input:{message_seq:1,if_version:null,value:{rating:"positive"}}},
+  ]);
+  assert.deepEqual(editor.current(),{rating:"positive",version:12});
+  const other = controller.primaryView.feedbackFor(controller.store.getSnapshot().entries[0]);
+  assert.equal(other.current(),undefined);
+  const read = other.read();
+  receipt.resolve({target:"childA",body:null});
+  await assert.rejects(read);
+  assert.equal(other.current(),undefined);
+  side.dispose();
+  assert(editor.signal.aborted);
+  const count = requests.length;
+  assert.equal(await editor.change(editor.current(),null),null);
+  assert.equal(requests.length,count);
+});
+
 test("a delayed question receipt cannot retire the same ID on a later turn", async () => {
   const receipt = Promise.withResolvers();
   const {controller,stream} = setup(op => op === "answer-question" ? receipt.promise : undefined);

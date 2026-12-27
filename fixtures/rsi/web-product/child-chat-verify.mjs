@@ -44,6 +44,29 @@ try {
   const agents = page.locator('[data-panel-section=activity]');
   await agents.locator('.rsi-open-subagent').first().click();
   const pane = page.locator('.rsi-child-chat');
+  await pane.locator('.rsi-quote-answer').first().waitFor();
+  const history = await rsiApi(page,protocols.session,'session','conversation-history',15,'read',
+    {target:id,input:{before:null,limit:32,include_inherited:false}});
+  const message = history.body.body.entries.findLast(row => row.role === 'assistant').fact_seq;
+  const rating = pane.getByRole('button',{name:'Helpful',exact:true}).last();
+  const read = async target => {
+    const result = await rsiApi(page,protocols.session,'session','message-feedback',1,'read',{target,input:message});
+    assert.equal(result.status,200);
+    return result.body.body;
+  };
+  await rating.click();
+  const dialog = pane.locator('dialog.rsi-feedback');
+  await dialog.locator('button[type="submit"]').click();
+  await dialog.waitFor({state:'detached'});
+  const saved = await read(id);
+  assert.equal(saved.value.rating,'positive');
+  assert.equal(await read(parent),null);
+  assert.equal(await rating.getAttribute('aria-pressed'),'true');
+  assert(await rating.evaluate(button=>button===document.activeElement));
+  await page.screenshot({path:join(report,'child-rating.png')});
+  await rating.click();
+  await waitUntil(async () => await rating.getAttribute('aria-pressed') === 'false', 'child retraction');
+  assert.equal(await read(id),null);
   await pane.locator('.rsi-quote-answer').first().click();
   assert.equal(await prompt.evaluate(field => field.value),'Keep these notes');
   assert.equal(await page.locator('.rsi-quote-chip').count(),1);
@@ -68,6 +91,7 @@ try {
   assert.deepEqual(errors,[]);
   await writeBrowserResult(join(report,'result.json'),browser,{
     execution:child.execution_owner.kind, outcomes, parentSources:claimed(parentFacts).map(f=>f.source.type),
+    rating:{fact:message,version:saved.version,retracted:true,parentUnchanged:true},
     parentInputs:parentBefore, childInputs:human(await facts(id)),
     quotes:await page.locator('.rsi-quote-chip').count(), answers:await pane.locator('.rsi-quote-answer').count(),
   });

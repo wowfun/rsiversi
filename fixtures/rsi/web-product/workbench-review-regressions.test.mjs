@@ -1426,14 +1426,14 @@ const mockMux = {
     }
     if (path.endsWith("/session/message-feedback/1/read")) {
       window.__E2E__.feedbackReads = (window.__E2E__.feedbackReads ?? 0) + 1;
-      return { body: window.__E2E__.feedback ?? null };
+      return { target:req.target, body: window.__E2E__.feedback ?? null };
     }
     if (path.endsWith("/session/change-message-feedback/1/mutation")) {
       const current = window.__E2E__.feedback ?? null;
-      if ((current?.version ?? null) !== req.input.if_version) return { body: { status: "conflict", current } };
+      if ((current?.version ?? null) !== req.input.if_version) return { target:req.target, body: { status: "conflict", current } };
       const saved = req.input.value && { version: (current?.version ?? 0) + 1, value: req.input.value };
       window.__E2E__.feedback = saved;
-      return { body: { status: "saved", current: saved } };
+      return { target:req.target, body: { status: "saved", current: saved } };
     }
     if (path.includes("/workspace_review/")) {
       if (req.operation === "preview") return {kind:"preview",turn:req.turn,path:req.path,
@@ -19940,6 +19940,28 @@ async function checkChildFollowUp(context, origin, locale, compact = false) {
     await page.keyboard.press("Escape");
     assert(await usage.evaluate(el=>document.activeElement===el));
     assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.length),beforeUsage);
+    const ratings = () => page.evaluate(() => window.__E2E__.rpcLog
+      .filter(c => c.path.includes("message-feedback/")).map(c => [c.req.target,c.req.input]));
+    const helpful = pane.locator('[data-message-action="thumb-up"]');
+    assert.deepEqual(await ratings(),[]);
+    if (compact) {
+      await page.setViewportSize({width:320,height:844});
+      await checkMessageTargets(pane.locator(".rsi-entry-assistant"));
+      assert((await usage.boundingBox()).y >= (await helpful.boundingBox()).y + 44);
+      if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,
+        `child-actions-${locale}-320.png`)});
+    }
+    await helpful.press("Enter");
+    const feedback = pane.locator("dialog.rsi-feedback");
+    await feedback.waitFor();
+    assert.deepEqual(await ratings(),[["sess_child_1",2]]);
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,
+      `child-feedback-${locale}-${compact?"touch":"wide"}.png`)});
+    await feedback.locator('footer button[type=button]').click();
+    await feedback.waitFor({state:"detached"});
+    assert(await helpful.evaluate(el => el === document.activeElement));
+    assert.deepEqual(await ratings(),[["sess_child_1",2]]);
+    if (compact) await page.setViewportSize({width:390,height:844});
     await page.evaluate(() => window.__E2E__.app.dock.closeChatTabs(tab => tab.id === "second"));
     assert(await pane.locator(".rsi-agent-switcher").isVisible());
     await switchTo(pane,'second');

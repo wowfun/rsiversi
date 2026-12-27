@@ -10,6 +10,7 @@ import { createAttachmentRow } from "../../plugins/attachment-row.ts";
 import { createInteractionCards } from "../../plugins/interaction-cards.ts";
 import { renderSafeMarkdown } from "../../plugins/markdown.ts";
 import { formatTimestampClock } from "../../plugins/message-clock.ts";
+import { messageFeedbackActions } from "../../plugins/message-feedback.ts";
 import { createUserText } from "../secret-mask/user-message.ts";
 import { agentBreadcrumb } from "./session-activity.ts";
 import type { createUsageControls } from "./usage-controls.ts";
@@ -277,6 +278,8 @@ function mountHistory(
       actions.className = "rsi-entry-actions";
       actions.append(copyButton(doc, "message", () => entry.text, copy));
       if (entry.role === "assistant") {
+        const editor = !inherited && view.writable && view.feedbackFor(entry);
+        if (editor) actions.append(...messageFeedbackActions(region, controller, editor));
         const button = action(doc, t("childChat.quote"), "share");
         button.className = "rsi-message-action rsi-quote-answer";
         button.onclick = () => { if (button.isConnected) quote(entry.text); };

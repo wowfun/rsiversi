@@ -330,12 +330,19 @@ Schedule once after the source settles. Replacing a query or closing the
 menu cancels its lookups and timers. Sources without this request do no
 polling.
 
-Answer feedback keeps its per-Fact version check. Session feedback uses
+Answer feedback belongs to the Session view that supplied the settled Fact.
+The first hover, focus or activation reads that Session's saved rating and
+version. A submission or explicit retraction uses the same target, Fact and
+observed version even when another conversation is selected in the main
+pane. A closed view cancels pending reads and releases its editor.
+Inherited or imported records have no rating in the receiving Session.
+Session feedback uses
 one append to the [Session plugin records](../../../crates/rsi/session-api/README.md)
 for producer `rsi.feedback` at the latest observed Fact. No read or
 checkpoint is needed. Explicitly retrying an unchanged submission uses
 the same request and ID. Session feedback never submits conversation
-text, attachments or references. Both dialogs retire on a session switch.
+text, attachments or references. Switching the main Session closes its
+feedback dialog.
 
 A session reference belongs to the originating composer draft from the
 moment it is selected. Pending and captured sources share the message limit
