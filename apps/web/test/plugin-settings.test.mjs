@@ -382,10 +382,19 @@ test("web search settings loads retrieval/providers/1 dynamically, retries after
   const search = host.find(el => el.name === "web_search");
   const enable = search.find(el => el.value === "true");
   assert.equal(enable.disabled, true, "a failed read cannot offer a provider");
+  const account = host.find(el => el.tagName === "SUMMARY");
+  assert.equal(account.textContent, "Exa API key");
+  const fetch = host.find(el => el.name === "web_fetch");
+  fetch.value = "false";
+  fetch.dispatchEvent({type:"change"});
+  retryBtn.focus();
   retryBtn.click();
   await flush();
 
   assert.equal(providerCalls, 2);
+  assert(doc.activeElement === search, "the retiring Retry button must not leave focus behind");
+  assert.equal(fetch.value, "false", "discovery must not reset the draft");
+  assert(host.find(el => el.tagName === "SUMMARY") === account);
   const hint = host.find(el => el.dataset.retrievalProvider === "exa");
   assert.equal(search.getAttribute("aria-describedby"), hint.id);
   assert.equal(enable.disabled, false);
@@ -396,6 +405,7 @@ test("web search settings loads retrieval/providers/1 dynamically, retries after
   assert.equal(discard.hidden, false);
   discard.click();
   assert.equal(search.value, "false");
+  assert.equal(fetch.value, "true");
   assert.equal(discard.hidden, true);
   assert.equal(providerCalls, 2);
 

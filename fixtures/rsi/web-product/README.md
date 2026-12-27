@@ -125,13 +125,16 @@ itself negotiates the service connection.
   choice survive the other edits in both languages.
   Widen the Installed list, switch to a phone viewport and back, and
   check that the list width and unsaved Shell timeout both survive.
+  Make a distinct concurrent edit to the output limit in each language.
+  Reload the newer value before saving the timeout against it.
   The MCP shortcut and Connectors must share the same server editor.
   Import synthetic Codex and Claude Code files there. Verify local review,
   retained choices across tab switches, cancellation, existing names, mutually exclusive selections, stale saves
   and the saved HTTP fields without triggering server discovery.
   Check direct Add, draft continuity across tabs and keyboard focus
   after save, cancel, refresh and removal in both locales. The search toggles are read and changed only after
-  the accepted settings are visible. An unsaved toggle survives opening and
+  the accepted settings are visible. Exercise the full-height credential
+  disclosure with the keyboard. An unsaved toggle survives opening and
   closing the compact navigation drawer. Its isolated loopback server advertises a tool
   without receiving model or application credentials.
   The browser interaction test checks that Host plugin inventory is requested

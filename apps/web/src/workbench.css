@@ -13180,6 +13180,7 @@ button.rsi-history-notice { cursor: pointer; }
   flex-direction: column;
   gap: 6px;
   padding: 8px 0 12px;
+  --rsi-text-tertiary: light-dark(#64686f, #adb2b8);
 }
 .rsi-web-provider-field .rsi-select {
   width: 100%;
@@ -13221,16 +13222,12 @@ button.rsi-history-notice { cursor: pointer; }
   background: transparent;
 }
 .rsi-web-provider-field .rsi-connector > summary {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 0;
-  min-height: 18px;
+  margin-block: -13px;
+  padding-block: 13px;
   font-size: 12px;
   line-height: 18px;
   font-weight: 400;
-  color: var(--rsi-link);
+  color: light-dark(var(--rsi-link), #7aaaff);
 }
 .rsi-subagent-allowlist {
   display: grid;
@@ -13487,7 +13484,7 @@ button.rsi-history-notice { cursor: pointer; }
     button:not(.rsi-plugin-save, .rsi-plugin-help-btn, .rsi-field-reset),
     select:not(.rsi-subagent-select, .rsi-web-provider-field .rsi-select),
     .rsi-plugin-toggle,
-    summary:not(.rsi-web-provider-field .rsi-connector > summary)
+    summary
   ) { min-height: 44px; }
   .rsi-btn.rsi-plugin-save {
     height: 44px;
@@ -13505,11 +13502,6 @@ button.rsi-history-notice { cursor: pointer; }
     min-width: 44px;
     min-height: 44px;
     margin: -10px;
-  }
-  .rsi-web-provider-field .rsi-connector > summary::before {
-    content: "";
-    position: absolute;
-    inset: -12px 0;
   }
   .rsi-plugin-select-wrap {
     padding-block: 5px;

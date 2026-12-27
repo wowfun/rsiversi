@@ -2743,8 +2743,10 @@ Web search and fetch presents two provider sections (`Web search provider` and
 and Fetch provider descriptions. The available choices follow the
 [retrieval owner](../../../crates/rsi-retrieval/README.md). Each capability
 selects its published provider or Disabled. Direct fetching is limited to
-public URLs. Exa key management has its own on-demand credential disclosure
-separate from the two retrieval permissions. Credential controls read availability on demand, erase the
+public URLs. Search explains who receives queries and the separate key
+requirement. The native Exa key disclosure has a 44 pixel target and stays
+usable if provider discovery fails. A retry refreshes the available choices
+without discarding edits or reading a credential. Credential controls read availability on demand, erase the
 input when saving, collapsing the editor or leaving its page, and confirm
 deletion by name. This also applies to MCP bearer tokens. Collapsing a
 server account, leaving its list or switching tabs ends the account

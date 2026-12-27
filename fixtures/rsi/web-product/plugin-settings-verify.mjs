@@ -154,30 +154,31 @@ async function exercise(locale) {
   assert.equal(await listSize.getAttribute('aria-valuenow'),'320');
   assert.equal(await input('timeout_ms').inputValue(),'3271');
   await listSize.press('Home');
+  const outputBytes = zh ? 8102 : 8101;
   const changed = await api('settings','set_fields','mutation',{
-    namespace:'rsi.shell',expected:{scope_id:shell.scope_id,revision:shell.revision},fields:{output_bytes:8101},
+    namespace:'rsi.shell',expected:{scope_id:shell.scope_id,revision:shell.revision},fields:{output_bytes:outputBytes},
   });
   assert.equal(changed.status,200);
   await submit();
   await detail.getByText(zh ? /草稿已保留/ : /draft is still here/).waitFor();
   assert.equal(await input('timeout_ms').inputValue(),'3271');
   await button(zh ? '刷新':'Reload').click();
-  await waitUntil(async () => await input('output_bytes').inputValue() === '8101','reload accepted values');
+  await waitUntil(async () => await input('output_bytes').inputValue() === String(outputBytes),'reload accepted values');
   await input('timeout_ms').fill(zh ? '9000':'8000');
   await save();
-  assert.deepEqual((await read('rsi.shell')).value,{timeout_ms:zh ? 9000:8000,output_bytes:8101});
+  assert.deepEqual((await read('rsi.shell')).value,{timeout_ms:zh ? 9000:8000,output_bytes:outputBytes});
   await detail.locator('[data-overridden-field="timeout_ms"]:visible').waitFor();
   await detail.locator('[data-action="reset-field-timeout_ms"]').click();
   await detail.getByText(zh ? '已恢复继承值。' : 'Restored inherited value.', {exact:true}).waitFor();
   assert.deepEqual((await api('settings','describe','read',{namespace:'rsi.shell'})).body.overridden, ['output_bytes']);
   await input('timeout_ms').fill(zh ? '9000':'8000');
   await save();
-  assert.deepEqual((await read('rsi.shell')).value,{timeout_ms:zh ? 9000:8000,output_bytes:8101});
+  assert.deepEqual((await read('rsi.shell')).value,{timeout_ms:zh ? 9000:8000,output_bytes:outputBytes});
   await capture('shell');
   await back();
   await open('diagnostics');
   await detail.locator('.rsi-diagnostics li').first().waitFor();
-  assert(!/3271|8101|http|shell|secret/.test(await detail.locator('ol').innerText()));
+  assert(!/3271|810[12]|http|shell|secret/.test(await detail.locator('ol').innerText()));
   await capture('diagnostics');
   await button(zh ? '清空日志':'Clear log').click();
   assert.equal(await detail.locator('li').count(),0);
@@ -212,11 +213,17 @@ async function exercise(locale) {
   await input('web_search').selectOption(String(!zh));
   await save();
   assert.deepEqual((await read('rsi.retrieval')).value,{web_fetch:!zh,web_search:!zh});
-  await detail.locator('summary').click();
+  const disclosure = detail.locator('summary');
+  await disclosure.scrollIntoViewIfNeeded();
+  assert(await disclosure.evaluate(control => {
+    const {left, right, top, bottom, height} = control.getBoundingClientRect();
+    return height >= 44 && [top + 1, bottom - 1].every(y =>
+      control.contains(document.elementFromPoint((left + right) / 2, y)));
+  }), 'The whole Exa key disclosure is a touch target');
+  await disclosure.press('Enter');
   await input('secret').waitFor();
   await capture('search-phone');
   phase = locale + ' credential disclosure';
-  const disclosure = detail.locator('summary');
   const unsaved = async () => {
     await input('secret').fill('fixture-discard');
     return input('secret').elementHandle();

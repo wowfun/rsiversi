@@ -754,7 +754,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "pluginSettings.search.searchSection": "Web search provider",
     "pluginSettings.search.fetchSection": "Web fetch provider",
     "pluginSettings.search.disabled": "Off",
-    "pluginSettings.search.searchDefaultHint": "Exa Search sends search queries to Exa with a separate API key. Add an API key on this Host, then choose Exa Search to make the tool available in new conversations.",
+    "pluginSettings.search.searchDefaultHint": "When enabled, web search sends your queries to Exa. Add an Exa API key for this Host, then choose Exa Search and save to allow web search in new conversations.",
     "pluginSettings.search.fetchDefaultHint": "Only public HTTP and HTTPS addresses are allowed. Does not support pages that need JavaScript or sign-in, or PDFs.",
     "pluginSettings.search.providersLoading": "Loading available providers…",
     "pluginSettings.search.providersFailed": "Could not load providers. Retry to choose one.",

@@ -749,7 +749,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "pluginSettings.search.searchSection": "网页搜索提供方",
     "pluginSettings.search.fetchSection": "网页获取提供方",
     "pluginSettings.search.disabled": "关闭",
-    "pluginSettings.search.searchDefaultHint": "Exa 使用独立的 API 密钥搜索公开网页。将密钥添加到此主机并选用 Exa 后，新会话即可使用搜索工具。",
+    "pluginSettings.search.searchDefaultHint": "启用后，搜索请求会发送给 Exa。请为当前主机添加 Exa API 密钥，再选择 Exa 搜索并保存，新会话即可使用。",
     "pluginSettings.search.fetchDefaultHint": "仅访问公开网页，不支持内网、本机、需要 JavaScript 或登录的网页以及 PDF。",
     "pluginSettings.search.providersLoading": "正在加载可用提供方…",
     "pluginSettings.search.providersFailed": "无法加载服务提供方。请重试。",
