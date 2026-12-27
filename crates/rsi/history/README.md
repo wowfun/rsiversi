@@ -148,7 +148,16 @@ and its durable sequence.
 Native discovery reads batched metadata-only Store source pages (`list_history_sources`
 / `history_sources_by_id`), memoizes
 the metadata of non-blank native Headers, and loads known scopes and coverages
-together. Filter by workspace and conversation before computing a Header
+together. A typed listing page alone cannot express the caller's remaining
+allowance or prove progress beyond the requested cursor. At that boundary
+discovery checks the [Store's scan contract](../../rsi-agent/store-protocol/README.md)
+once against the request before charging the page or admitting any entry.
+Header decoding and field validation belong to the Store.
+Advance by the last identity examined, including on a page of only blanks.
+A failed or malformed page ends native listing for the pass with metadata
+unavailable. The previous cursor and counts remain intact, and observed
+sources can still proceed.
+Filter by workspace and conversation before computing a Header
 fingerprint or retaining source metadata. Build missing projections on the
 current History worker outside the cache lock. Share the immutable identity,
 coordinates, protection scope and label across reads. A cached horizon still

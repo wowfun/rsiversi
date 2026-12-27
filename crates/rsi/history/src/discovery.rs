@@ -6,7 +6,8 @@ use crate::authority::Principal;
 use rsi_acp_protocol::observation::{ConversationId, MAX_OBSERVATION_HEADS, ObservationHead};
 use rsi_agent_session_protocol::{MAXIMUM_REFERENCE_SCAN_BYTES, ReferenceSource, SessionId};
 use rsi_agent_store_protocol::{
-    MAXIMUM_ACCESS_SESSIONS, MAXIMUM_STORE_WINDOW_FACTS, StoreHistoryWindow,
+    MAXIMUM_ACCESS_SESSIONS, MAXIMUM_STORE_WINDOW_FACTS, Result as StoreResult, StoreHistorySource,
+    StoreHistorySourcePage, StoreHistoryWindow,
 };
 use rsi_conversation::ConversationIdentity;
 use rsi_history_api::{QueryProgress, QueryScope, SourceCoverage};
@@ -27,7 +28,7 @@ struct DiscoveryCursor {
     index_after: Option<String>,
     /// Bounded failures skipped until an explicit fresh pass.
     unavailable: Vec<String>,
-    /// Last consumed native metadata identity.
+    /// Last examined native identity, including a skipped blank.
     native_after: Option<SessionId>,
     /// Last consumed external metadata identity.
     external_after: Option<rsi_acp_protocol::observation::ConversationId>,
@@ -45,6 +46,26 @@ struct DiscoveryCursor {
     metadata_unavailable: bool,
 }
 impl DiscoveryCursor {
+    fn consume_native(
+        &mut self,
+        page: StoreResult<StoreHistorySourcePage>,
+        limit: usize,
+    ) -> Vec<(SessionId, StoreResult<StoreHistorySource>)> {
+        let Some(page) = page
+            .ok()
+            .filter(|page| page.validate(self.native_after.as_ref(), limit).is_ok())
+        else {
+            self.metadata_unavailable = true;
+            self.native_done = true;
+            return Vec::new();
+        };
+        self.sources += page.entries.len();
+        self.native_after = page.last_scanned;
+        self.native_done = !page.has_more;
+        self.external_next = true;
+        page.entries
+    }
+
     /// End-of-pass is a live scan observation, not a Host snapshot.
     fn complete(&self) -> bool {
         self.native_done
@@ -587,27 +608,14 @@ impl ProductHistorySearch {
                 if page_limit == 0 {
                     break;
                 }
-                let Ok(page) = self
+                let page = self
                     .store
                     .list_history_sources(cursor.native_after.as_ref(), page_limit)
-                    .await
-                else {
-                    cursor.metadata_unavailable = true;
-                    cursor.native_done = true;
-                    continue;
-                };
-                if page.last_scanned.is_none() && page.entries.is_empty() {
-                    cursor.native_done = true;
-                    continue;
-                }
-                cursor.sources += page.entries.len();
-                remaining_bytes -= page.entries.len() * NATIVE_METADATA_BYTES;
-                cursor.native_after = page
-                    .last_scanned
-                    .or_else(|| page.entries.last().map(|(id, _)| id.clone()))
-                    .or(cursor.native_after);
+                    .await;
+                let entries = cursor.consume_native(page, page_limit);
+                remaining_bytes -= entries.len() * NATIVE_METADATA_BYTES;
                 let mut selected = Vec::new();
-                for (id, entry) in page.entries {
+                for (id, entry) in entries {
                     check(stop)?;
                     let Ok(entry) = entry else {
                         cursor.metadata_unavailable = true;
@@ -638,8 +646,6 @@ impl ProductHistorySearch {
                 if !selected.is_empty() {
                     self.cache_native_sources(selected, write_epoch_before, &mut prefetched_native);
                 }
-                cursor.native_done = !page.has_more;
-                cursor.external_next = true;
             }
         }
         if cursor.sources == PASS_SOURCES && !(cursor.native_done && cursor.external_done) {

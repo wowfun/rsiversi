@@ -9,6 +9,50 @@ use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
 };
+
+#[test]
+fn a_blank_history_page_advances_but_a_stale_scan_stops_only_native_discovery() {
+    let mut cursor = DiscoveryCursor::default();
+    let after = SessionId::new("blank").unwrap();
+    let page = StoreHistorySourcePage {
+        last_scanned: Some(after.clone()),
+        entries: Vec::new(),
+        has_more: true,
+    };
+    assert!(cursor.consume_native(Ok(page.clone()), 1).is_empty());
+    assert_eq!(cursor.native_after.as_ref(), Some(&after));
+    assert!(!cursor.native_done && !cursor.metadata_unavailable);
+    assert!(cursor.external_next);
+    assert!(cursor.consume_native(Ok(page), 1).is_empty());
+    assert!(cursor.native_done && !cursor.external_done);
+    assert!(cursor.metadata_unavailable);
+    assert_eq!(cursor.sources, 0);
+    assert_eq!(cursor.native_after, Some(after));
+}
+
+#[test]
+fn oversized_history_pages_do_not_consume_counts_or_advance_the_cursor() {
+    let mut cursor = DiscoveryCursor {
+        sources: PASS_SOURCES - 1,
+        ..DiscoveryCursor::default()
+    };
+    let entries = ["a", "b"].map(|id| {
+        (
+            SessionId::new(id).unwrap(),
+            Err(rsi_agent_store_protocol::StoreError::ReadCapacity),
+        )
+    });
+    let page = StoreHistorySourcePage {
+        last_scanned: Some(entries[1].0.clone()),
+        entries: entries.into(),
+        has_more: false,
+    };
+    assert!(cursor.consume_native(Ok(page), 1).is_empty());
+    assert!(cursor.metadata_unavailable && cursor.native_done);
+    assert_eq!(cursor.sources, PASS_SOURCES - 1);
+    assert_eq!(cursor.native_after, None);
+}
+
 #[derive(Debug)]
 struct Fixture {
     workspace: rsi_workspace_protocol::WorkspaceRecord,
