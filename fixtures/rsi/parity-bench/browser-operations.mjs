@@ -1,6 +1,5 @@
 function instrumentBrowserOperations() {
-  // Prepend the probe only to a Blob actually passed to a Worker. A worker
-  // started from an opaque URL has no reliable early hook and reports unknown.
+  // Blob workers bypass the network. Keep URL-backed workers at their real origin.
   if (typeof Worker === 'function') {
     const blobs = new Map();
     const create = URL.createObjectURL.bind(URL);
@@ -98,10 +97,27 @@ function instrumentBrowserOperations() {
 
 const retired = new WeakMap();
 
-export async function observeBrowserOperations(page) {
+export async function observeBrowserOperations(page, workerScript) {
   const missed = {frames: 0, workers: 0};
   retired.set(page, missed);
   await page.addInitScript(instrumentBrowserOperations);
+  // Let Chromium make the authenticated request. Only the operation pass sees this probe.
+  if (workerScript) {
+    const session = await page.context().newCDPSession(page);
+    session.on('Fetch.requestPaused', async ({requestId,responseStatusCode,responseHeaders}) => {
+      if (responseStatusCode !== 200) return session.send('Fetch.continueRequest',{requestId});
+      const result = await session.send('Fetch.getResponseBody',{requestId});
+      const source = result.base64Encoded ? Buffer.from(result.body,'base64').toString() : result.body;
+      const offset = /^\s*["']use strict["'];/.exec(source)?.[0].length ?? 0;
+      const body = source.slice(0,offset) + '\n(' + instrumentBrowserOperations + ')();\n' + source.slice(offset);
+      await session.send('Fetch.fulfillRequest',{
+        requestId, responseCode:responseStatusCode,
+        responseHeaders:responseHeaders.filter(({name})=>!/^content-(length|encoding)$/i.test(name)),
+        body:Buffer.from(body).toString('base64'),
+      });
+    });
+    await session.send('Fetch.enable',{patterns:[{urlPattern:workerScript,requestStage:'Response'}]});
+  }
   page.on('framedetached', () => missed.frames++);
   page.on('worker', worker => worker.once('close', () => missed.workers++));
 }

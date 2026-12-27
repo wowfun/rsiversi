@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import {createServer} from 'node:http';
+import {once} from 'node:events';
 import {createRequire} from 'node:module';
 import test from 'node:test';
 import {launchBrowserOptions} from '../web-product/workbench-browser.mjs';
@@ -123,4 +125,37 @@ test('browser intervals isolate document, child frame and dedicated worker calls
   assert.deepEqual(next.frames, ['unknown']);
   assert.deepEqual(next.workers, []);
   assert.deepEqual((await readBrowserCalls(page)).frames, []);
+});
+
+test('a dedicated HTTP worker is counted from startup and resolves script-relative imports', async t => {
+  const server = createServer((request,response) => {
+    if (request.url === '/') {
+      response.writeHead(200, {'Content-Type':'text/html', 'Content-Security-Policy':"worker-src 'self'"});
+      response.end('<title>worker</title>');
+    } else {
+      response.writeHead(200, {'Content-Type':'text/javascript'});
+      if (request.url === '/document/layout.js') {
+        response.end('"use strict"; JSON.parse("0"); importScripts("./table.js"); self.postMessage(location.pathname);');
+      } else if (request.url === '/document/table.js') {
+        response.end('new TextEncoder().encode("A");');
+      } else response.end();
+    }
+  }).listen(0,'127.0.0.1');
+  t.after(()=>server.close());
+  await once(server,'listening');
+  const browser = await chromium.launch(launchBrowserOptions());
+  t.after(()=>browser.close());
+  const page = await browser.newPage();
+  await observeBrowserOperations(page, '**/document/layout.js');
+  await page.goto('http://127.0.0.1:' + server.address().port);
+  const location = await page.evaluate(()=>new Promise((resolve,reject)=>{
+    window.worker = new Worker('/document/layout.js');
+    worker.onmessage = event => resolve(event.data);
+    worker.onerror = event => reject(new Error(event.message));
+  }));
+  assert.equal(location,'/document/layout.js');
+  const [worker] = (await readBrowserCalls(page)).workers;
+  assert.equal(worker['JSON.parse'],1);
+  assert.equal(worker['TextEncoder.encode'],1);
+  assert.equal((await readBrowserCalls(page)).workers[0]['JSON.parse'],0);
 });

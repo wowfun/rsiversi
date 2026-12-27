@@ -513,7 +513,10 @@ intervals cover opening Settings, selecting the preference, reopening the
 conversation and checking the restored selection. These extra
 actions run only during operation measurement. Each diagnostic read resets
 the current main document and samples its live child frames and dedicated workers
-separately. A frame detached or worker closed since the previous read contributes
+separately. In the operation-only pass, install the probe before a Blob
+worker's body or a dedicated worker script served over HTTP. The latter
+retains its original URL, response policy and relative imports. Timing runs
+never intercept the script. A frame detached or worker closed since the previous read contributes
 one `unknown` tail in its group, even when its whole lifetime fell between reads.
 A live child that cannot be sampled also reports `unknown`. Reports contain counts
 only, without URLs, arguments or results. Unavailable APIs are null.
