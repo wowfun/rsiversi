@@ -411,7 +411,7 @@ fn load(
     let receipt = config
         .pairing
         .as_ref()
-        .map(|identity| pairing::read(&directory, &config.directory, identity))
+        .map(|identity| pairing::read(&directory, identity))
         .transpose()?
         .flatten();
     if let Some(receipt) = &receipt {
@@ -429,92 +429,23 @@ fn load(
         }
     }
     let mut files = BTreeMap::new();
-    if !config.discover_renderers && config.files.len() >= 16 {
-        let workers = std::thread::available_parallelism()
-            .map_or(1, |n| n.get().min(4))
-            .min(config.files.len());
-        if workers > 1 {
-            let chunk_size = config.files.len().div_ceil(workers);
-            let trusted_inline_styles = config.trusted_inline_styles;
-            let root = config.directory.as_path();
-            let dir_ref = &directory;
-            let results: Vec<AssetResult<Vec<(String, StoredAsset)>>> =
-                std::thread::scope(|scope| {
-                    let handles: Vec<_> = config
-                        .files
-                        .chunks(chunk_size)
-                        .map(|slice| {
-                            scope.spawn(move || {
-                                let mut chunk = Vec::with_capacity(slice.len());
-                                for name in slice {
-                                    if stop.is_some_and(CancellationToken::is_cancelled) {
-                                        return Err(AssetError::Closed);
-                                    }
-                                    let file = AssetFile::open(
-                                        dir_ref,
-                                        root,
-                                        name,
-                                        deferred::cold(name),
-                                        shared_pool,
-                                        stop,
-                                    )?;
-                                    chunk.push((
-                                        format!("/{name}"),
-                                        StoredAsset {
-                                            policy: workbench_policy(name, trusted_inline_styles),
-                                            kind: kind(name).expect("validated extension"),
-                                            file,
-                                        },
-                                    ));
-                                }
-                                Ok(chunk)
-                            })
-                        })
-                        .collect();
-                    handles
-                        .into_iter()
-                        .map(|handle| {
-                            handle.join().unwrap_or_else(|_| {
-                                Err(AssetError::Invalid(
-                                    "web asset loader worker panicked".into(),
-                                ))
-                            })
-                        })
-                        .collect()
-                });
-            for batch in results {
-                for (path, asset) in batch? {
-                    files.insert(path, asset);
-                }
-            }
+    let mut next = 0;
+    while let Some(name) = config.files.get(next) {
+        if stop.is_some_and(CancellationToken::is_cancelled) {
+            return Err(AssetError::Closed);
         }
-    }
-    if files.is_empty() {
-        let mut next = 0;
-        while let Some(name) = config.files.get(next) {
-            if stop.is_some_and(CancellationToken::is_cancelled) {
-                return Err(AssetError::Closed);
-            }
-            next += 1;
-            let path = format!("/{name}");
-            let file = AssetFile::open(
-                &directory,
-                &config.directory,
-                name,
-                deferred::cold(name),
-                shared_pool,
-                stop,
-            )?;
-            let asset = StoredAsset {
-                policy: workbench_policy(name, config.trusted_inline_styles),
-                kind: kind(name).expect("validated extension"),
-                file,
-            };
-            if config.discover_renderers && name == "ui-renderers.json" {
-                discover_renderer_files(&mut config, &asset)?;
-            }
-            files.insert(path, asset);
+        next += 1;
+        let path = format!("/{name}");
+        let file = AssetFile::open(&directory, name, deferred::cold(name), shared_pool, stop)?;
+        let asset = StoredAsset {
+            policy: workbench_policy(name, config.trusted_inline_styles),
+            kind: kind(name).expect("validated extension"),
+            file,
+        };
+        if config.discover_renderers && name == "ui-renderers.json" {
+            discover_renderer_files(&mut config, &asset)?;
         }
+        files.insert(path, asset);
     }
     let desktop_bridge = match receipt {
         Some(receipt) => {
@@ -812,38 +743,12 @@ fn open_directory(path: &Path) -> std::io::Result<AssetDirectory> {
     )?))
 }
 #[cfg(unix)]
-fn open_subdirectory(
-    parent: &AssetDirectory,
-    _: &Path,
-    name: &str,
-) -> std::io::Result<AssetDirectory> {
+fn open_subdirectory(parent: &AssetDirectory, name: &str) -> std::io::Result<AssetDirectory> {
     use rustix::fs::{Mode, OFlags, openat};
     Ok(File::from(openat(
         parent,
         name,
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )?))
-}
-#[cfg(unix)]
-fn open_file(directory: &AssetDirectory, root_path: &Path, name: &str) -> std::io::Result<File> {
-    use rustix::fs::{Mode, OFlags, openat};
-    let mut parts = name.split('/').peekable();
-    let mut owned_dir: Option<AssetDirectory> = None;
-    let mut leaf = name;
-    while let Some(part) = parts.next() {
-        if parts.peek().is_none() {
-            leaf = part;
-            break;
-        }
-        let current = owned_dir.as_ref().unwrap_or(directory);
-        owned_dir = Some(open_subdirectory(current, root_path, part)?);
-    }
-    let parent = owned_dir.as_ref().unwrap_or(directory);
-    Ok(File::from(openat(
-        parent,
-        leaf,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
         Mode::empty(),
     )?))
 }
@@ -856,28 +761,48 @@ fn open_directory(path: &Path) -> std::io::Result<AssetDirectory> {
     Ok(path.to_owned())
 }
 #[cfg(not(unix))]
-fn open_subdirectory(
-    _: &AssetDirectory,
-    parent_path: &Path,
-    name: &str,
-) -> std::io::Result<AssetDirectory> {
+fn open_subdirectory(parent_path: &AssetDirectory, name: &str) -> std::io::Result<AssetDirectory> {
     open_directory(&parent_path.join(name))
 }
-#[cfg(not(unix))]
-fn open_file(directory: &AssetDirectory, path: &Path, name: &str) -> std::io::Result<File> {
-    let mut current = path.to_owned();
-    let mut parts = name.split('/').peekable();
-    let mut leaf = name;
-    while let Some(part) = parts.next() {
-        if parts.peek().is_none() {
-            leaf = part;
-            break;
+fn open_file(directory: &AssetDirectory, mut name: &str) -> std::io::Result<File> {
+    #[cfg(unix)]
+    use rustix::fs::{Mode, OFlags, openat};
+    #[cfg(unix)]
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    #[cfg(target_os = "linux")]
+    if name.contains('/') {
+        use rustix::fs::{ResolveFlags, openat2};
+        match openat2(
+            directory,
+            name,
+            flags,
+            Mode::empty(),
+            ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
+        ) {
+            Ok(file) => return Ok(file.into()),
+            Err(rustix::io::Errno::NOSYS) => {}
+            Err(error) => return Err(error.into()),
         }
-        current = open_subdirectory(directory, &current, part)?;
     }
-    let full = current.join(leaf);
-    if std::fs::symlink_metadata(&full)?.is_symlink() {
-        return Err(std::io::ErrorKind::InvalidInput.into());
+    let mut parent = None;
+    while let Some((part, rest)) = name.split_once('/') {
+        parent = Some(open_subdirectory(
+            parent.as_ref().unwrap_or(directory),
+            part,
+        )?);
+        name = rest;
     }
-    File::open(full)
+    let parent = parent.as_ref().unwrap_or(directory);
+    #[cfg(unix)]
+    {
+        Ok(openat(parent, name, flags, Mode::empty())?.into())
+    }
+    #[cfg(not(unix))]
+    {
+        let path = parent.join(name);
+        if std::fs::symlink_metadata(&path)?.is_symlink() {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        File::open(path)
+    }
 }

@@ -306,7 +306,7 @@ fn parse_workbench_tree(
         .file_name()
         .and_then(|s| s.to_str())
         .ok_or_else(|| AssetError::Invalid("invalid archive name".into()))?;
-    let tree = Arc::new(super::open_file(&dir, parent, name).map_err(super::io_error)?);
+    let tree = Arc::new(super::open_file(&dir, name).map_err(super::io_error)?);
     if !tree.metadata().map_err(super::io_error)?.is_file() {
         return Err(AssetError::Invalid(
             "workbench.tree must be a regular file".into(),
@@ -384,14 +384,8 @@ fn validate_dir_segment(seg: &str) -> AssetResult<()> {
     Ok(())
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Directory handle, depth, and visited counters remain explicit across recursion."
-)]
 struct PendingDirectoryAsset {
     dir_handle: Arc<super::AssetDirectory>,
-    dir_path: std::path::PathBuf,
-    file_name: String,
     rel: String,
     kind: rsi_api_http::AssetType,
 }
@@ -446,8 +440,8 @@ fn collect_directory_entries(
                     "invalid module graph relative asset path: {rel}"
                 )));
             }
-            let child_handle = super::open_subdirectory(dir_handle, current_path, file_name)
-                .map_err(super::io_error)?;
+            let child_handle =
+                super::open_subdirectory(dir_handle, file_name).map_err(super::io_error)?;
             let child_path = current_path.join(file_name);
             collect_directory_entries(
                 &Arc::new(child_handle),
@@ -473,8 +467,6 @@ fn collect_directory_entries(
         }
         entries.push(PendingDirectoryAsset {
             dir_handle: Arc::clone(dir_handle),
-            dir_path: current_path.to_path_buf(),
-            file_name: file_name.to_owned(),
             rel,
             kind: asset_kind,
         });
@@ -483,29 +475,27 @@ fn collect_directory_entries(
 }
 
 fn collect_directory_assets(
-    dir_handle: &Arc<super::AssetDirectory>,
-    current_path: &Path,
-    prefix: &str,
-    depth: usize,
-    visited: &mut usize,
+    directory: super::AssetDirectory,
+    root: &Path,
     shared_pool: &SharedAssetPool,
     workbench_inline_styles: Option<bool>,
-    out: &mut BTreeMap<String, StoredAsset>,
-) -> AssetResult<()> {
+) -> AssetResult<WorkbenchFiles> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     let mut entries = Vec::new();
+    let mut visited = 0;
     collect_directory_entries(
-        dir_handle,
-        current_path,
-        prefix,
-        depth,
-        visited,
+        &Arc::new(directory),
+        root,
+        "",
+        0,
+        &mut visited,
         &mut entries,
     )?;
-    let open_one = |item: &PendingDirectoryAsset| -> AssetResult<(String, StoredAsset)> {
+    let mut out = BTreeMap::new();
+    let load = |item: &PendingDirectoryAsset| -> AssetResult<StoredAsset> {
         let file = super::AssetFile::open(
             &item.dir_handle,
-            &item.dir_path,
-            &item.file_name,
+            item.rel.rsplit('/').next().expect("file name"),
             workbench_inline_styles.is_some() && super::deferred::cold(&item.rel),
             shared_pool,
             None,
@@ -513,77 +503,55 @@ fn collect_directory_assets(
         let policy = workbench_inline_styles
             .map(|inline| super::workbench_policy(&item.rel, inline))
             .unwrap_or_default();
-        Ok((
-            item.rel.clone(),
-            StoredAsset {
-                kind: item.kind,
-                file,
-                policy,
-            },
-        ))
+        Ok(StoredAsset {
+            kind: item.kind,
+            file,
+            policy,
+        })
     };
-    if entries.len() < 16 {
-        for item in &entries {
-            let (rel, asset) = open_one(item)?;
-            out.insert(rel, asset);
+    let workers = if entries.len() < 16 {
+        1
+    } else {
+        std::thread::available_parallelism().map_or(1, |n| n.get().min(4))
+    };
+    if workers == 1 {
+        for item in entries {
+            let asset = load(&item)?;
+            out.insert(item.rel, asset);
         }
-        return Ok(());
+        return Ok(out);
     }
-    let workers = std::thread::available_parallelism()
-        .map_or(2, |n| n.get().clamp(2, 4))
-        .min(entries.len());
-    let next_idx = std::sync::atomic::AtomicUsize::new(0);
-    let failed = std::sync::atomic::AtomicBool::new(false);
-    let results = std::sync::Mutex::new(Vec::with_capacity(entries.len()));
-    let first_err: std::sync::Mutex<Option<AssetError>> = std::sync::Mutex::new(None);
-    std::thread::scope(|scope| {
-        for _ in 0..workers {
-            scope.spawn(|| {
-                let mut local = Vec::new();
-                loop {
-                    if failed.load(std::sync::atomic::Ordering::Relaxed) {
-                        break;
-                    }
-                    let idx = next_idx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let Some(item) = entries.get(idx) else {
-                        break;
-                    };
-                    match open_one(item) {
-                        Ok(pair) => local.push(pair),
-                        Err(err) => {
-                            failed.store(true, std::sync::atomic::Ordering::Relaxed);
-                            let mut slot = first_err
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            if slot.is_none() {
-                                *slot = Some(err);
-                            }
-                            break;
-                        }
-                    }
-                }
-                if !local.is_empty() {
-                    results
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .extend(local);
-                }
-            });
+    // Let readers claim the next file as they finish. Large maps and small
+    // lazy chunks can differ by several orders of magnitude in one directory.
+    let next = AtomicUsize::new(0);
+    let batch = || {
+        let mut ready = Vec::new();
+        loop {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            let Some(item) = entries.get(index) else {
+                break;
+            };
+            let asset = load(item).inspect_err(|_| next.store(entries.len(), Ordering::Relaxed))?;
+            ready.push((index, asset));
         }
-    });
-    if let Some(err) = first_err
-        .into_inner()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-    {
-        return Err(err);
+        Ok::<_, AssetError>(ready)
+    };
+    let batches = std::thread::scope(|scope| {
+        let helpers: Vec<_> = (1..workers).map(|_| scope.spawn(batch)).collect();
+        let mut batches = vec![batch()?];
+        for helper in helpers {
+            batches.push(
+                helper
+                    .join()
+                    .map_err(|_| AssetError::Invalid("web asset reader panicked".into()))??,
+            );
+        }
+        Ok::<_, AssetError>(batches)
+    })?;
+    for (index, asset) in batches.into_iter().flatten() {
+        out.insert(std::mem::take(&mut entries[index].rel), asset);
     }
-    for (rel, asset) in results
-        .into_inner()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-    {
-        out.insert(rel, asset);
-    }
-    Ok(())
+    Ok(out)
 }
 
 fn load_directory_workbench(
@@ -594,19 +562,7 @@ fn load_directory_workbench(
     let dir_handle = super::open_directory(root).map_err(|_| {
         AssetError::Invalid("workbench directory must be a non-symlink directory".into())
     })?;
-    let mut visited = 0usize;
-    let mut out = BTreeMap::new();
-    collect_directory_assets(
-        &Arc::new(dir_handle),
-        root,
-        "",
-        0,
-        &mut visited,
-        shared_pool,
-        Some(trusted_inline_styles),
-        &mut out,
-    )?;
-    Ok(out)
+    collect_directory_assets(dir_handle, root, shared_pool, Some(trusted_inline_styles))
 }
 
 fn load_package_workbench(
@@ -638,7 +594,6 @@ fn load_package_workbench(
             super::AssetFile::deferred(
                 super::deferred::Source::Directory {
                     directory: Arc::clone(&dir),
-                    root: root.to_owned(),
                     name: rel.to_owned(),
                 },
                 size,
@@ -646,7 +601,7 @@ fn load_package_workbench(
                 pool,
             )
         } else {
-            let file = super::open_file(&dir, root, rel).map_err(super::io_error)?;
+            let file = super::open_file(&dir, rel).map_err(super::io_error)?;
             let loaded = super::read_asset_bytes(file, size, pool, None)?;
             if loaded.digest != digest {
                 return Err(AssetError::Invalid("changed package asset".into()));
@@ -839,18 +794,7 @@ fn load_module(
             spec.package, spec.export
         ))
     })?;
-    let mut visited = 0usize;
-    let mut files = BTreeMap::new();
-    collect_directory_assets(
-        &Arc::new(dir_handle),
-        &export_dir,
-        "",
-        0,
-        &mut visited,
-        shared_pool,
-        None,
-        &mut files,
-    )?;
+    let files = collect_directory_assets(dir_handle, &export_dir, shared_pool, None)?;
     let entry_asset = files.get(&spec.entry).ok_or_else(|| {
         AssetError::Invalid(format!(
             "web_module entry not found in {}: {}",

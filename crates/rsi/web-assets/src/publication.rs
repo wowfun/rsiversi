@@ -668,8 +668,7 @@ impl WebAssetControl {
                     .files
                     .iter()
                     .map(|name| {
-                        let file = super::open_file(&directory, &config.directory, name)
-                            .map_err(super::io_error)?;
+                        let file = super::open_file(&directory, name).map_err(super::io_error)?;
                         let metadata = file.metadata().map_err(super::io_error)?;
                         if !metadata.is_file() {
                             return Err(AssetError::Invalid(

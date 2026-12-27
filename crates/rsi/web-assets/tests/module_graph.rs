@@ -839,6 +839,15 @@ async fn leased_workbench_package_verifies_files_hashes_stylesheet_order_and_kee
         b"export const ok = true;\n",
     )
     .unwrap();
+    let chunks = open_dir.join("assets/chunks");
+    std::fs::create_dir_all(&chunks).unwrap();
+    for i in 0..24 {
+        std::fs::write(
+            chunks.join(format!("{i}.js")),
+            format!("export default {i}"),
+        )
+        .unwrap();
+    }
     let dir_graph = Arc::new(
         WebModuleGraph::with_budget(ByteBudget::new(1024 * 1024).unwrap(), bridge).unwrap(),
     );
@@ -848,6 +857,17 @@ async fn leased_workbench_package_verifies_files_hashes_stylesheet_order_and_kee
         .publish(None)
         .unwrap();
     assert!(!pub_dir.reload_required);
+    for i in 0..24 {
+        let chunk = dir_graph
+            .get_asset(&format!("/document/assets/chunks/{i}.js"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            chunk.bytes.as_bytes(),
+            format!("export default {i}").as_bytes()
+        );
+    }
     assert!(
         dir_graph
             .get_asset("/document/plugins/view.js")
@@ -1708,7 +1728,11 @@ async fn hardlinked_public_and_document_assets_reuse_resident_and_deferred_stamp
         .unwrap();
     let http_assets = running.lookup_local::<HttpAssetsContract>().unwrap();
 
-    let ctrl_js = http_assets.get("/assets/workbench.js").await.unwrap().unwrap();
+    let ctrl_js = http_assets
+        .get("/assets/workbench.js")
+        .await
+        .unwrap()
+        .unwrap();
     let graph_js = graph
         .get_asset("/document/assets/workbench.js")
         .await

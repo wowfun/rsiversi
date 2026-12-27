@@ -6,12 +6,7 @@ use super::{
 };
 use rsi_api_protocol::{ApiError, RetainedBytes};
 use sha2::{Digest as _, Sha256};
-use std::{
-    fs::File,
-    io::Read,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{fs::File, io::Read, path::Path, sync::Arc};
 use tokio::sync::OnceCell;
 use tokio_util::sync::CancellationToken;
 
@@ -34,7 +29,6 @@ pub(super) struct DeferredAsset {
 pub(super) enum Source {
     Directory {
         directory: Arc<AssetDirectory>,
-        root: PathBuf,
         name: String,
     },
     Tree {
@@ -69,13 +63,12 @@ pub(super) fn cold(path: &str) -> bool {
 impl AssetFile {
     pub(super) fn open(
         directory: &Arc<AssetDirectory>,
-        root: &Path,
         name: &str,
         defer: bool,
         pool: &SharedAssetPool,
         stop: Option<&CancellationToken>,
     ) -> AssetResult<Self> {
-        let file = open_file(directory, root, name).map_err(io_error)?;
+        let file = open_file(directory, name).map_err(io_error)?;
         let (size, stamp) = asset_metadata(&file)?;
         if let Some(stamp) = stamp {
             if !defer {
@@ -86,7 +79,6 @@ impl AssetFile {
                 let asset = Self::deferred(
                     Source::Directory {
                         directory: Arc::clone(directory),
-                        root: root.to_owned(),
                         name: name.to_owned(),
                     },
                     size,
@@ -99,7 +91,6 @@ impl AssetFile {
         }
         let source = defer.then(|| Source::Directory {
             directory: Arc::clone(directory),
-            root: root.to_owned(),
             name: name.to_owned(),
         });
         let admitted = Self::admit(file, size, source, pool, stop)?;
@@ -205,12 +196,8 @@ impl DeferredAsset {
 
     fn load(&self) -> AssetResult<Arc<AdmittedFile>> {
         let loaded = match &self.source {
-            Source::Directory {
-                directory,
-                root,
-                name,
-            } => {
-                let file = open_file(directory, root, name).map_err(io_error)?;
+            Source::Directory { directory, name } => {
+                let file = open_file(directory, name).map_err(io_error)?;
                 if asset_size(&file)? != self.size {
                     return Err(AssetError::Invalid("changed Web asset length".into()));
                 }

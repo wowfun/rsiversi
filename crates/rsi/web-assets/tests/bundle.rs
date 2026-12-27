@@ -276,6 +276,16 @@ async fn rejects_symlink_directory_symlink_file_and_fifo_without_opening_their_c
             .await,
     )
     .await;
+    let chunks = bundle.join("chunks");
+    std::fs::create_dir(&chunks).unwrap();
+    std::fs::write(chunks.join("app.js"), b"export default true").unwrap();
+    symlink(&chunks, bundle.join("assets")).unwrap();
+    assert_assets_unavailable(
+        host()
+            .start(profile(&bundle, &["index.html", "assets/app.js"]))
+            .await,
+    )
+    .await;
     assert!(
         std::process::Command::new("/usr/bin/mkfifo")
             .env_clear()

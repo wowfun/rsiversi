@@ -127,8 +127,8 @@ impl PairedWebAssetsFactory {
             }
             message.truncate(end);
         }
-        *(self.diagnostic.lock())
-            .expect("pairing diagnostic poisoned") = Some(RsiError::Boot(message.clone()));
+        *(self.diagnostic.lock()).expect("pairing diagnostic poisoned") =
+            Some(RsiError::Boot(message.clone()));
         MetaError::InvalidInput(message)
     }
 }
@@ -168,11 +168,10 @@ impl PluginFactory for PairedWebAssetsFactory {
 
 pub(super) fn read(
     directory: &AssetDirectory,
-    path: &Path,
     identity: &Identity,
 ) -> AssetResult<Option<Receipt>> {
     let failure = |detail: String| AssetError::Invalid(format!("Web bundle: {detail}. {REBUILD}"));
-    let file = match open_file(directory, path, RECEIPT) {
+    let file = match open_file(directory, RECEIPT) {
         Ok(file) => file,
         Err(err)
             if err.kind() == std::io::ErrorKind::NotFound
