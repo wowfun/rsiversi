@@ -2126,7 +2126,7 @@ Object.assign(window.__E2E__, {
       const waiting = request => ({request, deadline_ms:null});
       const publish = approvals => source.handlers.onItem({source:"interactions",target:source.req.target, body:{approvals:approvals.map(waiting), questions:[waiting(question)]}});
       publish([]);
-      const field = document.querySelector('input[aria-label="Which file?"]');
+      const field = document.querySelector('textarea[aria-label="Which file?"]');
       field.focus();
       field.value = "README.md";
       field.dispatchEvent(new Event("input", {bubbles:true}));
