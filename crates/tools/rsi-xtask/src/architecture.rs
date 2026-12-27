@@ -167,200 +167,122 @@ pub(super) fn collect_scan_files(root: &Path, additions: bool) -> Result<Vec<Str
     Ok(out)
 }
 
-fn is_binary_asset_path(rel_path: &str) -> bool {
-    let lower = rel_path.to_ascii_lowercase();
-    [
-        ".png", ".ico", ".icns", ".webp", ".jpg", ".jpeg", ".gif", ".woff", ".woff2", ".ttf",
-        ".otf", ".gz", ".spv", ".bin", ".pdf", ".sqlite3",
-    ]
-    .iter()
-    .any(|ext| lower.ends_with(ext))
+fn has_extension(path: &str, extensions: &[&str]) -> bool {
+    Path::new(path).extension().is_some_and(|ext| {
+        extensions
+            .iter()
+            .any(|&candidate| ext.eq_ignore_ascii_case(candidate))
+    })
 }
 
-fn contains_retired_shipped_token(rel_path: &str, text: &str) -> Option<&'static str> {
-    if !(rel_path.starts_with("apps/")
-        || rel_path.starts_with("crates/")
-        || rel_path.starts_with("docs/")
-        || rel_path.starts_with("schemas/"))
+fn is_binary_asset_path(rel_path: &str) -> bool {
+    has_extension(
+        rel_path,
+        &[
+            "png", "ico", "icns", "webp", "jpg", "jpeg", "gif", "woff", "woff2", "ttf", "otf",
+            "gz", "spv", "bin", "pdf", "sqlite3",
+        ],
+    )
+}
+
+fn contains_retired_shipped_token(rel_path: &str, text: &mut str) -> Option<(usize, &'static str)> {
+    if !["apps/", "crates/", "docs/", "schemas/"]
+        .iter()
+        .any(|prefix| rel_path.starts_with(prefix))
     {
         return None;
     }
-    let lower = text.to_ascii_lowercase();
-    [
-        "--dsw-",
-        "x-dsh-",
-        "dsh-resource://",
-        "/api/remote.mux",
-        "typert",
-    ]
-    .into_iter()
-    .find(|token| lower.contains(token))
+    text.make_ascii_lowercase();
+    text.lines().enumerate().find_map(|(index, line)| {
+        [
+            "--dsw-",
+            "x-dsh-",
+            "dsh-resource://",
+            "/api/remote.mux",
+            "typert",
+        ]
+        .into_iter()
+        .find(|token| line.contains(token))
+        .map(|token| (index + 1, token))
+    })
 }
 
 const MAX_ARCHITECTURE_SCAN_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_BUNDLE_SCAN_BYTES: u64 = 32 * 1024 * 1024;
 
 fn is_code_source_path(rel_path: &str) -> bool {
-    let lower = rel_path.to_ascii_lowercase();
-    [".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".rs"]
-        .iter()
-        .any(|ext| lower.ends_with(ext))
+    has_extension(rel_path, &["py", "js", "mjs", "cjs", "ts", "tsx", "rs"])
 }
 
-fn strip_strings_and_comments(rel_path: &str, content: &str) -> String {
-    let is_py = rel_path.to_ascii_lowercase().ends_with(".py");
-    let bytes = content.as_bytes();
-    let len = bytes.len();
-    let mut out = Vec::with_capacity(len);
+// Only the two launchers may name the external checkout in literals. Preserve
+// line breaks so diagnostics point at code inside nested interpolations too.
+fn strip_strings_and_comments(rel_path: &str, bytes: &mut [u8]) {
+    let python = has_extension(rel_path, &["py"]);
+    let mut templates: Vec<(u8, usize, usize)> = Vec::new();
     let mut i = 0;
-    let mut template_stack: Vec<usize> = Vec::new();
-
-    while i < len {
-        let b = bytes[i];
-        if is_py {
-            if b == b'#' {
-                while i < len && bytes[i] != b'\n' {
-                    out.push(b' ');
-                    i += 1;
-                }
-                continue;
-            }
-            if i + 2 < len
-                && ((b == b'"' && bytes[i + 1] == b'"' && bytes[i + 2] == b'"')
-                    || (b == b'\'' && bytes[i + 1] == b'\'' && bytes[i + 2] == b'\''))
-            {
-                let q = b;
-                out.extend_from_slice(b"   ");
-                i += 3;
-                while i < len {
-                    if bytes[i] == b'\\' && i + 1 < len {
-                        out.push(if bytes[i] == b'\n' { b'\n' } else { b' ' });
-                        out.push(if bytes[i + 1] == b'\n' { b'\n' } else { b' ' });
-                        i += 2;
-                        continue;
-                    }
-                    if i + 2 < len && bytes[i] == q && bytes[i + 1] == q && bytes[i + 2] == q {
-                        out.extend_from_slice(b"   ");
-                        i += 3;
-                        break;
-                    }
-                    out.push(if bytes[i] == b'\n' { b'\n' } else { b' ' });
-                    i += 1;
-                }
-                continue;
-            }
+    while i < bytes.len() {
+        let rest = &bytes[i..];
+        let start = i;
+        if (python && rest[0] == b'#') || (!python && rest.starts_with(b"//")) {
+            i += rest.iter().position(|&b| b == b'\n').unwrap_or(rest.len());
+        } else if !python && rest.starts_with(b"/*") {
+            i += rest[2..]
+                .windows(2)
+                .position(|s| s == b"*/")
+                .map_or(rest.len(), |n| n + 4);
         } else {
-            if i + 1 < len && b == b'/' && bytes[i + 1] == b'/' {
-                while i < len && bytes[i] != b'\n' {
-                    out.push(b' ');
-                    i += 1;
+            let (quote, width, interpolate) = match rest[0] {
+                q @ (b'"' | b'\'' | b'`') => {
+                    let triple = python && rest.starts_with(&[q; 3]);
+                    let prefix = &bytes[i.saturating_sub(2)..i];
+                    let formatted = python
+                        && (prefix.last().is_some_and(|c| c.eq_ignore_ascii_case(&b'f'))
+                            || prefix.eq_ignore_ascii_case(b"fr"));
+                    let width = if triple { 3 } else { 1 };
+                    i += width;
+                    (q, width, formatted || q == b'`')
                 }
-                continue;
-            }
-            if i + 1 < len && b == b'/' && bytes[i + 1] == b'*' {
-                out.extend_from_slice(b"  ");
-                i += 2;
-                while i < len {
-                    if i + 1 < len && bytes[i] == b'*' && bytes[i + 1] == b'/' {
-                        out.extend_from_slice(b"  ");
-                        i += 2;
-                        break;
-                    }
-                    out.push(if bytes[i] == b'\n' { b'\n' } else { b' ' });
+                b'}' if templates.last().is_some_and(|entry| entry.2 == 1) => {
+                    let (quote, width, _) = templates.pop().expect("open interpolation");
                     i += 1;
+                    (quote, width, true)
                 }
-                continue;
-            }
-            if let Some(depth) = template_stack.last_mut() {
-                if b == b'{' {
-                    *depth += 1;
-                    out.push(b);
-                    i += 1;
-                    continue;
-                }
-                if b == b'}' {
-                    *depth -= 1;
-                    if *depth == 0 {
-                        template_stack.pop();
-                        out.push(b' ');
-                        i += 1;
-                        while i < len {
-                            if bytes[i] == b'\\' && i + 1 < len {
-                                out.push(if bytes[i] == b'\n' { b'\n' } else { b' ' });
-                                out.push(if bytes[i + 1] == b'\n' { b'\n' } else { b' ' });
-                                i += 2;
-                                continue;
-                            }
-                            if bytes[i] == b'`' {
-                                out.push(b' ');
-                                i += 1;
-                                break;
-                            }
-                            if i + 1 < len && bytes[i] == b'$' && bytes[i + 1] == b'{' {
-                                template_stack.push(1);
-                                out.extend_from_slice(b"  ");
-                                i += 2;
-                                break;
-                            }
-                            out.push(if bytes[i] == b'\n' { b'\n' } else { b' ' });
-                            i += 1;
+                b => {
+                    if let Some((_, _, depth)) = templates.last_mut() {
+                        match b {
+                            b'{' => *depth += 1,
+                            b'}' => *depth -= 1,
+                            _ => {}
                         }
-                        continue;
                     }
-                }
-            }
-            if b == b'`' {
-                out.push(b' ');
-                i += 1;
-                while i < len {
-                    if bytes[i] == b'\\' && i + 1 < len {
-                        out.push(if bytes[i] == b'\n' { b'\n' } else { b' ' });
-                        out.push(if bytes[i + 1] == b'\n' { b'\n' } else { b' ' });
-                        i += 2;
-                        continue;
-                    }
-                    if bytes[i] == b'`' {
-                        out.push(b' ');
-                        i += 1;
-                        break;
-                    }
-                    if i + 1 < len && bytes[i] == b'$' && bytes[i + 1] == b'{' {
-                        template_stack.push(1);
-                        out.extend_from_slice(b"  ");
-                        i += 2;
-                        break;
-                    }
-                    out.push(if bytes[i] == b'\n' { b'\n' } else { b' ' });
                     i += 1;
-                }
-                continue;
-            }
-        }
-        if b == b'"' || b == b'\'' {
-            let q = b;
-            out.push(b' ');
-            i += 1;
-            while i < len {
-                if bytes[i] == b'\\' && i + 1 < len {
-                    out.push(if bytes[i] == b'\n' { b'\n' } else { b' ' });
-                    out.push(if bytes[i + 1] == b'\n' { b'\n' } else { b' ' });
-                    i += 2;
                     continue;
                 }
-                if bytes[i] == q {
-                    out.push(b' ');
-                    i += 1;
+            };
+            while i < bytes.len() {
+                let tail = &bytes[i..];
+                if tail.starts_with(&[quote; 3][..width]) {
+                    i += width;
                     break;
                 }
-                out.push(if bytes[i] == b'\n' { b'\n' } else { b' ' });
-                i += 1;
+                let escaped = tail[0] == b'\\' && tail.len() > 1 && (!python || tail[1] != b'{');
+                if escaped || (interpolate && python && tail.starts_with(b"{{")) {
+                    i += 2;
+                } else if interpolate && tail.starts_with(if python { b"{" } else { b"${" }) {
+                    templates.push((quote, width, 1));
+                    i += if python { 1 } else { 2 };
+                    break;
+                } else {
+                    i += 1;
+                }
             }
-            continue;
         }
-        out.push(b);
-        i += 1;
+        for byte in &mut bytes[start..i] {
+            if *byte != b'\n' {
+                *byte = b' ';
+            }
+        }
     }
-    String::from_utf8(out).unwrap_or_default()
 }
 
 fn check_external_coupling(root: &Path, errors: &mut Vec<String>) -> Result<(), String> {
@@ -411,37 +333,25 @@ fn check_external_coupling(root: &Path, errors: &mut Vec<String>) -> Result<(), 
         if bytes.contains(&0) {
             continue;
         }
-        let Ok(content) = std::str::from_utf8(&bytes) else {
+        if allowlisted_code {
+            strip_strings_and_comments(&rel, &mut bytes);
+        }
+        let Ok(content) = std::str::from_utf8_mut(&mut bytes) else {
             continue;
         };
-        if allowlisted_code {
-            let stripped = strip_strings_and_comments(&rel, content);
-            for (idx, line) in stripped.lines().enumerate() {
-                if let Some(token) = contains_forbidden_coupling_token(line) {
-                    errors.push(format!(
-                        "{rel}:{}: allowlisted source declares forbidden identifier token `{token}`",
-                        idx + 1
-                    ));
-                    break;
-                }
-            }
-            continue;
-        }
-        for (idx, line) in content.lines().enumerate() {
-            if let Some(token) = contains_forbidden_coupling_token(line) {
-                errors.push(format!(
-                    "{rel}:{}: unallowlisted external coupling token `{token}`",
-                    idx + 1
-                ));
-                break;
-            }
-            if let Some(retired) = contains_retired_shipped_token(&rel, line) {
-                errors.push(format!(
-                    "{rel}:{}: obsolete retired contract reference `{retired}`",
-                    idx + 1
-                ));
-                break;
-            }
+        if let Some((line, token)) = content.lines().enumerate().find_map(|(index, text)| {
+            contains_forbidden_coupling_token(text).map(|token| (index + 1, token))
+        }) {
+            let message = if allowlisted_code {
+                "allowlisted source declares forbidden identifier token"
+            } else {
+                "unallowlisted external coupling token"
+            };
+            errors.push(format!("{rel}:{line}: {message} `{token}`"));
+        } else if let Some((line, token)) = contains_retired_shipped_token(&rel, content) {
+            errors.push(format!(
+                "{rel}:{line}: obsolete retired contract reference `{token}`"
+            ));
         }
     }
     if let Some(bundle_dir) = std::env::var_os("RSI_VERIFY_BUNDLE_DIR") {
@@ -485,17 +395,16 @@ pub(super) fn check_bundle_dir(bundle: &Path, errors: &mut Vec<String>) -> Resul
         let Ok(content) = std::str::from_utf8(&bytes) else {
             continue;
         };
-        if rel.ends_with(".map") {
-            match scan_sourcemap_v3(content) {
-                Some(Some(token)) => {
-                    errors.push(format!(
-                        "bundle/{rel}:1: built sourcemap asset contains forbidden coupling token `{token}`"
-                    ));
-                    continue;
-                }
-                Some(None) => continue,
-                None => {}
+        if has_extension(&rel, &["map"])
+            && let Ok(map) = serde_json::from_str::<serde_json::Value>(content)
+            && map["version"] == 3
+        {
+            if let Some(token) = scan_sourcemap_v3(&map, MapPart::Map) {
+                errors.push(format!(
+                    "bundle/{rel}:1: built sourcemap asset contains forbidden coupling token `{token}`"
+                ));
             }
+            continue;
         }
         for (idx, line) in content.lines().enumerate() {
             if let Some(token) = contains_forbidden_coupling_token(line) {
@@ -510,66 +419,44 @@ pub(super) fn check_bundle_dir(bundle: &Path, errors: &mut Vec<String>) -> Resul
     Ok(())
 }
 
-fn scan_sourcemap_v3(content: &str) -> Option<Option<String>> {
-    fn walk_value(value: &serde_json::Value, is_sourcemap_obj: bool) -> Option<String> {
-        match value {
-            serde_json::Value::String(text) => text
-                .lines()
-                .find_map(contains_forbidden_coupling_token)
-                .map(str::to_owned),
-            serde_json::Value::Array(items) => {
-                items.iter().find_map(|item| walk_value(item, false))
-            }
-            serde_json::Value::Object(map) => {
-                for (key, val) in map {
-                    if let Some(token) = contains_forbidden_coupling_token(key) {
-                        return Some(token.to_owned());
-                    }
-                    if is_sourcemap_obj && key == "mappings" && val.is_string() {
-                        continue;
-                    }
-                    let nested_map = is_sourcemap_obj && key == "sections";
-                    if nested_map {
-                        if let Some(sections) = val.as_array() {
-                            for section in sections {
-                                if let Some(obj) = section.as_object() {
-                                    for (skey, sval) in obj {
-                                        if let Some(token) = contains_forbidden_coupling_token(skey)
-                                        {
-                                            return Some(token.to_owned());
-                                        }
-                                        let child_is_map = skey == "map"
-                                            && sval
-                                                .get("version")
-                                                .and_then(serde_json::Value::as_u64)
-                                                == Some(3);
-                                        if let Some(token) = walk_value(sval, child_is_map) {
-                                            return Some(token);
-                                        }
-                                    }
-                                } else if let Some(token) = walk_value(section, false) {
-                                    return Some(token);
-                                }
-                            }
-                            continue;
-                        }
-                    }
-                    if let Some(token) = walk_value(val, false) {
-                        return Some(token);
-                    }
-                }
-                None
-            }
-            _ => None,
-        }
-    }
+// Only a map and its section maps have encoded coordinates. Extension
+// objects are ordinary data, even if they also have a "mappings" key.
+#[derive(Clone, Copy)]
+enum MapPart {
+    Map,
+    Sections,
+    Section,
+    Data,
+}
 
-    let parsed: serde_json::Value = serde_json::from_str(content).ok()?;
-    let obj = parsed.as_object()?;
-    if obj.get("version").and_then(serde_json::Value::as_u64) != Some(3) {
-        return None;
+fn scan_sourcemap_v3(value: &serde_json::Value, part: MapPart) -> Option<&'static str> {
+    use serde_json::Value;
+    match value {
+        Value::String(text) => contains_forbidden_coupling_token(text),
+        Value::Array(items) => {
+            let item = if matches!(part, MapPart::Sections) {
+                MapPart::Section
+            } else {
+                MapPart::Data
+            };
+            items
+                .iter()
+                .find_map(|value| scan_sourcemap_v3(value, item))
+        }
+        Value::Object(fields) => fields.iter().find_map(|(key, value)| {
+            if let Some(token) = contains_forbidden_coupling_token(key) {
+                return Some(token);
+            }
+            let child = match (part, key.as_str()) {
+                (MapPart::Map, "mappings") if value.is_string() => return None,
+                (MapPart::Map, "sections") => MapPart::Sections,
+                (MapPart::Section, "map") if value["version"] == 3 => MapPart::Map,
+                _ => MapPart::Data,
+            };
+            scan_sourcemap_v3(value, child)
+        }),
+        _ => None,
     }
-    Some(walk_value(&parsed, true))
 }
 
 fn check_manifest(
@@ -1215,6 +1102,55 @@ mod tests {
     }
 
     #[test]
+    fn launcher_interpolations_are_code_but_literal_paths_are_not() {
+        for (name, source) in [
+            (
+                "run.py",
+                r#"label = f"{{.dsh-build}} {runner['dsh']}" # dsh
+value = fr'''{render(f"{dshRoot.name}")}'''
+"#,
+            ),
+            (
+                "shell-process.mjs",
+                "const key = `dsh ${paths['dsh']}`; // dsh\nconst who = `${render({name: `${dshRoot}`})}`;",
+            ),
+        ] {
+            let fixture = tempfile::tempdir().unwrap();
+            let dir = fixture.path().join("fixtures/rsi/parity-bench");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join(name), source).unwrap();
+            let mut failures = Vec::new();
+            check_external_coupling(fixture.path(), &mut failures).unwrap();
+            assert_eq!(failures.len(), 1, "{name}: {failures:?}");
+            assert!(
+                failures[0].contains(":2:") && failures[0].contains("`dsh`"),
+                "{failures:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn indexed_maps_exempt_only_real_mapping_coordinates() {
+        let bundle = tempfile::tempdir().unwrap();
+        let file = bundle.path().join("app.MAP");
+        let mut errors = Vec::new();
+        fs::write(
+            &file,
+            r#"{"version":3,"sections":[{"map":{"version":3,"mappings":"DSH"}}]}"#,
+        )
+        .unwrap();
+        check_bundle_dir(bundle.path(), &mut errors).unwrap();
+        assert!(errors.is_empty(), "{errors:?}");
+        fs::write(
+            &file,
+            r#"{"version":3,"other":{"version":3,"mappings":"DSH"}}"#,
+        )
+        .unwrap();
+        check_bundle_dir(bundle.path(), &mut errors).unwrap();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+    }
+
+    #[test]
     fn allowlisted_runner_scripts_may_contain_external_strings_but_never_dsh_identifiers() {
         let root = tempfile::tempdir().unwrap();
         fs::create_dir_all(root.path().join("apps")).unwrap();
@@ -1263,8 +1199,8 @@ fn product_protocol_tokens_are_rejected_in_schema_and_markup() {
             "typert",
         ] {
             assert_eq!(
-                contains_retired_shipped_token(path, &token.to_ascii_uppercase()),
-                Some(token)
+                contains_retired_shipped_token(path, &mut token.to_ascii_uppercase()),
+                Some((1, token))
             );
         }
     }

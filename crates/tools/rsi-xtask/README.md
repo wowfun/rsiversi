@@ -209,7 +209,9 @@ falling back to raw line scanning if a `.map` file is not valid Source Map v3
 JSON. The only file exceptions in tracked source are the Web attribution
 notice and the paired fixture's checkout and launch entry points. The scanner
 itself, Agent Notes and the root lockfile are structural exceptions. These two
-entry points still undergo identifier checks. Product sources, documentation
+entry points still undergo identifier checks. Expressions in JavaScript templates
+and Python formatted strings are code, including inside nested strings. Literal
+reference paths and comments in those launchers remain exempt. Product sources, documentation
 and schemas also exclude retired protocol spellings and style prefixes.
 Deleted working-tree paths have no current source to scan. Published Web assets receive
 no source exceptions, including file names, notices and Source Maps.

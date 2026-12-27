@@ -86,12 +86,9 @@ fn ci_executes_offline_install_policy_and_an_isolated_ordinary_runtime_smoke() {
             .unwrap()
             .contains("npm --prefix ../../../apps/web test")
     );
-    assert!(
-        build["run"]
-            .as_str()
-            .unwrap()
-            .contains("cargo run --locked -p rsi-app-tools -- fixture-dist web --edition full --debug")
-    );
+    assert!(build["run"].as_str().unwrap().contains(
+        "cargo run --locked -p rsi-app-tools -- fixture-dist web --edition full --debug"
+    ));
     let smoke = steps
         .iter()
         .find(|step| step["id"].as_str() == Some("standard_dev_runtime"))
@@ -1552,12 +1549,9 @@ fn paired_web_consumers_have_independent_failure_domains() {
             .contains("npm ci --ignore-scripts")
     );
     let build = step("web_build");
-    assert!(
-        build["run"]
-            .as_str()
-            .unwrap()
-            .contains("cargo run --locked -p rsi-app-tools -- fixture-dist web --edition full --debug")
-    );
+    assert!(build["run"].as_str().unwrap().contains(
+        "cargo run --locked -p rsi-app-tools -- fixture-dist web --edition full --debug"
+    ));
     assert!(!build["run"].as_str().unwrap().contains("sudo sysctl"));
     let readiness = step("web_readiness");
     let condition = readiness["if"].as_str().unwrap();
@@ -2351,7 +2345,10 @@ fn release_and_ci_tool_pins_match_their_dependency_owners() {
                 && spec
                     .split('.')
                     .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()));
-            let is_exact_tarball = spec.starts_with("https://") && spec.ends_with(".tgz");
+            let is_exact_tarball = spec.starts_with("https://")
+                && std::path::Path::new(spec)
+                    .extension()
+                    .is_some_and(|ext| ext == "tgz");
             assert!(
                 is_exact_semver || is_exact_tarball,
                 "apps/web devDependency {name} must be an exact semver or https .tgz pin, found {spec}"
