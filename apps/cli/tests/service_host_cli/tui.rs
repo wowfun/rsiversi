@@ -961,10 +961,11 @@ plugin = "rsi.application.tui"
                     .take(8192)
                     .copied()
                     .collect::<Vec<_>>();
+                let discarded = capture.discarded;
+                drop(capture);
                 tail.reverse();
                 panic!(
-                    "terminal never produced {text:?}: child={status:?} reader={reader_end:?} discarded={} screen={output:?} raw_tail={:?}",
-                    capture.discarded,
+                    "terminal never produced {text:?}: child={status:?} reader={reader_end:?} discarded={discarded} screen={output:?} raw_tail={:?}",
                     String::from_utf8_lossy(&tail)
                 );
             }

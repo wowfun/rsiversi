@@ -120,6 +120,8 @@ async fn reset_state_tui_archives_old_schema_for_both_launcher_forms() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn unavailable_credential_store_retry_does_not_add_a_navigation_step() {
+    use std::os::unix::fs::PermissionsExt as _;
+
     let fixture = CliFixture::new("http://127.0.0.1:1");
     std::fs::remove_file(
         fixture
@@ -162,8 +164,12 @@ async fn unavailable_credential_store_retry_does_not_add_a_navigation_step() {
             .contents()
             .contains('▏')
     );
+    std::fs::set_permissions(&credential_path, std::fs::Permissions::from_mode(0o400)).unwrap();
     terminal.send(b"\r");
-    terminal.until("credential file is invalid").await;
+    terminal
+        .until("credential file permissions or ownership are invalid")
+        .await;
+    std::fs::set_permissions(&credential_path, std::fs::Permissions::from_mode(0o600)).unwrap();
     std::fs::write(&credential_path, r#"{"version":1,"entries":[]}"#).unwrap();
     terminal.send(b"\r");
     terminal.until("Missing credential").await;

@@ -130,8 +130,12 @@ preset or model selection keeps that choice so the provider's first
 scripted response belongs to the requested conversation.
 Provider entry establishes execution readiness. The cancellation-output
 test also waits for the complete JSONL Turn record. These bounded waits retain
-captured output on failure and reap the child. The
+captured output on failure and reap the child. Reporting a missing terminal
+frame leaves the PTY reader free to capture the remaining output. The
 [terminal contract](../terminal/README.md) owns interruption and output deadlines.
+The login PTY fixture retries a malformed credential file with read-only
+permissions, waits for the distinct permissions diagnostic, then repairs the
+file. Each retry must return before the next key is sent.
 Workspace-review PTY acceptance observes Pending in the latest comparison
 while the provider is held, checks that saved turns are still empty,
 then waits for the interval's completed-state field before opening files.
