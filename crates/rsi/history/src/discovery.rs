@@ -6,8 +6,8 @@ use crate::authority::Principal;
 use rsi_acp_protocol::observation::{ConversationId, MAX_OBSERVATION_HEADS, ObservationHead};
 use rsi_agent_session_protocol::{MAXIMUM_REFERENCE_SCAN_BYTES, ReferenceSource, SessionId};
 use rsi_agent_store_protocol::{
-    MAXIMUM_ACCESS_SESSIONS, MAXIMUM_STORE_WINDOW_FACTS, Result as StoreResult, StoreHistorySource,
-    StoreHistorySourcePage, StoreHistoryWindow,
+    MAXIMUM_ACCESS_SESSIONS, MAXIMUM_STORE_WINDOW_FACTS, Result as StoreResult, StoreError,
+    StoreHistorySource, StoreHistorySourcePage, StoreHistoryWindow,
 };
 use rsi_conversation::ConversationIdentity;
 use rsi_history_api::{QueryProgress, QueryScope, SourceCoverage};
@@ -121,6 +121,30 @@ struct Metadata {
     workspaces: BTreeMap<WorkspaceKey, Option<WorkspaceRecord>>,
     heads: BTreeMap<ConversationId, ObservationHead>,
     unavailable: bool,
+}
+
+fn selected_native_sources(
+    selection: &[&SessionId],
+    batch: StoreResult<Vec<StoreResult<StoreHistorySource>>>,
+    unavailable: &mut bool,
+) -> impl Iterator<Item = StoreHistorySource> {
+    let rows = match batch {
+        Ok(rows) if rows.len() == selection.len() => rows,
+        _ => {
+            *unavailable = true;
+            Vec::new()
+        }
+    };
+    rows.into_iter()
+        .zip(selection)
+        .filter_map(move |(row, &id)| match row {
+            Ok(entry) if entry.header.session_id() == id => Some(entry),
+            Err(StoreError::NotFound(_)) => None,
+            _ => {
+                *unavailable = true;
+                None
+            }
+        })
 }
 
 struct Visibility {
@@ -269,9 +293,12 @@ impl ProductHistorySearch {
             let rows = self
                 .store
                 .history_sources_by_id(ids.iter().copied().cloned().collect())
-                .await
-                .map_err(invalid)?;
-            self.cache_native_sources(rows.into_iter().flatten(), None, native);
+                .await;
+            self.cache_native_sources(
+                selected_native_sources(ids, rows, &mut unavailable),
+                None,
+                native,
+            );
         }
 
         let mut heads = BTreeMap::new();

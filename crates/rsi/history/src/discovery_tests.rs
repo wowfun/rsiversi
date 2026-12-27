@@ -36,12 +36,7 @@ fn oversized_history_pages_do_not_consume_counts_or_advance_the_cursor() {
         sources: PASS_SOURCES - 1,
         ..DiscoveryCursor::default()
     };
-    let entries = ["a", "b"].map(|id| {
-        (
-            SessionId::new(id).unwrap(),
-            Err(rsi_agent_store_protocol::StoreError::ReadCapacity),
-        )
-    });
+    let entries = ["a", "b"].map(|id| (SessionId::new(id).unwrap(), Err(StoreError::ReadCapacity)));
     let page = StoreHistorySourcePage {
         last_scanned: Some(entries[1].0.clone()),
         entries: entries.into(),
@@ -51,6 +46,46 @@ fn oversized_history_pages_do_not_consume_counts_or_advance_the_cursor() {
     assert!(cursor.metadata_unavailable && cursor.native_done);
     assert_eq!(cursor.sources, PASS_SOURCES - 1);
     assert_eq!(cursor.native_after, None);
+}
+
+#[test]
+fn selected_sources_keep_valid_neighbors_and_distinguish_absence_from_read_failure() {
+    let coordinates = rsi_execution::ExecutionCoordinates::new(
+        rsi_execution::ExecutionLocation::Local,
+        "/workspace",
+    )
+    .unwrap();
+    let first = SessionId::new("first").unwrap();
+    let second = SessionId::new("second").unwrap();
+    let selection = [&first, &second];
+    let read = |id: &SessionId| {
+        Ok(StoreHistorySource {
+            header: history_header(&coordinates, id.clone()),
+            durable_fact_seq: 3,
+        })
+    };
+    for (row, expected_gap) in [
+        (Err(StoreError::NotFound(first.to_string())), false),
+        (Err(StoreError::Corrupt("damaged Header".into())), true),
+        (read(&second), true),
+    ] {
+        let mut unavailable = false;
+        let rows = Ok(vec![row, read(&second)]);
+        let admitted =
+            selected_native_sources(&selection, rows, &mut unavailable).collect::<Vec<_>>();
+        assert_eq!(admitted.len(), 1);
+        assert_eq!(admitted[0].header.session_id(), &second);
+        assert_eq!(unavailable, expected_gap);
+    }
+    for batch in [Err(StoreError::ReadCapacity), Ok(vec![read(&first)])] {
+        let mut unavailable = false;
+        assert!(
+            selected_native_sources(&selection, batch, &mut unavailable)
+                .next()
+                .is_none()
+        );
+        assert!(unavailable);
+    }
 }
 
 #[derive(Debug)]
@@ -493,52 +528,19 @@ async fn catalog_case(case: CatalogCase) {
     let stop = CancellationToken::new();
     let mut scopes = Vec::new();
     for n in 0..300 {
-        let header = SessionHeader::new(
-            SessionId::new(format!("source-{n}")).unwrap(),
-            1,
-            coordinates.clone(),
-            AgentPresetId::new("fixture").unwrap(),
-            FrozenAgentSettings::new(
-                "fixture",
-                "",
-                rsi_ai_protocol::ModelRef::new("fixture", "model").unwrap(),
-                rsi_sandbox::SandboxMode::ReadOnly,
-                false,
-            )
-            .unwrap(),
+        let id = SessionId::new(format!("source-{n}")).unwrap();
+        seed_native_history_session(
+            &store,
+            &coordinates,
+            id.clone(),
+            "searchable evidence".into(),
         )
-        .unwrap();
-        let fact = Arc::new(
-            SessionFact::new(
-                1,
-                1,
-                SessionFactBody::TurnAccepted {
-                    turn_id: TurnId::new("turn").unwrap(),
-                    text: "searchable evidence".into(),
-                    model: None,
-                    reasoning_effort: None,
-                    sandbox: rsi_sandbox::SandboxMode::ReadOnly,
-                    require_approval: false,
-                },
-            )
-            .unwrap(),
-        );
-        append_history_fixture(
-            store.as_ref(),
-            AppendBatch {
-                session_id: header.session_id().clone(),
-                expected_seq: 0,
-                header: Some(header.clone()),
-                facts: vec![fact],
-            },
-        )
-        .await
-        .unwrap();
+        .await;
         scopes.push(Scope {
             workspace: rsi_workspace_protocol::WorkspaceKey::from_coordinates(
                 &fixture.workspace.coordinates,
             ),
-            conversation: ConversationIdentity::Native(header.session_id().clone()),
+            conversation: ConversationIdentity::Native(id),
         });
     }
     let (entries, limited) = owner
@@ -835,52 +837,13 @@ async fn thousand_sessions_cold_batch_warm_query_resumption_and_post_revocation_
     .unwrap();
     let stop = CancellationToken::new();
     for n in 0..1000 {
-        let header = SessionHeader::new(
-            SessionId::new(format!("session-{n:04}")).unwrap(),
-            1,
-            coordinates.clone(),
-            AgentPresetId::new("fixture").unwrap(),
-            FrozenAgentSettings::new(
-                "fixture",
-                "",
-                rsi_ai_protocol::ModelRef::new("fixture", "model").unwrap(),
-                rsi_sandbox::SandboxMode::ReadOnly,
-                false,
-            )
-            .unwrap(),
-        )
-        .unwrap();
         let text = if n % 100 == 42 {
             format!("needle-token-1k occurrence in session {n:04}")
         } else {
             format!("ordinary conversation text for session {n:04}")
         };
-        let fact = Arc::new(
-            SessionFact::new(
-                1,
-                1,
-                SessionFactBody::TurnAccepted {
-                    turn_id: TurnId::new("turn").unwrap(),
-                    text,
-                    model: None,
-                    reasoning_effort: None,
-                    sandbox: rsi_sandbox::SandboxMode::ReadOnly,
-                    require_approval: false,
-                },
-            )
-            .unwrap(),
-        );
-        append_history_fixture(
-            store.as_ref(),
-            AppendBatch {
-                session_id: header.session_id().clone(),
-                expected_seq: 0,
-                header: Some(header),
-                facts: vec![fact],
-            },
-        )
-        .await
-        .unwrap();
+        let id = SessionId::new(format!("session-{n:04}")).unwrap();
+        seed_native_history_session(&store, &coordinates, id, text).await;
     }
 
     let authority = HistoryAuthority::Caller(CallOrigin::Local);
@@ -893,13 +856,7 @@ async fn thousand_sessions_cold_batch_warm_query_resumption_and_post_revocation_
     )
     .unwrap();
     let outside = SessionId::new("zz-outside").unwrap();
-    seed_native_history_session(
-        &store,
-        &other,
-        outside.to_string(),
-        "needle-token-1k".into(),
-    )
-    .await;
+    seed_native_history_session(&store, &other, outside.clone(), "needle-token-1k".into()).await;
 
     // The first step exhausts the metadata slice before the index catches up.
     let mut after: Option<String> = None;
@@ -1097,14 +1054,12 @@ async fn thousand_sessions_cold_batch_warm_query_resumption_and_post_revocation_
     assert!(runtime.shutdown().await.is_clean());
 }
 
-async fn seed_native_history_session(
-    store: &MemoryStore,
+fn history_header(
     coordinates: &rsi_execution::ExecutionCoordinates,
-    id: String,
-    text: String,
-) {
-    let header = SessionHeader::new(
-        SessionId::new(id).unwrap(),
+    id: SessionId,
+) -> SessionHeader {
+    SessionHeader::new(
+        id,
         1,
         coordinates.clone(),
         AgentPresetId::new("fixture").unwrap(),
@@ -1117,7 +1072,16 @@ async fn seed_native_history_session(
         )
         .unwrap(),
     )
-    .unwrap();
+    .unwrap()
+}
+
+async fn seed_native_history_session(
+    store: &MemoryStore,
+    coordinates: &rsi_execution::ExecutionCoordinates,
+    id: SessionId,
+    text: String,
+) {
+    let header = history_header(coordinates, id);
     let fact = Arc::new(
         SessionFact::new(
             1,
@@ -1196,7 +1160,8 @@ async fn discover_query_indexes_and_searches_thousand_sessions_in_one_call() {
         } else {
             format!("ordinary conversation text for session {n:04}")
         };
-        seed_native_history_session(&store, &coordinates, format!("dq-{n:04}"), text).await;
+        let id = SessionId::new(format!("dq-{n:04}")).unwrap();
+        seed_native_history_session(&store, &coordinates, id, text).await;
     }
 
     let Reply::Matches {

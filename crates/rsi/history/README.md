@@ -157,6 +157,11 @@ Advance by the last identity examined, including on a page of only blanks.
 A failed or malformed page ends native listing for the pass with metadata
 unavailable. The previous cursor and counts remain intact, and observed
 sources can still proceed.
+For known native sources, match each result to its requested ID before
+caching it. A missing or blank Session leaves no visible source. A failed
+or misidentified Header marks this read incomplete while preserving its
+valid neighbors. A failed batch or a wrong number of results leaves that
+selection unavailable. Other selections and observed sources remain eligible.
 Filter by workspace and conversation before computing a Header
 fingerprint or retaining source metadata. Build missing projections on the
 current History worker outside the cache lock. Share the immutable identity,
