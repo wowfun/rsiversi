@@ -264,8 +264,8 @@ impl Runtime {
         activation_transaction: EffectTxn,
     ) -> Result<()> {
         let mut state = self.inner.state.lock().expect("runtime state poisoned");
-        if let Some(reason) = state.terminal.clone() {
-            return Err(MetaError::RuntimeTerminal(reason));
+        if let Some(reason) = self.inner.terminal.get() {
+            return Err(MetaError::RuntimeTerminal(reason.clone()));
         }
         let mut data = fiber.data.lock().expect("fiber state poisoned");
         if data.disposed

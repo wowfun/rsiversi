@@ -6,31 +6,19 @@ use crate::service::LeaseGuard;
 impl Runtime {
     /// Linearizes one operation against Runtime shutdown.
     pub(super) fn begin_admission(&self) -> Result<LeaseGuard> {
-        let admission = self
-            .inner
-            .runtime_admission
-            .acquire()
-            .ok_or_else(|| self.closed_admission_error())?;
-        if let Some(error) = self.admission_error() {
-            return Err(error);
-        }
-        Ok(admission)
+        let admission = self.inner.runtime_admission.acquire();
+        self.ensure_admitting()?;
+        admission.ok_or(MetaError::RuntimeShuttingDown)
     }
 
-    fn admission_error(&self) -> Option<MetaError> {
-        let state = self.inner.state.lock().expect("runtime state poisoned");
-        if let Some(reason) = state.terminal.clone() {
-            return Some(MetaError::RuntimeTerminal(reason));
+    pub(super) fn ensure_admitting(&self) -> Result<()> {
+        if let Some(reason) = self.inner.terminal.get() {
+            return Err(MetaError::RuntimeTerminal(reason.clone()));
         }
         if self.inner.shutting_down.load(Ordering::Acquire) {
-            return Some(MetaError::RuntimeShuttingDown);
+            return Err(MetaError::RuntimeShuttingDown);
         }
-        None
-    }
-
-    fn closed_admission_error(&self) -> MetaError {
-        self.admission_error()
-            .unwrap_or(MetaError::RuntimeShuttingDown)
+        Ok(())
     }
 }
 

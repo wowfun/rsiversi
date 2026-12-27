@@ -246,6 +246,10 @@ run reads its result directly without taking a Runtime or result lock.
 User cleanup panic is contained as a bounded failure. A panic escaping ownership machinery terminalizes the Runtime because
 registry withdrawal is no longer provable.
 
+Runtime admission reads the shutdown flag and the first terminal reason
+without locking the Fiber registry. Terminal publication still shares the
+registry lock with generation publication and shutdown completion.
+
 Shutdown first closes Runtime-wide external admission, captures strong root
 Fiber ownership, cancels call and dispatch drivers, and starts every root
 disposal. Runtime shutdown closes all calls, including calls from existing

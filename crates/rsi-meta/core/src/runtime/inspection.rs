@@ -250,7 +250,7 @@ impl Runtime {
                 .collect::<Vec<_>>();
             (
                 *state.revision.borrow(),
-                state.terminal.is_some(),
+                self.inner.terminal.get().is_some(),
                 total,
                 selected.next().is_some(),
                 fibers,

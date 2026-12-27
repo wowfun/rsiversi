@@ -37,7 +37,9 @@ async fn a_full_runtime_attempts_one_preparation_slot_and_one_fiber_reservation(
     })
     .unwrap();
     let prepare = || runtime.prepare(resolver::resolved(Arc::new(Empty)), Value::Null);
+    rsi_counters::snapshot(true);
     let ready = prepare().unwrap();
+    let admission_locks = rsi_counters::snapshot(true)[rsi_counters::Category::Locking as usize];
 
     rsi_counters::snapshot(true);
     assert!(matches!(
@@ -54,4 +56,5 @@ async fn a_full_runtime_attempts_one_preparation_slot_and_one_fiber_reservation(
     drop(ready);
     assert!(runtime.shutdown().await.is_clean());
     assert_eq!(budgets, 2);
+    assert_eq!(admission_locks, 0);
 }

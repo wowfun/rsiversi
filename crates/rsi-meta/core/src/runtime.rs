@@ -140,6 +140,7 @@ struct RuntimeInner {
     resources: RuntimeResources,
     state: Mutex<RuntimeState>,
     shutting_down: AtomicBool,
+    terminal: std::sync::OnceLock<String>,
     shutdown: ShutdownRun,
     runtime_admission: Arc<AdmissionLease>,
     terminal_cancellation: CancellationToken,
@@ -171,7 +172,6 @@ struct RuntimeState {
     local_listener_events: HashMap<EventListenerId, LocalListenerLocation>,
     reconciliations: ReconciliationFrontier,
     reconciliation_worker_running: bool,
-    terminal: Option<String>,
 }
 
 #[derive(Default)]
@@ -519,9 +519,9 @@ impl Runtime {
                     local_listener_events: HashMap::new(),
                     reconciliations: ReconciliationFrontier::default(),
                     reconciliation_worker_running: false,
-                    terminal: None,
                 }),
                 shutting_down: AtomicBool::new(false),
+                terminal: std::sync::OnceLock::new(),
                 shutdown: ShutdownRun::default(),
                 runtime_admission: Arc::new(AdmissionLease::default()),
                 terminal_cancellation: CancellationToken::new(),
@@ -587,7 +587,7 @@ impl Runtime {
             let state = self.inner.state.lock().expect("runtime state poisoned");
             (
                 *state.revision.borrow(),
-                state.terminal.clone(),
+                self.inner.terminal.get().cloned(),
                 state.fibers.values().cloned().collect::<Vec<_>>(),
             )
         };
@@ -620,24 +620,12 @@ impl Runtime {
             if self.inner.shutdown.is_complete() {
                 return;
             }
-            if state.terminal.is_none() {
-                state.terminal = Some(reason);
+            if self.inner.terminal.set(reason).is_ok() {
                 state.advance_revision();
             }
         }
         self.inner.runtime_admission.close();
         self.inner.terminal_cancellation.cancel();
-    }
-
-    fn ensure_admitting(&self) -> Result<()> {
-        let state = self.inner.state.lock().expect("runtime state poisoned");
-        if let Some(reason) = state.terminal.clone() {
-            return Err(MetaError::RuntimeTerminal(reason));
-        }
-        if self.inner.shutting_down.load(Ordering::Acquire) {
-            return Err(MetaError::RuntimeShuttingDown);
-        }
-        Ok(())
     }
 
     #[allow(clippy::too_many_lines)] // Validation proof consumption and atomic ownership insertion stay adjacent.
@@ -764,12 +752,7 @@ impl Runtime {
 
         {
             let mut state = self.inner.state.lock().expect("runtime state poisoned");
-            if let Some(reason) = state.terminal.clone() {
-                return Err(MetaError::RuntimeTerminal(reason));
-            }
-            if self.inner.shutting_down.load(Ordering::Acquire) {
-                return Err(MetaError::RuntimeShuttingDown);
-            }
+            self.ensure_admitting()?;
             if let Some(owner) = parent.owner {
                 let parent_fiber =
                     state
