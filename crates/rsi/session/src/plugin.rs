@@ -112,8 +112,8 @@ impl PluginFactory for SessionFactory {
         service.plugin_context = Some(plan.context().clone());
         service.browser_slot = Some(self.browser_slot);
         let service = Arc::new(service);
-        let frozen_supply = plan
-            .context()
+        let context = plan.context();
+        let frozen_supply = context
             .provide_local::<rsi_session_protocol::FrozenSessionOwnerContract>(service.clone())?;
         plan.defer(
             "withdraw frozen Session owner",
@@ -131,26 +131,16 @@ impl PluginFactory for SessionFactory {
                 Box::pin(async move { cleanup.stop().await.map_err(|error| error.to_string()) })
             }),
         )?;
-        let supply = plan
-            .context()
-            .provide_local::<SessionContract>(service.clone())?;
-        let ingress = plan
-            .context()
-            .provide_local::<SessionIngressContract>(service.clone())?;
-        let turn_ingress = plan
-            .context()
-            .provide_local::<SessionTurnIngressContract>(service.clone())?;
-        let reads = plan
-            .context()
-            .provide_local::<SessionReadContract>(service.clone())?;
-        let environment = plan
-            .context()
+        let supply = context.provide_local::<SessionContract>(service.clone())?;
+        let ingress = context.provide_local::<SessionIngressContract>(service.clone())?;
+        let turn_ingress = context.provide_local::<SessionTurnIngressContract>(service.clone())?;
+        let reads = context.provide_local::<SessionReadContract>(service.clone())?;
+        let environment = context
             .provide_local::<rsi_agent_turn_protocol::WorkspaceEnvironmentContract>(
                 service.clone(),
             )?;
-        let drafts = plan
-            .context()
-            .provide_local::<rsi_session_protocol::SessionDraftControlContract>(service)?;
+        let drafts =
+            context.provide_local::<rsi_session_protocol::SessionDraftControlContract>(service)?;
         plan.defer(
             "withdraw Session",
             Box::new(move || {

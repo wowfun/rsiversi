@@ -1031,7 +1031,7 @@ pub trait SessionHandle: fmt::Debug + Send + Sync + 'static {
                 .into(),
         )
     }
-    /// Operates a live terminal bound to this persisted Session and frozen workspace policy.
+    /// Operates a live terminal under the frozen workspace policy. First creation persists a fresh Session.
     async fn borrow_terminal(
         &self,
         request: terminal::Request,

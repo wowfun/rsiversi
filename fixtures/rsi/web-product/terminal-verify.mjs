@@ -11,7 +11,6 @@ import {
   colorContrast,
   connectWithDeviceReceipt,
   disconnectBrowser,
-  isSessionSettled,
   launchBrowserOptions,
   protocols,
   fixtureDefaultWorkspace,
@@ -130,18 +129,6 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     await chooseConversationAction(page, 'button[data-dock-tab="terminal"]');
     const closeTerminal = page.locator('button[data-action="close-terminal"]');
     const errorBanner = page.locator('.rsi-error-banner:visible');
-    await errorBanner.getByText('persist this Session before opening a terminal', {exact:true}).waitFor();
-    await errorBanner.getByRole('button').click();
-    assert.equal(service.provider.requests.length, 0);
-
-    const prompt = 'Publish the isolated terminal Session';
-    await page.locator('textarea[name="prompt"]').fill(prompt);
-    await page.locator('[data-action="send-prompt"]').click();
-    await page.locator('.rsi-entry-assistant').filter({hasText:prompt}).waitFor();
-    await waitUntil(() => isSessionSettled(page, sessionId), 'terminal session publication');
-    const setupRequests = service.provider.requests.length;
-    assert.equal(setupRequests, 1);
-    await chooseConversationAction(page, 'button[data-dock-tab="terminal"]');
     await closeTerminal.or(errorBanner).first().waitFor();
     if (await errorBanner.isVisible()) throw Error(await errorBanner.innerText());
 
@@ -174,12 +161,30 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
       : "rsiFixture=isolated-; echo ${rsiFixture}pty-ok");
     await output.press('Enter');
     await rendered('isolated-pty-ok');
+    await output.click();
+    terminal.preedit = await output.evaluate(screen => {
+      const input = screen.querySelector('.rsi-term-ime');
+      const cursor = screen.querySelector('.rsi-term-cursor').getBoundingClientRect();
+      input.dispatchEvent(new CompositionEvent('compositionstart', {bubbles:true}));
+      input.value = '你好';
+      input.dispatchEvent(new InputEvent('input',{bubbles:true,isComposing:true,data:'你好'}));
+      const rect = input.getBoundingClientRect();
+      const opacity = getComputedStyle(input).opacity;
+      input.dispatchEvent(new CompositionEvent('compositionend', {bubbles:true, data:''}));
+      return {opacity, width:rect.width, dx:rect.x - cursor.x, dy:rect.y - cursor.y,
+        canceled:input.value === '' && getComputedStyle(input).opacity === '0'};
+    });
+    const {opacity, width, dx, dy, canceled} = terminal.preedit;
+    assert(opacity === '1' && width >= 24 && Math.abs(dx) < 2 && Math.abs(dy) < 4 && canceled,
+      JSON.stringify(terminal.preedit));
 
     await page.screenshot({ path: join(directory, 'terminal.png') });
 
     await page.reload();
     await waitForWorkbench(page);
-    await page.locator(`[data-session-id="${sessionId}"]`).click();
+    // With no user facts the workspace's saved blank is reached through New Session.
+    await page.locator('[data-action="new-session"]').click();
+    await page.locator(`[data-session-id="${sessionId}"][aria-current="page"]`).waitFor();
     await chooseConversationAction(page, 'button[data-dock-tab="terminal"]');
     assert.equal(await tab.getAttribute('data-terminal-tab'), identity);
     await rendered('isolated-pty-ok');
@@ -263,7 +268,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     await closeTerminal.click();
     await closeTerminal.waitFor({state:"detached"});
 
-    assert.equal(service.provider.requests.length, setupRequests, 'terminal operation must not invoke the model');
+    assert.equal(service.provider.requests.length, 0, 'terminal operation must not invoke the model');
     assert.deepEqual(await page.evaluate(() => window.terminalStyleViolations), [], 'terminal blocked by product CSP');
     await disconnectBrowser(page);
     assert.deepEqual(errors, []);

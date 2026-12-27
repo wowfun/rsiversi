@@ -1042,10 +1042,11 @@ const fn ingress_sandbox_permitted(
 ) -> bool {
     use rsi_sandbox::SandboxMode;
     match (actual, max) {
-        (SandboxMode::DangerFullAccess, _) | (_, SandboxMode::DangerFullAccess) => false,
+        (SandboxMode::DangerFullAccess, _)
+        | (_, SandboxMode::DangerFullAccess)
+        | (SandboxMode::WorkspaceWrite, SandboxMode::ReadOnly) => false,
         (SandboxMode::ReadOnly, SandboxMode::ReadOnly | SandboxMode::WorkspaceWrite)
         | (SandboxMode::WorkspaceWrite, SandboxMode::WorkspaceWrite) => true,
-        (SandboxMode::WorkspaceWrite, SandboxMode::ReadOnly) => false,
     }
 }
 
@@ -1057,10 +1058,9 @@ impl rsi_session_protocol::SessionTurnIngress for LocalSessionService {
         policy: &rsi_session_protocol::IngressTurnPolicy,
         submission: rsi_session_protocol::IngressTurnSubmission,
     ) -> Result<MessageReceipt> {
-        if !matches!(origin, rsi_api_protocol::CallOrigin::Ingress(_)) || origin.is_revoked() {
-            return Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized));
-        }
-        if policy.allowed_workspaces.is_empty()
+        if !matches!(origin, rsi_api_protocol::CallOrigin::Ingress(_))
+            || origin.is_revoked()
+            || policy.allowed_workspaces.is_empty()
             || policy.max_sandbox == rsi_sandbox::SandboxMode::DangerFullAccess
         {
             return Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized));
@@ -1095,9 +1095,7 @@ impl rsi_session_protocol::SessionTurnIngress for LocalSessionService {
                     && std::fs::canonicalize(Path::new(allowed))
                         .ok()
                         .map(rsi_workspace_protocol::canonical_native_path)
-                        .and_then(|path| path.to_str().map(str::to_owned))
-                        .as_deref()
-                        == Some(record.coordinates.path())
+                        .is_some_and(|path| path.to_str() == Some(record.coordinates.path()))
             });
         if !workspace_allowed {
             return Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized));
@@ -1420,6 +1418,19 @@ impl LocalSessionHandle {
                 .is_ok_and(|candidate| candidate.as_ref() == &header)
         };
         self.finish_fresh(state, matching).await
+    }
+
+    async fn publish_fresh(&self, state: &mut HandleState) -> Result<Option<u64>> {
+        let HandleState::Fresh(draft) = state else {
+            return Ok(None);
+        };
+        let seq = self
+            .commands
+            .publish_baseline(draft.freeze())
+            .await
+            .map_err(map_turn_error)?;
+        self.finish_fresh(state, true).await?;
+        Ok(Some(seq))
     }
 
     async fn finish_fresh(&self, state: &mut HandleState, matching: bool) -> Result<()> {
@@ -2179,21 +2190,16 @@ impl SessionHandle for LocalSessionHandle {
         let _activity = self.begin_activity()?;
         let mut state = self.state.lock().await;
         let expected = expected_draft_revision.map(|revision| CommandRevision::Draft { revision });
-        let control_seq = if let HandleState::Fresh(draft) = &*state {
-            if let Some(expected) = expected
-                && draft.revision() != expected
-            {
-                return Err(SessionError::CommandRevisionConflict {
-                    expected,
-                    actual: draft.revision(),
-                });
-            }
-            let seq = self
-                .commands
-                .publish_baseline(draft.freeze())
-                .await
-                .map_err(map_turn_error)?;
-            self.finish_fresh(&mut state, true).await?;
+        if let HandleState::Fresh(draft) = &*state
+            && let Some(expected) = expected
+            && draft.revision() != expected
+        {
+            return Err(SessionError::CommandRevisionConflict {
+                expected,
+                actual: draft.revision(),
+            });
+        }
+        let control_seq = if let Some(seq) = self.publish_fresh(&mut state).await? {
             seq
         } else {
             state.header()?;
@@ -2293,14 +2299,7 @@ impl SessionHandle for LocalSessionHandle {
         let _activity = self.begin_activity()?;
         {
             let mut state = self.reconciled_state().await?;
-            if let HandleState::Fresh(draft) = &*state {
-                let _ = self
-                    .commands
-                    .publish_baseline(draft.freeze())
-                    .await
-                    .map_err(map_turn_error)?;
-                self.finish_fresh(&mut state, true).await?;
-            }
+            self.publish_fresh(&mut state).await?;
         }
         self.turns
             .append_plugin_records(self.session_id(), request)

@@ -1,5 +1,5 @@
 //! Session authorization and generation lifetime for independent terminal scopes.
-use super::{Arc, LocalSessionHandle, PathBuf, Result, SessionError, SessionId, StoreError};
+use super::{Arc, LocalSessionHandle, PathBuf, Result, SessionError, SessionHeader, SessionId};
 use rsi_pty_protocol::{PtyProvider, PtyScope};
 use rsi_session_protocol::terminal::{Operation, PtyError, Reply, Request, ShellOption};
 mod agent;
@@ -327,10 +327,15 @@ impl LocalSessionHandle {
                 shell,
                 title,
             } => {
-                let (shell, launch, _) = self
-                    .prepare_terminal(terminals, size, shell.as_deref(), None)
-                    .await?;
                 let (terminals, identity) = binding(key);
+                let (shell, launch, _) = self
+                    .prepare_terminal(
+                        &terminals,
+                        size,
+                        shell.as_deref(),
+                        TerminalCaller::Manual(&identity),
+                    )
+                    .await?;
                 settle_keyed(guards, async move {
                     terminals
                         .create_keyed(identity, size, shell, title, launch, None)
@@ -391,6 +396,11 @@ async fn settle_keyed<T: Send + 'static>(
         .map_err(|_| PtyError::OutcomeUnknown)?
 }
 
+enum TerminalCaller<'a> {
+    Manual(&'a creation::Identity),
+    Agent(rsi_sandbox::SandboxMode),
+}
+
 enum TerminalLaunch {
     Native(rsi_process::PtyProcessSpec),
     Execution(rsi_process::PtyProcessSpec<rsi_execution::PreparedProcess>),
@@ -401,29 +411,16 @@ impl LocalSessionHandle {
         terminals: &Terminals,
         size: rsi_pty_protocol::Size,
         requested_shell: Option<&str>,
-        agent: Option<rsi_sandbox::SandboxMode>,
+        caller: TerminalCaller<'_>,
     ) -> Result<(String, TerminalLaunch, rsi_execution::ExecutionCoordinates)> {
         let header = self.header_snapshot().await?;
-        let persisted = self
-            .store
-            .header(&self.session_id)
-            .await
-            .map_err(|error| match error {
-                StoreError::NotFound(_) => {
-                    unavailable("persist this Session before opening a terminal")
-                }
-                error => SessionError::Backend(error.to_string()),
-            })?;
-        if persisted != *header {
-            return Err(unavailable("Session Header is no longer current"));
-        }
         let lease = self.execution_lease()?;
         let coordinates = self.validate_workspace(&header, lease.as_ref()).await?;
         let workspace = PathBuf::from(coordinates.path());
         let local = lease.as_ref().is_none_or(|lease| {
             *lease.binding().location() == rsi_execution::ExecutionLocation::Local
         });
-        let mode = if let Some(requested) = agent {
+        let mode = if let TerminalCaller::Agent(requested) = caller {
             let ceiling = self.agent_ceiling(requested, &header).await?;
             let mode = terminal_mode(local, ceiling)?;
             agent::check_sandbox(mode, ceiling)?;
@@ -442,7 +439,7 @@ impl LocalSessionHandle {
             cwd: workspace.clone(),
             workspace,
         };
-        if let Some(lease) = lease {
+        let launch = if let Some(lease) = lease {
             let program = if local {
                 lease
                     .resolve_local_program(rsi_execution::ResolvedProgram {
@@ -460,15 +457,11 @@ impl LocalSessionHandle {
                 .map_err(|_| {
                     unavailable("the target sandbox cannot provide a controlling terminal")
                 })?;
-            Ok((
-                shell_id,
-                TerminalLaunch::Execution(rsi_process::PtyProcessSpec {
-                    process,
-                    size: size.native(),
-                    termination_grace_ms: 250,
-                }),
-                coordinates,
-            ))
+            TerminalLaunch::Execution(rsi_process::PtyProcessSpec {
+                process,
+                size: size.native(),
+                termination_grace_ms: 250,
+            })
         } else {
             let process = terminals
                 .sandbox
@@ -477,19 +470,47 @@ impl LocalSessionHandle {
                 .map_err(|_| {
                     unavailable("the frozen sandbox cannot provide a controlling terminal")
                 })?;
-            Ok((
-                shell_id,
-                TerminalLaunch::Native(rsi_process::PtyProcessSpec {
-                    process: rsi_process::NativeLaunch {
-                        plan: process,
-                        environment,
-                    },
-                    size: size.native(),
-                    termination_grace_ms: 250,
-                }),
-                coordinates,
-            ))
+            TerminalLaunch::Native(rsi_process::PtyProcessSpec {
+                process: rsi_process::NativeLaunch {
+                    plan: process,
+                    environment,
+                },
+                size: size.native(),
+                termination_grace_ms: 250,
+            })
+        };
+        self.authorize_terminal(&header, terminals, caller).await?;
+        Ok((shell_id, launch, coordinates))
+    }
+
+    async fn authorize_terminal(
+        &self,
+        header: &Arc<SessionHeader>,
+        terminals: &Terminals,
+        caller: TerminalCaller<'_>,
+    ) -> Result<()> {
+        if let TerminalCaller::Manual(identity) = caller
+            && !self.published.load(Ordering::Acquire)
+        {
+            let mut state = self.state.lock().await;
+            if state.header()? != header {
+                return Err(unavailable("Session Header is no longer current"));
+            }
+            // A closed tab must not publish an otherwise unused draft.
+            terminals.running()?.key_is_new(identity)?;
+            if self.publish_fresh(&mut state).await?.is_some() {
+                return Ok(());
+            }
         }
+        let persisted = self
+            .store
+            .header(&self.session_id)
+            .await
+            .map_err(super::map_store_error)?;
+        if &persisted != header.as_ref() {
+            return Err(unavailable("Session Header is no longer current"));
+        }
+        Ok(())
     }
 }
 struct ManualShell {

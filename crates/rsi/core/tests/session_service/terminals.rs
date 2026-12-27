@@ -37,60 +37,40 @@ fn read_from_start(attachment: &Attachment) -> Request {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires native Linux Bubblewrap namespaces and a controlling PTY"]
 #[allow(clippy::too_many_lines)] // One lifecycle proves the exact public API and retained IDs across restart.
-async fn uds_terminals_require_persistence_isolate_sessions_keep_facts_unchanged_and_retire() {
+async fn uds_terminals_publish_a_blank_session_keep_facts_unchanged_and_retire() {
     let (endpoint, provider) = provider().await;
     let fixture = fixture(&endpoint);
     let daemon = DaemonFixture::new(&fixture).await;
     let handle = create(&daemon, &fixture, "terminal-session").await;
-    let request = Request::Create {
-        key: "public-api-shell".into(),
-        size: Size {
-            rows: 24,
-            columns: 80,
-        },
-        shell: None,
-        title: None,
-    };
-    assert!(matches!(
-        handle.terminal(request.clone()).await,
-        Err(SessionError::Terminal(PtyError::Unavailable(_)))
-    ));
-    run_message_to_terminal(&handle, "publish-terminal").await;
-    let before = handle.history_before(None, 128).await.unwrap().durable_seq;
     let size = Size {
         rows: 24,
         columns: 80,
     };
-    for key in ["close-before-create", "racing-close"] {
-        let create = Request::Create {
-            key: key.into(),
-            size,
-            shell: None,
-            title: None,
-        };
-        let close = Request::CloseKey { key: key.into() };
-        if key == "racing-close" {
-            let (_, closed) = tokio::join!(
-                handle.terminal(create.clone()),
-                handle.terminal(close.clone())
-            );
-            assert_eq!(closed.unwrap(), Reply::Done);
-        }
-        assert_eq!(handle.terminal(close).await.unwrap(), Reply::Done);
-        assert!(matches!(
-            handle.terminal(create).await,
-            Err(SessionError::TerminalKeyRetired)
-        ));
-        assert_eq!(
-            handle
-                .terminal(Request::Operate {
-                    operation: Operation::List
-                })
-                .await
-                .unwrap(),
-            Reply::List(vec![])
-        );
-    }
+    let open = |key: &str, shell| Request::Create {
+        key: key.into(),
+        size,
+        shell,
+        title: None,
+    };
+    let draft = handle.draft_snapshot().await.unwrap();
+    assert!(matches!(
+        handle
+            .terminal(open("unknown", Some("missing-shell".into())))
+            .await,
+        Err(SessionError::Terminal(PtyError::Invalid(_)))
+    ));
+    handle
+        .terminal(Request::CloseKey {
+            key: "preclosed".into(),
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        handle.terminal(open("preclosed", None)).await,
+        Err(SessionError::TerminalKeyRetired)
+    ));
+    assert_eq!(handle.draft_snapshot().await.unwrap(), draft);
+    let request = open("public-api-shell", None);
     let (first, retry) = tokio::join!(
         handle.terminal(request.clone()),
         handle.terminal(request.clone())
@@ -99,13 +79,13 @@ async fn uds_terminals_require_persistence_isolate_sessions_keep_facts_unchanged
     let Reply::Attached(writer) = first.unwrap() else {
         panic!()
     };
-    let Request::Create { key, size, .. } = request.clone() else {
-        unreachable!()
-    };
+    let history = handle.history_before(None, 128).await.unwrap();
+    assert!(history.facts.is_empty());
+    let before = history.durable_seq;
     assert!(matches!(
         handle
             .terminal(Request::Create {
-                key,
+                key: "public-api-shell".into(),
                 size: Size {
                     columns: size.columns + 1,
                     ..size
@@ -273,13 +253,30 @@ async fn uds_terminals_require_persistence_isolate_sessions_keep_facts_unchanged
         resumed.terminal(request).await,
         Err(SessionError::TerminalKeyRetired)
     ));
+    let close = Request::CloseKey {
+        key: "racing-close".into(),
+    };
+    let (_, closed) = tokio::join!(
+        resumed.terminal(open("racing-close", None)),
+        resumed.terminal(close.clone())
+    );
+    assert_eq!(closed.unwrap(), Reply::Done);
+    assert_eq!(resumed.terminal(close).await.unwrap(), Reply::Done);
+    assert!(matches!(
+        resumed.terminal(open("racing-close", None)).await,
+        Err(SessionError::TerminalKeyRetired)
+    ));
+    assert_eq!(
+        resumed
+            .terminal(Request::Operate {
+                operation: Operation::List
+            })
+            .await
+            .unwrap(),
+        Reply::List(vec![])
+    );
     let Reply::Attached(retired) = resumed
-        .terminal(Request::Create {
-            key: "replacement-shell".into(),
-            size,
-            shell: None,
-            title: None,
-        })
+        .terminal(open("replacement-shell", None))
         .await
         .unwrap()
     else {

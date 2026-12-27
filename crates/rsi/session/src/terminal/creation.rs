@@ -59,6 +59,14 @@ impl super::Registry {
             .take_while(move |((id, _, _), _)| id == session)
     }
 
+    pub(super) fn key_is_new(&self, identity: &Identity) -> Result<bool> {
+        let prior = self.creations.get(identity);
+        if prior.is_some_and(Receipt::retired) {
+            return Err(SessionError::TerminalKeyRetired);
+        }
+        Ok(prior.is_none())
+    }
+
     fn reserve_creation(
         &mut self,
         identity: &Identity,
@@ -101,9 +109,7 @@ impl super::Registry {
         })
     }
     fn insert_creation(&mut self, identity: Identity, receipt: Receipt) -> Result<()> {
-        if self.creations.len() >= 8192
-            && !self.creations.contains_key(&identity)
-        {
+        if self.creations.len() >= 8192 && !self.creations.contains_key(&identity) {
             return Err(PtyError::Capacity.into());
         }
         self.creations.insert(identity, receipt);
@@ -198,11 +204,7 @@ impl Terminals {
     ) -> Result<Reply> {
         let scope = {
             let mut state = self.running()?;
-            let prior = state.creations.get(&identity);
-            if prior.is_some_and(Receipt::retired) {
-                return Err(SessionError::TerminalKeyRetired);
-            }
-            let new_key = prior.is_none();
+            let new_key = state.key_is_new(&identity)?;
             self.scope_locked(&mut state, &identity.0, new_key)?
                 .ok_or(SessionError::TerminalKeyRetired)?
         };

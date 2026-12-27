@@ -699,12 +699,15 @@ A retained view can wait for a creation binding to disappear without
 acquiring a writer or an output follower. Native close and generation
 retirement wake waiters.
 
-A persisted Session creates local Windows terminals (PowerShell, `pwsh`, `cmd`,
+The first manual `Request::Create` on a fresh Session publishes its baseline
+before shell launch. This does not start a Turn. Merely viewing the catalog or
+requesting an unavailable shell leaves the draft unpublished.
+The Session creates local Windows terminals (PowerShell, `pwsh`, `cmd`,
 or Git Bash when installed) with current-user permissions, separately from Agent
 sandbox settings. Actual terminal permissions are returned in status and catalog
 metadata. Local Linux/Unix terminals (Bash default plus installed `zsh`, `fish`,
 or `sh`) and SSH Bash terminals require the frozen ReadOnly or WorkspaceWrite
-Bubblewrap policy and canonical workspace. Drafts, unsupported
+Bubblewrap policy and canonical workspace. Unsupported
 platforms/backends and unrestricted Bash return TerminalUnavailable.
 The product discovers and authorizes the finite shell catalog and terminal
 policy; `Request::Create` may select an optional verified `shell` ID or exact

@@ -422,8 +422,12 @@ availability polling do not copy the frozen pricing table; an owned Header is
 materialized only for the public Header response.
 
 Live terminals are retained by one registry owned by the Session service
-generation. Creation checks the persisted Header and freezes its authorization;
-ordinary manual input, output and resize use the typed live scope without Store
+generation. Creation freezes authorization against a durable Header. On a fresh
+Session, the first valid manual launch publishes the selected baseline and its
+held inputs after preparing the shell plan, before starting the PTY. It creates
+no Turn. A failed native spawn leaves that baseline available for a retry.
+Existing Sessions and Agent launches must match their saved Header.
+Ordinary manual input, output and resize use the typed live scope without Store
 reads or Header fingerprints. Creation revalidates its canonical workspace and requests a
 PTY plan for the selected program. Local Unix shells receive fixed PATH,
 workspace HOME, SHELL, TERM, LANG and disabled HISTFILE. SSH shells receive

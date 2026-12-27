@@ -113,7 +113,12 @@ impl LocalSessionHandle {
         }
         let title = Some(title);
         let (shell, launch, coordinates) = self
-            .prepare_terminal(&terminals, size, shell.as_deref(), Some(sandbox))
+            .prepare_terminal(
+                &terminals,
+                size,
+                shell.as_deref(),
+                super::TerminalCaller::Agent(sandbox),
+            )
             .await?;
         let identity = (
             self.session_id.clone(),
@@ -205,9 +210,9 @@ impl Terminals {
                 continue;
             };
             if device.as_ref() != principal
-                || !agent
+                || agent
                     .upgrade()
-                    .is_some_and(|authority| authority.active().is_ok())
+                    .is_none_or(|authority| authority.active().is_err())
                 || entry.scope.phase(&attachment.terminal.id)? != Some(Phase::Running)
             {
                 continue;

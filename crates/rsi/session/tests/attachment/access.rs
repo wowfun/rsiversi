@@ -580,7 +580,10 @@ async fn ssh_draft_requires_current_use_without_resolving_connection_or_local_pa
         store.clone(),
         rsi_agent_context::ContextBudget::default(),
         Arc::new(AvailableComposition),
-        Arc::new(RemoteWorkspace(coordinates.clone(), Default::default())),
+        Arc::new(RemoteWorkspace(
+            coordinates.clone(),
+            std::sync::RwLock::default(),
+        )),
         Arc::new(TextSettings),
         Arc::new(UnavailableLanguage),
         Arc::new(UnavailableImage),
@@ -1192,7 +1195,10 @@ async fn turn_roots_follow_the_initial_registration_only_on_next_turn_and_exact_
     let location = remote("a");
     let coordinates =
         rsi_execution::ExecutionCoordinates::new(location.clone(), "/work/main").unwrap();
-    let registry = Arc::new(RemoteWorkspace(coordinates.clone(), Default::default()));
+    let registry = Arc::new(RemoteWorkspace(
+        coordinates.clone(),
+        std::sync::RwLock::default(),
+    ));
     let service = LocalSessionService::new(
         rsi_meta::Execution::native(tokio::runtime::Handle::current()),
         Arc::new(UnavailableCommands),
