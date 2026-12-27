@@ -218,7 +218,8 @@ no source exceptions, including file names, notices and Source Maps.
 local additions and current edits) to a temporary tree without local state,
 reference checkouts or installed dependencies. It checks the architecture
 there, installs Web dependencies from the lockfile and builds the Web
-package, CLI and Desktop with the full edition. It also checks the built
+package, CLI and Desktop with the full edition. The throwaway build omits
+Rust incremental data and debug symbols. It also checks the built
 assets and exercises negative controls for a forbidden source token and a
 compile-time read from an absent reference. It leaves the checkout and Git
 index alone.

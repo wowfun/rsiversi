@@ -36,6 +36,8 @@ pub fn run(root: &Path) -> Result<(), String> {
     checked(
         Command::new("cargo")
             .current_dir(&tree)
+            .env("CARGO_INCREMENTAL", "0")
+            .env("CARGO_PROFILE_DEV_DEBUG", "0")
             .args([
                 "build",
                 "--locked",
