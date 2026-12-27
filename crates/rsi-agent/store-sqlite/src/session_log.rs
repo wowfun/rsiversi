@@ -612,7 +612,14 @@ const SEGMENT_CACHE_CAPACITY: usize = 8;
 
 type FrameCache<T> = std::sync::OnceLock<rsi_counters::Mutex<T>>;
 type EncoderPool = [FrameCache<Option<zstd::bulk::Compressor<'static>>>; 1];
-type DecoderPool = [FrameCache<Option<zstd::bulk::Decompressor<'static>>>; 2];
+type Decoder = zstd::bulk::Decompressor<'static>;
+type DecoderPool = [FrameCache<Option<Decoder>>; 2];
+
+#[derive(Default)]
+struct ScanDecoders {
+    plain: Option<Decoder>,
+    dictionary: Option<Decoder>,
+}
 type SegmentCache = hashlink::LruCache<(PathBuf, u64, u32), Arc<[u8]>>;
 
 static PLAIN_COMPRESSORS: EncoderPool = [FrameCache::new()];
@@ -673,12 +680,20 @@ fn with_codec<T>(
                 Err(TryLockError::WouldBlock) => None,
                 Err(TryLockError::Poisoned(error)) => Some(error.into_inner()),
             });
+    run_codec(slot.as_deref_mut(), create, run)
+}
+
+fn run_codec<T>(
+    mut slot: Option<&mut Option<T>>,
+    create: impl FnOnce() -> Result<T>,
+    run: impl FnOnce(&mut T) -> Result<()>,
+) -> Result<()> {
     let mut codec = match slot.as_deref_mut().and_then(Option::take) {
         Some(codec) => codec,
         None => create()?,
     };
     run(&mut codec)?;
-    if let Some(mut slot) = slot {
+    if let Some(slot) = slot {
         *slot = Some(codec);
     }
     Ok(())
@@ -742,6 +757,15 @@ pub(super) fn decompress_frame(frame: &[u8], expected_len: usize) -> Result<Vec<
 }
 
 fn decode_frame(frame: &[u8], expected_len: usize, append_len: usize) -> Result<Vec<u8>> {
+    decode_frame_with(frame, expected_len, append_len, None)
+}
+
+fn decode_frame_with(
+    frame: &[u8],
+    expected_len: usize,
+    append_len: usize,
+    scan: Option<&mut ScanDecoders>,
+) -> Result<Vec<u8>> {
     if rsi_counters::observe!(Budgets, expected_len > MAXIMUM_SEGMENT_RAW_BYTES)
         || rsi_counters::observe!(Budgets, frame.len() > max_zstd_frame_bytes(expected_len))
     {
@@ -750,37 +774,44 @@ fn decode_frame(frame: &[u8], expected_len: usize, append_len: usize) -> Result<
         ));
     }
     let plain = expected_len < SESSION_LOG_DICT_MIN_RAW_BYTES;
-    let pool = if plain {
-        &PLAIN_DECOMPRESSORS
-    } else {
-        &DICT_DECOMPRESSORS
-    };
     let mut raw = Vec::new();
     raw.try_reserve_exact(expected_len + append_len)
         .map_err(|error| StoreError::Io(format!("allocating session frame: {error}")))?;
     let error = |e| StoreError::Corrupt(format!("invalid Zstandard session frame: {e}"));
-    with_codec(
-        pool,
-        || {
-            if plain {
-                zstd::bulk::Decompressor::new()
-            } else {
-                zstd::bulk::Decompressor::with_prepared_dictionary(decoder_dict())
-            }
-            .map_err(error)
-        },
-        |decoder| {
-            rsi_counters::observe!(Encoding);
-            decoder
-                .decompress_to_buffer(frame, &mut raw)
-                .map(|_| ())
-                .map_err(error)
-        },
-    )?;
-    if rsi_counters::observe!(Verification, raw.len() != expected_len) {
-        return Err(StoreError::Corrupt(
-            "Zstandard session frame decoded length differs from metadata".into(),
-        ));
+    let create = || {
+        if plain {
+            Decoder::new()
+        } else {
+            Decoder::with_prepared_dictionary(decoder_dict())
+        }
+        .map_err(error)
+    };
+    let decode = |decoder: &mut Decoder| {
+        rsi_counters::observe!(Encoding);
+        let written = decoder
+            .decompress_to_buffer(frame, &mut raw)
+            .map_err(error)?;
+        if rsi_counters::observe!(Verification, written != expected_len) {
+            return Err(StoreError::Corrupt(
+                "Zstandard session frame decoded length differs from metadata".into(),
+            ));
+        }
+        Ok(())
+    };
+    if let Some(scan) = scan {
+        let slot = if plain {
+            &mut scan.plain
+        } else {
+            &mut scan.dictionary
+        };
+        run_codec(Some(slot), create, decode)?;
+    } else {
+        let pool = if plain {
+            &PLAIN_DECOMPRESSORS
+        } else {
+            &DICT_DECOMPRESSORS
+        };
+        with_codec(pool, create, decode)?;
     }
     Ok(raw)
 }
@@ -854,7 +885,12 @@ pub(super) fn append_log_index(blob: &mut Vec<u8>, json: &[u8]) -> Result<()> {
     append_index_frame(blob, header, json)
 }
 
+#[cfg(test)]
 pub(super) fn decode_session_index(blob: &[u8]) -> Result<Arc<SessionIndex>> {
+    read_session_index(blob, None)
+}
+
+fn read_session_index(blob: &[u8], scan: Option<&mut ScanDecoders>) -> Result<Arc<SessionIndex>> {
     if blob.is_empty() {
         return Ok(Arc::default());
     }
@@ -866,10 +902,13 @@ pub(super) fn decode_session_index(blob: &[u8]) -> Result<Arc<SessionIndex>> {
             "session_index blob size out of bounds".into(),
         ));
     }
-    let cache = INDEX_CACHE
-        .get_or_init(|| rsi_counters::Mutex::new(hashlink::LruCache::new(INDEX_CACHE_CAPACITY)));
-    let cacheable = rsi_counters::observe!(Budgets, blob.len() <= 64 * 1024);
-    if cacheable
+    let cache =
+        (scan.is_none() && rsi_counters::observe!(Budgets, blob.len() <= 64 * 1024)).then(|| {
+            INDEX_CACHE.get_or_init(|| {
+                rsi_counters::Mutex::new(hashlink::LruCache::new(INDEX_CACHE_CAPACITY))
+            })
+        });
+    if let Some(cache) = cache
         && let Ok(mut guard) = cache.lock()
         && let Some(hit) = guard.get(blob)
     {
@@ -881,7 +920,7 @@ pub(super) fn decode_session_index(blob: &[u8]) -> Result<Arc<SessionIndex>> {
             "session_index uncompressed length out of bounds".into(),
         ));
     }
-    let decoded = decompress_frame(&blob[4..], raw_len)?;
+    let decoded = decode_frame_with(&blob[4..], raw_len, 0, scan)?;
     rsi_counters::observe!(Serialization);
     rsi_counters::observe!(Verification);
     let index: SessionIndex = serde_json::from_slice(&decoded)
@@ -892,7 +931,7 @@ pub(super) fn decode_session_index(blob: &[u8]) -> Result<Arc<SessionIndex>> {
         ));
     }
     let index = Arc::new(index);
-    if cacheable {
+    if let Some(cache) = cache {
         let key = blob.into();
         if let Ok(mut guard) = cache.lock() {
             guard.insert(key, Arc::clone(&index));
@@ -1597,15 +1636,32 @@ pub(super) fn query_session_log_state(
     active: Option<ActiveTail>,
     check_head: impl FnOnce(u64, u64) -> Result<()>,
 ) -> Result<Option<SessionLogState>> {
+    let mut statement = prepare_state_query(connection, require_live)?;
+    read_state_row(&mut statement, session_id, active, check_head, None)
+}
+
+fn prepare_state_query(
+    connection: &Connection,
+    require_live: bool,
+) -> Result<rusqlite::CachedStatement<'_>> {
     const SQL: &str = "SELECT CASE WHEN octet_length(meta_json) <= ?2 THEN meta_json END,
             CASE WHEN octet_length(log_blob) <= ?3 THEN log_blob END
         FROM sessions WHERE session_id = ?1";
     static LIVE_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         format!("{SQL} AND NOT EXISTS (SELECT 1 FROM store_records WHERE record_key = 'st:' || ?1)")
     });
-    let mut statement = connection
+    connection
         .prepare_cached(if require_live { &LIVE_SQL } else { SQL })
-        .map_err(sql_error)?;
+        .map_err(sql_error)
+}
+
+fn read_state_row(
+    statement: &mut rusqlite::Statement<'_>,
+    session_id: &SessionId,
+    active: Option<ActiveTail>,
+    check_head: impl FnOnce(u64, u64) -> Result<()>,
+    scan: Option<&mut ScanDecoders>,
+) -> Result<Option<SessionLogState>> {
     let mut rows = statement
         .query(params![
             session_id.as_str(),
@@ -1636,7 +1692,7 @@ pub(super) fn query_session_log_state(
         _ => return Err(StoreError::Corrupt("sessions.log_blob is not BLOB".into())),
     };
     let (tail_slice, index_slice) = super::catalog_records::decode_log_blob(log_blob)?;
-    let index = decode_session_index(index_slice)?;
+    let index = read_session_index(index_slice, scan)?;
     validate_tail_meta(&index.tail, tail_slice)?;
     let tail_frame = tail_slice.map(|frame| match active {
         Some(tail) if tail.session_id == *session_id && tail.buffers.log == log_blob => {
@@ -2232,16 +2288,66 @@ pub(super) fn seal_all_open_tails_with_limit(
     Ok(total_sealed)
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct FactReader<'a> {
+    root: &'a Path,
+    pub(super) connection: &'a Connection,
+    scan: Option<HistoryScan<'a>>,
+}
+
+struct HistoryScan<'a> {
+    statement: rusqlite::CachedStatement<'a>,
+    decoders: ScanDecoders,
+}
+
+impl<'a> FactReader<'a> {
+    pub(super) fn new(root: &'a Path, connection: &'a Connection) -> Self {
+        Self {
+            root,
+            connection,
+            scan: None,
+        }
+    }
+
+    pub(super) fn history(
+        root: &'a Path,
+        connection: &'a Connection,
+        count: usize,
+    ) -> Result<Self> {
+        let mut reader = Self::new(root, connection);
+        if count > 1 {
+            reader.scan = Some(HistoryScan {
+                statement: prepare_state_query(connection, true)?,
+                decoders: ScanDecoders::default(),
+            });
+        }
+        Ok(reader)
+    }
+
+    pub(super) fn load_live(&mut self, id: &SessionId) -> Result<SessionLogState> {
+        let Some(scan) = self.scan.as_mut() else {
+            return load_live_session_log_state(self.connection, id);
+        };
+        read_state_row(
+            &mut scan.statement,
+            id,
+            None,
+            |_, _| Ok(()),
+            Some(&mut scan.decoders),
+        )?
+        .ok_or_else(|| StoreError::NotFound(id.to_string()))
+    }
+}
+
 fn read_decompressed_segment<'a>(
-    root: &Path,
-    connection: &Connection,
+    reader: &mut FactReader<'_>,
     session_id: &SessionId,
     state: &'a SessionLogState,
     cache: &mut PagedIndexCache,
     source: SegmentSource,
     log_file: &mut Option<(File, u64)>,
 ) -> Result<Cow<'a, [u8]>> {
+    let root = reader.root;
+    let connection = reader.connection;
     match source {
         SegmentSource::Tail => {
             let frame = state
@@ -2249,9 +2355,13 @@ fn read_decompressed_segment<'a>(
                 .as_ref()
                 .ok_or_else(|| StoreError::Corrupt("missing session tail_frame blob".into()))?;
             match frame {
-                TailFrame::Stored(bytes) => {
-                    decompress_frame(bytes, state.index.tail.raw_len as usize).map(Cow::Owned)
-                }
+                TailFrame::Stored(bytes) => decode_frame_with(
+                    bytes,
+                    state.index.tail.raw_len as usize,
+                    0,
+                    reader.scan.as_mut().map(|scan| &mut scan.decoders),
+                )
+                .map(Cow::Owned),
                 TailFrame::Active(tail) => Ok(Cow::Borrowed(&tail.buffers.raw)),
             }
         }
@@ -2713,8 +2823,7 @@ struct FactFrames {
 impl FactFrames {
     fn take(
         &mut self,
-        root: &Path,
-        connection: &Connection,
+        reader: &mut FactReader<'_>,
         session_id: &SessionId,
         state: &SessionLogState,
         cache: &mut PagedIndexCache,
@@ -2723,15 +2832,8 @@ impl FactFrames {
         if let Some(frame) = self.cached.remove(&source) {
             return Ok(frame);
         }
-        let raw = read_decompressed_segment(
-            root,
-            connection,
-            session_id,
-            state,
-            cache,
-            source,
-            &mut self.file,
-        )?;
+        let raw =
+            read_decompressed_segment(reader, session_id, state, cache, source, &mut self.file)?;
         Ok((raw.into_owned(), FrameControls::default()))
     }
 }
@@ -2747,8 +2849,7 @@ pub(super) fn read_facts_admitted(
     seqs: &[u64],
 ) -> Result<Vec<SessionFact>> {
     read_facts_admitted_mode(
-        root,
-        connection,
+        &mut FactReader::new(root, connection),
         session_id,
         state,
         cache,
@@ -2768,8 +2869,7 @@ pub(super) fn read_conversation_facts_admitted(
     seqs: &[u64],
 ) -> Result<Vec<SessionFact>> {
     read_facts_admitted_mode(
-        root,
-        connection,
+        &mut FactReader::new(root, connection),
         session_id,
         state,
         cache,
@@ -2779,14 +2879,14 @@ pub(super) fn read_conversation_facts_admitted(
 }
 
 pub(super) fn read_facts_admitted_mode(
-    root: &Path,
-    connection: &Connection,
+    reader: &mut FactReader<'_>,
     session_id: &SessionId,
     state: &SessionLogState,
     cache: &mut PagedIndexCache,
     seqs: &[u64],
     mode: FactReadMode,
 ) -> Result<Vec<SessionFact>> {
+    let connection = reader.connection;
     let mut frames = FactFrames::default();
     if seqs.is_empty() {
         return Ok(Vec::new());
@@ -2819,8 +2919,7 @@ pub(super) fn read_facts_admitted_mode(
     needed_acceptances.sort_unstable_by_key(|&(source, _)| source);
     for group in needed_acceptances.chunk_by(|a, b| a.0 == b.0) {
         let source = group[0].0;
-        let (raw, mut controls) =
-            frames.take(root, connection, session_id, state, cache, source)?;
+        let (raw, mut controls) = frames.take(reader, session_id, state, cache, source)?;
         for &(_, seq) in group {
             let text = controls.acceptance(&raw, seq)?;
             claims.insert(seq, decode_claim(text)?);
@@ -2839,8 +2938,7 @@ pub(super) fn read_facts_admitted_mode(
         seqs.len() / 2
     });
     for group in positions.chunk_by(|a, b| a.source == b.source) {
-        let (raw, mut controls) =
-            frames.take(root, connection, session_id, state, cache, group[0].source)?;
+        let (raw, mut controls) = frames.take(reader, session_id, state, cache, group[0].source)?;
         let mut wanted = group.iter().peekable();
         iter_frame_records(&raw, |_, end, record| {
             if record.fact_watermark.is_some() {
@@ -2991,8 +3089,7 @@ impl<'a> ControlReader<'a> {
         source: SegmentSource,
     ) -> Result<Cow<'s, [u8]>> {
         let raw = read_decompressed_segment(
-            self.root,
-            self.connection,
+            &mut FactReader::new(self.root, self.connection),
             self.session_id,
             state,
             &mut self.pages,
@@ -3108,8 +3205,7 @@ pub(super) fn stream_merged_controls(
             continue;
         }
         let raw = read_decompressed_segment(
-            root,
-            connection,
+            &mut FactReader::new(root, connection),
             session_id,
             state,
             &mut cache,
@@ -3176,7 +3272,12 @@ impl ControlSegmentLru {
             self.entries.push_back(item);
         } else {
             let raw = read_decompressed_segment(
-                root, connection, session_id, state, cache, source, log_file,
+                &mut FactReader::new(root, connection),
+                session_id,
+                state,
+                cache,
+                source,
+                log_file,
             )?;
             let controls = FrameControls::scan(&raw)?;
             let len = raw.len() + controls.allocated_bytes();
@@ -3227,8 +3328,7 @@ pub(super) fn stream_merged_facts(
             continue;
         }
         let raw = read_decompressed_segment(
-            root,
-            connection,
+            &mut FactReader::new(root, connection),
             session_id,
             state,
             &mut cache,
@@ -3810,6 +3910,36 @@ mod frame_tests {
             assert_eq!(tail.prefix_end, expected);
             append_log_index(&mut tail.log, b"{}").unwrap();
         }
+    }
+
+    #[test]
+    fn a_damaged_frame_does_not_poison_the_next_scan_row() {
+        let mut scan = ScanDecoders::default();
+        for size in [128, SESSION_LOG_DICT_MIN_RAW_BYTES] {
+            let raw = vec![b'x'; size];
+            let frame = compress_frame(&raw).unwrap();
+            assert_eq!(
+                decode_frame_with(&frame, size, 0, Some(&mut scan)).unwrap(),
+                raw
+            );
+            let mut damaged = frame.clone();
+            *damaged.last_mut().unwrap() ^= 1;
+            assert!(matches!(
+                decode_frame_with(&damaged, size, 0, Some(&mut scan)),
+                Err(StoreError::Corrupt(_))
+            ));
+            let failed = if size < SESSION_LOG_DICT_MIN_RAW_BYTES {
+                &scan.plain
+            } else {
+                &scan.dictionary
+            };
+            assert!(failed.is_none());
+            assert_eq!(
+                decode_frame_with(&frame, size, 0, Some(&mut scan)).unwrap(),
+                raw
+            );
+        }
+        assert!(scan.plain.is_some() && scan.dictionary.is_some());
     }
 
     #[test]

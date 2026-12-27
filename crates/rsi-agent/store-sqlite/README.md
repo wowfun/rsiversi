@@ -280,6 +280,11 @@ blocks and sealed frames. Each tier retains at most one compressor and two
 decompressors across threads. A codec operation takes the first free slot
 without waiting and returns the codec there on success. If all slots are
 busy it uses a temporary codec. Idle reclamation skips active slots.
+A multi-Session history scan prepares its live-row query once. The scan
+reuses one decoder of each required kind for inline tails and hot indexes,
+discards a decoder after failure and drops both slots when the snapshot
+ends. These one-pass indexes bypass the shared 16-entry cache. Single
+Session reads retain the shared cache and decoder pools.
 The `SessionId` hex-digest cache holds at most 256 entries. Sealed log
 extensions and newly created checkpoints sync file data and newly created shard
 directory entries before their byte offsets or checkpoint generations commit in

@@ -138,8 +138,7 @@ pub(super) fn read(
             selected.reverse();
         }
         let page = session_log::read_facts_admitted_mode(
-            root,
-            tx,
+            &mut session_log::FactReader::new(root, tx),
             id,
             state,
             &mut cache,

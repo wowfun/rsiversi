@@ -1,12 +1,11 @@
 use super::session_index_pages::{PagedIndexCache, visit_fact_metas_forward};
 use super::session_log;
-use super::{Connection, Result, SessionId, SqliteStore, StoreError, sql_error};
+use super::{Result, SessionId, SqliteStore, StoreError, sql_error};
 use rsi_agent_store_protocol::{
     StoreFactOmission, StoreFactWindow, StoreHistoryWindow, validate_history_window_limits,
     validate_window_limits,
 };
 use std::ops::ControlFlow;
-use std::path::Path;
 use std::sync::Arc;
 
 fn blank_window(after_seq: u64) -> Result<StoreFactWindow> {
@@ -33,8 +32,7 @@ struct WindowRequest {
 }
 
 fn fact_window_in_tx(
-    root: &Path,
-    transaction: &Connection,
+    reader: &mut session_log::FactReader<'_>,
     session_id: &SessionId,
     request: &WindowRequest,
     mode: session_log::FactReadMode,
@@ -62,7 +60,7 @@ fn fact_window_in_tx(
     let mut admitted = Vec::new();
     if after_seq < durable_seq {
         visit_fact_metas_forward(
-            transaction,
+            reader.connection,
             session_id,
             &state.index,
             &mut cache,
@@ -90,13 +88,7 @@ fn fact_window_in_tx(
         )?;
     }
     window.facts = session_log::read_facts_admitted_mode(
-        root,
-        transaction,
-        session_id,
-        state,
-        &mut cache,
-        &admitted,
-        mode,
+        reader, session_id, state, &mut cache, &admitted, mode,
     )?;
     #[cfg(any(test, feature = "test-support"))]
     materializations.fetch_add(
@@ -125,8 +117,7 @@ impl SqliteStore {
         self.with_reader(move |connection| {
             let transaction = crate::read_snapshot(connection)?;
             let window = fact_window_in_tx(
-                &root,
-                &transaction,
+                &mut session_log::FactReader::new(&root, &transaction),
                 &session_id,
                 &WindowRequest {
                     after_seq,
@@ -189,17 +180,18 @@ impl SqliteStore {
                 }
             }
             let mut view = Some(blanks);
+            let mut reader =
+                session_log::FactReader::history(&owner.root, &transaction, requests.len())?;
             for ((session_id, after_seq), blank) in requests.into_iter().zip(&compact) {
                 if *blank {
                     results.push(blank_window(after_seq).map(Into::into));
                     continue;
                 }
-                let state = session_log::load_live_session_log_state(&transaction, &session_id);
+                let state = reader.load_live(&session_id);
                 view.take();
                 let entry = state.and_then(|state| {
                     fact_window_in_tx(
-                        &owner.root,
-                        &transaction,
+                        &mut reader,
                         &session_id,
                         &WindowRequest {
                             after_seq,
@@ -224,6 +216,7 @@ impl SqliteStore {
                     break;
                 }
             }
+            drop(reader);
             transaction.commit().map_err(sql_error)?;
             Ok(results)
         })

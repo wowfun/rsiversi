@@ -140,6 +140,49 @@ async fn matching_oversized_turn_indexes_fail_before_owned_materialization() {
     atomic_append_borrows_the_callers_prompt().await;
     cached_boundary_lookup_borrows_unrelated_turns().await;
     projected_keys_reuse_the_admitted_header().await;
+    #[cfg(feature = "parity-counters")]
+    history_page_locks_are_independent_of_its_row_count().await;
+}
+
+#[cfg(feature = "parity-counters")]
+async fn history_page_locks_are_independent_of_its_row_count() {
+    use rsi_counters::{Category::Locking, snapshot};
+
+    let root = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let mut requests = Vec::new();
+    for n in 0..32 {
+        let key = format!("scan-{n}");
+        let header = test_header(&key);
+        let id = header.session_id().clone();
+        store
+            .append(AppendBatch {
+                session_id: id.clone(),
+                expected_seq: 0,
+                header: Some(header),
+                facts: vec![text_fact(&key, "x".repeat(6144)).into()],
+            })
+            .await
+            .unwrap();
+        requests.push((id, 0));
+    }
+
+    let mut locks = Vec::new();
+    for rows in [2, 32] {
+        let selection = requests[..rows].to_vec();
+        snapshot(true);
+        let page = store
+            .read_history_fact_windows(selection, 1, MAXIMUM_REFERENCE_SCAN_BYTES)
+            .await
+            .unwrap();
+        locks.push(snapshot(true)[Locking as usize]);
+        assert_eq!(page.len(), rows);
+        for window in page {
+            assert_eq!(window.unwrap().facts.len(), 1);
+        }
+    }
+    eprintln!("history windows locks at 2 and 32 rows = {locks:?}");
+    assert_eq!(locks[0], locks[1]);
 }
 
 async fn projected_keys_reuse_the_admitted_header() {
@@ -223,19 +266,7 @@ async fn atomic_append_borrows_the_callers_prompt() {
     let store = SqliteStore::open(root.path()).unwrap();
     let header = test_header("atomic-prompt");
     let id = header.session_id().clone();
-    let fact = SessionFact::new(
-        1,
-        1,
-        SessionFactBody::TurnAccepted {
-            turn_id: TurnId::new("turn").unwrap(),
-            text: "x".repeat(PROMPT_BYTES),
-            model: None,
-            reasoning_effort: None,
-            sandbox: SandboxMode::WorkspaceWrite,
-            require_approval: false,
-        },
-    )
-    .unwrap();
+    let fact = text_fact("turn", "x".repeat(PROMPT_BYTES));
     let commit = AtomicAgentCommit {
         sessions: vec![AtomicSessionAppend {
             session_id: id.clone(),
@@ -286,13 +317,17 @@ fn test_header(session_id: &str) -> SessionHeader {
 }
 
 fn test_fact(turn: &str) -> SessionFact {
+    text_fact(turn, "hello".into())
+}
+
+fn text_fact(turn: &str, text: String) -> SessionFact {
     SessionFact::new(
         1,
         1,
         SessionFactBody::TurnAccepted {
             reasoning_effort: None,
             turn_id: TurnId::new(turn).unwrap(),
-            text: "hello".into(),
+            text,
             model: None,
             sandbox: SandboxMode::WorkspaceWrite,
             require_approval: false,
