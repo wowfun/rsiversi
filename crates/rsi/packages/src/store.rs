@@ -743,12 +743,15 @@ impl PackageStore {
     }
     fn acquire_selected(&self, name: &str, offered: Option<&[Interface]>) -> Result<PackageLease> {
         let _writer = self.root.lock("writer.lock", true)?;
-        let resolution = self.resolution_unlocked()?;
-        let selected = resolution
+        let digest = self.selected_digest_unlocked(name)?;
+        self.acquire_unlocked(name, &digest, offered)
+    }
+    fn selected_digest_unlocked(&self, name: &str) -> Result<String> {
+        self.resolution_unlocked()?
             .packages
-            .get(name)
-            .ok_or_else(|| invalid("package is not installed"))?;
-        self.acquire_unlocked(name, &selected.digest, offered)
+            .remove(name)
+            .map(|selected| selected.digest)
+            .ok_or_else(|| invalid("package is not installed"))
     }
     /// Pins an exact admitted generation, even after its name selects a newer one.
     pub fn acquire_exact(&self, name: &str, digest: &str) -> Result<PackageLease> {
@@ -804,6 +807,20 @@ impl PackageStore {
         active.insert(digest.to_owned(), Arc::downgrade(&lease));
         Ok(lease)
     }
+    /// Pins the currently selected closure under one lock before resolving the process.
+    pub fn selected_process_extension(
+        &self,
+        name: &str,
+        export: &str,
+        generation: &str,
+    ) -> Result<ResolvedProcessExtension> {
+        let package = {
+            let _writer = self.root.lock("writer.lock", true)?;
+            let digest = self.selected_digest_unlocked(name)?;
+            self.acquire_process_unlocked(name, &digest)?
+        };
+        self.resolve_extension(package, export, generation, ExportKind::ProcessExtension)
+    }
     /// Resolves only an exact leased generation, independent of current selections.
     pub fn process_extension(
         &self,
@@ -813,8 +830,7 @@ impl PackageStore {
         generation: &str,
     ) -> Result<ResolvedProcessExtension> {
         self.resolve_extension(
-            name,
-            digest,
+            self.acquire_for_process(name, digest)?,
             export,
             generation,
             ExportKind::ProcessExtension,
@@ -829,8 +845,7 @@ impl PackageStore {
         generation: &str,
     ) -> Result<ResolvedProcessExtension> {
         self.resolve_extension(
-            name,
-            digest,
+            self.acquire_for_process(name, digest)?,
             export,
             generation,
             ExportKind::PackageImporter,
@@ -838,13 +853,11 @@ impl PackageStore {
     }
     fn resolve_extension(
         &self,
-        name: &str,
-        digest: &str,
+        package: Arc<PackageLease>,
         export: &str,
         generation: &str,
         kind: ExportKind,
     ) -> Result<ResolvedProcessExtension> {
-        let package = self.acquire_for_process(name, digest)?;
         let (cwd, arguments) = self.resolve_process_unlocked(
             package.digest(),
             package.manifest(),
@@ -901,19 +914,21 @@ impl PackageStore {
         }
         let descriptor = crate::ProcessExtension::parse(&descriptor)?;
         let resolve = |location: &crate::PayloadPath, directory: bool| -> Result<PathBuf> {
+            let dependency_object;
             let (owner, owner_manifest) = if let Some(package) = &location.package {
                 let dependency = manifest
                     .dependencies
                     .iter()
                     .find(|dependency| &dependency.name == package)
                     .ok_or_else(|| invalid("process path is not a direct dependency"))?;
-                let (owner, owner_manifest) = self.read_object(&dependency.digest)?;
+                dependency_object = self.read_object(&dependency.digest)?;
+                let (owner, owner_manifest) = &dependency_object;
                 if owner_manifest.name != *package {
                     return Err(invalid("process dependency identity"));
                 }
                 (owner, owner_manifest)
             } else {
-                (self.read_object(digest)?.0, manifest.clone())
+                (&object, manifest)
             };
             owner_manifest
                 .exports
@@ -938,12 +953,12 @@ impl PackageStore {
         let cwd = resolve(&descriptor.cwd, true)?;
         let arguments = descriptor
             .arguments
-            .iter()
+            .into_iter()
             .map(|argument| {
                 Ok(match argument {
-                    crate::ProcessArgument::Literal { value } => value.clone(),
+                    crate::ProcessArgument::Literal { value } => value,
                     crate::ProcessArgument::Generation => generation.to_owned(),
-                    crate::ProcessArgument::Path { location } => resolve(location, false)?
+                    crate::ProcessArgument::Path { location } => resolve(&location, false)?
                         .into_os_string()
                         .into_string()
                         .map_err(|_| invalid("process payload path is not UTF-8"))?,

@@ -693,8 +693,9 @@ fn process_paths_retain_exact_dependencies_and_reject_invalid_updates_before_sel
         .install(&[first, bridge], &[], &interfaces, "windows-x86_64")
         .unwrap();
     let process = store
-        .process_extension("bridge", &old, "process", "generation-one")
+        .selected_process_extension("bridge", "process", "generation-one")
         .unwrap();
+    assert_eq!(process.package.digest(), old);
     assert_eq!(std::fs::read(&process.arguments[0]).unwrap(), b"first");
     assert_eq!(process.arguments[1], "generation-one");
     let concurrent = store
@@ -758,8 +759,9 @@ fn process_paths_retain_exact_dependencies_and_reject_invalid_updates_before_sel
     store.collect().unwrap();
     assert_eq!(std::fs::read(&process.arguments[0]).unwrap(), b"first");
     let current = store
-        .process_extension("bridge", &new, "process", "generation-two")
+        .selected_process_extension("bridge", "process", "generation-two")
         .unwrap();
+    assert_eq!(current.package.digest(), new);
     assert_eq!(std::fs::read(&current.arguments[0]).unwrap(), b"second");
     let path = process.arguments[0].clone();
     drop(process);
