@@ -15,8 +15,9 @@ reply and its model override.
 The browser tab stores only edited answers to still-open ordinary questions
 in `sessionStorage["rsi.questions.v1/<session>"]` to survive reload. A draft
 must match the Host epoch, device, Session, Turn, request and prompt count.
-Saving reads and replaces only that Session’s edited answers. A blank answer
-set, successful submission or request retirement removes its entry. Signing
+Drafts keep entered text and multiple-choice option positions, never the
+suggestion list or prompt. Saving reads and replaces only that Session’s edited
+answers. A blank answer set, successful submission or request retirement removes its entry. Signing
 out clears these keys. Closing the tab ends rescue. Closed reviews never
 enter storage.
 
@@ -157,7 +158,8 @@ kinds with their Fact sequence. On activation resolve every target against
 the current authenticated Session through its usual Host read. Never use
 a saved key as a grant, start a shell or submit a mutation on restore.
 File paths, side-chat titles and targets, browser and plugin handles, PTY
-coordinates, transient tab IDs, document bodies, drafts and the geometry
+coordinates, temporary plan previews, transient tab IDs, document bodies,
+drafts and the geometry
 undo stack stay out of this record. Browser address preferences retain
 their separate ownership.
 

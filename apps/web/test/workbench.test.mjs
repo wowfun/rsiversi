@@ -1118,11 +1118,11 @@ test("WorkbenchController parses rsi_pty_protocol Reply::Attached / Reply::Outpu
   await controller.closeTerminalTab(controller.store.getSnapshot().activeTerminalKey);
   fakeMux.call = async () => {
     throw new MuxCallError("domain", "Domain operation failed: terminal", {
-      code: "terminal", error: {type:"unavailable", message:"persist this Session before opening a terminal"},
+      code: "terminal", error: {type:"unavailable", message:"terminal shell is unavailable on its target"},
     });
   };
   assert.equal(await controller.openTerminal(), false);
-  assert.equal(controller.store.getSnapshot().lastError, "persist this Session before opening a terminal");
+  assert.equal(controller.store.getSnapshot().lastError, "terminal shell is unavailable on its target");
 });
 
 test("SlotRegistry isolates multi-instance contributions and invalidates stale action tokens on session switch", () => {

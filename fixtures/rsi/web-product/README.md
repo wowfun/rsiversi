@@ -17,7 +17,9 @@ With the same inputs, `node markdown-verify.mjs` follows real replies
 through the installed launcher. Ordinary Markdown incurs no formula module
 request. Settled formulas share one local module and render accessible
 MathML. The check also covers CJK emphasis, task lists, diff highlighting,
-inert HTML and a workspace link. The same session records feedback from
+inert HTML and a workspace link. It seeds a saved answer judgment directly
+on the Host, activates the cold rating once and verifies the retraction
+without a dialog or a second read. The same session records feedback from
 the slash menu. Read the plugin segment back, compare the exact note and
 category and verify the conversation gains no human message. The header
 also opens the form without disturbing the draft.
@@ -170,9 +172,9 @@ itself negotiates the service connection.
   A marked publication holds its generation lease through verification and
   child restarts. Caller-owned build directories run without a lease helper.
 - `queue-verify.mjs` opens a second workbench against a pending input on
-  an isolated Host. It checks stale edits, keyboard focus, narrow touch
-  layout, pause, fresh-page recovery, settled Turn outcomes and actual
-  provider delivery order. Narrow hit tests require the navigation to
+  an isolated Host. It checks inline editing, keyboard focus, draft rescue
+  after peer replacement or withdrawal, narrow touch layout, Stop, Host restart,
+  Resume queue, settled Turn outcomes and actual provider delivery order. Narrow hit tests require the navigation to
   report its collapsed state after the viewport changes. In this solo
   Session the model selector displays either its model caption or the
   compact icon at each width. Measure the caption separately from any
@@ -198,8 +200,10 @@ itself negotiates the service connection.
   (including direct authenticated `GET /` with zero pre-mux discovery POSTs),
   actionable `#session-recovery` / `#login-panel` guidance on `401` / `409` / `429`, and device-receipt
   fallback login (`POST /api/v2/login`). The probe verifies the registration command shown
-  on the page and signs in with its receipt. A rejected launch must wait for an
-  explicit keyboard action. Reusing the authenticated root costs no recovery
+  on the page and signs in with its receipt. A rejected launch waits for an
+  explicit keyboard action. The probe counts zero workbench script requests
+  on login and recovery screens and one on successful entry.
+  Reusing the authenticated root costs no recovery
   request. In a fresh context the rejected link and an explicit reconnect
   each make one request. The reconnect message must report the missing
   session in the selected launcher language. A public tab can reconnect
@@ -279,15 +283,16 @@ session paths in the [paired visual and operation checks](../parity-bench/README
     with uneven heights. They check keyboard navigation, row identity, available
     space beside the reading width handle and clearance above the composer.
   - `child-chat-verify.mjs` verifies a delegated Agent in the side pane with a scripted provider. It checks the recorded child answer, a follow-up and targeted Turn cancellation, and verifies that quoting preserves the parent draft without adding a parent message.
-  - `ptc-verify.mjs` exercises an actual TypeScript coordinator through a private Host, checks its nested tool evidence, restart history and cancellation.
+  - `ptc-verify.mjs` exercises an actual TypeScript coordinator through a private Host. It checks nested tool evidence and cancellation, compares first-output timing with recorded response fragments, and reopens the original request tools after a restart.
   - `sheet-verify.mjs` checks that a sheet with a stale saved result warns before
-    selection, exposes the same description on the grid and preserves the
+    selection, opens its warning from the formula bar, exposes the same description on the grid and preserves the
     displayed result on copy. Changing to a plain worksheet or opening
     delimited text clears the warning. Closing the preview restores file
-    focus and keeps the invisible frame laid out for the next selection.
-  - `terminal-verify.mjs` and `sheet-verify.mjs` open their shared draft in the selected default workspace inside the test home. `terminal-verify.mjs` checks the Host's reason for declining a terminal on a blank session and publishes the session with one local fixture turn. It checks raw binary keyboard and clipboard input, visible HTTP links, scrollback search, and target and sandbox contrast in both themes. After reload, the same tab must restore its PTY snapshot read-only. Shrinking the viewport preserves the Host grid until takeover. Only executing in the original shell after explicit takeover can produce the second marker. Both streams must have exact byte cursors. Terminal operations make zero model requests.
+    focus and retires the document frame. The fixture checks keyboard navigation
+    of bottom tabs and merged ranges with explicit column widths.
+  - `terminal-verify.mjs` and `sheet-verify.mjs` open their shared draft in the selected default workspace inside the test home. `terminal-verify.mjs` opens a terminal on a blank Session before any user message. It checks raw binary keyboard and clipboard input, visible IME preedit aligned with the cursor, visible HTTP links, scrollback search, and target and sandbox contrast in both themes. After reload, the same tab must restore its PTY snapshot read-only. Shrinking the viewport preserves the Host grid until takeover. Only executing in the original shell after explicit takeover can produce the second marker. Both streams must have exact byte cursors. Terminal operations make zero model requests.
   - `presented-files-verify.mjs` runs the native present tool, restarts the Host, and checks the recorded declaration against current text, image and missing-file previews. The restored turn must disclose its elapsed result, accessible step count and keyboard expansion while retaining focus. An external edit to the open file must appear without a second click. Its opt-in `--live` path uses the explicitly configured live model and limits and checks that the isolated mock received zero requests.
-  - `file-actions-verify.mjs` checks the empty workbench against Host document capability with one capability read and no app discovery across Settings opens. Before file actions it discovers a human-invocable project skill through slash completion and checks root completion, keyboard and touch folder navigation, quoted Unicode paths within an existing draft and focus against the same real workspace. It checks ordered character highlights, hidden and ignored results, literal exclusions, focus return and writes only after an edit. It checks the compact creation toolbar, demand-loaded viewer, in-place theme changes without rereads, watched and empty files, large-file reuse and eviction, and nested file actions against an isolated local workspace. Before renaming a file, it verifies the downloaded bytes and the suggested Unicode file name. The Markdown document loads a parent-relative workspace image and falls back to text for missing or external images. HTML Preview preserves the order of inline and workspace styles. Linked JavaScript can be read as source and stays inert in every mode. Returning to Static Safe discards authored links. At 390 px it checks the retained navigator, preview controls, static HTML, exact source and iframe disposal on close. It runs Chromium by default or Firefox with `RSI_WEB_BROWSER=firefox`.
+  - `file-actions-verify.mjs` checks the empty workbench against Host document capability with one capability read and no app discovery across Settings opens. Before file actions it discovers a human-invocable project skill through slash completion and checks root completion, keyboard and touch folder navigation, quoted Unicode paths within an existing draft and focus against the same real workspace. It checks ordered character highlights, hidden and ignored results, literal exclusions, focus return and writes only after an edit. It checks the compact creation toolbar, demand-loaded viewer, in-place theme changes without rereads, watched and empty files, reuse across dedicated document tabs, drag of a watched preview, deferred reload on hidden invalidation and disposal on close, and nested file actions against an isolated local workspace. Before renaming a file, it verifies the downloaded bytes and the suggested Unicode file name. The Markdown document loads a parent-relative workspace image and falls back to text for missing or external images. HTML Preview preserves the order of inline and workspace styles. Linked JavaScript can be read as source and executes only in the explicitly selected nested Preview sandbox. Returning to Static Safe discards authored links. At 390 px it checks the retained navigator, preview controls, static HTML, exact source and iframe disposal on close. It runs Chromium by default or Firefox with `RSI_WEB_BROWSER=firefox`.
   - `sheet-verify.mjs` opens generated XLSX, XLS, CSV and TSV files in the mounted Files inspector using a paired Host and Web build. It checks that each pane fetches only the worker scripts needed by the chosen formats, the served preview policy, keyboard selection across a resize to 390 px, copy, visible worksheets, cell reuse on small scrolls, final-column geometry, touch zoom and localized errors.
   - `job-roster-verify.mjs` submits a background shell job through the composer and opens its output from the session header. A paired device observes completion and reads retained output after the fixture releases the process. With `--stop`, a locally launched owner keeps the expanded output when resizing to a phone, closes Tasks, reopens it from the active count and stops the job. The touch targets remain at least 44 pixels in each dimension. Both paths check the finished outcome and the disappearance of the active count.
   - Review regression coverage includes a long code line alongside ordinary
@@ -355,6 +360,8 @@ The chat import check uses a synthetic version 3 ZIP with a branched conversatio
 a long answer, filtered and unfinished text and an unreadable entry. It checks
 workspace registration, history and restart, duplicate imports, cancellation
 and the paired device boundary without a real export or model account.
+After restart it opens a 160-turn history, checks that the outline requests
+no previews on mount and uses Home and Enter to read and reveal its first turn.
 With the same explicit live settings as the other product probes,
 `chat-import-verify.mjs --live` also submits one prompt about the synthetic
 history after restart. It checks a marker known only from the archived

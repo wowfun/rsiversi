@@ -2813,6 +2813,15 @@ test("QuotePreview, searchable ModelSelection (0 RPCs), and PermissionPresets ri
   assert.equal(applied.length, 0, "a dismissed Session cannot apply a decision");
   perms.bind(session, draft);
   full();
+  const unchecked = dialog();
+  assert(unchecked.querySelector('[data-action="confirm-full-access"]').disabled);
+  unchecked.close("confirm");
+  assert.equal(applied.length, 0, "an unchecked confirmation cannot raise permissions");
+  full();
+  const checkbox = dialog().querySelector("input");
+  checkbox.checked = true;
+  checkbox.dispatchEvent({ type: "change" });
+  assert(!dialog().querySelector('[data-action="confirm-full-access"]').disabled);
   dialog().close("confirm");
   assert.deepEqual(applied, [{mode:"danger-full-access",revision:current.revision}]);
   assert.equal(perms.button.dataset.permission,"workspace-write","no optimistic elevation");

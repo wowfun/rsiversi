@@ -353,6 +353,38 @@ async function checkGuestChords(context,origin) {
     await page.keyboard.press("Control+b");
     await page.waitForFunction(() => window.guestTest.hits.length >= 2);
     assert.deepEqual(await hits(),["sidebar.left.toggle","sidebar.left.toggle"]);
+
+    const layouts = await page.evaluate(async () => {
+      const {nativeBrowser} = await import("/document/assets/features/sidebar-browser/native-browser.js");
+      const panel = document.createElement("div");
+      panel.className = "rsi-dock-host";
+      panel.style.cssText = "position:fixed;left:10px;top:10px;width:200px;height:200px";
+      const viewport = document.createElement("div");
+      viewport.style.height = "100%";
+      panel.append(viewport);
+      document.body.append(panel);
+      const frames=[];
+      const guest=nativeBrowser({async invoke({action}) {
+        if ("bounds" in action) frames.push(action.bounds?.x ?? null);
+      }},"workspace",viewport,undefined,()=>{},()=>frames.push("failed"));
+      const draw=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      guest.open("https://fixture.invalid/");
+      await draw();
+      panel.dataset.dockMotion="";
+      panel.style.translate="10px 0";
+      await draw();
+      panel.style.translate="20px 0";
+      await draw();
+      panel.style.translate="";
+      panel.style.left="30px";
+      delete panel.dataset.dockMotion;
+      await draw();
+      panel.style.left="10px";
+      await draw();
+      guest.dispose();
+      return frames.map(x=>x===null ? x : x/devicePixelRatio);
+    });
+    assert.deepEqual(layouts,[10,null,30,10]);
   } finally {await page.close();}
 }
 
@@ -520,7 +552,24 @@ async function checkPreviewRace(browser, origin, locale) {
     await frame.getByText("Draft 4").waitFor();
     assert(await status.isHidden());
     assert.equal(await page.evaluate(()=>window.__E2E__.reads),4);
-    console.info("changing file", JSON.stringify({initial:3,afterInvalidation:4,noticeCleared:true}));
+    const fileTab = page.locator('[data-dock-strip-tab^="document:file-"]');
+    const files = page.locator('[data-dock-strip-tab="files"]');
+    await files.click();
+    const inactive = await page.evaluate(() => {
+      const env = window.__E2E__;
+      env.nextPreview = () => ({version:"first",body:"Draft " + ++env.reads});
+      [...env.fileWatches].find(w=>w.input.path==="docs/notes.txt").invalidate();
+      return {reads:env.reads, watched:[...env.fileWatches].some(w=>w.input.path==="docs/notes.txt")};
+    });
+    assert.deepEqual(inactive,{reads:4,watched:false});
+    await fileTab.click();
+    await frame.getByText("Draft 5").waitFor();
+    await files.click();
+    await page.evaluate(() => [...window.__E2E__.fileWatches].find(w=>w.input.path==="docs/notes.txt").disconnect());
+    await fileTab.click();
+    await frame.getByText("Draft 6").waitFor();
+    assert.equal(await page.evaluate(()=>window.__E2E__.reads),6);
+    console.info("changing file", JSON.stringify({initial:3,afterInvalidation:4,noticeCleared:true,inactive,resumed:6}));
   } finally { await page.close(); }
 }
 
@@ -621,6 +670,36 @@ async function checkFloatingBrowserDrag(page, frame) {
   await page.mouse.up();
   assert.deepEqual(await grip.boundingBox(), moved);
   assert.equal(await hitsFrame(), true);
+  const panel = page.locator(".rsi-dock-host.is-floating");
+  const saved = () => page.evaluate(()=>window.__E2E__.app.dock.store.getSnapshot().floating[0].rect);
+  const initial = await saved();
+  await page.mouse.move(moved.x + 10, moved.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(1280, moved.y + 10, {steps:4});
+  const drawn = await panel.boundingBox();
+  const edge = page.viewportSize().width - initial.width - 8;
+  assert(drawn.x > edge && drawn.x < edge + 120, JSON.stringify({drawn,edge}));
+  assert.deepEqual(await saved(),initial);
+  await panel.evaluate(el => window.addEventListener("pointerup", () => {
+    const spring = el.getAnimations()[0];
+    spring.pause();
+    spring.currentTime = 24;
+  }, {once:true}));
+  await page.mouse.up();
+  assert.equal((await saved()).x,edge);
+  const interrupted = await panel.boundingBox();
+  assert(interrupted.x > edge);
+  const pickup = await grip.boundingBox();
+  await page.mouse.move(pickup.x + 10, pickup.y + 10);
+  await page.mouse.down();
+  assert(Math.abs((await panel.boundingBox()).x - interrupted.x) < 1);
+  await page.mouse.move(pickup.x + 11, pickup.y + 10);
+  assert(Math.abs((await panel.boundingBox()).x - interrupted.x) < 2);
+  await page.mouse.up();
+  await panel.evaluate(async el=>Promise.all(el.getAnimations().map(animation=>animation.finished)));
+  assert.equal((await panel.boundingBox()).x,edge);
+  assert(await page.evaluate(()=>window.__E2E__.app.dock.undo()));
+  assert.deepEqual(await saved(),initial);
   await page.locator('[data-dock-action="dock"]').click();
 }
 
@@ -657,10 +736,15 @@ async function checkSidebarBrowser(browser, origin, locale) {
     await page.waitForFunction(() => Boolean(window.__E2E__));
     await open();
     assert.equal(await address.evaluate(el => el === document.activeElement), true);
+    await address.fill("javascript:alert(1)");
+    await address.press("Enter");
+    assert(await address.evaluate(el => el === document.activeElement));
+    assert.equal(await page.locator(".rsi-browser-frame").count(),0);
     for (const site of ["one.example","blocked.example"]) {
       await address.fill(site);
       await address.press("Enter");
       await page.waitForSelector(`iframe[title="${site}"]`);
+      assert(await address.evaluate(el => el !== document.activeElement && el.scrollLeft === 0));
       assert.equal(await page.locator(".rsi-dock-header [aria-selected=true]").textContent(), site);
       if (site === "one.example") await checkFloatingBrowserDrag(page, page.locator('iframe[title="one.example"]'));
     }
@@ -668,12 +752,42 @@ async function checkSidebarBrowser(browser, origin, locale) {
     assert.ok(await page.locator(".rsi-browser-guidance").textContent());
     for (const name of ["back","forward","reload","sandbox","sandbox"]) await action(name).click();
     assert.equal(await address.inputValue(),"https://blocked.example/");
+    await page.setViewportSize({width:390,height:844});
+    const targets = await page.locator(".rsi-browser-toolbar").evaluate(toolbar => {
+      const bar = toolbar.getBoundingClientRect();
+      return [...toolbar.querySelectorAll("button,input")].map(node => node.getBoundingClientRect())
+        .filter(r => r.width).every(r => r.top >= bar.top && r.bottom <= bar.bottom && r.height >= 44 && r.width >= 44);
+    });
+    assert(targets, "touch controls fit between the dock header and guest page");
+    await page.setViewportSize({width:1440,height:900});
     assert.deepEqual(await writes(),Array(4).fill("setItem"));
     for (const site of ["two.example","three.example"]) {
       await open();
       await address.fill(site);
       await address.press("Enter");
     }
+    await page.frameLocator("#rsi-inspector-content .rsi-browser-frame").getByText("Local fixture").waitFor();
+    const lifecycle = await address.evaluate(async input => {
+      const viewport = input.closest(".rsi-dock-body");
+      const frame = () => viewport.querySelector("iframe");
+      const initial = frame();
+      let writes = 0;
+      const observer = new MutationObserver(events => writes += events.length);
+      observer.observe(viewport,{attributes:true});
+      input.value = "https://three.example/first";
+      input.form.requestSubmit();
+      const pending = frame();
+      input.value = "https://three.example/second";
+      input.form.requestSubmit();
+      pending.dispatchEvent(new Event("load"));
+      await Promise.resolve();
+      await Promise.resolve();
+      observer.disconnect();
+      return {reuse:pending === initial, superseded:pending !== frame(),
+        busy:frame().closest("[aria-busy]").getAttribute("aria-busy"),writes};
+    });
+    assert.deepEqual(lifecycle, {reuse:true, superseded:true, busy:"true",writes:0});
+    await page.frameLocator("#rsi-inspector-content .rsi-browser-frame").getByText("Local fixture").waitFor();
     await page.locator("[data-close-browser-tab]").nth(1).click();
     await page.setViewportSize({width:320, height:640});
     await page.reload();
@@ -708,7 +822,7 @@ async function checkSidebarBrowser(browser, origin, locale) {
     assert.equal((await page.locator("#rsi-inspector").boundingBox()).width,320);
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,`browser-restore-${locale}.png`)});
     await action("restore").click();
-    await page.frameLocator(".rsi-browser-frame").getByText("Local fixture").waitFor();
+    await page.frameLocator("#rsi-inspector-content .rsi-browser-frame").getByText("Local fixture").waitFor();
     assert.deepEqual(requests.slice(before),["three.example"]);
     assert.deepEqual(await writes(),[]);
     await page.evaluate(() => {
@@ -840,11 +954,17 @@ const scheduleGroup = {position:{session_id:"sess_a"}, archived:false, exhausted
   {rule:{id:"hold",prompt:"Paused review",active:false,consumed:false,due_ms:1885554000000,recurrence:{kind:"every",interval_ms:3600000}},executing:false},
   {rule:{id:"once",prompt:"Remind me once",active:false,consumed:true,new_session_interval_secs:60,last_delivery:lastScheduleDelivery,recurrence:{kind:"once"}},executing:false},
 ]};
+const mcp = {
+  version:{scope_id:"b".repeat(32),revision:1},
+  can_manage_stdio:true,
+  servers:[
+    {id:"sample",enabled:true,tools:["read","lookup"],transport:{kind:"streamable_http",url:"https://example.invalid/mcp"}},
+    {id:"inactive",enabled:false,tools:[],transport:{kind:"streamable_http",url:"https://other.invalid/mcp"}},
+  ],
+  status:{settings_pending:false,fresh_ready:true,fresh_error:null,
+    servers:[{id:"sample",ready:true,tools:[{name:"search"},{name:"read"}]}]},
+};
 const settings = {
-  "rsi.mcp": {scope_id:"b".repeat(32), revision:1, value:{servers:[
-    {id:"sample", enabled:true, tools:["read","lookup"], transport:{kind:"streamable_http", url:"https://example.invalid/mcp"}},
-    {id:"inactive", enabled:false, transport:{kind:"streamable_http", url:"https://other.invalid/mcp"}},
-  ]}},
   "rsi.client": {scope_id:"c".repeat(32), revision:0,
   value:{web:{submit_key:"enter", busy_submit:"queue"},appearance:{theme:"system",content_font_size:14,code_font_size:11,terminal_font_size:13,text_font_family:"",code_font_family:"",terminal_font_family:""}}},
   "rsi.auxiliary-models": {scope_id:"b".repeat(32), revision:0, value:{generate_titles:true}, overridden:[]},
@@ -1017,11 +1137,29 @@ const mockMux = {
     if (path.endsWith("/session/team-tasks/2/read")) {
       return {target:req.target, body:req.input.map(({id,revision}) => "Read proposal " + id + "/" + revision)};
     }
-    if (path.endsWith("/mcp-configuration/status/1/read")) {
-      const probe = window.__E2E__.mcpStatus;
-      if (probe && !probe.reads++) throw new Error("Status unavailable");
-      return {settings_pending:false, fresh_ready:true, fresh_error:null,
-        servers:probe ? [{id:"sample", ready:true, tools:[{name:"search"},{name:"read"}]}] : []};
+    if (path.endsWith("/retrieval/providers/1/read")) return {
+      search:[{id:"exa",title:"Exa",description:"Search the web",requires_credential:true}],
+      fetch:[{id:"local",title:"Local",description:"Read web pages",requires_credential:false}],
+    };
+    if (path.endsWith("/mcp-configuration/status/1/read")) return mcp.status;
+    if (path.endsWith("/mcp-configuration/read/1/read")) return structuredClone(mcp);
+    if (path.endsWith("/mcp-configuration/scan/1/read")) return [
+      {source:"claude_code", state:"read", candidates:["notes","docs"].map(id=>({
+        server:{id,enabled:false,tools:[],transport:{kind:"streamable_http",url:"https://example.invalid/"+id}},
+      }))},
+    ];
+    if (path.endsWith("/mcp-configuration/save/1/mutation")) {
+      const {change,expected} = req;
+      if (expected.revision !== mcp.version.revision) throw new MuxCallError("domain","stale");
+      if (change.action === "import") mcp.servers.push(...change.servers);
+      else if (change.action === "upsert") {
+        const server = structuredClone(change.server);
+        if (change.secrets?.bearer) server.transport.credential = {owner:"rsi.mcp",slot:"managed-test"};
+        mcp.servers = mcp.servers.filter(row=>row.id !== server.id).concat(server);
+      }
+      ++mcp.version.revision;
+      if (window.__E2E__.interruptMcp) throw new MuxCallError("outcome_unknown","Reply lost");
+      return {saved:structuredClone(mcp),credentials_retained:false,convergence:{state:"applied"}};
     }
     if (path.endsWith("/session/create/12/mutation")) {
       return {creation:req,draft:{revision:0,header:{
@@ -1929,6 +2067,7 @@ Object.assign(window.__E2E__, {
       await checkPickerSeats(touch, serverOrigin, locale);
       await checkModelExtensions(touch, serverOrigin, locale);
       await checkChildFollowUp(touch,serverOrigin,locale,true);
+      await checkTeamBoard(touch,serverOrigin,locale);
       await checkWorkspaceActions(touch, serverOrigin, locale);
       await checkHeroOptions(touch, serverOrigin, locale);
       await checkActionCards(touch,serverOrigin,locale,true);
@@ -3367,14 +3506,35 @@ Object.assign(window.__E2E__, {
     const created = await lastGoal();
     assert.equal(created.target,'sess_a');
     assert.deepEqual(created.input.action,{action:'create',id:created.input.action.id,objective:'Prepare the report',constraints:''});
-    const baseGoal = {id:created.input.action.id, objective:'Prepare the report',phase:'active',reason:null,
+    const baseGoal = {id:created.input.action.id, objective:'Prepare the report. /goal '.repeat(90),phase:'active',reason:null,
       max_rounds:3,allocated_rounds:1,reservation:null};
     await goalOpen(baseGoal,13);
     const bubble = goalRegion.locator('.rsi-goal-command');
     assert.equal(await bubble.locator('code').textContent(), '/goal');
-    assert.equal(await bubble.textContent(), '/goal Prepare the report');
+    assert.equal(await bubble.textContent(), '/goal ' + baseGoal.objective);
     assert.equal(await bubble.locator('button').count(), 0);
     assert.equal(await goalStreams(),1);
+    const priorSize = page.viewportSize();
+    for (const width of [320, 390, 1440]) {
+      await page.setViewportSize({width,height:844});
+      const fit = await goalRegion.evaluate(async el => {
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const text=el.querySelector('.rsi-goal-command');
+        const {y,height}=text.getBoundingClientRect();
+        return {oneLine:text.clientHeight >= text.scrollHeight && text.clientWidth < text.scrollWidth,
+          fits:el.scrollWidth <= el.clientWidth + 1,
+          oneChip:el.querySelectorAll('code').length===1,
+          legible:text.getBoundingClientRect().right - text.querySelector('span').getBoundingClientRect().x > 80,
+          controls:[...el.querySelectorAll("button:not([hidden])")].every(button => {
+            const r=button.getBoundingClientRect();
+            return Math.abs((r.y+r.height/2)-(y+height/2)) < 2 && button.title &&
+              button.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+          })};
+      });
+      assert.deepEqual(fit,{oneLine:true,fits:true,oneChip:true,legible:true,controls:true},JSON.stringify({width,fit}));
+      if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'goal-active-'+width+'-'+locale+'.png')});
+    }
+    await page.setViewportSize(priorSize);
     const liveGoal = armed => page.evaluate(value => [...window.__E2E__.streams.values()].find(s => s.path.includes('/goal-observe/'))
       .handlers.onItem({target:'sess_a',body:{available:true,armed:value,stage:value?'running':'disarmed'}}),armed);
     await liveGoal(false);
@@ -4120,7 +4280,7 @@ Object.assign(window.__E2E__, {
     await page.evaluate(() => window.__E2E__.finishReveal(true));
     assert.deepEqual(await revealCalls(), ['/repo/a','/repo/a']);
     assert.equal(await catalogReads(), beforeLocalFiles);
-    const docs = page.locator('.rsi-file-dir-summary').filter({hasText:'docs'});
+    const docs = page.locator('#rsi-inspector-content .rsi-file-dir-summary').filter({hasText:'docs'});
     const watchPaths = () => page.evaluate(() => Array.from(window.__E2E__.fileWatches, r => r.input.path).sort());
     const notes = page.getByRole('button', { name: 'notes.txt', exact: true });
     await docs.click();
@@ -4209,6 +4369,12 @@ Object.assign(window.__E2E__, {
     await page.waitForFunction(() => window.__E2E__.rpcLog.filter(call =>
       call.path.endsWith('/directory-picker/open-app/1/mutation')).at(-1)?.req?.path === '/repo/a');
     assert.deepEqual((await appLaunches()).at(-1), {app_id:'vscode',path:'/repo/a'});
+    const countBeforeMenu = (await appLaunches()).length;
+    await moreActions.click();
+    await page.locator('[data-action="session-open-in"]').click();
+    await page.locator('[data-menu-action="open-in:vscode"]').click();
+    assert.deepEqual((await appLaunches()).slice(countBeforeMenu),[{app_id:'vscode',path:'/repo/a'}]);
+    assert.equal(await page.locator('.rsi-inspector-choices:popover-open').count(),0);
     await page.locator('textarea[name="prompt"]').press('Control+Alt+p');
     await findFile.press('Control+Alt+p');
     assert(await findFile.evaluate(el => document.activeElement === el));
@@ -4227,11 +4393,13 @@ Object.assign(window.__E2E__, {
     assert.equal(await findFile.inputValue(), 'notes');
     await findFile.press('Escape');
     assert.equal(await findFile.inputValue(), '');
-    assert(await notes.isVisible());
+    assert.equal(await docs.getAttribute('aria-expanded'),'false');
+    await docs.click();
+    await notes.waitFor();
     assert.equal(await notes.getAttribute('aria-current'), 'true');
     await notes.click();
     await frame.locator('pre').waitFor();
-    await notes.press('Escape');
+    assert.equal(await toggleFiles.getAttribute("aria-expanded"),"false");
     const fileInspector = page.locator('#rsi-inspector');
     assert.equal((await fileInspector.boundingBox()).width, 648);
     assert.equal(await divider.getAttribute('aria-valuenow'), '648');
@@ -4255,10 +4423,10 @@ Object.assign(window.__E2E__, {
     const start = await floatHeader.boundingBox();
     await page.mouse.move(start.x + start.width / 2, start.y + 12);
     await page.mouse.down();
-    await page.mouse.move(start.x + start.width / 2 + 44, start.y + 60, {steps:3});
+    await page.mouse.move(start.x + start.width / 2 - 44, start.y + 60, {steps:3});
     await page.mouse.up();
     const moved = await floatHeader.boundingBox();
-    assert.equal(moved.x - start.x, 44);
+    assert.equal(moved.x - start.x, -44);
     assert.equal(moved.y - start.y, 48);
     const wideViewport = page.viewportSize();
     await page.setViewportSize({...wideViewport, height:240});
@@ -4341,28 +4509,24 @@ Object.assign(window.__E2E__, {
     const overViewer = await viewer.boundingBox();
     const overTree = await navigator.boundingBox();
     assert(overViewer && overTree && overViewer.x < overTree.x && overViewer.x + overViewer.width > overTree.x);
+    const savedNotes = await frame.elementHandle();
     await iconFile.click();
     await frame.locator('img').waitFor();
     assert.equal(await frame.locator('img').evaluate(async img => { await img.decode(); return img.naturalWidth; }), 4);
+    assert.equal(await toggleFiles.getAttribute('aria-expanded'),'false');
+    await toggleFiles.click();
+    await iconFile.waitFor();
     assert.equal(await iconFile.getAttribute('aria-current'), 'true');
     assert.equal(await notes.getAttribute('aria-current'), null);
     assert.equal(await iconFile.evaluate(el => document.activeElement === el), true);
     assert.equal(await fileReads(), firstReads + 5);
     assert.deepEqual(await watchPaths(), ['', 'docs', 'docs/icon.svg', 'docs/notes.txt']);
-    const cachedDisplays = await notes.evaluate(async button => {
-      const viewer = document.querySelector('.rsi-file-viewer .rsi-inline-preview');
-      let count = 0;
-      const changes = new MutationObserver(records => { count += records.length; });
-      changes.observe(viewer, {attributeFilter:['title']});
-      button.click();
-      button.click();
-      await new Promise(requestAnimationFrame);
-      changes.disconnect();
-      return count;
-    });
-    assert.equal(cachedDisplays, 1, 'one title update when switching back to a cached file');
+    await notes.evaluate(button => { button.click(); button.click(); });
     await frame.locator('pre').waitFor();
-    await iconFile.click();
+    assert(await frame.evaluate((el,saved)=>el===saved,savedNotes), "returning preserves the watched reader");
+    await savedNotes.dispose();
+    const fileTab = name => page.locator('[data-dock-strip-tab^="document:file-"]').filter({hasText:name});
+    await fileTab("icon.svg").click();
     await frame.locator('img').waitFor();
     const endNoteWatch = text => page.evaluate(value => {
       const mock = window.__E2E__;
@@ -4372,14 +4536,15 @@ Object.assign(window.__E2E__, {
     assert.equal(await fileReads(), firstReads + 5);
     const beforeWatchEnd = await documentReads();
     await endNoteWatch('Changed while inactive');
-    await notes.click();
+    await fileTab("notes.txt").click();
     await frame.getByText('Changed while inactive').waitFor();
     await endNoteWatch('Changed while selected');
+    if (!await notes.isVisible()) await toggleFiles.click();
     await notes.press('Enter');
     await frame.getByText('Changed while selected').waitFor();
     assert.equal(await documentReads(), beforeWatchEnd + 2);
     await page.evaluate(() => { delete window.__E2E__.fileBody; });
-    await iconFile.click();
+    await fileTab("icon.svg").click();
     await frame.locator('img').waitFor();
     await page.evaluate(() => [...window.__E2E__.fileWatches].find(w => w.input.path === 'docs/notes.txt').invalidate());
     assert.deepEqual(await watchPaths(), ['', 'docs', 'docs/icon.svg']);
@@ -6556,20 +6721,21 @@ async function enableDiscover(page) {
 async function checkConnectorTabs(context, origin, locale) {
   const page = await context.newPage();
   try {
-    await page.setViewportSize({width:390, height:844});
+    await page.setViewportSize({width:390,height:844});
     await page.goto(origin + '/workbench');
-    await page.waitForFunction(() => Boolean(window.__E2E__));
+    await enableDiscover(page);
     await page.evaluate(() => {
       const env = window.__E2E__;
+      env.interruptMcp = true;
       const mux = env.controller.mux;
       const call = mux.call.bind(mux);
       mux.call = async (path, req, signal) => {
-        if (path.includes('/settings/read/') && req.namespace === 'rsi.mcp') {
-          const settings = await call(path, req, signal);
-          const [oauth, token] = settings.value.servers;
+        if (path.includes('/mcp-configuration/read/')) {
+          const current = await call(path,req,signal);
+          const oauth = current.servers.find(server=>server.id === 'sample');
           oauth.transport.oauth = {};
-          token.transport.credential = {owner:'rsi.mcp', slot:'fixture'};
-          return settings;
+          oauth.transport.credential = {owner:'rsi.mcp', slot:'fixture'};
+          return current;
         }
         if (path.includes('/mcp-configuration/credential-status/')) {
           return {availability:{kind:'missing'}, editable:true};
@@ -6587,41 +6753,47 @@ async function checkConnectorTabs(context, origin, locale) {
     const installed = page.locator('[data-plugin-tab="installed"]');
     const tab = page.locator('[data-plugin-tab="connectors"]');
     await tab.click();
+    const feature = page.locator('#rsi-plugins-features [role="switch"]');
+    assert.equal(await feature.getAttribute('aria-checked'),'false');
+    await feature.press("Space");
+    await page.getByRole('button',{name:/^(Manage servers|管理服务器)$/}).click();
     const servers = page.locator('#rsi-plugins-connectors');
-    const oauth = servers.locator('[data-server="sample"] details');
-    const token = servers.locator('[data-server="inactive"] details');
-    const review = servers.locator('[name="candidate"]');
-    await servers.locator('input[type=file]').setInputFiles({
-      name:'.claude.json', mimeType:'application/json', buffer:Buffer.from(JSON.stringify({
-        mcpServers:{notes:{type:'http',url:'https://example.invalid/notes'}, docs:{type:'http',url:'https://example.invalid/docs'}},
-      })),
-    });
-    await review.first().uncheck();
+    await servers.getByRole('button',{name:/Import servers|导入服务器/}).click();
+    const dialog = page.locator('dialog[data-mcp-import]');
+    await dialog.locator('[name=notes]').check();
+    await dialog.getByRole('button').last().click();
+    const lost = servers.getByRole('status').filter({hasText:/reply was lost|未收到保存结果/});
+    await lost.waitFor();
+    await servers.getByRole('button',{name:/^notes/}).waitFor();
+    assert.equal(await servers.getByRole('button',{name:/^docs/}).count(),0);
+    await servers.getByRole('button',{name:/^inactive/}).click();
+    await servers.locator('input[name=enabled]').check();
+    await servers.locator('select[name=authentication]').selectOption('bearer');
+    const token = servers.locator('input[name=secret]');
+    await token.fill('fixture-secret');
+    const held = await token.elementHandle();
+    await servers.locator('button[type=submit]').click();
+    await lost.waitFor();
+    assert(await held.evaluate(node=>!node.isConnected && !node.value));
+    assert.equal(await token.inputValue(),'');
+    assert(await servers.locator('[data-action=probe-mcp]').isEnabled());
+    assert.deepEqual(await page.evaluate(()=>window.__E2E__.rpcLog.filter(c=>c.path.includes('/mcp-configuration/'))
+      .map(c=>c.path.split('/').at(-3))),['read','scan','save','read','save','read']);
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT, 'connector-recovery-'+locale+'.png')});
+    await token.fill('discard');
+    const reset = await token.elementHandle();
+    await page.locator('[data-plugin-tab=discover]').click();
+    assert(await reset.evaluate(node=>!node.value));
     await installed.click();
-    await tab.click();
-    assert.equal(await review.count(), 2);
-    assert.deepEqual(await review.evaluateAll(inputs => inputs.map(input => input.checked)), [false, true]);
-    assert(await tab.evaluate(node => node === document.activeElement || Boolean(document.querySelector('#rsi-plugins-connectors')?.contains(document.activeElement))));
-    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT, 'connector-review-'+locale+'.png')});
-    await servers.getByRole('button', {name:locale === 'en' ? 'Cancel' : '取消'}).click();
-    await token.locator('summary').click();
-    const input = token.locator('input');
-    await input.fill('discard');
-    const held = await input.elementHandle();
+    await page.locator('[data-server="sample"] button').first().click();
+    const oauth = servers.locator('details');
     await oauth.locator('summary').click();
     await oauth.getByRole('button').click();
-    await page.waitForFunction(() => !!window.__E2E__.finishSignIn);
+    await page.waitForFunction(()=>!!window.__E2E__.finishSignIn);
     await installed.click();
-    assert(await held.evaluate(node => !node.isConnected && !node.value));
-    await held.dispose();
-    await tab.click();
-    await oauth.locator('summary').click();
-    await oauth.getByRole('button').waitFor();
-    await page.evaluate(() => window.__E2E__.finishSignIn());
-    const calls = await page.evaluate(() => window.__E2E__.rpcLog.filter(({path, req}) =>
-      req?.namespace === 'rsi.mcp' || path.includes('/mcp-configuration/')).map(({path}) => path.split('/').at(-3)));
-    assert.deepEqual(calls, ['read','status','oauth-cancel']);
-    assert.equal(await oauth.locator('a').count(), 0);
+    await page.evaluate(()=>window.__E2E__.finishSignIn());
+    await page.waitForFunction(()=>window.__E2E__.rpcLog.some(call=>call.path.includes('/mcp-configuration/oauth-cancel/')));
+    assert.equal(await oauth.locator('a').count(),0);
   } finally {
     await page.close();
   }
@@ -6712,20 +6884,29 @@ async function checkReviewRows(context, origin, locale) {
       const text=selection.toString();
       selection.removeAllRanges();
       el.scrollLeft=96;
-      return {elements:el.querySelectorAll("*").length,scroll:el.scrollLeft,
+      el.scrollTop=128;
+      return {elements:el.querySelectorAll("*").length,scroll:el.scrollLeft,top:el.scrollTop,
         full:Math.abs(rows[0].offsetWidth-el.scrollWidth)<=1 && rows[0].offsetWidth===rows[1].offsetWidth,text};
     });
     console.info("review rows",JSON.stringify(metrics));
-    assert(metrics.full && metrics.scroll===96);
+    assert(metrics.full && metrics.scroll===96 && metrics.top===128);
     assert.equal(metrics.text,"+fragment 1");
     const touchTargets=await page.locator(".rsi-diff-toolbar button,.rsi-review-files button,.rsi-review-files select").evaluateAll(nodes=>
       nodes.map(el=>el.getBoundingClientRect().height));
     console.info("review targets",JSON.stringify(touchTargets));
-    if(await page.evaluate(()=>matchMedia("(pointer:coarse)").matches)) assert(touchTargets.every(h=>h>=44));
+    if(await page.evaluate(()=>matchMedia("(pointer:coarse)").matches)) {
+      assert(touchTargets.every(h=>h>=44));
+      assert(await page.locator(".rsi-diff-tools").evaluate(toolbar => {
+        const bar = toolbar.getBoundingClientRect();
+        return [...toolbar.querySelectorAll("button, select, input")].map(node => node.getBoundingClientRect())
+          .filter(r => r.width).every(r => r.top >= bar.top && r.bottom <= bar.bottom && r.width >= 44);
+      }));
+    }
     const pager=page.locator(".rsi-diff-pager");
     await pager.locator("button").last().click();
     await lines.first().filter({hasText:"+fragment 49"}).waitFor();
-    assert.equal(await pageBody.evaluate(el=>el.scrollLeft),0);
+    assert(await pageBody.evaluate(el=>el.scrollLeft===0 && el.scrollTop===0 &&
+      Math.abs(el.getBoundingClientRect().bottom-el.parentElement.getBoundingClientRect().bottom)<2));
     await pager.locator("button").first().click();
     await page.locator('[data-diff-mode="split"]').click();
     const split=page.locator('[data-diff-view="split"]');
@@ -7132,6 +7313,7 @@ async function checkAccountSection(context,origin,locale) {
   const page=await context.newPage();
   try {
     await page.goto(origin+"/workbench");
+    await enableDiscover(page);
     const opener=page.locator('[data-action="open-plugins"]');
     if (!await opener.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').click();
     await opener.click();
@@ -7190,6 +7372,7 @@ async function checkSelectionGuide(context,origin,locale) {
   const page=await context.newPage();
   try {
     await page.goto(origin+"/workbench");
+    await enableDiscover(page);
     const opener=page.locator('[data-action="open-plugins"]');
     if (!await opener.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').click();
     await opener.click();
@@ -7303,6 +7486,7 @@ async function checkBundleSettings(context,origin,locale) {
   const page=await context.newPage();
   try {
     await page.goto(origin+"/workbench");
+    await enableDiscover(page);
     const opener=page.locator('[data-action="open-plugins"]');
     if (!await opener.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').click();
     await opener.click();
@@ -7404,6 +7588,7 @@ async function checkMarketPages(context,origin,locale) {
   const page=await context.newPage();
   try {
     await page.goto(origin+"/workbench");
+    await enableDiscover(page);
     const opener=page.locator('[data-action="open-plugins"]');
     if (!await opener.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').click();
     await opener.click();
@@ -7457,6 +7642,7 @@ async function checkAddActions(context,origin,locale) {
   const page=await context.newPage();
   try {
     await page.goto(origin+"/workbench");
+    await enableDiscover(page);
     const opener=page.locator('[data-action="open-plugins"]');
     if (!await opener.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').click();
     await opener.click();
@@ -9100,6 +9286,9 @@ async function checkInspectorGuide(context, origin, locale) {
     const files=start.locator('[data-guide="files"]');
     await opener.click();
     await files.waitFor();
+    const [browserBox,otherBox]=await Promise.all(["browser","more"].map(id=>start.locator('[data-guide="'+id+'"]').boundingBox()));
+    assert.equal(browserBox.y,otherBox.y);
+    assert(browserBox.x+browserBox.width<otherBox.x && browserBox.height>=44 && otherBox.height>=44);
     await inspector.locator('[data-action="close-inspector"]').click();
     await inspector.waitFor({state:"hidden"});
     assert(await opener.evaluate(el=>el===document.activeElement));
@@ -9699,19 +9888,25 @@ async function checkInspectorBodies(context, origin, locale) {
       env.renderTab("terminal");
       env.renderTab("ext.notes:scratchpad");
       env.app.dock.selectRightTab({kind:"builtin",tab:"files"});
-      env.app.dock.store.setState(s=>({
-        ...s,
-        openTabs:[
-          {kind:"builtin",tab:"files"},
-          {kind:"terminal",id:"saved"},
-          {kind:"plugin",key:"ext.notes:scratchpad"},
-        ],
-      }));
+      env.app.dock.syncTerminalTabs(["executor"]);
+      env.app.dock.selectRightTab({kind:"plugin",key:"ext.notes:scratchpad"},{mode:"background-lazy"});
     },locale);
     const panel=page.locator("#rsi-inspector-content");
     const selected=page.locator("#rsi-inspector-selected");
     const native=key=>panel.locator('[data-native-tab="'+key+'"]');
-    const clickTab=key=>page.locator('[data-dock-strip-tab="'+key+'"]').click();
+    const clickTab=async key=>{
+      const tab=page.locator('[data-dock-strip-tab="'+key+'"]');
+      await tab.scrollIntoViewIfNeeded();
+      if (await page.evaluate(()=>matchMedia("(pointer: coarse)").matches)) {
+        assert(await tab.evaluate(el=>{
+          const close=el.querySelector(".rsi-dock-tab-close");
+          const tabBox=el.getBoundingClientRect(),closeBox=close.getBoundingClientRect();
+          return getComputedStyle(close).opacity==="1" && closeBox.width>=44 && closeBox.height>=44 &&
+            closeBox.left>tabBox.x+tabBox.width/2;
+        }),key+" reserves its centre for selection");
+      }
+      await tab.click();
+    };
     const rpc=()=>page.evaluate(()=>{
       const calls=window.__E2E__.rpcLog;
       return ["/files/tree/1/read","/session/terminal/5/mutation","/session/terminal-shells/1/read"]
@@ -9719,8 +9914,8 @@ async function checkInspectorBodies(context, origin, locale) {
     });
     await native("files").waitFor();
     assert(!await panel.getByRole("searchbox").count());
-    await clickTab("terminal");
-    await native("terminal").waitFor();
+    await clickTab("terminal:executor");
+    await native("terminal:executor").waitFor();
     await clickTab("plugin:ext.notes:scratchpad");
     await native("plugin:ext.notes:scratchpad").focus();
     const covered=await rpc();
@@ -9744,13 +9939,14 @@ async function checkInspectorBodies(context, origin, locale) {
     await page.waitForFunction(()=>window.__E2E__.rpcLog.some(c=>c.path.endsWith("/files/tree/1/read")));
     const restored=await rpc();
     assert.deepEqual(restored,[1,0,0]);
-    await clickTab("terminal");
-    await native("terminal").focus();
+    await clickTab("terminal:executor");
+    await native("terminal:executor").focus();
+    await provideBoundTerminal(page);
     await page.evaluate(()=>window.__E2E__.slots.discardGeneration("custom-terminal@1"));
     await panel.locator(".rsi-terminal-pane").waitFor();
     assert.equal(await page.locator(".rsi-dock-header").count(),1);
     await page.evaluate(()=>{window.__E2E__.removeTerminal=window.__E2E__.renderTab("terminal");});
-    await native("terminal").waitFor();
+    await native("terminal:executor").waitFor();
     assert(!await panel.locator(".rsi-terminal-pane").count());
     await selected.waitFor({state:"attached"});
     await page.evaluate(()=>window.__E2E__.app.dock.toggleRight());
@@ -15311,7 +15507,9 @@ async function checkPromptRecall(page) {
   await input.press('!');
   await input.press('ArrowUp');
   assert.equal(await input.inputValue(), 'Newly arrived!');
-  assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.length), rpcCount);
+  const calls = await page.evaluate(start => window.__E2E__.rpcLog.slice(start).map(c=>[c.path.split("/files/")[1],c.req.input]),rpcCount);
+  assert.deepEqual(calls, [["presence/1/read",[Buffer.from("readme.md").toString("hex")]]],
+    "the displayed reply needs one path check. Draft recall performs no reads");
   await input.fill('');
 }
 
@@ -16631,7 +16829,7 @@ async function checkToolApproval(page, locale) {
       action:tool ? "run tool " + tool : digest[0] === "a" ? "run tool read_file" : "Read file",
       reason:digest[0] === "a" ? "Required by the execution policy" : "Check release notes",
       review:{request_sha256:digest, arguments:args ?? {path:"<em>release</em>.md", revision:digest[0]},
-        cwd:"/work/docs", sandbox:"read-only", execution:{binding:{location:{kind:"ssh",target:"docs-host"}},workspace:"/work"}},
+        cwd:"/work/docs", sandbox:tool === "bash" ? "danger-full-access" : "read-only", execution:{binding:{location:{kind:"ssh",target:"docs-host"}},workspace:"/work"}},
     }}]}});
   }, {digest, tool, args});
   const card = page.locator('[data-approval-id="prepared"]');
@@ -16639,12 +16837,25 @@ async function checkToolApproval(page, locale) {
   const extra = {timeout_ms:30000, run_in_background:true};
   await publish("c".repeat(64), "bash", {command, ...extra});
   const blocks = card.locator("pre");
-  assert.equal(await blocks.first().textContent(), command);
+  assert.equal(await card.locator("[data-terminal] .rsi-terminal-command").textContent(),command);
+  assert.equal(await card.locator("[data-terminal] [data-terminal-state-label]").count(),0);
+  assert(await card.locator(".rsi-approval-warning").isVisible());
+  if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'approval-shell-'+locale+'.png')});
   assert.equal(await card.locator("b").count(), 0);
   assert.deepEqual(JSON.parse(await blocks.nth(1).textContent()), extra);
   assert.equal(await card.locator("dt").nth(-2).textContent(), locale === "en" ? "Command" : "命令");
   await publish("d".repeat(64), "pwsh", {command});
   assert.deepEqual(await blocks.allTextContents(), [command]);
+  assert.equal(await card.locator(".rsi-approval-warning").count(),0);
+  const patch = "*** Begin Patch\n*** Update File: readme.md\n@@\n-old\n+<b>new</b>\n*** End Patch\n";
+  await publish("f".repeat(64),"apply_patch",{patch});
+  assert.equal(await blocks.textContent(),patch);
+  assert.equal(await card.locator("b").count(),0);
+  if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'approval-patch-'+locale+'.png')});
+  await publish("0".repeat(64),"edit",{file_path:"readme.md",replace_all:true,old_string:"one\n",new_string:"two\n"});
+  const [options,...strings] = await blocks.allTextContents();
+  assert.deepEqual(JSON.parse(options),{file_path:"readme.md",replace_all:true});
+  assert.deepEqual(strings,["one\n","two\n"]);
   await publish("e".repeat(64), "custom", {command});
   assert.deepEqual(JSON.parse(await blocks.textContent()), {command});
   await publish("a".repeat(64));
@@ -16656,18 +16867,27 @@ async function checkToolApproval(page, locale) {
   assert.equal(await card.locator("em").count(), 0);
   assert.deepEqual((await card.locator("dd").allTextContents()).slice(0,4),
     ["SSH · docs-host","/work","/work/docs",locale === "en" ? "Read Only" : "只读沙箱"]);
-  await deny.click();
+  const details = card.locator(".rsi-approval-details");
+  await details.focus();
+  for (const guard of [{isComposing:true},{ctrlKey:true},{repeat:true}]) {
+    await details.dispatchEvent("keydown",{key:"Enter",...guard});
+    assert(await allow.isEnabled() && await deny.isEnabled());
+  }
+  await details.press("Escape");
   assert(await allow.isDisabled() && await deny.isDisabled());
   assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog.findLast(c=>c.path.includes("/answer-approval/")).req.input),
     {owner:"child",id:"prepared",decision:"deny"});
   await page.evaluate(() => window.__E2E__.settleReview("reject"));
-  await allow.click();
+  await details.press("Enter");
+  assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog.findLast(c=>c.path.includes("/answer-approval/")).req.input),
+    {owner:"child",id:"prepared",decision:"allow_once"});
   await publish("b".repeat(64));
   await page.evaluate(() => window.__E2E__.settleReview(true));
   assert.equal(JSON.parse(await card.locator("pre").textContent()).revision, "b");
   assert.equal(await card.locator("strong").textContent(), "Read file");
   assert.equal(await card.locator("p").textContent(), "Check release notes");
-  await deny.click();
+  await deny.press("Enter");
+  assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.findLast(c=>c.path.includes("/answer-approval/")).req.input.decision),"deny");
   await page.evaluate(() => window.__E2E__.settleReview(false));
   await card.waitFor({state:"detached"});
   assert.equal(await page.evaluate(() => window.__E2E__.controller.store.getSnapshot().lastError),
@@ -16681,6 +16901,7 @@ async function checkPendingQuestion(page, locale) {
     source.handlers.onItem({source:"interactions",target: source.req.target, body: {approvals: [], questions: [
       {deadline_ms: Date.now()+30000,request:{id:"choices",turn_id:"question-turn",session_id:source.req.target, questions:[
         {id:"color",prompt:"Accent color",options:["Teal","Blue"]},
+        {id:"features",prompt:"Which details matter?",multi_select:true,options:["Contrast","Labels (Recommended)","File\nnames"]},
         {id:"notes",prompt:"Describe the effect",options:[]},
       ]}},
     ]}});
@@ -16696,26 +16917,50 @@ async function checkPendingQuestion(page, locale) {
   await card.getByRole('timer').waitFor({state:"detached"});
   assert.deepEqual(await page.evaluate(()=>window.__E2E__.rpcLog.findLast(c=>c.path.includes('/hold-interaction/')).req.input),
     {kind:"question",id:"choices"});
+  const previous = card.getByRole("button",{name:locale==="en"?"Back":"上一步",exact:true});
+  const details = card.getByRole('textbox',{name:'Which details matter?'});
+  assert.equal(await next.textContent(), locale === "en" ? "Skip" : "跳过");
+  await next.click();
+  assert(await notes.isVisible(), "Skip advances to the next unanswered question");
+  await previous.click();
+  assert(await details.isVisible());
+  await previous.click();
   await choice.click();
+  assert(await details.evaluate(el => el === document.activeElement));
+  await previous.click();
   assert.equal(await choice.getAttribute('aria-pressed'), 'true');
   await answer.fill('Custom');
   assert.equal(await card.getByRole('button', {pressed:true}).count(), 0);
   await answer.fill('Blue');
   assert.equal(await card.getByRole('button', {pressed:true}).textContent(), 'Blue');
   await choice.click();
-  assert.equal(await card.getByRole('button', {pressed:true}).textContent(), 'Teal');
+  const checked = card.getByRole("checkbox",{checked:true});
+  assert.equal(await checked.count(),1);
+  const contrast = card.getByRole('checkbox',{name:'Contrast'});
+  await contrast.press('Space');
+  await card.getByRole("checkbox",{name:/Labels/}).click();
+  await card.getByRole("checkbox",{name:/File names/}).click();
+  assert.equal(await checked.count(),2);
+  await details.fill(' 色 ');
+  if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'questions-multi-'+locale+'.png')});
   await next.click();
   assert.equal(await notes.evaluate(el => el === document.activeElement),true);
   await notes.fill('  Quiet · 柔和  ');
-  await card.getByRole("button",{name:locale==="en"?"Back":"上一步",exact:true}).click();
+  await previous.click();
+  assert.equal(await checked.count(),2);
+  assert.equal(await details.inputValue()," 色 ");
+  await previous.click();
   assert.equal(await answer.inputValue(),"Teal");
   await answer.press("Enter");
+  await next.click();
   assert.equal(await notes.inputValue(),'  Quiet · 柔和  ');
-  assert.equal(await page.evaluate(()=>JSON.parse(sessionStorage.getItem("rsi.questions.v1/" + window.__E2E__.controller.store.getSnapshot().activeSessionId)).drafts[0].page),1);
+  const saved = await page.evaluate(()=>JSON.parse(sessionStorage.getItem("rsi.questions.v1/" + window.__E2E__.controller.store.getSnapshot().activeSessionId)).drafts[0]);
+  assert.equal(saved.page,2);
+  assert.deepEqual(saved.selected,[[],[0,2],[]]);
   const calls = () => page.evaluate(() => window.__E2E__.rpcLog.filter(x => x.req?.input?.id === "choices" &&
     x.path.includes("/session/answer-question/")).map(x => x.req.input.answer));
   await card.evaluate(form => { form.requestSubmit(); form.requestSubmit(); });
-  assert.deepEqual(await calls(), [{answers:['Teal','  Quiet · 柔和  ']}]);
+  assert.deepEqual(await calls(), [{answers:['Teal','Contrast\nFile\nnames\n 色 ','  Quiet · 柔和  ']}]);
   assert.equal(await card.getAttribute('aria-busy'),'true');
   assert.equal(await card.locator('input:enabled, button:enabled').count(),0);
   await page.evaluate(() => window.__E2E__.settleReview("reject"));
@@ -16749,7 +16994,15 @@ async function checkClosedReview(page, locale) {
   }, {binding, prompt});
   await publish("first", plan);
   const card = page.locator('[data-question-id="review"]');
-  assert.deepEqual(await card.getByRole('button').allTextContents(), [locale === "en" ? "Approve and execute" : "批准并执行", "Revise"]);
+  assert.deepEqual(await card.locator('fieldset button').allTextContents(), [locale === "en" ? "Approve and execute" : "批准并执行", "Revise"]);
+  const chip = card.getByRole("button",{name:locale === "en" ? "Open Plan" : "打开计划"});
+  await chip.click();
+  const preview = page.locator(".rsi-history-document:visible");
+  assert.deepEqual(await preview.locator("p").allTextContents(),["Release notes",plan.split("\n\n")[1]]);
+  assert.equal(await preview.locator("em").count(),0);
+  if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"plan-review-"+locale+".png")});
+  await page.locator('[data-close-document-tab^="pending-plan-"]').click();
+  assert.equal(await page.evaluate(() => localStorage.getItem("rsi.sidebar-right.v1")?.includes("Release notes") ?? false),false);
   const paragraphs = card.locator('.rsi-review-document p');
   assert.equal(await paragraphs.first().locator('strong').textContent(), 'Release notes');
   assert.deepEqual(await paragraphs.allTextContents(), ['Release notes', plan.split('\n\n')[1]]);
@@ -18090,15 +18343,72 @@ async function checkHistoryDocuments(context, origin, locale) {
     const document = page.locator(".rsi-history-document");
     await document.locator("strong").filter({hasText:"Run tests"}).waitFor();
     assert.equal(await reads(), 0);
-    await page.locator('[data-notice="compaction"]').click();
-    await document.getByRole("heading", {name:"Stored summary"}).waitFor();
+    const compact = page.locator('[data-notice="compaction"]');
+    if (!await compact.count()) await page.locator('.rsi-turn-fold-toggle[aria-expanded="false"]').first().click();
+    await compact.press("Enter");
+    const source = page.locator('[data-notice="compaction"] + .rsi-notice-source');
+    await source.getByRole("heading", {name:"Stored summary"}).waitFor();
     assert.equal(await reads(), 1);
-    assert.equal(await page.locator('[data-close-document-tab]').count(), 2);
+    assert.equal(await page.locator('[data-close-document-tab]').count(), 1);
+    assert.equal(await compact.getAttribute("aria-expanded"),"true");
+    await compact.press("Enter");
+    assert.equal(await source.count(),0);
+    assert.equal(await compact.getAttribute("aria-expanded"),"false");
+    assert(await compact.evaluate(el => el === window.document.activeElement));
     await page.locator(".rsi-plan-card").click();
     await document.locator("strong").waitFor();
-    assert.equal(await page.locator('[data-close-document-tab]').count(), 2);
-    await page.locator('[data-close-document-tab="compaction-2"]').click();
-    assert.equal(await reads(), 1);
+    assert.equal(await page.locator('[data-close-document-tab]').count(), 1);
+    await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s,questions:[{
+      session_id:s.activeSessionId,id:"review-plan",turn_id:"t",deadline_ms:null,
+      review:{binding:"private",choices:[{id:"approve_execute",label:"Approve"},{id:"request_changes",label:"Revise"}]},
+      questions:[{id:"review",prompt:"Test plan\n\n## Review\n\n- **Run tests**",options:[]}],
+    }]})));
+    await page.locator('[data-action="open-plan"]').click();
+    assert.equal(await page.locator('[data-close-document-tab]').count(),1);
+    assert.equal(await reads(),1);
+    await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s,questions:[],entries:[
+      ...s.entries,
+      {id:"system-6",turnId:"job",factSeq:6,role:"system",text:"",notice:{kind:"context",source:"job"}},
+    ]})));
+    const trigger = page.locator(".rsi-turn-trigger-head");
+    assert.equal(await trigger.textContent(),locale === "en" ? "Background job updated" : "后台任务状态更新");
+    assert.equal(await trigger.locator("time").count(),0);
+    assert.equal(await reads(),1);
+    await trigger.click();
+    const job = page.locator(".rsi-turn-trigger .rsi-notice-source");
+    await job.locator("pre").waitFor();
+    assert.match(await job.innerText(), /Build completed.*<script>/);
+    assert.equal(await job.locator("script").count(),0);
+    assert.equal(await reads(),2);
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"disclosures-"+locale+".png")});
+    await trigger.click();
+    assert.equal(await job.count(),0);
+    await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s,
+      activeSessionRunning:true,modelRequests:[{
+        seq:7,turn_id:"job",effect_id:"first",settled_seq:7,timestamp_ms:55,
+        retry:{effect_id:"next",number:2,delay_ms:3100},failure:{safe_summary:"Timed out"},
+      }],entries:[...s.entries,{id:"system-7",turnId:"job",factSeq:7,role:"system",text:"",
+        notice:{kind:"retry",number:2,delay_ms:3100}}]})));
+    const running = page.locator(".rsi-chat-running");
+    const retry = page.locator('[data-notice="retry"]');
+    await running.waitFor();
+    const scheduled = await retry.textContent();
+    await page.waitForFunction(previous => document.querySelector('[data-notice="retry"]')?.textContent !== previous,
+      scheduled, {timeout:3000});
+    await retry.click();
+    assert.equal(await page.locator('[data-notice="retry"] + .rsi-notice-source').innerText(),"Timed out");
+    assert.equal(await reads(),2);
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"retry-"+locale+".png")});
+    await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s,
+      modelRequests:[...s.modelRequests,{seq:8,turn_id:"job",effect_id:"next",started_seq:8,timestamp_ms:60}]})));
+    assert.match(await retry.textContent(),/Retrying|正在进行/);
+    await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s,
+      activeSessionRunning:false,modelRequests:[{seq:9,effect_id:"manual",purpose:"context_compaction",timestamp_ms:Date.now()}]})));
+    assert.match(await running.innerText(),/Compacting context|正在压缩上下文/);
+    assert.match(await retry.textContent(),/3\.1/);
+    await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s,
+      modelRequests:[{...s.modelRequests[0],settled_seq:10}]})));
+    await running.waitFor({state:"hidden"});
     const session = id => page.evaluate(id=>window.__E2E__.controller.selectSession(id), id);
     await session("sess_b");
     assert.equal(await page.locator('[data-close-document-tab]').count(), 0);
@@ -18140,6 +18450,10 @@ async function checkRecordedEdits(context, origin, locale) {
     assert.equal(await dock.locator("li").count(), 0);
     await dock.locator("summary").press("Enter");
     await dock.locator("li[data-status=completed]").filter({hasText:"Publish the notes"}).waitFor();
+    assert.deepEqual(await dock.getByRole("img").evaluateAll(dots=>dots.map(dot=>dot.dataset.state)),["done","ongoing"]);
+    assert(await dock.getByRole("img").evaluateAll(dots=>dots.every(dot=>dot.getAttribute("aria-label"))));
+    assert.equal(await dock.locator(".rsi-todo-progress").textContent().then(text=>text.includes("0")),false);
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'todo-expanded-'+locale+'.png')});
     const edits = page.locator('.rsi-changed-files[data-turn-id=t]');
     await edits.waitFor();
     assert.equal(await edits.locator(".rsi-edited-file").count(),4);
@@ -18472,8 +18786,14 @@ async function checkSidebarWidth(browser,origin,locale,userAgent) {
     const reads = () => page.evaluate(()=>window.__E2E__.rpcLog.filter(({path})=>
       ["/files/tree/1/read","/session/terminal/5/mutation","/session/terminal-shells/1/read"].some(route=>path.endsWith(route))).length);
     assert.equal(await reads(),0);
-    await start.locator('[data-guide=more]').press("Enter");
+    const browserCard = start.locator('[data-guide=browser]');
+    const moreCard = start.locator('[data-guide=more]');
+    const [left,right] = await Promise.all([browserCard.boundingBox(),moreCard.boundingBox()]);
+    assert(left.y + left.height < right.y && left.height >= 44 && right.height >= 44,
+      "the narrow dock stacks its tools without overlap");
+    await moreCard.press("Enter");
     await page.locator('[data-menu-action=tasks]').waitFor({timeout:2000});
+    assert.equal(await page.locator('[data-menu-action=browser]').count(),0);
     await page.keyboard.press("Escape");
     assert(await start.locator('[data-guide=more]').evaluate(el=>el===document.activeElement));
     assert.equal(await width(),400);
@@ -18535,8 +18855,20 @@ async function checkChildFollowUp(context, origin, locale, compact = false) {
       const tree = scope.getByRole('tree');
       await tree.locator('[data-agent-id="' + id + '"]').press("Enter");
     };
+    assert(await input.evaluate(el => el.placeholder === el.getAttribute("aria-label")));
     await input.fill("Review the changes");
     assert.deepEqual(await streamTargets(), ["sess_a","sess_child_1"]);
+    await page.evaluate(() => window.__E2E__.app.dock.openChatTab(
+      {id:"second",parentId:"sess_a",title:"Second"}, {mode:"background-lazy"}));
+    const header = pane.locator(".rsi-child-history-actions");
+    assert(await header.isVisible(), "paging stays available beside same-level tabs");
+    assert(await pane.locator(".rsi-agent-switcher").isHidden());
+    await header.locator(".rsi-btn").click();
+    await pane.getByText("Review the notes",{exact:true}).waitFor();
+    assert(await header.isHidden(), "same-level tabs replace duplicate switcher");
+    assert.deepEqual(await streamTargets(), ["sess_a","sess_child_1"]);
+    await page.evaluate(() => window.__E2E__.app.dock.closeChatTabs(tab => tab.id === "second"));
+    assert(await pane.locator(".rsi-agent-switcher").isVisible());
     await switchTo(pane,'second');
     await input.waitFor();
     assert.equal(await input.inputValue(), "");
@@ -19077,6 +19409,8 @@ async function checkSavedApproval(page, locale, compact) {
   const enable = page.locator('[data-action=confirm-auto-review]');
   await enable.waitFor();
   await report("rule-confirm");
+  assert(await enable.isDisabled());
+  await page.locator('.rsi-risk-acknowledgement input').check();
   await enable.click();
   await trigger.click();
   const forget = page.locator('[data-action=forget-tool]');
@@ -19093,11 +19427,15 @@ async function checkSavedApproval(page, locale, compact) {
   ]);
 }
 
-async function checkTerminalReturn(page,locale,compact) {
+async function provideBoundTerminal(page) {
   await page.evaluate(()=>window.__E2E__.agentShell = {epoch:1,returned:[], terminal:{
     id:"agent-build", size:{columns:80,rows:24}, phase:{state:"running"}, controller:"agent",
     controller_epoch:1, sandbox:"workspace-write",
   }});
+}
+
+async function checkTerminalReturn(page,locale,compact) {
+  await provideBoundTerminal(page);
   await page.evaluate(()=>{
     const env = window.__E2E__;
     const surface = [...env.streams.values()].find(s => s.path.endsWith("/session/surface-observe/9/stream") && s.req.input.sources !== 7);

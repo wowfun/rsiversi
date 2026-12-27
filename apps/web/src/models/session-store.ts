@@ -1841,7 +1841,7 @@ export class WorkbenchController {
   readonly #turnUsage = new TurnUsageWindow();
   canOfferAction(turn: string) { return !!this.#primary?.isRoot && this.#turnUsage.answered(turn); }
   get usageVersion() { return this.#turnUsage.version; }
-  get outlineView() { return this.#primary; }
+  get primaryView() { return this.#primary; }
   get runningSince() {
     const id = this.#primary?.runningTurn;
     return id ? this.#turnUsage.result(id)?.admitted_ms : undefined;

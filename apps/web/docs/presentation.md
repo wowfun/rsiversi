@@ -72,8 +72,10 @@ listed in Start. Truncate labels at 24 characters and keep the full title in
 the tooltip. Unmounting the selected plugin returns to Start or closes a panel
 opened by that plugin. The right dock has one 38-pixel borderless tab strip
 header (10 pixels of top inset over a 28-pixel row of `R8` tab chips and 28-pixel
-icon controls with 44-pixel touch targets). A
-replacement for the whole inspector keeps Collapse available. Returning from
+icon controls). Coarse pointers use a 44-pixel strip with non-overlapping
+44-pixel targets. Keep touch close controls visible, leaving the centre of
+each tab available for selection. Scroll overflowing tabs without shrinking
+short labels into the close area. A replacement for the whole inspector keeps Collapse available. Returning from
 that presentation restores the selected view. The built-in inspector's
 scrollable WAI-ARIA `tablist` shows open tab chips with leading icons and
 overlaid close controls with a reserved inset so short labels remain whole.
@@ -87,11 +89,13 @@ a comparison. Opening a tab menu also leaves selection unchanged. Browser
 availability controls creation and restoration. Disabling it clears those tabs.
 On Desktop the Browser tab positions a separate native guest over its
 viewport. It withdraws the guest while a workbench dialog is covering the
-panel. A normal browser uses its sandboxed frame. The address field and
+panel or a floating panel is moving. When a drag or its return ends, the
+native surface follows the final viewport. A normal browser uses its sandboxed frame. The address field and
 navigation commands belong to the workbench in both environments.
 Start groups workspace tools as rounded cards (Workspace files, New terminal,
 optional Browser, and More tools for Diff Review, Tasks, Browser toggle on Web,
-and plugins) and hosts the `sidebar.right.tab.guide` extension slots. Choosing
+and plugins) and hosts the `sidebar.right.tab.guide` extension slots.
+Browser and More tools share the final row when both fit. Choosing
 a card replaces Start unless the user has pinned it. The tab context menu
 offers Close, Close Other Tabs and Close Tabs to the Right alongside plugin
 menu items. Escape returns focus to the originating tab.
@@ -131,8 +135,12 @@ window blur, closing or replacing the inspector, or changing its layout
 ends the gesture at the last applied position. The embedded pages then
 accept input again and the handle releases any remaining capture.
 Geometry changes preserve focus, pane contents,
-and active subscriptions. A floating panel stays within the viewport with
+and active subscriptions. A floating panel rests within the viewport with
 20 pixels of top clearance, shrinking below its preferred minimum to fit.
+A drag beyond an edge meets increasing resistance. Release records only
+the final in-bounds position and springs back to it. A new drag during the
+return starts at the panel's visible position. Reduced motion
+returns immediately. Cancelling a drag restores the starting position.
 Drag a tab along the strip to reorder it, into the trailing zone to split
 or outside the inspector to float just that tab. Each floating tab can
 move or return independently. Compact drawers collect the floating tabs.
@@ -194,7 +202,8 @@ palettes. Find offers case, whole-word and regular-expression matches and
 reports 10,000+ for larger sets. Both axes of a split diff scroll together.
 Show changed spans within a line. In Split mode, the file picker, notices and review toolbar
 above the two columns keep their height. The columns share the remaining
-space and retain at least six lines.
+space and retain at least six lines. Toolbar controls use separate
+44-pixel touch targets within the toolbar.
 
 PDF, images and office pages share floating zoom controls. Fit may go
 below 10% for wide pages and never enlarges a page. Sideways PDF rotation
@@ -237,7 +246,9 @@ that refuse embedding or change address. The Desktop child uses native
 navigation history and always retains its isolation. Narrow
 panes give the address its own row when navigation buttons leave too little
 typing space. Touch controls in the browser toolbar and tab strip have a
-44 px target. The tab strip reveals the selected tab after navigation.
+44 px target. After successful submission the address field yields focus to
+the page and shows the leading scheme and host. A rejected address keeps
+focus for correction. The tab strip reveals the selected tab after navigation.
 
 While plugin generations overlap, the first
 contribution in slot order for each plugin and tab ID supplies both the menu
@@ -606,6 +617,8 @@ private workspace draft or an existing conversation does not trigger that
 synchronization. Viewing a card reads just the
 selected source. Read-only sources offer selectable TOML and a user copy.
 The source is a keyboard-scrollable region named by the dialog heading.
+The Close button keeps initial focus and its ring stays clear of that
+heading even when the touch target expands.
 The copy action is secondary to reading. On narrow screens the new ID,
 its hint and submission stack in that order. Short screens keep submission
 beside the ID to leave room for a readable line in the source.
@@ -685,8 +698,9 @@ even when highlighting is unavailable. Lines longer than 1,000 UTF-16 code
 units display as plain text. Syntax highlights belong to the mounted review
 and leave the document registry when the user closes or replaces it.
 Lines of one kind within a hunk share a selectable text block. Empty
-lines keep their line number and sign. All Unified hunks on a page
-use one horizontal scroll position and one line width. The background
+lines keep their line number and sign. The Unified review fills the available
+height beneath the controls. All hunks on a page share one horizontal scroll
+position and one line width. The background
 of a short change covers that full width. Each page starts at the
 leading edge. Text selection excludes the line number gutter. A page shows up to 5,000 rows.
 Up to 48 hunk headers fit on a page, including headers of empty hunks.
@@ -1095,18 +1109,22 @@ the operator can inspect its arguments, working directory, requested sandbox
 and supplied execution location before deciding. For Bash and PowerShell
 the prepared command appears in a terminal block with its literal line breaks
 and quotes intact. Additional arguments stay visible alongside the command.
-Patch previews distinguish removals and additions. Show any remaining tool
-arguments as JSON. A warning explains sensitive authority beside the action.
+Patch previews distinguish removals and additions. Replacement previews
+show the two supplied strings in order, with no read of the working tree.
+Show any remaining tool arguments as JSON. For requests with full access,
+show the risk of changing files outside the workspace beside the decision.
 Within the approval card Enter accepts and Escape declines the current request.
-Focused buttons keep their own Enter action. Typed input, text composition,
+Focused buttons keep their own Enter action. Key repeats and modifier chords never authorize an action. Typed input, text composition,
 menus and dialogs retain their keyboard handling. Standard tool and policy
 wording follows the selected language. Custom reasons are displayed verbatim.
 Both buttons address the exact owning Session and
 request and are disabled while a decision is being sent. A transport failure
 leaves the request available to retry. An unavailable receipt dismisses the
 stale request and tells the operator it has ended. HTTP-only access reads the two lists independently.
-Pending questions, approvals and reviews share the active composer's width
-and placement when the Session panel is open or the reading width changes.
+Pending questions, approvals and reviews follow the active composer's column
+when the Session panel is open or the reading width changes. Question cards
+use the transcript's 16-pixel inset except where that would squeeze actions
+on the narrowest screens.
 Question cards render an elevated `R20` composer takeover (`--rsi-elevation-panel`
 on `--rsi-surface-layer-2`) with a single collapse action, `20x20` numbered
 or checkbox option rows with `(Recommended)` badges, an inline custom free-text
@@ -1133,7 +1151,10 @@ answers, suggestions and submit button together. A failed send restores the
 editable answers so the operator can retry. A closed
 review displays the complete submitted text, its offered decisions and optional
 feedback. A plan chip opens the matching document in the inspector without
-sending a decision. Only an explicit decision sends the displayed binding and choice ID.
+sending a decision. Reuse the recorded plan tab when its title and body
+match exactly. A review outside the loaded history or in a side chat opens
+the submitted text directly in a temporary tab. A side chat never resolves
+file links against the main Session. Only an explicit decision sends the displayed binding and choice ID.
 The binding stays in the live request and answer handling. It never becomes
 a DOM attribute. Retired controls cannot submit a decision. While it is
 being sent the choices are disabled. A rejected answer leaves the
@@ -1495,6 +1516,16 @@ for that message and session confirms acceptance. The selected conversation
 recovers its transcript from the latest history page.
 An unconfirmed message keeps its ID for an explicit retry.
 
+Sent Chat messages use the same word boundaries as completion for
+`@path` and `@"quoted path"` references. A trailing slash identifies
+a folder. A file can carry a one-based `#L` suffix, including after the
+closing quote. Sentence punctuation stays outside the reference.
+Only visible candidates outside masked credentials request Host metadata.
+The original spelling remains until the Session confirms the path. Repeated
+occurrences share the same check. A confirmed file opens in Files at its
+requested line, and a confirmed directory has a non-interactive label.
+Copying the message preserves the authored text.
+
 Completion reads the unfinished token at the caret. The first
 `@`, `$` or `/` at the start of the word or immediately after an
 opening parenthesis, bracket or brace owns the token. Whitespace
@@ -1629,6 +1660,9 @@ input read-only until **Take control** succeeds. Drop queued bytes from
 the previous controller. Input never creates a shell or replays an
 uncertain command. The viewport accepts typing, composition and paste
 directly. Enter sends CR. The shell owns line editing and command history.
+Combining marks follow their base cell during screen edits, scrolling and
+resize. Replacing or clipping either half of a wide character removes its
+whole glyph. Find, copy and the viewport use the same resulting text.
 Drag to select text, copy with the system shortcut, follow HTTP(S) links or
 use Find (primary modifier + F) to search the screen and retained scrollback.
 Escape closes Find and returns focus to the viewport. Reconnect follows the
@@ -1644,7 +1678,9 @@ An open terminal follows output before, during and after command execution.
 Switching Sessions releases the observation and attachment, leaving the
 shell on its Host. On return, opening Terminal shows the Session's live
 tabs and their screens in read-only mode. **Take control** enables input.
-Selecting Terminal explicitly with an empty catalog opens a fresh terminal. One add button opens a shell
+Selecting Terminal explicitly with an empty catalog opens a fresh terminal,
+even before sending a prompt. This saves the Session without a model request.
+One add button opens a shell
 using the selected profile. Untitled shells show their position when
 multiple tabs are open. Each tab has its own rename and close actions
 named for that shell. Switching tabs keeps the buttons and keyboard focus.
@@ -1663,10 +1699,17 @@ opens the current workspace. Launcher controls lazily fetch verified icons via
 glyphs when unavailable. Local Web sessions whose Host reports `native_pick`
 also offer the native OS folder picker (`directory-picker/pick-native/1/mutation`)
 inside the workspace directory dialog. The file toolbar and presented files use
-a compact icon split button. If a file cannot be previewed, a larger button
+a compact icon launcher. Only multiple available applications add a separate
+chooser. Presented files keep a single-line name and description, with the
+complete path in the preview action tooltip and the complete name and
+description in its accessible label. The launcher and chooser retain 44px
+touch targets on small or coarse
+pointer screens. If a file cannot be previewed, a larger button
 shows the selected launcher beside Retry. The accessible label and tooltip
 identify the target and launcher.
-The controls share one catalog, application menu and pending launch. Updating
+The controls share one catalog, application menu and pending launch.
+Keep an application submenu inside the popover that opened it so a
+pointer selection reaches the command before the parent can dismiss. Updating
 the same target keeps its open menu and keyboard focus. Leaving that target
 or starting a launch retires the menu. The split buttons unmount when the
 target or installed application is unavailable.
@@ -1913,12 +1956,17 @@ triggers (`[data-turn-trigger]`), turn-process summaries, masked user text,
 disclosed tool results, and assistant replies with message actions. Model input
 sources such as system prompts stay in the full conversation's work details
 and Trajectory. The side pane offers earlier messages and an explicit refresh
-when paginated or inspecting multiple siblings. If refresh cannot reopen the child,
+when paginated, after an error or when using the lineage tree. If refresh
+cannot reopen the child,
 the pane clears its previous rows and cursor. Replacing a child presentation
 keeps loaded pages. If the outgoing presentation had focus, it returns
-to Refresh. On touch screens the actions within this pane have a 44 pixel
-minimum target. An accessible lineage tree lets the user return to the parent
-or inspect another descendant without first changing the primary Session.
+to Refresh when available and otherwise to the history. On touch screens
+the actions within this pane have a 44 pixel minimum target. An accessible
+lineage tree lets the user return to the parent or inspect another descendant
+without changing the primary Session. When every direct child already has
+a tab, the tabs serve as the switcher. Closing a tab makes the tree
+available again. A deeper hierarchy always retains the tree. Closing a
+single child tab returns to the parent.
 Following an ordinary delegated Agent
 from the activity list also exposes the sibling switcher in its main header.
 A side answer offers Quote in main chat in its action bar. This appends a
@@ -1926,7 +1974,9 @@ removable quote without overwriting or sending the parent's draft.
 
 An activation-owned subagent or a root opened beside another conversation
 supports follow-up messages. Its side composer offers file attachments and a
-model override for one message. Interaction cards belong to their displayed
+model override for one message. The prompt identifies the follow-up target.
+Long model labels truncate before the attachment and send controls.
+Interaction cards belong to their displayed
 conversation. Show timing and token counts only when supplied by the Host. Stop addresses the displayed running Turn, keeping queued inputs intact.
 One-shot and plugin records and children with unknown ownership omit
 the editable composer and display a read-only banner. The parent keeps its
@@ -2590,7 +2640,10 @@ least 4.5 to 1 contrast against their backgrounds. Select arrows have at
 least 3 to 1 contrast against the control.
 Default permission edits the versioned `rsi.agent.permission_default`
 setting for future Sessions. A Full access confirmation explicitly names
-that scope. A private blank composer previews the accepted Host default
+that scope. Full access for either scope and Auto-Review for the current
+Session require a fresh, initially focused risk acknowledgement. Confirm is
+unavailable until the checkbox is checked. Cancelling, changing the target
+or closing the dialog clears the choice. A private blank composer previews the accepted Host default
 permission and updates live when Settings changes it; re-picking that already
 active default closes the menu without creating a Session, while choosing a
 different preset materializes the draft with that policy. An existing draft or
@@ -2908,7 +2961,8 @@ back to the original directory. The folder and workspace labels use the
 last nonempty path segment with either separator. A local folder directly
 under a filesystem or drive root keeps the root separator in the parent
 label. The root itself stays intact. A clipped parent keeps the end nearest
-the folder visible. The tooltip and accessible name retain the full path.
+the folder visible. The folder name has priority over its parent. The
+tooltip and accessible name retain the full path.
 An SSH folder shows its target alongside the name.
 It waits for the execution target before
 offering the folder, including for search results outside recent conversations
@@ -2931,7 +2985,7 @@ Picking a destination opens its tab and closes unpinned Start, and the `+` butto
 tab whenever none is present. A Session with no open tabs starts on this page.
 
 The right pane keeps each Session's selected tab and open documents while
-switching Sessions in this window. A file, plan or compaction summary gets
+switching Sessions in this window. A file or plan gets
 one tab per source. Opening the same source selects its existing tab.
 Close by button, middle click or context menu. Keep the selected tab visible
 and restore focus to its neighbor on close. Hidden tabs draw no focus. A delayed file read must preserve the focus chosen after
@@ -2964,6 +3018,7 @@ terminal from its recorded identifier.
 Close the turn with its recorded file changes, linked deliverables and
 plan when present. Keep a current checklist near the draft, with the
 active task visible while folded and progress by status when expanded.
+The summary has a 44-pixel touch target. The list scrolls separately.
 Keep the native plan control in the composer action row. Use the reading
 column for the checklist and turn receipts. Show task changes in the corresponding
 tool result. Plan mode explains the next step, previews the proposed
@@ -3115,10 +3170,14 @@ shows its reason. The controls use the displayed phase and live activation.
 The dock aligns its left and right edges with the composer in both empty
 and active conversations. The Goal editor and the queue share that width.
 A single-line Goal bar shows the phase, literal objective and labelled edit,
-clear and pause or resume controls. The editor exposes the full objective
-and the round limit. A completed Goal leaves the bar. The bar creates no
-transcript entry. A collapsed Todo panel reports nonzero status counts.
-Expanding it shows the individual tasks and a labelled state dot per row.
+clear and pause or resume controls. The command bubble uses a leading
+`/goal` chip where space permits. The smallest dock widths prioritize the
+objective over the chip. Keep further mentions as plain text. The editor
+exposes the full objective and round limit. A completed Goal leaves the bar.
+The bar creates no transcript entry. The collapsed Todo panel shows the
+active task and nonzero status counts, yielding space to the task in narrow
+columns. Expanding it shows progress counts and each task with a labelled
+state dot.
 When the keyboard reduces the available height, the conversation scrolls
 between the transcript, input dock and prompt. The transcript keeps room
 for a touch target between its vertical insets. Its contents and session

@@ -799,16 +799,14 @@ and enforce the complete client composition contract:
     hosts in place across layout changes. Keep at most six hidden mounts in
     recency order. Superseded contributions, closed tabs and invalidated
     targets release their resources immediately. Geometry history refers
-    only to live tabs and never reopens a closed target. The same kernel
-    owns preview cancellation and the two-entry
-    Files cache. The [Session Files reader](../../../crates/rsi/session-files/README.md)
-    bounds file bytes before transfer. A Files pane retains at most 16 MiB per
-    entry. The pane alone decides recency and eviction. It holds the small
-    buffers and transfers whole buffers of 128 KiB or more to the viewer.
-    For a retained transfer the pane keeps metadata, and the frame holds the
-    only copy of the bytes until eviction. A hit sends just the display
-    metadata. An empty buffer denotes a real empty file. No detached buffer
-    can be used for drag, download or repeat display.
+    only to live tabs and never reopens a closed target. The kernel owns
+    preview cancellation. A document tab owns a single displayed file,
+    including while hidden. The [Session Files reader](../../../crates/rsi/session-files/README.md)
+    bounds file bytes before transfer. The pane can reuse a watched buffer
+    up to 16 MiB for drag, clipboard copy or a retry before first display.
+    An empty buffer denotes a real empty file. Transferring a whole buffer
+    to a worker or isolated viewer relinquishes ownership. Never reuse
+    detached bytes or send a file to the frame by reference.
   - `sidebar.files.navigator`, `sidebar.files.tree` and
     `sidebar.files.navigator.toggle` each receive the localized `label`
     and `placeContent(element)` to position the native controls, rows
@@ -845,13 +843,12 @@ and enforce the complete client composition contract:
     actions, plus `unavailable()` to yield to the next choice for this
     file. Changing presenter preserves the selected file. The built-in
     reader runs only when no presenter handles it. A takeover releases
-    the current read, watch and cached file. Closing a covered file
+    the current read, watch and retained bytes. Closing a covered file
     never opens the underlying reader.
-  - The Files pane renders non-HTML built-in previews (`text`, `code`, `diff`,
-    `image`, `markdown`, `csv`, `tsv`, `xlsx`, `xls`, `pdf`, `docx`, `pptx`)
-    directly inside the in-document `.rsi-file-viewer` host without spawning a
-    child `<iframe>`, and creates an opaque `sandbox="allow-scripts"` iframe on
-    first HTML preview (`.html` / `.htm`), overlapping the read with loading
+  - The Files pane renders built-in text, code, diff, image, Markdown, CSV,
+    TSV, XLSX, PDF, DOCX and PPTX previews directly inside the in-document
+    `.rsi-file-viewer` host. HTML and legacy XLS use an opaque
+    `sandbox="allow-scripts"` iframe, overlapping the read with loading
     `/preview-local.html`.
     The Files tab owns navigation. Each document tab owns its viewer and
     lazily reveals a resizable navigator. Session Files reads carry the
@@ -861,21 +858,18 @@ and enforce the complete client composition contract:
     A file opens on activation. A pointer press alone starts neither a
     preview read nor a watch. The navigator, Chat and comparison actions
     share the pending read and the displayed, watched preview for the
-    same byte path. A watcher invalidation reloads even the active file.
-    Unwatched results cannot satisfy a later open.
+    same byte path. A watcher invalidation reloads a visible file at once.
+    A hidden invalidated tab releases its read and watch, then reads again
+    on its next activation. Unwatched results cannot satisfy a later open.
     Each open has one 15 s deadline for the watch, file read and
     initial viewer load together. A timeout releases an unready watch,
     discards a stalled frame and offers a retry. A completed, watched read
-    within the cache limits remains usable for that retry. An invalidation
-    still forces a new read. A cache hit with a loaded viewer needs no
-    deadline. Loading feedback is deferred by 80 ms. The attached
-    navigator and viewer alternate visibility. A closed pane returns focus to
-    the chosen file. A frame still loading is removed. A loaded, reusable
-    frame stays laid out, invisible and outside pointer and keyboard
-    interaction. Closing resets the viewer, releasing per-document listeners, observers,
-    workers, highlights and Blob URLs. Leaving HTML resets the opaque frame
-    in place, retiring the sandboxed child document and any Blob URLs without
-    tearing down the shared frame.
+    within the retention limit remains usable for that retry. An
+    invalidation still forces a new read. Showing an already loaded,
+    watched tab needs no deadline. Loading feedback is deferred by 80 ms.
+    A closed pane returns focus to the chosen file. Closing or evicting a
+    tab releases its frame, listeners, observers, workers, highlights and
+    Blob URLs.
     Preview controls and text follow the workbench color scheme while open,
     including explicit overrides of the system preference. The text canvas
     matches the conversation background. Changing theme keeps the live
@@ -985,6 +979,9 @@ and enforce the complete client composition contract:
     reads the active ring only on demand, so ongoing output does not
     regenerate a history document. Closing Find discards its snapshot.
     Native selection, IME input and bracketed paste share one input owner.
+    The native IME preedit stays visible at the terminal cursor, inset as
+    needed near the right edge. Canceling composition sends no input. A
+    commit goes once to the active writer.
 The single root slot `sidebar.settings` shows the winning settings
 launcher below the footer actions. It receives `{wide}` and remounts when the
 sidebar switches between expanded and rail width. The drawer keeps its native frame mounted and
@@ -1229,8 +1226,11 @@ Declarative cards keep their controls and focus through appearance changes.
 Their published Session revision or approved workspace content digest identifies
 the view and its action bindings. Color changes apply through the stylesheet.
 Reconnecting observers send their `displayed_revision` and
-`displayed_core_sha256`; unretained stale revisions or `core_sha256` transitions
-(`trusted_inline_styles` or core workbench changes) trigger a clean reload.
+`displayed_core_sha256`. Unretained revisions, `core_sha256` transitions
+(`trusted_inline_styles` or core workbench changes) and incompatible observer
+protocols stop live replacement before importing or acknowledging an
+incompatible candidate. The [release prompt](presentation.md#host-release-changes)
+lets the user choose when to reload.
 
 ## Opaque-origin `/plugin-sandbox.html` execution frames
 

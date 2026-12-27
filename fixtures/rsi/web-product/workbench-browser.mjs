@@ -99,13 +99,7 @@ export async function chooseConversationAction(page, selector) {
     const wasHidden = !(await inspector.isVisible());
     const start = await ensureInspectorStart(page, inspector);
     if (act === 'new-browser-tab') {
-      const card = start.locator('[data-guide="browser"]');
-      if ((await card.count()) > 0) {
-        await card.click();
-      } else {
-        await start.locator('[data-guide="more"]').click();
-        await page.locator('.rsi-context-menu:popover-open [data-menu-action="browser"]').click();
-      }
+      await start.locator('[data-guide="browser"]').click();
       return;
     }
     await start.locator('[data-guide="more"]').click();

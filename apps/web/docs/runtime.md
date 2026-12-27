@@ -68,8 +68,10 @@ A mutation belongs to the selected observation across model revisions.
 Leaving a selection discards its outstanding replies, even if the user reopens
 the same entry before a reply arrives. Transport failure never replays an action.
 
-At launch, `GET /` serves the single-document workbench shell referencing public
-static workbench assets (`/assets/workbench.css`, `/assets/workbench.js`).
+At launch, `GET /` serves the single-document shell and its stylesheet.
+After a successful bootstrap, the launcher imports `/assets/workbench.js`
+once while opening the mux. The receipt and ticket recovery screens need
+no workbench JavaScript. The static module remains publicly accessible.
 `app.js` immediately strips any one-use `#rsi-launch=` fragment from the URL via
 `history.replaceState`. An explicit `#rsi-launch=` ticket always takes precedence
 over any server-inlined authenticated bootstrap: on loopback HTTP it exchanges
@@ -600,7 +602,8 @@ share [Directory Picker v11](../../../crates/rsi/directory-picker-api/README.md)
 A Settings handoff sends null, never a client path, and shares the pending
 desktop action with workspace launches. It does not change the saved launcher.
 Workspace file browsing, mutations (`files/{create,write,rename,delete}/2/mutation`),
-and live change streams (`files/watch/2/stream`) address `rsi-session-files` v15.
+and live change streams (`files/watch/2/stream`) address `rsi-session-files` v17. Visible user messages group path candidates
+in a `files/presence/1` read under the same Session's workspace authority.
 Files name search sends its workspace filters with `files/complete-reference/2`.
 The composer omits those filters. See the [query contract](../../../crates/rsi/session-files/README.md) for visibility and ranking.
 Each Files pane binds its requests and subscriptions to the Session it
@@ -676,8 +679,9 @@ only on the target composer. It cannot capture the active Session,
 drafts, archived sessions or an already staged source. For `file-drag`,
 the original workspace binding is required. Only the matching opaque
 token dropped on the composer in the source Session inserts a workspace
-mention. The Session and path stay in the workbench. An already cached
-file may also supply a `DownloadURL` with its export name and original bytes.
+mention. The Session and path stay in the workbench. A watched file
+with bytes retained by its own document tab may also supply a `DownloadURL`
+with its export name and original bytes.
 Dragging starts no read. A new drag, drop, cancellation, Session switch,
 pane disposal or `pagehide` retires the gesture and its temporary URL.
 External file drops use the regular attachment flow. Browser file publication
@@ -689,6 +693,11 @@ retract a Host publication that already completed.
 The right-dock Browser validates [saved addresses](persistence.md) when
 enabled. Each saved page waits for **Restore** or **Reload** before framing
 its target. Opening a new tab always starts with an empty address.
+A Web tab keeps its bounded address history in memory. Completed navigations
+reuse the frame. Replacing a pending request or changing the sandbox creates
+a new frame so events from the old page cannot settle the new load. A URL
+change with the same tab title updates the checkpoint without re-laying out
+the dock.
 Desktop creates a [native guest](../../desktop/README.md) on the
 first navigation and withdraws it when covered. At most two child views
 can remain live. Each one is bound to the current workspace. A native
@@ -832,9 +841,11 @@ text. Keep finished answer text separate from reasoning. Preserve the dispositio
 of unfinished, empty and template answers without admitting them to model context.
 Clamp exchange times in order and shorten the title on a UTF-8 boundary.
 
-The worker serializes a single normalized conversation into an immutable Blob,
-checks its actual size against the advertised request ceiling and submits
-it through HTTP to avoid the smaller WebSocket frame limit.
+The worker serializes a single normalized conversation into an immutable
+`application/json` Blob, checks its actual size against the advertised
+request ceiling and submits it through HTTP to avoid the smaller WebSocket
+frame limit. The HTTP client preserves that JSON media type without reading
+or re-encoding the Blob. Byte arrays and untyped Blobs use binary transport.
 The worker proceeds on acknowledgment, substituting older conversations for
 malformed or missing ones until the Host limit or end of index. Stop on lost
 authority, missing workspace, unknown outcome or incomplete enrollment. Do
