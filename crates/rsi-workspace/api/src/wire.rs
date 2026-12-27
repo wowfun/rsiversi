@@ -115,6 +115,8 @@ pub(crate) struct IdRequest {
 pub(crate) struct ListRequest {
     pub after: Option<WorkspaceCursor>,
     pub limit: usize,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_order: bool,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

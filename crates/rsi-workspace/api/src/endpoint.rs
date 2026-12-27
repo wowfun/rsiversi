@@ -12,6 +12,33 @@ use std::sync::Arc;
 #[serde(deny_unknown_fields)]
 struct Empty {}
 
+#[derive(serde::Serialize)]
+struct Listing {
+    #[serde(flatten)]
+    page: rsi_workspace_protocol::WorkspacePage,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    display_order: Option<Vec<rsi_workspace_protocol::WorkspaceId>>,
+}
+
+async fn list(
+    registry: &dyn rsi_workspace_protocol::WorkspaceRegistry,
+    request: ListRequest,
+) -> rsi_workspace_protocol::Result<Listing> {
+    let page = registry.list(request.after, request.limit).await?;
+    let display_order = if request.include_order
+        && request.after.is_none()
+        && (page.records.len() > 1 || page.next.is_some())
+    {
+        Some(registry.display_order().await?.ids)
+    } else {
+        None
+    };
+    Ok(Listing {
+        page,
+        display_order,
+    })
+}
+
 /// Owns exactly this domain generation's API registrations and admitted work.
 #[derive(Debug)]
 pub struct WorkspaceApi {
@@ -75,7 +102,7 @@ impl WorkspaceApi {
             Operation::List.spec(),
             json_handler(move |context, input: ListRequest| {
                 let service = service.scoped(context.origin);
-                async move { result(service.list(input.after, input.limit).await) }
+                async move { result(list(service.as_ref(), input).await) }
             }),
         )?);
         let service = workspace.clone();

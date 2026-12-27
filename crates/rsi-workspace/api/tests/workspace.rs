@@ -270,6 +270,17 @@ async fn exercise_workspace(
     );
     let two = workspace.get_or_create(second).await.unwrap();
     assert_display_moves(workspace, &one.id, &two.id).await;
+    let listed = rsi_api_protocol::call_json::<_, Value, Value>(
+        api,
+        &rsi_workspace_api::Operation::List.spec(),
+        &json!({"after":null, "limit":1, "include_order":true}),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(listed["display_order"], json!([two.id, one.id]));
+    assert_eq!(listed["records"], json!([one]));
+    assert!(listed["next"].is_object());
 
     let rsi_workspace_protocol::WorkspaceOrderSeed::Available { records } =
         workspace.order_seed().await.unwrap()

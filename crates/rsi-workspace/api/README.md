@@ -16,6 +16,11 @@ validation after registration or update reports an unknown outcome. API failures
 retain their original classification; domain errors use closed bounded codes.
 Native storage or commit-task failure remains infrastructure failure. After
 mutation dispatch it cannot prove that the durable registration was unchanged.
+The first `workspace/list/7` request can set `include_order` to true. With
+multiple visible entries it also returns the caller-filtered `display_order`
+ID array, avoiding a second client round trip. Registry continuation still
+follows insertion order. A concurrent edit may change membership between
+reads. Display clients place newly visible entries after the ordered prefix.
 Display-order replies validate unique bounded identities; an invalid move reply
 reports an unknown outcome. Move requests name the registration and optional
 anchor, without supplying or replacing a complete client-owned order.

@@ -116,7 +116,14 @@ impl WorkspaceRegistry for WorkspaceClient {
             ));
         }
         let page: WorkspacePage = self
-            .call(Operation::List, &ListRequest { after, limit })
+            .call(
+                Operation::List,
+                &ListRequest {
+                    after,
+                    limit,
+                    include_order: false,
+                },
+            )
             .await?;
         page.validate(after, limit)?;
         Ok(page)

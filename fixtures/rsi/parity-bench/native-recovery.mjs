@@ -36,7 +36,7 @@ export async function verifyRecovery(browser, binary, assets, report, inventory)
     const login = [await loginStatus(page, peer)];
     assert.equal(login[0], 200);
     service.run(['run','devices','revoke',peer.id]);
-    const deleted = await rsiApi(page, protocols.workspace, 'workspace', 'delete', 6, 'mutation', {id:initial.id});
+    const deleted = await rsiApi(page, protocols.workspace, 'workspace', 'delete', 7, 'mutation', {id:initial.id});
     assert.equal(deleted.status, 200);
     assert.equal(deleted.body, true);
     sample('removed');
@@ -55,7 +55,7 @@ export async function verifyRecovery(browser, binary, assets, report, inventory)
     const again = await rsiApi(page, protocols.workspaceDefault, 'workspace-default', 'initialize', 3, 'mutation', {});
     assert.equal(again.status, 200);
     assert.equal(again.body, null);
-    const list = await rsiApi(page, protocols.workspace, 'workspace', 'list', 6, 'read', {after:null,limit:1});
+    const list = await rsiApi(page, protocols.workspace, 'workspace', 'list', 7, 'read', {after:null,limit:1});
     assert.equal(list.status, 200);
     assert.equal(list.body.records.length, 0);
     sample('empty_restart');

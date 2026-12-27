@@ -594,7 +594,7 @@ ${winAcpEnv}`,
         query: 'FTS_REVOKED_ONLY_TOKEN_991',
         after: null,
       });
-      const delWs = await rsiApi(page, protocols.workspace, 'workspace', 'delete', 6, 'mutation', {
+      const delWs = await rsiApi(page, protocols.workspace, 'workspace', 'delete', 7, 'mutation', {
         id: revokedWs.id,
       });
       assert.equal(delWs.status, 200, `workspace/delete failed: ${delWs.rawText}`);
