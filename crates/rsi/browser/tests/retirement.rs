@@ -156,6 +156,51 @@ async fn renderer_read_failures_are_not_treated_as_startup_or_reset_the_deadline
     assert!(wait_for_renderer_sandbox(&status, deadline).await.is_err());
     assert_eq!(tokio::time::Instant::now(), deadline);
 }
+
+async fn assert_isolated_renderers(cgroup: &Path) {
+    let pids = std::fs::read_to_string(cgroup.join("cgroup.procs")).unwrap();
+    let mut sandboxed_renderers = 0;
+    let renderer_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    for pid in pids.lines() {
+        let root = PathBuf::from("/proc").join(pid);
+        let Ok(args) = std::fs::read(root.join("cmdline")) else {
+            continue;
+        };
+        if args
+            .windows(b"--type=renderer".len())
+            .any(|w| w == b"--type=renderer")
+        {
+            let status = wait_for_renderer_sandbox(&root.join("status"), renderer_deadline)
+                .await
+                .unwrap();
+            assert!(
+                status.contains("Seccomp:\t2"),
+                "renderer has no seccomp filter"
+            );
+            assert!(
+                status.contains("NoNewPrivs:\t1"),
+                "renderer lacks no-new-privileges"
+            );
+            assert_ne!(
+                std::fs::read_link(root.join("ns/net")).unwrap(),
+                std::fs::read_link("/proc/self/ns/net").unwrap()
+            );
+            assert_ne!(
+                std::fs::read_link(root.join("ns/pid")).unwrap(),
+                std::fs::read_link("/proc/self/ns/pid").unwrap()
+            );
+            assert!(
+                !args
+                    .windows(b"--no-sandbox".len())
+                    .any(|w| w == b"--no-sandbox")
+            );
+            sandboxed_renderers += 1;
+        }
+    }
+    assert!(sandboxed_renderers > 0, "no sandboxed renderer observed");
+    println!("Observed {sandboxed_renderers} isolated renderers with Seccomp=2 and NoNewPrivs=1");
+}
+
 #[tokio::test]
 #[ignore = "native helper for abrupt-owner-death acceptance"]
 async fn native_death_child() {
@@ -220,49 +265,7 @@ async fn native_death_child() {
             "256"
         );
         if role == "browser" {
-            let pids = std::fs::read_to_string(cgroup.join("cgroup.procs")).unwrap();
-            let mut sandboxed_renderers = 0;
-            let renderer_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-            for pid in pids.lines() {
-                let root = PathBuf::from("/proc").join(pid);
-                let Ok(args) = std::fs::read(root.join("cmdline")) else {
-                    continue;
-                };
-                if args
-                    .windows(b"--type=renderer".len())
-                    .any(|w| w == b"--type=renderer")
-                {
-                    let status = wait_for_renderer_sandbox(&root.join("status"), renderer_deadline)
-                        .await
-                        .unwrap();
-                    assert!(
-                        status.contains("Seccomp:\t2"),
-                        "renderer has no seccomp filter"
-                    );
-                    assert!(
-                        status.contains("NoNewPrivs:\t1"),
-                        "renderer lacks no-new-privileges"
-                    );
-                    assert_ne!(
-                        std::fs::read_link(root.join("ns/net")).unwrap(),
-                        std::fs::read_link("/proc/self/ns/net").unwrap()
-                    );
-                    assert_ne!(
-                        std::fs::read_link(root.join("ns/pid")).unwrap(),
-                        std::fs::read_link("/proc/self/ns/pid").unwrap()
-                    );
-                    assert!(
-                        !args
-                            .windows(b"--no-sandbox".len())
-                            .any(|w| w == b"--no-sandbox")
-                    );
-                    sandboxed_renderers += 1;
-                }
-            }
-            assert!(sandboxed_renderers > 0, "no sandboxed renderer observed");
-            println!(
-                "Observed {sandboxed_renderers} isolated renderers with Seccomp=2 and NoNewPrivs=1"
-            );
+            assert_isolated_renderers(&cgroup).await;
         }
         println!("{unit}\n{evidence}");
     }
