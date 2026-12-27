@@ -38,8 +38,8 @@ function mountComposer(doc: Document, controller: WorkbenchController, view: Ses
   const card = doc.createElement("div");
   card.className = "rsi-child-composer-card";
   const input = doc.createElement("textarea");
-  input.placeholder = t("composer.placeholder");
-  input.setAttribute("aria-label", t("childChat.prompt"));
+  input.placeholder = t("childChat.prompt");
+  input.setAttribute("aria-label", input.placeholder);
   input.rows = 1;
   input.value = draft.text;
   const pickerInput = doc.createElement("input");
@@ -334,6 +334,13 @@ function mountHistory(
     }
     rows = next;
   }
+  function updateHeader() {
+    const hide = !!view.parentSessionId && (!trail || trail.hidden) && earlier.hidden && !view.store.getSnapshot().lastError;
+    if (header.hidden === hide) return;
+    const restore = hide && header.contains(doc.activeElement);
+    header.hidden = hide;
+    if (restore) body.focus({preventScroll:true});
+  }
   function render() {
     const snap = view.store.getSnapshot();
     const {historyLoaded, loadingEarlierHistory, entries, liveEntries, lastError} = snap;
@@ -350,7 +357,7 @@ function mountHistory(
       earlier.hidden = snap.earlierHistoryBefore === null;
       earlier.disabled = loadingEarlierHistory;
       refresh.disabled = !historyLoaded && !lastError;
-      header.hidden = !!view.parentSessionId && !trail && earlier.hidden && !lastError;
+      updateHeader();
       readOnly.hidden = !historyLoaded || view.writable;
       if (view.writable) {
         if (!composer) {
@@ -372,7 +379,7 @@ function mountHistory(
   const unsubscribeDisplay = controller.preferences.displayStore.subscribe(renderHistory);
   const unsubscribeOwner = controller.hostOwner.subscribe(() => cards.render(true));
   render();
-  return () => {
+  return {updateHeader, dispose() {
     unsubscribe();
     unsubscribeDisplay();
     unsubscribeOwner();
@@ -382,14 +389,19 @@ function mountHistory(
     conceal();
     release();
     region.remove();
-  };
+  }};
 }
 
 export function createSideChat(
   controller: WorkbenchController, slots: SlotRegistry, dock: ReturnType<typeof createDockStore>,
   owner: SlotAuthorityHandle | undefined, quote: (text: string) => void, thumbnail: Thumbnail,
 ) {
-  const records = new Map<string, {view: SessionViewController; agent?: Subagent; tree?: SubagentCatalog["byParent"]}>();
+  const records = new Map<string, {
+    view: SessionViewController;
+    agent?: Subagent;
+    tree?: SubagentCatalog["byParent"];
+    syncTabs?: () => void;
+  }>();
   const retained = new Set<string>();
   function open(
     parent: string | undefined, target: string | Subagent, label: string, tree?: SubagentCatalog["byParent"],
@@ -428,7 +440,8 @@ export function createSideChat(
       if (!tab) return () => {};
       records.set(id, {view: controller.openSessionView(tab.parentId, id)});
     }
-    const {view,agent,tree} = records.get(id)!;
+    const record = records.get(id)!;
+    const {view,agent,tree} = record;
     const root = view.parentSessionId;
     const trail = agent && tree && root && (tree.size > 1 || tree.get(root)?.[1])
       ? agentBreadcrumb(host.ownerDocument, {agent,tree,root}, () => close(id), sibling => {
@@ -436,9 +449,23 @@ export function createSideChat(
         close(id);
         open(root, sibling, sibling.taskName || sibling.sessionId, tree);
       }) : undefined;
-    const stop = mountHistory(host, controller, view, slots, owner, quote, thumbnail, dock, trail);
+    const history = mountHistory(host, controller, view, slots, owner, quote, thumbnail, dock, trail);
+    const siblings = root && tree?.size === 1 ? tree.get(root) : undefined;
+    if (trail && siblings) {
+      record.syncTabs = () => {
+        const {chatTabs} = dock.store.getSnapshot();
+        const covered = siblings.length <= chatTabs.length &&
+          siblings.every(sibling => chatTabs.some(chat => chat.id === sibling.sessionId));
+        if (covered !== trail.hidden) {
+          trail.hidden = covered;
+          history.updateHeader();
+        }
+      };
+      record.syncTabs();
+    }
     return () => {
-      stop();
+      delete record.syncTabs;
+      history.dispose();
       if (records.get(id)?.view !== view) return;
       if (primary === controller.store.getSnapshot().activeSessionId) release(id);
       else {
@@ -447,5 +474,8 @@ export function createSideChat(
       }
     };
   }
-  return {open, openSession, close, mountPane, release};
+  function syncTabs() {
+    for (const record of records.values()) record.syncTabs?.();
+  }
+  return {open, openSession, close, mountPane, release, syncTabs};
 }
