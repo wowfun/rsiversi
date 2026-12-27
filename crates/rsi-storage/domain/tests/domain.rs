@@ -324,11 +324,13 @@ async fn concurrent_updates_use_queue_slot_values_and_missing_keys_do_not_write(
     }
     assert_eq!(*table.get("count").unwrap().unwrap(), 100);
     let committed = fixture.backend.state.writes.load(Ordering::SeqCst);
+    let (_, mut events) = table.snapshot_and_subscribe().unwrap();
     assert!(matches!(
         table.update("missing", |value| Ok(value + 1)).await,
         Err(StorageError::InvalidInput(_))
     ));
     assert_eq!(table.delete_many(["missing", "missing"]).await.unwrap(), 0);
+    assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
     assert_eq!(
         fixture.backend.state.writes.load(Ordering::SeqCst),
         committed
@@ -422,6 +424,8 @@ async fn snapshots_share_values_and_lagged_subscribers_resnapshot_without_a_gap(
         Err(TryRecvError::Lagged(_))
     ));
     let (snapshot, mut events) = domain.snapshot_and_subscribe().unwrap();
+    let (view, mut table_events) = table.snapshot_and_subscribe().unwrap();
+    assert!(matches!(table_events.try_recv(), Err(TryRecvError::Empty)));
     assert_eq!(
         snapshot
             .get::<Value>(&address("one"))
@@ -432,6 +436,8 @@ async fn snapshots_share_values_and_lagged_subscribers_resnapshot_without_a_gap(
     );
     table.put("one", json!(261)).await.unwrap();
     let event = events.try_recv().unwrap();
+    assert_eq!(table_events.try_recv().unwrap(), event);
+    assert_eq!(view.entries().next().unwrap().1, &json!(260));
     assert_eq!(event.revision, snapshot.revision() + 1);
     assert_eq!(event.address, address("one"));
     assert_eq!(stable.entries().next().unwrap().1, &json!(0));

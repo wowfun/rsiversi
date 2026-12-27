@@ -1,5 +1,5 @@
 use crate::schema::PendingRecord;
-use crate::{Change, Domain, Record, StorageError, queue::Operation};
+use crate::{Change, ChangeEvent, Domain, Record, Snapshot, StorageError, queue::Operation};
 use rsi_storage::Address;
 use serde::Serialize;
 use std::{
@@ -38,15 +38,30 @@ impl<T: Serialize + Send + Sync + 'static> Table<T> {
     /// # Panics
     /// Panics if the internal declaration-to-snapshot invariant is broken.
     pub fn snapshot(&self) -> Result<TableSnapshot<T>> {
-        let snapshot = self.domain.snapshot()?;
-        Ok(TableSnapshot {
+        Ok(self.view(&self.domain.snapshot()?))
+    }
+    /// Takes this table's snapshot and atomically subscribes to subsequent Domain changes.
+    ///
+    /// # Panics
+    /// Panics if the internal declaration-to-snapshot invariant is broken.
+    pub fn snapshot_and_subscribe(
+        &self,
+    ) -> Result<(
+        TableSnapshot<T>,
+        tokio::sync::broadcast::Receiver<ChangeEvent>,
+    )> {
+        let (snapshot, changes) = self.domain.snapshot_and_subscribe()?;
+        Ok((self.view(&snapshot), changes))
+    }
+    fn view(&self, snapshot: &Snapshot) -> TableSnapshot<T> {
+        TableSnapshot {
             records: snapshot
                 .tables
                 .get(self.address.table())
                 .cloned()
                 .expect("declared table"),
             marker: PhantomData,
-        })
+        }
     }
     /// Encodes and replaces a record through the domain's single queue.
     pub async fn put(&self, key: &str, value: T) -> Result<()> {

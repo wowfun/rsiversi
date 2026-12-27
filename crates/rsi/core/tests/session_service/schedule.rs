@@ -1809,6 +1809,58 @@ async fn create_workspace_task(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn workspace_schedule_bulk_delete_publishes_once_and_observes_the_next_creation() {
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(|_: Bytes| async { response(None) }),
+    );
+    let (fixture, provider, clock) = clock_fixture(app).await;
+    let running = boot_with_clock(&fixture, clock.clone()).await;
+    let (workspace, _) = create_workspace_task(&running, &fixture, "new_once").await;
+    create_workspace_task(&running, &fixture, "new_once").await;
+    let mut progress = workspace_stream(&running).await;
+    clock.advance(1);
+    workspace_update(&mut progress, |rows| {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["reminder"]["consumed"] == true && row["running"] == false)
+    })
+    .await;
+    drop(progress);
+
+    let mut stream = workspace_stream(&running).await;
+    let next = |_: &Value| true;
+    let current = workspace_update(&mut stream, next).await;
+    let tasks: Vec<_> = current
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| json!({"id": row["reminder"]["id"], "revision": row["revision"]}))
+        .collect();
+    let cleared = workspace_change(&running, json!({"action":"clear_ended","tasks":tasks})).await;
+    assert_eq!(cleared["deleted"], 2);
+    assert_eq!(workspace_update(&mut stream, next).await, json!([]));
+
+    let created = workspace_change(
+        &running,
+        json!({
+            "action":"create", "title":"Next task", "prompt":"Check deployment",
+            "target":"new_once", "workspace_id":workspace, "rule":{"kind":"after","delay_ms":1}
+        }),
+    )
+    .await;
+    let latest = workspace_update(&mut stream, next).await;
+    assert_eq!(
+        latest[0]["reminder"]["id"], created["id"],
+        "duplicate catalog or missed creation"
+    );
+    drop(stream);
+    assert!(running.shutdown().await.is_clean());
+    provider.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn workspace_delivery_reconciles_the_accepted_message_after_process_exit() {
     delivery_child().await;
     let app = Router::new().route(

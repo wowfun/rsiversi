@@ -69,7 +69,9 @@ Publication and enqueueing events share the snapshot lock; event delivery never
 calls subscribers under that lock or waits for a subscriber. Revisions increase
 in commit order. Snapshot-and-subscribe is atomic. Lagging receivers must
 resnapshot and subscribe again; old events must not be replayed onto the new
-snapshot. Missing-key deletes emit no event.
+snapshot. A typed table can also take this atomic snapshot and subscribe
+to the same Domain events. Its view includes only the selected table.
+Missing-key deletes emit no event.
 
 The [family contract](../README.md) defines layout, compatibility and disposable
 record recovery. Compatible versions default to none. Reads do not restamp;

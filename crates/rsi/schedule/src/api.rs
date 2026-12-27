@@ -118,28 +118,28 @@ impl ApiHandler for Observer {
             return Err(ApiError::Invalid("Expected a task subscription".into()));
         };
         let owner = self.0.clone();
-        let (_, mut changes) = owner
-            .inner
-            .workspace
-            .domain
-            .snapshot_and_subscribe()
-            .map_err(|_| ApiError::Unavailable)?;
         let mut holds = owner.delivery_holds();
         let stream = async_stream::try_stream! {
             loop {
-                let encoded=(||{
-                    let table=owner.inner.workspace.table.snapshot().map_err(|_|ApiError::Unavailable)?;
-                    let active=holds.borrow_and_update();
-                    let tasks:Vec<_>=table.entries().map(|(_,task)|task.entry(&active)).collect();
-                    budget.encode(&tasks,maximum)
-                })()?;
+                // A list replaces all earlier changes, including every row of one bulk delete.
+                let (encoded, mut changes) = {
+                    let (table, changes) = owner.inner.workspace.table.snapshot_and_subscribe()
+                        .map_err(|_| ApiError::Unavailable)?;
+                    let tasks: Vec<_> = {
+                        let active = holds.borrow_and_update();
+                        table.entries().map(|(_, task)| task.entry(&active)).collect()
+                    };
+                    (budget.encode(&tasks, maximum)?, changes)
+                };
                 owner.authorize(&context)?;
-                yield ApiMessage{json:encoded,binary:None};
-                tokio::select!{
-                    ()=context.retiring.cancelled()=>break,
-                    ()=owner.inner.stop.cancelled()=>break,
-                    result=changes.recv()=>if matches!(result,Err(tokio::sync::broadcast::error::RecvError::Closed)){break;},
-                    result=holds.changed()=>if result.is_err(){break;},
+                yield ApiMessage { json: encoded, binary: None };
+                tokio::select! {
+                    () = context.retiring.cancelled() => break,
+                    () = owner.inner.stop.cancelled() => break,
+                    result = changes.recv() => if matches!(result, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
+                        break;
+                    },
+                    result = holds.changed() => if result.is_err() { break; },
                 }
             }
         };

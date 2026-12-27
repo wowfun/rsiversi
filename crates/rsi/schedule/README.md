@@ -103,7 +103,9 @@ Reads and observations use the storage domain snapshot without file I/O.
 
 The managed Host browser and local operator use `rsi-schedule` v1.
 `schedule/observe/1` supplies the current task list on subscription and
-after changes. A reused task names its current receiving Session only after
+after changes. A snapshot covers every change through its publication
+revision. A batch or burst while a reader is busy produces one fresh list,
+then observation resumes with later changes. A reused task names its current receiving Session only after
 its first confirmed delivery. `schedule/change/1` accepts create, edit, run, delete and
 clear-ended commands. Edits and removals compare the observed revision.
 Changing the Workspace or new-Session mode starts a new destination reservation
