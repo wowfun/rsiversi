@@ -65,7 +65,7 @@ def main():
     scenario = parser.add_mutually_exclusive_group()
     scenario.add_argument('--typed-results', action='store_true')
     scenario.add_argument('--attention', action='store_true')
-    scenario.add_argument('--workflows', action='store_true')
+    scenario.add_argument('--ptc', action='store_true')
     scenario.add_argument('--tasks', action='store_true')
     scenario.add_argument('--chat-import', action='store_true')
     scenario.add_argument('--idle-memory', action='store_true')
@@ -85,14 +85,14 @@ def main():
 
     if args.chat_import:
         from chat_archive import archive
-    if args.live_env_file and (args.typed_results or args.attention or args.workflows or args.tasks or args.active_memory or args.cold_workflow):
+    if args.live_env_file and (args.typed_results or args.attention or args.ptc or args.tasks or args.active_memory or args.cold_workflow):
         parser.error('live mode cannot run a scripted scenario')
     if args.typed_results:
         import typed_results
     elif args.attention:
         import attention
-    elif args.workflows:
-        import workflow
+    elif args.ptc:
+        import ptc
     elif args.tasks:
         import tasks
         task_provider = tasks.ProviderControl()
@@ -141,8 +141,8 @@ def main():
                 proposal = typed_results.provider_reply(body, requests[-1])
             elif args.attention:
                 proposal = attention.provider_reply(body, requests[-1])
-            elif args.workflows:
-                proposal = workflow.provider_reply(body)
+            elif args.ptc:
+                proposal = ptc.provider_reply(body)
             if proposal:
                 delta['choices'][0]['delta'] = {'role': 'assistant', **proposal}
                 done['choices'][0]['finish_reason'] = 'tool_calls'
@@ -178,8 +178,8 @@ def main():
         (dirs['workspace'] / 'card.txt').write_bytes(b'before\n')
 
     profile, provider = configure_provider(config, args, limits, Provider)
-    if args.workflows:
-        workflow.configure(config, profile)
+    if args.ptc:
+        ptc.configure(config, profile)
     protocol = json.loads(BRIDGE_CONTRACT.read_text(encoding='utf-8'))
     if args.sandbox_slice:
         prepare_sandbox(dirs['workspace'], protocol)
@@ -234,8 +234,8 @@ def main():
                 prompt_text = typed_results.PROMPT
             elif args.attention:
                 prompt_text = attention.PROMPT
-            elif args.workflows:
-                prompt_text = workflow.PROMPT
+            elif args.ptc:
+                prompt_text = ptc.PROMPT
             expected_reply = LIVE_MARKER if secret else 'Desktop conversation verified.'
             if args.tasks:
                 prompt_text = tasks.FILE
@@ -267,7 +267,7 @@ def main():
                 'actionCards': args.action_cards,
                 'chatImport': archive() if args.chat_import else None,
                 'typedResults': args.typed_results,
-                'workflows': args.workflows,
+                'ptc': args.ptc,
                 'tasks': dict(goal=tasks.GOAL, release=f'http://127.0.0.1:{provider.server_port}/fixture/release/') if args.tasks else None,
                 'attention': dict(command=attention.COMMAND, shell=attention.SHELL,
                                   prompt=attention.APPROVAL, question=attention.QUESTION) if args.attention else None,
@@ -293,8 +293,8 @@ def main():
                     typed_results.check(result['typed'][inspection], args.report, requests, inspection)
             if args.tasks and mode == 'first':
                 task_provider.check(dirs['workspace'], args.report, result.pop('tasks'))
-            if args.workflows:
-                workflow.check(result.pop('workflow'), args.report, 'first' if mode == 'first' else 'restart')
+            if args.ptc:
+                ptc.check(result.pop('ptc'), args.report, 'first' if mode == 'first' else 'restart')
             if args.attention:
                 attention.check(args.report, requests)
             return result

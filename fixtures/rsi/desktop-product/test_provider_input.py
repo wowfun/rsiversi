@@ -15,7 +15,7 @@ from plan_review import FEEDBACK, PROMPT, provider_reply as plan_review
 from provider_input import LIVE_MARKER, configure_provider, current_input, live_prompt, live_receipt
 from tasks import COMMAND as JOB_COMMAND, FILE, SHELL, TOOL, ProviderControl
 from typed_results import provider_reply as typed_results
-from workflow import provider_reply as workflow
+from ptc import provider_reply as ptc
 from workspace_review import reply as workspace_review
 
 
@@ -79,7 +79,7 @@ class ProviderInputTest(unittest.TestCase):
             (lambda body: attention(body, {}), 'desktop attention question', 'ask_user'),
             (lambda body: attention(body, {}), 'desktop attention approval', 'pwsh' if os.name == 'nt' else 'bash'),
             (external, 'start an external delegation', 'external_agent'),
-            (workflow, 'WORKFLOW_DESKTOP', 'run_workflow'),
+            (ptc, 'PTC_DESKTOP', 'run_code'),
             (workspace_review, 'REVIEW_PATCH', 'apply_patch'),
         ]:
             with self.subTest(tool=expected):

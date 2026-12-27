@@ -7,43 +7,38 @@ import tomllib
 import unittest
 from unittest.mock import patch
 
-from workflow import PROMPT, SCRIPT, check, configure, provider_reply
+from ptc import PROMPT, SCRIPT, check, configure, provider_reply
 
 
-class WorkflowControlTest(unittest.TestCase):
+class PtcControlTest(unittest.TestCase):
     def test_run_contains_the_frozen_script_and_starts_only_once(self):
         messages = [{'role': 'user', 'content': PROMPT}]
         reply = provider_reply({'messages': messages})
         call, = reply['tool_calls']
-        self.assertEqual(json.loads(call['function']['arguments']), {'script': SCRIPT, 'background': True})
+        self.assertEqual(json.loads(call['function']['arguments']), {'code': SCRIPT, 'description': 'Multiply two numbers'})
         messages.extend([{'role': 'assistant', 'tool_calls': [call]},
                          {'role': 'tool', 'tool_call_id': call['id'], 'content': '{}'}])
         self.assertIsNone(provider_reply({'messages': messages}))
 
 
-    def test_native_inspection_needs_the_exact_script_value_and_title_without_null(self):
+    def test_native_inspection_requires_matching_successful_result_and_fit(self):
         with tempfile.TemporaryDirectory() as directory:
             payload = {
-                'summary': 'Completed · Native Desktop',
-                'state': 'Completed',
-                'phase': 'Native Desktop',
+                'fits': True,
                 'locale': 'zh-CN',
-                'result': '{"total":42}',
-                'script': SCRIPT,
+                'result': '{"value":{"value":{"total":42}},"is_error":false}',
             }
             check(payload, Path(directory), 'first')
             for key, value in [
-                ('script', SCRIPT + ' '),
-                ('result', '{"total":43}'),
-                ('summary', 'Running · Native Desktop'),
-                ('state', 'Running'),
-                ('phase', 'Other'),
+                ('fits', False),
+                ('result', '{"value":{"value":{"total":43}},"is_error":false}'),
+                ('result', '{"value":{"value":{"total":42}},"is_error":true}'),
             ]:
                 with self.subTest(key=key), self.assertRaises(AssertionError):
                     check({**payload, key: value}, Path(directory), 'restart')
 
 
-class WorkflowConfigurationTest(unittest.TestCase):
+class PtcConfigurationTest(unittest.TestCase):
     def test_empty_steps_whitespace_produces_one_valid_host_patch(self):
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory)
@@ -64,7 +59,7 @@ class WorkflowConfigurationTest(unittest.TestCase):
                         {'kind': 'patch', 'target': 'program-runtime', 'config_json': json.dumps(runtime)},
                         {'kind': 'patch', 'target': 'program-runtime', 'enabled': True},
                     ])
-                    self.assertEqual(json.loads((config / 'settings.json').read_text())['rsi.agent-presets'], {'default': 'workflow'})
+                    self.assertEqual(json.loads((config / 'settings.json').read_text())['rsi.agent-presets'], {'default': 'ptc'})
 
 
 if __name__ == '__main__':

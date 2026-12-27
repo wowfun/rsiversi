@@ -47,7 +47,7 @@ parser.add_argument('--refresh-during-click', action='store_true')
 scenario.add_argument('--tasks', action='store_true')
 scenario.add_argument('--chat-import', action='store_true')
 scenario.add_argument('--plan-review', action='store_true')
-scenario.add_argument('--workflows', action='store_true')
+scenario.add_argument('--ptc', action='store_true')
 parser.add_argument('--terminals', action='store_true')
 parser.add_argument('--dock', action='store_true')
 parser.add_argument('--presentation', action='store_true')
@@ -78,7 +78,7 @@ if args.profiles and not args.profile_probe:
 if bool(args.live_env_file) != bool(args.live_model):
     parser.error('live mode requires both an authorized environment file and a model')
 if args.live_env_file and any((args.cold_workflow, args.active_memory, args.queue, args.peer_run, args.plan_review, args.typed_results, args.attention,
-                               args.workflows, args.tasks, args.native_browser, args.external, args.workspace_review, args.language, args.ibus_pinyin)):
+                               args.ptc, args.tasks, args.native_browser, args.external, args.workspace_review, args.language, args.ibus_pinyin)):
     parser.error('live mode has its own prompt and cannot run a scripted scenario')
 if args.dock and not args.terminals:
     parser.error('dock gestures require the real terminal scenario')
@@ -148,9 +148,9 @@ class Provider(BaseHTTPRequestHandler):
             delta['choices'][0]['delta']['content'] += '\n\n```text\nnative clipboard verified\n```'
         done = {'choices': [{'delta': {}, 'finish_reason': 'stop'}], 'usage': {'prompt_tokens': 20, 'completion_tokens': 12}}
         delegation = None
-        if args.workflows:
-            from workflow import provider_reply as workflow_reply
-            delegation = workflow_reply(body)
+        if args.ptc:
+            from ptc import provider_reply as ptc_reply
+            delegation = ptc_reply(body)
         elif args.plan_review:
             from plan_review import provider_reply as plan_reply
             delegation = plan_reply(body, request)
@@ -206,9 +206,9 @@ if args.profiles:
     editable.mkdir()
     editable_source = editable / 'host.profile.toml'
     editable_source.write_text('format = 1\nsteps = []\n')
-if args.workflows:
-    from workflow import configure as configure_workflow
-    configure_workflow(config, profile)
+if args.ptc:
+    from ptc import configure as configure_ptc
+    configure_ptc(config, profile)
 workspace = args.report / 'workspace'
 workspace.mkdir()
 if args.sandbox_slice:
@@ -1569,8 +1569,8 @@ while True:
             prompt_text = FILE
         elif args.workspace_review:
             prompt_text = 'REVIEW_PATCH'
-        elif args.workflows:
-            from workflow import PROMPT
+        elif args.ptc:
+            from ptc import PROMPT
             prompt_text = PROMPT
         elif args.external:
             prompt_text = 'start an external delegation'
@@ -1622,10 +1622,10 @@ while True:
                 phase = 'typed-result-approval'
                 from typed_results import approve, inspect as inspect_typed
                 approve(script, click, until)
-            elif args.workflows:
-                phase = 'workflow'
-                from workflow import inspect as inspect_workflow
-                inspect_workflow(script, click, until, screenshot, args.report, 'first')
+            elif args.ptc:
+                phase = 'ptc'
+                from ptc import inspect as inspect_ptc
+                inspect_ptc(script, click, until, screenshot, args.report, 'first')
             elif args.tasks:
                 phase = 'tasks'
                 verify_tasks(script, click, enter, until, screenshot, workspace, args.report, task_provider)
@@ -1921,9 +1921,9 @@ while True:
             phase = 'reminder-after-restart'
             check_reminder(script, click, enter, until, screenshot, session_id, reopened=True)
             assert len(requests) == sent
-        if args.workflows:
-            phase = 'workflow-after-restart'
-            inspect_workflow(script, click, until, screenshot, args.report, 'restart')
+        if args.ptc:
+            phase = 'ptc-after-restart'
+            inspect_ptc(script, click, until, screenshot, args.report, 'restart')
         if args.typed_results:
             phase = 'typed-after-restart'
             inspect_typed(script, click, until, screenshot, args.report, requests, 'restart')

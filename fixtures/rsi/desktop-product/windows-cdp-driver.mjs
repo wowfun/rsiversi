@@ -1,4 +1,3 @@
-import { inspectWorkflowExtension } from '../web-product/service-extensions-browser.mjs';
 import { checkPreviewThemes, fixtureDefaultWorkspace, openSidebarSettings } from '../web-product/workbench-browser.mjs';
 import { chromium } from '../web-product/node_modules/playwright/index.mjs';
 import assert from 'node:assert/strict';
@@ -400,24 +399,18 @@ async function verifySession(page) {
     await raw.waitFor({state:'detached'});
   }
 
-  const workflow = {};
-  async function inspectWorkflow(phase) {
-    const tool = await openTool('run_workflow');
-    await tool.locator(':scope > div .rsi-tool-output').waitFor();
+  let ptc;
+  async function inspectPtc(phase) {
+    const tool = await openTool('run_code');
+    const output = tool.locator(':scope > div .rsi-tool-output');
+    await output.scrollIntoViewIfNeeded();
+    ptc = await output.evaluate(el => ({
+      locale: document.documentElement.lang,
+      result: el.innerText,
+      fits: [el, document.documentElement].every(node => node.scrollWidth <= node.clientWidth + 1),
+    }));
+    await page.screenshot({path: join(reportDir, `ptc-result-${phase}.png`)});
     await tool.locator(':scope > summary').click();
-    workflow.locale = await page.locator('html').getAttribute('lang');
-    const summary = 'Completed · Native Desktop';
-    const view = await inspectWorkflowExtension(page, summary, {
-      readResult: true,
-      checkFit: true,
-      resultScreenshot: join(reportDir, `workflow-result-${phase}.png`),
-      scriptScreenshot: join(reportDir, `workflow-script-${phase}.png`),
-    });
-    workflow.summary = summary;
-    workflow.state = view.state;
-    workflow.phase = view.phase;
-    workflow.result = view.result;
-    workflow.script = view.script;
   }
 
   const approval = page.locator('.rsi-interaction-card[data-approval-id]');
@@ -489,8 +482,8 @@ async function verifySession(page) {
       await approve(approval.filter({hasText:'host_profile'}));
     } else if (opts.attention) {
       await answerQuestion(opts.attention);
-    } else if (opts.workflows) {
-      const run = approval.filter({hasText:'run_workflow'});
+    } else if (opts.ptc) {
+      const run = approval.filter({hasText:'run_code'});
       await run.or(page.locator('.rsi-entry-assistant').filter({hasText:expectedReply})).first().waitFor();
       if (await run.isVisible()) await approve(run);
     }
@@ -500,7 +493,7 @@ async function verifySession(page) {
       tasks = await inspectTasks();
       await inspectReminder(false);
     }
-    if (opts.workflows) await inspectWorkflow('first');
+    if (opts.ptc) await inspectPtc('first');
     if (opts.typedResults) {
       await inspectTool('first');
       await page.reload();
@@ -717,7 +710,7 @@ async function verifySession(page) {
     if (opts.tasks) await inspectReminder(true);
     if (opts.chatImport) await page.locator('.rsi-session-item').filter({hasText: 'Desktop archive'}).waitFor();
     if (opts.typedResults) await inspectTool('restart');
-    if (opts.workflows) await inspectWorkflow('restart');
+    if (opts.ptc) await inspectPtc('restart');
     await page.screenshot({ path: join(reportDir, 'restarted.png') });
     if (opts.actionCards) await checkActionCard(page,true);
     await page.keyboard.press('Control+Alt+KeyY');
@@ -761,7 +754,7 @@ async function verifySession(page) {
     geometry,
     negotiated,
     ...(opts.typedResults && {typed}),
-    ...(opts.workflows && {workflow}),
+    ...(opts.ptc && {ptc}),
     ...(tasks && {tasks}),
     sandboxSlice,
     clipboard,
