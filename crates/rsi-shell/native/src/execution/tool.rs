@@ -11,7 +11,7 @@ use crate::{
     SHELL_STREAM_CAPTURE_BYTES, SHELL_TERMINATION_GRACE_MS, SHELL_TOOL_TIMEOUT_MS,
 };
 use async_trait::async_trait;
-use rsi_jobs::{JobRequest, JobStatus, JobSubmission, JobsError};
+use rsi_jobs::{JobRequest, JobStatus, JobSubmission};
 use rsi_process::{ProcessError, ProcessOutcome, ProcessRead, ProcessSpec};
 use rsi_tools_protocol::{
     ToolDefinition, ToolError, ToolExecution, ToolExecutor, ToolProcess, ToolRegistration,
@@ -36,7 +36,9 @@ pub(super) fn registration(
                 "type":"object",
                 "properties":{
                     "command":{"type":"string","maxLength":MAXIMUM_SHELL_COMMAND_BYTES},
-                    "timeout_ms":{"type":"integer","minimum":1,"maximum":MAXIMUM_SHELL_TIMEOUT_MS},
+                    "description":{"type":"string","minLength":1,"maxLength":rsi_jobs::MAXIMUM_JOB_LABEL_BYTES},
+                    "foreground_wait_ms":{"type":"integer","minimum":1,"maximum":MAXIMUM_SHELL_TIMEOUT_MS},
+                    "hard_execution_limit_ms":{"type":"integer","minimum":1,"maximum":MAXIMUM_SHELL_TIMEOUT_MS},
                     "run_in_background":{"type":"boolean"}
                 },
                 "required":["command"],
@@ -55,13 +57,18 @@ pub(super) fn registration(
 #[serde(deny_unknown_fields)]
 struct ShellArguments {
     command: String,
-    timeout_ms: Option<u64>,
+    description: Option<String>,
+    foreground_wait_ms: Option<u64>,
+    hard_execution_limit_ms: Option<u64>,
     #[serde(default)]
     run_in_background: bool,
 }
 
 impl ShellArguments {
-    fn invalid_reason(&self) -> Option<String> {
+    fn invalid_reason(
+        &self,
+        session: Option<&rsi_tools_protocol::ToolExecutionSession>,
+    ) -> Option<String> {
         if self.command.is_empty()
             || self.command.len() > MAXIMUM_SHELL_COMMAND_BYTES
             || self.command.contains('\0')
@@ -69,15 +76,25 @@ impl ShellArguments {
             Some(format!(
                 "command must be nonempty, NUL-free UTF-8 within {MAXIMUM_SHELL_COMMAND_BYTES} bytes"
             ))
-        } else if self
-            .timeout_ms
-            .is_some_and(|timeout| timeout == 0 || timeout > MAXIMUM_SHELL_TIMEOUT_MS)
+        } else if self.description.as_ref().is_some_and(|text| {
+            text.trim().is_empty() || rsi_jobs::validate_job_label(text).is_err()
+        }) {
+            Some(format!(
+                "description must be nonempty single-line text within {} bytes",
+                rsi_jobs::MAXIMUM_JOB_LABEL_BYTES
+            ))
+        } else if [self.foreground_wait_ms, self.hard_execution_limit_ms]
+            .into_iter()
+            .flatten()
+            .any(|ms| !(1..=MAXIMUM_SHELL_TIMEOUT_MS).contains(&ms))
         {
             Some(format!(
-                "timeout_ms must be within 1..={MAXIMUM_SHELL_TIMEOUT_MS}"
+                "shell deadlines must be within 1..={MAXIMUM_SHELL_TIMEOUT_MS} ms"
             ))
-        } else if self.run_in_background && self.timeout_ms.is_some() {
-            Some("background shell does not accept timeout_ms; use job_output or job_kill".into())
+        } else if self.run_in_background && self.foreground_wait_ms.is_some() {
+            Some("background shell does not accept foreground_wait_ms".into())
+        } else if self.run_in_background && session.is_some_and(|session| !session.direct_model) {
+            Some("program shell calls must finish in the foreground".into())
         } else {
             None
         }
@@ -111,9 +128,50 @@ impl ToolExecutor for ShellTool {
         let Ok(arguments) = ShellArguments::deserialize(arguments) else {
             return Ok(None);
         };
-        if arguments.invalid_reason().is_some() {
+        let session = execution.extension::<rsi_tools_protocol::ToolExecutionSession>();
+        if arguments.invalid_reason(session.as_deref()).is_some() {
             return Ok(None);
         }
+        let (default_wait, output_bytes) = if let Some(settings) = &self.services.settings {
+            let current = settings
+                .get()
+                .map_err(|error| ToolError::Execution(error.to_string()))?;
+            (
+                current.value["timeout_ms"]
+                    .as_u64()
+                    .expect("validated shell timeout"),
+                usize::try_from(
+                    current.value["output_bytes"]
+                        .as_u64()
+                        .expect("validated shell output size"),
+                )
+                .expect("shell output fits usize"),
+            )
+        } else {
+            (DEFAULT_SHELL_TIMEOUT_MS, SHELL_STREAM_CAPTURE_BYTES)
+        };
+        let foreground_wait_ms = if arguments.run_in_background {
+            0
+        } else {
+            arguments.foreground_wait_ms.unwrap_or(default_wait)
+        };
+        let hard_execution_limit_ms =
+            if arguments.run_in_background || session.is_some_and(|session| session.direct_model) {
+                arguments.hard_execution_limit_ms
+            } else {
+                Some(
+                    foreground_wait_ms.min(
+                        arguments
+                            .hard_execution_limit_ms
+                            .unwrap_or(foreground_wait_ms),
+                    ),
+                )
+            };
+        let limits = rsi_tools_protocol::ProcessLimits {
+            foreground_wait_ms,
+            hard_execution_limit_ms,
+            output_bytes,
+        };
         execution
             .prepare_process(
                 self.services.kind.name(),
@@ -126,7 +184,7 @@ impl ToolExecutor for ShellTool {
                 self.services.kind.arguments(arguments.command),
             )
             .await
-            .map(Some)
+            .map(|process| Some(process.with_limits(limits)))
     }
     #[allow(clippy::too_many_lines)]
     async fn execute(
@@ -138,13 +196,11 @@ impl ToolExecutor for ShellTool {
             Ok(arguments) => arguments,
             Err(result) => return Ok(*result),
         };
-        if let Some(reason) = arguments.invalid_reason() {
+        let session = execution.extension::<rsi_tools_protocol::ToolExecutionSession>();
+        if let Some(reason) = arguments.invalid_reason(session.as_deref()) {
             return error_result("invalid_arguments", reason);
         }
-        let background = arguments
-            .run_in_background
-            .then(|| execution.extension::<rsi_jobs::BackgroundJobs>())
-            .flatten();
+        let background = execution.extension::<rsi_jobs::BackgroundJobs>();
         let scope = if let Some(owner) = &background {
             match self.services.jobs.acquire_scope(owner.scope.clone()) {
                 Ok(scope) => Some(scope),
@@ -159,29 +215,14 @@ impl ToolExecutor for ShellTool {
                 "background shell requires live Jobs authority",
             );
         }
-        let (default_timeout, output_bytes) = if let Some(scope) = &self.services.settings {
-            let current = scope
-                .get()
-                .map_err(|error| ToolError::Execution(error.to_string()))?;
-            let timeout = current.value["timeout_ms"]
-                .as_u64()
-                .expect("validated shell timeout");
-            let output = current.value["output_bytes"]
-                .as_u64()
-                .expect("validated shell output size");
-            (
-                timeout,
-                usize::try_from(output).expect("shell output fits usize"),
-            )
-        } else {
-            (DEFAULT_SHELL_TIMEOUT_MS, SHELL_STREAM_CAPTURE_BYTES)
-        };
-        let timeout = arguments.timeout_ms.unwrap_or(default_timeout);
         let process = execution.take_prepared_process()?;
+        let limits = process
+            .limits()
+            .expect("prepared shell process carries its limits");
+        let output_bytes = limits.output_bytes;
         let capture = self.services.spill.as_ref().map(|store| {
-            let scope = execution
-                .extension::<rsi_tools_protocol::ToolExecutionSession>()
-                .map_or_else(|| store.generation_scope(), |session| session.scope.clone());
+            let scope =
+                session.map_or_else(|| store.generation_scope(), |session| session.scope.clone());
             store.scope(scope)
         });
         let spec = ProcessSpec {
@@ -193,6 +234,7 @@ impl ToolExecutor for ShellTool {
             termination_grace_ms: SHELL_TERMINATION_GRACE_MS,
         };
         if let Some(scope) = scope {
+            let attached = background.is_some() && !arguments.run_in_background;
             let submission = JobSubmission {
                 name: job_label(arguments.command),
                 producer: self.services.kind.producer().into(),
@@ -203,7 +245,15 @@ impl ToolExecutor for ShellTool {
                     spec: Mutex::new(Some(spec)),
                 }),
                 reporting: background.map_or(rsi_jobs::JobReporting::Required, |owner| {
-                    rsi_jobs::JobReporting::Notify(owner.completion.clone())
+                    rsi_jobs::JobReporting::Notify {
+                        foreground: if attached {
+                            execution.job_scope().cloned()
+                        } else {
+                            None
+                        },
+                        completion: owner.completion.clone(),
+                        description: arguments.description,
+                    }
                 }),
             };
             let id = match self.services.jobs.submit(&scope, submission).await {
@@ -217,18 +267,31 @@ impl ToolExecutor for ShellTool {
                     false,
                 );
             }
-            let (status, read) = tokio::select! {
+            let jobs = &self.services.jobs;
+            let scope = execution
+                .job_scope()
+                .expect("foreground Jobs require an invoking scope");
+            let wait = limits.foreground_wait_ms;
+            let promotable = attached
+                && limits
+                    .hard_execution_limit_ms
+                    .is_none_or(|hard| hard > wait);
+            let read = tokio::select! {
                 biased;
-                read = self.services.jobs.wait(&scope, &id, 0, 0) => ("exited", read),
-                () = execution.cancellation.cancelled() => {
-                    let settled = self.services.jobs.kill(&scope, &id).await;
-                    if matches!(&settled, Ok(read) if read.job.status == JobStatus::OutcomeUnknown) || matches!(settled, Err(JobsError::OutcomeUnknown)) {
-                        return Err(ToolError::OutcomeUnknown);
+                read = jobs.wait(scope, &id, 0, 0) => read,
+                () = execution.cancellation.cancelled() => jobs.kill(scope, &id).await,
+                () = tokio::time::sleep(Duration::from_millis(wait)), if promotable => {
+                    match jobs.promote(scope, &id, &execution.cancellation) {
+                        Ok(true) => return result_with_text(
+                            json!({"job_id":id,"status":"promoted","foreground_wait_ms":wait}),
+                            format!("[still running after {wait}ms; moved to background job {id}]"),
+                            false,
+                        ),
+                        Ok(false) if execution.cancellation.is_cancelled() => jobs.kill(scope,&id).await,
+                        Ok(false) => jobs.wait(scope,&id,0,0).await,
+                        Err(error) => return jobs_error_result(&error),
                     }
-                    return Err(ToolError::Cancelled);
-                }
-                () = tokio::time::sleep(Duration::from_millis(timeout)) =>
-                    ("timed_out", self.services.jobs.kill(&scope, &id).await),
+                },
             };
             let read = match read {
                 Ok(read) => read,
@@ -236,6 +299,9 @@ impl ToolExecutor for ShellTool {
             };
             if read.job.status == JobStatus::OutcomeUnknown {
                 return Err(ToolError::OutcomeUnknown);
+            }
+            if execution.cancellation.is_cancelled() {
+                return Err(ToolError::Cancelled);
             }
             let terminal = read.job.terminal.as_ref().ok_or_else(|| {
                 ToolError::Execution("foreground shell lacks terminal status".into())
@@ -252,7 +318,11 @@ impl ToolExecutor for ShellTool {
                 full_output: read.full_output,
             };
             return foreground_output(
-                status,
+                if terminal.message.as_deref() == Some(super::jobs::HARD_LIMIT) {
+                    "timed_out"
+                } else {
+                    "exited"
+                },
                 &process_read(read.stdout),
                 &process_read(read.stderr),
                 &outcome,
@@ -264,7 +334,11 @@ impl ToolExecutor for ShellTool {
             Err(error) => return process_error_result(&error),
         };
         let waiting = managed.clone();
-        let sleep = tokio::time::sleep(Duration::from_millis(timeout));
+        let sleep = tokio::time::sleep(Duration::from_millis(
+            limits
+                .hard_execution_limit_ms
+                .expect("unscoped shell has a hard deadline"),
+        ));
         tokio::pin!(sleep);
         let (status, outcome) = tokio::select! {
             biased;

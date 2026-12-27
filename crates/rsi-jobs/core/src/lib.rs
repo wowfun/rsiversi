@@ -430,6 +430,9 @@ pub struct JobRosterRow {
     pub id: String,
     /// Bounded display label.
     pub name: String,
+    /// Optional human-readable purpose supplied by the originating tool.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     /// Original Tool invocation, when one launched the job.
     pub origin: Option<String>,
     /// Latest status.
@@ -447,6 +450,9 @@ impl JobRosterRow {
     pub fn validate(&self) -> Result<()> {
         validate_job_identifier("job id", &self.id)?;
         validate_job_label(&self.name)?;
+        if let Some(description) = &self.description {
+            validate_job_label(description)?;
+        }
         if let Some(origin) = &self.origin {
             validate_job_identifier("job origin", origin)?;
         }
@@ -519,7 +525,14 @@ pub enum JobReporting {
     /// A reporting read or scope finalization must collect the terminal facts.
     Required,
     /// An uncollected result can wake its Session.
-    Notify(Arc<dyn JobCompletion>),
+    Notify {
+        /// Owner of completion after a direct start or successful promotion.
+        completion: Arc<dyn JobCompletion>,
+        /// A foreground observer keeps initial settlement in the invoking Tool.
+        foreground: Option<JobScopeAuthority>,
+        /// Display purpose separate from the exact producer label.
+        description: Option<String>,
+    },
 }
 
 /// Session background authority supplied to Tools by their execution owner.
@@ -660,6 +673,14 @@ pub trait Jobs: fmt::Debug + Send + Sync + 'static {
     fn find_scope(&self, id: &JobScopeId) -> Option<JobScopeAuthority>;
     /// Admits one scoped request and publishes its identifier after ownership transfer.
     async fn submit(&self, scope: &JobScopeAuthority, submission: JobSubmission) -> Result<String>;
+    /// Promotes a running attachment under the same lock as stop and settlement.
+    /// False means the foreground caller still owns settlement.
+    fn promote(
+        &self,
+        scope: &JobScopeAuthority,
+        id: &str,
+        cancellation: &tokio_util::sync::CancellationToken,
+    ) -> Result<bool>;
     /// Lists at most [`MAXIMUM_JOBS_PER_LIST`] exact-scope records oldest-first.
     fn list(&self, scope: &JobScopeAuthority) -> Result<Vec<JobSummary>>;
     /// Lists the status and timing needed by a visible panel, oldest first.
@@ -673,6 +694,8 @@ pub trait Jobs: fmt::Debug + Send + Sync + 'static {
     ) -> Result<Option<[tokio::sync::watch::Receiver<()>; 2]>>;
     /// Requests a human stop without waiting or consuming the terminal result.
     fn request_stop(&self, scope: &JobScopeAuthority, id: &str, origin: &str) -> Result<()>;
+    /// Counts all admitted work still awaiting producer settlement.
+    fn active_count(&self) -> usize;
     /// Lists only running and stopping identities in the original scope.
     fn active(&self, scope: &JobScopeAuthority) -> Result<Vec<ActiveJob>>;
     /// Gets one exact-scope record.

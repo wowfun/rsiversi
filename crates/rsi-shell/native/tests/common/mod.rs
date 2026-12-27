@@ -212,6 +212,22 @@ impl Fixture {
         arguments: Value,
         mode: SandboxMode,
     ) -> rsi_tools_protocol::Result<rsi_tools_protocol::ToolResult> {
+        self.call_with_extensions(
+            arguments,
+            mode,
+            ToolExecutionExtensions::default(),
+            CancellationToken::new(),
+        )
+        .await
+    }
+
+    pub(super) async fn call_with_extensions(
+        &self,
+        arguments: Value,
+        mode: SandboxMode,
+        extensions: ToolExecutionExtensions,
+        cancellation: CancellationToken,
+    ) -> rsi_tools_protocol::Result<rsi_tools_protocol::ToolResult> {
         let number = NEXT_CALL.fetch_add(1, Ordering::AcqRel) + 1;
         self.tools
             .prepare(rsi_tools_protocol::ToolInvocation::new(
@@ -223,7 +239,7 @@ impl Fixture {
                 },
             )?)?
             .start(ToolStart {
-                cancellation: CancellationToken::new(),
+                cancellation,
                 policy: ToolExecutionPolicy {
                     mode,
                     cwd: self.workspace.path().canonicalize().unwrap(),
@@ -231,7 +247,7 @@ impl Fixture {
                 },
                 sandbox: Arc::clone(&self.sandbox),
                 job_scope: Some(self.scope.clone()),
-                extensions: ToolExecutionExtensions::default()
+                extensions: extensions
                     .with(Arc::new(
                         rsi_jobs::JobOrigin::new(format!("invocation-{number}")).unwrap(),
                     ))

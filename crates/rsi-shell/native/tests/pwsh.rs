@@ -59,7 +59,7 @@ async fn native_pwsh_jobs_preserve_failure_timeout_and_cancellation() {
     let killed = fixture.jobs.kill(&fixture.scope, id).await.unwrap();
     assert_eq!(killed.job.status, JobStatus::Cancelled);
     let timed_out = fixture
-        .call(json!({"command":"Start-Sleep -Seconds 60", "timeout_ms":2000}))
+        .call(json!({"command":"Start-Sleep -Seconds 60", "foreground_wait_ms":2000}))
         .await
         .unwrap();
     assert!(!timed_out.is_error);

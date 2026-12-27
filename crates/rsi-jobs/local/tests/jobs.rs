@@ -432,7 +432,11 @@ async fn only_uncollected_session_jobs_deliver_one_settlement() {
             b"",
         );
         let mut input = submission("test", "controlled job", control.clone());
-        input.reporting = rsi_jobs::JobReporting::Notify(Arc::new(Notices(tx)));
+        input.reporting = rsi_jobs::JobReporting::Notify {
+            completion: Arc::new(Notices(tx)),
+            foreground: None,
+            description: None,
+        };
         let id = jobs.submit(&authority, input).await.unwrap();
         match mode {
             "unattended" => control.release.cancel(),
@@ -480,7 +484,11 @@ async fn closing_roster_does_not_cancel_and_human_stop_keeps_output_and_notice()
     let (tx, mut notices) = tokio::sync::mpsc::unbounded_channel();
     let mut input = submission("test", "sample", control.clone());
     input.origin = Some("effect-panel".into());
-    input.reporting = rsi_jobs::JobReporting::Notify(Arc::new(Notices(tx)));
+    input.reporting = rsi_jobs::JobReporting::Notify {
+        completion: Arc::new(Notices(tx)),
+        foreground: None,
+        description: None,
+    };
     let id = jobs.submit(&scope, input).await.unwrap();
     changed.await;
     assert_eq!(jobs.roster(&scope).unwrap()[0].status, JobStatus::Running);
@@ -631,7 +639,11 @@ async fn panel_preview_finishes_from_retained_tail_when_model_collects_concurren
     Arc::get_mut(&mut control).unwrap().peek_gate = Some(gate.clone());
     let mut input = submission("test", "preview", control);
     let (tx, _notices) = tokio::sync::mpsc::unbounded_channel();
-    input.reporting = rsi_jobs::JobReporting::Notify(Arc::new(Notices(tx)));
+    input.reporting = rsi_jobs::JobReporting::Notify {
+        completion: Arc::new(Notices(tx)),
+        foreground: None,
+        description: None,
+    };
     input.origin = Some("effect".into());
     let id = jobs.submit(&authority, input).await.unwrap();
     wait_terminal(&jobs, &authority, &id).await;
@@ -1893,4 +1905,174 @@ async fn unknown_unpublished_effect_survives_lost_submit_waiter_and_revocation()
         lease.retire().await.unwrap();
     }
     assert!(runtime.shutdown().await.is_clean());
+}
+
+#[tokio::test]
+async fn only_promotion_moves_a_foreground_record_to_its_resident_scope() {
+    let (_runtime, _fiber, jobs) = activated(json!({})).await;
+    let _producer = jobs
+        .register_producer(registration("test", Arc::new(TestProducer::default())))
+        .unwrap();
+    let resident = jobs.acquire_scope(scope("resident")).unwrap();
+    for mode in ["settled", "stopped", "finalized", "promoted"] {
+        let foreground = jobs.acquire_scope(scope(mode)).unwrap();
+        let stop = CancellationToken::new();
+        let (tx, mut notices) = tokio::sync::mpsc::unbounded_channel();
+        let control = TestControl::new(
+            if mode == "settled" {
+                TestSettlement::OnRelease
+            } else {
+                TestSettlement::OnCancel
+            },
+            b"sample",
+            b"",
+        );
+        let mut input = submission("test", "gated", control.clone());
+        input.origin = Some("effect".into());
+        input.reporting = rsi_jobs::JobReporting::Notify {
+            completion: Arc::new(Notices(tx)),
+            foreground: Some(foreground.clone()),
+            description: Some("Read logs".into()),
+        };
+        let id = jobs.submit(&resident, input).await.unwrap();
+        assert_eq!(jobs.active_count(), 1);
+        assert!(jobs.roster(&resident).unwrap().is_empty());
+        assert!(jobs.read(&resident, &id, 0, 0).is_err());
+        assert!(jobs.request_stop(&resident, &id, "effect").is_err());
+        assert_eq!(jobs.list(&foreground).unwrap()[0].id, id);
+        assert_eq!(
+            jobs.peek(&foreground, &id, "effect", [16, 16])
+                .unwrap()
+                .unwrap()
+                .stdout
+                .bytes,
+            b"sample"
+        );
+        match mode {
+            "settled" => {
+                control.release.cancel();
+                wait_terminal(&jobs, &foreground, &id).await;
+                assert!(!jobs.promote(&foreground, &id, &stop).unwrap());
+                assert!(
+                    jobs.wait(&foreground, &id, 0, 0)
+                        .await
+                        .unwrap()
+                        .job
+                        .reported
+                );
+            }
+            "stopped" => {
+                stop.cancel();
+                assert!(!jobs.promote(&foreground, &id, &stop).unwrap());
+                assert_eq!(
+                    jobs.kill(&foreground, &id).await.unwrap().job.status,
+                    JobStatus::Cancelled
+                );
+            }
+            "finalized" => {
+                let receipt = jobs.finalize_scope(&foreground).await.unwrap();
+                assert_eq!(receipt.unreported.len(), 1);
+                assert_eq!(receipt.unreported[0].id, id);
+            }
+            _ => {
+                assert!(jobs.promote(&foreground, &id, &stop).unwrap());
+                assert!(jobs.list(&foreground).unwrap().is_empty());
+                assert!(jobs.kill(&foreground, &id).await.is_err());
+                stop.cancel();
+                assert!(
+                    jobs.finalize_scope(&foreground)
+                        .await
+                        .unwrap()
+                        .unreported
+                        .is_empty()
+                );
+                assert!(!control.cancelled.is_cancelled());
+                let rows = jobs.roster(&resident).unwrap();
+                assert_eq!(rows[0].id, id);
+                assert_eq!(rows[0].description.as_deref(), Some("Read logs"));
+                assert_eq!(jobs.active_count(), 1);
+                jobs.request_stop(&resident, &id, "effect").unwrap();
+                assert_eq!(notices.recv().await.unwrap().id, id);
+            }
+        }
+        assert!(notices.recv().await.is_none());
+        assert_eq!(jobs.active_count(), 0);
+        if mode != "promoted" {
+            assert!(jobs.roster(&resident).unwrap().is_empty());
+            assert!(jobs.get(&foreground, &id).is_err());
+        }
+        assert_eq!(control.wait_count.load(Ordering::Acquire), 1);
+        assert_eq!(
+            control.cancel_count.load(Ordering::Acquire),
+            usize::from(mode != "settled")
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn exit_turn_stop_deadline_human_kill_and_shutdown_share_one_reaper() {
+    for shutdown in [false, true] {
+        for _ in 0..16 {
+            let (_runtime, _fiber, jobs) = activated(json!({})).await;
+            let _producer = jobs
+                .register_producer(registration("test", Arc::new(TestProducer::default())))
+                .unwrap();
+            let resident = jobs.acquire_scope(scope("resident")).unwrap();
+            let turn = jobs.acquire_scope(scope("turn")).unwrap();
+            let (tx, mut notices) = tokio::sync::mpsc::unbounded_channel();
+            let control = TestControl::new(TestSettlement::OnRelease, b"", b"");
+            let mut input = submission("test", "gated", control.clone());
+            input.origin = Some("effect".into());
+            input.reporting = rsi_jobs::JobReporting::Notify {
+                completion: Arc::new(Notices(tx)),
+                foreground: Some(turn.clone()),
+                description: None,
+            };
+            let id = jobs.submit(&resident, input).await.unwrap();
+            let stop = CancellationToken::new();
+            let ready = Arc::new(tokio::sync::Barrier::new(5));
+            let mut tasks = tokio::task::JoinSet::new();
+            for action in 0..4 {
+                let jobs = jobs.clone();
+                let id = id.clone();
+                let resident = resident.clone();
+                let ready = ready.clone();
+                let stop = stop.clone();
+                let control = control.clone();
+                tasks.spawn(async move {
+                    ready.wait().await;
+                    match action {
+                        0 => control.release.cancel(),
+                        1 => stop.cancel(),
+                        2 => {
+                            let _ = jobs.request_stop(&resident, &id, "effect");
+                        }
+                        _ if shutdown => jobs.cancel_all().await.unwrap(),
+                        _ => {}
+                    }
+                });
+            }
+            ready.wait().await;
+            let promoted = jobs.promote(&turn, &id, &stop);
+            let foreground = match promoted {
+                Ok(false) => jobs.kill(&turn, &id).await.ok(),
+                Ok(true) => None,
+                Err(error) => {
+                    assert!(shutdown && error == JobsError::ShuttingDown);
+                    None
+                }
+            };
+            while let Some(task) = tasks.join_next().await {
+                task.unwrap();
+            }
+            let notice = notices.recv().await;
+            assert!(notices.recv().await.is_none());
+            assert!(!(foreground.is_some() && notice.is_some()));
+            if !shutdown {
+                assert!(foreground.is_some() || notice.is_some());
+            }
+            assert_eq!(control.wait_count.load(Ordering::Acquire), 1);
+            assert!(control.cancel_count.load(Ordering::Acquire) <= 1);
+        }
+    }
 }

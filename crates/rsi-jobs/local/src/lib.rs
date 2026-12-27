@@ -189,15 +189,34 @@ impl Registry {
                     .set(self.scope_records_examined.get() + 1);
                 (id, self.jobs.get(id).expect("scope member is retained"))
             })
+            .filter(move |(_, record)| record.visible_in(generation))
+    }
+
+    fn unlink_foreground(&mut self, turn: u64, sequence: u64) {
+        let scope = self
+            .retention_by_scope
+            .get_mut(&turn)
+            .expect("attached scope");
+        scope.members.remove(&sequence);
+        if scope.members.is_empty() {
+            self.retention_by_scope.remove(&turn);
+        }
     }
 
     fn insert_record(&mut self, id: &str, record: JobRecord) {
+        if let Retention::Attached(turn) = record.retention {
+            self.retention_by_scope
+                .entry(turn)
+                .or_default()
+                .members
+                .insert(record.sequence, id.to_owned());
+        }
         self.retention_by_scope
             .entry(record.scope.generation())
             .or_default()
             .members
             .insert(record.sequence, id.to_owned());
-        record.scope.notify_roster();
+        record.notify_roster();
         let previous = self.jobs.insert(id.to_owned(), record);
         assert!(previous.is_none(), "published job identities are unique");
         self.refresh_eligibility(id);
@@ -231,7 +250,10 @@ impl Registry {
             .jobs
             .remove(id)
             .expect("eviction candidate is retained");
-        record.scope.notify_roster();
+        if let Retention::Attached(turn) = record.retention {
+            self.unlink_foreground(turn, record.sequence);
+        }
+        record.notify_roster();
         let generation = record.scope.generation();
         let scope = self
             .retention_by_scope
@@ -280,7 +302,9 @@ impl Drop for JobReadLease<'_> {
             .expect("every admitted read has one release");
         if record.readers == 0 && record.status.is_terminal() {
             record.settled.notify_waiters();
-            if record.reported || record.announced {
+            if record.reported && matches!(record.retention, Retention::Attached(_)) {
+                registry.remove_record(self.id);
+            } else if record.reported || record.announced {
                 registry.refresh_eligibility(self.id);
             }
         }
@@ -297,6 +321,7 @@ struct ProducerEntry {
 enum Retention {
     Automatic,
     Required,
+    Attached(u64),
     Background(Option<Box<[Vec<u8>; 2]>>),
 }
 
@@ -305,6 +330,7 @@ struct JobRecord {
     sequence: u64,
     scope: JobScopeAuthority,
     name: String,
+    description: Option<String>,
     producer: String,
     origin: Option<String>,
     producer_generation: u64,
@@ -329,6 +355,28 @@ fn now_ms() -> u64 {
 }
 
 impl JobRecord {
+    fn visible_in(&self, generation: u64) -> bool {
+        match self.retention {
+            Retention::Attached(turn) => turn == generation,
+            _ => self.scope.generation() == generation,
+        }
+    }
+
+    fn request_stop(&mut self) -> Option<Arc<dyn JobControl>> {
+        if self.status != JobStatus::Running {
+            return None;
+        }
+        self.status = JobStatus::Stopping;
+        self.notify_roster();
+        self.control.clone()
+    }
+
+    fn notify_roster(&self) {
+        if !matches!(self.retention, Retention::Attached(_)) {
+            self.scope.notify_roster();
+        }
+    }
+
     fn retained_preview(&self, id: &str, limits: [usize; 2]) -> Option<JobRead> {
         let Retention::Background(Some(tail)) = &self.retention else {
             return None;
@@ -360,7 +408,7 @@ impl JobRecord {
             producer: self.producer.clone(),
             origin: self.origin.clone(),
             status: self.status,
-            requires_report: matches!(self.retention, Retention::Required),
+            requires_report: matches!(self.retention, Retention::Required | Retention::Attached(_)),
             reported: self.reported,
             terminal: self.terminal.clone(),
             output_retained: self.control.is_some(),
@@ -469,6 +517,13 @@ impl Jobs for Service {
         if let Some(origin) = &submission.origin {
             validate_job_identifier("job origin", origin)?;
         }
+        if let rsi_jobs::JobReporting::Notify {
+            description: Some(description),
+            ..
+        } = &submission.reporting
+        {
+            rsi_jobs::validate_job_label(description)?;
+        }
         let executor = tokio::runtime::Handle::try_current()
             .map_err(|_| JobsError::Execution("Tokio runtime is unavailable".into()))?;
 
@@ -505,6 +560,28 @@ impl Jobs for Service {
             .map_err(|_| JobsError::Execution("job admission task failed".into()))?
     }
 
+    fn promote(
+        &self,
+        scope: &JobScopeAuthority,
+        id: &str,
+        cancellation: &tokio_util::sync::CancellationToken,
+    ) -> Result<bool> {
+        let mut registry = lock(&self.registry);
+        self.validate_scope(&registry, scope)?;
+        let record = visible_record_mut(&mut registry, scope, id)?;
+        let Retention::Attached(turn) = record.retention else {
+            return Err(JobsError::InvalidInput("job is not attached".into()));
+        };
+        if record.status != JobStatus::Running || cancellation.is_cancelled() {
+            return Ok(false);
+        }
+        record.retention = Retention::Background(None);
+        record.scope.notify_roster();
+        let sequence = record.sequence;
+        registry.unlink_foreground(turn, sequence);
+        Ok(true)
+    }
+
     fn list(&self, scope: &JobScopeAuthority) -> Result<Vec<JobSummary>> {
         let registry = lock(&self.registry);
         self.validate_scope(&registry, scope)?;
@@ -524,6 +601,7 @@ impl Jobs for Service {
             .map(|(id, record)| rsi_jobs::JobRosterRow {
                 id: id.clone(),
                 name: record.name.clone(),
+                description: record.description.clone(),
                 origin: record.origin.clone(),
                 status: record.status,
                 started_ms: record.started_ms,
@@ -543,17 +621,16 @@ impl Jobs for Service {
             if record.origin.as_deref() != Some(origin) {
                 return Err(JobsError::UnknownJob(id.into()));
             }
-            if record.status != JobStatus::Running {
-                return Ok(());
-            }
-            record.status = JobStatus::Stopping;
-            record.scope.notify_roster();
-            record.control.clone()
+            record.request_stop()
         };
         if let Some(control) = control {
             contained_cancel(&control)?;
         }
         Ok(())
+    }
+
+    fn active_count(&self) -> usize {
+        lock(&self.registry).active_global
     }
 
     fn active(&self, scope: &JobScopeAuthority) -> Result<Vec<rsi_jobs::ActiveJob>> {
@@ -730,7 +807,7 @@ impl Jobs for Service {
                 record.reported = true;
                 // The local control snapshot outlives this guard.
                 record.control = None;
-                record.scope.notify_roster();
+                record.notify_roster();
             }
             record.summary(id)
         };
@@ -781,11 +858,8 @@ impl Jobs for Service {
             if let Some(retained) = retention_by_scope.get(&generation) {
                 for id in retained.members.values() {
                     let record = jobs.get_mut(id).expect("scope member is retained");
-                    if !record.status.is_terminal() {
-                        record.status = JobStatus::Stopping;
-                        if let Some(control) = &record.control {
-                            controls.push(control.clone());
-                        }
+                    if let Some(control) = record.request_stop() {
+                        controls.push(control);
                     }
                 }
             }
@@ -891,7 +965,7 @@ impl Service {
         record.finished_ms = Some(now_ms().max(record.started_ms));
         record.terminal = Some(terminal);
         record.stream_ends = stream_ends;
-        record.scope.notify_roster();
+        record.notify_roster();
         if matches!(record.retention, Retention::Automatic) {
             record.reported = true;
             record.control = None;
@@ -913,7 +987,6 @@ impl Service {
         stderr_offset: u64,
     ) -> Result<JobRead> {
         validate_job_identifier("job identity", id)?;
-        let mut cancellation_sent = false;
         let mut reader = None;
         loop {
             let (notified, control) = {
@@ -929,17 +1002,10 @@ impl Service {
                     reader = Some(JobReadLease { service: self, id });
                 }
                 let notified = Arc::clone(&record.settled).notified_owned();
-                let control = if cancel && !cancellation_sent {
-                    record.status = JobStatus::Stopping;
-                    record.scope.notify_roster();
-                    record.control.clone()
-                } else {
-                    None
-                };
+                let control = if cancel { record.request_stop() } else { None };
                 (notified, control)
             };
             if let Some(control) = control {
-                cancellation_sent = true;
                 contained_cancel(&control)?;
             }
             notified.await;
@@ -951,7 +1017,8 @@ impl Service {
             let released = {
                 let registry = lock(&self.registry);
                 let record = registry.jobs.get(id)?;
-                if record.reported
+                if !matches!(record.retention, Retention::Background(_))
+                    || record.reported
                     || registry.closed
                     || !record.scope.is_active()
                     || registry.producers.get(&record.producer)?.generation
@@ -997,14 +1064,8 @@ impl Service {
             let controls = registry
                 .jobs
                 .values_mut()
-                .filter(|record| {
-                    record.producer_generation == generation && !record.status.is_terminal()
-                })
-                .filter_map(|record| {
-                    record.status = JobStatus::Stopping;
-                    record.scope.notify_roster();
-                    record.control.clone()
-                })
+                .filter(|record| record.producer_generation == generation)
+                .filter_map(JobRecord::request_stop)
                 .collect::<Vec<_>>();
             (retired, controls)
         };
@@ -1059,10 +1120,14 @@ impl Service {
                 if let Some(retained) = retention_by_scope.get(&generation) {
                     for id in retained.members.values() {
                         let record = jobs.get_mut(id).expect("scope member is retained");
-                        if !matches!(record.retention, Retention::Required) || record.reported {
+                        if !matches!(
+                            record.retention,
+                            Retention::Required | Retention::Attached(_)
+                        ) || record.reported
+                        {
                             continue;
                         }
-                        if record.readers != 0 {
+                        if record.readers != 0 || !record.status.is_terminal() {
                             released = Some(record.settled.clone().notified_owned());
                             break;
                         }
@@ -1072,7 +1137,11 @@ impl Service {
                     }
                 }
                 for job in &unreported[start..] {
-                    registry.refresh_eligibility(&job.id);
+                    if matches!(registry.jobs[&job.id].retention, Retention::Attached(_)) {
+                        registry.remove_record(&job.id);
+                    } else {
+                        registry.refresh_eligibility(&job.id);
+                    }
                 }
                 released
             };
@@ -1100,12 +1169,7 @@ impl Service {
             let controls = registry
                 .jobs
                 .values_mut()
-                .filter(|record| !record.status.is_terminal())
-                .filter_map(|record| {
-                    record.status = JobStatus::Stopping;
-                    record.scope.notify_roster();
-                    record.control.clone()
-                })
+                .filter_map(JobRecord::request_stop)
                 .collect::<Vec<_>>();
             (retired, controls)
         };
@@ -1214,7 +1278,7 @@ fn visible_record<'a>(
     registry
         .jobs
         .get(id)
-        .filter(|record| record.scope.same_generation(scope))
+        .filter(|record| record.visible_in(scope.generation()))
         .ok_or_else(|| JobsError::UnknownJob(id.to_owned()))
 }
 
@@ -1239,7 +1303,7 @@ fn visible_record_mut<'a>(
     registry
         .jobs
         .get_mut(id)
-        .filter(|record| record.scope.same_generation(scope))
+        .filter(|record| record.visible_in(scope.generation()))
         .ok_or_else(|| JobsError::UnknownJob(id.to_owned()))
 }
 
@@ -1434,7 +1498,7 @@ impl Service {
         submission: JobSubmission,
         control: &Arc<dyn JobControl>,
         reservation: Reservation,
-    ) -> Result<(String, rsi_jobs::JobReporting)> {
+    ) -> Result<(String, Option<Arc<dyn rsi_jobs::JobCompletion>>)> {
         use rsi_jobs::JobReporting;
         let mut registry = lock(&self.registry);
         release_reservation_count(&mut registry, reservation);
@@ -1447,6 +1511,29 @@ impl Service {
         {
             return Err(JobsError::UnknownProducer(submission.producer));
         }
+        let (retention, description, completion) = match submission.reporting {
+            JobReporting::Automatic => (Retention::Automatic, None, None),
+            JobReporting::Required => (Retention::Required, None, None),
+            JobReporting::Notify {
+                description,
+                foreground,
+                completion,
+            } => {
+                let retention = if let Some(turn) = foreground {
+                    self.validate_scope(&registry, &turn)?;
+                    if turn.same_generation(scope) {
+                        return Err(JobsError::InvalidInput(
+                            "foreground and resident scopes must differ".into(),
+                        ));
+                    }
+                    compact_for_admission(&mut registry, &self.config, turn.generation())?;
+                    Retention::Attached(turn.generation())
+                } else {
+                    Retention::Background(None)
+                };
+                (retention, description, Some(completion))
+            }
+        };
         let sequence = next_generation(&mut registry.next_id, "job identity exhausted")?;
         let id = format!("job-{sequence}");
         registry.insert_record(
@@ -1461,11 +1548,8 @@ impl Service {
                 status: JobStatus::Running,
                 control: Some(control.clone()),
                 terminal: None,
-                retention: match submission.reporting {
-                    JobReporting::Automatic => Retention::Automatic,
-                    JobReporting::Required => Retention::Required,
-                    JobReporting::Notify(_) => Retention::Background(None),
-                },
+                retention,
+                description,
                 reported: false,
                 announced: false,
                 started_ms: now_ms(),
@@ -1475,7 +1559,7 @@ impl Service {
                 settled: Arc::new(Notify::new()),
             },
         );
-        Ok((id, submission.reporting))
+        Ok((id, completion))
     }
 
     async fn run_submission(
@@ -1523,7 +1607,7 @@ impl Service {
             return;
         };
         service.settle(&id, &control, terminal);
-        if let rsi_jobs::JobReporting::Notify(completion) = reporting
+        if let Some(completion) = reporting
             && let Some((job, bytes)) = service.uncollected_completion(&id).await
             && completion
                 .settled(job, bytes, service.as_ref(), &scope)
@@ -1566,6 +1650,7 @@ mod tests {
             sequence,
             scope: JobScopeAuthority::provider_owned(scope, 1, generation),
             name: "fixture".into(),
+            description: None,
             producer: "fixture".into(),
             origin: None,
             producer_generation: 1,

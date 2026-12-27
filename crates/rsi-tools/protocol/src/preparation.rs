@@ -11,10 +11,37 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+/// Tool-selected settings fixed before approval and used by the same process.
+#[derive(Clone, Copy, Debug)]
+pub struct ProcessLimits {
+    /// How long to wait for a foreground result. Zero starts in the background.
+    pub foreground_wait_ms: u64,
+    /// Independent termination deadline, including time spent in the background.
+    pub hard_execution_limit_ms: Option<u64>,
+    /// Retained output per stream.
+    pub output_bytes: usize,
+}
+
+impl ProcessLimits {
+    /// Binds a remembered approval to the effective timing without re-encoding the request.
+    pub fn approval_key(self, request_sha256: &str) -> String {
+        use sha2::{Digest as _, Sha256};
+        let mut digest = Sha256::new();
+        digest.update(b"rsi.process-limits");
+        digest.update(request_sha256);
+        digest.update(self.foreground_wait_ms.to_le_bytes());
+        if let Some(hard) = self.hard_execution_limit_ms {
+            digest.update(hard.to_le_bytes());
+        }
+        format!("{:x}", digest.finalize())
+    }
+}
+
 /// One move-only process plan, fixed before approval and consumed through its issuer.
 #[derive(Debug)]
 pub struct ToolProcess {
     plan: Plan,
+    limits: Option<ProcessLimits>,
 }
 #[derive(Debug)]
 enum Plan {
@@ -22,6 +49,17 @@ enum Plan {
     Target(PreparedProcess),
 }
 impl ToolProcess {
+    /// Pins producer settings to this single-use plan.
+    pub const fn with_limits(mut self, limits: ProcessLimits) -> Self {
+        self.limits = Some(limits);
+        self
+    }
+
+    /// Returns the settings selected before approval.
+    pub const fn limits(&self) -> Option<ProcessLimits> {
+        self.limits
+    }
+
     /// Returns actual confinement evidence selected by the preparing provider.
     pub fn enforcement(&self) -> &EnforcementStamp {
         match &self.plan {
@@ -100,6 +138,10 @@ pub struct ToolPreparation {
     process: Option<ToolProcess>,
 }
 impl ToolPreparation {
+    /// Returns the approved process limits without transferring launch authority.
+    pub fn limits(&self) -> Option<ProcessLimits> {
+        self.process.as_ref()?.limits()
+    }
     /// Freezes one preparation result from the exact context that produced it.
     pub fn new(execution: ToolExecution, process: Option<ToolProcess>) -> Result<Self> {
         let lease = execution.execution_lease();
@@ -200,6 +242,7 @@ impl ToolExecution {
                 .await
                 .map_err(execution_error)?;
             Ok(ToolProcess {
+                limits: None,
                 plan: Plan::Target(plan),
             })
         } else {
@@ -213,6 +256,7 @@ impl ToolExecution {
                 rsi_process::validate_environment(&environment).map_err(execution_error)?;
             }
             Ok(ToolProcess {
+                limits: None,
                 plan: Plan::Native(rsi_process::NativeLaunch { plan, environment }),
             })
         }

@@ -11,6 +11,8 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+pub(super) const HARD_LIMIT: &str = "Shell hard execution limit reached";
+
 #[derive(Debug)]
 pub(super) struct ShellJobRequest {
     pub(super) spec: Mutex<Option<ProcessSpec<ToolProcess>>>,
@@ -36,11 +38,17 @@ impl JobProducer for ShellProducer {
             .ok_or_else(|| {
                 JobsError::InvalidInput("shell prepared request was already consumed".into())
             })?;
+        let limit = spec
+            .process
+            .limits()
+            .and_then(|limits| limits.hard_execution_limit_ms)
+            .map(std::time::Duration::from_millis);
         let process = ToolProcess::spawn(spec, self.process.as_ref())
             .await
             .map_err(map_process)?;
         Ok(Arc::new(ShellJobControl {
             process,
+            limit,
             cancellation_requested: AtomicBool::new(false),
         }))
     }
@@ -49,6 +57,7 @@ impl JobProducer for ShellProducer {
 #[derive(Debug)]
 struct ShellJobControl {
     process: ManagedProcess,
+    limit: Option<std::time::Duration>,
     cancellation_requested: AtomicBool,
 }
 
@@ -103,7 +112,23 @@ impl JobControl for ShellJobControl {
     }
 
     async fn wait(&self) -> rsi_jobs::Result<JobTerminal> {
-        let outcome = self.process.wait().await.map_err(map_process)?;
+        let wait = self.process.wait();
+        tokio::pin!(wait);
+        let mut message = None;
+        let outcome = if let Some(limit) = self.limit {
+            tokio::select! {
+                biased;
+                outcome = &mut wait => outcome,
+                () = tokio::time::sleep(limit) => {
+                    message = Some(HARD_LIMIT.to_owned());
+                    self.cancel();
+                    wait.await
+                }
+            }
+        } else {
+            wait.await
+        }
+        .map_err(map_process)?;
         let cancellation_requested = self.cancellation_requested.load(Ordering::Acquire);
         Ok(JobTerminal {
             status: if cancellation_requested {
@@ -117,7 +142,7 @@ impl JobControl for ShellJobControl {
             },
             exit_code: outcome.exit_code,
             signal: outcome.signal,
-            message: None,
+            message,
         })
     }
 }

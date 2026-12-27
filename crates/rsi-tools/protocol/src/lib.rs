@@ -235,9 +235,6 @@ pub enum ToolProgramRole {
     Callable,
     /// May request internal calls, but cannot itself be called by a program.
     Coordinator,
-    /// May create a detached `ProgramRun` from its exact model-origin effect.
-    /// Cannot dispatch nested foreground calls or be called by a coordinator.
-    Workflow,
 }
 
 /// Process-local overlap contract declared by the Tool owner.
@@ -502,7 +499,7 @@ impl ParkedToolLane {
 }
 
 mod preparation;
-pub use preparation::{ToolPreparation, ToolProcess};
+pub use preparation::{ProcessLimits, ToolPreparation, ToolProcess};
 
 /// Execution supplied to one trusted tool body.
 #[derive(Clone, Debug)]
@@ -1010,6 +1007,8 @@ pub struct NativeToolPlan<'a> {
     pub call: &'a ToolCall,
     /// Successful output contract of this registration.
     pub output: Option<&'a ToolOutputDeclaration>,
+    /// Timing and retention selected before approval for a native process.
+    pub limits: Option<ProcessLimits>,
     /// Filled after policy and any human approval have completed.
     pub continuation: &'a mut Option<Box<dyn AroundTool>>,
 }
@@ -1931,6 +1930,8 @@ fn execution_error(error: rsi_process::ProcessError) -> ToolError {
 /// Trusted Session namespace selected by the orchestrator, never a model argument.
 #[derive(Clone, Debug)]
 pub struct ToolExecutionSession {
+    /// A direct model call can receive Session background authority at start.
+    pub direct_model: bool,
     /// Scope fenced by the Session owner before canonical retirement.
     pub scope: rsi_spill::SpillScope,
 }

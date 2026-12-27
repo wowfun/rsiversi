@@ -43,7 +43,7 @@ async fn foreground_preview_reads_bounded_native_output_before_completion_withou
     let command = format!(
         "exec 3<>/dev/tcp/127.0.0.1/{port}; head -c 40000 /dev/zero | tr '\\0' x; printf ready >&3; IFS= read -r -u 3; printf done; printf err >&2"
     );
-    let call = fixture.call(json!({"command":command,"timeout_ms":10000}));
+    let call = fixture.call(json!({"command":command,"foreground_wait_ms":10000}));
     let probe = async {
         let (mut socket, _) = listener.accept().await.unwrap();
         let mut ready = [0; 5];
@@ -164,7 +164,7 @@ async fn factories_publish_only_bash_and_preserve_foreground_and_background_beha
     );
     assert_eq!(
         definitions[0].description(),
-        "Run an exact Bash command. Foreground commands wait for the complete process group; use run_in_background for long-lived work. Nonzero exits, signals, and command timeout are normal outcomes."
+        "Run an exact Bash command. Describe the intent. A direct command still running after foreground_wait_ms moves to a background job. Set hard_execution_limit_ms to terminate it, or run_in_background for immediate return. Inside run_code the wait always ends the process."
     );
     assert_eq!(
         definitions[0].input_schema(),
@@ -172,7 +172,9 @@ async fn factories_publish_only_bash_and_preserve_foreground_and_background_beha
             "type":"object",
             "properties":{
                 "command":{"type":"string","maxLength":MAXIMUM_SHELL_COMMAND_BYTES},
-                "timeout_ms":{"type":"integer","minimum":1,"maximum":MAXIMUM_SHELL_TIMEOUT_MS},
+                "description":{"type":"string","minLength":1,"maxLength":rsi_jobs::MAXIMUM_JOB_LABEL_BYTES},
+                    "foreground_wait_ms":{"type":"integer","minimum":1,"maximum":MAXIMUM_SHELL_TIMEOUT_MS},
+                    "hard_execution_limit_ms":{"type":"integer","minimum":1,"maximum":MAXIMUM_SHELL_TIMEOUT_MS},
                 "run_in_background":{"type":"boolean"}
             },
             "required":["command"],
@@ -222,7 +224,7 @@ async fn factories_publish_only_bash_and_preserve_foreground_and_background_beha
     assert!(rejected.enforcement.is_empty());
 
     let timed_out = fixture
-        .call(json!({"command":"sleep 1","timeout_ms":10}))
+        .call(json!({"command":"sleep 1","foreground_wait_ms":10}))
         .await
         .unwrap();
     assert!(!timed_out.is_error);
@@ -236,7 +238,7 @@ async fn factories_publish_only_bash_and_preserve_foreground_and_background_beha
     let background_timeout = fixture
         .call(json!({
             "command":"true",
-            "timeout_ms":10,
+            "foreground_wait_ms":10,
             "run_in_background":true
         }))
         .await
@@ -298,3 +300,144 @@ async fn foreground_output_sanitizes_terminal_controls_only_in_model_text() {
 
 #[path = "bash/target.rs"]
 mod target;
+
+#[derive(Debug)]
+struct SessionNotices(tokio::sync::mpsc::UnboundedSender<rsi_jobs::JobSummary>);
+
+#[async_trait]
+impl rsi_jobs::JobCompletion for SessionNotices {
+    async fn settled(
+        &self,
+        job: rsi_jobs::JobSummary,
+        _: u64,
+        _: &dyn rsi_jobs::Jobs,
+        _: &rsi_jobs::JobScopeAuthority,
+    ) -> bool {
+        self.0.send(job).unwrap();
+        true
+    }
+}
+
+fn session_extensions(owner: Option<rsi_jobs::BackgroundJobs>) -> ToolExecutionExtensions {
+    let extensions = ToolExecutionExtensions::default()
+        .with(Arc::new(rsi_tools_protocol::ToolExecutionSession {
+            scope: rsi_spill::SpillScope::new("session", "test"),
+            direct_model: owner.is_some(),
+        }))
+        .unwrap();
+    match owner {
+        Some(owner) => extensions.with(Arc::new(owner)).unwrap(),
+        None => extensions,
+    }
+}
+
+#[tokio::test]
+async fn program_shell_refuses_an_explicit_detach_and_terminates_at_the_wait_deadline() {
+    let fixture = Fixture::activate().await;
+    let call = |args| {
+        fixture.call_with_extensions(
+            args,
+            SandboxMode::DangerFullAccess,
+            session_extensions(None),
+            CancellationToken::new(),
+        )
+    };
+    let refused = call(json!({"command":"touch escaped","run_in_background":true}))
+        .await
+        .unwrap();
+    assert!(refused.is_error);
+    assert!(refused.enforcement.is_empty());
+    assert!(!fixture.workspace.path().join("escaped").exists());
+    let timed_out = call(json!({"command":"exec sleep 60", "foreground_wait_ms":10, "hard_execution_limit_ms":15_000})).await.unwrap();
+    assert_eq!(timed_out.value["status"], "timed_out");
+    assert_eq!(fixture.jobs.active_count(), 0);
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn session_shell_hard_limit_survives_promotion_and_reaps_the_original_child() {
+    let fixture = Fixture::activate().await;
+    let scope = rsi_jobs::JobScopeId::new("test", ["resident"]).unwrap();
+    let resident = fixture.jobs.acquire_scope(scope.clone()).unwrap();
+    let (tx, mut notices) = tokio::sync::mpsc::unbounded_channel();
+    let stop = CancellationToken::new();
+    let extensions = session_extensions(Some(rsi_jobs::BackgroundJobs {
+        scope,
+        completion: Arc::new(SessionNotices(tx)),
+    }));
+    let result = fixture
+        .call_with_extensions(
+            json!({
+                "command":"printf '%s' $$ > process-id; exec sleep 60",
+                "foreground_wait_ms":5,
+                "hard_execution_limit_ms":1500,
+                "description":"Wait for deadline"
+            }),
+            SandboxMode::DangerFullAccess,
+            extensions,
+            stop.clone(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.value["status"], "promoted");
+    let id = result.value["job_id"].as_str().unwrap();
+    assert!(fixture.jobs.list(&fixture.scope).unwrap().is_empty());
+    stop.cancel();
+    let roster = fixture.jobs.roster(&resident).unwrap();
+    assert_eq!(roster.len(), 1);
+    assert_eq!(roster[0].description.as_deref(), Some("Wait for deadline"));
+    let terminal = tokio::time::timeout(std::time::Duration::from_secs(10), notices.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(terminal.id, id);
+    assert_eq!(terminal.status, JobStatus::Cancelled);
+    assert_eq!(
+        terminal.terminal.unwrap().message.as_deref(),
+        Some("Shell hard execution limit reached")
+    );
+    assert!(notices.recv().await.is_none());
+    let pid = std::fs::read_to_string(fixture.workspace.path().join("process-id")).unwrap();
+    assert!(!std::path::Path::new("/proc").join(pid).exists());
+    assert_eq!(fixture.jobs.active_count(), 0);
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn stop_while_attached_kills_the_command_without_background_notification() {
+    let fixture = Fixture::activate().await;
+    let scope = rsi_jobs::JobScopeId::new("test", ["resident"]).unwrap();
+    let resident = fixture.jobs.acquire_scope(scope.clone()).unwrap();
+    let (tx, mut notices) = tokio::sync::mpsc::unbounded_channel();
+    let stop = CancellationToken::new();
+    let extensions = session_extensions(Some(rsi_jobs::BackgroundJobs {
+        scope,
+        completion: Arc::new(SessionNotices(tx)),
+    }));
+    let running = fixture.call_with_extensions(
+        json!({"command":"exec sleep 60"}),
+        SandboxMode::DangerFullAccess,
+        extensions,
+        stop.clone(),
+    );
+    let interrupt = async {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while fixture.jobs.active(&fixture.scope).unwrap().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(fixture.jobs.roster(&resident).unwrap().is_empty());
+        stop.cancel();
+    };
+    let (result, ()) = tokio::join!(running, interrupt);
+    assert!(matches!(
+        result,
+        Err(rsi_tools_protocol::ToolError::Cancelled)
+    ));
+    assert!(notices.recv().await.is_none());
+    assert_eq!(fixture.jobs.active_count(), 0);
+    assert!(fixture.jobs.roster(&resident).unwrap().is_empty());
+    fixture.shutdown().await;
+}

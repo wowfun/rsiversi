@@ -87,6 +87,12 @@ helper rejects out-of-range cursors, oversized metadata and zero-progress pages.
 It returns ordinary canonical Tool JSON plus ordered text, without changing the
 consumer's wire fields.
 
+A prepared process may carry fixed foreground and execution limits. The
+approval owner can read those limits without obtaining the process or asking
+the producer to resolve defaults a second time. A remembered process rule
+binds both the original request and the effective timing, so a changed
+default or a caller surface that allows background work requires a fresh match.
+
 It contains no registry implementation, policy, approval, durable logging,
 provider wire, or plugin lifecycle. Tool start carries the exact sandbox
 planner and an optional typed Jobs scope supplied by the orchestrator; these

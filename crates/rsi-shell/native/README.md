@@ -1,8 +1,8 @@
 # rsi-shell-native
 
 Where the Host supplies `rsi.shell`, each command reads its live defaults
-once at execution. `timeout_ms` defaults to 120,000 and applies to foreground
-commands without an explicit timeout. The existing range is 1 to 570,000 ms.
+once at preparation. `timeout_ms` defaults to 120,000 and supplies the
+foreground wait when the caller omits `foreground_wait_ms`. The existing range is 1 to 570,000 ms.
 `output_bytes` sets the retained tail per stream for both foreground and
 background commands. Its default is 64,000 bytes. The range is 1 to 262,144
 bytes so the escaped output of both streams and the status fields fit the
@@ -40,13 +40,19 @@ that explicit invocation and environment before approval; a target lease resolve
 the selected shell's selector on the target. A prepared plan is single-use.
 Execution never substitutes its program or environment after approval.
 
-Scoped foreground and background work use the selected Jobs producer. Origin
-comes from the executor's `JobOrigin`; display labels contain the approved
-command with bounded length and sanitized control characters. Processes receive
-the full command. Previews use bounded Process tail peeks. Unscoped foreground
-calls run directly. Explicit model background commands use the authenticated
-Session Jobs owner and have no command timeout. Hosts without a Session owner
-use the original execution scope. Foreground timeout/cancellation joins native cleanup.
+The approval card discloses the optional one-line `description`, the resolved
+`foreground_wait_ms` and the independent `hard_execution_limit_ms`. A null
+hard limit allows the direct command to run until exit or cancellation.
+`run_in_background` starts a direct command without a foreground wait.
+A direct model call starts in the authenticated Session scope. Fast commands
+return only their normal Tool result. At the wait deadline a still-running
+command moves to the background roster with the same Job ID, captured output
+and single process owner. Stopping a Turn cancels an attached command.
+Only the Session owner or the hard limit can stop a promoted command after that.
+Program subcalls reject explicit background mode, remain attached to their
+Turn and terminate at the earlier of their wait and hard limit. Embedded
+callers without a Session owner keep their own Jobs scope or run unscoped.
+Display labels bound and sanitize the command. The process receives it intact.
 Windows owns descendants through a Job Object and force-terminates them rather
 than using Unix signals.
 

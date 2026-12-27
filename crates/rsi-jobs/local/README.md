@@ -21,7 +21,10 @@ If an already-admitted terminal read reports an item from that snapshot first,
 the reaper skips the now-reported or compacted record instead of reporting it a
 second time or failing finalization.
 
-The registry lock orders identity allocation, publication and shutdown.
+The registry lock orders identity allocation, publication, promotion and shutdown.
+A Session-owned attachment is indexed by the foreground generation for live
+status and preview. Promotion drops that association. A completed foreground
+call leaves no retained roster row, terminal notice or output tombstone.
 Once shutdown withdraws producers and scopes, neither a new registration nor
 an in-flight start can publish. One provider task owns each admitted start
 through settlement. It returns the receipt on publication or failure. A lost

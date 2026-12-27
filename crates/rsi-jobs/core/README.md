@@ -15,11 +15,15 @@ preview. The same scope generation and originating invocation bind both operatio
 Output signals are coalescible and do not advance reporting.
 `JobOrigin` is a trusted in-process Tool extension, independent of Agent types.
 
-An explicit background submission can bind its settlement to a live owner.
-The producer's existing waiter delivers completion after publishing terminal
-status and releasing the registry lock. Scope and producer teardown suppress
-delivery. Foreground work and independent workflow scopes keep their own
-finalization and reporting rules.
+A Session submission can start attached to a live foreground scope. While
+attached, current-scope status and non-consuming preview remain available and
+the Session roster omits the job. Under the registry lock, settlement or
+cancellation closes the promotion window. Only a still-running attachment
+can be promoted, transferring reporting to the Session and publishing its
+roster row. A collected foreground result releases the record immediately.
+Explicit background starts publish directly. The producer's existing waiter
+delivers uncollected background completion outside the registry lock.
+Scope and producer teardown suppress delivery.
 
 A live scope can observe changes to its job roster. The first subscription
 allocates the generation's signal. Each wait borrows it from the scope
@@ -34,7 +38,9 @@ and reporting invariants before a summary crosses an external read boundary.
 The Job name is display text of up to 256 UTF-8 bytes with no control characters. Only IDs,
 origins and producer keys use the identifier grammar. `active` returns the
 IDs and labels of running or stopping Jobs from the given scope, oldest first.
-Status reads never report a terminal job or release its output.
+Status reads never report a terminal job or release its output. A Host shutdown
+summary can read `active_count` across the provider. This includes admitted
+starts and cancellations awaiting settlement, counted once per producer call.
 
 Output reads may carry an optional producer-issued `full_output` reference for
 a complete best-effort log. Jobs passes the bounded opaque reference through;
