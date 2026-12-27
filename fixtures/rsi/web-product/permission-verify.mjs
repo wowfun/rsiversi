@@ -68,7 +68,7 @@ try {
   await connectWithLocalLaunch(page,service.launchUrl);
   const workspace = await fixtureDefaultWorkspace(page, service.home);
   const trigger = page.locator(accessButton);
-  const prompt = page.locator('textarea[name=prompt]');
+  const prompt = page.locator('[data-composer-input]');
   await prompt.fill('Keep this private draft');
   await trigger.waitFor();
   assert.equal(await trigger.getAttribute('data-permission'),'workspace-write');
@@ -106,7 +106,7 @@ try {
   await trigger.click();
   await page.locator(permission('read-only')).click();
   await selected(page,'read-only');
-  assert.equal(await prompt.inputValue(),'Keep this private draft');
+  assert.equal(await prompt.evaluate(field => field.value),'Keep this private draft');
   const shared = await rsiApi(page,protocols.navigation,'navigation','query',6,'read',{
     filter:{query:'',archived:false,workspace:{kind:'all'}},after:null,
   });
@@ -129,11 +129,14 @@ try {
 
   async function hintContrast(colorScheme) {
     await emulateTheme(page, colorScheme);
-    const [textColor, placeholderColor, bg] = await page.locator('textarea[name="prompt"]').evaluate(input => [
-      getComputedStyle(input).color,
-      getComputedStyle(input,'::placeholder').color,
-      getComputedStyle(input.closest('.rsi-composer')).backgroundColor,
-    ]);
+    const [textColor, placeholderColor, bg] = await prompt.evaluate(input => {
+      const hint = getComputedStyle(input, '::after');
+      if (!hint.content || hint.content === 'none' || hint.content === '""') {
+        throw new Error('Expected a visible hint in the empty composer');
+      }
+      return [getComputedStyle(input).color, hint.color,
+        getComputedStyle(input.closest('.rsi-composer')).backgroundColor];
+    });
     assert.ok(colorContrast(textColor, bg) >= 4.5, String(colorContrast(textColor, bg)));
     const contrast = colorContrast(placeholderColor, bg);
     assert.ok(contrast >= 2.0, String(contrast));
@@ -191,7 +194,7 @@ try {
   await selected(page,'read-only');
   await trigger.locator('[data-icon=eye]').waitFor();
   assert.equal(await trigger.getAttribute('aria-label'),'Sandbox Mode · Read Only');
-  assert.equal(await prompt.inputValue(),'');
+  assert.equal(await prompt.evaluate(field => field.value),'');
   await trigger.click();
   await page.locator(permission('workspace-write')).click();
   await selected(page,'workspace-write');
@@ -275,7 +278,7 @@ try {
     };
     return {
       meter:box(el),composer:box(document.querySelector('.rsi-composer')),
-      input:box(document.querySelector('textarea[name=prompt]')),
+      input:box(document.querySelector('[data-composer-input]')),
       actions:[...document.querySelectorAll('.rsi-composer-bar button:not([hidden])')]
         .filter(button => button.checkVisibility()).map(box),
       stats:[...document.querySelectorAll('.rsi-stat-dock button:not([hidden])')]
