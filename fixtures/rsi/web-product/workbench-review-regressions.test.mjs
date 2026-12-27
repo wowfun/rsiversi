@@ -2059,6 +2059,7 @@ Object.assign(window.__E2E__, {
     await checkProviderSlots(context, serverOrigin, locale);
     await checkProviderProtocols(context, serverOrigin, locale);
     await checkAuxiliaryModels(context, serverOrigin, locale);
+    await checkModelWelcome(context, serverOrigin, locale);
     await checkOnboarding(context, serverOrigin, locale);
     await checkSettingsNotice(context, serverOrigin, locale);
     await checkGeneralChoices(context, serverOrigin, locale);
@@ -8183,6 +8184,112 @@ async function checkProviderSlots(context, origin, locale) {
     await page.evaluate(()=>window.__E2E__.slots.discardGeneration("extras@1"));
     assert.ok(await tab.evaluate(e=>e===document.activeElement));
     assert.equal(await note.count(),0);
+  } finally { await page.close(); }
+}
+
+async function checkModelWelcome(context,origin,locale) {
+  const page = await context.newPage();
+  const welcome = page.locator("dialog.rsi-onboarding-card[open]");
+  const settings = page.locator(".rsi-settings-panel");
+  const configure = locale === "en" ? "Set up a model" : "配置模型";
+  const later = locale === "en" ? "Later" : "稍后";
+  const start = async () => {
+    await page.goto(origin+"/workbench");
+    await page.waitForFunction(() => window.__E2E__?.controller.store.getSnapshot().activeSessionId === "sess_a");
+    await page.evaluate(() => {
+      const env = window.__E2E__;
+      env.home = blank => env.controller.store.setState(s => ({...s,historyLoaded:true,entries:blank ? [] :
+        [{id:"working",turnId:"t",text:"Existing",role:"user"}]}));
+      env.updateSetup = patch => env.controller.setup.store.setState(s => ({...s,...patch}));
+      env.home(true);
+    });
+    assert.equal(await welcome.count(), 0, "configured");
+  };
+  try {
+    await page.setViewportSize({width:390,height:844});
+    await start();
+    const prompt = page.locator("[data-composer-input]");
+    await prompt.fill("draft");
+    await page.evaluate(() => window.__E2E__.updateSetup({configuredModels:[]}));
+    assert.equal(await welcome.count(), 0, "has default");
+    await page.evaluate(() => window.__E2E__.updateSetup({defaultModel:null,allowed:false}));
+    assert.equal(await welcome.count(), 0, "read-only");
+    await page.evaluate(() => window.__E2E__.updateSetup({allowed:true,catalogLoaded:false}));
+    assert.equal(await welcome.count(), 0, "unavailable catalog");
+    await page.evaluate(() => {
+      const env = window.__E2E__;
+      env.bridge.isDesktop = true;
+      env.updateSetup({catalogLoaded:true});
+    });
+    assert.equal(await welcome.count(), 0, "Desktop");
+    const modelReads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(({path}) =>
+      /\/(models\/list|providers\/read|provider-credentials|settings\/write)\//.test(path)).length);
+    const before = await modelReads();
+    await page.evaluate(() => {
+      const env = window.__E2E__;
+      env.bridge.isDesktop = false;
+      env.updateSetup({allowed:true});
+    });
+    await welcome.locator("h2:focus").waitFor();
+    await welcome.getByRole("button",{name:configure}).waitFor();
+    for (const [width,height,theme] of [[390,844,"light"],[1120,800,"dark"],[320,256,"light"]]) {
+      await page.setViewportSize({width,height});
+      await page.emulateMedia({colorScheme:theme});
+      assert(await welcome.evaluate(el => {
+        const r = el.getBoundingClientRect();
+        return r.left >= 12 && r.top >= 12 && r.right <= innerWidth-12 && r.bottom <= innerHeight-12 &&
+          el.scrollWidth <= el.clientWidth && [...el.querySelectorAll("button")].every(b => {
+            const box = b.getBoundingClientRect();
+            return Math.min(box.width,box.height) >= 44;
+          });
+      }), "welcome fits at " + width);
+      if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"welcome-"+locale+"-"+width+".png")});
+    }
+    await page.keyboard.press("Escape");
+    await welcome.waitFor({state:"detached"});
+    assert.equal(await prompt.evaluate(input => input.value), "draft");
+    assert(await prompt.evaluate(input => input === document.activeElement));
+    await page.evaluate(() => {
+      const env = window.__E2E__;
+      env.home(false);
+      env.home(true);
+    });
+    assert.equal(await welcome.count(),0,"once per page");
+    assert.equal(await page.evaluate(() => window.__E2E__.slots.contributionsFor("settings.onboarding")
+      .some(item => item.id === "model-setup")),false);
+    assert.equal(await modelReads(), before);
+    await page.setViewportSize({width:1040,height:820});
+    await start();
+    await page.evaluate(() => {
+      const env = window.__E2E__, slot = "settings.models.sign-in";
+      env.detach = env.slots.forGeneration("login@1","login").inject(slot, hub => hub.register({
+        id:"login",slot,order:0,render(host,ctx) {
+          env.login = ctx.props;
+          host.textContent = "Login";
+        },
+      }));
+      env.updateSetup({configuredModels:[],defaultModel:null});
+    });
+    assert.equal(await welcome.count(),0,"custom sign-in");
+    await page.evaluate(() => window.__E2E__.detach());
+    await welcome.waitFor();
+    await page.evaluate(() => {
+      const {login} = window.__E2E__;
+      login.complete();
+      login.useApiKey();
+    });
+    assert(await welcome.isVisible(), "retired sign-in cannot dismiss the fallback");
+    assert.equal(await settings.count(),0);
+    await welcome.getByRole("button",{name:later}).click();
+    assert.equal(await welcome.count(),0);
+    await start();
+    await page.evaluate(() => {
+      const env = window.__E2E__;
+      const dialog = document.body.appendChild(document.createElement("dialog"));
+      dialog.showModal();
+      env.updateSetup({configuredModels:[],defaultModel:null});
+    });
+    assert.equal(await welcome.count(),0,"leave existing dialog alone");
   } finally { await page.close(); }
 }
 

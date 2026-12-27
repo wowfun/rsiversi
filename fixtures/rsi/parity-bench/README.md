@@ -183,7 +183,9 @@ The `--shell` workload starts each product in its own fresh
 [fixture home](../product_home.py) using the selected native release binary
 and Web assets. It samples the resident browser
 and host process trees after both shells show their default workspace and
-the New Session button becomes actionable. The actionability check leaves the idle view open. Windows reads
+the New Session button becomes actionable. Dismiss each product’s first-use
+dialog on the unconfigured shell before checking actionability. This also
+applies to static captures and the cold boot workload. Leave the idle view open. Windows reads
 private working sets from PerfProc. A Windows descendant must have started at
 or after its live parent in the same snapshot, since Windows reuses process IDs.
 Linux sums process PSS from smaps_rollup.

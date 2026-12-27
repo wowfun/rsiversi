@@ -315,6 +315,7 @@ export interface SetupModelState {
   allowed: boolean;
   providersSnapshot: ProvidersSnapshotWire | null;
   credentialByKey: Record<string, CredentialStatusWire>;
+  catalogLoaded: boolean;
   configuredModels: ModelRefWire[];
   modelDisplayNames: Record<string, string>;
   latestDescription: LanguageModelDescriptionWire | null;
@@ -414,6 +415,7 @@ export class SetupController {
     allowed: false,
     providersSnapshot: null,
     credentialByKey: {},
+    catalogLoaded: false,
     configuredModels: [],
     modelDisplayNames: {},
     latestDescription: null,
@@ -502,6 +504,7 @@ export class SetupController {
     this.#descriptions.clear();
     this.store.setState(s => ({
       ...s,
+      catalogLoaded: true,
       configuredModels: routes,
       modelDisplayNames: displayNames,
       latestDescription: null,

@@ -180,6 +180,23 @@ test("removing a key that is already absent reports no deletion", async () => {
     ["settings.models.keyAbsent", {slot:"openai/work"}]);
 });
 
+test("an unavailable catalog does not indicate first setup", async () => {
+  let offline = true;
+  const setup = new SetupController({async call(path) {
+    if (path.includes("configuration/status")) return {allowed:true};
+    if (path.includes("settings/read")) return {scope_id:"test",revision:0,value:{}};
+    if (offline) throw Error("unavailable");
+    return {models:[],has_more:false};
+  }});
+  await setup.refreshModelChoices();
+  assert.equal(setup.store.getSnapshot().allowed, true);
+  assert.equal(setup.store.getSnapshot().catalogLoaded, false);
+  offline = false;
+  await setup.refreshModelChoices();
+  assert.equal(setup.store.getSnapshot().catalogLoaded, true);
+  assert.deepEqual(setup.store.getSnapshot().configuredModels, []);
+});
+
 test("model choices follow the last catalog page and obsolete reads cannot replace newer choices", async () => {
   const models = Array.from({length:4097}, (_,i) => ({deployment:"lab",model:String(i).padStart(4,"0")}));
   const held = Promise.withResolvers();

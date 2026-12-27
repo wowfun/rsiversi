@@ -1,5 +1,6 @@
 import { t } from "../kernel/i18n.ts";
 import { createSlotRefresh, type RegisteredSlotContribution, type SlotRegistry } from "../kernel/slots.ts";
+import type { SetupModelState } from "../models/setup-store.ts";
 import { icon } from "../primitives/icon.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 
@@ -114,9 +115,43 @@ export function createSettingsLauncher(doc: Document, handles: InstalledWorkbenc
   };
 }
 
+function welcomeNotice(host: HTMLElement, complete: () => void, setup: () => void) {
+  const doc = host.ownerDocument;
+  const dialog = doc.createElement("dialog");
+  dialog.className = "rsi-models-dialog rsi-onboarding-card";
+  const title = doc.createElement("h2");
+  title.id = "rsi-model-welcome";
+  title.tabIndex = -1;
+  title.autofocus = true;
+  title.textContent = t("settings.welcome.title");
+  dialog.setAttribute("aria-labelledby", title.id);
+  const notice = doc.createElement("p");
+  notice.id = "rsi-model-notice";
+  notice.textContent = t("settings.welcome.notice");
+  dialog.setAttribute("aria-describedby", notice.id);
+  const actions = doc.createElement("footer");
+  actions.className = "rsi-models-dialog-footer";
+  const later = doc.createElement("button");
+  later.className = "rsi-models-btn-secondary";
+  later.textContent = t("settings.welcome.later");
+  later.onclick = complete;
+  const configure = doc.createElement("button");
+  configure.className = "rsi-models-btn-primary";
+  configure.textContent = t("settings.welcome.setup");
+  configure.onclick = setup;
+  actions.append(later, configure);
+  dialog.append(title, notice, actions);
+  host.append(dialog);
+  dialog.oncancel = complete;
+  dialog.showModal();
+  return () => dialog.close();
+}
+
 export function settingsOnboarding(shell: HTMLElement, slots: SlotRegistry,
   openSection: (id: string) => void, closeSettings: () => void) {
   let home = false;
+  let offered = false;
+  let removeWelcome: (() => void) | undefined;
   let request: string | undefined;
   let completed: Set<string> | undefined;
   let mounted: {step: RegisteredSlotContribution; explicit: boolean; dispose(): void} | undefined;
@@ -149,10 +184,46 @@ export function settingsOnboarding(shell: HTMLElement, slots: SlotRegistry,
   });
   const unsubscribe = slots.subscribe("settings.onboarding", refresh);
   return {
+    syncModels(state: SetupModelState) {
+      if (!state.allowed || !state.catalogLoaded || !state.agentSettingsVersion || state.defaultModel ||
+          state.configuredModels.length || state.loading || state.providersSnapshot) {
+        removeWelcome?.();
+        removeWelcome = undefined;
+      } else if (!offered && !removeWelcome) {
+        removeWelcome = slots.forGeneration("rsi.settings", "rsi.settings").register({
+          slot:"settings.onboarding", id:"model-setup", order:-100,
+          children:{"settings.models.sign-in":{kind:"single",scope:"root"}},
+          render(host, ctx) {
+            const {complete, explicit, openSection} = ctx.props as {
+              complete():void; explicit:boolean; openSection(id: string):void;
+            };
+            if ((!explicit && offered) || host.ownerDocument.querySelector("dialog:modal")) return complete();
+            offered = true;
+            function useApiKey() {
+              openSection("models");
+              complete();
+            }
+            ctx.authorizedSlots!["settings.models.sign-in"]!.mountOutlet(host, {
+              props: valid => ({
+                complete() { if (valid()) complete(); },
+                useApiKey() { if (valid()) useApiKey(); },
+              }),
+              mountFallback: target => welcomeNotice(target, complete, useApiKey),
+            });
+          },
+        });
+      }
+    },
     showHome(visible: boolean) {
       if (home === visible) return;
       home = visible;
-      if (!home) completed = undefined;
+      if (!home) {
+        completed = undefined;
+        if (offered) {
+          removeWelcome?.();
+          removeWelcome = undefined;
+        }
+      }
       refresh();
     },
     request(id: string) {
@@ -163,6 +234,7 @@ export function settingsOnboarding(shell: HTMLElement, slots: SlotRegistry,
       unsubscribe();
       request = undefined;
       home = false;
+      removeWelcome?.();
       refresh();
     },
   };

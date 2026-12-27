@@ -1046,7 +1046,9 @@ The single root child `settings.models.sign-in` can be declared by the
 active onboarding step. Its account flow and credential alternatives
 belong to that renderer. Removing or completing a step releases its
 child and pending injections. A stale action cannot advance another step
-or open Settings.
+or open Settings. The Web `model-setup` step offers the sign-in renderer
+`complete()` and `useApiKey()`. The latter opens Models. The built-in
+[welcome](presentation.md) is the fallback when that renderer is absent.
 
 With no launcher override, `settings.trigger` can replace the decorative
 inline content of the Settings button for its current width. The built-in

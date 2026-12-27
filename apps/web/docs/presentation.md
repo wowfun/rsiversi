@@ -2261,6 +2261,17 @@ permission, workspace and preset choices back into view after a resize,
 even when the target already had focus. The workspace search box keeps
 Home and End for editing text.
 
+On the Web, offer a welcome dialog once per page when a connected, empty
+conversation has configuration access, a successfully loaded empty model
+catalog and no default model. Do not cover an existing modal. Use the startup
+reads and skip the offer if settings are unavailable, a model is already
+configured, or the user has opened the Models editor. Desktop owns its own
+startup. The welcome explains where prompts and file content may go and how
+to return later. Focus the title first. Escape and Later dismiss it without
+writing a preference or discarding a draft. Set up a model opens the same
+Models section used for subsequent edits. No second key form or copy of
+provider state is needed.
+
 Opening Models shows its section heading, intro, optional default conversation
 model selector, configured provider rows and a full-width dashed add action.
 The Auxiliary models card follows the provider list and uses the same model

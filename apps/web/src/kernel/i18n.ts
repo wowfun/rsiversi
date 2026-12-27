@@ -1652,6 +1652,10 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "settings.clientVersion": "Web client version {version}",
     "settings.models.readOnly":
       "The settings document is read-only in this deployment.",
+    "settings.welcome.title": "Welcome to RSIversi",
+    "settings.welcome.notice": "Connect a model to start chatting. Your provider may receive your messages and file contents. You can set this up later in Settings → Models.",
+    "settings.welcome.later": "Later",
+    "settings.welcome.setup": "Set up a model",
     "settings.models.intro": "Enter your API keys to use models from the following providers.",
     "settings.models.defaultRoute": "Default conversation model",
     "settings.models.selectDefault": "Select default model…",

@@ -5708,6 +5708,7 @@ export function mountWorkbenchApp(
   let indexedHunks = observedModel.reviewHunks;
   inputQueue.render(observedModel.activeSessionId, observedModel.queue);
   let prevSetup = controller.setup.store.getSnapshot();
+  if (!bridge.isDesktop) onboarding.syncModels(prevSetup);
   let prevDock = dock.store.getSnapshot();
 
   function syncUploadControls() {
@@ -6006,6 +6007,7 @@ export function mountWorkbenchApp(
 
   const unsubSetup = controller.setup.store.subscribe(() => {
     const nextSetup = controller.setup.store.getSnapshot();
+    if (!bridge.isDesktop) onboarding.syncModels(nextSetup);
     if (nextSetup.allowed !== prevSetup.allowed) {
       quota.refresh(nextSetup.allowed);
       syncPresetSettings();

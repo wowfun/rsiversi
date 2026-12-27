@@ -530,7 +530,7 @@ function options(
     catalogStatus = "loading";
     renderSubagentModelControls();
     try {
-      if (!setup.store.getSnapshot().configuredModels.length) await setup.refreshConfiguredModels(signal);
+      if (!setup.store.getSnapshot().catalogLoaded) await setup.refreshConfiguredModels(signal);
       if (signal.aborted) return;
       catalogRoutes = setup.store.getSnapshot().configuredModels;
       catalogStatus = "ready";

@@ -25,7 +25,10 @@ export async function navigateShell(page, url) {
 /** Open the first-use workbench with its workspace restored in the current browser context. */
 export async function openIdleWorkbench(page, url, native, firstVisit) {
   await navigateShell(page, url);
-  if (!native) {
+  if (native) {
+    const welcome = page.getByRole('dialog', {name:/^(Welcome to RSIversi|欢迎使用 RSIversi)$/});
+    await welcome.getByRole('button', {name:/^(Later|稍后)$/}).click();
+  } else {
     if (firstVisit) await page.getByRole('button', {name:/^(Continue|继续)$/}).click();
     await page.getByRole('heading', {name:/^(Get started|开始使用|开始设置)$/}).waitFor();
     await page.getByRole('button', {name:/^(Close|关闭)$/}).click();

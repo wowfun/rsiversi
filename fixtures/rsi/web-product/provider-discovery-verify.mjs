@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { closePaired, paired } from './paired-env.mjs';
 import { startService, waitUntil } from './service.mjs';
-import { openSidebarSettings, connectWithLocalLaunch, launchWorkbenchBrowser, writeBrowserResult } from './workbench-browser.mjs';
+import { connectWithLocalLaunch, launchWorkbenchBrowser, writeBrowserResult } from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
 assert(report);
@@ -27,13 +27,22 @@ const server = createServer((request,response) => {
 try {
   await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
   const origin = 'http://127.0.0.1:' + server.address().port;
-  service = await startService({binary:paired.binary,assets:paired.assets,report,localWeb:true,deepseekKey:'fixture-list'});
+  service = await startService({binary:paired.binary,assets:paired.assets,report,localWeb:true,deepseekKey:'fixture-list',
+    async configure({config}) {
+      await writeFile(join(config, 'settings.json'), '{}');
+      await writeFile(join(config, 'host-profiles/fixture/host.profile.toml'), 'format = 1\nsteps = []\n');
+    },
+  });
   browser = await launchWorkbenchBrowser();
   const page = await browser.newPage({locale:'en',hasTouch:true,viewport:{width:1120,height:850}});
   page.setDefaultTimeout(6000);
   await connectWithLocalLaunch(page,service.launchUrl);
-  await openSidebarSettings(page);
-  await page.locator('[data-settings-tab="models"]').click();
+  const welcome = page.getByRole('dialog',{name:'Welcome to RSIversi'});
+  await welcome.locator('h2:focus').waitFor();
+  await page.screenshot({path:join(report,'first-run.png')});
+  await welcome.getByRole('button',{name:'Set up a model'}).click();
+  assert.equal(await welcome.count(),0);
+  await page.locator('[data-settings-tab="models"][aria-selected="true"]').waitFor();
   await page.setViewportSize({width:390,height:844});
   const panel = page.locator('.rsi-settings-panel');
   const editor = page.locator('[data-section="provider-editor"]');

@@ -184,9 +184,6 @@
 
   /* Onboarding palette */
   --rsi-onboarding-accent: rgb(57, 100, 254);
-  --rsi-onboarding-card-fill: light-dark(rgba(255, 255, 255, 0.8), rgba(44, 44, 46, 0.8));
-  --rsi-onboarding-secondary-fill: light-dark(#fff, rgb(72, 73, 76));
-  --rsi-onboarding-checkbox-border: light-dark(rgba(15, 17, 21, 0.2), rgba(255, 255, 255, 0.12));
 
   /* Shiki dual-theme syntax tokens */
   --rsi-shiki-foreground: var(--rsi-text);
@@ -295,13 +292,7 @@ html[data-input-modality="keyboard"] :is(
   background: transparent;
 }
 
-/* Layer 8 & 9: Onboarding surface and Shiki code blocks */
-.rsi-onboarding-card {
-  background: var(--rsi-onboarding-card-fill);
-  border-radius: var(--rsi-radius-xl);
-  box-shadow: var(--rsi-elevation-panel);
-}
-
+/* Shiki code blocks */
 .shiki {
   color: var(--rsi-shiki-foreground);
   background: var(--rsi-shiki-background);
@@ -8963,6 +8954,48 @@ select.rsi-models-input {
   display: flex;
   flex-direction: column;
   gap: 20px;
+}
+
+.rsi-onboarding-card[open] {
+  width: min(600px, calc(100% - 32px));
+  max-width: none;
+  max-height: calc(100% - 32px);
+  overflow: auto;
+  padding: clamp(20px, 6vw, 28px);
+  gap: 8px;
+}
+
+.rsi-onboarding-card h2 {
+  margin: 0;
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: 500;
+  outline: none;
+}
+
+.rsi-onboarding-card p {
+  margin: 0;
+  font-size: 14px;
+  line-height: 22px;
+  text-wrap: pretty;
+}
+
+.rsi-onboarding-card .rsi-models-dialog-footer {
+  flex-wrap: wrap;
+  margin-top: 16px;
+  padding: 0;
+}
+
+.rsi-onboarding-card button { min-height: 44px; }
+.rsi-onboarding-card .rsi-models-btn-primary {
+  background: var(--rsi-onboarding-accent);
+  color: white;
+}
+
+@media (hover: hover) {
+  .rsi-onboarding-card .rsi-models-btn-primary:hover {
+    background: color-mix(in srgb, var(--rsi-onboarding-accent) 85%, black);
+  }
 }
 
 .rsi-models-dialog.is-delete {
