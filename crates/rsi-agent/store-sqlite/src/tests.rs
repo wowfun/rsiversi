@@ -4869,32 +4869,37 @@ fn fresh_schema_has_five_tables_eighteen_columns_and_a_separate_session_key() {
     assert_eq!(shape, (5, 18, false));
 }
 
+fn session_table_sql(db: &Connection) -> String {
+    db.query_row(
+        "SELECT sql FROM sqlite_schema WHERE name='sessions'",
+        [],
+        |row| row.get(0),
+    )
+    .unwrap()
+}
+
+fn install_session_layout(root: &Path, suffix: &str) -> String {
+    drop(SqliteStore::initialize(root).unwrap());
+    let db = Connection::open(root.join("sessions.sqlite3")).unwrap();
+    let declaration = format!("{}{suffix}", session_table_sql(&db));
+    db.execute_batch("DROP TABLE sessions").unwrap();
+    db.execute_batch(&declaration).unwrap();
+    for (_, sql) in EXPECTED_INDEXES
+        .iter()
+        .filter(|(_, sql)| sql.contains(" ON sessions("))
+    {
+        db.execute_batch(sql).unwrap();
+    }
+    declaration
+}
+
 #[tokio::test]
 #[cfg(any(unix, windows))]
 async fn schema_admits_only_the_exact_without_rowid_variant_and_preserves_it() {
     for suffix in [",WITHOUT ROWID", ", WITHOUT ROWID"] {
         let root = private_tempdir();
-        drop(SqliteStore::initialize(root.path()).unwrap());
         let path = root.path().join("sessions.sqlite3");
-        let db = Connection::open(&path).unwrap();
-        let sessions = |db: &Connection| {
-            db.query_row(
-                "SELECT sql FROM sqlite_schema WHERE name='sessions'",
-                [],
-                |row| row.get::<_, String>(0),
-            )
-            .unwrap()
-        };
-        let declaration = format!("{}{suffix}", sessions(&db));
-        db.execute_batch("DROP TABLE sessions").unwrap();
-        db.execute_batch(&declaration).unwrap();
-        for (_, sql) in EXPECTED_INDEXES
-            .iter()
-            .filter(|(_, sql)| sql.contains(" ON sessions("))
-        {
-            db.execute_batch(sql).unwrap();
-        }
-        drop(db);
+        let declaration = install_session_layout(root.path(), suffix);
         if suffix != ",WITHOUT ROWID" {
             let before = std::fs::read(&path).unwrap();
             assert!(matches!(
@@ -4926,6 +4931,6 @@ async fn schema_admits_only_the_exact_without_rowid_variant_and_preserves_it() {
         assert_eq!(page.facts, [fact]);
         drop(store);
         let db = Connection::open(&path).unwrap();
-        assert_eq!(sessions(&db), declaration);
+        assert_eq!(session_table_sql(&db), declaration);
     }
 }

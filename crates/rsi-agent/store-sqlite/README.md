@@ -506,8 +506,9 @@ Each purge transaction reads its bounded operation record once and derives
 selection, execution locations, completion and counters from that record.
 A binding check uses the exact stored request and location bytes.
 It walks that operation's tombstones in immutable target order, checking the
-exact selection and status. A primary-key lookup joins any surviving Session's
-bounded Header projection. The same pass determines whether deletion work remains.
+exact selection and status. Each lookup of a surviving Session's bounded
+Header projection uses the Session primary key on both admitted table layouts,
+including after `ANALYZE`. The same pass determines whether deletion work remains.
 Fact and control cursors live on retiring tombstones only. Completion replaces
 the selected tombstones together, retaining just their operation and final status.
 A single partial index orders pending purges, deleting CAS receipts

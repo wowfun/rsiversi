@@ -487,7 +487,8 @@ pub(super) fn validate_retirement_binding(
                          THEN json_extract(t.payload, '$.st') = ?2 END,
                     s.session_id IS NOT NULL, {}
              FROM store_records t
-             LEFT JOIN sessions s ON s.session_id = substr(t.record_key, 4)
+             LEFT JOIN sessions s INDEXED BY sqlite_autoindex_sessions_1
+                    ON s.session_id = substr(t.record_key, 4)
              WHERE substr(t.record_key, 1, 3) = 'st:'
                AND json_extract(t.payload, '$.op') = ?1
              ORDER BY t.record_key",

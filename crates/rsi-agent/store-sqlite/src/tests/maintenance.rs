@@ -1659,6 +1659,12 @@ async fn pending_operations_can_be_discovered_paged_and_resumed_after_restart() 
 
 #[tokio::test]
 async fn retirement_binding_checks_the_exact_selection_in_one_indexed_range() {
+    for without_rowid in [false, true] {
+        check_retirement_range(without_rowid).await;
+    }
+}
+
+async fn check_retirement_range(without_rowid: bool) {
     use rusqlite::StatementStatus;
     static QUERIES: AtomicU64 = AtomicU64::new(0);
     static SCANS: AtomicI64 = AtomicI64::new(0);
@@ -1673,6 +1679,9 @@ async fn retirement_binding_checks_the_exact_selection_in_one_indexed_range() {
     }
 
     let root = private_tempdir();
+    if without_rowid {
+        install_session_layout(root.path(), ",WITHOUT ROWID");
+    }
     let store = SqliteStore::open(root.path()).unwrap();
     let mut request = seed(&store, "a", 1).await;
     request.targets.extend(seed(&store, "b", 1).await.targets);
