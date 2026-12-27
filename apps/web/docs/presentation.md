@@ -2164,12 +2164,28 @@ even when the target already had focus. The workspace search box keeps
 Home and End for editing text.
 
 Opening Models shows its section heading, intro, optional default conversation
-model selector, configured provider rows and a full-width dashed add action. The custom form offers
+model selector, configured provider rows and a full-width dashed add action.
+The Auxiliary models card follows the provider list and uses the same model
+catalog. Route options stay mounted across saves. Loading effort choices
+for another route preserves a provider draft and its focus. Its default
+follows the primary conversation model. The Installed
+pages for Session titles, Auto review, Timeline reports and Translation each
+offer the shared, primary and fixed routes. Effort choices preview the
+[selected route](../../../crates/rsi/auxiliary-models/README.md) using the
+default conversation model outside a Session. An unavailable saved model or
+effort stays visible until replaced or reset. Changing a model clears that
+row's effort in the same operation. Each direct choice, including the title
+generation switch, applies immediately with the revision from the settings
+read. A conflict or uncertain result offers Reload before another edit.
+Show the relevant sharing, cost and review implications beside these choices.
+
+The custom form offers
 OpenAI Responses, Chat Completions, Anthropic Messages and Gemini. Only the
 OpenAI-compatible request shapes have an editable path. Anthropic and Gemini
 use the chosen API root. Gemini exposes its fixed reasoning levels, without
 a custom wire mapping. The default route has more space than its shorter effort
-choice, and long labels end with an ellipsis. Selects show keyboard focus.
+choice, and long labels end with an ellipsis. Selects show keyboard focus
+and a dropdown mark under the workbench content security policy.
 The page reads the provider deployments and requests credential status once for the
 distinct provider and slot pairs on the page. An empty list opens the DeepSeek
 setup card with its default slot while keeping the full-width add action
@@ -2469,10 +2485,7 @@ control are independent of the source form. Closing Discover releases
 observation. Reopening restores the most recent [operation](../../../crates/rsi/configuration-api/README.md#package-selection)
 without submitting the change again.
 Installed opens individual settings for Shell, Agent loop, Subagent,
-Web search and fetch, Session titles, MCP and local diagnostics.
-Session titles controls generation for new Sessions through
-[Auxiliary Models](../../../crates/rsi/auxiliary-models/README.md). The setting
-describes the potential model charge and sharing the first prompt.
+Web search and fetch, the four auxiliary tasks, MCP and local diagnostics.
 An extension section starts at least 12px below the preceding
 configuration. An empty section takes no space. An Installed detail page offers
 `plugins.item.control` beside its title, keyed by the page ID. It releases
@@ -2486,27 +2499,32 @@ entry returns to the list and restores focus to the filter if focus was in
 the removed content. Closing the workspace retires its navigation callbacks.
 
 Numeric controls use their owners' ranges. Built-in plugin settings pages
-(Shell, Agent loop, Subagent, Session titles and Web search and fetch) read `settings/describe/2`
-alongside `settings/read/1` to mark user-overridden fields with an Overridden
-badge and an explicit per-field Reset action (`settings/reset_field/1`) that
+(Shell, Agent loop, Subagent and Web search and fetch) use one `settings/describe/3`
+response for the current values, edit version and user-overridden fields.
+These fields are marked with an Overridden badge and an explicit per-field Reset action (`settings/reset_field/1`) that
 restores the inherited value without rewriting unrelated overrides. Read-only
 settings providers disable editing and reset controls. Settings saves apply only
-edited fields under their original registration and revision. A stale draft
-stays available until reloaded.
+edited fields under their original registration and revision. Discard restores
+the last accepted values locally. A stale draft stays available until reloaded.
+Shell controls describe the [foreground wait and retained output](../../../crates/rsi-shell/native/README.md).
+Numeric hints and disclosures are associated with their inputs.
 Subagent settings pair a two-column `Limits` grid (`Maximum recursion depth` and
 `Subagent parallelism limit`, each with an inline `?` help disclosure) with
-`Model selection`: a horizontal `Default Subagent model` row (defaulting to
-`Same as parent agent`) and an `Allow agents to choose models for Subagents`
-policy control (`Inherit`, `Disallow`, or `Allowlist` of exact deployment/model
+`Model selection`. The default Subagent model inherits the parent route.
+A separate native selector shows which models agents can request explicitly
+(Any, None or Selected). Selected reveals an allowlist of exact deployment/model
 routes grouped by deployment, keeping unavailable saved routes visible so they
-can be removed). Clearing either
+can be removed. Clearing either
 choice resets its field so unused optional keys stay absent from settings.
 Web search and fetch presents two provider sections (`Web search provider` and
 `Web fetch provider`) whose `34px` provider selectors map onto `rsi.retrieval`
 (`web_search` and `web_fetch`) and read `retrieval/providers/1` dynamically
 (with an explicit Retry control on failure) to display the Host's active Search
-and Fetch provider descriptions, keeping Exa key management in its own
-on-demand credential disclosure separate from the two retrieval permissions. Credential controls read availability on demand, erase the
+and Fetch provider descriptions. The available choices follow the
+[retrieval owner](../../../crates/rsi-retrieval/README.md). Each capability
+selects its published provider or Disabled. Direct fetching is limited to
+public URLs. Exa key management has its own on-demand credential disclosure
+separate from the two retrieval permissions. Credential controls read availability on demand, erase the
 input when saving, collapsing the editor or leaving its page, and confirm
 deletion by name. This also applies to MCP bearer tokens. Collapsing a
 server account, leaving its list or switching tabs ends the account

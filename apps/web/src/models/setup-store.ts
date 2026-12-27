@@ -519,13 +519,7 @@ export class SetupController {
     const name = typeof description.display_name === "string" && description.display_name.trim()
       ? description.display_name
       : undefined;
-    const current = this.store.getSnapshot();
-    const sameDescription = prev !== undefined && JSON.stringify(prev) === JSON.stringify(description);
-    const sameName = !name || current.modelDisplayNames[key] === name;
-    const sameLatest = current.latestDescription !== null &&
-      modelRouteKey(current.latestDescription.model) === key &&
-      sameDescription;
-    if (sameLatest && sameName) return;
+    if (prev === description) return;
     this.store.setState(s => {
       const modelDisplayNames = name && s.modelDisplayNames[key] !== name
         ? { ...s.modelDisplayNames, [key]: name }

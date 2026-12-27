@@ -847,6 +847,7 @@ const settings = {
   ]}},
   "rsi.client": {scope_id:"c".repeat(32), revision:0,
   value:{web:{submit_key:"enter", busy_submit:"queue"},appearance:{theme:"system",content_font_size:14,code_font_size:11,terminal_font_size:13,text_font_family:"",code_font_family:"",terminal_font_family:""}}},
+  "rsi.auxiliary-models": {scope_id:"b".repeat(32), revision:0, value:{generate_titles:true}, overridden:[]},
   "rsi.agent-presets": {scope_id:"a".repeat(32), revision:1, value:{default:"standard"}},
   "rsi.agent": {scope_id:"f".repeat(32), revision:3, value:{
     sandbox:"workspace-write",
@@ -1342,7 +1343,19 @@ const mockMux = {
         provider_family: "deepseek",
       };
     }
+    if (path.includes("settings/describe/3")) {
+      const {scope_id,revision,value} = settings[req.namespace];
+      return {namespace:req.namespace,version:{scope_id,revision},value,writable:true,overridden:settings[req.namespace].overridden};
+    }
     if (path.includes("settings/read/1")) return settings[req.namespace];
+    if (path.includes("settings/replace/1") || path.includes("settings/clear/1")) {
+      const {scope_id,revision}=settings[req.namespace];
+      if (req.expected.revision!==revision || req.expected.scope_id!==scope_id)
+        throw new MuxCallError("domain","conflict",{code:"conflict"});
+      const next={scope_id,revision:revision+1,value:{generate_titles:true,...req.value}};
+      settings[req.namespace]={...next,overridden:Object.keys(req.value??{})};
+      return next;
+    }
     if (path.includes("settings/set_fields/2") || path.includes("settings/reset_field/1")) {
       if (req.namespace === "rsi.agent-presets" && window.__E2E__.defaultWrite) {
         const conflict = await window.__E2E__.defaultWrite.promise;
@@ -1851,6 +1864,7 @@ Object.assign(window.__E2E__, {
     await checkPluginTabs(context, serverOrigin, locale);
     await checkProviderSlots(context, serverOrigin, locale);
     await checkProviderProtocols(context, serverOrigin, locale);
+    await checkAuxiliaryModels(context, serverOrigin, locale);
     await checkOnboarding(context, serverOrigin, locale);
     await checkSettingsNotice(context, serverOrigin, locale);
     await checkGeneralChoices(context, serverOrigin, locale);
@@ -6525,6 +6539,11 @@ async function checkWorkspaceActions(context, origin, locale) {
   }
 }
 
+async function enableDiscover(page) {
+  await page.waitForFunction(()=>Boolean(window.__E2E__?.controller.preferences.store.getSnapshot().version));
+  await page.evaluate(()=>window.__E2E__.controller.preferences.setOption('custom_plugin_indexes',true));
+}
+
 async function checkConnectorTabs(context, origin, locale) {
   const page = await context.newPage();
   try {
@@ -8653,6 +8672,85 @@ async function checkSectionFactory(context, origin, locale) {
     assert((await log()).every(([,alive])=>!alive));
     console.info("page mounts",JSON.stringify(mounted));
   } finally { await page.close(); }
+}
+
+async function checkAuxiliaryModels(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:1280,height:840});
+    await page.goto(origin+"/workbench");
+    const scope="rsi.auxiliary-models";
+    const writes=()=>page.evaluate(ns=>window.__E2E__.rpcLog
+      .filter(c=>c.req?.namespace===ns && c.path.endsWith("/mutation")).map(c=>c.req),scope);
+    await openSettingsPage(page);
+    await page.locator('[data-settings-tab="models"]').click();
+    const card=page.locator("[data-auxiliary-models]");
+    const model=card.locator('select[name="model"]');
+    const effort=card.locator('select[name="reasoning_effort"]');
+    const settled=()=>page.waitForFunction(()=>document.querySelector('[data-auxiliary-models][aria-busy="false"] select[name=model]:enabled'));
+    await settled();
+    assert.equal(await model.inputValue(),"primary");
+    assert.equal(await effort.inputValue(),"");
+    assert.deepEqual(await writes(),[]);
+    const choice = await model.locator('option[value="lab / vendor/chat:v1"]').elementHandle();
+    await model.selectOption("lab / vendor/chat:v1");
+    await settled();
+    await effort.selectOption("low");
+    await settled();
+    assert(await choice.evaluate(option=>option.isConnected), "saving effort retains model options");
+    const route={model:"vendor/chat:v1",deployment:"lab"};
+    assert.deepEqual((await writes()).map(c=>c.value),[{model:route},{model:route,reasoning_effort:"low"}]);
+    await model.selectOption("lab/vendor / chat:v1");
+    await settled();
+    assert.deepEqual((await writes()).at(-1).value,{model:{deployment:"lab/vendor",model:"chat:v1"}});
+    assert.equal(await effort.inputValue(),"");
+    assert.equal(await page.evaluate(ns=>window.__E2E__.rpcLog.filter(c=>c.req?.namespace===ns && c.path.includes("describe/3")).length,scope),1);
+    await page.setViewportSize({width:390,height:844});
+    await card.scrollIntoViewIfNeeded();
+    assert(await card.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    if(process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"auxiliary-"+locale+".png")});
+    await model.selectOption("primary");
+    await settled();
+    assert(!("value" in (await writes()).at(-1)), "resetting the final override clears the sparse section");
+    await page.setViewportSize({width:1280,height:840});
+    await page.keyboard.press("Escape");
+    await page.locator('[data-action="open-plugins"]').click();
+    const installed=page.locator("#rsi-plugins-installed");
+    for (const [key,task,initial] of [["titles","session_title","auxiliary"],["auto-review","auto_review","primary"],
+      ["timeline","timeline_report","auxiliary"],["translation","translation","auxiliary"]]) {
+      await installed.locator('[data-settings-page="'+key+'"]').click();
+      await settled();
+      assert.equal(await model.inputValue(),initial);
+      if (key==="titles") {
+        const generate=card.locator('[name="generate_titles"]');
+        await generate.uncheck();
+        await settled();
+        assert.deepEqual((await writes()).at(-1).value,{generate_titles:false});
+        assert(!await generate.isChecked());
+        await generate.check();
+        await settled();
+        assert(!("value" in (await writes()).at(-1)));
+      }
+      await model.selectOption("lab / vendor/chat:v1");
+      await settled();
+      const last=(await writes()).at(-1);
+      assert.deepEqual(last.value[task],{model:route});
+      if (key==="translation") {
+        assert.deepEqual(Object.keys(last.value).sort(),["auto_review","session_title","timeline_report","translation"]);
+        await page.evaluate(({namespace,expected,value})=>{
+          const env=window.__E2E__, path=env.rpcLog.find(c=>c.req?.namespace===namespace && c.path.includes("settings/replace/1")).path;
+          return env.controller.mux.call(path,{namespace,expected:{...expected,revision:expected.revision+1},value});
+        },last);
+        await effort.selectOption("high");
+        await card.locator('button[data-action=reload-auxiliary]').waitFor();
+        assert(await model.isDisabled());
+        await card.locator('button[data-action=reload-auxiliary]').click();
+        await settled();
+        assert.equal(await effort.inputValue(),"");
+      }
+      await page.locator('.rsi-plugin-back:visible').click();
+    }
+  } finally {await page.close();}
 }
 
 async function checkProviderProtocols(context, origin, locale) {
@@ -16076,6 +16174,7 @@ async function checkTeamIndicator(page, locale, compact) {
 }
 
 async function checkPlugins(page, locale, compact) {
+    await enableDiscover(page);
     const prompt = page.locator('textarea[name="prompt"]');
     const previousDraft = await prompt.inputValue();
     await prompt.fill('Draft still on this page');
@@ -16093,7 +16192,7 @@ async function checkPlugins(page, locale, compact) {
       const dialog = page.getByRole('dialog');
       const activeTab = dialog.locator('[role="tab"][aria-selected="true"]');
       await activeTab.press('Tab');
-      const link = dialog.getByRole('button', {name:locale === 'en' ? 'Plugins' : '插件', exact:true});
+      const link = dialog.getByRole('navigation').getByRole('button', {name:locale === 'en' ? 'Plugins' : '插件', exact:true});
       assert(await link.evaluate(el => el === document.activeElement));
       assert.equal(await inventoryReads(), unopened);
       await link.press('Enter');
@@ -16112,7 +16211,7 @@ async function checkPlugins(page, locale, compact) {
     assert.equal(await main.locator('h1').evaluate(el => document.activeElement === el), true);
     assert.equal(await inventoryReads(), unopened);
     const settings = main.locator('[data-settings-page]');
-    assert.equal(await settings.count(), 6);
+    assert.equal(await settings.count(), 10);
     const toggle = main.locator('[data-action="toggle-navigation"]');
     if (compact) {
       const original = page.viewportSize();
@@ -16161,13 +16260,13 @@ async function checkPlugins(page, locale, compact) {
     });
     const filter = main.getByRole('searchbox', {name: locale === 'en' ? 'Search plugin names' : '搜索插件名称'});
     assert.equal(await filter.count(), 1);
-    await filter.fill(locale === 'en' ? 'HOW LONG EACH COMMAND' : '每条命令最多');
+    await filter.fill(locale === 'en' ? 'FOREGROUND' : '前台等待时间');
     assert.deepEqual(await settings.evaluateAll(rows => rows.filter(row => !row.hidden).map(row => row.dataset.settingsPage)), ['shell']);
     await filter.fill('nothing matches');
     await main.getByRole('status').filter({hasText: locale === 'en' ? 'No matching plugins found' : '未找到匹配的插件'}).waitFor();
     await filter.press('Escape');
     assert.equal(await filter.inputValue(), '');
-    assert.equal(await settings.filter({visible:true}).count(), 6);
+    assert.equal(await settings.filter({visible:true}).count(), 10);
     await page.evaluate(() => {
       const {slots} = window.__E2E__.app;
       const plugin = slots.forGeneration("build@1", "build");
@@ -16349,28 +16448,15 @@ async function checkPlugins(page, locale, compact) {
     } else {
       await market.locator('.rsi-discover-empty button, summary').first().waitFor();
     }
-    const initial = await page.evaluate(() => {
-      window.__E2E__.mcpStatus = {reads:0};
-      return window.__E2E__.rpcLog.length;
-    });
+    const initial = await page.evaluate(()=>window.__E2E__.rpcLog.length);
     await installed.click();
     await main.locator('[data-plugin-tab="connectors"]').press("Enter");
+    const feature = main.locator('#rsi-plugins-features [role="switch"]');
+    if (await feature.getAttribute("aria-checked")==="false") await feature.press("Space");
+    await main.getByRole('button',{name:/^(Manage servers|管理服务器)$/}).click();
     const servers = main.locator("#rsi-plugins-connectors");
-    const active = servers.locator('[data-server="sample"]');
-    await active.waitFor();
-    assert.equal(await active.locator(".rsi-pill:visible").count(), 0);
-    assert(await servers.locator('[data-server="inactive"] .rsi-pill').isVisible());
-    await servers.getByRole("button", {name:locale === "en" ? "Retry status" : "重试读取状态"}).press("Enter");
-    await active.getByText(locale === "en" ? "Ready" : "已就绪", {exact:true}).waitFor();
-    assert(await servers.getByRole("button", {name:locale === "en" ? "Refresh all tools" : "刷新全部工具"})
-      .evaluate(button => document.activeElement === button));
-    assert.deepEqual(await page.evaluate(start => {
-      const {rpcLog} = window.__E2E__;
-      delete window.__E2E__.mcpStatus;
-      return rpcLog.slice(start).filter(c => c.req.namespace === "rsi.mcp" || c.path.includes("/mcp-configuration/"))
-        .map(c => c.path.split("/").at(-3));
-    },initial), ["read", "status", "status"]);
-    await active.getByRole("button", {name:locale === "en" ? "Edit" : "编辑"}).press("Enter");
+    await servers.getByRole("button",{name:/^inactive/}).getByText(locale === "en" ? "Disabled" : "已停用",{exact:true}).waitFor();
+    await servers.getByRole("button",{name:/^sample/}).click();
     const tools = servers.locator('input[name="tool"]');
     assert.deepEqual(await tools.evaluateAll(inputs => inputs.map(o => [o.value, o.checked])),
       [["read",true],["lookup",true],["search",false]]);
@@ -16378,10 +16464,10 @@ async function checkPlugins(page, locale, compact) {
     await tools.first().press("Space");
     await tools.last().press("Space");
     await servers.locator('button[type="submit"]').press("Enter");
-    await active.waitFor();
     assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog.findLast(c =>
-      c.req.namespace === "rsi.mcp" && c.path.includes("/settings/set_fields/")).req.fields.servers[0].tools),
-      ["read","lookup","search"]);
+      c.path.includes("/mcp-configuration/save/")).req.change.server.tools),["read","lookup","search"]);
+    assert.deepEqual(await page.evaluate(start=>window.__E2E__.rpcLog.slice(start)
+      .filter(c=>c.path.includes("/mcp-configuration/")).map(c=>c.path.split("/").at(-3)),initial),["read","save"]);
     await installed.click();
     const workspace = page.locator('[data-plugin-tab="workspace"]');
     await workspace.click();

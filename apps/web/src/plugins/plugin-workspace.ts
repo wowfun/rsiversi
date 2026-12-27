@@ -7,7 +7,7 @@ import type { Server } from "../models/mcp-servers.ts";
 import { mountMcpSettings } from "./plugin-mcp.ts";
 import { mountPackageMarket } from "./plugin-market.ts";
 import { pluginControls } from "./plugin-configuration.ts";
-import { mountPluginSettings, pageArtwork, type PluginPage } from "./plugin-settings.ts";
+import { BUILTIN_PAGES, mountPluginSettings, pageArtwork, type PluginPage } from "./plugin-settings.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
 import { createSlotRefresh, type RegisteredSlotContribution, type SlotRegistry } from "../kernel/slots.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
@@ -19,8 +19,6 @@ import { HOST_PLUGIN_PAGE_SIZE, type HostPluginPage } from "../models/setup-stor
 const NS = "http://www.w3.org/2000/svg";
 const MINE_WIDTH_MIN = 228;
 const MINE_WIDTH_MAX = 320;
-
-const BUILTIN_PAGES: readonly PluginPage[] = ["subagent", "search", "loop", "shell", "titles"];
 
 function createEmptyIllustration(doc: Document): SVGSVGElement {
   const svg = doc.createElementNS(NS, "svg");
@@ -828,7 +826,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
       else (entry.hidden ? filter : entry).focus();
     }
     if (typeof page === "string") {
-      settings = {entry, ...mountPluginSettings(detail, page, controller.mux, slots, backToList, handles)};
+      settings = {entry, ...mountPluginSettings(detail, page, controller, slots, backToList, handles)};
       return;
     }
 

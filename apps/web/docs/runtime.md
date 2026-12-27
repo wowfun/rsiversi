@@ -804,6 +804,13 @@ save reply triggers a read of the current settings and status before another edi
 
 ## DeepSeek chat archives
 
+Auxiliary model pages share the configured model catalog and its descriptions
+with the composer. Each page reads `rsi.auxiliary-models` once on mount. It
+uses the overridden fields from that description to replace the sparse section
+under the corresponding scope and revision. Removing the final override clears
+the section. No preference write is needed for a preview, a missing model or
+a menu opened without an edit. The Host owns the [routing and sharing rules](../../../crates/rsi/auxiliary-models/README.md).
+
 [General settings](presentation.md) exposes chat import to the current
 Host owner. The import dialog contains file drops so they do not reach
 the composer. Selecting a ZIP requests the [Session API](../../../crates/rsi/session-api/README.md)

@@ -103,8 +103,11 @@ itself negotiates the service connection.
 
 - `plugin-settings-verify.mjs` exercises clearing unsaved credentials across
   disclosure, tab and page boundaries while retaining ordinary fields.
-  It covers all six Installed shortcuts, including stale drafts, live
+  It covers all ten Installed shortcuts, including stale drafts, live
   scope reads, explicit HTTP MCP refresh and in-memory diagnostics.
+  Set a shared model and effort in Models. Exercise all four task overrides,
+  return each to inheritance, and confirm title generation and the shared
+  choice survive the other edits in both languages.
   Widen the Installed list, switch to a phone viewport and back, and
   check that the list width and unsaved Shell timeout both survive.
   The MCP shortcut and Connectors must share the same server editor.

@@ -1,3 +1,5 @@
+import type { WorkbenchController } from "../models/session-store.ts";
+import { isTaskPage, mountAuxiliaryModels } from "./auxiliary-models.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 import { t } from "../kernel/i18n.ts";
@@ -10,7 +12,6 @@ import {
   describeSettings,
   mountAccount,
   pluginControls,
-  readModelRoutes,
   readRetrievalProviders,
   resetSettingField,
   settingsError,
@@ -18,16 +19,15 @@ import {
   type RetrievalProviderInfo,
 } from "./plugin-configuration.ts";
 
-export const pluginPages = ["subagent", "search", "loop", "shell", "titles", "mcp", "diagnostics"] as const;
-export type PluginPage = typeof pluginPages[number];
+export const BUILTIN_PAGES = ["subagent", "search", "loop", "shell", "titles", "auto-review", "timeline", "translation"] as const;
+export type PluginPage = typeof BUILTIN_PAGES[number] | "mcp" | "diagnostics";
 
 const settings = {
   shell: { namespace: "rsi.shell", fields: [["timeout_ms", 1, 570000], ["output_bytes", 1, 262144]] },
-  titles: { namespace: "rsi.auxiliary-models", fields: [["generate_titles"]] },
   loop: { namespace: "rsi.agent-loop", fields: [["max_parallel_tool_calls", 1]] },
   subagent: { namespace: "rsi.subagent", fields: [["max_depth", 0, 8], ["max_live", 1, 4095]] },
-  search: { namespace: "rsi.retrieval", fields: [["web_fetch"], ["web_search"]] },
-} satisfies Record<string, { namespace: string; fields: [string, number?, number?][] }>;
+  search: { namespace: "rsi.retrieval", fields: [] },
+} satisfies Record<string, { namespace: string; fields: [string, number, number?][] }>;
 
 export const pageArtwork: Record<PluginPage, WorkbenchIcon> = {
   subagent: "plugin-artwork-subagent",
@@ -35,6 +35,9 @@ export const pageArtwork: Record<PluginPage, WorkbenchIcon> = {
   loop: "plugin-artwork-loop",
   shell: "plugin-artwork-terminal",
   titles: "plugin-artwork-default",
+  "auto-review": "shield",
+  timeline: "activity",
+  translation: "globe",
   mcp: "plugin-artwork-default",
   diagnostics: "plugin-artwork-default",
 };
@@ -42,11 +45,12 @@ export const pageArtwork: Record<PluginPage, WorkbenchIcon> = {
 export function mountPluginSettings(
   panel: HTMLElement,
   page: Exclude<PluginPage, "mcp">,
-  mux: MuxClient,
+  controller: Pick<WorkbenchController,"mux"|"setup">,
   slots: SlotRegistry,
   back?: () => void,
   handles?: InstalledWorkbenchComposition["handles"],
 ) {
+  const {mux} = controller;
   const doc = panel.ownerDocument;
   const { element, button } = pluginControls(doc);
   const title = element("h2", t("pluginSettings." + page));
@@ -74,9 +78,10 @@ export function mountPluginSettings(
     panel.prepend(backBtn);
     title.focus();
   }
-  const content = page === "diagnostics"
+  const content: {dismiss?:()=>void; dispose():void} = page === "diagnostics"
     ? diagnostics(body, mux)
-    : options(body, mux, slots, settings[page]);
+    : isTaskPage(page) ? mountAuxiliaryModels(body, controller, page)
+    : options(body, controller, slots, settings[page]);
   return {
     dismiss: content.dismiss,
     dispose() {
@@ -114,9 +119,9 @@ function sameModelRef(a: ModelRefWire | undefined, b: ModelRefWire | undefined):
 
 function options(
   panel: HTMLElement,
-  mux: MuxClient,
+  {mux,setup}: Pick<WorkbenchController,"mux"|"setup">,
   slots: SlotRegistry,
-  { namespace, fields }: { namespace: string; fields: [string, number?, number?][] },
+  { namespace, fields }: { namespace: string; fields: [string, number, number?][] },
 ) {
   const doc = panel.ownerDocument;
   const { element, button } = pluginControls(doc);
@@ -149,17 +154,14 @@ function options(
 
   function readScalar(ctrl: HTMLInputElement | HTMLSelectElement): boolean | number {
     if (ctrl.tagName === "SELECT") return ctrl.value === "true";
-    const input = ctrl as HTMLInputElement;
-    return input.type === "checkbox" ? input.checked : input.valueAsNumber;
+    return (ctrl as HTMLInputElement).valueAsNumber;
   }
 
   function writeScalar(ctrl: HTMLInputElement | HTMLSelectElement, value: FieldValue | undefined) {
     if (ctrl.tagName === "SELECT") {
       ctrl.value = value === true ? "true" : "false";
     } else {
-      const input = ctrl as HTMLInputElement;
-      if (input.type === "checkbox") input.checked = value === true;
-      else input.value = String(value);
+      ctrl.value = String(value);
     }
   }
 
@@ -222,54 +224,44 @@ function options(
         input.name = name;
         const id = `rsi-plugin-${namespace.replace(/\./g, "-")}-${name}`;
         input.id = id;
-        if (min === undefined) {
-          input.type = "checkbox";
-          const wrap = element("div", "", "rsi-plugin-toggle-row");
-          const lbl = element("label", "", "rsi-plugin-toggle");
-          lbl.htmlFor = id;
-          lbl.append(input, labelText);
-          wrap.append(lbl, meta);
-          controls.append(wrap);
+        input.type = "number";
+        input.className = "rsi-input";
+        input.required = true;
+        input.min = String(min);
+        if (max !== undefined) input.max = String(max);
+        input.inputMode = "numeric";
+        const wrap = element("div", "", isSubagent ? "rsi-plugin-field is-grid-cell" : "rsi-plugin-field");
+        const head = element("div", "", "rsi-plugin-field-head");
+        const lbl = element("label", labelText);
+        lbl.htmlFor = id;
+        if (isSubagent) {
+          const labelGroup = element("div", "", "rsi-plugin-label-group");
+          const helpBody = element("p", t("pluginSettings." + name + ".help"), "rsi-plugin-help-body");
+          helpBody.id = id + "-hint";
+          helpBody.hidden = true;
+          input.setAttribute("aria-describedby", helpBody.id);
+          const helpBtn = element("button", "", "rsi-plugin-help-btn");
+          helpBtn.type = "button";
+          helpBtn.setAttribute("aria-label", labelText);
+          helpBtn.setAttribute("aria-controls", helpBody.id);
+          helpBtn.setAttribute("aria-expanded", "false");
+          helpBtn.append(icon(doc, "role-info"));
+          helpBtn.addEventListener("click", () => {
+            const nextOpen = helpBody.hidden;
+            helpBody.hidden = !nextOpen;
+            helpBtn.setAttribute("aria-expanded", String(nextOpen));
+          });
+          labelGroup.append(lbl, helpBtn);
+          head.append(labelGroup, meta);
+          wrap.append(head, input, helpBody);
+          limitsGrid!.append(wrap);
         } else {
-          input.type = "number";
-          input.className = "rsi-input";
-          input.required = true;
-          input.min = String(min);
-          if (max !== undefined) input.max = String(max);
-          input.inputMode = "numeric";
-          const wrap = element("div", "", isSubagent ? "rsi-plugin-field is-grid-cell" : "rsi-plugin-field");
-          const head = element("div", "", "rsi-plugin-field-head");
-          const lbl = element("label", labelText);
-          lbl.htmlFor = id;
-          if (isSubagent) {
-            const labelGroup = element("div", "", "rsi-plugin-label-group");
-            const helpBody = element("p", t("pluginSettings." + name + ".help"), "rsi-plugin-help-body");
-            helpBody.id = id + "-hint";
-            helpBody.hidden = true;
-            input.setAttribute("aria-describedby", helpBody.id);
-            const helpBtn = element("button", "", "rsi-plugin-help-btn");
-            helpBtn.type = "button";
-            helpBtn.setAttribute("aria-label", labelText);
-            helpBtn.setAttribute("aria-controls", helpBody.id);
-            helpBtn.setAttribute("aria-expanded", "false");
-            helpBtn.append(icon(doc, "role-info"));
-            helpBtn.addEventListener("click", () => {
-              const nextOpen = helpBody.hidden;
-              helpBody.hidden = !nextOpen;
-              helpBtn.setAttribute("aria-expanded", String(nextOpen));
-            });
-            labelGroup.append(lbl, helpBtn);
-            head.append(labelGroup, meta);
-            wrap.append(head, input, helpBody);
-            limitsGrid!.append(wrap);
-          } else {
-            head.append(lbl, meta);
-            const hint = element("p", t("pluginSettings." + name + ".hint"), "rsi-plugin-hint");
-            hint.id = id + "-hint";
-            input.setAttribute("aria-describedby",hint.id);
-            wrap.append(head, input, hint);
-            controls.append(wrap);
-          }
+          head.append(lbl, meta);
+          const hint = element("p", t("pluginSettings." + name + ".hint"), "rsi-plugin-hint");
+          hint.id = id + "-hint";
+          input.setAttribute("aria-describedby",hint.id);
+          wrap.append(head, input, hint);
+          controls.append(wrap);
         }
         return input;
       });
@@ -537,9 +529,9 @@ function options(
     catalogStatus = "loading";
     renderSubagentModelControls();
     try {
-      const routes = await readModelRoutes(mux, signal);
+      if (!setup.store.getSnapshot().configuredModels.length) await setup.refreshConfiguredModels(signal);
       if (signal.aborted) return;
-      catalogRoutes = routes;
+      catalogRoutes = setup.store.getSnapshot().configuredModels;
       catalogStatus = "ready";
     } catch {
       if (signal.aborted) return;

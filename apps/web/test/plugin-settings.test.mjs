@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { SetupController } from "../src/models/setup-store.ts";
 import { setLocale } from "../src/kernel/i18n.ts";
 import { SlotRegistry } from "../src/kernel/slots.ts";
 import { mountPluginSettings } from "../src/plugins/plugin-settings.ts";
@@ -175,7 +176,7 @@ test("shell settings shows Overridden badge and resets one field without disturb
     },
   };
 
-  const view = mountPluginSettings(host, "shell", mux, new SlotRegistry());
+  const view = mountPluginSettings(host, "shell", {mux}, new SlotRegistry());
   await flush();
 
   assert.equal(calls.length, 1);
@@ -257,7 +258,7 @@ test("subagent settings saves default_model and allowed_models and resets them c
     },
   };
 
-  const view = mountPluginSettings(host, "subagent", mux, new SlotRegistry());
+  const view = mountPluginSettings(host, "subagent", {mux,setup:new SetupController(mux)}, new SlotRegistry());
   await flush();
 
   const defaultSelect = host.find(el => el.name === "default_model");
@@ -341,7 +342,7 @@ test("web search settings loads retrieval/providers/1 dynamically, retries after
     },
   };
 
-  const view = mountPluginSettings(host, "search", mux, new SlotRegistry());
+  const view = mountPluginSettings(host, "search", {mux}, new SlotRegistry());
   await flush();
 
   const retryBtn = host.find(el => el.dataset.action === "retry-retrieval-providers");

@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { closePaired, paired } from './paired-env.mjs';
 import { startService, waitUntil } from './service.mjs';
-import { connectWithDeviceReceipt, launchWorkbenchBrowser, writeBrowserResult, protocols, rsiApi } from './workbench-browser.mjs';
+import { connectWithDeviceReceipt, openSidebarSettings, launchWorkbenchBrowser, writeBrowserResult, protocols, rsiApi } from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
 await mkdir(report, {recursive:true});
@@ -69,9 +69,31 @@ async function exercise(locale) {
     await detail.getByText(zh ? '已保存更改。':'Changes saved.',{exact:true}).waitFor();
     assert(await detail.locator('button[type=submit]').isDisabled());
   }
+  phase = locale + ' shared auxiliary model';
+  await openSidebarSettings(page);
+  await page.locator('[data-settings-tab=models]').click();
+  const shared = page.locator('[data-auxiliary-models=shared]');
+  const settled = () => shared.locator('select[name=model]:enabled').waitFor();
+  const route = {deployment:'fixture',model:'fixture-model'};
+  await settled();
+  const routePicker = shared.locator('select[name=model]');
+  const defaultRoute = await routePicker.inputValue();
+  if (defaultRoute !== 'primary') {
+    await routePicker.selectOption('primary');
+    await settled();
+  }
+  await routePicker.selectOption('fixture / fixture-model');
+  await settled();
+  await shared.locator('select[name=reasoning_effort]').selectOption('high');
+  await settled();
+  const current = (await read('rsi.auxiliary-models')).value;
+  assert.deepEqual(current.model,route);
+  assert.equal(current.reasoning_effort,'high');
+  await page.keyboard.press('Escape');
+  await shared.waitFor({state:'detached'});
   await page.locator('[data-action=open-plugins]').click();
   await shortcuts.waitFor();
-  assert.equal(await shortcuts.locator('[data-settings-page]').count(),7);
+  assert.equal(await shortcuts.locator('[data-settings-page]').count(),10);
   await shortcuts.locator('[data-aux-row="custom-indexes"]').click();
   const indexes = page.getByRole('switch',{name:/Custom plugin indexes|插件索引/});
   if (await indexes.getAttribute('aria-checked') === 'false') await indexes.press('Space');
@@ -79,10 +101,37 @@ async function exercise(locale) {
   await page.locator('#rsi-plugins-features .rsi-plugin-back').click();
   await open('titles');
   const titles = await read('rsi.auxiliary-models');
-  await input('generate_titles').setChecked(!titles.value.generate_titles);
-  await save();
+  const auxiliary = detail.locator('[data-auxiliary-models]');
+  const saved = () => auxiliary.getByText(zh ? '已保存更改。':'Changes saved.',{exact:true}).waitFor();
+  const generate=auxiliary.locator('input[name="generate_titles"]:enabled');
+  await generate.waitFor();
+  assert.equal(await generate.isChecked(),titles.value.generate_titles);
+  await generate.setChecked(!titles.value.generate_titles);
+  await saved();
   assert.equal((await read('rsi.auxiliary-models')).value.generate_titles,!titles.value.generate_titles);
   await back();
+  for (const [key,field,inherit] of [['titles','session_title','auxiliary'],['auto-review','auto_review','primary'],
+      ['timeline','timeline_report','auxiliary'],['translation','translation','auxiliary']]) {
+    await open(key);
+    await input('model').selectOption('fixture / fixture-model');
+    await saved();
+    await input('reasoning_effort').selectOption('high');
+    await saved();
+    const {value} = await read('rsi.auxiliary-models');
+    assert.deepEqual(value[field],{model:route,reasoning_effort:'high'});
+    assert.deepEqual(value.model,route);
+    assert.equal(value.reasoning_effort,'high');
+    assert.equal(value.generate_titles,!titles.value.generate_titles);
+    if (key==='auto-review') {
+      await page.setViewportSize(phone);
+      await capture('auto-review-phone');
+      await page.setViewportSize(desktop);
+    }
+    await input('model').selectOption(inherit);
+    await saved();
+    assert.equal((await read('rsi.auxiliary-models')).value[field],undefined);
+    await back();
+  }
   await open('diagnostics');
   assert(!(await input('diagnostics').isChecked()));
   await input('diagnostics').check();
@@ -286,7 +335,7 @@ try {
     await verifyManagedMcp(browser,paired,locale,origin,report,shots);
   }
   await writeBrowserResult(join(report,'result.json'), browser, {platform:process.platform,shots,
-    settingsPages:7,discardedCredentials:true,staleDraftKept:true,probeAfterSecret:true,managedScan:true,stdioCancelled:true,importSelectionSaved:true,selectedTool:true,clearedOnReload:true});
+    settingsPages:10,sharedModel:true,auxiliaryTasks:4,discardedCredentials:true,staleDraftKept:true,probeAfterSecret:true,managedScan:true,stdioCancelled:true,importSelectionSaved:true,selectedTool:true,clearedOnReload:true});
 } catch(error) {
   const line = error.stack?.match(/plugin-settings-verify.mjs:(\d+)/)?.[1];
   throw Error('Plugin settings failed in ' + phase + ' at line ' + line + ' (' + error.name + ')');

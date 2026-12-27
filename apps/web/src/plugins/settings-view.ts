@@ -91,9 +91,16 @@ export function createSettingsDialogController(
       const content = doc.createElement("div");
       content.className = "rsi-model-settings";
       const footer = doc.createElement("div");
-      host.append(content, footer);
-      let release = models?.render(content);
-      if (!models) {
+      const auxiliary = doc.createElement("div");
+      host.append(content, auxiliary, footer);
+      let release: ReturnType<ModelsSettingsController["render"]> | undefined;
+      let selection: ReturnType<ModelsSettingsController["mountAuxiliary"]> | undefined;
+      function mount(editor:ModelsSettingsController) {
+        release = editor.render(content);
+        selection = editor.mountAuxiliary(auxiliary);
+      }
+      if (models) mount(models);
+      else {
         void import("./models-settings.ts").then(({createModelsSettingsController}) => {
           if (!ctx.isActionValid()) return;
           models = createModelsSettingsController(doc, controller, slots, handles, {
@@ -101,7 +108,7 @@ export function createSettingsDialogController(
             focusSelectedTab,
             dialogHost: () => view?.dialogEl ?? shell,
           });
-          release = models.render(content);
+          mount(models);
         });
       }
       const tail = handles["settings.models.footer"]?.mountOutlet(footer, {focusOnRemoval:focusSelectedTab});
@@ -114,6 +121,7 @@ export function createSettingsDialogController(
       return () => {
         updateModels = undefined;
         release?.(true);
+        selection?.dispose();
         tail?.dispose();
       };
     },

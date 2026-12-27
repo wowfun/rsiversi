@@ -2,6 +2,7 @@ import { localeStore, t } from "../kernel/i18n.ts";
 import { createSlotRefresh, type SlotOutletController, type SlotRegistry } from "../kernel/slots.ts";
 import { icon } from "../primitives/icon.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
+import { mountAuxiliaryModels } from "./auxiliary-models.ts";
 import { modelOption, selectedModel } from "./model-option.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
 import {
@@ -118,6 +119,7 @@ function isExclusiveCredential(
 }
 
 export interface ModelsSettingsController {
+  mountAuxiliary(panel: HTMLElement): {dispose():void};
   render(panel: HTMLElement): (leaving: boolean) => void;
   resetOnClose(): void;
   clearValidation(): void;
@@ -2172,6 +2174,7 @@ export function createModelsSettingsController(
 
   return {
     render,
+    mountAuxiliary(panel) { return mountAuxiliaryModels(panel,controller); },
     resetOnClose() {
       abortDiscovery();
       closeDeleteDialog(false);

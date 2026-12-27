@@ -1,7 +1,7 @@
 import type { SlotRegistry } from "../kernel/slots.ts";
 import { t } from "../kernel/i18n.ts";
 import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
-import { CONFIG_API, MODELS_API, SETTINGS_API, type ModelRefWire, type SettingsVersionWire } from "../models/setup-store.ts";
+import { CONFIG_API, SETTINGS_API, type SettingsVersionWire } from "../models/setup-store.ts";
 
 export type Configuration<T> = SettingsVersionWire & { value: T };
 
@@ -43,34 +43,6 @@ export interface RetrievalProviders {
 
 export function readRetrievalProviders(mux: MuxClient, signal: AbortSignal) {
   return mux.call<RetrievalProviders>(`/api/v2/${CONFIG_API}/retrieval/providers/1/read`, {}, signal);
-}
-
-export async function readModelRoutes(mux: MuxClient, signal: AbortSignal): Promise<ModelRefWire[]> {
-  const routes: ModelRefWire[] = [];
-  let after: ModelRefWire | null = null;
-  for (;;) {
-    const page: { models: ModelRefWire[]; has_more: boolean } = await mux.call(
-      `/api/v2/${MODELS_API}/models/list/1/read`, { after, limit: 256 }, signal,
-    );
-    if (signal.aborted) return routes;
-    if (!Array.isArray(page?.models) || page.models.length > 256 || typeof page.has_more !== "boolean" ||
-        (page.has_more && page.models.length !== 256)) {
-      throw new Error("Invalid model catalog page");
-    }
-    for (const route of page.models) {
-      if (typeof route?.deployment !== "string" || typeof route.model !== "string") {
-        throw new Error("Invalid model catalog route");
-      }
-      routes.push(route);
-    }
-    if (!page.has_more) return routes;
-    const next = page.models[page.models.length - 1]!;
-    if (after && (next.deployment < after.deployment ||
-        (next.deployment === after.deployment && next.model <= after.model))) {
-      throw new Error("Model catalog cursor did not advance");
-    }
-    after = next;
-  }
 }
 
 export function settingsError(error: unknown) {

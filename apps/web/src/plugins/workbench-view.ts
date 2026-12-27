@@ -5987,7 +5987,12 @@ export function mountWorkbenchApp(
     if (nextSetup.defaultPermission !== prevSetup.defaultPermission) {
       updatePermission();
     }
-    settingsDialog.rerender("models");
+    const described = nextSetup.latestDescription;
+    if (!described || described === prevSetup.latestDescription ||
+        nextSetup.modelDisplayNames !== prevSetup.modelDisplayNames ||
+        (nextSetup.defaultModel && modelRouteKey(nextSetup.defaultModel) === modelRouteKey(described.model))) {
+      settingsDialog.rerender("models");
+    }
     prevSetup = nextSetup;
   });
 
