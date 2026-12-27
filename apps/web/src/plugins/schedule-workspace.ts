@@ -3,7 +3,7 @@ import { localeStore, t } from "../kernel/i18n.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";
 import { selectStore } from "../kernel/store.ts";
 import { scheduleEditor, reminderCommand, workspaceSchedule, type Draft } from "./schedule-editor.ts";
-import { reflectCatalog, type TaskEntry as Entry, type ScheduleLink, type ReminderDelivery, type ScheduleGroup, type WorkspaceTask } from "../models/schedule.ts";
+import { orderedTasks, reflectCatalog, type TaskEntry as Entry, type ScheduleLink, type ReminderDelivery, type ScheduleGroup, type WorkspaceTask } from "../models/schedule.ts";
 import { placeSchedulePopover } from "./schedule-pickers.ts";
 import { SESSION_API, type WorkbenchController } from "../models/session-store.ts";
 import { schedulePresets } from "./schedule-presets.ts";
@@ -289,6 +289,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
 
   let workspaceTasks:WorkspaceTask[]=[];
   const pages: ScheduleGroup[][] = [];
+  let entries: Entry[] = [];
   let stop: (() => void) | undefined;
   let stopWorkspace:(()=>void)|undefined;
   let ready = false;
@@ -374,7 +375,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     syncActions();
     editor?.focus();
   }
-  function summary({rule, delivery, executing, group, workspace}: Entry) {
+  function summary({rule, nextRun, executing, group, workspace}: Entry) {
     const status = executing ? "delivering" : rule.consumed ? "delivered" : !rule.active ? "paused"
       : group?.archived ? "archived" : group?.exhausted ? "exhausted" : "scheduled";
     const {recurrence} = rule;
@@ -402,7 +403,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     const parts = [workspace?.suspended?t("schedule."+workspace.suspended):t("tasks." + status), cadence];
     if (rule.new_session_interval_secs) parts.push(t("schedule.freshSummary"));
     if (!rule.consumed && !(rule.active && (group?.archived || group?.exhausted))) {
-      const next = new Date(Math.max(rule.due_ms, delivery?.available_ms ?? 0));
+      const next = new Date(nextRun);
       if (Number.isFinite(next.getTime())) parts.push(t(rule.active ? "schedule.next" : "schedule.due", {date: date.format(next)}));
     }
     return parts.join(" · ");
@@ -505,15 +506,6 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     return view;
   }
   const rows = new Map<string, Row>();
-  function* entries():Generator<Entry> {
-    for(const workspace of workspaceTasks) yield {
-      workspace,rule:workspace.reminder,delivery:workspace.last_delivery,
-      executing:workspace.running || workspace.pending && !workspace.suspended,
-    };
-    for(const page of pages) for(const group of page) for(const {rule,executing} of group.reminders) {
-      yield {group,rule,executing,delivery:rule.last_delivery};
-    }
-  }
   function renderList(relabel = false) {
     for (const {tab, value} of tabs) {
       const pressed = String(value === filter);
@@ -532,7 +524,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     const hadDetailFocus = detail.contains(focused);
     canClear = false;
     let cursor = list.firstElementChild;
-    for (const entry of entries()){
+    for (const entry of entries){
       const {rule,executing,workspace,group}=entry;
       if(rule.consumed && !executing && !workspace?.pending) canClear=true;
       const state = rule.consumed ? "ended" : rule.active ? "active" : "paused";
@@ -651,7 +643,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     const groups = new Map<string, string[]>();
     let count = 0;
     const tasks:{id:string;revision:number}[]=[];
-    for (const entry of entries()) {
+    for (const entry of entries) {
       if (!entry.rule.consumed || entry.executing || entry.workspace?.pending) continue;
       if(entry.workspace){
         tasks.push({id:entry.rule.id,revision:entry.workspace.revision});
@@ -703,7 +695,8 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     renderList();
     function received() {
       ready=catalogReady && workspaceReady && !failure;
-      if (ready) reflectCatalog(controller,pages,workspaceTasks);
+      entries = orderedTasks(pages, workspaceTasks);
+      if (ready) reflectCatalog(controller, entries);
       renderList();
       if (ready && reveal && !creating) {
         reveal=undefined;
@@ -765,7 +758,8 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
           const index = workspaceTasks.findIndex(task => task.reminder.id === entry.rule.id);
           if (index >= 0) {
             workspaceTasks.splice(index, 1);
-            if (entry.workspace.reused_session_id) reflectCatalog(controller, pages, workspaceTasks);
+            entries = entries.filter(task => task.workspace?.reminder.id !== entry.rule.id);
+            if (entry.workspace.reused_session_id) reflectCatalog(controller, entries);
             renderList();
           }
         } else if(selected?.key===key && action==="run")feedback.textContent=t(entry.workspace.target==="new"?"schedule.freshQueued":"schedule.queued");
@@ -834,7 +828,12 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   title.focus();
   const stopLocale = localeStore.subscribe(() => { localize(); resetHistory(); renderList(true); });
   const stopOwner=owner.subscribe(()=>{
-    if(!owner.getSnapshot()) {workspaceTasks=[];drafts.clear();select(null);}
+    if(!owner.getSnapshot()) {
+      workspaceTasks = [];
+      entries = entries.filter(task => !task.workspace);
+      drafts.clear();
+      select(null);
+    }
     observe();
   });
   return {dispose() {

@@ -46,24 +46,36 @@ export type WorkspaceTask = {
 export type TaskEntry = {
   rule: Reminder;
   delivery?: ReminderDelivery | null;
+  nextRun: number;
   group?: ScheduleGroup;
   workspace?: WorkspaceTask;
   executing:boolean;
 };
 
+function nextRun(rule: Reminder, delivery?: ReminderDelivery | null) {
+  return Math.max(rule.due_ms, delivery?.available_ms ?? 0);
+}
+
+export function orderedTasks(pages: ScheduleGroup[][], workspaces: WorkspaceTask[]): TaskEntry[] {
+  const tasks: TaskEntry[] = [];
+  for (const page of pages) for (const group of page) for (const {rule, executing} of group.reminders) {
+    const delivery = rule.last_delivery;
+    tasks.push({group, rule, delivery, executing, nextRun:nextRun(rule, delivery)});
+  }
+  for (const workspace of workspaces) {
+    const {reminder:rule, last_delivery:delivery} = workspace;
+    const executing = workspace.running || workspace.pending && !workspace.suspended;
+    tasks.push({workspace, rule, delivery, executing, nextRun:nextRun(rule, delivery)});
+  }
+  return tasks.sort((a, b) => a.nextRun - b.nextRun);
+}
 
 function sameMark(a?:ScheduleMark,b?:ScheduleMark) {
   return a===b || a?.id===b?.id && a?.due_ms===b?.due_ms && a?.title===b?.title && a?.workspace===b?.workspace;
 }
 
-function earliest(current:ScheduleMark | undefined,rule:Reminder,workspace?:WorkspaceTask):ScheduleMark {
-  const previous=workspace ? workspace.last_delivery : rule.last_delivery;
-  const due_ms=Math.max(rule.due_ms,previous?.available_ms ?? 0);
-  if(current) {
-    if(due_ms>current.due_ms) return current;
-    if(due_ms===current.due_ms && (workspace || !current.workspace)) return current;
-  }
-  return {id:rule.id,title:rule.title,due_ms,workspace:!!workspace};
+function mark(rule:Reminder, due_ms:number, workspace:boolean):ScheduleMark {
+  return {id:rule.id,title:rule.title,due_ms,workspace};
 }
 
 export function reflectLinkedSchedule(controller:WorkbenchController, session:string, reminders:readonly Reminder[]) {
@@ -73,28 +85,24 @@ export function reflectLinkedSchedule(controller:WorkbenchController, session:st
   const row=state.sessions[index];
   if(!row || row.archived) return;
   let next=row.schedule?.workspace ? row.schedule : undefined;
-  for(const rule of reminders) if(rule.active) next=earliest(next,rule);
+  for (const rule of reminders) if (rule.active) {
+    const due = nextRun(rule, rule.last_delivery);
+    if (!next || due < next.due_ms || due === next.due_ms && next.workspace) {
+      next = mark(rule, due, false);
+    }
+  }
   if(!sameMark(row.schedule,next)) controller.store.setState(s=>({...s,
     sessions:s.sessions.with(index,{...row,schedule:next})}));
 }
 
-export function reflectCatalog(controller:WorkbenchController, groups:ScheduleGroup[][], workspace:WorkspaceTask[]) {
+export function reflectCatalog(controller:WorkbenchController, tasks:readonly TaskEntry[]) {
   const state=controller.store.getSnapshot();
   if(!state.canArchive || !state.sessions.length) return;
   const next=new Map<string,ScheduleMark>();
-  function add(session:string,rule:Reminder,workspace?:WorkspaceTask) {
-    const previous=next.get(session);
-    const candidate=earliest(previous,rule,workspace);
-    if(candidate!==previous) next.set(session,candidate);
-  }
-  for(const page of groups) for(const group of page) {
-    if(group.exhausted || group.archived) continue;
-    for(const {rule,executing} of group.reminders) if(rule.active && !executing) add(group.position.session_id,rule);
-  }
-  for(const task of workspace) {
-    if(task.reused_session_id && task.reminder.active && !task.pending && !task.suspended) {
-      add(task.reused_session_id,task.reminder,task);
-    }
+  for (const {rule, nextRun, group, executing, workspace} of tasks) {
+    if (!rule.active || (group ? group.exhausted || group.archived || executing : workspace?.pending || workspace?.suspended)) continue;
+    const session = group?.position.session_id ?? workspace?.reused_session_id;
+    if (session && !next.has(session)) next.set(session, mark(rule, nextRun, !!workspace));
   }
   let changed:typeof state.sessions|undefined;
   for(let i=0;i<state.sessions.length;i++) {

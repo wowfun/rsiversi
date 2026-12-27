@@ -1962,7 +1962,10 @@ task revision is unchanged.
 Reuse the current language's recommendation grid when returning to an
 empty list. Removed task rows and recommendations outside the active
 catalog cannot open a task or start a conversation.
-The list starts with active rules. Users can switch to paused, ended or all
+The list starts with active rules. One list interleaves Session and Workspace
+tasks in next-run order. A delivery cooldown can move an earlier scheduled
+occurrence behind another task. Equal times keep catalog order, with linked
+Session rules first. Filtering keeps this order. Users can switch to paused, ended or all
 rules and search by title, linked Session ID or prompt. The link and the
 search result use the same conversation. A Session reminder links to its
 source. A Workspace task that creates a new Session each time links to

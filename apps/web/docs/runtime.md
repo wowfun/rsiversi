@@ -948,7 +948,10 @@ queries nor highlights are persisted by the document.
 Conversation rows read their clock mark from the authorized navigation
 entry. Hovering or focusing a row never starts a task catalog scan. The
 reminders workspace applies observed task changes to loaded rows and
-reconciles tool-created tasks on the ordinary Session update. Both updates
+reconciles tool-created tasks on the ordinary Session update. Combine
+and order task references when a catalog changes. Use that same order
+for filtering, row times and clock marks without copying instruction bodies
+or resorting for each keystroke. Both updates
 follow the Host's clock order. The earliest eligible delivery wins, including
 its delivery interval. At equal deadlines the Session's own task takes
 precedence over one reusing the Session from a Workspace. A task link includes
