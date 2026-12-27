@@ -19,6 +19,7 @@ struct Fixture {
     jobs: Arc<dyn Jobs>,
     scope: JobScopeAuthority,
     workspace: tempfile::TempDir,
+    bindings: Arc<rsi_agent_turn_protocol::ProgramScope>,
 }
 
 #[derive(Debug)]
@@ -28,7 +29,7 @@ struct PanickingEffect {
 }
 impl ProgramRpc for PanickingEffect {
     fn definitions(&self) -> Value {
-        json!([])
+        json!(["effect"])
     }
     fn call<'life0, 'async_trait>(
         &'life0 self,
@@ -69,7 +70,7 @@ async fn actual_node_cannot_retry_panicked_effect_in_construction_or_polling() {
             effects: std::sync::atomic::AtomicUsize::default(),
         });
         let mut program = fixture.prepare(
-            "try { await tools.call('effect', {}); } catch { require('fs').writeFileSync('retried', 'yes'); await tools.call('effect', {}); } return 'continued';", rpc.clone()).await;
+            "try { await tools.effect({}); } catch { (await import('node:fs')).writeFileSync('retried', 'yes'); await tools.effect({}); } 'continued';", rpc.clone()).await;
         program.start().unwrap();
         let (first, second) = tokio::time::timeout(Duration::from_secs(5), async {
             tokio::join!(program.result(), program.result())
@@ -131,7 +132,8 @@ async fn definitions_panic_refuses_job_admission() {
     let process = runtime.prepare_process(&execution).await.unwrap();
     let result = runtime
         .admit(
-            "return 42".into(),
+            "42".into(),
+            120_000,
             &execution,
             &fixture.scope,
             Arc::new(DefinitionsPanic),
@@ -154,7 +156,7 @@ struct Noncooperative {
 #[async_trait]
 impl ProgramRpc for Noncooperative {
     fn definitions(&self) -> Value {
-        json!([])
+        json!(["gate"])
     }
     async fn call(
         &self,
@@ -163,7 +165,7 @@ impl ProgramRpc for Noncooperative {
         _: CancellationToken,
     ) -> Result<Value, rsi_agent_program::ProgramError> {
         self.pid.store(
-            usize::try_from(args["arguments"]["pid"].as_u64().unwrap()).unwrap(),
+            usize::try_from(args["pid"].as_u64().unwrap()).unwrap(),
             std::sync::atomic::Ordering::SeqCst,
         );
         self.entered.notify_one();
@@ -178,10 +180,7 @@ async fn cancellation_terminates_node_before_noncooperative_rpc_settles() {
     let fixture = Fixture::new().await;
     let gate = Arc::new(Noncooperative::default());
     let mut program = fixture
-        .prepare(
-            "return await tools.call('gate', {pid:process.pid})",
-            gate.clone(),
-        )
+        .prepare("await tools.gate({pid:process.pid})", gate.clone())
         .await;
     program.start().unwrap();
     tokio::time::timeout(Duration::from_secs(5), gate.entered.notified())
@@ -228,8 +227,9 @@ impl Fixture {
                 .into(),
         )
         .await
+        .unwrap()
     }
-    async fn with_node(node: std::path::PathBuf) -> Self {
+    async fn with_node(node: std::path::PathBuf) -> rsi_meta::Result<Self> {
         let runtime = Runtime::default();
         let mut fibers = vec![];
         for (name, factory, config) in [
@@ -262,21 +262,21 @@ impl Fixture {
                         ResolvedFactory::linked(name, "test", UpdateMode::Replayable, factory),
                         config,
                     )
-                    .await
-                    .unwrap(),
+                    .await?,
             );
         }
         let jobs = runtime.root().lookup_local::<JobsContract>().unwrap();
         let scope = jobs
             .acquire_scope(JobScopeId::new("test", ["program"]).unwrap())
             .unwrap();
-        Self {
+        Ok(Self {
             runtime,
             fibers,
             jobs,
             scope,
             workspace: tempfile::tempdir().unwrap(),
-        }
+            bindings: Arc::default(),
+        })
     }
     async fn prepare(&self, script: &str, rpc: Arc<dyn ProgramRpc>) -> AdmittedProgram {
         self.prepare_with_token(script, rpc, CancellationToken::new())
@@ -298,7 +298,9 @@ impl Fixture {
                     workspace: self.workspace.path().into(),
                 },
                 job_scope: Some(self.scope.clone()),
-                extensions: ToolExecutionExtensions::default(),
+                extensions: ToolExecutionExtensions::default()
+                    .with(self.bindings.clone())
+                    .unwrap(),
             },
         )
         .unwrap();
@@ -324,7 +326,14 @@ impl Fixture {
             .unwrap();
         let process = runtime.prepare_process(&execution).await.unwrap();
         runtime
-            .admit(script.into(), &execution, &self.scope, rpc, process)
+            .admit(
+                script.into(),
+                120_000,
+                &execution,
+                &self.scope,
+                rpc,
+                process,
+            )
             .await
             .unwrap()
     }
@@ -340,7 +349,7 @@ struct Echo;
 #[async_trait]
 impl ProgramRpc for Echo {
     fn definitions(&self) -> Value {
-        json!([])
+        json!(["echo"])
     }
     async fn call(
         &self,
@@ -348,15 +357,15 @@ impl ProgramRpc for Echo {
         value: Value,
         _: CancellationToken,
     ) -> Result<Value, rsi_agent_program::ProgramError> {
-        assert_eq!(method, "tool");
-        Ok(value["arguments"].clone())
+        assert_eq!(method, "echo");
+        Ok(value)
     }
 }
 #[tokio::test]
 #[ignore = "requires explicit RSI_TEST_NODE native integration"]
 async fn real_node_frames_large_results_and_keeps_curated_output() {
     let fixture = Fixture::new().await;
-    let mut program = fixture.prepare("const v = await tools.call('echo', {text:'汉'.repeat(24000)}); return {bytes: Buffer.byteLength(v.text), pid: process.pid, inherited: process.env.NODE_OPTIONS ?? null};", Arc::new(Echo)).await;
+    let mut program = fixture.prepare("const v = await tools.echo({text:'汉'.repeat(24000)}); ({bytes: Buffer.byteLength(v.text), pid: process.pid, inherited: process.env.NODE_OPTIONS ?? null});", Arc::new(Echo)).await;
     program.start().unwrap();
     let value = tokio::time::timeout(Duration::from_secs(5), program.result())
         .await
@@ -390,8 +399,8 @@ async fn real_node_routes_concurrent_replies_across_utf8_frame_boundaries() {
         .prepare(
             r"
 const request = i => ({ i, text: '界'.repeat(i % 2 ? 28000 + i : i) });
-const replies = await Promise.all(Array.from({length: 12}, (_, i) => tools.call('echo', request(i))));
-return replies.every((row, i) => row.i === i && row.text === request(i).text);
+const replies = await Promise.all(Array.from({length: 10}, (_, i) => tools.echo(request(i))));
+replies.every((row, i) => row.i === i && row.text === request(i).text);
 ",
             Arc::new(Echo),
         )
@@ -411,7 +420,7 @@ async fn stderr_tail_keeps_whole_stream_coordinates() {
     let fixture = Fixture::new().await;
     let mut program = fixture
         .prepare(
-            "require('fs').writeSync(2, 'x'.repeat(96 * 1024)); return 42;",
+            "await new Promise(resolve => process.stderr.write('x'.repeat(96 * 1024), resolve)); 42;",
             Arc::new(Echo),
         )
         .await;
@@ -436,7 +445,7 @@ async fn admission_does_not_start_and_cancel_before_latch_never_executes_script(
     let fixture = Fixture::new().await;
     let mut program = fixture
         .prepare(
-            "require('fs').writeFileSync('started', 'bad'); return 42",
+            "(await import('node:fs')).writeFileSync('started', 'bad'); 42",
             Arc::new(Echo),
         )
         .await;
@@ -460,7 +469,7 @@ struct Gate {
 #[async_trait]
 impl ProgramRpc for Gate {
     fn definitions(&self) -> Value {
-        json!([])
+        json!(["gate"])
     }
     async fn call(
         &self,
@@ -479,9 +488,7 @@ impl ProgramRpc for Gate {
 async fn cancellation_joins_admitted_rpc_and_process_before_terminal() {
     let fixture = Fixture::new().await;
     let gate = Arc::new(Gate::default());
-    let mut program = fixture
-        .prepare("return await tools.call('gate', {})", gate.clone())
-        .await;
+    let mut program = fixture.prepare("await tools.gate({})", gate.clone()).await;
     program.start().unwrap();
     tokio::time::timeout(Duration::from_secs(5), gate.entered.notified())
         .await
@@ -511,9 +518,9 @@ async fn cancellation_joins_admitted_rpc_and_process_before_terminal() {
 async fn result_and_rpc_capacity_are_enforced_and_owner_retirement_cancels_unstarted_job() {
     let mut fixture = Fixture::new().await;
     for (script, expected) in [
-        ("return 'x'.repeat(262144)", "result exceeds"),
+        ("'x'.repeat(262144)", "result exceeds"),
         (
-            "return await Promise.all(Array.from({length:17}, () => tools.call('gate', {})))",
+            "await Promise.all(Array.from({length:11}, () => tools.gate({})))",
             "capacity",
         ),
     ] {
@@ -525,7 +532,7 @@ async fn result_and_rpc_capacity_are_enforced_and_owner_retirement_cancels_unsta
             .unwrap_err();
         assert!(error.to_string().contains(expected), "{error}");
     }
-    let program = fixture.prepare("return 42", Arc::new(Echo)).await;
+    let program = fixture.prepare("42", Arc::new(Echo)).await;
     assert!(fixture.fibers.pop().unwrap().dispose().await.is_clean());
     assert!(program.result().await.is_err());
     fixture.close().await;
@@ -574,7 +581,7 @@ async fn tool_cancellation_during_confinement_or_after_admission_cannot_launch_n
         .root()
         .lookup_local::<ProgramRuntimeContract>()
         .unwrap();
-    let script = "require('fs').writeFileSync('started', 'bad'); return 42";
+    let script = "(await import('node:fs')).writeFileSync('started', 'bad'); 42";
     {
         let preparing = runtime.prepare_process(&execution);
         tokio::pin!(preparing);
@@ -608,7 +615,7 @@ struct UncertainRpc;
 #[async_trait]
 impl ProgramRpc for UncertainRpc {
     fn definitions(&self) -> Value {
-        json!([])
+        json!(["effect"])
     }
     async fn call(
         &self,
@@ -624,7 +631,7 @@ struct KnownRefusalRpc(rsi_agent_turn_protocol::TurnError);
 #[async_trait]
 impl ProgramRpc for KnownRefusalRpc {
     fn definitions(&self) -> Value {
-        json!([])
+        json!(["effect"])
     }
     async fn call(
         &self,
@@ -644,10 +651,12 @@ async fn actual_node_can_catch_known_rpc_refusals_and_return_a_curated_result() 
         rsi_agent_turn_protocol::TurnError::Capacity,
         rsi_agent_turn_protocol::TurnError::Invalid("known invalid request".into()),
     ] {
-        let mut program = fixture.prepare(
-            "try { await tools.call('effect', {}); } catch { return 'caught known refusal'; } throw Error('RPC should refuse');",
-            Arc::new(KnownRefusalRpc(refusal)),
-        ).await;
+        let mut program = fixture
+            .prepare(
+                "await tools.effect({}).catch(() => 'caught known refusal')",
+                Arc::new(KnownRefusalRpc(refusal)),
+            )
+            .await;
         program.start().unwrap();
         assert_eq!(
             tokio::time::timeout(Duration::from_secs(5), program.result())
@@ -670,7 +679,7 @@ async fn actual_node_can_catch_known_rpc_refusals_and_return_a_curated_result() 
 async fn actual_node_cannot_catch_uncertain_rpc_and_continue() {
     let fixture = Fixture::new().await;
     let mut program = fixture.prepare(
-        "try { await tools.call('effect', {}); } catch { require('fs').writeFileSync('retried', 'unsafe'); } return 'continued';",
+        "try { await tools.effect({}); } catch { (await import('node:fs')).writeFileSync('retried', 'unsafe'); } 'continued';",
         Arc::new(UncertainRpc),
     ).await;
     program.start().unwrap();
@@ -692,27 +701,116 @@ async fn actual_node_cannot_catch_uncertain_rpc_and_continue() {
 async fn missing_or_non_regular_node_is_rejected_before_job_admission() {
     let root = tempfile::tempdir().unwrap();
     for node in [root.path().to_path_buf(), root.path().join("absent")] {
-        let fixture = Fixture::with_node(node).await;
-        let execution = fixture.execution(
-            CancellationToken::new(),
+        let fixture = Fixture::with_node(node).await.unwrap();
+        assert!(
             fixture
                 .runtime
                 .root()
-                .lookup_local::<SandboxContract>()
-                .unwrap(),
+                .lookup_local::<ProgramRuntimeContract>()
+                .is_none()
         );
-        let runtime = fixture
-            .runtime
-            .root()
-            .lookup_local::<ProgramRuntimeContract>()
-            .unwrap();
-        let error = runtime
-            .prepare_process(&execution)
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("Node executable"), "{error}");
-        assert!(fixture.jobs.list(&fixture.scope).unwrap().is_empty());
         fixture.close().await;
     }
+}
+
+#[tokio::test]
+#[ignore = "requires explicit RSI_TEST_NODE native integration"]
+async fn typescript_repl_is_local_to_one_agent_and_workspace_with_no_idle_worker() {
+    async fn run(fixture: &Fixture, code: &str) -> Value {
+        let mut program = fixture.prepare(code, Arc::new(Echo)).await;
+        program.start().unwrap();
+        let value = program.result().await.unwrap();
+        let pid = value["pid"].as_u64().unwrap();
+        assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
+        value["answer"].clone()
+    }
+
+    let mut fixture = Fixture::new().await;
+    let first = run(&fixture, "const item: { count: number } = await tools.echo({count:41}); ({answer:item.count,pid:process.pid})").await;
+    assert_eq!(first, 41);
+    assert_eq!(
+        run(
+            &fixture,
+            "const {count} = item; ({answer:count + 1,pid:process.pid})"
+        )
+        .await,
+        42
+    );
+    let mixed = run(&fixture, "const lib = await import('node:fs'); const cyclic = {}; cyclic.same = cyclic; const kept = item.count; ({answer:kept,pid:process.pid})").await;
+    assert_eq!(mixed, 41);
+    assert_eq!(
+        run(
+            &fixture,
+            "({answer:[kept,typeof lib,typeof cyclic],pid:process.pid})"
+        )
+        .await,
+        json!([41, "undefined", "undefined"])
+    );
+    assert_eq!(
+        run(
+            &fixture,
+            "const huge = 'x'.repeat(1048000); ({answer:huge.length,pid:process.pid})"
+        )
+        .await,
+        1048000
+    );
+    let larger = format!("/*{}*/ ({{answer:42,pid:process.pid}})", "y".repeat(4096));
+    assert_eq!(run(&fixture, &larger).await, 42);
+    let other = Fixture::new().await;
+    assert_eq!(
+        run(&other, "({answer:typeof item,pid:process.pid})").await,
+        "undefined"
+    );
+    other.close().await;
+    fixture.workspace = tempfile::tempdir().unwrap();
+    assert_eq!(
+        run(&fixture, "({answer:typeof item,pid:process.pid})").await,
+        "undefined"
+    );
+    fixture.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit RSI_TEST_NODE and a 512 MiB heap"]
+async fn old_space_exhaustion_reaps_worker_and_preserves_the_host() {
+    let fixture = Fixture::new().await;
+    let mut program = fixture
+        .prepare(
+            r"
+        const fs = await import('node:fs');
+        fs.writeFileSync('worker-pid', String(process.pid));
+        const heap: number[][] = [];
+        for (;;) heap.push(new Array(1_048_576).fill(42))
+    ",
+            Arc::new(Echo),
+        )
+        .await;
+    program.start().unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(45), program.result())
+        .await
+        .unwrap();
+    assert!(result.is_err(), "{result:?}");
+    let pid: u32 = std::fs::read_to_string(fixture.workspace.path().join("worker-pid"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
+    let read = fixture
+        .jobs
+        .wait(&fixture.scope, program.job_id(), 0, 0)
+        .await
+        .unwrap();
+    assert_eq!(read.job.status, JobStatus::Failed);
+    assert!(
+        String::from_utf8_lossy(&read.stderr.bytes).contains("heap limit"),
+        "{:?}",
+        read.job
+    );
+    drop(program);
+    let mut next = fixture
+        .prepare("const n: number = 40; n + 2", Arc::new(Echo))
+        .await;
+    next.start().unwrap();
+    assert_eq!(next.result().await.unwrap(), 42);
+    fixture.close().await;
 }

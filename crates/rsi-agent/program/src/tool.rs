@@ -26,11 +26,25 @@ impl PluginFactory for ProgramToolsFactory {
         Ok(PreparedActivation::unchanged()
             .requiring_local::<ProgramRuntimeContract>()
             .requiring_local::<JobsContract>()
-            .requiring_local::<rsi_agent_turn_protocol::TurnServiceContract>()
             .requiring_local::<ToolRegistrarContract>())
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let definition = ToolDefinition::new("run_code", "Execute an explicit JavaScript async function body. Use await tools.call(name, arguments) for eligible tools; tools.definitions contains their frozen schemas. Return curated JSON (maximum 256 KiB). Native Node runs with shell-equivalent Sandbox authority. Maximum execution is 600 seconds.", json!({"type":"object","properties":{"script":{"type":"string","maxLength":rsi_agent_session_protocol::MAXIMUM_PROGRAM_SCRIPT_BYTES}},"required":["script"],"additionalProperties":false})).map_err(meta)?.with_program_role(ToolProgramRole::Coordinator);
+        let definition = ToolDefinition::new(
+            "run_code",
+            "Execute TypeScript with shell-equivalent permissions. Use top-level await tools.name(args) for the listed bindings. End with the expression to report as JSON (up to 256 KiB). Use await import() for modules. Top-level JSON bindings are local to this Agent while resident. The timeout includes nested calls and approvals.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "code": {"type": "string", "maxLength": rsi_agent_session_protocol::MAXIMUM_PROGRAM_SCRIPT_BYTES},
+                    "description": {"type": "string", "description": "Briefly describe what the program does."},
+                    "timeout_ms": {"type": "integer", "minimum": 1, "maximum": MAXIMUM_TIMEOUT_MS, "default": DEFAULT_TIMEOUT_MS},
+                    "sandbox_permissions": {"type": "string", "enum": ["workspace-write", "danger-full-access"], "description": "A wider sandbox for this invocation. Requires approval and justification."},
+                    "justification": {"type": "string", "description": "Reason for requesting wider access, shown to the user."}
+                },
+                "required": ["code", "description"],
+                "additionalProperties": false,
+            }),
+        ).map_err(meta)?.with_program_role(ToolProgramRole::Coordinator);
         let lease = plan
             .local::<ToolRegistrarContract>()?
             .register(ToolRegistration {
@@ -43,15 +57,11 @@ impl PluginFactory for ProgramToolsFactory {
                 }),
             })
             .map_err(meta)?;
-        let workflow = crate::workflow::register(&plan)?;
-        let controls = crate::control::register(&plan)?;
         plan.defer(
             "withdraw program Tools",
             Box::new(move || {
                 Box::pin(async move {
                     drop(lease);
-                    drop(workflow);
-                    drop(controls);
                     Ok(())
                 })
             }),
@@ -66,23 +76,31 @@ struct Tool {
     runtime: Arc<ProgramRuntime>,
     jobs: Arc<dyn Jobs>,
 }
+const DEFAULT_TIMEOUT_MS: u64 = 120_000;
+pub(crate) const MAXIMUM_TIMEOUT_MS: u64 = 600_000;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Arguments {
-    script: String,
+struct Arguments<T> {
+    code: T,
+    description: T,
+    timeout_ms: Option<u64>,
+    sandbox_permissions: Option<rsi_sandbox::SandboxMode>,
+    justification: Option<T>,
 }
 #[derive(Debug)]
 struct ToolRpc(Arc<ProgramToolCalls>);
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Call {
-    name: String,
-    arguments: Value,
-}
 #[async_trait]
 impl ProgramRpc for ToolRpc {
     fn definitions(&self) -> Value {
-        serde_json::to_value(self.0.0.definitions()).expect("validated finite Tool definitions")
+        Value::Array(
+            self.0
+                .0
+                .definitions()
+                .iter()
+                .map(|definition| Value::from(definition.name()))
+                .collect(),
+        )
     }
     async fn call(
         &self,
@@ -90,14 +108,10 @@ impl ProgramRpc for ToolRpc {
         arguments: Value,
         cancellation: CancellationToken,
     ) -> Result<Value, ProgramError> {
-        if method != "tool" {
-            return Err("workflow methods are unavailable in run_code".into());
-        }
-        let call: Call = serde_json::from_value(arguments).map_err(|error| error.to_string())?;
         let result = self
             .0
             .0
-            .call(call.name, call.arguments, cancellation)
+            .call(method, arguments, cancellation)
             .await
             .map_err(ProgramError::from)?;
         serde_json::to_value(result).map_err(|error| ProgramError::Failed(error.to_string()))
@@ -110,10 +124,32 @@ impl ToolExecutor for Tool {
         arguments: &Value,
         execution: &ToolExecution,
     ) -> rsi_tools_protocol::Result<Option<rsi_tools_protocol::ToolProcess>> {
-        let arguments: Arguments = serde_json::from_value(arguments.clone())
+        let input = Arguments::<&str>::deserialize(arguments)
             .map_err(|error| ToolError::InvalidInput(error.to_string()))?;
-        if arguments.script.len() > rsi_agent_session_protocol::MAXIMUM_PROGRAM_SCRIPT_BYTES {
-            return Err(ToolError::InvalidInput("script exceeds 64 KiB".into()));
+        if input.code.is_empty()
+            || input.code.len() > rsi_agent_session_protocol::MAXIMUM_PROGRAM_SCRIPT_BYTES
+        {
+            return Err(ToolError::InvalidInput(
+                "code must contain 1 to 65536 UTF-8 bytes".into(),
+            ));
+        }
+        if input.description.trim().is_empty() {
+            return Err(ToolError::InvalidInput(
+                "description must be nonempty".into(),
+            ));
+        }
+        if input
+            .timeout_ms
+            .is_some_and(|ms| !(1..=MAXIMUM_TIMEOUT_MS).contains(&ms))
+        {
+            return Err(ToolError::InvalidInput(
+                "timeout_ms must be within 1..=600000".into(),
+            ));
+        }
+        match (input.sandbox_permissions, input.justification) {
+            (None, None) => {},
+            (Some(rsi_sandbox::SandboxMode::WorkspaceWrite | rsi_sandbox::SandboxMode::DangerFullAccess), Some(reason)) if !reason.trim().is_empty() => {},
+            _ => return Err(ToolError::InvalidInput("request workspace-write or danger-full-access together with a nonempty justification".into())),
         }
         self.runtime
             .prepare_process(execution)
@@ -126,7 +162,7 @@ impl ToolExecutor for Tool {
         arguments: Value,
         execution: ToolExecution,
     ) -> rsi_tools_protocol::Result<ToolResult> {
-        let arguments: Arguments = serde_json::from_value(arguments)
+        let arguments: Arguments<String> = serde_json::from_value(arguments)
             .map_err(|error| ToolError::InvalidInput(error.to_string()))?;
         let calls = execution.extension::<ProgramToolCalls>().ok_or_else(|| {
             ToolError::Execution("program coordinator authority is absent".into())
@@ -134,10 +170,12 @@ impl ToolExecutor for Tool {
         let scope = execution
             .job_scope()
             .ok_or_else(|| ToolError::Execution("program Jobs authority is absent".into()))?;
+        let timeout_ms = arguments.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS);
         let mut program = self
             .runtime
             .admit(
-                arguments.script,
+                arguments.code,
+                timeout_ms,
                 &execution,
                 scope,
                 Arc::new(ToolRpc(calls)),
@@ -149,7 +187,7 @@ impl ToolExecutor for Tool {
         let result = tokio::select! {
             biased;
             () = execution.cancellation.cancelled() => program.cancel_with("program cancelled").await,
-            () = tokio::time::sleep(Duration::from_mins(10)) => program.cancel_with("program deadline exceeded").await,
+            () = tokio::time::sleep(Duration::from_millis(timeout_ms)) => program.cancel_with("program deadline exceeded").await,
             result = program.result() => result,
         };
         let reported = self.jobs.wait(scope, program.job_id(), 0, 0).await;
@@ -161,7 +199,7 @@ impl ToolExecutor for Tool {
         }
         reported.map_err(|error| ToolError::Execution(error.to_string()))?;
         match result {
-            Ok(value) => ToolResult::new(json!({"value": value}), vec![], false),
+            Ok(value) => ToolResult::new(value, vec![], false),
             Err(error) => ToolResult::new(json!({"error": error.to_string()}), vec![], true),
         }
     }

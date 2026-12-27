@@ -1,7 +1,6 @@
 //! Shared native program engine and opt-in foreground Tool contribution.
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
-mod control;
 mod error;
 pub use error::ProgramError;
 mod node_runtime;
@@ -11,7 +10,6 @@ pub use node_runtime::{
 };
 mod runtime;
 mod tool;
-mod workflow;
 use async_trait::async_trait;
 use rsi_jobs::{
     JobProducerRegistration, JobRequest, JobScopeAuthority, JobSubmission, Jobs, JobsContract,
@@ -33,10 +31,15 @@ pub use tool::ProgramToolsFactory;
 
 const OWNER_RETIREMENT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// Program runtime factory identity in standard Host composition.
+pub const PROGRAM_RUNTIME_PLUGIN_ID: &str = "rsi.agent.program.runtime";
+/// Program Tool contribution identity in standard Agent composition.
+pub const PROGRAM_TOOLS_PLUGIN_ID: &str = "rsi.agent.program.tools";
+
 const PRODUCER: &str = "rsi.agent.program";
 /// Frozen native process configuration. Environment is explicit and complete.
 pub type ProgramConfiguration = NodeRuntimeConfiguration;
-/// Process-local preparation service shared by foreground and detached owners.
+/// Process-local preparation service for foreground TypeScript calls.
 #[derive(Debug)]
 pub struct ProgramRuntime {
     configuration: Arc<ProgramConfiguration>,
@@ -56,27 +59,12 @@ impl ProgramRuntime {
         if execution.cancellation.is_cancelled() || self.cancellation.is_cancelled() {
             return Err("program preparation cancelled".into());
         }
-        let standalone_node = if execution.execution_lease().is_some() {
-            None
-        } else {
-            let node = tokio::fs::canonicalize(&self.configuration.node)
-                .await
-                .map_err(|error| format!("Node executable is unavailable: {error}"))?;
-            if !tokio::fs::metadata(&node)
-                .await
-                .map_err(|error| format!("Node executable is unavailable: {error}"))?
-                .is_file()
-            {
-                return Err("Node executable is not a regular file".into());
-            }
-            Some(node)
-        };
         let plan = execution
             .prepare_process(
                 "node",
                 || {
                     (
-                        standalone_node.unwrap_or_else(|| self.configuration.node.clone()),
+                        self.configuration.node.clone(),
                         self.configuration
                             .environment
                             .iter()
@@ -85,6 +73,8 @@ impl ProgramRuntime {
                     )
                 },
                 vec![
+                    "--max-old-space-size=512".into(),
+                    "--disable-warning=ExperimentalWarning".into(),
                     "--input-type=commonjs".into(),
                     "--eval".into(),
                     include_str!("node.cjs").into(),
@@ -104,42 +94,19 @@ impl ProgramRuntime {
     pub async fn admit(
         &self,
         script: String,
+        timeout_ms: u64,
         execution: &ToolExecution,
         scope: &JobScopeAuthority,
         rpc: Arc<dyn ProgramRpc>,
         process: ToolProcess,
     ) -> Result<AdmittedProgram, ProgramError> {
-        self.admit_owned(
-            script,
-            execution,
-            scope,
-            rpc,
-            execution.cancellation.clone(),
-            process,
-        )
-        .await
-    }
-    /// Admits a reviewed workflow plan with a separate run-generation cancellation owner.
-    ///
-    /// # Errors
-    /// Uses the same script, confinement and Jobs admission boundaries as `admit`.
-    #[allow(clippy::too_many_arguments)] // One admission binds script, reviewed plan, Jobs, RPC and cancellation ownership.
-    pub async fn admit_owned(
-        &self,
-        script: String,
-        execution: &ToolExecution,
-        scope: &JobScopeAuthority,
-        rpc: Arc<dyn ProgramRpc>,
-        cancellation: CancellationToken,
-        process: ToolProcess,
-    ) -> Result<AdmittedProgram, ProgramError> {
+        if !(1..=tool::MAXIMUM_TIMEOUT_MS).contains(&timeout_ms) {
+            return Err("program timeout must be within 1..=600000 ms".into());
+        }
         if script.len() > rsi_agent_session_protocol::MAXIMUM_PROGRAM_SCRIPT_BYTES {
             return Err("script exceeds 64 KiB".into());
         }
-        if execution.cancellation.is_cancelled()
-            || cancellation.is_cancelled()
-            || self.cancellation.is_cancelled()
-        {
+        if execution.cancellation.is_cancelled() || self.cancellation.is_cancelled() {
             return Err("program preparation cancelled".into());
         }
         let definitions = runtime::contain_sync(|| rpc.definitions()).map_err(|_| {
@@ -147,6 +114,9 @@ impl ProgramRuntime {
         })?;
         let (outcome, result) = tokio::sync::watch::channel(None);
         let request = Arc::new(runtime::Request {
+            scope: execution
+                .extension::<rsi_agent_turn_protocol::ProgramScope>()
+                .map(|scope| (scope, process.enforcement().clone())),
             spec: Mutex::new(Some(DuplexProcessSpec {
                 process,
                 stdout_buffer_bytes: runtime::MAXIMUM_FRAME,
@@ -154,12 +124,13 @@ impl ProgramRuntime {
                 termination_grace_ms: 500,
             })),
             script,
+            maximum_subcalls: timeout_ms * 1024 / 60_000,
             definitions,
             rpc,
             cancelled_at_settlement: std::sync::atomic::AtomicBool::new(false),
             start: CancellationToken::new(),
-            cancel: cancellation.child_token(),
-            outcome: result.clone(),
+            cancel: execution.cancellation.child_token(),
+            outcome: result,
             completion: Mutex::new(Some(outcome)),
         });
         let id = self
@@ -181,7 +152,6 @@ impl ProgramRuntime {
         Ok(AdmittedProgram {
             id,
             request,
-            result,
             started: false,
         })
     }
@@ -191,7 +161,6 @@ impl ProgramRuntime {
 pub struct AdmittedProgram {
     id: String,
     request: Arc<runtime::Request>,
-    result: tokio::sync::watch::Receiver<Option<Result<Value, ProgramError>>>,
     started: bool,
 }
 impl AdmittedProgram {
@@ -231,7 +200,7 @@ impl AdmittedProgram {
     /// # Errors
     /// Reports script, protocol, cancellation or process-settlement failure.
     pub async fn result(&self) -> Result<Value, ProgramError> {
-        runtime::wait_result(self.result.clone()).await
+        runtime::wait_result(self.request.outcome.clone()).await
     }
 }
 impl Drop for AdmittedProgram {
@@ -271,7 +240,11 @@ impl PluginFactory for ProgramRuntimeFactory {
     }
     async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {
         let configuration = match plan.take_state::<ProgramRuntimeSource>()? {
-            ProgramRuntimeSource::Direct(configuration) => Arc::new(configuration),
+            ProgramRuntimeSource::Direct(configuration) => NodeRuntime::activate(configuration)
+                .await
+                .map_err(MetaError::Activation)?
+                .configuration()
+                .clone(),
             ProgramRuntimeSource::Shared { .. } => {
                 plan.local::<NodeRuntimeContract>()?.configuration().clone()
             }

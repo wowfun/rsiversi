@@ -10,15 +10,13 @@ publish = false
 rsi-api-protocol = { path = "../../rsi-api/protocol" }
 async-trait.workspace = true
 futures-util.workspace = true
-rsi-agent-goal = { path = "../goal" }
-rsi-agent-schedule = { path = "../schedule" }
-rsi-agent-plan-policy = { path = "../plan-policy" }
 rsi-agent-session-protocol = { path = "../session-protocol" }
 rsi-agent-turn-protocol = { path = "../turn-protocol" }
 rsi-jobs = { path = "../../rsi-jobs/core" }
 rsi-meta = { path = "../../rsi-meta/core" }
 rsi-node-runtime = { path = "../../rsi-node/core" }
 rsi-process = { path = "../../rsi-process/core" }
+rsi-sandbox = { path = "../../rsi-sandbox/core" }
 rsi-tools-protocol = { path = "../../rsi-tools/protocol" }
 serde.workspace = true
 serde_json.workspace = true
@@ -28,7 +26,6 @@ tokio-util.workspace = true
 [dev-dependencies]
 rsi-process-local = { path = "../../rsi-process/local" }
 rsi-jobs-local = { path = "../../rsi-jobs/local" }
-rsi-sandbox = { path = "../../rsi-sandbox/core" }
 rsi-sandbox-local = { path = "../../rsi-sandbox/local" }
 rsi-tools = { path = "../../rsi-tools/core" }
 tempfile.workspace = true

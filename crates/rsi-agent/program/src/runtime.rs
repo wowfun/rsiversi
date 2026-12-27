@@ -23,7 +23,6 @@ use tokio_util::sync::CancellationToken;
 pub const MAXIMUM_FRAME: usize = 1024 * 1024;
 use rsi_agent_session_protocol::{
     MAXIMUM_PROGRAM_OUTSTANDING_CALLS, MAXIMUM_PROGRAM_RESULT_BYTES as MAXIMUM_RESULT,
-    MAXIMUM_PROGRAM_SCRIPT_BYTES as MAXIMUM_SCRIPT,
 };
 
 /// One frozen program's trusted RPC surface, independent of the Node engine.
@@ -45,8 +44,13 @@ type CompletionSender = watch::Sender<Option<Result<Value, ProgramError>>>;
 
 #[derive(Debug)]
 pub(crate) struct Request {
+    pub scope: Option<(
+        Arc<rsi_agent_turn_protocol::ProgramScope>,
+        rsi_sandbox::EnforcementStamp,
+    )>,
     pub spec: Mutex<Option<DuplexProcessSpec<rsi_tools_protocol::ToolProcess>>>,
     pub script: String,
+    pub maximum_subcalls: u64,
     pub definitions: Value,
     pub rpc: Arc<dyn ProgramRpc>,
     pub start: CancellationToken,
@@ -67,9 +71,6 @@ impl JobProducer for Producer {
             .downcast_ref::<Arc<Request>>()
             .ok_or_else(|| JobsError::InvalidInput("wrong program producer request".into()))?
             .clone();
-        if request.script.len() > MAXIMUM_SCRIPT {
-            return Err(JobsError::InvalidInput("script exceeds 64 KiB".into()));
-        }
         let control = Arc::new(Control {
             request: request.clone(),
             stderr: Mutex::new(None),
@@ -134,7 +135,14 @@ impl JobControl for Control {
         self.request.cancel.cancel();
     }
     async fn wait(&self) -> rsi_jobs::Result<JobTerminal> {
-        let result = wait_result(self.request.outcome.clone()).await;
+        let mut outcome = self.request.outcome.clone();
+        let settled = outcome.wait_for(Option::is_some).await;
+        let result = settled
+            .as_ref()
+            .ok()
+            .and_then(|slot| slot.as_ref())
+            .map(|result| result.as_ref().map(|_| ()).map_err(Clone::clone))
+            .unwrap_or(Err(ProgramError::OutcomeUnknown));
         Ok(JobTerminal {
             status: if result == Err(ProgramError::OutcomeUnknown) {
                 JobStatus::OutcomeUnknown
@@ -176,6 +184,7 @@ enum Frame {
     },
     Result {
         value: Value,
+        bindings: Option<Value>,
     },
     Error {
         message: String,
@@ -186,6 +195,8 @@ enum Frame {
 enum HostFrame<'a> {
     Start {
         script: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        bindings: Option<Value>,
         definitions: &'a Value,
         maximum_calls: usize,
     },
@@ -404,17 +415,31 @@ async fn run_exchange(
     calls: &mut Calls,
     rpc_cancel: &CancellationToken,
 ) -> Result<Value, ProgramError> {
-    write_frame(
-        input.as_ref(),
-        &HostFrame::Start {
-            script: &request.script,
-            definitions: &request.definitions,
-            maximum_calls: MAXIMUM_PROGRAM_OUTSTANDING_CALLS,
-        },
-        &request.cancel,
-    )
-    .await?;
+    let mut start = HostFrame::Start {
+        script: &request.script,
+        bindings: request
+            .scope
+            .as_ref()
+            .map(|(scope, stamp)| scope.take(stamp).unwrap_or_default()),
+        definitions: &request.definitions,
+        maximum_calls: MAXIMUM_PROGRAM_OUTSTANDING_CALLS,
+    };
+    let mut bytes = encode_frame(&start)?;
+    if bytes.len() > MAXIMUM_FRAME + 4
+        && let HostFrame::Start {
+            bindings: Some(state @ Value::Object(_)),
+            ..
+        } = &mut start
+    {
+        // Scope is optional. Never let a larger script or changed catalog
+        // turn the previous call's intermediates into a launch failure.
+        *state = Value::Null;
+        bytes = encode_frame(&start)?;
+    }
+    drop(start);
+    write_encoded(input.as_ref(), bytes, &request.cancel).await?;
     let mut last_id = 0;
+    let mut remaining = request.maximum_subcalls;
     let reading = read_frame(output.as_ref());
     tokio::pin!(reading);
     loop {
@@ -432,9 +457,13 @@ async fn run_exchange(
             frame = &mut reading => {
                 match frame? {
                     Frame::Call { id, method, arguments } => {
-                        if id <= last_id || calls.len() >= MAXIMUM_PROGRAM_OUTSTANDING_CALLS || method.len() > 64 {
+                        if id <= last_id || calls.len() >= MAXIMUM_PROGRAM_OUTSTANDING_CALLS || method.len() > rsi_tools_protocol::MAXIMUM_TOOL_IDENTIFIER_BYTES {
                             return Err("invalid or excessive program RPC admission".into());
                         }
+                        if remaining == 0 {
+                            return Err("program subcall allowance exhausted".into());
+                        }
+                        remaining -= 1;
                         last_id = id;
                         reading.set(read_frame(output.as_ref()));
                         let handler = request.rpc.clone();
@@ -444,12 +473,15 @@ async fn run_exchange(
                             (id, result)
                         }.boxed());
                     }
-                    Frame::Result { value } => {
+                    Frame::Result { value, bindings } => {
                         if !calls.is_empty() {
                             return Err("program returned with outstanding RPC calls".into());
                         }
                         rsi_api_protocol::measure_json(&value, MAXIMUM_RESULT)
                             .map_err(|_| "program result exceeds 256 KiB")?;
+                        if let (Some((scope, stamp)), Some(bindings @ Value::Object(_))) = (&request.scope, bindings) {
+                            scope.store(stamp.clone(), bindings);
+                        }
                         return Ok(value);
                     }
                     Frame::Error { mut message } => {
@@ -526,10 +558,22 @@ async fn write_frame(
     value: &(impl serde::Serialize + Sync),
     cancellation: &CancellationToken,
 ) -> Result<(), ProgramError> {
+    write_encoded(input, encode_frame(value)?, cancellation).await
+}
+
+fn encode_frame(value: &impl serde::Serialize) -> Result<Vec<u8>, ProgramError> {
     let mut bytes = Vec::with_capacity(128);
     bytes.extend_from_slice(&[0; 4]);
     serde_json::to_writer(&mut bytes, value)
         .map_err(|error| ProgramError::Failed(error.to_string()))?;
+    Ok(bytes)
+}
+
+async fn write_encoded(
+    input: &dyn DuplexInput,
+    mut bytes: Vec<u8>,
+    cancellation: &CancellationToken,
+) -> Result<(), ProgramError> {
     let length = bytes.len() - 4;
     if length > MAXIMUM_FRAME {
         return Err("program frame exceeds 1 MiB".into());

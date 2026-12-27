@@ -125,8 +125,10 @@ impl ProgramRpc for Rpc {
 }
 fn request(rpc: Arc<dyn ProgramRpc>) -> Request {
     Request {
+        scope: None,
         spec: Mutex::new(None),
-        script: "return 42".into(),
+        script: "42".into(),
+        maximum_subcalls: 1024,
         definitions: json!([]),
         rpc,
         start: CancellationToken::new(),
@@ -634,7 +636,20 @@ async fn fragmented_duplex_preserves_reply_and_exact_result_bound() {
     }
 }
 #[tokio::test]
-async fn excessive_rpc_admission_cancels_and_joins_all_sixteen_handlers() {
+async fn one_minute_allowance_rejects_the_next_call_before_dispatch() {
+    let rpc = Arc::new(Rpc::default());
+    let req = request(rpc.clone());
+    let port = frames(
+        (1..=1025).map(|id| json!({"type":"call","id":id,"method":"echo","arguments":null})),
+        true,
+    );
+    let result = exchange(port.clone(), port, &req).await.unwrap_err();
+    assert!(result.to_string().contains("allowance exhausted"));
+    assert_eq!(rpc.settled.load(Ordering::SeqCst), 1024);
+}
+
+#[tokio::test]
+async fn excessive_rpc_admission_cancels_and_joins_all_ten_handlers() {
     let rpc = Arc::new(Rpc {
         blocked: true,
         ..Rpc::default()
