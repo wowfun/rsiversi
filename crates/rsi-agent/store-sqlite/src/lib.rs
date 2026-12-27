@@ -96,7 +96,7 @@ const FORK_BOUNDARY_CACHE_CAPACITY: usize = 256;
 const EXPECTED_TABLES: [(&str, &str); 5] = [
     (
         "sessions",
-        "CREATE TABLE sessions(session_id TEXT PRIMARY KEY NOT NULL,coordinates_key TEXT NOT NULL,created_at_ms INTEGER NOT NULL CHECK(created_at_ms>0),last_activity_ms INTEGER NOT NULL CHECK(last_activity_ms>=created_at_ms),header_json TEXT NOT NULL,meta_json TEXT NOT NULL,log_blob BLOB NOT NULL DEFAULT X'')STRICT,WITHOUT ROWID",
+        "CREATE TABLE sessions(session_id TEXT PRIMARY KEY NOT NULL,coordinates_key TEXT NOT NULL,created_at_ms INTEGER NOT NULL CHECK(created_at_ms>0),last_activity_ms INTEGER NOT NULL CHECK(last_activity_ms>=created_at_ms),header_json TEXT NOT NULL,meta_json TEXT NOT NULL,log_blob BLOB NOT NULL DEFAULT X'')STRICT",
     ),
     (
         "session_index_pages",

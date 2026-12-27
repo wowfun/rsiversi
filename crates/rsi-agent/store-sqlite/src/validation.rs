@@ -87,9 +87,11 @@ pub(super) fn validate_schema_shape(connection: &Connection) -> Result<()> {
                 "unexpected SQLite schema object".into(),
             ));
         };
-        if row.get_ref(0).map_err(sql_error)? != ValueRef::Text(kind.as_bytes())
-            || row.get_ref(2).map_err(sql_error)? != ValueRef::Text(sql.as_bytes())
-        {
+        let declaration = row.get_ref(2).map_err(sql_error)?;
+        let admitted = declaration == ValueRef::Text(sql.as_bytes())
+            || matches!(declaration, ValueRef::Text(bytes)
+                if name == "sessions" && bytes.strip_suffix(b",WITHOUT ROWID") == Some(sql.as_bytes()));
+        if row.get_ref(0).map_err(sql_error)? != ValueRef::Text(kind.as_bytes()) || !admitted {
             return Err(StoreError::Corrupt(format!(
                 "SQLite {kind} `{name}` does not match the exact schema"
             )));

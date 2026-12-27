@@ -4853,17 +4853,79 @@ async fn closed_45_turn_session_store_root_stays_under_80_kib_budget() {
 }
 
 #[test]
-fn schema_71_has_18_total_sqlite_columns() {
+fn fresh_schema_has_five_tables_eighteen_columns_and_a_separate_session_key() {
     let root = private_tempdir();
     drop(SqliteStore::initialize(root.path()).unwrap());
     let db = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
-    let total_columns: i64 = db
+    let shape: (u32, u32, bool) = db
         .query_row(
-            "SELECT SUM(ncol) FROM pragma_table_list
+            "SELECT COUNT(*), SUM(ncol), MAX(wr) FILTER (WHERE name='sessions')
+             FROM pragma_table_list
              WHERE type IN ('table', 'virtual') AND name NOT LIKE 'sqlite_%'",
             [],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .unwrap();
-    assert_eq!(total_columns, 18);
+    assert_eq!(shape, (5, 18, false));
+}
+
+#[tokio::test]
+#[cfg(any(unix, windows))]
+async fn schema_admits_only_the_exact_without_rowid_variant_and_preserves_it() {
+    for suffix in [",WITHOUT ROWID", ", WITHOUT ROWID"] {
+        let root = private_tempdir();
+        drop(SqliteStore::initialize(root.path()).unwrap());
+        let path = root.path().join("sessions.sqlite3");
+        let db = Connection::open(&path).unwrap();
+        let sessions = |db: &Connection| {
+            db.query_row(
+                "SELECT sql FROM sqlite_schema WHERE name='sessions'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap()
+        };
+        let declaration = format!("{}{suffix}", sessions(&db));
+        db.execute_batch("DROP TABLE sessions").unwrap();
+        db.execute_batch(&declaration).unwrap();
+        for (_, sql) in EXPECTED_INDEXES
+            .iter()
+            .filter(|(_, sql)| sql.contains(" ON sessions("))
+        {
+            db.execute_batch(sql).unwrap();
+        }
+        drop(db);
+        if suffix != ",WITHOUT ROWID" {
+            let before = std::fs::read(&path).unwrap();
+            assert!(matches!(
+                SqliteStore::open(root.path()),
+                Err(StoreError::Corrupt(_))
+            ));
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+            continue;
+        }
+        let header = test_header("layout");
+        let fact = test_fact(1);
+        let store = SqliteStore::open(root.path()).unwrap();
+        store
+            .append(AppendBatch {
+                session_id: header.session_id().clone(),
+                expected_seq: 0,
+                header: Some(header.clone()),
+                facts: vec![fact.clone().into()],
+            })
+            .await
+            .unwrap();
+        drop(store);
+        SqliteStore::verify(root.path()).unwrap();
+        let store = SqliteStore::open(root.path()).unwrap();
+        let page = store
+            .read_facts(header.session_id(), 0, 1, MAXIMUM_SESSION_FACT_BYTES)
+            .await
+            .unwrap();
+        assert_eq!(page.facts, [fact]);
+        drop(store);
+        let db = Connection::open(&path).unwrap();
+        assert_eq!(sessions(&db), declaration);
+    }
 }

@@ -571,6 +571,13 @@ mod tests {
     use super::*;
     use crate::catalog_records::SessionCatalogMeta;
     use rusqlite::params;
+
+    fn activity_catalog() -> Connection {
+        let mut db = Connection::open_in_memory().unwrap();
+        crate::initialize_or_validate_schema(&mut db, true).unwrap();
+        db
+    }
+
     #[test]
     fn activity_metadata_borrows_plain_strings_and_decodes_escaped_values() {
         let meta = ActivityMeta::decode(Some(r#"{"t":"讨论","wd":"C:\\work","ck":{"gen":1,"fp":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","seq":1,"enc":1}}"#)).unwrap();
@@ -639,13 +646,7 @@ mod tests {
 
     #[test]
     fn coordinate_selection_and_edited_domains_respect_the_location_boundary() {
-        let connection = Connection::open_in_memory().unwrap();
-        for (_, sql) in crate::EXPECTED_TABLES
-            .iter()
-            .chain(&crate::EXPECTED_INDEXES)
-        {
-            connection.execute_batch(sql).unwrap();
-        }
+        let connection = activity_catalog();
         let remote = ExecutionLocation::Ssh {
             target: ExecutionTargetId::parse("a".repeat(32)).unwrap(),
         };
@@ -744,13 +745,7 @@ mod tests {
 
     #[test]
     fn activity_and_membership_queries_exclude_subagents_while_created_includes_them() {
-        let connection = Connection::open_in_memory().unwrap();
-        for (_, sql) in crate::EXPECTED_TABLES
-            .iter()
-            .chain(&crate::EXPECTED_INDEXES)
-        {
-            connection.execute_batch(sql).unwrap();
-        }
+        let connection = activity_catalog();
         let local = ExecutionCoordinates::new(ExecutionLocation::Local, "/workspace").unwrap();
         let key = coordinates_key(&local).unwrap();
         for (id, ts) in [("root", 10_i64), ("child", 20_i64)] {
@@ -825,8 +820,7 @@ mod tests {
 
     #[test]
     fn maximum_location_union_preserves_all_rows_across_continuation_pages() {
-        let connection = Connection::open_in_memory().unwrap();
-        connection.execute_batch("CREATE TABLE store_records(record_key TEXT PRIMARY KEY NOT NULL, payload TEXT NOT NULL) STRICT, WITHOUT ROWID; CREATE TABLE sessions(session_id TEXT PRIMARY KEY NOT NULL, coordinates_key TEXT NOT NULL, created_at_ms INTEGER NOT NULL, last_activity_ms INTEGER NOT NULL, header_json TEXT NOT NULL, meta_json TEXT NOT NULL, log_blob BLOB NOT NULL DEFAULT X'') STRICT, WITHOUT ROWID;").unwrap();
+        let connection = activity_catalog();
         let mut locations = std::collections::BTreeSet::from([
             rsi_agent_session_protocol::ExecutionLocation::Local,
         ]);
@@ -898,18 +892,7 @@ mod tests {
     }
     #[test]
     fn selected_location_pages_bound_physical_sort_work_before_merging() {
-        let mut connection = Connection::open_in_memory().unwrap();
-        connection.execute_batch("CREATE TABLE store_records(record_key TEXT PRIMARY KEY NOT NULL, payload TEXT NOT NULL) STRICT, WITHOUT ROWID; CREATE TABLE sessions(session_id TEXT PRIMARY KEY NOT NULL, coordinates_key TEXT NOT NULL, created_at_ms INTEGER NOT NULL, last_activity_ms INTEGER NOT NULL, header_json TEXT NOT NULL, meta_json TEXT NOT NULL, log_blob BLOB NOT NULL DEFAULT X'') STRICT, WITHOUT ROWID;").unwrap();
-        for (name, sql) in crate::EXPECTED_INDEXES {
-            if matches!(
-                name,
-                "sessions_by_location_activity"
-                    | "sessions_by_location_created"
-                    | "sessions_by_coordinates_activity"
-            ) {
-                connection.execute_batch(sql).unwrap();
-            }
-        }
+        let mut connection = activity_catalog();
         let locations = [
             rsi_agent_session_protocol::ExecutionLocation::Local,
             rsi_agent_session_protocol::ExecutionLocation::Ssh {

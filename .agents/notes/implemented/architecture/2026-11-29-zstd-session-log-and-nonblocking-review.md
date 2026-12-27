@@ -49,6 +49,14 @@ Advance the Agent Store to schema 64 with a hybrid layout inside
    reference/purge tombstones and CAS metadata, eliminating per-fact/per-control
    SQLite B-tree tables and empty root-page bloat.
 
+New catalogs keep the Session key in a separate SQLite primary index.
+In a `WITHOUT ROWID` table SQLite compares index cells that include the
+compressed tail. A key lookup can traverse every overflow page of several
+unrelated Sessions, including the separators in internal B-tree nodes.
+A rowid table keeps those separators small. Both physical layouts implement
+the same logical schema. A Store opens each layout in place and keeps its
+one reader and writer path.
+
 The WAL checkpoint covers each committed inline tail. Closing preserves those
 tails so that shutdown work follows pending writes and retirements. Recompressing
 all tails on exit would read every Session index, sync potentially thousands of
@@ -91,6 +99,13 @@ connections reuse sockets safely.
 
 ## Alternatives considered
 
+Larger pages reduce the number of reads per overflow chain while still
+copying the payload and increasing the size of sparse tables. Mapping the
+database can avoid reads from the main file. Key comparisons still walk
+the chains, and the mapping leaves WAL reads unchanged. Explicitly
+splitting the tail into another table would add a join and a second owner
+for the Session row.
+
 Compressing rows below 256 bytes inside the existing 23-table `1 KiB`-page
 SQLite layout recovered less than 10% of the storage gap in offline testing
 because B-tree leaf, index and per-frame header overhead dominated. Skipping
@@ -100,6 +115,11 @@ turn-start capture awaited at `first_tool` preserves exact before-tool state
 with zero pre-model latency on chat turns.
 
 ## Consequences
+
+The compact primary index costs one root page and a key and rowid per
+Session. With 1,500 representative short Sessions on 512-byte pages the
+catalog grew by 47 KiB. On bundled SQLite, 384 mixed-key existence probes
+then needed four reads after warmup, down from 53,512.
 
 Single-session persisted bytes on a 45-turn workload drop from ~710 KB (+430 KB
 browser IndexedDB) to <= 80 KB (`<=` DeepSeek Harness's ~93 KB), per-turn disk
