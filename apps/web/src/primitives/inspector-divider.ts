@@ -2,11 +2,13 @@ import {
   DOCK_SPLIT_MAX_FRACTION,
   DOCK_SPLIT_MIN_FRACTION,
   clampWidth,
+  clampFloatRect,
+  type DockFloatRect,
 } from "../kernel/dockkit.ts";
 
 type Move = (event: PointerEvent, final: boolean) => void;
 
-type BindDrag = (handle: HTMLElement, start: (event: PointerEvent) => Move) => void;
+type BindDrag = (handle: HTMLElement, start: (event: PointerEvent, signal: AbortSignal) => Move) => void;
 
 export function createPanelDrag(doc: Document, gesture?: {beginGesture(): void; endGesture(): void}) {
   const view = doc.defaultView!;
@@ -15,7 +17,9 @@ export function createPanelDrag(doc: Document, gesture?: {beginGesture(): void; 
     handle.addEventListener("pointerdown", event => {
       if (stop || !event.isPrimary || event.button !== 0) return;
       const {pointerId} = event;
-      const move = start(event);
+      const listeners = new AbortController();
+      const {signal} = listeners;
+      const move = start(event, signal);
       gesture?.beginGesture();
       handle.setPointerCapture(pointerId);
 
@@ -23,8 +27,6 @@ export function createPanelDrag(doc: Document, gesture?: {beginGesture(): void; 
       const shield = doc.createElement("div");
       shield.className = "rsi-inspector-drag";
       doc.body.append(shield);
-      const listeners = new AbortController();
-      const {signal} = listeners;
       const finish = () => {
         stop = undefined;
         listeners.abort();
@@ -48,6 +50,62 @@ export function createPanelDrag(doc: Document, gesture?: {beginGesture(): void; 
     });
   };
   return {bind, cancel: () => stop?.()};
+}
+
+const floatReach = 120;
+function resistance(distance: number) {
+  return distance * floatReach / (floatReach + Math.abs(distance));
+}
+
+function unresisted(distance: number) {
+  const shown = Math.min(Math.abs(distance), floatReach * 0.99);
+  return Math.sign(distance) * floatReach * shown / (floatReach - shown);
+}
+
+export function bindFloatGrip(grip:HTMLElement, panel:HTMLElement, bind:BindDrag,
+  position:()=>DockFloatRect, commit:(rect:DockFloatRect)=>void) {
+  const view = grip.ownerDocument.defaultView!;
+  let returning: Animation | undefined;
+  bind(grip, (start, signal) => {
+    const rect = position();
+    let left = rect.x - start.clientX;
+    let top = rect.y - start.clientY;
+    if (returning) {
+      const drawn = panel.getBoundingClientRect();
+      const legal = clampFloatRect(drawn, view.innerWidth, view.innerHeight);
+      // Continue the same resistance curve without compressing the offset twice.
+      left = legal.x + unresisted(drawn.x - legal.x) - start.clientX;
+      top = legal.y + unresisted(drawn.y - legal.y) - start.clientY;
+      panel.style.translate = `${drawn.x - rect.x}px ${drawn.y - rect.y}px`;
+      returning.onfinish = null;
+      returning.cancel();
+      returning = undefined;
+    }
+    panel.dataset.dockMotion = "";
+    signal.addEventListener("abort", () => {
+      panel.style.translate = "";
+      if (!returning) delete panel.dataset.dockMotion;
+    });
+    return (event, final) => {
+      const x = Math.round(left + event.clientX);
+      const y = Math.round(top + event.clientY);
+      const target = clampFloatRect({...rect,x,y}, view.innerWidth, view.innerHeight);
+      const dx = resistance(x - target.x);
+      const dy = resistance(y - target.y);
+      if (!final) {
+        panel.style.translate = `${target.x + dx - rect.x}px ${target.y + dy - rect.y}px`;
+        return;
+      }
+      commit(target);
+      if ((!dx && !dy) || view.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+      returning = panel.animate([{translate:`${dx}px ${dy}px`},{translate:"0px 0px"}],
+        {duration:320, easing:"cubic-bezier(.28,.23,.16,1.22)"});
+      returning.onfinish = () => {
+        returning = undefined;
+        delete panel.dataset.dockMotion;
+      };
+    };
+  });
 }
 
 function separator(inspector: HTMLElement, className: string, minimum: number) {

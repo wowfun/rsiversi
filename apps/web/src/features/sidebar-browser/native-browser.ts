@@ -34,8 +34,9 @@ export function nativeBrowser(
       if (!stopped || action.kind === "close") await bridge.invoke({kind:"browser", tab, action});
     }).catch(() => { if (!stopped) failed(); });
   }
+  const covered = () => doc.querySelector("dialog[open], :popover-open, [data-dock-motion]");
   function bounds() {
-    if (!viewport.isConnected || doc.querySelector("dialog[open], :popover-open")) return null;
+    if (!viewport.isConnected || covered()) return null;
     const rect = viewport.getBoundingClientRect();
     const dpr = win.devicePixelRatio;
     const x = Math.ceil(Math.max(0, rect.left) * dpr);
@@ -57,8 +58,10 @@ export function nativeBrowser(
   }
   const size = new ResizeObserver(layout);
   const position = new IntersectionObserver(layout);
-  const dialog = new MutationObserver(layout);
-  const visible = () => last && viewport.isConnected && viewport.getClientRects().length && !doc.querySelector("dialog[open], :popover-open");
+  const placement = new MutationObserver(records => {
+    if (last || !records.every(({attributeName}) => attributeName === "style")) layout();
+  });
+  const visible = () => last && viewport.isConnected && viewport.getClientRects().length && !covered();
   const popup = (event:Event) => {
     const detail = (event as CustomEvent<{tab:number,url:string}>).detail;
     if (detail?.tab !== tab || !openTab || !visible() || typeof detail.url !== "string") return;
@@ -88,7 +91,9 @@ export function nativeBrowser(
         viewport.dataset.sidebarBrowserFrame = "native";
         size.observe(viewport);
         position.observe(viewport);
-        dialog.observe(doc.body, {attributes:true, attributeFilter:["open"], subtree:true});
+        placement.observe(doc.body, {attributes:true, attributeFilter:["open","data-dock-motion"], subtree:true});
+        const panel = viewport.closest(".rsi-dock-host");
+        if (panel) placement.observe(panel, {attributes:true,attributeFilter:["style"]});
         doc.addEventListener("toggle", layout, true);
         win.addEventListener("resize", layout);
         win.addEventListener("rsi-browser", update);
@@ -105,7 +110,7 @@ export function nativeBrowser(
       stopped = true;
       size.disconnect();
       position.disconnect();
-      dialog.disconnect();
+      placement.disconnect();
       doc.removeEventListener("toggle", layout, true);
       win.removeEventListener("resize", layout);
       win.removeEventListener("rsi-browser", update);

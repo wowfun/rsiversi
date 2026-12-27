@@ -112,6 +112,24 @@ def verify_layout(script, click, chord, until, screenshot, report):
     assert abs(moved['x'] - before['x'] + 40) <= 2 and abs(moved['y'] - before['y'] - 35) <= 2, (before, moved)
     floating_rows = rows()
     screenshot('terminal-floating.png')
+    edge = script("""
+        const panel = document.querySelector('.rsi-dock-host.is-floating');
+        window.edgeDrag = 0;
+        const sample = e => {
+            if (e.isTrusted && e.buttons)
+                window.edgeDrag = Math.max(window.edgeDrag, panel.getBoundingClientRect().x);
+        };
+        window.addEventListener('pointermove', sample);
+        window.addEventListener('pointerup', () => window.removeEventListener('pointermove', sample), {once:true});
+        return innerWidth - panel.offsetWidth - 8;
+    """)
+    drag(x - 40, y + 35, 320, 0)
+    maximum = until(lambda: script("""
+        return !document.querySelector('.is-floating[data-dock-motion]') && window.edgeDrag;
+    """))
+    settled = bounds()['x']
+    assert edge < maximum < edge + 120 and abs(settled - edge) <= 1, (edge, maximum, settled)
+    screenshot('terminal-edge.png')
     click('[data-dock-action="dock"]')
     click('[data-dock-action="fullscreen"]')
     full = bounds()
@@ -123,5 +141,6 @@ def verify_layout(script, click, chord, until, screenshot, report):
     assert script("return document.querySelector('.rsi-terminal-authority').textContent") == 'You have control'
     (report / 'dock.json').write_text(json.dumps({
         'before': before, 'moved': moved, 'fullscreen': full, 'splitPercent': 55,
+        'edge': {'maximum': maximum, 'settled': settled},
         'trusted': True, 'sameScreen': True, 'floatingRows': floating_rows, 'fullscreenRows': full_rows,
     }, indent=2))
