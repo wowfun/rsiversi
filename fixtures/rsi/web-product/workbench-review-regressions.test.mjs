@@ -18043,7 +18043,7 @@ async function checkToolApproval(page, locale) {
   const card = page.locator('[data-approval-id="prepared"]');
   const command = 'echo "<b>文件</b>"\nprintf \'%s\' "$name"';
   const extra = {timeout_ms:30000, run_in_background:true};
-  await publish("c".repeat(64), "bash", {command, ...extra});
+  await publish("c".repeat(64), "bash", {command, foreground_wait_ms:0, hard_execution_limit_ms:1732, ...extra});
   const blocks = card.locator("pre");
   assert.equal(await card.locator("[data-terminal] .rsi-terminal-command").textContent(),command);
   assert.equal(await card.locator("[data-terminal] [data-terminal-state-label]").count(),0);
@@ -18051,10 +18051,25 @@ async function checkToolApproval(page, locale) {
   if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'approval-shell-'+locale+'.png')});
   assert.equal(await card.locator("b").count(), 0);
   assert.deepEqual(JSON.parse(await blocks.nth(1).textContent()), extra);
-  assert.equal(await card.locator("dt").nth(-2).textContent(), locale === "en" ? "Command" : "命令");
-  await publish("d".repeat(64), "pwsh", {command});
+  await card.locator(".rsi-approval-details").press("End");
+  await page.waitForFunction(() => {
+    const details = document.querySelector('[data-approval-id="prepared"] .rsi-approval-details');
+    return details.lastElementChild.getBoundingClientRect().bottom <= details.getBoundingClientRect().bottom + 1;
+  });
+  assert.deepEqual((await card.locator("dt").allTextContents()).slice(-4,-1),locale === "en"
+    ? ["Command","Foreground wait","Execution limit"] : ["命令","前台等待时间","执行时限"]);
+  assert.deepEqual((await card.locator("dd").allTextContents()).slice(-3,-1),
+    locale === "en" ? ["0s","1732ms"] : ["0 秒","1732 毫秒"]);
+  const resolved = {command,foreground_wait_ms:120000,hard_execution_limit_ms:null};
+  await publish("d".repeat(64), "pwsh", resolved);
   assert.deepEqual(await blocks.allTextContents(), [command]);
   assert.equal(await card.locator(".rsi-approval-warning").count(),0);
+  assert.deepEqual((await card.locator("dd").allTextContents()).slice(-2),
+    locale === "en" ? ["120s","Until exit or cancellation"] : ["120 秒","直到命令退出或被取消"]);
+  if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'approval-limits-'+locale+'.png')});
+  const malformed = {foreground_wait_ms:null,hard_execution_limit_ms:"120000"};
+  await publish("1".repeat(64),"bash",{command,...malformed});
+  assert.deepEqual(JSON.parse(await blocks.nth(1).textContent()),malformed);
   const patch = "*** Begin Patch\n*** Update File: readme.md\n@@\n-old\n+<b>new</b>\n*** End Patch\n";
   await publish("f".repeat(64),"apply_patch",{patch});
   assert.equal(await blocks.textContent(),patch);
@@ -18064,8 +18079,8 @@ async function checkToolApproval(page, locale) {
   const [options,...strings] = await blocks.allTextContents();
   assert.deepEqual(JSON.parse(options),{file_path:"readme.md",replace_all:true});
   assert.deepEqual(strings,["one\n","two\n"]);
-  await publish("e".repeat(64), "custom", {command});
-  assert.deepEqual(JSON.parse(await blocks.textContent()), {command});
+  await publish("e".repeat(64), "custom", resolved);
+  assert.deepEqual(JSON.parse(await blocks.textContent()), resolved);
   await publish("a".repeat(64));
   const deny = card.getByRole("button", {name:locale === "en" ? "Deny" : "拒绝"});
   const allow = card.getByRole("button", {name:locale === "en" ? "Allow once" : "仅允许此次执行"});

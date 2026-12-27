@@ -1213,7 +1213,10 @@ the requested action and reason. Where the Host supplies a prepared review,
 the operator can inspect its arguments, working directory, requested sandbox
 and supplied execution location before deciding. For Bash and PowerShell
 the prepared command appears in a terminal block with its literal line breaks
-and quotes intact. Additional arguments stay visible alongside the command.
+and quotes intact. Separate the foreground wait from the execution limit.
+Use whole seconds when exact and milliseconds otherwise. An unset limit
+allows the command to run until exit or cancellation. Keep every additional
+argument or unrecognized timing value visible as literal JSON.
 Patch previews distinguish removals and additions. Replacement previews
 show the two supplied strings in order, with no read of the working tree.
 Show any remaining tool arguments as JSON. For requests with full access,

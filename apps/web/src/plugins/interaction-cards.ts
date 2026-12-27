@@ -69,11 +69,25 @@ function approvalCard(doc: Document, controller: WorkbenchController | SessionVi
     function extra(options: object) {
       if (Object.keys(options).length) literal("approval.arguments",JSON.stringify(options,null,2));
     }
+    function shellTime(options: Record<string, unknown>, key: string, label: string) {
+      const ms = options[key];
+      if (key === "hard_execution_limit_ms" && ms === null) {
+        row(label).dataset.label = "approval.untilExit";
+      } else if (typeof ms === "number" && Number.isSafeInteger(ms) && ms >= 0) {
+        const seconds = ms % 1000 === 0;
+        const unit = doc.createElement("span");
+        unit.dataset.label = seconds ? "duration.s" : "duration.ms";
+        row(label).append(String(seconds ? ms / 1000 : ms),unit);
+      } else return;
+      delete options[key];
+    }
     const args = review.arguments;
     if ((tool === "bash" || tool === "pwsh") && args && typeof args === "object" &&
         "command" in args && typeof args.command === "string") {
       const {command,...options} = args;
       code("approval.command",createTerminalPreview(doc,command));
+      shellTime(options,"foreground_wait_ms","approval.foregroundWait");
+      shellTime(options,"hard_execution_limit_ms","approval.executionLimit");
       extra(options);
     } else if (tool === "apply_patch" && args && typeof args === "object" &&
         "patch" in args && typeof args.patch === "string") {
