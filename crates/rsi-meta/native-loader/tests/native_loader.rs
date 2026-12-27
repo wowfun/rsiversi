@@ -24,7 +24,7 @@ fn native_fixture() -> &'static PathBuf {
         let loader = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let root = loader.join("../../..");
         let manifest = root.join("fixtures/rsi-meta/echo-bidi/Cargo.toml");
-        let target = root.join("target/native-fixture-test");
+        let target = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("native-fixture-test");
         let release = !cfg!(debug_assertions);
         let status = std::process::Command::new(env!("CARGO"))
             .args(["build", "--locked", "--manifest-path"])

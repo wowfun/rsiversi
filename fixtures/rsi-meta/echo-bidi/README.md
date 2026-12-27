@@ -1,7 +1,9 @@
 # rsi-meta-fixture-echo-bidi
 
 `rsi-meta-fixture-echo-bidi` is the native ABI v3 provider intended for Loader
-integration. It exports only ABI v3 through the safe Rust SDK. Each preparation
+integration. Host and Loader tests build the library in
+`CARGO_TARGET_TMPDIR/native-fixture-test`, under the selected Cargo target.
+It exports only ABI v3 through the safe Rust SDK. Each preparation
 declares the actual `upstream` injection and a conservative retained-byte charge
 for its prepared state. Activation opens the Runtime-installed
 effect transaction, defers cleanup, dynamically provides the `echo` port, and

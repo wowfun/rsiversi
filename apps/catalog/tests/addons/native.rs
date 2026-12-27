@@ -3,7 +3,8 @@ use rsi_meta_native_loader::{CatalogOptions, NativeCatalog};
 
 fn artifact() -> std::path::PathBuf {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let target = root.join("target/native-addon-fixture-test");
+    let target =
+        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("native-addon-fixture-test");
     assert!(
         std::process::Command::new(env!("CARGO"))
             .env("CARGO_BUILD_JOBS", "2")

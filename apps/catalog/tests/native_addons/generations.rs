@@ -11,7 +11,8 @@ pub(super) fn artifacts(destination: &Path) -> [std::path::PathBuf; 2] {
     static BUILD: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _build = BUILD.lock().unwrap();
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let target = root.join("target/native-addon-manager-fixture-test");
+    let target =
+        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("native-addon-manager-fixture-test");
     let mut copies = Vec::new();
     for variant in ["a", "b"] {
         let mut command = std::process::Command::new(env!("CARGO"));

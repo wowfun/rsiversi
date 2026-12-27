@@ -34,8 +34,8 @@ async fn managed_sdk_build_publishes_bytes_that_the_independent_loader_admits_ex
         ),
         (
             "CARGO_TARGET_DIR".into(),
-            repository
-                .join("target/native-addon-build-fixture-test")
+            std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+                .join("native-addon-build-fixture-test")
                 .into_os_string(),
         ),
         (

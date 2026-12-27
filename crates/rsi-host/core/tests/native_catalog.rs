@@ -78,7 +78,7 @@ impl PluginFactory for Consumer {
 #[tokio::test]
 async fn native_catalog_factory_runs_through_frozen_host_and_releases_after_last_owner() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
-    let target = root.join("target/native-fixture-test");
+    let target = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("native-fixture-test");
     let status = std::process::Command::new(env!("CARGO"))
         .args(["build", "--locked", "--manifest-path"])
         .arg(root.join("fixtures/rsi-meta/echo-bidi/Cargo.toml"))

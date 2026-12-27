@@ -47,7 +47,7 @@ async fn generated_external_locked_workspace_loads_describes_and_executes() {
         );
     }
     let lock = std::fs::read(project.join("Cargo.lock")).unwrap();
-    let target = repository.join("target/addon-scaffold-test");
+    let target = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("addon-scaffold-test");
     assert!(
         std::process::Command::new(env!("CARGO"))
             .current_dir(&project)

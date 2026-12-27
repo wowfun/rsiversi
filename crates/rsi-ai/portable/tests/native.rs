@@ -13,7 +13,8 @@ use tokio_util::sync::CancellationToken;
 #[allow(clippy::too_many_lines)] // One real Loader lifetime, from artifact load through final resource release.
 async fn real_native_language_image_and_withdrawal_use_normal_routers_and_release_loader() {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
-    let target = root.join("target/native-addon-fixture-test");
+    let target =
+        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("native-addon-fixture-test");
     assert!(
         std::process::Command::new(env!("CARGO"))
             .args(["build", "--locked", "--manifest-path"])

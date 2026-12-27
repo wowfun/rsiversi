@@ -427,7 +427,8 @@ async fn portable_cancellation_fences_pre_cancelled_calls_and_settles_active_cal
 async fn real_native_tool_describe_execute_and_confine_use_the_same_catalog_bridge() {
     use rsi_meta_native_loader::{CatalogOptions, NativeCatalog};
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
-    let target = root.join("target/native-addon-fixture-test");
+    let target =
+        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("native-addon-fixture-test");
     let status = std::process::Command::new(env!("CARGO"))
         .args(["build", "--locked", "--manifest-path"])
         .arg(root.join("fixtures/rsi/native-addon/Cargo.toml"))

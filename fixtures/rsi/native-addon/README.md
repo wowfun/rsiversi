@@ -17,9 +17,10 @@ process; Confine proves use of the invocation's pinned host planner, not process
 enforcement on a real operating system.
 
 Run manifest-scoped build, test and strict Clippy with its own lockfile. The
-native Tool integration test builds this manifest automatically into
-`target/native-addon-fixture-test`. Tests only establish the platform actually
-executed; no loader teardown failure or live-provider behavior is implied.
+native Tool, AI and catalog tests share the default build under
+`CARGO_TARGET_TMPDIR/native-addon-fixture-test`. Tests that replace artifacts
+or use a restricted toolchain environment use separate directories under
+the same Cargo test root. Results cover the host platform exercised.
 
 The product managed-build test deliberately runs this fixture's compiler offline
 with a restricted toolchain environment. Before running that target in a clean
