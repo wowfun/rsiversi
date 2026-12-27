@@ -127,7 +127,7 @@ impl Changes {
         path: String,
     ) -> Result<Reply> {
         let files = changes.map_or(&[][..], |changes| changes.files.as_slice());
-        let patch = changes.and_then(|changes| {
+        let selected = changes.and_then(|changes| {
             files
                 .binary_search_by(|file| file.path.cmp(&path))
                 .ok()
@@ -137,7 +137,7 @@ impl Changes {
             turn,
             path,
             files: rsi_workspace_review_api::changed_file_page(files)?.to_vec(),
-            text: patch.map(|s| s[..s.floor_char_boundary(65_536)].to_owned()),
+            text: selected.map(|s| s[..s.floor_char_boundary(65_536)].to_owned()),
         })
     }
 
