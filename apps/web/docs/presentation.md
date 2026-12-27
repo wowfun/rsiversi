@@ -367,8 +367,12 @@ Web keeps a 56-pixel rail when collapsed and uses a drawer below 768 pixels.
 Collapsing or expanding the sidebar on a user toggle runs a two-phase 150ms +
 150ms transition (`data-animating`): expanded content freezes width and fades
 before switching to the 56px rail (or 0px when the Desktop window bar owns the
-toggle) and sliding rail controls into place (`prefers-reduced-motion: reduce`
-settles immediately). A 24px bottom scroll-fade gradient masks overflowing rows
+toggle) and sliding rail controls into place. The footer fades in without
+horizontal movement. Apply these effects to the New Session slot's rendered
+content as well. Expanding restores the wide controls immediately and fades
+them in. Rapid reversals retain the final choice, toggle focus, and expanded
+state for assistive technology.
+Viewport changes and `prefers-reduced-motion: reduce` settle immediately. A 24px bottom scroll-fade gradient masks overflowing rows
 above the footer, and `.quiet-scrollbars` tracks pointer box geometry so hover
 scrollbars remain visible during layout shifts.
 On Linux and Windows Desktop the window menu owns the toggle, so a collapsed

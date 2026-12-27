@@ -2271,13 +2271,26 @@ export function mountWorkbenchApp(
   }
 
   let railSlideTimer: ReturnType<typeof setTimeout> | undefined;
+  function finishNavigation() {
+    clearTimeout(railSlideTimer);
+    const fading = leftAside.dataset.animating === "fade";
+    delete leftAside.dataset.animating;
+    if (fading) renderLeftSidebar();
+  }
+  function showRail() {
+    leftAside.dataset.animating = "rail";
+    renderLeftSidebar();
+    railSlideTimer = setTimeout(finishNavigation, 150);
+  }
   function toggleNavigation() {
     const layout = dock.store.getSnapshot();
+    clearTimeout(railSlideTimer);
     if (layout.sidebarMode !== "drawer" && !doc.defaultView?.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) {
-      clearTimeout(railSlideTimer);
-      leftAside.dataset.animating = layout.leftOpen ? "collapse" : "expand";
-      railSlideTimer = setTimeout(() => { delete leftAside.dataset.animating; }, 300);
-    }
+      leftAside.dataset.animating = layout.leftOpen ? "fade" : "expand";
+      railSlideTimer = layout.leftOpen && !desktopMenu
+        ? setTimeout(showRail, 150)
+        : setTimeout(finishNavigation, 300);
+    } else delete leftAside.dataset.animating;
     dock.toggleLeft();
     focusNavigation();
   }
@@ -2409,6 +2422,20 @@ export function mountWorkbenchApp(
     const dockState = dock.store.getSnapshot();
     (desktopMenu?.navigation ?? headerNavigation)?.setAttribute("aria-expanded", String(dockState.leftOpen));
     const drawer = dockState.sidebarMode === "drawer";
+    const phase = leftAside.dataset.animating;
+    if (phase && (drawer || (phase === "expand") !== dockState.leftOpen)) {
+      clearTimeout(railSlideTimer);
+      delete leftAside.dataset.animating;
+    }
+    sidebarToggle?.setAttribute("aria-expanded", String(dockState.leftOpen));
+    if (leftAside.dataset.animating === "fade") {
+      clearHistorySearch();
+      if (desktopMenu) {
+        leftAside.inert = true;
+        placeHeaderSessionButton();
+      }
+      return;
+    }
     const reuseDrawer = drawer && leftAside.classList.contains("is-drawer");
     if (desktopMenu) desktopMenu.navigation.hidden = drawer && dockState.leftOpen;
     const rail = !desktopMenu && !drawer && !dockState.leftOpen;
@@ -6461,6 +6488,7 @@ export function mountWorkbenchApp(
     });
     const onResize = () => {
       const previous = dock.store.getSnapshot();
+      if (leftAside.dataset.animating) finishNavigation();
       dock.syncViewportWidth(window.innerWidth, window.innerHeight);
       if (dock.store.getSnapshot() === previous) syncColumns();
       if (!rightAside.hidden) revealSelectedTab();

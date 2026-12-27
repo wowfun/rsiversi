@@ -2694,7 +2694,11 @@ Object.assign(window.__E2E__, {
     await page.setViewportSize({ width: 768, height: 844 });
     await left.waitFor({ state: 'visible' });
     assert.equal((await left.boundingBox()).width, 56);
-    await left.locator('[data-action="toggle-navigation"]').click();
+    const toggleRail = async () => {
+      await left.locator('[data-action="toggle-navigation"]').click();
+      await waitForNavigation(page);
+    };
+    await toggleRail();
     assert.equal((await left.boundingBox()).width, 280);
     const reconnect = await page.evaluate(() => {
       const {controller, wsA} = window.__E2E__;
@@ -2806,7 +2810,7 @@ Object.assign(window.__E2E__, {
     }), 'the new-session icon and label should be centered');
     await newSessionButton.hover();
     assert.equal(await newSessionButton.locator('kbd:visible').textContent(), 'Ctrl + Alt + N');
-    await left.locator('[data-action="toggle-navigation"]').click();
+    await toggleRail();
     assert.equal((await left.boundingBox()).width, 56);
     assert.equal(await newSessionButton.getAttribute('aria-label'), newSessionName);
     assert.equal(await newSessionButton.getAttribute('title'), newSessionName);
@@ -18744,6 +18748,10 @@ async function checkCompactMacLayout(context, origin, locale) {
   }
 }
 
+function waitForNavigation(page) {
+  return page.waitForFunction(() => !document.querySelector("#rsi-navigation[data-animating]"));
+}
+
 async function checkDesktopMenus(context, origin, locale, platform) {
   const page = await context.newPage();
   const en = locale === 'en';
@@ -18782,6 +18790,7 @@ async function checkDesktopMenus(context, origin, locale, platform) {
     const editor = page.locator('[data-composer-input]');
     await page.setViewportSize({width:768,height:844});
     await toggle.click();
+    await waitForNavigation(page);
     for (const width of [768, 767, 520]) {
       await page.setViewportSize({width,height:844});
       await left.waitFor();
@@ -18830,6 +18839,7 @@ async function checkDesktopMenus(context, origin, locale, platform) {
     await page.setViewportSize({width:1100,height:844});
     await left.waitFor();
     await toggle.click();
+    await waitForNavigation(page);
     await page.evaluate(() => window.__E2E__.app.dock.toggleRight());
     const divider = page.locator('.rsi-inspector-divider');
     await divider.press('End');
@@ -19360,6 +19370,46 @@ async function checkSidebarWidth(browser,origin,locale,userAgent) {
     await divider.waitFor({timeout:3000});
     assert.equal(await width(),280);
     assert.equal(await divider.getAttribute("aria-valuenow"),"280");
+    const navigation = page.locator("#rsi-navigation");
+    const toggle = navigation.locator("[data-action=toggle-navigation]");
+    const closing = await navigation.evaluate(el => {
+      const wide = el.querySelector(".rsi-sidebar-scroll");
+      const button = el.querySelector("[data-action=toggle-navigation]");
+      button.focus();
+      const from = wide.offsetWidth;
+      button.click();
+      const transition = el.getAnimations().find(a => a.transitionProperty === "width");
+      const fading = el.querySelector("[data-action=new-session]").getAnimations().find(a => a.transitionProperty === "opacity");
+      return {retained:el.contains(wide), from, to:wide.offsetWidth, duration:transition?.effect.getTiming().duration,
+        fade:fading?.effect.getTiming().duration};
+    });
+    assert(closing.retained && closing.from > 240 && closing.from === closing.to, JSON.stringify(closing));
+    assert.equal(closing.duration,300);
+    assert.equal(closing.fade,150);
+    await waitForNavigation(page);
+    assert.equal(await width(),56);
+    assert.equal(await toggle.getAttribute("aria-expanded"),"false");
+    assert(await toggle.evaluate(el => el === document.activeElement));
+    await toggle.press("Enter");
+    await waitForNavigation(page);
+    assert.equal(await width(),280);
+    assert.equal(await toggle.getAttribute("aria-expanded"),"true");
+    assert(await toggle.evaluate(el => el === document.activeElement));
+    await navigation.evaluate(el => {
+      const click = () => el.querySelector("[data-action=toggle-navigation]").click();
+      click();
+      click();
+    });
+    await waitForNavigation(page);
+    assert.equal(await width(),280,"immediate reversal keeps the expanded content");
+    assert.equal(await toggle.getAttribute("aria-expanded"),"true");
+    await page.emulateMedia({reducedMotion:"reduce"});
+    for (const expected of [56,280]) {
+      await toggle.click();
+      assert.equal(await width(),expected);
+      assert.equal(await navigation.getAttribute("data-animating"), null);
+    }
+    await page.emulateMedia({reducedMotion:"no-preference"});
     const saved = () => page.evaluate(()=>localStorage.getItem("rsi.sidebar.width"));
     const changes = () => page.evaluate(()=>window.storageChanges);
     assert.deepEqual(await changes(),[]);
