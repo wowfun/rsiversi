@@ -2475,6 +2475,9 @@ and existing-provider cards, while custom route creation exposes Provider ID,
 API protocol and Base URL directly. Each model can inherit or declare image
 input via Text/Image checkboxes, and toggle ordered reasoning levels via a
 switch plus level/API-value rows and optional default. Text is always enabled.
+Model and connector switches show their state at rest. The 36×20px track
+and moving thumb remain distinct in forced colors. Touch targets measure
+at least 44×44px and stay inside their row.
 The API value for Off can be customized on routes with configurable wire values.
 A blank Off API value selects the protocol's disable instruction. A literal
 `off` remains a literal value across edits. DeepSeek shows the fixed mapping
@@ -2670,11 +2673,15 @@ artwork icon, title and an update dot or enabled switch only when supported) gro
 `Web search and fetch`, `Session titles`), `"connectors"` (with a `+` `Add MCP server` header
 action and configured server entries), and `"experimental"` (official
 enhancements, diagnostics, workspace plugins, and host profile). Filtering inside
-the left rail matches names, package IDs, and English setting keys locally without
+the left rail matches names, summaries, package IDs, and English setting keys locally without
 fetching Host data. The padded search label focuses the field. On touch devices
 the search label and the Add MCP server action each provide at least 44 × 44
-CSS pixels of hit area. Escape clears a nonempty filter and Enter opens the first
-match outside text composition. With no item selected, the right detail pane
+CSS pixels of hit area. While filtering, collapsed entries in an enabled group
+participate and disabled groups contribute no matches. Tab follows the displayed
+order. A keyboard-focused settings entry shows its summary below the name.
+Back restores focus to the originating row, or to search if the row was
+filtered out. Escape clears a nonempty filter and Enter opens the first visible matching
+entry outside text composition. With no item selected, the right detail pane
 (`padding: 44px 40px 40px`, inner `max-width: 960px`) displays a centered
 theme-adaptive inline SVG empty-state illustration and prompt; selecting an entry
 mounts `UnifiedPluginDetail` in the right pane (`48×48px` `R12` icon tile, `22px`
@@ -2685,9 +2692,10 @@ metadata/facts rail on wide containers) while keeping the left rail visible on
 desktop (`Back` sits quietly in the top margin on desktop and expands to a
 full-bleed top navigation bar below 768px to return to the rail list). Reselecting the
 current row focuses the detail heading without discarding edits. Host plugin status
-remains an on-demand disclosure without a native marker (tucked away while an
-item detail view is active); opening Plugins or a
-settings page does not query the Host inventory, and closing Plugins cancels any
+is an on-demand disclosure, visible without hover when no detail is selected.
+Below 768px the list and disclosure scroll together under the search field.
+The disclosure follows the last group without covering its actions. Opening
+Plugins or a settings page does not query the Host inventory. Closing Plugins cancels any
 in-flight inventory read and releases all tabs, shortcuts, disclosures, and
 retired callbacks.
 A configurable Host instance opens its own page with the observed status,
@@ -2790,7 +2798,10 @@ controls cannot submit a saved or discarded value.
 Official connectors open a service detail page with setup, sign-in and
 connection actions. Custom server rows show a real enable switch and open an
 HTTP or local stdio editor. The Host supplies each caller's available transports.
-A confirmation shows the actual executable, cwd and argv before a launch.
+Enabling a server from the list changes only its accepted enable setting.
+Keep the list switch focused and retain unsaved editor fields, including an
+unfinished new server. A confirmation shows the actual executable, cwd and
+argv before a launch, including when the editor is closed on a phone.
 Cancel restores the previous switch state and returns focus without saving.
 The owner can [scan known configurations](runtime.md#mcp-server-files), inspect
 candidates by source and import selected rows together. Review keeps conflicts,

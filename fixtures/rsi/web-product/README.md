@@ -133,6 +133,15 @@ itself negotiates the service connection.
   The MCP shortcut and Connectors must share the same server editor.
   Check the Installed search label and Add MCP server touch targets, then
   open the empty editor from the Connectors group on a phone.
+  Verify that disabled connectors do not suppress the empty-filter message.
+  The Host status disclosure must be visible and leave the bottom row
+  tappable. Tab and filter submission follow the visible list order.
+  Verify a readable summary on keyboard focus and focus restoration when
+  the selected entry is filtered out.
+  Check enable switches without hover and in forced colors. On desktop
+  and phone, cancel a command launch and verify focus and saved state.
+  Changing a saved HTTP server from the list must leave edited server fields
+  and a new server draft intact.
   Import synthetic Codex and Claude Code files there. Verify local review,
   retained choices across tab switches, cancellation, existing names, mutually exclusive selections, stale saves
   and the saved HTTP fields without triggering server discovery.
@@ -366,7 +375,8 @@ session paths in the [paired visual and operation checks](../parity-bench/README
     The fixture reads back explicit model overrides and an image-only
     deployment, then checks that deleting a model drops its overrides.
     It also covers custom named Responses and compatible Chat routes with
-    editable request paths, per-model image input, ordered reasoning levels
+    editable request paths, per-model image input, a keyboard-operated
+    reasoning switch that remains legible in forced colors, ordered reasoning levels
     with configurable Off API values (blank protocol disable versus literal
     `off`), DeepSeek's fixed protocol mapping, deployment retry policy modes
     (inherited, disabled and custom with exact codes and a regeneration notice), renaming and

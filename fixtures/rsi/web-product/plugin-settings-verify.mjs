@@ -283,9 +283,12 @@ async function exercise(locale) {
   await back();
   await erased(gone);
   assert.equal(await status(),'missing');
+  phase = locale + ' compact Connectors shortcut';
+  const inventory = page.locator('.rsi-plugin-status');
+  assert(await inventory.evaluate(el => el.checkVisibility({opacityProperty:true})));
+  const servers = await openConnectors(page);
   await page.setViewportSize(desktop);
   phase = locale + ' paired HTTP editor';
-  const servers = await openConnectors(page);
   const add = servers.locator('[data-action=add-mcp-server]');
   await add.waitFor();
   assert.equal((await serverSettings(page)).can_manage_stdio,false);
@@ -317,7 +320,30 @@ async function exercise(locale) {
   assert(requests > applied);
   await input('tool').check();
   await submit();
-  await waitUntil(async ()=>(await serverSettings(page)).servers[0].tools.includes('read_example'),'tool saved');
+  await servers.getByRole('status').filter({hasText:/Server settings applied|已应用服务器设置/}).waitFor();
+  assert((await serverSettings(page)).servers[0].tools.includes('read_example'));
+  phase = locale + ' Installed server switches preserve the editor draft';
+  const row = shortcuts.locator('[data-server="example"]');
+  const serverToggle = row.getByRole('switch');
+  const quickAdd = shortcuts.locator('[data-action=add-mcp-server]');
+  const target = await serverToggle.boundingBox();
+  const bounds = await row.boundingBox();
+  assert(target.width >= 44 && target.height >= 44 &&
+    target.y >= bounds.y && target.y + target.height <= bounds.y + bounds.height);
+  await input('url').fill(origin + '/unsaved');
+  await serverToggle.press('Space');
+  await waitUntil(async () => await serverToggle.getAttribute('aria-checked') === 'false', 'disabled from list');
+  assert(await serverToggle.evaluate(node => node === document.activeElement));
+  assert.equal(await input('url').inputValue(),origin + '/unsaved');
+  assert(!await input('enabled').isChecked());
+  assert.equal((await serverSettings(page)).servers[0].transport.url,origin + '/mcp');
+  await quickAdd.tap();
+  await input('id').fill('unsaved');
+  await serverToggle.tap();
+  await waitUntil(async () => await serverToggle.getAttribute('aria-checked') === 'true', 'enabled from list');
+  assert.equal(await input('id').inputValue(),'unsaved');
+  await row.getByRole('button').tap();
+  assert(await input('enabled').isChecked());
   await page.setViewportSize(phone);
   await capture('mcp-phone');
   await button(zh ? '移除':'Remove').click();
@@ -326,15 +352,21 @@ async function exercise(locale) {
   assert.deepEqual((await serverSettings(page)).servers,[]);
   phase = locale + ' Installed filter and Add MCP server';
   await servers.locator('.rsi-plugin-back').tap();
+  assert(await inventory.evaluate(el => el.checkVisibility({opacityProperty:true})));
   const search = shortcuts.getByRole('searchbox');
   const label = shortcuts.locator('label:has(input[type=search])');
-  const quickAdd = shortcuts.locator('[data-action=add-mcp-server]');
   for (const target of [label,quickAdd]) {
     const {width,height} = await target.boundingBox();
     assert(width >= 44 && height >= 44, 'The filter and Add MCP server need separate touch targets');
   }
   await label.tap({position:{x:10,y:3}});
   assert(await search.evaluate(el => el === document.activeElement));
+  await search.fill('connector');
+  await search.press('Enter');
+  await servers.getByRole('heading',{name:zh ? '飞书':'Feishu', exact:true}).waitFor();
+  await servers.locator('.rsi-plugin-back').tap();
+  assert(await shortcuts.locator('[data-aux-row=connector-feishu]').evaluate(el => el === document.activeElement));
+  await search.press('Escape');
   await quickAdd.tap();
   await input('id').waitFor();
   assert.equal(await input('id').inputValue(),'');

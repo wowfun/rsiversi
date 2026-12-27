@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { startService, waitUntil } from './service.mjs';
-import { connectWithLocalLaunch, protocols, rsiApi } from './workbench-browser.mjs';
+import { checkSettingsSwitch, connectWithLocalLaunch, protocols, rsiApi } from './workbench-browser.mjs';
 
 export async function openConnectors(page) {
   const panel = page.locator('[data-plugin-panel]');
@@ -45,7 +45,15 @@ export async function verifyManagedMcp(browser,paired,locale,origin,report,shots
     }));
     await connectWithLocalLaunch(page,service.launchUrl);
     await page.locator('[data-action=open-plugins]').click();
+    const rail = page.locator('.rsi-mine-rail');
+    const filter = rail.getByRole('searchbox');
+    await filter.fill('feishu');
+    assert.equal(await rail.getByRole('status').innerText(),
+      locale === 'en' ? 'No matching plugins found' : '未找到匹配的插件');
+    await filter.press('Escape');
     const detail = await openConnectors(page);
+    await rail.locator('[data-settings-page=translation]').press('Tab');
+    assert(await rail.locator('[data-action=add-mcp-server]').evaluate(el => el === document.activeElement));
     assert((await serverSettings(page)).can_manage_stdio);
     await detail.getByRole('button',{name:/^(Import servers|导入服务器)/}).click();
     const dialog = page.locator('[data-mcp-import]');
@@ -67,19 +75,24 @@ export async function verifyManagedMcp(browser,paired,locale,origin,report,shots
     assert(saved.servers.every(server=>!server.enabled && !server.tools.length));
     assert.deepEqual(saved.servers.map(server=>server.id).sort(),['command','docs']);
     assert(!/PRIVATE_TOKEN|fixture-secret|API_KEY/.test(JSON.stringify(saved)));
-    await page.setViewportSize({width:1280,height:850});
     const toggle = page.locator('[data-server="command"] [role=switch]');
-    await toggle.press('Space');
     const confirm = page.locator('.rsi-mcp-dialog');
-    await confirm.waitFor();
-    assert((await confirm.innerText()).includes(process.execPath));
-    assert(await confirm.getByRole('button').first().evaluate(button => button === document.activeElement));
-    await capture('mcp-stdio-confirm');
-    await page.keyboard.press('Escape');
-    await confirm.waitFor({state:'detached'});
-    assert.equal(await toggle.getAttribute('aria-checked'),'false');
+    await detail.locator('.rsi-plugin-back').click();
+    for (const compact of [true,false]) {
+      if (!compact) await page.setViewportSize({width:1280,height:850});
+      await checkSettingsSwitch(toggle);
+      await toggle.press('Space');
+      await confirm.waitFor();
+      assert((await confirm.innerText()).includes(process.execPath));
+      assert(await confirm.getByRole('button').first().evaluate(button => button === document.activeElement));
+      await capture(compact ? 'mcp-stdio-confirm-mobile' : 'mcp-stdio-confirm');
+      await page.keyboard.press('Escape');
+      await confirm.waitFor({state:'detached'});
+      assert(await toggle.evaluate(node => node === document.activeElement));
+      assert.equal(await toggle.getAttribute('aria-checked'),'false');
+    }
     assert.deepEqual((await serverSettings(page)).version,saved.version);
-    await detail.locator('[data-action="add-mcp-server"]').click();
+    await rail.locator('[data-action="add-mcp-server"]').click();
     const input = name => detail.locator('[name="' + name + '"]');
     await input('id').fill('local');
     await input('transport').selectOption('stdio');

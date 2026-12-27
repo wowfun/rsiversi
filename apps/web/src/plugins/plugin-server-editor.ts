@@ -186,7 +186,8 @@ export function serverFields(host:HTMLElement, current:Server|undefined, canMana
   id.input.pattern = "[a-zA-Z0-9._\\-]{1,64}";
   id.input.readOnly = !!current;
   const enable = field("enabled",t("mcp.enable"),"checkbox");
-  enable.input.checked = current?.enabled ?? false;
+  let enabled = current?.enabled ?? false;
+  enable.input.checked = enabled;
   const templates = field("resource_templates",t("mcp.templates"),"checkbox");
   templates.input.checked = current?.resource_templates ?? false;
   host.append(id.row);
@@ -207,13 +208,16 @@ export function serverFields(host:HTMLElement, current:Server|undefined, canMana
   if (transport) transport.onchange = () => {read = fields();changed();};
   return {
     id:id.input,
+    acceptEnabled(value:boolean) {
+      enabled = enable.input.checked = value;
+    },
     draft(tools:string[]) {
       const secrets:Record<string,string> = Object.create(null);
       const transport = read(secrets);
       if (!transport) return;
       const server = {id:id.input.value,enabled:enable.input.checked,resource_templates:templates.input.checked,
         tools, transport} as Server;
-      const confirm = server.transport.kind === "stdio" && server.enabled && (!current?.enabled || commandChanged);
+      const confirm = server.transport.kind === "stdio" && server.enabled && (!enabled || commandChanged);
       return {server,secrets,confirm};
     },
   };

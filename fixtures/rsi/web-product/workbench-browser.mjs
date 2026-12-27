@@ -128,6 +128,24 @@ export function colorContrast(foreground, background) {
   return (Math.max(fg,bg)+0.05)/(Math.min(fg,bg)+0.05);
 }
 
+export async function checkSettingsSwitch(control) {
+  const page = control.page();
+  await control.scrollIntoViewIfNeeded();
+  await page.mouse.move(0,0);
+  assert(await control.evaluate(node => node.checkVisibility({opacityProperty:true})), 'switch visible without hover');
+  await page.emulateMedia({forcedColors:'active'});
+  try {
+    const {forced,track,thumb} = await control.evaluate(node => ({
+      forced: matchMedia('(forced-colors: active)').matches,
+      track: getComputedStyle(node,'::before').backgroundColor,
+      thumb: getComputedStyle(node,'::after').backgroundColor,
+    }));
+    if (forced) assert(colorContrast(track,thumb) >= 3, 'switch thumb contrasts with the forced-color track');
+  } finally {
+    await page.emulateMedia({forcedColors:'none'});
+  }
+}
+
 function waitForTheme(page, scheme) {
   return page.locator('html[data-theme="' + scheme + '"]').waitFor();
 }

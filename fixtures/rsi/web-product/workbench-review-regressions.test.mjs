@@ -17345,7 +17345,7 @@ async function checkPlugins(page, locale, compact) {
     const filter = main.getByRole('searchbox', {name: locale === 'en' ? 'Search plugin names' : '搜索插件名称'});
     assert.equal(await filter.count(), 1);
     await filter.fill(locale === 'en' ? 'FOREGROUND' : '前台等待时间');
-    assert.deepEqual(await settings.evaluateAll(rows => rows.filter(row => !row.hidden).map(row => row.dataset.settingsPage)), ['shell']);
+    assert.deepEqual(await settings.filter({visible:true}).evaluateAll(rows => rows.map(row => row.dataset.settingsPage)), ['shell']);
     await filter.fill('nothing matches');
     await main.getByRole('status').filter({hasText: locale === 'en' ? 'No matching plugins found' : '未找到匹配的插件'}).waitFor();
     await filter.press('Escape');
@@ -17432,7 +17432,9 @@ async function checkPlugins(page, locale, compact) {
     assert.equal(await filter.inputValue(), 'diagnostics');
     await filter.press('Tab');
     assert(await openDiagnostics.evaluate(el => el === document.activeElement));
-    assert(await openDiagnostics.locator('small').evaluate(hint => hint.getBoundingClientRect().height > 1));
+    assert(await openDiagnostics.locator('small').evaluate(hint =>
+      hint.getBoundingClientRect().height >= parseFloat(getComputedStyle(hint).lineHeight) &&
+      hint.scrollWidth <= hint.clientWidth + 1));
     await filter.press('Escape');
     assert(await diagnostics.evaluate(input => {
       const {mux} = window.__E2E__.controller;

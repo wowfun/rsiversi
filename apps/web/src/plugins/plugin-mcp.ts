@@ -10,6 +10,7 @@ import { confirmStdio, serverFields } from "./plugin-server-editor.ts";
 import { importServers } from "./plugin-server-import.ts";
 
 interface Rail {
+  host:HTMLElement;
   update(servers:Server[], selected?:string):void;
   error(message:string):void;
   back():void;
@@ -39,6 +40,7 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
   let active:string|undefined;
   let busy = false;
   let official = false;
+  let acceptEnabled:((enabled:boolean)=>void)|undefined;
   let dismissAccount:(()=>void)|undefined;
   let detail = new AbortController();
 
@@ -59,6 +61,7 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
     panel.querySelector("dialog")?.close();
   }
   function reset(label:string, explanation:string) {
+    acceptEnabled = undefined;
     detail.abort();
     detail = new AbortController();
     dismiss();
@@ -93,7 +96,7 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
     } catch (error) {failed(error);}
     finally {busy = false; retry.disabled = false;}
   }
-  async function save(change:Change) {
+  async function save(change:Change, toggle?:HTMLButtonElement) {
     if (!snapshot || busy || signal.aborted) return;
     busy = true;
     const origin = active;
@@ -102,10 +105,19 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
       const {saved,state,retained} = await saveServers(mux,snapshot.version,change,signal);
       if (signal.aborted) return;
       snapshot = saved;
-      if (active === origin && change.action === "upsert" && (origin === "" || origin === change.server.id)) active = change.server.id;
-      if (change.action === "remove" && change.id === active) active = undefined;
-      rail.update(saved.servers,active);
-      if (!official && (active === undefined || change.action === "upsert" && active === change.server.id)) show(active);
+      if (toggle && change.action === "upsert") {
+        // A list action commits just the switch. Replacing the editor loses its draft.
+        const actual = saved.servers.find(server => server.id === change.server.id);
+        if (state === "reconciled") rail.update(saved.servers, active);
+        else if (actual) toggle.setAttribute("aria-checked",String(actual.enabled));
+        if (active === change.server.id && actual) acceptEnabled?.(actual.enabled);
+        if (!official && active === undefined) overview(saved);
+      } else {
+        if (active === origin && change.action === "upsert" && origin === "") active = change.server.id;
+        if (change.action === "remove" && change.id === active) active = undefined;
+        rail.update(saved.servers,active);
+        if (!official && (active === undefined || change.action === "upsert" && active === change.server.id)) show(active);
+      }
       message(retained ? t("mcp."+state)+" "+t("mcp.retained") : t("mcp."+state));
       if (state === "failed" || state === "pending_reload") retry.hidden = false;
     } finally {busy = false;}
@@ -131,13 +143,18 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
     }
   }
 
-  async function toggle(server:Server, enabled:boolean) {
+  async function toggle(id:string, control:HTMLButtonElement) {
     if (busy || signal.aborted) return;
-    const next = {...server,enabled};
-    const confirm = enabled && next.transport.kind === "stdio";
-    if (confirm && !await confirmStdio(panel,next as StdioServer,signal)) return;
-    try {await save({action:"upsert",server:next,confirm_stdio:confirm});}
-    catch (error) {failed(error);}
+    const server = snapshot?.servers.find(row=>row.id===id);
+    if (!server) return;
+    const next = {...server,enabled:!server.enabled};
+    const confirm = next.enabled && next.transport.kind === "stdio";
+    control.setAttribute("aria-disabled","true");
+    try {
+      if (confirm && !await confirmStdio(rail.host,next as StdioServer,signal)) return;
+      await save({action:"upsert",server:next,confirm_stdio:confirm},control);
+    } catch (error) {failed(error);}
+    finally {control.removeAttribute("aria-disabled");}
   }
 
   function edit(current:Servers, server?:Server) {
@@ -173,6 +190,10 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
     inputs.append(tools);
     footer.append(button(t("common.cancel"),()=>show()),submit);
     if (server) {
+      acceptEnabled = enabled => {
+        fields.acceptEnabled(enabled);
+        test.disabled = !enabled || !submit.disabled;
+      };
       const remove = button(t("mcp.removeItem"), () => {
         const cancel = button(t("common.cancel"),() => {confirm.remove();remove.hidden=false;remove.focus();});
         const confirm = element("div","","rsi-inline-row");
@@ -201,7 +222,7 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
       test.disabled = true;
       message(t("mcp.checking"));
       try {
-        const result = await mcp<Probe>(mux,"probe",{id:server.id,expected:current.version},scope);
+        const result = await mcp<Probe>(mux,"probe",{id:server.id,expected:snapshot!.version},scope);
         if (scope.aborted) return;
         if (result.state === "passed") {
           choices(result.server);

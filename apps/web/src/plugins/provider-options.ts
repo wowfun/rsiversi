@@ -721,7 +721,7 @@ export function createSwitchControl(
 ): HTMLButtonElement {
   const btn = doc.createElement("button");
   btn.type = "button";
-  btn.className = "rsi-models-switch";
+  btn.className = "rsi-settings-switch";
   btn.setAttribute("role", "switch");
   btn.setAttribute("aria-checked", String(opts.checked));
   btn.setAttribute("aria-label", opts.label);
@@ -729,10 +729,6 @@ export function createSwitchControl(
   if (opts.dataset) {
     for (const [k, v] of Object.entries(opts.dataset)) btn.dataset[k] = v;
   }
-  const thumb = doc.createElement("span");
-  thumb.className = "rsi-models-switch-thumb";
-  thumb.setAttribute("aria-hidden", "true");
-  btn.append(thumb);
   btn.addEventListener("click", () => {
     if (btn.disabled) return;
     const next = btn.getAttribute("aria-checked") !== "true";

@@ -3,7 +3,7 @@ import {mkdir, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {closePaired, paired} from './paired-env.mjs';
 import {startService, waitUntil} from './service.mjs';
-import { openSidebarSettings,connectWithDeviceReceipt, fixtureDefaultWorkspace, launchWorkbenchBrowser, writeBrowserResult, protocols, rsiApi} from './workbench-browser.mjs';
+import { checkSettingsSwitch, openSidebarSettings,connectWithDeviceReceipt, fixtureDefaultWorkspace, launchWorkbenchBrowser, writeBrowserResult, protocols, rsiApi} from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
 assert(report, 'Set RSI_WEB_REPORT to the output directory');
@@ -362,7 +362,10 @@ try {
   await second.locator('#rsi-model-out-0').fill('16K');
 
   await second.locator('#rsi-model-img-0').uncheck();
-  await second.locator('[data-model-reasoning-switch="0"]').click();
+  const reasoning = second.locator('[data-model-reasoning-switch="0"]');
+  await checkSettingsSwitch(reasoning);
+  await reasoning.press('Space');
+  await checkSettingsSwitch(reasoning);
   // Default custom levels for generic routes are ["low", "medium", "high"].
   // Change row 0 from "low" -> "off" (blank API value => protocol disable null),
   // remove "medium", and give "high" a custom API value "deep_high".
