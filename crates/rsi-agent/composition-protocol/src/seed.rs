@@ -4,7 +4,7 @@ use rsi_agent_session_protocol::{
     DomainIdentity, DomainSnapshot, MAXIMUM_DOMAIN_BASELINE_BYTES, MAXIMUM_SESSION_DOMAINS,
 };
 use sha2::{Digest, Sha256};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 /// Structurally validated complete Domain values supplied before catalog sealing.
 #[derive(Clone, Debug)]
@@ -16,7 +16,13 @@ struct Seed {
 }
 impl Default for AgentGenerationSeed {
     fn default() -> Self {
-        Self::new(vec![]).expect("empty generation seed")
+        static EMPTY: LazyLock<Arc<Seed>> = LazyLock::new(|| {
+            Arc::new(Seed {
+                states: Vec::new(),
+                sha256: Sha256::digest(b"[]").into(),
+            })
+        });
+        Self(Arc::clone(&EMPTY))
     }
 }
 impl PartialEq for AgentGenerationSeed {
@@ -31,17 +37,25 @@ impl AgentGenerationSeed {
     /// # Errors
     /// Rejects duplicate or unsorted identities and complete baseline count/byte overflow.
     pub fn new(states: Vec<DomainSnapshot>) -> Result<Self> {
-        if states.len() > 2 * MAXIMUM_SESSION_DOMAINS
-            || states
-                .windows(2)
-                .any(|pair| pair[0].identity().id() >= pair[1].identity().id())
-        {
-            return Err(AgentCompositionError::InvalidInput(
+        if states.is_empty() {
+            return Ok(Self::default());
+        }
+        let invalid = || {
+            AgentCompositionError::InvalidInput(
                 "Generation seed requires at most 128 sorted unique domains".into(),
-            ));
+            )
+        };
+        if states.len() > 2 * MAXIMUM_SESSION_DOMAINS {
+            return Err(invalid());
         }
         let mut bytes = 0usize;
+        let mut previous = None;
         for state in &states {
+            let id = state.identity().id();
+            if previous.is_some_and(|last: &str| last >= id) {
+                return Err(invalid());
+            }
+            previous = Some(id);
             bytes += state.encoded_len();
             if bytes > 2 * MAXIMUM_DOMAIN_BASELINE_BYTES {
                 return Err(AgentCompositionError::InvalidInput(
@@ -67,20 +81,26 @@ impl AgentGenerationSeed {
     }
     /// Selects one exact codec identity. The plugin must decode and validate it.
     pub fn find(&self, identity: &DomainIdentity) -> Option<&DomainSnapshot> {
-        self.0
-            .states
-            .iter()
-            .find(|state| state.identity() == identity)
+        self.by_name(identity.id())
+            .filter(|state| state.identity() == identity)
+    }
+
+    fn by_name(&self, id: &str) -> Option<&DomainSnapshot> {
+        let states = self.states();
+        let index = states
+            .binary_search_by(|state| state.identity().id().cmp(id))
+            .ok()?;
+        Some(&states[index])
     }
 }
 /// Immutable generation-local inputs visible to declaring plugins before sealing.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct AgentGenerationInputs {
     /// Selected complete Domain values.
     pub seed: AgentGenerationSeed,
     /// This build restores a saved baseline and must not substitute current data.
     pub restoring: bool,
-    codec_mismatch: Arc<OnceLock<(DomainIdentity, DomainIdentity)>>,
+    codec_mismatch: OnceLock<(DomainIdentity, DomainIdentity)>,
 }
 impl AgentGenerationInputs {
     /// Starts one private build with its own closed diagnostic channel.
@@ -88,7 +108,7 @@ impl AgentGenerationInputs {
         Self {
             seed,
             restoring,
-            codec_mismatch: Arc::new(OnceLock::new()),
+            codec_mismatch: OnceLock::new(),
         }
     }
 
@@ -99,9 +119,7 @@ impl AgentGenerationInputs {
     pub fn seed_state(&self, expected: &DomainIdentity) -> Result<&DomainSnapshot> {
         let state = self
             .seed
-            .states()
-            .iter()
-            .find(|state| state.identity().id() == expected.id())
+            .by_name(expected.id())
             .ok_or_else(|| DomainError::MissingState(expected.clone()))?;
         if state.identity() != expected {
             let stored = state.identity().clone();
@@ -139,7 +157,7 @@ mod tests {
     #[test]
     fn codec_diagnostics_are_typed_sticky_and_local_to_one_build() {
         let seed = AgentGenerationSeed::new(vec![state("saved", "private-state".into())]).unwrap();
-        let inputs = AgentGenerationInputs::new(seed.clone(), true);
+        let inputs = Arc::new(AgentGenerationInputs::new(seed.clone(), true));
         let current = DomainIdentity::new("saved", 1).unwrap();
         assert_eq!(inputs.seed_state(&current).unwrap(), &seed.states()[0]);
         assert!(inputs.seed_codec_error().is_none());
@@ -174,6 +192,26 @@ mod tests {
             DomainStateValue::new(value).unwrap(),
         )
     }
+    #[test]
+    fn empty_inputs_share_the_digest_and_lookup_requires_the_exact_codec() {
+        let default = AgentGenerationSeed::default();
+        let explicit = AgentGenerationSeed::new(Vec::new()).unwrap();
+        assert!(std::ptr::eq(default.sha256(), explicit.sha256()));
+        assert_eq!(*default.sha256(), <[u8; 32]>::from(Sha256::digest(b"[]")));
+
+        let seed = AgentGenerationSeed::new(vec![
+            state("a", true.into()),
+            state("m", false.into()),
+            state("z", true.into()),
+        ])
+        .unwrap();
+        for item in seed.states() {
+            assert_eq!(seed.find(item.identity()), Some(item));
+        }
+        assert!(seed.find(&DomainIdentity::new("m", 2).unwrap()).is_none());
+        assert!(seed.find(&DomainIdentity::new("b", 1).unwrap()).is_none());
+    }
+
     #[test]
     fn immutable_seed_identity_hashes_exact_wire_values_once() {
         let first = AgentGenerationSeed::new(vec![state(
