@@ -177,7 +177,7 @@ def verify_linux_bridge(script, async_script, click, enter, chord, until, worksp
         script(
             """
             const path = arguments[0];
-            const input = document.querySelector('textarea[name="prompt"]');
+            const input = document.querySelector('[data-composer-input]');
             if (input) { input.value = ''; input.dispatchEvent(new Event('input', {bubbles: true})); }
             window.dispatchEvent(new CustomEvent('rsi-native-file-drop', {
               detail: {
@@ -192,12 +192,12 @@ def verify_linux_bridge(script, async_script, click, enter, chord, until, worksp
         )
         dropped_prompt = until(
             lambda: script(
-                'const v = document.querySelector(\'textarea[name="prompt"]\')?.value || "";'
+                'const v = document.querySelector(\'[data-composer-input]\')?.value || "";'
                 'return v.includes("@preview-slice.txt") ? v : "";'
             ),
             10,
         )
-        script('const i = document.querySelector(\'textarea[name="prompt"]\'); if (i) { i.value = ""; i.dispatchEvent(new Event("input", {bubbles: true})); } return true')
+        script('const i = document.querySelector(\'[data-composer-input]\'); if (i) { i.value = ""; i.dispatchEvent(new Event("input", {bubbles: true})); } return true')
 
         result = {
             'protocolVersion': protocol['version'],

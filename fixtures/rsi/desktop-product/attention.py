@@ -70,7 +70,7 @@ def verify(script, click, enter, until, screenshot, report, requests):
     click(question + ' button[type="submit"]')
     settled(1)
 
-    enter('textarea[name="prompt"]', APPROVAL)
+    enter('[data-composer-input]', APPROVAL)
     click('[data-action="send-prompt"]')
     approve(SHELL)
     settled(2)

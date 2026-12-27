@@ -90,7 +90,7 @@ def verify(script, async_script, click, enter, chord, until, screenshot, frame, 
         capture('code')
         colors = {}
         for theme in ('dark', 'light', 'system'):
-            click('textarea[name="prompt"]')
+            click('[data-composer-input]')
             resolved = appearance(script, click, enter, chord, until, theme)
             background = script('return getComputedStyle(document.body).backgroundColor')
             until(lambda: script("return getComputedStyle(document.querySelector('.rsi-file-viewer .rsi-inline-preview')).backgroundColor") == background)

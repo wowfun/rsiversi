@@ -23,7 +23,7 @@ def latest_prompt(messages):
 
 
 def verify(script, click, enter, chord, until, screenshot, report, requests, reload_conversation):
-    prompt = 'textarea[name="prompt"]'
+    prompt = '[data-composer-input]'
     stop = '[data-action="stop-turn"]'
     send = '[data-action="send-prompt"]'
     until(lambda: script("""

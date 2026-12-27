@@ -83,7 +83,7 @@ def verify(script, click, enter, chord, until, screenshot, report, system_theme)
     for theme, size in [('dark', 17), ('light', 12), ('system', 14)]:
         resolved = appearance(script, click, enter, chord, until, theme, size)
         row = script(r"""
-            const input = document.querySelector('.rsi-composer textarea');
+            const input = document.querySelector('[data-composer-input]');
             const rect = input.getBoundingClientRect();
             const rgb = color => color.match(/\d+/g).slice(0,3).map(Number);
             return {
@@ -99,7 +99,7 @@ def verify(script, click, enter, chord, until, screenshot, report, system_theme)
         screenshot(capture)
         row['text'], row['placeholder'] = measure_input(report / capture, row.pop('input'), row.pop('ink'))
         assert row['text'] >= 4.5 and row['placeholder'] >= 4.5, row
-        assert row.get('focus') == 'footer-menu', row
+        assert row.get('focus') == 'open-settings', row
         if theme == 'system' and system_theme:
             assert resolved == system_theme, (system_theme, resolved)
         results.append({'selection': theme, **row})

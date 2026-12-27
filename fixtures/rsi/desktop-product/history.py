@@ -3,7 +3,7 @@ import json
 
 
 def verify(script, click, enter, chord, until, screenshot, report, source, query):
-    prompt = 'textarea[name="prompt"]'
+    prompt = '[data-composer-input]'
     search = '.rsi-history-search [role="searchbox"]'
     opener = '[data-action="search-history"]'
     draft = 'HISTORY_DRAFT_KEEP'

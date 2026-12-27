@@ -34,7 +34,7 @@ def verify_pinyin(script, until, screenshot, report):
 
 def verify(script, click, enter, chord, until, screenshot, report, workspace, resize):
     require_private_xvfb()
-    prompt = 'textarea[name="prompt"]'
+    prompt = '[data-composer-input]'
     click('.rsi-copy-code')
     until(lambda: script("return document.querySelector('.rsi-copy-code')?.textContent === 'Copied'"))
     click(prompt)

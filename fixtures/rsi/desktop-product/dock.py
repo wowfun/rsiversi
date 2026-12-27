@@ -47,7 +47,7 @@ def verify(script, click, enter, chord, until, screenshot, workspace, report, se
     screenshot('terminal.png')
 
     click('[data-action="close-inspector"]')
-    click('textarea[name="prompt"]')
+    click('[data-composer-input]')
     chord('\ue009', 'n')
     until(lambda: script('return document.querySelector(".rsi-session-item.is-active")?.dataset.sessionId !== arguments[0]',
                          [session_id]))

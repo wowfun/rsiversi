@@ -8,7 +8,7 @@ def verify(script, click, chord, until, screenshot, report, resize, key):
     original = script('return [outerWidth, outerHeight]')
 
     def settings(theme):
-        click('textarea[name="prompt"]')
+        click('[data-composer-input]')
         chord('\ue009', ',')
         click(f'#rsi-theme-{theme}:enabled')
         until(lambda: script('return document.documentElement.dataset.theme === arguments[0]', [theme]))

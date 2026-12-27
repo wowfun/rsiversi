@@ -35,7 +35,7 @@ def provider_reply(body, request):
 
 
 def enter_mode(script, click, enter, until, requests):
-    enter('textarea[name="prompt"]', '/plan')
+    enter('[data-composer-input]', '/plan')
     until(lambda: script("return document.querySelector('.rsi-autocomplete-item[role=option] span')?.textContent === '/plan'"))
     click('.rsi-autocomplete-item[role=option]')
     until(lambda: script("return !!document.querySelector('[data-command-pill=plan]')"))
@@ -43,7 +43,7 @@ def enter_mode(script, click, enter, until, requests):
     until(lambda: script("""
         return !!document.querySelector('button.rsi-plan-chip:not([hidden])') &&
                !document.querySelector('[data-command-pill=plan]') &&
-               document.querySelector('textarea[name="prompt"]').value === '';
+               document.querySelector('[data-composer-input]').value === '';
     """))
     assert not requests
     return PROMPT

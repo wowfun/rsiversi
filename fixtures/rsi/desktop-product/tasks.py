@@ -97,7 +97,7 @@ def verify(script, click, enter, until, screenshot, workspace, report, provider)
     tool = '.rsi-tool-result[data-tool-name="apply_patch"]'
     goal = '[data-goal-bar]'
     jobs = '[data-section="background-jobs"]'
-    prompt = 'textarea[name="prompt"]'
+    prompt = '[data-composer-input]'
     zh = script("return document.documentElement.lang.startsWith('zh')")
 
     def text(selector):
@@ -121,8 +121,10 @@ def verify(script, click, enter, until, screenshot, workspace, report, provider)
 
     until(lambda: 'Native task stream released.' in text('.rsi-transcript'))
     settled()
-    if not script('return !!document.querySelector(arguments[0])', [tool]):
-        click('.rsi-turn-fold-toggle[aria-expanded="false"]')
+    for action in ('toggle-turn-fold', 'toggle-step-fold'):
+        folded = f'[data-action={action}][aria-expanded=false]'
+        if script('return document.querySelector(arguments[0])?.checkVisibility()', [folded]):
+            click(folded)
     click(tool + ' > summary')
     diff = until(lambda: script("""
         const pre = document.querySelector(arguments[0]);
@@ -171,6 +173,7 @@ def verify(script, click, enter, until, screenshot, workspace, report, provider)
         screenshot(f'tasks-{step}-running.png')
         if step == 'stop':
             click(jobs + ' .rsi-job-stop')
+            click(jobs + ' .rsi-job-stop[data-armed]')
             expected = '已取消' if zh else 'Cancelled'
         else:
             (workspace / 'job-release').touch()
@@ -195,46 +198,51 @@ def check_reminder(script, click, enter, until, screenshot, session_id, *, reope
     def visible(selector):
         return script("return !!document.querySelector(arguments[0])?.getClientRects().length", [selector])
 
-    def select(prompt):
-        until(lambda: script("""
-          const row = document.querySelector('[data-action=select-reminder] strong');
-          return row?.textContent === arguments[0];
-        """, [prompt]))
-        click(action('select-reminder'))
+    title, before, after = 'Release notes', 'Read release notes', 'Check release notes'
+    form = 'aside .rsi-schedule-editor '
+    task = form + '[name=task]'
 
-    def save():
-        click(action('save-reminder'))
-        until(lambda: not visible('dialog.rsi-schedule-editor'))
+    def select(prompt):
+        until(lambda: script("return document.querySelector('[data-action=select-reminder] strong')?.textContent") == title)
+        click(action('select-reminder'))
+        until(lambda: visible(task))
+        assert script("""
+            const form = document.querySelector(arguments[0]).elements;
+            return form.title.value === arguments[1] && form.task.value === arguments[2] &&
+                form.delivery.value === 'linked' && form.destination.value === arguments[3] &&
+                form.frequency.value === 'interval' && form.minutes.valueAsNumber === 60;
+        """, [form, title, prompt, session_id])
 
     def toggle():
         click(action('toggle-reminder'))
         until(lambda: not visible('#rsi-reminder-detail'))
 
-    before, after = 'Read release notes', 'Check release notes'
-    task = 'dialog.rsi-schedule-editor [name=task]'
     click(action('open-schedules'))
     if not reopened:
         until(lambda: visible(action('create-reminder')))
         click(action('create-reminder'))
-        assert script("return document.querySelector('.rsi-schedule-editor [name=destination]').value") == session_id
+        enter(form + '[name=title]', title)
         enter(task, before)
+        click(form + '[name=delivery] option[value=linked]')
+        click(form + '[name=frequency] option[value=interval]')
         screenshot('reminder-editor.png')
-        save()
+        click(action('save-reminder'))
         select(before)
-        click(action('edit-reminder'))
         script("document.querySelector(arguments[0]).select()", [task])
         enter(task, after)
-        save()
-        until(lambda: script("return document.querySelector('#rsi-selected-reminder').textContent") == after)
+        click(action('save-reminder'))
+        until(lambda: script("""return document.activeElement?.id === 'rsi-selected-reminder' &&
+            document.querySelector(arguments[0])?.value === arguments[1]""", [task, after]))
         toggle()
     click(action('filter-paused'))
     select(after)
-    assert script("return /Scheduled for |原定 /.test(document.querySelector('#rsi-reminder-detail p').textContent)")
+    assert script("return /Scheduled for |原定 /.test(document.querySelector('[data-action=select-reminder] small').textContent)")
     screenshot('reminder-reopened.png' if reopened else 'reminder-paused.png')
     if reopened:
         toggle()
         click(action('filter-active'))
         select(after)
+        click(action('reminder-actions'))
         click(action('delete-reminder'))
         click(action('confirm-delete-reminder'))
         until(lambda: visible(action('create-reminder')))
