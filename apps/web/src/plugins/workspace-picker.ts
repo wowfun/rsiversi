@@ -297,22 +297,14 @@ export function openWorkspacePicker(
       option.textContent = label;
       location.append(option);
     }
-    const sshTarget = doc.createElement("input");
+    const sshTarget = doc.createElement("select");
     sshTarget.name = "sshTarget";
-    sshTarget.className = "rsi-dir-ssh-input";
-    sshTarget.placeholder = t("workspace.target");
+    sshTarget.className = "rsi-dir-ssh-target";
     sshTarget.setAttribute("aria-label", t("workspace.target"));
-    sshTarget.hidden = true;
-    const sshBrowse = doc.createElement("button");
-    sshBrowse.type = "button";
-    sshBrowse.className = "rsi-btn rsi-dir-ssh-browse";
-    sshBrowse.textContent = t("workspace.browse");
-    sshBrowse.hidden = true;
     if (picking) {
       location.value = picking.location.kind;
-      if (picking.location.kind === "ssh") sshTarget.value = picking.location.target;
       locationBar.textContent = picking.location.kind === "ssh" ? picking.location.target : t("workspace.local");
-    } else locationBar.append(sshTarget, sshBrowse, location);
+    } else locationBar.append(location);
     titleRow.append(heading, locationBar);
 
     const crumbBar = doc.createElement("div");
@@ -323,7 +315,6 @@ export function openWorkspacePicker(
     const browserHost = doc.createElement("div");
     browserHost.className = "rsi-directory-browser";
 
-    // Footer bar: [+ New folder] [Show hidden files ✓] [native?]  <gap>  [Cancel] [Open].
     const footer = doc.createElement("div");
     footer.className = "rsi-dir-footer-bar";
     const newFolderBtn = doc.createElement("button");
@@ -342,8 +333,8 @@ export function openWorkspacePicker(
     showHiddenBtn.append(showHiddenLabel, showHiddenCheck);
     const nativeSlotHost = doc.createElement("span");
     nativeSlotHost.className = "rsi-dir-native-slot";
-    const footerGap = doc.createElement("span");
-    footerGap.className = "rsi-dir-footer-gap";
+    const actions = doc.createElement("div");
+    actions.className = "rsi-dir-footer-actions";
     const cancelBtn = doc.createElement("button");
     cancelBtn.type = "button";
     cancelBtn.className = "rsi-btn rsi-dir-footer-action";
@@ -352,7 +343,8 @@ export function openWorkspacePicker(
     openBtn.type = "button";
     openBtn.className = "rsi-btn rsi-btn-primary rsi-dir-footer-action";
     openBtn.textContent = t("workspace.open");
-    footer.append(newFolderBtn, showHiddenBtn, nativeSlotHost, footerGap, cancelBtn, openBtn);
+    actions.append(cancelBtn, openBtn);
+    footer.append(newFolderBtn, showHiddenBtn, nativeSlotHost, actions);
 
     scope.append(header, browserHost, footer);
     parentHost.append(scope);
@@ -387,6 +379,7 @@ export function openWorkspacePicker(
     let editZoneBtn: HTMLButtonElement | undefined;
 
     const live = () => dialog.open && scope.isConnected;
+    const needsTarget = () => !picking && location.value === "ssh" && !sshTarget.value;
     const selectedLocation = (): WorkspaceLocation => picking?.location ?? (location.value === "ssh"
       ? { kind: "ssh", target: sshTarget.value }
       : { kind: "local" });
@@ -453,10 +446,7 @@ export function openWorkspacePicker(
 
     function land(path: string | undefined, opts: { closeEditor: boolean; announce: boolean }) {
       if (!live() || busy) return;
-      if (location.value === "ssh" && !sshTarget.value.trim()) {
-        if (opts.announce) sshTarget.reportValidity();
-        return;
-      }
+      if (needsTarget()) return;
       const { seq, scan } = launchListing(path);
       if (opts.announce) errorMessage = null;
       renderChrome();
@@ -713,7 +703,7 @@ export function openWorkspacePicker(
         zone.className = "rsi-dir-edit-zone";
         zone.setAttribute("aria-label", t("workspace.editPath"));
         zone.title = t("workspace.editPath");
-        zone.disabled = inert;
+        zone.disabled = inert || needsTarget();
         const pencil = icon(doc, "edit-outline");
         pencil.classList.add("rsi-dir-edit-glyph");
         zone.append(pencil);
@@ -819,8 +809,7 @@ export function openWorkspacePicker(
       cancelBtn.disabled = inert;
       openBtn.disabled = !currentTargetPath() || loading || inert || (draftPending && !canOpenDraft);
       location.disabled = inert;
-      sshTarget.disabled = inert;
-      sshBrowse.disabled = inert;
+      sshTarget.disabled = inert || sshTarget.options.length < 2;
     }
 
     function renderChrome() {
@@ -1038,18 +1027,50 @@ export function openWorkspacePicker(
       }));
     }
 
+    async function loadTargets() {
+      const pending = new AbortController();
+      scanController = pending;
+      const placeholder = doc.createElement("option");
+      placeholder.value = "";
+      placeholder.textContent = t("workspace.loading");
+      placeholder.disabled = true;
+      sshTarget.replaceChildren(placeholder);
+      try {
+        const { targets } = await controller.sshDirectoryTargets(pending.signal);
+        if (pending.signal.aborted) return;
+        const names = new Map<string, HTMLOptionElement>();
+        for (const { candidate, connected, permissions } of targets) {
+          if (!connected || !permissions.use_target) continue;
+          const option = doc.createElement("option");
+          const { name, endpoint: { user, host, port } } = candidate;
+          option.value = candidate.target;
+          option.title = `${user}@${host}:${port}`;
+          const shared = names.get(name);
+          if (shared) shared.textContent = `${name} · ${shared.title}`;
+          else names.set(name, option);
+          option.textContent = shared ? `${name} · ${option.title}` : name;
+          sshTarget.append(option);
+        }
+        if (sshTarget.options.length === 1) errorMessage = t("workspace.noSshTargets");
+      } catch (reason) {
+        if (pending.signal.aborted) return;
+        errorMessage = failureText(reason);
+      }
+      placeholder.textContent = t("workspace.target");
+      placeholder.selected = true;
+      render();
+      if (!sshTarget.disabled && doc.activeElement === location) sshTarget.focus();
+    }
+
     function source(valid: () => boolean) {
+      if (needsTarget()) void loadTargets();
       const active = () => valid() && live() && !busy;
       function onPicked(value: string) {
         if (!active()) return;
         navigate(value);
       }
       async function listDirectory(directory: string | null) {
-        if (!active()) return undefined;
-        if (location.value === "ssh" && !sshTarget.value.trim()) {
-          sshTarget.reportValidity();
-          return undefined;
-        }
+        if (!active() || needsTarget()) return undefined;
         const seq = supersede();
         const abort = new AbortController();
         scanController = abort;
@@ -1110,8 +1131,7 @@ export function openWorkspacePicker(
           navigate();
         } else {
           render();
-          if (picking) navigate();
-          else sshTarget.focus();
+          if (!needsTarget()) navigate();
         }
       }
       return {
@@ -1162,22 +1182,21 @@ export function openWorkspacePicker(
 
     let releaseBrowser = mountBrowser();
 
-    location.onchange = () => {
-      const isSsh = location.value === "ssh";
-      sshTarget.hidden = !isSsh;
-      sshBrowse.hidden = !isSsh;
-      sshTarget.required = isSsh;
-      heading.textContent = isSsh ? t("workspace.sshDirectory") : title;
+    function changeSource() {
+      sshTarget.title = sshTarget.selectedOptions[0]?.title ?? "";
       releaseBrowser();
       releaseBrowser = mountBrowser();
+    }
+
+    location.onchange = () => {
+      const isSsh = location.value === "ssh";
+      sshTarget.replaceChildren();
+      if (isSsh) locationBar.prepend(sshTarget);
+      else sshTarget.remove();
+      heading.textContent = isSsh ? t("workspace.sshDirectory") : title;
+      changeSource();
     };
-    sshTarget.onkeydown = event => {
-      if (event.key === "Enter" && !event.isComposing) {
-        event.preventDefault();
-        navigate();
-      }
-    };
-    sshBrowse.onclick = () => navigate();
+    sshTarget.onchange = changeSource;
 
     return {
       abort() { supersede(); },
@@ -1205,8 +1224,7 @@ export function openWorkspacePicker(
       dispose() {
         clearTimers();
         location.onchange = null;
-        sshTarget.onkeydown = null;
-        sshBrowse.onclick = null;
+        sshTarget.onchange = null;
         releaseBrowser();
       },
     };

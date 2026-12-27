@@ -10773,6 +10773,7 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 }
 .rsi-dir-title-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
@@ -10786,12 +10787,14 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   color: var(--rsi-text);
 }
 .rsi-dir-location-bar {
+  max-width: 100%;
   display: inline-flex;
   align-items: center;
   gap: 6px;
   flex: none;
 }
-.rsi-dir-location-select {
+.rsi-dir-location-select,
+.rsi-dir-ssh-target {
   height: 26px;
   padding: 0 22px 0 8px;
   border: 0.5px solid var(--rsi-border);
@@ -10802,25 +10805,16 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   line-height: 20px;
   cursor: pointer;
 }
-.rsi-dir-location-select:hover {
+.rsi-dir-location-select:hover,
+.rsi-dir-ssh-target:enabled:hover {
   color: var(--rsi-text);
   background: var(--rsi-hover-bg);
 }
-.rsi-dir-ssh-input {
-  height: 26px;
-  width: 170px;
-  padding: 0 8px;
-  border: 0.5px solid var(--rsi-border);
-  border-radius: 6px;
-  background: transparent;
+.rsi-dir-ssh-target {
+  min-width: 0;
+  max-width: 240px;
+  text-overflow: ellipsis;
   color: var(--rsi-text);
-  font-size: 12px;
-  line-height: 20px;
-}
-.rsi-dir-ssh-browse {
-  height: 26px;
-  padding: 0 10px;
-  font-size: 12px;
 }
 .rsi-dir-crumb-bar {
   display: flex;
@@ -11118,8 +11112,10 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 .rsi-dir-native-slot:empty {
   display: none;
 }
-.rsi-dir-footer-gap {
-  flex: 1 1 0;
+.rsi-dir-footer-actions {
+  display: flex;
+  margin-inline-start: auto;
+  gap: inherit;
 }
 .rsi-dir-footer-action {
   min-width: 72px;

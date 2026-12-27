@@ -283,7 +283,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "workspace.editPath": "Edit path",
     "workspace.loading": "Loading…",
     "workspace.open": "Open",
-    "workspace.browse": "Browse",
+    "workspace.noSshTargets": "No SSH targets available. Ask the Host operator to connect a target and grant this device access.",
     "workspace.pickNative": "Choose folder…",
     "workspace.partial": "Too many folders to list; only the beginning is shown.",
     "workspace.manual": "Directory browsing is unavailable. Edit the path manually.",

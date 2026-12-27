@@ -1423,9 +1423,12 @@ The title of each button includes its current shortcut when assigned, and
 name alone. Search keeps its binding in the collapsed rail.
 The folder with a plus sign beside the workspace selector opens the Select
 Workspace Directory dialog for a directory on the Host or a named SSH target.
-A compact location control in the dialog header selects Local or SSH and reveals
-the SSH target input only when SSH is selected. Opening Local loads the Host
-home directory immediately without an extra Browse button. A unified header
+Opening Local loads the Host home directory immediately. Switching the header
+to SSH fetches the current device's catalog once. A target selector offers
+connected targets with Use permission by name. The endpoint distinguishes
+targets with the same name and remains available on hover. Choosing a target
+opens its home directory. When none is available the dialog explains which
+access to request from the Host operator. A unified header
 breadcrumb bar displays clickable physical ancestors (collapsing the Host home
 prefix to a localized Home crumb when inside home) and a trailing edit-path zone
 with a pencil icon. Clicking the edit zone switches the bar into an inline path
@@ -1439,7 +1442,8 @@ column advances the columns by one level. Slow listings surface a floating
 Loading indicator only after 300 ms without shifting column height. The footer
 places `+ New folder`, a borderless `Show hidden files` toggle with a trailing
 checkmark when active (and any available native OS picker action) on the left,
-and `Cancel` / `Open` on the right; `Open` confirms the selected folder or the
+and groups `Cancel` and `Open` together on the right even when the footer wraps.
+`Open` confirms the selected folder or the
 current listed directory and remains disabled while editing a path draft or
 while a listing or adoption is in flight.
 

@@ -277,7 +277,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "workspace.editPath": "编辑路径",
     "workspace.loading": "加载中…",
     "workspace.open": "打开",
-    "workspace.browse": "浏览",
+    "workspace.noSshTargets": "没有可用的 SSH 目标。请联系主机管理员连接目标并允许此设备访问。",
     "workspace.pickNative": "选择文件夹…",
     "workspace.partial": "文件夹过多，仅显示开头部分。",
     "workspace.manual": "无法浏览目录，请点击路径栏手动输入。",

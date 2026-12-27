@@ -2287,6 +2287,14 @@ export class WorkbenchController {
     }
   }
 
+  sshDirectoryTargets(signal: AbortSignal) {
+    return this.mux.call<{ targets: {
+      candidate: { target: string; name: string; endpoint: { host: string; port: number; user: string } };
+      connected: boolean;
+      permissions: { use_target: boolean };
+    }[] }>(`/api/v2/${CONFIG_API}/ssh-targets/catalog/1/read`, {}, signal);
+  }
+
   browseWorkspace(location: WorkspaceLocation, path: string | null, signal: AbortSignal): Promise<DirectoryListing> {
     return this.mux.call<DirectoryListing>(
       `${DIRECTORY_PICKER_API}/list/2/read`,

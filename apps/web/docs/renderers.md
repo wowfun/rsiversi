@@ -1169,8 +1169,10 @@ dialog `title`, current `path` and registration state `busy` through getters.
 instead request `listDirectory(path)` and call `onPicked(path)` to navigate to a
 path without registering it. A null listing path means the source's home. Each new
 listing, path edit, source change or replacement cancels the preceding read. A
-superseded listing resolves without a value. Invalid SSH targets report validity
-without issuing a browse request. The dialog owns location switching, path editing,
+superseded listing resolves without a value. Until a connected SSH target is
+selected the dialog issues no directory requests. Choosing a different target
+releases the old renderer and its pending reads, just like a source switch.
+The dialog owns location switching, target choice, path editing,
 error presentation and final confirmation through the footer Open action.
 
 Only the default Host controls on Desktop mount `directory.browser.native`

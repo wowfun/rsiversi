@@ -1440,6 +1440,17 @@ const mockMux = {
       return true;
     }
     if (path.endsWith("/history/read/2/read")) return { kind: "original", text: "Source-owned original", has_more: false };
+    if (path.endsWith("/ssh-targets/catalog/1/read")) {
+      const target = (id, name, connected, granted) => ({
+        candidate: { target: id.repeat(32), name, endpoint: { user: "dev", host: id + ".example", port: 22 } },
+        connected,
+        permissions: { use_target: granted },
+      });
+      return {targets: window.__E2E__.noSshAccess ? [] : [
+        target("a", "Build", true, true), target("b", "Offline", false, true), target("c", "Denied", true, false),
+        target("d", "Cluster", true, true), target("e", "Cluster", true, true),
+      ]};
+    }
     if (path.endsWith("/directory-picker/create/2/mutation")) {
       if (req.request.name === 'uncertain') throw new MuxCallError("outcome_unknown","Creation acknowledgement missing");
       const {parent,name} = req.request;
@@ -5213,13 +5224,12 @@ Object.assign(window.__E2E__, {
       window.__E2E__.rpcLog.at(-1)?.path.endsWith('/directory-picker/list/2/read'));
     assert.equal(await picker.locator('[role="alert"]:visible').count(), 0);
     await picker.locator('select').selectOption('ssh');
-    await picker.locator('input[name="sshTarget"]').fill('build-machine');
-    await picker.locator('.rsi-dir-ssh-browse').click();
+    await picker.locator('[name=sshTarget]').selectOption('a'.repeat(32));
     await picker.getByRole('button', {name:'demo', exact:true}).click();
     await page.waitForFunction(() =>
       window.__E2E__.rpcLog.filter(c => c.path.endsWith('/directory-picker/list/2/read')).at(-1)?.req.request.path === '/srv/demo');
     assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog.filter(c => c.path.endsWith('/directory-picker/list/2/read')).at(-1).req), {
-      location:{kind:'ssh',target:'build-machine'}, request:{path:'/srv/demo'},
+      location:{kind:'ssh',target:'a'.repeat(32)}, request:{path:'/srv/demo'},
     });
     await openDir.click();
     await picker.waitFor({state:'detached'});
@@ -7163,7 +7173,7 @@ async function checkNativePicker(context,origin,locale) {
       window.__E2E__.rpcLog.some(r=>r.path.includes("/directory-picker/list/") && r.req.request.path==="/selected"));
     await page.evaluate(()=>{window.__E2E__.installChooser();});
     await native.click();
-    const location=picker.locator("select");
+    const location=picker.locator(".rsi-dir-location-select");
     await location.selectOption("ssh");
     assert.equal(await native.count(),0);
     await page.evaluate(()=>window.__E2E__.finishPick("/ignored"));
@@ -7208,7 +7218,7 @@ async function checkDirectorySources(context,origin,locale) {
     await page.locator('[data-action="add-workspace"]:visible').first().click();
     await picker.waitFor();
     await page.setViewportSize(size);
-    const location=picker.locator("select");
+    const location=picker.locator(".rsi-dir-location-select");
     const reads=()=>page.evaluate(()=>window.__E2E__.rpcLog.filter(r=>r.path.includes("/directory-picker/list/")).length);
     const readsAfterOpen=await reads();
     await location.selectOption("ssh");
@@ -7222,23 +7232,28 @@ async function checkDirectorySources(context,origin,locale) {
       await ssh.ctx.props.listDirectory(null);
     });
     assert.equal(await reads(),readsAfterOpen);
-    await picker.locator("[name=sshTarget]").fill("remote");
-    const listing=await page.evaluate(()=>window.__E2E__.sources[1].ctx.props.listDirectory(null));
+    await picker.locator("[name=sshTarget]").selectOption("a".repeat(32));
+    assert.equal(await page.evaluate(()=>window.__E2E__.sources[1].ctx.isActionValid()),false);
+    const listing=await page.evaluate(()=>window.__E2E__.sources.at(-1).ctx.props.listDirectory(null));
     assert.equal(listing.path,"/srv");
-    await page.evaluate(()=>window.__E2E__.sources[1].ctx.props.onPicked("/srv/demo"));
-    await page.waitForFunction(()=>window.__E2E__.sources[1].ctx.props.path==="/srv/demo");
+    await page.evaluate(()=>window.__E2E__.sources.at(-1).ctx.props.onPicked("/srv/demo"));
+    await page.waitForFunction(()=>window.__E2E__.sources.at(-1).ctx.props.path==="/srv/demo");
+    const actions = await picker.locator(".rsi-dir-footer-action").evaluateAll(buttons =>
+      buttons.map(button => button.getBoundingClientRect().top));
+    assert.equal(actions.length, 2);
+    assert.equal(actions[0], actions[1], "Cancel and Open stay together");
     if (process.env.RSI_WEB_REPORT) await picker.screenshot({path:join(process.env.RSI_WEB_REPORT,"source-"+locale+".png")});
     await page.evaluate(()=>{
       const env=window.__E2E__;
-      env.waiting=env.sources[1].ctx.props.listDirectory("/pending");
+      env.waiting=env.sources.at(-1).ctx.props.listDirectory("/pending");
     });
     await page.waitForFunction(()=>Boolean(window.__E2E__.finishBrowse));
     const cleared=await page.evaluate(async()=>{
       const env=window.__E2E__;
       env.dialogDrop();
       env.finishBrowse();
-      env.sources[1].ctx.props.onPicked("/late");
-      return [env.browseSignal.aborted,(await env.waiting)===undefined,env.sources[1].ctx.isActionValid()];
+      env.sources.at(-1).ctx.props.onPicked("/late");
+      return [env.browseSignal.aborted,(await env.waiting)===undefined,env.sources.at(-1).ctx.isActionValid()];
     });
     assert.deepEqual(cleared,[true,true,false]);
     await location.selectOption("local");
@@ -7246,7 +7261,7 @@ async function checkDirectorySources(context,origin,locale) {
     await picker.waitFor({state:"detached"});
     const after=await page.evaluate(()=>window.__E2E__.sources.map(({name,ctx})=>[name,ctx.isActionValid()]));
     console.log("folder requests",JSON.stringify([await reads(),after]));
-    assert.deepEqual(after,[["web",false],["dialog",false],["web",false]]);
+    assert.deepEqual(after,[["web",false],["dialog",false],["dialog",false],["web",false]]);
   } finally {
     await page.close();
   }
@@ -7285,7 +7300,7 @@ async function checkDirectoryRouter(context,origin,locale) {
     console.log("folder route",opens);
     assert.equal(opens,1);
     await dialog.locator("select").selectOption("ssh");
-    await dialog.locator('[name=sshTarget]').fill("site");
+    await dialog.locator('[name=sshTarget]').selectOption("a".repeat(32));
     await dialog.locator(".rsi-dir-edit-zone").click();
     await dialog.locator(".rsi-dir-path-input").fill("/pending");
     await dialog.locator(".rsi-dir-path-input").press("Enter");
@@ -12233,7 +12248,7 @@ async function checkDirectoryFlows(context, origin, locale) {
     await page.waitForFunction(() => !document.querySelector('dialog.rsi-workspace-picker select').disabled);
     assert(await page.evaluate(() => window.__E2E__.controller.store.getSnapshot().activeWorkspaceId === window.__E2E__.wsA));
     await dialog.locator("select").selectOption("ssh");
-    await dialog.locator('[name="sshTarget"]').fill("demo");
+    await dialog.locator('[name="sshTarget"]').selectOption("a".repeat(32));
     await dialog.locator('.rsi-dir-edit-zone').click();
     await dialog.locator('.rsi-dir-path-input').fill('/pending');
     await dialog.locator('.rsi-dir-path-input').press('Enter');
@@ -19969,12 +19984,22 @@ async function checkDirectoryColumns(context, origin, locale) {
     await page.goto(origin+"/workbench");
     await page.locator('[data-action=add-workspace]').first().click();
     const picker = page.locator("dialog.rsi-workspace-picker");
-    await picker.locator("select").selectOption("ssh");
+    const catalogs = () => page.evaluate(() => window.__E2E__.rpcLog.filter(r => r.path.includes("/ssh-targets/catalog/")).length);
+    const source = picker.locator(".rsi-dir-location-select");
+    assert.equal(await catalogs(), 0);
+    await source.selectOption("ssh");
     assert.equal(await picker.locator('h2').textContent(),zh?'选择 SSH 目录':'Choose an SSH directory');
-    await picker.locator('[name=sshTarget]').fill('build');
+    const target = picker.locator('[name=sshTarget]');
+    assert.deepEqual(await target.locator("option:enabled").allTextContents(), [
+      "Build", "Cluster · dev@d.example:22", "Cluster · dev@e.example:22",
+    ]);
+    assert(await picker.locator(".rsi-dir-edit-zone").isDisabled());
+    assert.equal(await catalogs(), 1);
     const calls = () => page.evaluate(() => window.__E2E__.rpcLog.filter(r => r.path.includes("/directory-picker/") &&
       (r.path.includes('/list/') || r.path.includes('/create/'))).map(r=>r.req));
-    await picker.locator(".rsi-dir-ssh-browse").click();
+    assert.equal((await calls()).length,1);
+    await target.selectOption('a'.repeat(32));
+    assert.equal(await target.getAttribute("title"), "dev@a.example:22");
     const demo = picker.getByRole("button",{name:"demo",exact:true});
     await demo.waitFor();
     await picker.locator(".rsi-dir-show-hidden").click();
@@ -19992,7 +20017,15 @@ async function checkDirectoryColumns(context, origin, locale) {
     await page.keyboard.press('Escape');
     await nested.waitFor({state:"detached"});
     assert(await picker.isVisible());
-    assert.deepEqual((await calls()).slice(3),[{location:{kind:'ssh',target:'build'},request:{parent:'/srv',name:'uncertain'}}]);
+    assert.deepEqual((await calls()).slice(3),[{location:{kind:'ssh',target:'a'.repeat(32)},request:{parent:'/srv',name:'uncertain'}}]);
+    assert.equal(await catalogs(), 1);
+    await source.selectOption("local");
+    await page.evaluate(() => { window.__E2E__.noSshAccess = true; });
+    await source.selectOption("ssh");
+    assert(await target.isDisabled());
+    assert.match(await picker.getByRole("alert").innerText(), zh ? /没有可用的 SSH 目标/ : /No SSH targets available/);
+    assert.equal(await picker.getByRole("button",{name:"demo",exact:true}).count(),0);
+    assert.equal(await catalogs(), 2);
     await page.keyboard.press('Escape');
   } finally { await page.close(); }
 }
