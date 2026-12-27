@@ -23,7 +23,11 @@ bytes. Interactive echoes never wait for a timer. A subscription receiving
 a partial bulk page (at least 2 KiB) can collect more data for up to one
 millisecond before publishing the page. A full page, reset or exit releases
 the batch immediately. The UTF-8 filter borrows ordinary text directly and
-discards application strings without storing their payloads. Server-side `vt100`
+discards application strings except for candidates for the [OSC
+allowlist](../README.md). Only the latest terminal appearance is retained.
+A changed appearance wakes waiting readers even without printable bytes.
+Each reader gets the complete appearance on change, reset or stream restart.
+An ordinary output page neither clones nor encodes it. Server-side `vt100`
 screen emulation catches up lazily from a bounded 2 MiB unparsed queue before
 snapshot serialization or resize so active live output streams do not pay eager
 double-emulation under the state lock. Finite reads wait at most

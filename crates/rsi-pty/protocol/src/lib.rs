@@ -159,6 +159,38 @@ pub struct InputReceipt {
     /// Actual write admission outcome.
     pub result: InputState,
 }
+/// Complete transient title and palette overrides for one terminal.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Appearance {
+    /// Plain shell title. An explicit user rename takes precedence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// ANSI indices mapped to RGB colors.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub palette: std::collections::BTreeMap<u8, [u8; 3]>,
+    /// Override for the default text color.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub foreground: Option<[u8; 3]>,
+    /// Override for the default background color.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<[u8; 3]>,
+    /// Override for the cursor color.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<[u8; 3]>,
+}
+
+impl Appearance {
+    /// Only bounded plain text can label the tab.
+    #[must_use]
+    pub fn valid_title(title: &str) -> bool {
+        !title
+            .chars()
+            .enumerate()
+            .any(|(n, c)| n >= 120 || c.is_control())
+    }
+}
+
 /// One bounded output page; no transcript ACK is consumed.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -175,6 +207,9 @@ pub struct OutputPage {
     pub cursor: u64,
     /// Cursor after the exact UTF-8 bytes in this page.
     pub next_cursor: u64,
+    /// When present replaces all previous overrides, even on a zero-byte page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appearance: Option<Appearance>,
     /// Complete bounded valid UTF-8; ANSI parsing may span pages.
     pub text: String,
 }
@@ -185,6 +220,11 @@ impl OutputPage {
         self.terminal.validate()?;
         identifier(&self.attachment)?;
         positive(self.stream_epoch)?;
+        if let Some(title) = self.appearance.as_ref().and_then(|a| a.title.as_deref())
+            && !Appearance::valid_title(title)
+        {
+            return Err(PtyError::Invalid("invalid terminal title".into()));
+        }
         if self.text.len() > MAXIMUM_OUTPUT_PAGE_BYTES
             || self.cursor.checked_add(self.text.len() as u64) != Some(self.next_cursor)
         {

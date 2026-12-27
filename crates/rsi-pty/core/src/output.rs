@@ -95,6 +95,7 @@ impl Follower {
     pub(super) fn new(snapshot: Arc<Snapshot>, queue: OwnedSemaphorePermit, epoch: u64) -> Self {
         let end = snapshot.text.len() as u64;
         Self {
+            appearance_pending: false,
             last_read: std::time::Instant::now(),
             snapshot,
             stream_epoch: epoch,
@@ -199,24 +200,31 @@ impl Term {
         }
         let mut state = lock(&self.inner);
         let text = state.filter.feed(bytes);
+        if state.filter.changed {
+            for follower in state.followers.values_mut() {
+                follower.appearance_pending = true;
+            }
+        }
         if text.is_empty() {
+            if state.filter.changed {
+                drop(state);
+                self.changed.notify_waiters();
+            }
             return Ok(());
         }
         let text: Arc<str> = text.as_ref().into();
-        state.unparsed_bytes += text.len();
-        state.unparsed.push_back(text.clone());
+        for follower in state.followers.values_mut() {
+            follower.push(text.clone())?;
+        }
+        state.unparsed_bytes += chunk_cost(text.len());
+        state.unparsed.push_back(text);
         while state.unparsed_bytes > MAXIMUM_FOLLOWER_BYTES {
             let Some(evicted) = state.unparsed.pop_front() else {
                 state.unparsed_bytes = 0;
                 break;
             };
-            state.unparsed_bytes = state.unparsed_bytes.saturating_sub(evicted.len());
+            state.unparsed_bytes -= chunk_cost(evicted.len());
             state.parser.process(evicted.as_bytes());
-        }
-        if !state.followers.is_empty() {
-            for follower in state.followers.values_mut() {
-                follower.push(text.clone())?;
-            }
         }
         drop(state);
         self.changed.notify_waiters();
@@ -266,6 +274,17 @@ impl Term {
         cursor: u64,
         wait_for_output: bool,
     ) -> Result<OutputPage> {
+        self.read_page(attachment, epoch, cursor, wait_for_output, false)
+            .await
+    }
+    pub(super) async fn read_page(
+        &self,
+        attachment: &str,
+        epoch: u64,
+        cursor: u64,
+        wait_for_output: bool,
+        first: bool,
+    ) -> Result<OutputPage> {
         let mut reader = None;
         let mut yields = 2;
         let mut bulk_deadline = None;
@@ -311,7 +330,10 @@ impl Term {
                         PtyError::Invalid("terminal output cursor exceeds the stream".into())
                     })?
                     .min(MAXIMUM_OUTPUT_PAGE_BYTES as u64);
+                let appearance =
+                    follower.appearance_pending || (first && state.filter.appearance.is_some());
                 if reset
+                    || appearance
                     || available == MAXIMUM_OUTPUT_PAGE_BYTES as u64
                     || yields == 0
                     || bulk_deadline.is_some_and(|end| tokio::time::Instant::now() >= end)
@@ -320,7 +342,13 @@ impl Term {
                     let text =
                         follower.page(cursor, usize::try_from(available).expect("bounded page"))?;
                     follower.last_read = std::time::Instant::now();
+                    follower.appearance_pending = false;
                     return Ok(OutputPage {
+                        appearance: if reset || appearance || cursor == 0 {
+                            state.filter.appearance.clone()
+                        } else {
+                            None
+                        },
                         terminal: state.status.clone(),
                         attachment: attachment.into(),
                         stream_epoch: follower.stream_epoch,

@@ -25,6 +25,13 @@ page supplies the next epoch and cursor. Subsequent reads wait for a change
 and the last empty page after exit ends the stream. Between pages, the stream
 owns neither the live scope nor an attachment read permit.
 
+An output page may carry an `appearance` snapshot of the terminal's
+[OSC overrides](../README.md). The snapshot replaces all earlier overrides.
+Indexed colors are a map from byte indices to RGB triples. Missing foreground,
+background, cursor and title overrides revert to client defaults. A missing
+snapshot leaves overrides unchanged. A metadata-only page advances no text
+bytes.
+
 Snapshot pages precede live output. Epoch changes reset the cursor and presentation.
 Stale or expired output cursors require a fresh snapshot. Input epochs are independent
 controller authority. An input sequence is submitted at most once and its

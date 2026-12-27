@@ -17,6 +17,8 @@ pub struct Filter {
     pending: String,
     oversized: bool,
     utf8: Vec<u8>,
+    pub(super) appearance: Option<rsi_pty_protocol::Appearance>,
+    pub(super) changed: bool,
 }
 // Each sentinel is ASCII or the leading byte of a C1 scalar, so it starts a character.
 fn ordinary(raw: &[u8]) -> usize {
@@ -28,6 +30,7 @@ impl Filter {
     pub fn feed<'a>(&mut self, bytes: &'a [u8]) -> std::borrow::Cow<'a, str> {
         use std::borrow::Cow;
         rsi_counters::observe!(Encoding);
+        self.changed = false;
         if self.utf8.is_empty()
             && matches!(self.state, State::Ground)
             && let Ok(text) = std::str::from_utf8(bytes)
@@ -61,6 +64,9 @@ impl Filter {
                 && std::str::from_utf8(invalid).is_err_and(|error| error.error_len().is_none())
             {
                 self.utf8.extend_from_slice(invalid);
+            } else if matches!(self.state, State::String { .. }) {
+                self.oversized = true;
+                self.pending.clear();
             } else {
                 self.text("�", &mut out);
             }
@@ -95,6 +101,9 @@ impl Filter {
                 self.control(next, out);
             } else if !('\u{80}'..='\u{9f}').contains(&character) {
                 self.control(character, out);
+            } else if matches!(self.state, State::String { .. }) {
+                self.oversized = true;
+                self.pending.clear();
             }
         }
     }
@@ -110,8 +119,22 @@ impl Filter {
         }
     }
     fn finish(&mut self, out: &mut String) {
-        if !self.oversized && !matches!(self.state, State::String { .. }) {
-            out.push_str(&self.pending);
+        if !self.oversized {
+            match self.state {
+                State::String { osc: true, .. } => {
+                    let mut initial = rsi_pty_protocol::Appearance::default();
+                    if super::osc::apply(
+                        self.appearance.as_mut().unwrap_or(&mut initial),
+                        &self.pending,
+                    ) == Some(true)
+                    {
+                        self.appearance.get_or_insert(initial);
+                        self.changed = true;
+                    }
+                }
+                State::String { .. } => {}
+                _ => out.push_str(&self.pending),
+            }
         }
         self.pending.clear();
         self.oversized = false;
@@ -168,9 +191,25 @@ impl Filter {
                 }
             }
             State::String { osc, escape } => {
-                if (osc && byte == '\x07') || (escape && byte == '\\') {
+                if escape && byte == '\\' {
+                    self.finish(out);
+                } else if osc && byte == '\x07' {
+                    self.oversized |= escape;
                     self.finish(out);
                 } else {
+                    if osc && !self.oversized {
+                        if escape
+                            || (byte != '\x1b'
+                                && (byte.is_control()
+                                    || (self.pending.is_empty()
+                                        && !matches!(byte, '0' | '1' | '2' | '4'))))
+                        {
+                            self.pending.clear();
+                            self.oversized = true;
+                        } else if byte != '\x1b' {
+                            self.keep(byte);
+                        }
+                    }
                     self.state = State::String {
                         osc,
                         escape: byte == '\x1b',

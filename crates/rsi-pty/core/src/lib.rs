@@ -21,6 +21,7 @@ use std::{
 };
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 mod filter;
+mod osc;
 mod process;
 use process::{Launch, TermProcess};
 mod operations;
@@ -247,6 +248,7 @@ struct Snapshot {
     permit: OwnedSemaphorePermit,
 }
 struct Follower {
+    appearance_pending: bool,
     last_read: std::time::Instant,
     snapshot: Arc<Snapshot>,
     stream_epoch: u64,
@@ -404,10 +406,12 @@ impl PtyScope for Scope {
     ) -> rsi_pty_protocol::OutputStream {
         let scope = self.self_weak.clone();
         Box::pin(async_stream::try_stream! {
+            let mut first = true;
             loop {
                 let page = scope.upgrade().ok_or_else(unavailable)?
                     .term(&terminal)?
-                    .read(&attachment, stream_epoch, cursor, wait_for_output).await?;
+                    .read_page(&attachment, stream_epoch, cursor, wait_for_output, first).await?;
+                first = false;
                 let done = page.text.is_empty() && !matches!(page.terminal.phase, Phase::Running);
                 cursor = page.next_cursor;
                 stream_epoch = page.stream_epoch;

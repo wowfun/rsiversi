@@ -16,11 +16,23 @@ bounded snapshot; they cannot grow retained output indefinitely.
 
 Before either Rust's parser or the browser sees output, one incremental UTF-8
 and control-sequence filter withholds incomplete sequences, caps each at 8 KiB,
-and discards oversized sequences through their terminator. All OSC, DCS, APC,
-PM and SOS strings are discarded, including bounded title, palette, hyperlink
-and clipboard commands; output cannot alter browser or application state. UTF-8 continuation
-bytes are not mistaken for C1 controls. An unterminated control string suppresses subsequent output until its terminator
-or CAN/SUB cancellation; the byte cap bounds memory, not that duration.
+and discards oversized sequences through their terminator. No OSC, DCS, APC,
+PM or SOS string reaches either parser. The filter accepts only these complete
+OSC commands into a terminal's transient appearance.
+
+- `0` and `2` set a plain title of at most 120 Unicode scalars without
+  controls. An empty title clears it. Manual names take precedence.
+- `4` sets index and color pairs (indices 0–255). `104` resets the specified
+  indices, or all indices when empty. Colors use X11 hash notation or
+  equal-width `rgb:r/g/b` channels of one through four hex digits.
+- `10`, `11` and `12` set foreground, background and cursor respectively.
+  Additional color arguments apply in that order through the cursor.
+  `110`, `111` and `112` restore the corresponding defaults.
+
+A malformed command, invalid UTF-8, query, hyperlink or clipboard payload
+has no effect. No command generates a response. UTF-8 continuation bytes
+are distinct from C1 controls. An unterminated control string suppresses
+subsequent output until its terminator or CAN/SUB cancellation.
 Screen reconstruction covers the supported
 ANSI/VT100 visible screen and input modes, not arbitrary xterm application state.
 
