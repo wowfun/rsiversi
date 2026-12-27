@@ -50,14 +50,13 @@ pub(super) fn resolve(
     if let Some(rule) = policy.rules.iter().find(|rule| {
         rule.scope
             .matches(name, digest, coordinates, sandbox, execution)
-    }) {
-        if !rule.allow || within_ceiling {
-            return Resolution::Answer(outcome(
-                "rsi.permission.remember",
-                rule.allow,
-                (!rule.allow).then_some("Denied by a saved Session rule"),
-            ));
-        }
+    }) && (!rule.allow || within_ceiling)
+    {
+        return Resolution::Answer(outcome(
+            "rsi.permission.remember",
+            rule.allow,
+            (!rule.allow).then_some("Denied by a saved Session rule"),
+        ));
     }
     if let ApprovalMode::Review(model) = policy.mode {
         return match model {

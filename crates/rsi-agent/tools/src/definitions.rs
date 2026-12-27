@@ -181,7 +181,7 @@ impl MentionHistory {
                 }
                 match fact.body() {
                     SessionFactBody::TurnAccepted { text, .. } => {
-                        collect_mentions(&mut mentions, text)?
+                        collect_mentions(&mut mentions, text)?;
                     }
                     SessionFactBody::InputMessageClaimed {
                         source: InputMessageSource::Human { .. },

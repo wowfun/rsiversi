@@ -1813,33 +1813,33 @@ fn exact_provider_codes_cannot_bypass_retry_limits_or_dispatch() {
     )
     .unwrap();
     let codes = ["gateway_busy".to_owned()];
-    let coded = failure.clone().with_provider_code("gateway_busy").unwrap();
+    let provider_error = failure.clone().with_provider_code("gateway_busy").unwrap();
     snapshot.retry_policy = RetryPolicy::new(1, vec![], 10, 100, 0).unwrap();
-    assert!(!should_retry(&snapshot, &coded, 0, &codes));
+    assert!(!should_retry(&snapshot, &provider_error, 0, &codes));
     snapshot.retry_policy = snapshot.retry_policy.with_language_regeneration();
-    assert!(should_retry(&snapshot, &coded, 0, &codes));
+    assert!(should_retry(&snapshot, &provider_error, 0, &codes));
     assert!(!should_retry(&snapshot, &failure, 0, &codes));
     assert!(!should_retry(
         &snapshot,
-        &coded,
+        &provider_error,
         0,
         &["Gateway_Busy".to_owned()]
     ));
-    assert!(!should_retry(&snapshot, &coded, 1, &codes));
+    assert!(!should_retry(&snapshot, &provider_error, 1, &codes));
     assert!(!should_retry(
         &snapshot,
-        &coded.clone().with_retry_after_ms(101),
+        &provider_error.clone().with_retry_after_ms(101),
         0,
         &codes
     ));
     assert!(!should_retry(
         &snapshot,
-        &coded.clone().with_kind(ErrorKind::Cancelled),
+        &provider_error.clone().with_kind(ErrorKind::Cancelled),
         0,
         &codes
     ));
     snapshot.capability = AiCapability::Image;
-    assert!(!should_retry(&snapshot, &coded, 0, &codes));
+    assert!(!should_retry(&snapshot, &provider_error, 0, &codes));
 }
 
 fn short_page_history(recovered: bool) -> (TurnClaim, CheckpointFixture) {

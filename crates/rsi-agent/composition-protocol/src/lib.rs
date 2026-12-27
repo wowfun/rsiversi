@@ -460,6 +460,7 @@ impl PreparedFreshSession {
     }
 
     /// Binds this admission to an existing Workspace registration.
+    #[must_use]
     pub fn with_workspace_environment(mut self, workspace: Option<WorkspaceId>) -> Self {
         self.inner.workspace_environment = workspace;
         self
@@ -623,6 +624,7 @@ impl AgentSessionDraft {
     }
 
     /// Binds this admission to an existing Workspace registration.
+    #[must_use]
     pub fn with_workspace_environment(mut self, workspace: Option<WorkspaceId>) -> Self {
         self.workspace_environment = workspace;
         self
