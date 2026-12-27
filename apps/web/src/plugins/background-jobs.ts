@@ -147,12 +147,16 @@ export function createBackgroundJobs(doc: Document, mux: MuxClient, roster: Sess
       const created: Row = { node, heading, dot, name, state, elapsed, job };
       hover.bind(heading, card => {
         const title = doc.createElement("strong");
-        title.textContent = created.job.name;
-        const description = doc.createElement("p");
-        description.textContent = created.job.description ?? "";
+        title.textContent = created.job.description ?? created.job.name;
+        card.append(title);
+        if (created.job.description) {
+          const command = doc.createElement("code");
+          command.textContent = created.job.name;
+          card.append(command);
+        }
         const status = doc.createElement("small");
         status.textContent = t("tasks." + created.job.status) + " · " + created.elapsed.textContent;
-        card.append(title, description, status);
+        card.append(status);
       });
       if (heading instanceof HTMLButtonElement) {
         heading.type = "button";
@@ -185,7 +189,8 @@ export function createBackgroundJobs(doc: Document, mux: MuxClient, roster: Sess
         job.status === "completed" ? "done" : job.status === "outcome_unknown" ? "attention" :
         job.status === "cancelled" ? "canceled" : job.status));
     }
-    if (row.name.textContent !== job.name) row.name.textContent = job.name;
+    const name = job.description ?? job.name;
+    if (row.name.textContent !== name) row.name.textContent = name;
     if (job.finished_ms !== null) showElapsed(row, job.finished_ms);
     const status = t(`tasks.${job.status}`);
     if (row.state.textContent !== status) row.state.textContent = status;
@@ -218,7 +223,7 @@ export function createBackgroundJobs(doc: Document, mux: MuxClient, roster: Sess
           button.disabled = true;
           notice.textContent = "";
           try {
-            await mux.call(`/api/v2/${SESSION_API}/session/stop-background-job/1/mutation`, {
+            await mux.call(`/api/v2/${SESSION_API}/session/job-kill/1/mutation`, {
               target,
               input: { id: job.id, origin: job.origin },
             });
@@ -232,7 +237,7 @@ export function createBackgroundJobs(doc: Document, mux: MuxClient, roster: Sess
         row.stop = button;
       }
       row.stop.title = t("tasks.stopJob");
-      row.stop.setAttribute("aria-label", t("tasks.stopNamedJob", { name: job.name }));
+      row.stop.setAttribute("aria-label", t("tasks.stopNamedJob", { name }));
     } else if (row.stop) {
       if (armed === row.stop) disarm();
       const focused = doc.activeElement === row.stop;

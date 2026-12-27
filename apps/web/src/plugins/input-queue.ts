@@ -63,6 +63,7 @@ export function createInputQueue(doc: Document, mux: MuxClient, slots: SlotRegis
     editor = undefined;
     release?.();
     release = region = undefined;
+    resumedThrough = undefined;
   }
   function open(row: QueueSlot, target: string) {
     const dialog = doc.createElement("dialog");
@@ -146,6 +147,7 @@ export function createInputQueue(doc: Document, mux: MuxClient, slots: SlotRegis
   }
 
   let resumeAt: number | undefined;
+  let resumedThrough: number | undefined;
   function resumeButton(title: Element, target: string) {
     const button = doc.createElement("button");
     button.type = "button";
@@ -167,10 +169,14 @@ export function createInputQueue(doc: Document, mux: MuxClient, slots: SlotRegis
         if (receipt.operation_id !== input.operation_id || receipt.expected_control_seq !== input.expected_control_seq) {
           retry = input;
           title.textContent = t("queue.unknown");
-        } else if (receipt.control_seq !== input.expected_control_seq + 1) {
+        } else {
           retry = undefined;
+          if (receipt.control_seq === input.expected_control_seq + 1 && resumeAt <= receipt.control_seq) {
+            resumedThrough = receipt.control_seq;
+            return; // The observed Control owns the UI transition.
+          }
           title.textContent = t("queue.newer");
-        } else return; // The observed Control owns the UI transition.
+        }
       } catch (error) {
         if (!button.isConnected) return;
         retry = unknownOutcome(error) ? input : undefined;
@@ -199,15 +205,22 @@ export function createInputQueue(doc: Document, mux: MuxClient, slots: SlotRegis
     }
     const header = region.firstElementChild!;
     const title = header.firstElementChild!;
-    const resume = title.nextElementSibling;
+    const resume = title.nextElementSibling as HTMLButtonElement | null;
     resumeAt = queue.pausedAt;
-    if (resumeAt !== undefined && !resume) {
-      title.textContent = t("queue.paused");
-      header.append(resumeButton(title, target));
-    } else if (resumeAt === undefined) {
+    if (resumeAt === undefined) {
+      resumedThrough = undefined;
       if (resume === doc.activeElement) focusPrompt();
       resume?.remove();
       title.textContent = t("queue.waiting");
+    } else if (!resume) {
+      title.textContent = t("queue.paused");
+      header.append(resumeButton(title, target));
+    } else if (resumedThrough !== undefined && resumeAt > resumedThrough) {
+      // A restored snapshot may skip straight to the next Stop.
+      resumedThrough = undefined;
+      title.textContent = t("queue.newer");
+      resume.textContent = t("queue.resume");
+      resume.disabled = false;
     }
     const focused = (doc.activeElement as HTMLElement | null)?.dataset?.queueSlot;
     for (const [i, row] of queue.items.entries()) {
