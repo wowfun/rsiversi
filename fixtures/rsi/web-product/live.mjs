@@ -47,6 +47,9 @@ try {
     networkFailures.push({method:request.method().slice(0,32),path:new URL(request.url()).pathname.slice(0,2048),error:request.failure()?.errorText?.slice(0,1024),elapsed_ms:Date.now()-started});
   });
   await connectWithDeviceReceipt(page, service.origin, service.register('isolated live GUI'));
+  const welcome = page.locator('dialog[aria-labelledby="rsi-model-welcome"]');
+  await welcome.getByRole('button', {name:'Later', exact:true}).click();
+  await welcome.waitFor({state:'detached'});
   await fixtureDefaultWorkspace(page, service.home);
   const workspaceTools = page.getByRole('button', {name:'Workspace Inspector', exact:true});
   await workspaceTools.click();
