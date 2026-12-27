@@ -17,13 +17,14 @@ use rsi_files_protocol::{
 use rsi_sandbox::SandboxMode;
 use rsi_tools_protocol::{
     ToolContent, ToolDefinition, ToolError, ToolExecution, ToolExecutor, ToolProgramRole,
-    ToolRegistration, ToolResult, ToolRunPolicy, ToolScheduling, safe_tool_text,
+    ToolRegistration, ToolResult, ToolRunPolicy, ToolScheduling, safe_tool_chars, safe_tool_text,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     borrow::Cow,
     collections::VecDeque,
+    fmt::Write as _,
     fs::Permissions,
     io::{Read as _, Write as _},
     ops::Range,
@@ -51,132 +52,113 @@ const MAX_GLOB_SEGMENTS: usize = 64;
 pub(super) fn registrations(
     files: &Arc<dyn Files>,
 ) -> rsi_tools_protocol::Result<Vec<ToolRegistration>> {
-    let timeout = ToolRunPolicy::execution(Duration::from_secs(30));
-
-    let read_schema = json!({
-        "type": "object",
-        "properties": {
-            "file_path": { "type": "string", "maxLength": MAXIMUM_FILE_PATH_BYTES },
-            "path": { "type": "string", "maxLength": MAXIMUM_FILE_PATH_BYTES },
-            "offset": { "type": "integer", "minimum": 1 },
-            "limit": { "type": "integer", "minimum": 1, "maximum": MAX_READ_LINES }
-        },
-        "anyOf": [{ "required": ["file_path"] }, { "required": ["path"] }],
-        "not": { "required": ["file_path", "path"] },
-        "additionalProperties": false
-    });
-    let read_reg = ToolRegistration {
-        output: None,
-        definition: ToolDefinition::new(
+    Ok(vec![
+        registration(
             "read",
             "Read 1-based numbered UTF-8 lines from a text file. Rejects binary/NUL files cleanly without hex dumps.",
-            read_schema,
-        )?
-        .with_scheduling(ToolScheduling::ParallelSafe)
-        .with_program_role(ToolProgramRole::Callable),
-        run_policy: timeout,
-        executor: Arc::new(LineReadTool {
-            files: files.clone(),
-        }),
-    };
-
-    let glob_schema = json!({
-        "type": "object",
-        "properties": {
-            "pattern": { "type": "string", "minLength": 1, "maxLength": 1024 },
-            "path": { "type": "string", "maxLength": MAXIMUM_FILE_PATH_BYTES }
-        },
-        "required": ["pattern"],
-        "additionalProperties": false
-    });
-    let glob_reg = ToolRegistration {
-        output: None,
-        definition: ToolDefinition::new(
+            json!({
+                "type": "object",
+                "properties": {
+                    "file_path": { "type": "string", "maxLength": MAXIMUM_FILE_PATH_BYTES },
+                    "path": { "type": "string", "maxLength": MAXIMUM_FILE_PATH_BYTES },
+                    "offset": { "type": "integer", "minimum": 1 },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": MAX_READ_LINES }
+                },
+                "anyOf": [{ "required": ["file_path"] }, { "required": ["path"] }],
+                "not": { "required": ["file_path", "path"] },
+                "additionalProperties": false
+            }),
+            ToolScheduling::ParallelSafe,
+            Arc::new(LineReadTool {
+                files: files.clone(),
+            }),
+        )?,
+        registration(
             "glob",
             "Find files matching a glob pattern (e.g. `**/*.rs`, `src/**/*.{ts,css}`) relative to path or cwd.",
-            glob_schema,
-        )?
-        .with_scheduling(ToolScheduling::ParallelSafe)
-        .with_program_role(ToolProgramRole::Callable),
-        run_policy: timeout,
-        executor: Arc::new(GlobTool {
-            files: files.clone(),
-        }),
-    };
-
-    let grep_schema = json!({
-        "type": "object",
-        "properties": {
-            "pattern": { "type": "string", "minLength": 1, "maxLength": 1024 },
-            "path": { "type": "string", "maxLength": MAXIMUM_FILE_PATH_BYTES },
-            "include": { "type": "string", "maxLength": 512 },
-            "case_insensitive": { "type": "boolean" }
-        },
-        "required": ["pattern"],
-        "additionalProperties": false
-    });
-    let grep_reg = ToolRegistration {
-        output: None,
-        definition: ToolDefinition::new(
+            json!({
+                "type": "object",
+                "properties": {
+                    "pattern": { "type": "string", "minLength": 1, "maxLength": 1024 },
+                    "path": { "type": "string", "maxLength": MAXIMUM_FILE_PATH_BYTES }
+                },
+                "required": ["pattern"],
+                "additionalProperties": false
+            }),
+            ToolScheduling::ParallelSafe,
+            Arc::new(GlobTool {
+                files: files.clone(),
+            }),
+        )?,
+        registration(
             "grep",
             "Search UTF-8 text files for lines matching `pattern`, optionally filtered by `include` glob.",
-            grep_schema,
-        )?
-        .with_scheduling(ToolScheduling::ParallelSafe)
-        .with_program_role(ToolProgramRole::Callable),
-        run_policy: timeout,
-        executor: Arc::new(GrepTool {
-            files: files.clone(),
-        }),
-    };
-
-    let write_schema = json!({
-        "type": "object",
-        "properties": {
-            "file_path": { "type": "string", "minLength": 1, "maxLength": MAXIMUM_FILE_PATH_BYTES },
-            "content": { "type": "string", "maxLength": MAX_WRITE_BYTES }
-        },
-        "required": ["file_path", "content"],
-        "additionalProperties": false
-    });
-    let write_reg = ToolRegistration {
-        output: None,
-        definition: ToolDefinition::new(
+            json!({
+                "type": "object",
+                "properties": {
+                    "pattern": { "type": "string", "minLength": 1, "maxLength": 1024 },
+                    "path": { "type": "string", "maxLength": MAXIMUM_FILE_PATH_BYTES },
+                    "include": { "type": "string", "maxLength": 512 },
+                    "case_insensitive": { "type": "boolean" }
+                },
+                "required": ["pattern"],
+                "additionalProperties": false
+            }),
+            ToolScheduling::ParallelSafe,
+            Arc::new(GrepTool {
+                files: files.clone(),
+            }),
+        )?,
+        registration(
             "write",
             "Atomically write complete UTF-8 text to `file_path`, creating parent directories inside the authorized workspace.",
-            write_schema,
-        )?
-        .with_scheduling(ToolScheduling::Exclusive)
-        .with_program_role(ToolProgramRole::Callable),
-        run_policy: timeout,
-        executor: Arc::new(WriteTool),
-    };
-
-    let edit_schema = json!({
-        "type": "object",
-        "properties": {
-            "file_path": { "type": "string", "minLength": 1, "maxLength": MAXIMUM_FILE_PATH_BYTES },
-            "old_string": { "type": "string", "minLength": 1, "maxLength": MAX_WRITE_BYTES },
-            "new_string": { "type": "string", "maxLength": MAX_WRITE_BYTES },
-            "replace_all": { "type": "boolean" }
-        },
-        "required": ["file_path", "old_string", "new_string"],
-        "additionalProperties": false
-    });
-    let edit_reg = ToolRegistration {
-        output: None,
-        definition: ToolDefinition::new(
+            json!({
+                "type": "object",
+                "properties": {
+                    "file_path": { "type": "string", "minLength": 1, "maxLength": MAXIMUM_FILE_PATH_BYTES },
+                    "content": { "type": "string", "maxLength": MAX_WRITE_BYTES }
+                },
+                "required": ["file_path", "content"],
+                "additionalProperties": false
+            }),
+            ToolScheduling::Exclusive,
+            Arc::new(WriteTool),
+        )?,
+        registration(
             "edit",
             "Replace `old_string` with `new_string` in a UTF-8 file, preserving existing LF/CRLF line endings.",
-            edit_schema,
-        )?
-        .with_scheduling(ToolScheduling::Exclusive)
-        .with_program_role(ToolProgramRole::Callable),
-        run_policy: timeout,
-        executor: Arc::new(EditTool),
-    };
+            json!({
+                "type": "object",
+                "properties": {
+                    "file_path": { "type": "string", "minLength": 1, "maxLength": MAXIMUM_FILE_PATH_BYTES },
+                    "old_string": { "type": "string", "minLength": 1, "maxLength": MAX_WRITE_BYTES },
+                    "new_string": { "type": "string", "maxLength": MAX_WRITE_BYTES },
+                    "replace_all": { "type": "boolean" }
+                },
+                "required": ["file_path", "old_string", "new_string"],
+                "additionalProperties": false
+            }),
+            ToolScheduling::Exclusive,
+            Arc::new(EditTool),
+        )?,
+    ])
+}
 
-    Ok(vec![read_reg, glob_reg, grep_reg, write_reg, edit_reg])
+fn registration(
+    name: &str,
+    description: &str,
+    schema: Value,
+    scheduling: ToolScheduling,
+    executor: Arc<dyn ToolExecutor>,
+) -> rsi_tools_protocol::Result<ToolRegistration> {
+    Ok(ToolRegistration {
+        output: None,
+        definition: ToolDefinition::new(name, description, schema)?
+            .with_scheduling(scheduling)
+            .with_program_role(ToolProgramRole::Callable),
+        run_policy: ToolRunPolicy::execution(Duration::from_secs(30)),
+        executor,
+    })
 }
 
 fn tool_err(code: &str, message: impl Into<String>) -> rsi_tools_protocol::Result<ToolResult> {
@@ -190,22 +172,13 @@ fn tool_err(code: &str, message: impl Into<String>) -> rsi_tools_protocol::Resul
     )
 }
 
-async fn read_body_bounded(
-    files: &dyn Files,
-    cwd: &Path,
-    rel: ReadPath,
-    max_bytes: usize,
-    cancel: &CancellationToken,
-) -> Result<Vec<u8>, FilesError> {
-    let binding = FilesBinding::new(
+fn body_binding(cwd: &Path) -> Result<FilesBinding, FilesError> {
+    FilesBinding::new(
         FilesCaller::default(),
         "files-tools",
         "body",
-        cwd.to_path_buf(),
-    )?;
-    files
-        .read_host_file(binding, rel, max_bytes, cancel.clone())
-        .await
+        cwd.to_owned(),
+    )
 }
 
 #[derive(Debug, Deserialize)]
@@ -246,14 +219,13 @@ impl ToolExecutor for LineReadTool {
             Err(e) => return files_tool_error(&e),
         };
         let files_svc = execution.files(&self.files)?;
-        let bytes = match read_body_bounded(
-            files_svc.as_ref(),
-            &execution.policy().cwd,
-            rel,
-            MAX_READ_SCAN_BYTES,
-            &execution.cancellation,
-        )
-        .await
+        let binding = match body_binding(&execution.policy().cwd) {
+            Ok(binding) => binding,
+            Err(e) => return files_tool_error(&e),
+        };
+        let bytes = match files_svc
+            .read_host_file(binding, rel, MAX_READ_SCAN_BYTES, execution.cancellation)
+            .await
         {
             Ok(res) => res,
             Err(FilesError::Capacity) => {
@@ -282,70 +254,78 @@ impl ToolExecutor for LineReadTool {
             );
         };
 
-        // S3: Single-pass line scan without allocating `Vec<&str>` over all lines in the file.
-        let end_line_inclusive = start_line.saturating_add(limit - 1);
-        let mut total_lines = 0_usize;
-        let mut out = String::new();
-        let mut shown_end = start_line - 1;
-        let mut output_full = false;
+        numbered_lines(text, &raw_path, start_line, limit)
+    }
+}
 
-        for raw_line in text.split('\n') {
-            total_lines += 1;
-            if output_full || total_lines < start_line || total_lines > end_line_inclusive {
-                continue;
-            }
-            let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
-            let formatted_line = match line.char_indices().nth(MAX_LINE_CHARS) {
-                Some((byte_idx, _)) => {
-                    format!("L{total_lines}: {}… [line truncated]\n", &line[..byte_idx])
-                }
-                None => format!("L{total_lines}: {line}\n"),
-            };
-            if out.len() + formatted_line.len() + 128 > MAX_OUTPUT_BYTES && !out.is_empty() {
-                output_full = true;
-                continue;
-            }
-            out.push_str(&formatted_line);
-            shown_end = total_lines;
+fn numbered_lines(
+    text: &str,
+    raw_path: &str,
+    start_line: usize,
+    limit: usize,
+) -> rsi_tools_protocol::Result<ToolResult> {
+    let end_line_inclusive = start_line.saturating_add(limit - 1);
+    let mut total_lines = 0_usize;
+    let mut out = String::new();
+    let mut shown_end = start_line - 1;
+    let mut output_full = false;
+
+    for raw_line in text.split('\n') {
+        total_lines += 1;
+        if output_full || total_lines < start_line || total_lines > end_line_inclusive {
+            continue;
         }
-
-        if start_line > total_lines {
-            let empty_msg =
-                format!("[File has {total_lines} lines; offset {start_line} is past EOF]");
-            return ToolResult::new(
-                json!({
-                    "path": raw_path,
-                    "total_lines": total_lines,
-                    "shown_start": start_line,
-                    "shown_end": total_lines,
-                    "has_more": false
-                }),
-                vec![ToolContent::Text { text: empty_msg }],
-                false,
-            );
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        let previous = out.len();
+        write!(out, "L{total_lines}: ").unwrap();
+        let mut characters = safe_tool_chars(line);
+        out.extend(characters.by_ref().take(MAX_LINE_CHARS));
+        if characters.next().is_some() {
+            out.push_str("… [line truncated]");
         }
-
-        let has_more = shown_end < total_lines;
-        if has_more {
-            out.push_str(&format!(
-                "[Showing lines {start_line}..{shown_end} of {total_lines}; call read with offset={} to continue]",
-                shown_end + 1
-            ));
+        out.push('\n');
+        if out.len() + 128 > MAX_OUTPUT_BYTES {
+            out.truncate(previous);
+            output_full = true;
+            continue;
         }
+        shown_end = total_lines;
+    }
 
-        let safe_out = safe_tool_text(out.as_bytes());
-        ToolResult::new(
+    if start_line > total_lines {
+        let empty_msg = format!("[File has {total_lines} lines; offset {start_line} is past EOF]");
+        return ToolResult::new(
             json!({
                 "path": raw_path,
                 "total_lines": total_lines,
                 "shown_start": start_line,
-                "shown_end": shown_end,
-                "has_more": has_more,
+                "shown_end": total_lines,
+                "has_more": false
             }),
-            vec![ToolContent::Text { text: safe_out }],
+            vec![ToolContent::Text { text: empty_msg }],
             false,
-        )
+        );
     }
+
+    let has_more = shown_end < total_lines;
+    if has_more {
+        write!(out,
+                "[Showing lines {start_line}..{shown_end} of {total_lines}; call read with offset={} to continue]",
+                shown_end + 1
+            ).unwrap();
+    }
+
+    ToolResult::new(
+        json!({
+            "path": raw_path,
+            "total_lines": total_lines,
+            "shown_start": start_line,
+            "shown_end": shown_end,
+            "has_more": has_more,
+        }),
+        vec![ToolContent::Text { text: out }],
+        false,
+    )
 }
 
 fn expand_braces(pattern: &str) -> Vec<String> {
@@ -547,17 +527,11 @@ fn join_read_bytes(prefix: &[u8], child: &[u8]) -> Vec<u8> {
     out
 }
 
-#[cfg(unix)]
-fn bytes_to_native_path(bytes: &[u8]) -> Result<PathBuf, FilesError> {
-    use std::os::unix::ffi::OsStrExt as _;
-    Ok(PathBuf::from(std::ffi::OsStr::from_bytes(bytes)))
-}
-
-#[cfg(not(unix))]
-fn bytes_to_native_path(bytes: &[u8]) -> Result<PathBuf, FilesError> {
-    Ok(PathBuf::from(
-        std::str::from_utf8(bytes).map_err(|_| FilesError::Invalid)?,
-    ))
+struct TokenHold<'a>(&'a dyn Files, FilesBinding, rsi_files_protocol::FileToken);
+impl Drop for TokenHold<'_> {
+    fn drop(&mut self) {
+        let _ = self.0.release(&self.1, &self.2);
+    }
 }
 
 async fn list_directory_entries_pinned(
@@ -582,8 +556,15 @@ async fn list_directory_entries_pinned(
         return Ok(first_page.entries);
     }
 
-    // R41: Multi-page directory (> 256 entries) — open a version-pinned snapshot token with RAII release.
-    let resolved_dir = bytes_to_native_path(first.path.as_bytes())?;
+    // Continuations need a single pinned directory version.
+    #[cfg(unix)]
+    let resolved_dir = {
+        use std::os::unix::ffi::OsStrExt as _;
+        PathBuf::from(std::ffi::OsStr::from_bytes(first.path.as_bytes()))
+    };
+    #[cfg(not(unix))]
+    let resolved_dir =
+        PathBuf::from(std::str::from_utf8(first.path.as_bytes()).map_err(|_| FilesError::Invalid)?);
     let binding = FilesBinding::new(FilesCaller::default(), "files-tools", "walk", resolved_dir)?;
     let opened = files
         .open(
@@ -593,12 +574,6 @@ async fn list_directory_entries_pinned(
             cancel.clone(),
         )
         .await?;
-    struct TokenHold<'a>(&'a dyn Files, FilesBinding, rsi_files_protocol::FileToken);
-    impl Drop for TokenHold<'_> {
-        fn drop(&mut self) {
-            let _ = self.0.release(&self.1, &self.2);
-        }
-    }
     let hold = TokenHold(files, binding, opened.token);
     let mut all = Vec::with_capacity(
         usize::try_from(opened.length)
@@ -613,7 +588,7 @@ async fn list_directory_entries_pinned(
         let page = files
             .list(
                 hold.1.clone(),
-                hold.2.clone(),
+                hold.2,
                 offset,
                 MAXIMUM_DIRECTORY_PAGE_ENTRIES,
                 cancel.clone(),
@@ -777,9 +752,9 @@ impl ToolExecutor for GlobTool {
             matched.join("\n")
         };
         if !matched.is_empty() && truncated {
-            text.push_str(&format!(
+            write!(text,
                 "\n[Results truncated at {count} match(es); narrow `path` or `pattern` for complete coverage]"
-            ));
+            ).unwrap();
         }
         ToolResult::new(
             json!({ "count": count, "matches": matched, "truncated": truncated }),
@@ -806,6 +781,61 @@ struct GrepTool {
     files: Arc<dyn Files>,
 }
 
+#[derive(Default)]
+struct GrepResult {
+    scanned_bytes: u64,
+    matches: usize,
+    skipped_files: usize,
+    budget_stopped: bool,
+    output_truncated: bool,
+    text: String,
+}
+
+impl GrepResult {
+    fn record(&mut self, base: Option<&str>, path: &str, number: usize, line: &str) {
+        self.matches += 1;
+        let start = self.text.len();
+        if let Some(dir) = base.filter(|&dir| dir != ".") {
+            self.text.extend(safe_tool_chars(dir));
+            self.text.push('/');
+        }
+        self.text.extend(safe_tool_chars(path));
+        write!(self.text, ":{number}:").unwrap();
+        self.text.extend(safe_tool_chars(line).take(500));
+        self.text.push('\n');
+        if self.text.len() + 256 > MAX_OUTPUT_BYTES {
+            self.text.truncate(start);
+            self.output_truncated = true;
+        }
+    }
+
+    fn finish(self) -> rsi_tools_protocol::Result<ToolResult> {
+        let Self {
+            matches,
+            scanned_bytes,
+            skipped_files,
+            budget_stopped,
+            output_truncated,
+            mut text,
+        } = self;
+        let incomplete = budget_stopped || output_truncated || skipped_files > 0;
+        if matches == 0 {
+            if incomplete {
+                write!(text, "No matches found in scanned UTF-8 files (incomplete coverage: skipped_files={skipped_files}, budget_stopped={budget_stopped}).").unwrap();
+            } else {
+                text.push_str("No matches found.");
+            }
+        } else if incomplete {
+            write!(text, "[Search coverage note: matches={matches}, skipped_files={skipped_files}, budget_stopped={budget_stopped}, output_truncated={output_truncated}]").unwrap();
+        }
+        ToolResult::new(
+            json!({ "matches": matches, "scanned_bytes": scanned_bytes, "skipped_files": skipped_files, "incomplete": incomplete }),
+            vec![ToolContent::Text { text }],
+            false,
+        )
+    }
+}
+
 #[async_trait]
 impl ToolExecutor for GrepTool {
     async fn execute(
@@ -820,17 +850,18 @@ impl ToolExecutor for GrepTool {
         if args.pattern.is_empty() {
             return tool_err("INVALID_ARGUMENTS", "grep pattern must not be empty");
         }
-        let include_glob = match &args.include {
-            Some(inc) => match CompiledGlob::new(inc) {
-                Ok(c) => Some(c),
-                Err(msg) => return tool_err("INVALID_ARGUMENTS", msg),
-            },
-            None => None,
+        let include_glob = match args.include.as_deref().map(CompiledGlob::new).transpose() {
+            Ok(glob) => glob,
+            Err(msg) => return tool_err("INVALID_ARGUMENTS", msg),
         };
-        let needle_folded = if args.case_insensitive {
+        let needle = if args.case_insensitive {
             args.pattern.to_lowercase()
         } else {
-            String::new()
+            args.pattern
+        };
+        let binding = match body_binding(&execution.policy().cwd) {
+            Ok(binding) => binding,
+            Err(e) => return files_tool_error(&e),
         };
         let files_svc = execution.files(&self.files)?;
         let base = args.path.as_deref();
@@ -846,13 +877,11 @@ impl ToolExecutor for GrepTool {
             Err(e) => return files_tool_error(&e),
         };
 
-        let mut scanned_bytes = 0_u64;
-        let mut match_count = 0_usize;
-        let mut skipped_files = 0_usize;
-        let mut budget_stopped = walk_truncated;
-        let mut output_truncated = false;
-        let mut out = String::new();
-
+        let mut result = GrepResult {
+            budget_stopped: walk_truncated,
+            ..GrepResult::default()
+        };
+        let mut folded = String::new();
         for cand in candidates {
             if execution.cancellation.is_cancelled() {
                 return Err(ToolError::Cancelled);
@@ -863,97 +892,61 @@ impl ToolExecutor for GrepTool {
                 continue;
             }
             let Ok(rel_path) = ReadPath::new(&cand.exact_read_bytes) else {
-                skipped_files += 1;
+                result.skipped_files += 1;
                 continue;
             };
-            let bytes = match read_body_bounded(
-                files_svc.as_ref(),
-                &execution.policy().cwd,
-                rel_path,
-                MAX_GREP_FILE_BYTES,
-                &execution.cancellation,
-            )
-            .await
+            let bytes = match files_svc
+                .read_host_file(
+                    binding.clone(),
+                    rel_path,
+                    MAX_GREP_FILE_BYTES,
+                    execution.cancellation.clone(),
+                )
+                .await
             {
                 Ok(b) => b,
                 Err(FilesError::Cancelled) => return Err(ToolError::Cancelled),
                 Err(FilesError::OutcomeUnknown) => return Err(ToolError::OutcomeUnknown),
                 Err(_) => {
-                    skipped_files += 1;
+                    result.skipped_files += 1;
                     continue;
                 }
             };
-            if scanned_bytes.saturating_add(bytes.len() as u64) > MAX_GREP_SCAN_BYTES {
-                budget_stopped = true;
+            if result.scanned_bytes + bytes.len() as u64 > MAX_GREP_SCAN_BYTES {
+                result.budget_stopped = true;
                 break;
             }
-            scanned_bytes += bytes.len() as u64;
+            result.scanned_bytes += bytes.len() as u64;
             if bytes[..bytes.len().min(BINARY_SAMPLE_BYTES)].contains(&0) {
-                skipped_files += 1;
+                result.skipped_files += 1;
                 continue;
             }
             let Ok(text) = std::str::from_utf8(&bytes) else {
-                skipped_files += 1;
+                result.skipped_files += 1;
                 continue;
-            };
-            let display_target = match base {
-                Some(b) if b != "." => format!("{b}/{}", cand.display_rel),
-                _ => cand.display_rel.clone(),
             };
             for (idx, raw_line) in text.split('\n').enumerate() {
                 let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
-                let hit = if args.case_insensitive {
-                    line.to_lowercase().contains(&needle_folded)
+                let hit = if !args.case_insensitive {
+                    line.contains(&needle)
+                } else if line.is_ascii() {
+                    folded.clear();
+                    folded.push_str(line);
+                    folded.make_ascii_lowercase();
+                    folded.contains(&needle)
                 } else {
-                    line.contains(&args.pattern)
+                    line.to_lowercase().contains(&needle)
                 };
                 if hit {
-                    match_count += 1;
-                    let preview: String = line.chars().take(500).collect();
-                    let formatted = format!("{display_target}:{}:{preview}\n", idx + 1);
-                    if out.len() + formatted.len() + 256 <= MAX_OUTPUT_BYTES {
-                        out.push_str(&formatted);
-                    } else {
-                        output_truncated = true;
-                    }
-                    if match_count >= MAX_SEARCH_RESULTS {
-                        budget_stopped = true;
-                        break;
+                    result.record(base, &cand.display_rel, idx + 1, line);
+                    if result.matches >= MAX_SEARCH_RESULTS {
+                        result.budget_stopped = true;
+                        return result.finish();
                     }
                 }
             }
-            if match_count >= MAX_SEARCH_RESULTS {
-                break;
-            }
         }
-
-        let incomplete = budget_stopped || output_truncated || skipped_files > 0;
-        if match_count == 0 {
-            if incomplete {
-                out = format!(
-                    "No matches found in scanned UTF-8 files (incomplete coverage: skipped_files={skipped_files}, budget_stopped={budget_stopped})."
-                );
-            } else {
-                out = "No matches found.".to_owned();
-            }
-        } else if incomplete {
-            out.push_str(&format!(
-                "[Search coverage note: matches={match_count}, skipped_files={skipped_files}, budget_stopped={budget_stopped}, output_truncated={output_truncated}]"
-            ));
-        }
-
-        ToolResult::new(
-            json!({
-                "matches": match_count,
-                "scanned_bytes": scanned_bytes,
-                "skipped_files": skipped_files,
-                "incomplete": incomplete,
-            }),
-            vec![ToolContent::Text {
-                text: safe_tool_text(out.as_bytes()),
-            }],
-            false,
-        )
+        result.finish()
     }
 }
 

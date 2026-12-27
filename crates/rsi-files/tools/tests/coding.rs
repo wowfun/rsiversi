@@ -113,8 +113,7 @@ fn first_text(res: &rsi_tools_protocol::ToolResult) -> &str {
     }
 }
 
-#[tokio::test]
-async fn native_read_write_edit_glob_and_grep_work_end_to_end_and_enforce_sandbox_modes() {
+async fn files_runtime() -> (Runtime, Arc<dyn ToolRuntime>) {
     let runtime = Runtime::default();
     runtime
         .root()
@@ -144,8 +143,47 @@ async fn native_read_write_edit_glob_and_grep_work_end_to_end_and_enforce_sandbo
         .apply(linked("files-tools", FilesToolsFactory), Value::Null)
         .await
         .unwrap();
-    let tools = stage.seal().unwrap();
+    (runtime, stage.seal().unwrap())
+}
 
+#[tokio::test]
+async fn read_and_grep_bound_display_bytes_after_replacing_control_characters() {
+    let (runtime, tools) = files_runtime().await;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let rows = format!("X{}\n", "\u{1}".repeat(1_800)).repeat(120);
+    std::fs::write(root.join("text"), rows).unwrap();
+    for (name, arguments) in [
+        ("read", json!({"file_path":"text"})),
+        ("grep", json!({"pattern":"X"})),
+    ] {
+        let result = invoke(
+            tools.as_ref(),
+            name,
+            arguments,
+            start(root, SandboxMode::ReadOnly),
+        )
+        .await;
+        let out = first_text(&result);
+        assert!(!result.is_error, "{name} failed");
+        assert!(out.contains("X�"));
+        assert!(out.len() <= 51_200, "{name} emitted {} bytes", out.len());
+        if name == "read" {
+            assert_eq!(result.value["has_more"], true);
+            assert_eq!(result.value["total_lines"], 121);
+            assert!(out.contains("call read with offset="));
+        } else {
+            assert_eq!(result.value["matches"], 120);
+            assert_eq!(result.value["incomplete"], true);
+            assert!(out.contains("output_truncated=true"));
+        }
+    }
+    assert!(runtime.shutdown().await.is_clean());
+}
+
+#[tokio::test]
+async fn native_read_write_edit_glob_and_grep_work_end_to_end_and_enforce_sandbox_modes() {
+    let (runtime, tools) = files_runtime().await;
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
 

@@ -161,7 +161,8 @@ execution evidence plus optional typed cache references and context; image
 content contains a durable `MediaRef`, not an inline blob or status envelope.
 Model-facing text rejects C0 terminal controls other than tab and line breaks.
 `safe_tool_text` decodes UTF-8 lossily and replaces exactly those disallowed
-controls; byte-source Tools retain exact bytes separately and identify altered
+controls. `safe_tool_chars` applies the same rule when formatting UTF-8 directly
+into bounded output. Byte-source Tools retain exact bytes separately and identify altered
 display text. This helper neither archives output nor grants content trust.
 The removed v0 status/blob tool-envelope shape is not forward-compatible and
 has no migration reader.

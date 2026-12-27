@@ -48,9 +48,9 @@ contents.
 into Local program calls. Program dispatch retains the same execution tuple and
 sealed Tool admission as model calls.
 
-`read` reads version-checked file snapshots via `Files::read_body` (`<= 16 MiB`)
+`read` reads version-checked file snapshots via `Files::read_host_file` (`<= 16 MiB`)
 and formats bounded line-numbered slices (`offset`, `limit`, up to 2,000 lines
-and 50 KiB of UTF-8 output) in a single pass while rejecting binary samples
+and 50 KiB after replacing terminal controls) in a single pass while rejecting binary samples
 upfront. `glob` and `grep` walk bounded workspace directory snapshots (`<= 20,000`
 entries, `<= 32` depth) preserving exact entry path bytes while skipping ignored
 build/VCS directories; `glob` compiles brace-expanded patterns once with

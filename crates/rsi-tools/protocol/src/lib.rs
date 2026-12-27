@@ -60,16 +60,18 @@ pub const MAXIMUM_TOOL_JSON_NODES: usize = 100_000;
 
 /// Decode byte-source Tool output lossily and replace disallowed terminal controls.
 pub fn safe_tool_text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes)
-        .chars()
-        .map(|character| {
-            if character.is_ascii_control() && !matches!(character, '\t' | '\n' | '\r') {
-                '\u{fffd}'
-            } else {
-                character
-            }
-        })
-        .collect()
+    safe_tool_chars(&String::from_utf8_lossy(bytes)).collect()
+}
+
+/// Replace disallowed terminal controls while writing a UTF-8 Tool display.
+pub fn safe_tool_chars(text: &str) -> impl Iterator<Item = char> {
+    text.chars().map(|character| {
+        if character.is_ascii_control() && !matches!(character, '\t' | '\n' | '\r') {
+            '\u{fffd}'
+        } else {
+            character
+        }
+    })
 }
 
 /// Provider-neutral tool declaration shared by Tools, AI, and Agent.
