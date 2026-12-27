@@ -49,8 +49,8 @@ that retained set; it does not reread history per message. Checkpoints retain
 unprepared claims separately from entered model history. A turn with no pending
 claims or tool batches omits the corresponding fields. An older private
 checkpoint is rebuilt from canonical Facts. Builder
-2.20.0 binds explicit prompt ownership, retained runtime-context positions, and
-latched pressure-gated Tool-result pruning.
+2.21.0 binds explicit prompt ownership, retained runtime-context positions,
+latched pressure-gated Tool-result pruning and framed checkpoints.
 
 Each retained Turn records the last entered PluginContext Fact timestamp per
 producer, excluding Tool-result context. BeforeStep borrows the latest such
@@ -153,11 +153,21 @@ Pressure uses the most recent finished Conversation's reported input tokens
 for the same ModelRef, at eighty percent of the input window remaining after
 the effective output reserve. Summary Usage and Usage covered by an installed summary
 are ineligible. Installing an eligible summary consumes the preceding Usage,
-including inherited parent Usage; only new Conversation Usage can rearm it.
-An optional Usage trigger with no selectable whole unit leaves the ordinary
-request unchanged. Forced or canonical pressure without a selection is a limit.
-No estimate substitutes for missing Usage. Hard canonical
-byte/message limits and explicit provider ContextLimit handle first calls.
+including inherited parent Usage. With no eligible Usage, a conservative
+estimate uses four bytes per token over retained messages and request options.
+When that estimate reaches the threshold, the already measured pruned view
+must also reach it. Discarded Tool bytes cannot force a paid summary. Neither estimate nor Usage forces a
+summary when no whole unit is selectable. An automatic threshold that leaves
+less room after the output margin than the route's summary allowance (up to
+8,192 tokens) is disabled with one warning per route in that cursor. This
+does not disable hard retention limits or explicit provider ContextLimit.
+The replacement encloses the model text in `<compacted-summary>`. Where
+room allows, `<recent-messages>` quotes up to two recent pieces of dialogue
+from the selected span as historical text. Only complete, short human or
+assistant messages qualify. Runtime inputs, reasoning and raw tool data stay out.
+The intact tail, including unread Tool results, follows the checkpoint.
+The fold stores this one validated message and borrows it on future requests.
+It retains no second copy of the summary text.
 Automatic compaction preserves active instructions, the current original task input, latest
 human steering and whole recent interaction units. The optional recent tail
 uses at most 64 KiB and half the lesser of the configured and AI message

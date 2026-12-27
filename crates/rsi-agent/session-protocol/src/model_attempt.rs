@@ -475,6 +475,23 @@ impl ModelAttemptLog {
         &self.0.data.records
     }
 
+    /// Includes unfinished calls whose arguments are inadmissible for execution.
+    #[must_use]
+    pub fn has_tool_start(&self) -> bool {
+        self.records().iter().any(|record| {
+            matches!(
+                record,
+                ModelStreamRecord::Event {
+                    e: LanguageEvent::ContentStarted {
+                        content: rsi_ai_protocol::ContentStart::ToolCall { .. },
+                        ..
+                    },
+                    ..
+                }
+            )
+        })
+    }
+
     /// Projects requested calls in source order. Interrupted attempts yield no calls.
     pub fn tool_calls(&self) -> Result<impl ExactSizeIterator<Item = rsi_ai_protocol::ToolCall>> {
         let calls = match self.terminal() {

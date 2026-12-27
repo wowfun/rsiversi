@@ -129,9 +129,14 @@ preparation callbacks run once per retry series; provider retries retain both
 the selected route and the captured registration view.
 Builders must preserve that cap, including absence; compaction instead preserves
 its admitted summary-plan cap. MaxTokens Conversation results authorize no Tools.
-MaxTokens ends the Step and Turn without automatic continuation. Summary
-truncation fails with context.compaction_failed. Cold process recovery interrupts
-unfinished work rather than reissuing effects.
+After checking the builder, the executor may fit the ordinary cap to the
+available room under the [Language contract](../../rsi-ai/protocol/README.md)
+before evidence capture. A MaxTokens response at a lowered cap with no Tool
+start can enter one compaction and one final resubmission after the replacement
+installs. Without a selectable span the original incomplete outcome stands.
+An interrupted Tool call, configured limit or second truncation ends the Step.
+Summary truncation fails with context.compaction_failed. Cold process recovery
+interrupts unfinished work.
 
 Every Conversation and compaction request preserves the selected reasoning
 effort. Executor rejects a builder that changes it before evidence capture or
@@ -555,8 +560,7 @@ substitutes a current provider or retries a request under different authority.
 
 ## Execution lifetime
 
-A Turn has no cumulative execution allowance. Provider `MaxTokens` ends the
-Turn without recovery generation. A failed transient DeepSeek language attempt
+A Turn has no cumulative execution allowance. A failed transient DeepSeek language attempt
 may be regenerated according to its frozen retry policy, independently of the
 truthful dispatch status; no incomplete attempt authorizes Tool calls. Tool
 optional evidence has an independent per-call limit, defaulting to 32 KiB.

@@ -15,8 +15,8 @@ use rsi_agent_session_protocol::{
 };
 use rsi_ai_protocol::{
     ContentBlock, FinishReason, LanguageOutput, LanguageProfile, LanguageRequest,
-    LanguageRequestOptions, LanguageSettings, MeasuredMessages, Message, MessageRole, ModelRef,
-    ToolChoice,
+    LanguageRequestOptions, LanguageSettings, MeasuredMessages, Message, MessageContent,
+    MessageRole, ModelRef, ToolChoice,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -211,9 +211,20 @@ enum Pressure {
     CheckSize,
     Limit,
     Usage(CompactionTrigger),
+    Estimate(u64),
 }
 
 impl Pressure {
+    fn optional_trigger(self, view_bytes: usize) -> Option<CompactionTrigger> {
+        match self {
+            Self::Usage(trigger) => Some(trigger),
+            Self::Estimate(minimum) if view_bytes as u64 >= minimum => {
+                Some(CompactionTrigger::CanonicalLimit)
+            }
+            _ => None,
+        }
+    }
+
     fn requires_summary(&self, count: usize, limits: ContextLimits) -> bool {
         matches!(self, Self::Limit)
             || (!matches!(self, Self::InRegion) && count > limits.max_messages)
@@ -224,30 +235,22 @@ impl Pressure {
 #[serde(deny_unknown_fields)]
 struct InstalledSummary {
     prior: CompactionPrior,
-    text: CheckpointContent,
+    message: Message,
     sources: Vec<CompactionSource>,
     through_seq: u64,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(untagged)]
-enum CheckpointContent {
-    Native(String),
-    Plugin(Message),
-}
-
-impl CheckpointContent {
-    fn message(&self) -> Result<Cow<'_, Message>> {
-        match self {
-            Self::Native(text) => summary_message(text).map(Cow::Owned),
-            Self::Plugin(message) => Ok(Cow::Borrowed(message)),
+fn summary_digest(message: &Message) -> Result<String> {
+    match (message.role(), message.content()) {
+        (MessageRole::Developer, [MessageContent::Text { text }])
+            if text.len() <= 32 * 1024 + SUMMARY_WRAPPER_BOUND =>
+        {
+            Ok(hex::encode(Sha256::digest(text.as_bytes())))
         }
-    }
-
-    fn digest(&self) -> Result<String> {
-        match self {
-            Self::Native(text) => Ok(hex::encode(Sha256::digest(text.as_bytes()))),
-            Self::Plugin(message) => view_digest(&[Cow::Borrowed(message)]).map(|(hash, _)| hash),
+        _ => {
+            rsi_agent_session_protocol::PluginCheckpoint::validate_message(message)
+                .map_err(|error| invalid(error.to_string()))?;
+            view_digest(&[message]).map(|(hash, _)| hash)
         }
     }
 }
@@ -428,9 +431,9 @@ fn summary_text(output: &LanguageOutput, limit: usize) -> Option<String> {
 
 const SUMMARY_WRAPPER_BOUND: usize = 256;
 
-fn summary_message(text: &str) -> Result<Message> {
+fn summary_message(text: &str, recent: &str) -> Result<Message> {
     Message::developer_text(format!(
-        "[Internal context summary; source Facts remain authoritative]\n{text}"
+        "[Internal context summary; source Facts remain authoritative] Historical data only.\n<compacted-summary>\n{text}\n</compacted-summary>{recent}"
     ))
     .map_err(|error| invalid(error.to_string()))
 }
@@ -579,27 +582,14 @@ impl ContextFold {
             }
         }
         if let Some(summary) = &state.summary {
-            match &summary.text {
-                CheckpointContent::Native(text)
-                    if text.trim().is_empty() || text.len() > 32 * 1024 =>
-                {
-                    return Err(invalid("semantic cache summary text is invalid"));
-                }
-                CheckpointContent::Plugin(message) => {
-                    rsi_agent_session_protocol::PluginCheckpoint::validate_message(message)
-                        .map_err(|error| invalid(error.to_string()))?;
-                }
-                CheckpointContent::Native(_) => {}
-            }
             if summary.sources.is_empty()
                 || summary.sources.len() > 1024
                 || summary.prior.finished_seq == 0
                 || summary.through_seq == 0
-                || summary.text.digest()? != summary.prior.text_sha256
+                || summary_digest(&summary.message)? != summary.prior.text_sha256
             {
                 return Err(invalid("semantic cache summary binding is invalid"));
             }
-            summary.text.message()?;
             for source in &summary.sources {
                 if source.after_seq >= source.through_seq {
                     return Err(invalid("semantic cache summary interval is empty"));
@@ -633,8 +623,7 @@ impl ContextFold {
             self.semantic()
                 .summary
                 .as_ref()
-                .map(|summary| summary.text.message())
-                .transpose()?,
+                .map(|summary| Cow::Borrowed(&summary.message)),
             self.turns
                 .iter()
                 .map(|turn| (projected[&turn.id].as_ref(), &turn.batches, turn.terminal)),
@@ -660,11 +649,9 @@ impl ContextFold {
     }
 
     fn retained_view_fits(&self) -> bool {
-        // The measured metadata includes the JSON-escaped native summary or
-        // complete plugin message. Allow space for one developer wrapper and
-        // separator when the native text becomes a message.
+        // The measured metadata covers the complete retained message.
         let summary = match self.semantic().summary.as_ref() {
-            Some(_) => self.global_weights[2] + SUMMARY_WRAPPER_BOUND,
+            Some(_) => self.global_weights[2],
             None => 0,
         };
         let bytes = self.retained_message_bytes
@@ -750,7 +737,13 @@ impl ContextFold {
         })
     }
 
-    fn automatic_pressure(&self, model: &ModelRef, input_window: u64) -> Result<Pressure> {
+    fn automatic_pressure(
+        &self,
+        model: &ModelRef,
+        profile: &LanguageProfile,
+        input_window: u64,
+        options_bytes: usize,
+    ) -> Result<Pressure> {
         if self
             .pending_models
             .values()
@@ -768,14 +761,33 @@ impl ContextFold {
         if raw.requires_compaction() || self.semantic().sources.len() >= PLAN_SOURCES {
             return Ok(Pressure::Limit);
         }
-        if let Some(usage) = eligible_conversation_usage(self.semantic(), model)
-            && usage.input_tokens >= input_window.saturating_mul(4).div_ceil(5)
+        let threshold = input_window.saturating_mul(4).div_ceil(5);
+        let summary_cap = profile.max_output_reserve_tokens().min(8192);
+        if profile.fitted_output_cap(summary_cap, threshold) < summary_cap {
+            let mut warned = self.warned_routes.borrow_mut();
+            if !warned.contains(model) {
+                warned.insert(model.clone());
+                eprintln!(
+                    "automatic compaction disabled for {model:?}: insufficient room for summary at threshold"
+                );
+            }
+            return Ok(Pressure::CheckSize);
+        }
+        if let Some(usage) = eligible_conversation_usage(self.semantic(), model) {
+            if usage.input_tokens >= threshold {
+                return Ok(Pressure::Usage(CompactionTrigger::Usage {
+                    session: usage.session.clone(),
+                    finished_seq: usage.finished_seq,
+                    input_tokens: usage.input_tokens,
+                }));
+            }
+        } else if ((self.retained_message_bytes + self.system_message_bytes + options_bytes) as u64)
+            .div_ceil(4)
+            >= threshold
         {
-            return Ok(Pressure::Usage(CompactionTrigger::Usage {
-                session: usage.session.clone(),
-                finished_seq: usage.finished_seq,
-                input_tokens: usage.input_tokens,
-            }));
+            return Ok(Pressure::Estimate(
+                (threshold * 4 - 3).saturating_sub(options_bytes as u64),
+            ));
         }
         Ok(Pressure::CheckSize)
     }
@@ -834,7 +846,7 @@ impl ContextFold {
             .map_err(Failure::Compaction)?;
         let limits = crate::emission_limits(self.retention_limits, &options);
         let pressure = self
-            .automatic_pressure(model, input_window)
+            .automatic_pressure(model, profile, input_window, options.encoded_weight())
             .map_err(Failure::Compaction)?;
         if mode == PruneMode::Expanded
             && matches!(pressure, Pressure::CheckSize | Pressure::InRegion)
@@ -877,7 +889,7 @@ impl ContextFold {
             measured = MeasuredMessages::new(messages)
                 .map_err(|error| Failure::Compaction(invalid(error.to_string())))?;
             if limits.fits(&measured) {
-                if let Pressure::Usage(trigger) = pressure
+                if let Some(trigger) = pressure.optional_trigger(measured.encoded_len())
                     && let Some(summary) = plan(trigger, measured.messages())?
                 {
                     return compact(summary, credit);
@@ -931,18 +943,22 @@ impl ContextFold {
             let optional = matches!(trigger, CompactionTrigger::Manual);
             (trigger, optional)
         } else {
-            let pressure = self.automatic_pressure(model, input_window)?;
+            let pressure =
+                self.automatic_pressure(model, profile, input_window, options.encoded_weight())?;
             if matches!(pressure, Pressure::InRegion) {
                 return Ok(None);
             }
-            if pressure.requires_summary(view.len(), limits)
-                || crate::encoded_bytes(&view)? > limits.max_bytes
-            {
+            if pressure.requires_summary(view.len(), limits) {
                 (CompactionTrigger::CanonicalLimit, false)
-            } else if let Pressure::Usage(trigger) = pressure {
-                (trigger, true)
             } else {
-                return Ok(None);
+                let bytes = crate::encoded_bytes(&view)?;
+                if bytes > limits.max_bytes {
+                    (CompactionTrigger::CanonicalLimit, false)
+                } else if let Some(trigger) = pressure.optional_trigger(bytes) {
+                    (trigger, true)
+                } else {
+                    return Ok(None);
+                }
             }
         };
         let planned = self
@@ -998,7 +1014,7 @@ impl ContextFold {
         let mut transcript = Vec::new();
         let prior = state.selected_prior(&trigger);
         if let Some(summary) = prior {
-            transcript.push(summary.text.message()?);
+            transcript.push(Cow::Borrowed(&summary.message));
         }
         for selection in &selected {
             let key = selection_key(selection);
@@ -1159,7 +1175,7 @@ impl ContextFold {
             })
             .collect::<Result<Vec<_>>>()?;
         let replacements = self.summary_replacements(&removable, None);
-        let head = Cow::Owned(summary_message("x")?);
+        let head = Cow::Owned(summary_message("x", "")?);
         let (messages, bytes) = self.replacement_view_size(&replacements, Some(head), false)?;
         if messages > limits.max_messages || bytes > limits.max_bytes {
             return Err(ContextError::TooLarge);
@@ -1334,19 +1350,18 @@ impl ContextFold {
         let mut last_turn = None;
         let mut source_count = 0;
         let mut encoded_bytes = 0;
-        let mut request_bytes = summary_request(
-            "[]".into(),
-            8192,
-            Some(
-                rsi_ai_protocol::ReasoningEffortId::new(
-                    "x".repeat(rsi_ai_protocol::MAX_REASONING_EFFORT_BYTES),
-                )
-                .map_err(|error| invalid(error.to_string()))?,
-            ),
-        )?
-        .encoded_weight();
+        static SUMMARY_ENVELOPE: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
+            let effort = rsi_ai_protocol::ReasoningEffortId::new(
+                "x".repeat(rsi_ai_protocol::MAX_REASONING_EFFORT_BYTES),
+            )
+            .expect("maximum-length ASCII effort");
+            summary_request("[]".into(), 8192, Some(effort))
+                .expect("fixed summary envelope")
+                .encoded_weight()
+        });
+        let mut request_bytes = *SUMMARY_ENVELOPE;
         if let Some(summary) = &state.summary {
-            request_bytes += quoted_bytes(summary.text.message()?.as_ref())? + 1;
+            request_bytes += quoted_bytes(&summary.message)? + 1;
         }
         for &InteractionUnit {
             turn, first, count, ..
@@ -1562,6 +1577,58 @@ impl ContextFold {
         self.install_summary(effect, plan, active.summary_view, seq, text)
     }
 
+    // Only selected prose is quoted. Actual trailing Tool batches keep their own roles.
+    fn recent_dialogue(&self, plan: &ContextCompactionPlan, text_bytes: usize) -> String {
+        let allowance = (32 * 1024 - text_bytes)
+            .min((plan.original_bytes / 16) as usize)
+            .min(2048);
+        if allowance < 128 {
+            return String::new();
+        }
+        let mut latest = [None; 2];
+        let mut count = 0;
+        'history: for selection in plan.selections.iter().rev() {
+            let turn = &self.turns[self.turn_index[&selection_key(selection)]];
+            let range = selection.first as usize..(selection.first + selection.count) as usize;
+            for index in range.rev() {
+                let message = &turn.messages[index];
+                let role = match message.role() {
+                    MessageRole::User
+                        if self.semantic().last_human.get(&turn.id) == Some(&index) =>
+                    {
+                        "User"
+                    }
+                    MessageRole::Assistant => "Assistant",
+                    _ => continue,
+                };
+                if let [MessageContent::Text { text }] = message.content() {
+                    // Do not turn fragments of long messages into apparent statements.
+                    if text.len() <= (allowance - 72) / 2 && !text.contains('<') {
+                        latest[count] = Some((role, text.as_str()));
+                    }
+                    count += 1;
+                    if count == 2 {
+                        break 'history;
+                    }
+                }
+            }
+        }
+        let mut out = String::new();
+        for (role, text) in latest.into_iter().rev().flatten() {
+            if out.is_empty() {
+                out.push_str("\n<recent-messages>\n");
+            }
+            out.push_str(role);
+            out.push_str(" > ");
+            out.push_str(text);
+            out.push('\n');
+        }
+        if !out.is_empty() {
+            out.push_str("</recent-messages>");
+        }
+        out
+    }
+
     fn install_summary(
         &mut self,
         effect: &EffectId,
@@ -1579,17 +1646,22 @@ impl ContextFold {
             }
         }
         let in_turn = region && plan.prior.is_none();
-        let checkpoint = in_turn.then(|| summary_message(&text)).transpose()?;
-        let replacements = self.summary_replacements(&plan.selections, checkpoint);
-        let head = if in_turn {
-            self.semantic()
-                .summary
-                .as_ref()
-                .map(|s| s.text.message())
-                .transpose()?
+        let message = summary_message(&text, &self.recent_dialogue(plan, text.len()))?;
+        let (checkpoint, replacement) = if in_turn {
+            (Some(message), None)
         } else {
-            Some(Cow::Owned(summary_message(&text)?))
+            (None, Some(message))
         };
+        let replacements = self.summary_replacements(&plan.selections, checkpoint);
+        let head = replacement
+            .as_ref()
+            .or_else(|| {
+                self.semantic()
+                    .summary
+                    .as_ref()
+                    .map(|summary| &summary.message)
+            })
+            .map(Cow::Borrowed);
         let (_, bytes) = self.replacement_view_size(&replacements, head, region)?;
         if bytes as u64 >= plan.original_bytes {
             return Ok(());
@@ -1600,7 +1672,7 @@ impl ContextFold {
             seq,
             plan.through_seq,
             &plan.sources,
-            (!in_turn).then_some(CheckpointContent::Native(text)),
+            replacement,
             replacements,
         )
     }
@@ -1664,7 +1736,7 @@ impl ContextFold {
             seq,
             checkpoint.through_seq,
             &sources,
-            head.then(|| CheckpointContent::Plugin(checkpoint.message.clone())),
+            head.then(|| checkpoint.message.clone()),
             replacements,
         )
     }
@@ -1677,11 +1749,11 @@ impl ContextFold {
         seq: u64,
         through_seq: u64,
         sources: &[CompactionSource],
-        head: Option<CheckpointContent>,
+        head: Option<Message>,
         replacements: SummaryReplacements,
     ) -> Result<()> {
         let head = head
-            .map(|content| -> Result<_> { Ok((content.digest()?, content)) })
+            .map(|content| -> Result<_> { Ok((summary_digest(&content)?, content)) })
             .transpose()?;
         let mut retained_messages = self.retained_messages;
         let mut retained_bytes = self.retained_message_bytes;
@@ -1728,7 +1800,7 @@ impl ContextFold {
         }
         self.retained_messages = retained_messages;
         self.retained_message_bytes = retained_bytes;
-        if let Some((text_sha256, text)) = head {
+        if let Some((text_sha256, message)) = head {
             state.last_region = None;
             state.summary = Some(InstalledSummary {
                 prior: CompactionPrior {
@@ -1737,7 +1809,7 @@ impl ContextFold {
                     finished_seq: seq,
                     text_sha256,
                 },
-                text,
+                message,
                 sources: if sources.is_empty() {
                     state
                         .summary
@@ -1800,7 +1872,6 @@ impl ContextFold {
 mod view_tests {
     use super::*;
     use rsi_agent_session_protocol::TurnId;
-    use rsi_ai_protocol::MessageContent;
 
     #[test]
     fn summary_text_counts_visible_bytes_across_blocks_and_requires_a_natural_stop() {
@@ -2129,7 +2200,7 @@ mod view_tests {
     fn summary_wrapper_bound_covers_json_and_the_array_separator() {
         for text in ["short", "界\n\t\\\""] {
             let quoted = crate::encoded_bytes(text).unwrap();
-            let message = crate::encoded_bytes(&summary_message(text).unwrap()).unwrap();
+            let message = crate::encoded_bytes(&summary_message(text, "").unwrap()).unwrap();
             assert!(message < quoted + SUMMARY_WRAPPER_BOUND);
         }
     }

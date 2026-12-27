@@ -1325,3 +1325,73 @@ async fn idle_manual_stop_settles_and_reopened_start_is_never_redispatched() {
     drop(turns);
     stack.dispose(language, replacement).await;
 }
+
+#[tokio::test]
+async fn lowered_cap_retries_once_after_a_smaller_checkpoint_and_never_after_a_tool_start() {
+    for (tool, second_cut) in [(false, false), (false, true), (true, false)] {
+        let stack = BaseStack::activate().await;
+        let cut = |mut events: Vec<LanguageEvent>| {
+            *events.last_mut().unwrap() = LanguageEvent::Finished {
+                reason: FinishReason::MaxTokens,
+                replay: None,
+            };
+            StartOutcome::Stream(events)
+        };
+        let mut outcomes = (0..4)
+            .map(|_| StartOutcome::Stream(long_answer(Some(1))))
+            .collect::<Vec<_>>();
+        if tool {
+            outcomes.push(cut(tool_calls_script(&[(
+                "partial",
+                "echo",
+                "{\"unfinished\":",
+            )])));
+        } else {
+            outcomes.push(cut(answer_script()));
+            outcomes.push(StartOutcome::Stream(answer_script()));
+            outcomes.push(if second_cut {
+                cut(answer_script())
+            } else {
+                StartOutcome::Stream(answer_script())
+            });
+        }
+        let provider = language_fixture(&stack, outcomes);
+        let language = stack
+            .activate_language("test.language.lowered-cap", provider.clone())
+            .await;
+        let executor = stack.activate_executor("lowered-cap").await;
+        let (first, outcome) = stack
+            .submit_and_wait_with_header("collect evidence", None, header_with_output_cap())
+            .await;
+        assert_eq!(outcome, TurnOutcome::Completed);
+        for _ in 0..3 {
+            let (_, outcome) = stack
+                .resume_and_wait("additional evidence", first.session_id.clone())
+                .await;
+            assert_eq!(outcome, TurnOutcome::Completed);
+        }
+        let (_, outcome) = stack.resume_and_wait("conclude", first.session_id).await;
+        assert_eq!(
+            outcome,
+            if tool || second_cut {
+                TurnOutcome::MaxTokens
+            } else {
+                TurnOutcome::Completed
+            }
+        );
+        {
+            let requests = provider.requests.lock().unwrap();
+            assert_eq!(requests.len(), if tool { 5 } else { 7 });
+            assert!(requests[4].settings().max_output_tokens().unwrap() < 9000);
+            if !tool {
+                assert_eq!(requests[5].tool_choice(), &ToolChoice::None);
+                assert!(requests[6].encoded_weight() < requests[4].encoded_weight());
+                let last = serde_json::to_string(&requests[6]).unwrap();
+                let checkpoint = last.find("<compacted-summary>").unwrap();
+                let quotes = last.find("<recent-messages>").unwrap();
+                assert!(checkpoint < quotes && quotes < last.find("conclude").unwrap());
+            }
+        }
+        stack.dispose(language, executor).await;
+    }
+}

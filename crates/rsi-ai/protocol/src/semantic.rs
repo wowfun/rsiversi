@@ -421,6 +421,18 @@ impl LanguageProfile {
         Ok(self)
     }
 
+    /// Fits an explicit cap to estimated room, reserving up to one quarter for error.
+    #[must_use]
+    pub fn fitted_output_cap(&self, cap: u32, estimated_input: u64) -> u32 {
+        let room = u64::from(self.context_window_tokens).saturating_sub(estimated_input);
+        let available = room - room.div_ceil(4).min(32_768);
+        cap.min(
+            u32::try_from(available)
+                .expect("room is bounded by the model window")
+                .max(1024),
+        )
+    }
+
     /// Validates explicit request output policy against this exact model capacity.
     pub fn validate_output_cap(&self, settings: &LanguageSettings) -> Result<(), SemanticError> {
         self.input_capacity_tokens(settings.max_output_tokens())
@@ -1437,6 +1449,25 @@ impl LanguageRequest {
     pub fn encoded_weight(&self) -> usize {
         self.data.encoded_weight
     }
+    /// Tightens a unique request before dispatch. All retained owners remain valid
+    /// since the only changed field is a decimal integer that cannot grow.
+    #[must_use]
+    pub fn fit_output_cap(&mut self, profile: &LanguageProfile) -> bool {
+        let Some(cap) = self.settings().max_output_tokens() else {
+            return false;
+        };
+        let fitted = profile.fitted_output_cap(cap, (self.encoded_weight() as u64).div_ceil(4));
+        if fitted == cap {
+            return false;
+        }
+        let Some(data) = std::sync::Arc::get_mut(&mut self.data) else {
+            return false;
+        };
+        data.encoded_weight -= (cap.ilog10() - fitted.ilog10()) as usize;
+        data.settings.max_output_tokens = Some(fitted);
+        true
+    }
+
     fn mutable(&mut self) -> Result<&mut LanguageRequestData, SemanticError> {
         if self.retention.is_some() {
             return Err(SemanticError::new(

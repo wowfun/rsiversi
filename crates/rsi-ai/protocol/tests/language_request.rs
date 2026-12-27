@@ -1155,3 +1155,44 @@ fn cloned_validated_options_share_schema_storage_across_request_builds() {
     oracle_val.sort_all_objects();
     assert_eq!(bytes_a, serde_json::to_vec(&oracle_val).unwrap());
 }
+
+#[test]
+fn fitting_a_cap_keeps_canonical_weight_and_retention_without_copying_messages() {
+    let profile = LanguageProfile::new(
+        22_000,
+        4096,
+        16_384,
+        rsi_ai_protocol::ToolDialect::Responses,
+        false,
+        rsi_ai_protocol::ImageToolResultCapability::No,
+        vec![],
+    )
+    .unwrap();
+    assert_eq!(profile.fitted_output_cap(16_384, 12_000), 7500);
+    assert_eq!(profile.fitted_output_cap(800, 23_000), 800);
+    assert_eq!(profile.fitted_output_cap(16_384, 23_000), 1024);
+    let mut request =
+        LanguageRequest::new(vec![Message::user_text("a".repeat(48_000)).unwrap()]).unwrap();
+    assert!(!request.fit_output_cap(&profile));
+    let mut request = request
+        .with_settings(
+            LanguageSettings::default()
+                .with_max_output_tokens(16_384)
+                .unwrap(),
+        )
+        .unwrap()
+        .with_retention(());
+    let ptr = request.messages().as_ptr();
+    let shared = request.clone();
+    assert!(!request.fit_output_cap(&profile));
+    drop(shared);
+    assert!(request.fit_output_cap(&profile));
+    assert_eq!(ptr, request.messages().as_ptr());
+    assert!(request.settings().max_output_tokens().unwrap() < 7500);
+    assert_eq!(
+        request.encoded_weight(),
+        serde_json::to_vec(&request).unwrap().len()
+    );
+    assert!(!request.fit_output_cap(&profile));
+    assert!(request.into_messages().is_err());
+}

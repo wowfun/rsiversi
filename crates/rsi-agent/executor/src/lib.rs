@@ -439,7 +439,9 @@ enum ModelAttempt {
         settlement_seq: u64,
         attempt: rsi_agent_session_protocol::ModelAttemptLog,
     },
-    Incomplete,
+    Incomplete {
+        recover: bool,
+    },
     Retry(rsi_agent_session_protocol::ScheduledModelRetry),
     ContextLimit,
 }
@@ -457,6 +459,7 @@ struct ModelStreamContext<'a> {
     effect_id: &'a EffectId,
     snapshot: &'a PreparedCallSnapshot,
     retry_attempt: Option<u8>,
+    lowered_cap: bool,
     cancellation: &'a CancellationToken,
     stop: &'a CancellationToken,
 }

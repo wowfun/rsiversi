@@ -391,7 +391,9 @@ block-level projections without expanding or copying each original event.
 Only a completed `ToolCalls` attempt exposes the ordered calls for admission
 and execution. The stream grammar assigns contiguous block indices in source
 order. Argument runs join their call by that index under the Tool input bound.
-This projection alone grants no authority to execute a call.
+This projection alone grants no authority to execute a call. Recovery can
+check for a Tool start directly in the admitted records, including a call
+whose arguments never finished.
 
 `ModelAttemptSettled` is the only durable language-output record. Its canonical
 version-2 packed JSON stream preserves every accepted normalized event, original
@@ -641,7 +643,9 @@ Finished output can install a summary; the event tag grants no new authority.
 After the selected Context builder installs an automatic summary, the executor
 records `ContextCompactionInstalled` for that Turn and effect. The settlement
 remains the sole source of the summary text. A naturally finished attempt
-without this confirmation has no recorded installation.
+without this confirmation has no recorded installation. CanonicalLimit
+also covers pressure estimated from canonical bytes and an ordinary request
+whose size left too little room for its configured output cap.
 
 `PluginContext` attributes actual model-visible text to one validated
 ContributionId. It is text-only, uses the entered-message byte/block bounds,

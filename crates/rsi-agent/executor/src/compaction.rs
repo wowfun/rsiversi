@@ -204,16 +204,34 @@ impl Driver {
                 stop,
             )
             .await?;
-        if !matches!(result, ModelAttempt::ContextLimit) {
-            return Ok(result);
-        }
+        let recovery = match result {
+            ModelAttempt::ContextLimit => {
+                CompactionStep::Required(CompactionTrigger::ProviderContextLimit)
+            }
+            ModelAttempt::Incomplete { recover: true } => match fold.plan_compaction(
+                options,
+                &model.model,
+                profile,
+                Some(CompactionTrigger::CanonicalLimit),
+                false,
+            ) {
+                Ok(Some(plan)) => CompactionStep::Prepared(Box::new(plan)),
+                Ok(None)
+                | Err(
+                    rsi_agent_context::ContextError::TooLarge
+                    | rsi_agent_context::ContextError::Capacity,
+                ) => return Ok(result),
+                Err(error) => return Err(compaction_failure(&error)),
+            },
+            _ => return Ok(result),
+        };
         self.compact(
             claim,
             fold,
             options,
             model,
             profile,
-            CompactionStep::Required(CompactionTrigger::ProviderContextLimit),
+            recovery,
             cancellation,
             stop,
         )
@@ -282,7 +300,7 @@ impl Driver {
                 )
                 .await?
             {
-                ModelAttempt::Incomplete => {
+                ModelAttempt::Incomplete { .. } => {
                     return Err(failed(
                         "context.compaction_failed",
                         "summary reached its output limit",

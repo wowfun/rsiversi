@@ -69,7 +69,7 @@ fn runtime_context_is_remapped_or_removed_by_summary_and_checkpoint_replay() {
         assert_eq!(state.runtime_context(), Some("runtime snapshot"));
         let frozen = plan(&state);
         // A private cache encoding change must preserve durable summary eligibility.
-        assert_eq!(frozen.builder.semantic_version, "2.20.0");
+        assert_eq!(frozen.builder.semantic_version, "2.21.0");
         // A small recent tail retains the snapshot at index 1, which must move
         // to 0. A large tail makes both old messages eligible for summary.
         assert!(
@@ -1819,7 +1819,7 @@ fn assert_expanded_replay_boundary(history: &[Arc<SessionFact>], request: &str) 
 }
 
 #[test]
-fn pressure_uses_only_matching_successful_usage_and_never_guesses_first_call() {
+fn pressure_uses_only_matching_usage_or_a_large_enough_byte_estimate() {
     let model = ModelRef::new("deployment", "model").unwrap();
     for (usage, pressured) in [(None, false), (Some(79_199), false), (Some(79_200), true)] {
         let (state, _, _) = history(usage);
@@ -2048,6 +2048,39 @@ fn invalid_stale_and_unsupported_summaries_are_inert_without_becoming_assistant_
             "{mode}"
         );
         assert_eq!(wire(&mut state), original, "{mode}");
+    }
+}
+
+#[test]
+fn pre_step_fork_reconstructs_the_post_compaction_view_without_child_effects() {
+    let (mut parent,mut history,_) = history(Some(80_000));
+    let frozen = plan(&parent);
+    append(&mut parent,&mut history,model_bodies(
+        "current","summary",ModelPurpose::ContextCompaction(Box::new(frozen)),
+        "preserved compacted work",None,FinishReason::Stop,
+    ));
+    let through = history.last().unwrap().seq();
+    let header = step_header("instructions","current",through,1);
+    append(&mut parent,&mut history,model_bodies(
+        "current","excluded",ModelPurpose::Conversation,
+        "private parent delegation",None,FinishReason::Stop,
+    ));
+    let mut previous = None;
+    for size in [1,history.len()] {
+        let mut child = ModelContextState::open(Arc::new(DefaultContextBuilder::default()),header.clone(),
+            ContextLimits::default(),rsi_agent_context::ContextBudget::default()).unwrap();
+        child.ingest(ContextPage::ForkSource(&header)).unwrap();
+        for page in history[..usize::try_from(through).unwrap()].chunks(size) {
+            child.ingest(ContextPage::ForkSeed(page)).unwrap();
+        }
+        child.ingest(ContextPage::FinishSeed).unwrap();
+        let view = wire(&mut child);
+        assert!(view.contains("preserved compacted work"));
+        assert!(view.contains("original task"));
+        assert!(!view.contains("private parent delegation"));
+        if let Some(first) = previous.replace(view.clone()) {
+            assert_eq!(first,view);
+        }
     }
 }
 
@@ -2933,6 +2966,17 @@ fn final_catalog_overhead_triggers_pressure_and_summary_replay_is_catalog_indepe
     use rsi_ai_protocol::{
         LanguageRequestOptions, LanguageSettings, ReasoningEffortId, ResponseFormat,
     };
+    // Isolate the catalog's canonical byte ceiling from estimated token pressure.
+    let wide = LanguageProfile::new(
+        8_000_000,
+        1000,
+        10_000,
+        ToolDialect::Responses,
+        true,
+        ImageToolResultCapability::No,
+        vec![],
+    )
+    .unwrap();
     let mut state = ModelContextState::open(
         Arc::new(DefaultContextBuilder::default()),
         header("system"),
@@ -2959,7 +3003,7 @@ fn final_catalog_overhead_triggers_pressure_and_summary_replay_is_catalog_indepe
             .plan_compaction(
                 &LanguageRequestOptions::default(),
                 &model,
-                &profile(),
+                &wide,
                 None,
                 false
             )
@@ -2987,11 +3031,11 @@ fn final_catalog_overhead_triggers_pressure_and_summary_replay_is_catalog_indepe
     )
     .unwrap();
     assert_eq!(
-        state.build(options.clone(), &model, &profile()),
+        state.build(options.clone(), &model, &wide),
         Err(ContextError::TooLarge)
     );
     let planned = state
-        .plan_compaction(&options, &model, &profile(), None, false)
+        .plan_compaction(&options, &model, &wide, None, false)
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -3016,7 +3060,7 @@ fn final_catalog_overhead_triggers_pressure_and_summary_replay_is_catalog_indepe
         ),
     );
     assert!(state.summary_installed(&EffectId::new("catalog-summary").unwrap()));
-    let built = state.build(options.clone(), &model, &profile()).unwrap();
+    let built = state.build(options.clone(), &model, &wide).unwrap();
     assert!(built.canonical_bytes().unwrap().len() <= rsi_ai_protocol::MAX_REQUEST_BYTES);
     let mut replay = ModelContextState::open(
         Arc::new(DefaultContextBuilder::default()),
@@ -3027,7 +3071,7 @@ fn final_catalog_overhead_triggers_pressure_and_summary_replay_is_catalog_indepe
     .unwrap();
     replay.ingest(ContextPage::Canonical(&history)).unwrap();
     let rebuilt = replay
-        .build(LanguageRequestOptions::default(), &model, &profile())
+        .build(LanguageRequestOptions::default(), &model, &wide)
         .unwrap();
     assert_eq!(rebuilt.messages(), built.messages());
 }
@@ -3920,4 +3964,54 @@ fn latched_pressure_pruning_preserves_prefix_until_threshold_never_oscillates_an
         live_t3_json,
         "R25: cold Fact replay must preserve pruning latch identically to live and checkpoint paths"
     );
+}
+
+#[test]
+fn missing_usage_estimates_pressure_but_small_routes_skip_only_the_optional_trigger() {
+    let model = ModelRef::new("deployment", "model").unwrap();
+    let options = rsi_ai_protocol::LanguageRequestOptions::default();
+    let route = |window| {
+        LanguageProfile::new(
+            window,
+            1000,
+            8192,
+            ToolDialect::Responses,
+            true,
+            ImageToolResultCapability::No,
+            vec![],
+        )
+        .unwrap()
+    };
+    let (state, _, _) = history(None);
+    let plan = state
+        .plan_compaction(&options, &model, &route(52_000), None, false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(plan.plan.trigger, CompactionTrigger::CanonicalLimit);
+    for usage in [None, Some(95_000)] {
+        let (mut state, _, _) = history(usage);
+        let small = route(16_000);
+        assert!(
+            state
+                .plan_compaction(&options, &model, &small, None, false)
+                .unwrap()
+                .is_none()
+        );
+        assert!(matches!(
+            state.prepare(options.clone(), &model, &small).unwrap(),
+            rsi_agent_context::ContextPreparation::Request(_)
+        ));
+        assert!(
+            state
+                .plan_compaction(
+                    &options,
+                    &model,
+                    &small,
+                    Some(CompactionTrigger::ProviderContextLimit),
+                    false
+                )
+                .unwrap()
+                .is_some()
+        );
+    }
 }

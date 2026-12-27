@@ -555,7 +555,7 @@ impl Driver {
                     slot = AttemptSlot::Scheduled(retry);
                     continue;
                 }
-                ModelAttempt::Incomplete => {
+                ModelAttempt::Incomplete { .. } => {
                     max_tokens = true;
                     slot = AttemptSlot::First;
                     request = ModelRequest::Stopping;
@@ -902,7 +902,7 @@ impl Driver {
     pub(super) async fn run_model_effect(
         &self,
         claim: &TurnClaim,
-        request: rsi_ai_protocol::LanguageRequest,
+        mut request: rsi_ai_protocol::LanguageRequest,
         purpose: rsi_agent_session_protocol::ModelPurpose,
         fold: &mut ModelContextState,
         selection: &rsi_agent_session_protocol::ModelSelection,
@@ -942,6 +942,10 @@ impl Driver {
         {
             return Err(DriveFailure::Turn(TurnOutcome::Blocked));
         }
+        let lowered_cap = matches!(
+            purpose,
+            rsi_agent_session_protocol::ModelPurpose::Conversation
+        ) && request.fit_output_cap(profile);
         let capture = evidence::Capture::new(&request, profile)?;
         let prepared_result = tokio::select! { biased;
             () = stop.cancelled() => return Err(DriveFailure::Stopped),
@@ -1029,6 +1033,7 @@ impl Driver {
                     effect_id: &effect_id,
                     snapshot: &snapshot,
                     retry_attempt,
+                    lowered_cap,
                     cancellation,
                     stop,
                     live,
@@ -1079,6 +1084,7 @@ impl Driver {
             effect_id,
             snapshot,
             retry_attempt,
+            lowered_cap,
             cancellation,
             stop,
             mut live,
@@ -1152,7 +1158,9 @@ impl Driver {
             LanguageEvent::Finished {
                 reason: FinishReason::MaxTokens,
                 ..
-            } => Ok(ModelAttempt::Incomplete),
+            } => Ok(ModelAttempt::Incomplete {
+                recover: lowered_cap && !attempt.has_tool_start(),
+            }),
             LanguageEvent::Finished {
                 reason: FinishReason::Cancelled,
                 ..

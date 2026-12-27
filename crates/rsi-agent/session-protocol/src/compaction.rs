@@ -363,7 +363,7 @@ pub enum CompactionTrigger {
         /// Reported cumulative input tokens for that ordinary request.
         input_tokens: u64,
     },
-    /// Canonical message count or byte precheck rejected the ordinary view.
+    /// Canonical message count or size pressure, including a size-lowered output cap.
     CanonicalLimit,
     /// Provider explicitly rejected ordinary input capacity.
     ProviderContextLimit,

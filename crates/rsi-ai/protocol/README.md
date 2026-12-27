@@ -229,7 +229,12 @@ A Language request may carry an opaque in-process retention owner. This owner is
 excluded from serialization and semantic equality and survives provider prepare
 until the prepared request is dropped. Retained requests cannot use unchecked
 mutating builders or consuming message extraction; callers construct a separately
-admitted request when copying or extending it.
+admitted request when copying or extending it. A uniquely owned request can
+narrow an existing output cap in place before dispatch. This can only reduce
+its encoded weight. Estimate input from cached canonical bytes at four bytes
+per token, leave a quarter of the remaining room (up to 32,768 tokens) for
+estimate error, and never lower the cap below the lesser of 1,024 and its
+configured value. Absence stays absent. A shared request stays immutable.
 Retentions accumulate in a flat shared collection. Clones retain their captured
 owners; attaching another owner preserves existing owners without building a
 recursive destruction chain.
