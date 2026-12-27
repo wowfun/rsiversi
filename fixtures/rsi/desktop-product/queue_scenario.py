@@ -31,7 +31,7 @@ def verify(script, click, enter, chord, until, screenshot, report, requests, rel
             document.querySelector('.rsi-transcript').textContent.includes('Queue fixture is waiting.');
     """, [stop]))
     row = '[data-queue-slot]:not([aria-disabled])'
-    editor = '.rsi-queue-dialog textarea'
+    editor = '.rsi-queue-editor textarea'
     def rendered():
         return script('return [...document.querySelectorAll(arguments[0])].map(el => el.textContent)', [row])
 
@@ -42,6 +42,8 @@ def verify(script, click, enter, chord, until, screenshot, report, requests, rel
         enter(prompt, message)
         until(lambda: script("return !document.querySelector('[data-action=alternate-send]').hidden"))
         click(send)
+        if len(expected) > 1:
+            click('[data-action="queue.toggle"][aria-expanded="false"]')
         until(lambda: rendered() == expected)
 
     slot = script('return document.querySelector(arguments[0]).dataset.queueSlot', [row])
@@ -51,9 +53,9 @@ def verify(script, click, enter, chord, until, screenshot, report, requests, rel
     chord('\ue009', 'a')
     enter(editor, NEXT)
     click('[data-action="queue.save"]')
-    until(lambda: rendered() == [NEXT, WITHDRAW] and not script("return document.querySelector('.rsi-queue-dialog')"))
+    until(lambda: rendered() == [NEXT, WITHDRAW] and not script("return document.querySelector('.rsi-queue-editor')"))
     assert script('return document.querySelector(arguments[0]).dataset.queueSlot', [row]) == slot
-    click(row + ':last-child')
+    click('.rsi-input-queue li:last-child ' + row)
     click('[data-action="queue.withdraw"]:enabled')
     until(lambda: rendered() == [NEXT])
     enter(prompt, WAKE)
@@ -61,7 +63,7 @@ def verify(script, click, enter, chord, until, screenshot, report, requests, rel
     screenshot('queued.png')
     click(stop)
     until(lambda: script("return document.querySelector(arguments[0]).hidden", [stop]))
-    assert [item['prompt'] for item in requests] == [HOLD]
+    assert [item['prompt'] for item in requests] == [HOLD], requests
     assert script('return document.querySelector(arguments[0]).value', [prompt]) == WAKE
     assert users() == [HOLD] and rendered() == [NEXT]
     screenshot('queue-paused.png')

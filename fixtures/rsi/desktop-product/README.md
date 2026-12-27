@@ -64,7 +64,8 @@ Focus targets a single visible top-level window with the expected title.
 A close request requires a single matching application window.
 
 The fixture creates isolated product homes with a deterministic provider and
-default model. WebDriver
+default model. Scripted scenarios disable auxiliary title generation so each
+provider call belongs to the scenario. WebDriver
 registers the workspace, starts the conversation, enters the prompt and
 submits it through the rendered controls. The top-frame Desktop bridge owns
 the native Hello and close handshake.
@@ -407,8 +408,9 @@ the primary Send control and stops the current turn. The queued message must
 stay pending with the draft intact. Submitting the draft wakes the queue.
 The deterministic provider must receive the held, queued and waking messages
 in order once each. The last two settle in the transcript in that order. The fixture also
-edits one pending slot, withdraws a separate one and rereads the remaining
-message after document refresh before waking it. No unclaimed message can
+expands the two-row queue, edits one pending slot inline, withdraws a
+separate one and rereads the remaining message after document refresh
+before waking it. No unclaimed message can
 appear as a submitted transcript row.
 
 On Linux, `--ibus-pinyin` exercises [inline composition](../../../apps/desktop/README.md)

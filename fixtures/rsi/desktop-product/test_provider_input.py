@@ -35,6 +35,15 @@ class ProviderInputTest(unittest.TestCase):
             self.assertEqual(settings['default_model'], {'deployment': step['config']['deployment'], 'model': args.live_model})
             self.assertEqual(settings['output_budgets'], [{'model': settings['default_model'], 'max_output_tokens': 4096}])
 
+    def test_scripted_scenarios_do_not_call_the_provider_for_auxiliary_titles(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory)
+            _, server = configure_provider(config, SimpleNamespace(live_model=None, attention=False), None, None)
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+            settings = json.loads((config / 'settings.json').read_text(encoding='utf-8'))
+            self.assertEqual(settings['rsi.auxiliary-models'], {'generate_titles': False})
+
     def test_live_marker_requires_exact_tool_output_and_no_fixture_requests(self):
         for cards in (False, True):
             prompt = live_prompt(cards)

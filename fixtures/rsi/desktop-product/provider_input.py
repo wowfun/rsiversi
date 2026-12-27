@@ -35,7 +35,10 @@ def configure_provider(config, args, limits, handler):
         settings['output_budgets'] = [{'model': settings['default_model'], 'max_output_tokens': limits['default_output_reserve_tokens']}]
     if args.attention:
         settings['require_approval'] = True
-    (config / 'settings.json').write_text(json.dumps({'rsi.agent': settings}), encoding='utf-8')
+    profile_settings = {'rsi.agent': settings}
+    if mock:
+        profile_settings['rsi.auxiliary-models'] = {'generate_titles': False}
+    (config / 'settings.json').write_text(json.dumps(profile_settings), encoding='utf-8')
     if mock:
         threading.Thread(target=mock.serve_forever, daemon=True).start()
     return profile, mock
