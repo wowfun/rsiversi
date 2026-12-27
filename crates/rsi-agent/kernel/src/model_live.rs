@@ -82,6 +82,7 @@ impl Lease {
             .claim
             .as_ref()
             .ok_or(TurnError::StaleClaim)?
+            .mutations
             .live_fence
             .clone();
         match turn.effects.get(&self.effect_id) {

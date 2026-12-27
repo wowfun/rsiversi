@@ -496,14 +496,10 @@ impl TurnExecution for AgentKernel {
                         .turns
                         .get_mut(&turn_id)
                         .expect("claimable turn was observed");
-                    let live_fence = Arc::new(AtomicBool::new(true));
                     turn.claim = Some(ClaimOwner {
                         background: std::sync::OnceLock::default(),
                         jobs: None,
-                        mutations: Arc::new(mutation::ClaimMutationGate::with_fence(
-                            live_fence.clone(),
-                        )),
-                        live_fence,
+                        mutations: Arc::default(),
                         executor: executor_id.into(),
                         registration: registration_id,
                         claim: claim_id,
@@ -1040,21 +1036,24 @@ impl TurnExecution for AgentKernel {
     ) -> TurnResult<bool> {
         self.validate_issued_claim(claim)?;
         let expected_fingerprint = claim.header().fingerprint();
-        if checkpoint.header_fingerprint != expected_fingerprint {
+        if rsi_counters::observe!(
+            Verification,
+            checkpoint.header_fingerprint != expected_fingerprint
+        ) {
             return Err(TurnError::Invalid(
                 "checkpoint header fingerprint changed session identity".into(),
             ));
         }
-        if checkpoint.bytes.len() > self.inner.limits.maximum_store_read_bytes {
+        if rsi_counters::observe!(
+            Budgets,
+            checkpoint.bytes.len() > self.inner.limits.maximum_store_read_bytes
+        ) {
             return Ok(false);
         }
         {
             let state = lock_state(&self.inner);
             if let Some(session) = state.sessions.get(claim.session_id())
-                && (!self
-                    .inner
-                    .claim_issuer
-                    .validates_header(claim, &session.header)
+                && (!rsi_counters::observe!(Verification, claim.shares_header(&session.header))
                     || session.durable_seq != checkpoint.through_seq
                     || session.live_seq().map_err(turn_kernel_error)? != checkpoint.through_seq)
             {

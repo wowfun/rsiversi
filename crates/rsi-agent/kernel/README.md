@@ -202,7 +202,11 @@ authority even if it occurs in a provider response or the full sealed catalog.
 Projection captures admit at most 16 callers, each with a 30-second deadline
 including generation selection. Pending captures share a domain read and pure
 producer execution only for the same Session, Header, resident generation pin
-(or the same cold selection) and requested durable watermarks. The Kernel
+(or the same cold selection) and requested durable watermarks. Resident
+refreshes may use a committed watch cursor as the minimum cut. Other
+resident reads obtain current Store watermarks. Cold reads always select a
+fresh summary and respect both its durable positions and any observed
+minimum. The Domain page must cover both requested sequences. The Kernel
 compares the selected immutable Headers directly. The published snapshot
 retains its canonical Header digest. Cold captures
 restore their committed generation from that shared Domain read. Resident captures
@@ -508,9 +512,12 @@ admission after the last retained mutation drains, provided that the same claim
 is still live and has not been retired. Restoration installs a fresh stop token;
 it cannot revive a cancelled, replaced, or terminal claim. Once the terminal
 commit task owns admission, its gate remains closed through Store reconciliation.
-One mutex owns the gate's admission phase (`Open`, `Closed`, `ReopenPending`,
-`TerminalAdmitted`, or `Failed`), retirement flag, terminal drainer, retained wait, and
-active lease count. Retirement and draining are independent dimensions. Lock
+Claim validation checks the private issuer and exact resident Header once.
+It reads the same atomic claim fence as live model publication. Reopening a
+drained mutation gate preserves that fence, so retiring the claim closes all
+prior live leases. One mutex owns the gate's admission phase (`Open`, `Closed`,
+`ReopenPending`, `TerminalAdmitted`, or `Failed`), terminal drainer, retained
+wait, and active lease count. Retirement and draining are independent. Lock
 order is Kernel state then gate state; a gate guard never survives an await or
 an attempt to acquire Kernel state. The last lease release and drainer drop
 use the same reopening rule, and an admitted terminal never reopens.

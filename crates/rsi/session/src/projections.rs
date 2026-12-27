@@ -1,4 +1,6 @@
-use super::{HandleState, LocalSessionHandle, Result, SessionError, map_turn_error};
+use super::{
+    HandleState, LocalSessionHandle, ObservationCursor, Result, SessionError, map_turn_error,
+};
 use futures_util::StreamExt as _;
 use rsi_agent_composition_protocol::{SessionProjectionAdapter, SessionProjectionContext};
 use rsi_agent_session_protocol::{CommandRevision, ProjectionCursor};
@@ -13,39 +15,56 @@ impl LocalSessionHandle {
         }
     }
 
-    async fn capture_projection(&self) -> Result<ProjectionSnapshot> {
+    async fn capture_projection(
+        &self,
+        observed: Option<ObservationCursor>,
+    ) -> Result<ProjectionSnapshot> {
         self.read_until_retired(async {
-        let reservation = self.projection_retention.reserve_capture()?;
-        let cancellation = self.projection_stopped.child_token();
-        let _guard = cancellation.clone().drop_guard();
-        let deadline = self.execution.deadline_after(Duration::from_secs(30));
-        tokio::select! {
-            biased;
-            () = cancellation.cancelled() => Err(SessionError::ShuttingDown),
-            result = deadline.timeout(async {
+            let reservation = self.projection_retention.reserve_capture()?;
+            let cancellation = self.projection_stopped.child_token();
+            let _guard = cancellation.clone().drop_guard();
+            let deadline = self.execution.deadline_after(Duration::from_secs(30));
+            let capture = async {
                 let captured = {
                     let state = self.reconciled_state().await?;
                     if let HandleState::Fresh(draft) = &*state {
-                        let CommandRevision::Draft { revision } = draft.revision() else { unreachable!("draft revision") };
+                        let CommandRevision::Draft { revision } = draft.revision() else {
+                            unreachable!("draft revision")
+                        };
                         let context = SessionProjectionContext::new(
-                            Arc::clone(draft.header()), ProjectionCursor::Draft { revision },
+                            Arc::clone(draft.header()),
+                            ProjectionCursor::Draft { revision },
                             draft.baseline().draft_views(),
-                        ).map_err(|error| SessionError::Invalid(error.to_string()))?;
-                        Some((SessionProjectionAdapter::new(draft.composition().clone()), context))
+                        )
+                        .map_err(|error| SessionError::Invalid(error.to_string()))?;
+                        let adapter = SessionProjectionAdapter::new(draft.composition().clone());
+                        Some((adapter, context))
                     } else {
                         None
                     }
                 };
                 let snapshot = if let Some((adapter, context)) = captured {
-                    adapter.snapshot(&context, &self.execution, cancellation.clone()).await.map_err(|error| SessionError::Invalid(error.to_string()))?
+                    adapter
+                        .snapshot(&context, &self.execution, cancellation.clone())
+                        .await
+                        .map_err(|error| SessionError::Invalid(error.to_string()))?
                 } else {
-                    self.projection_service.projection_snapshot(self.session_id()).await.map_err(map_turn_error)?
+                    self.projection_service
+                        .projection_snapshot(self.session_id(), observed)
+                        .await
+                        .map_err(map_turn_error)?
                 };
                 reservation.retain(snapshot)
-            }) => result.map_err(|_| SessionError::Backend("Session projection capture deadline elapsed".into()))?,
-        }
-
-        }).await
+            };
+            tokio::select! {
+                biased;
+                () = cancellation.cancelled() => Err(SessionError::ShuttingDown),
+                result = deadline.timeout(capture) => result.map_err(|_| {
+                    SessionError::Backend("Session projection capture deadline elapsed".into())
+                })?,
+            }
+        })
+        .await
     }
 
     pub(super) async fn projection_stream(&self) -> Result<ProjectionStream> {
@@ -54,32 +73,38 @@ impl LocalSessionHandle {
             .projection_service
             .watch_projection_changes(self.session_id())
             .map_err(map_turn_error)?;
-        let initial = self.capture_projection().await?;
+        let initial = self.capture_projection(None).await?;
         let header = initial.snapshot().header_sha256().to_owned();
         let mut cursor = initial.snapshot().cursor();
         let handle = self.clone();
         Ok(Box::pin(async_stream::try_stream! {
             yield initial;
             loop {
-                tokio::select! {
+                let observed = tokio::select! {
                     biased;
                     () = handle.projection_stopped.cancelled() => break,
-                    changed = draft_changes.changed() => { if changed.is_err() { break; } }
-                    changed = durable_changes.next() => {
-                        let Some(head) = changed else { break };
-                        if let (Some(head), ProjectionCursor::Durable { fact_seq, control_seq }) =
-                            (head, cursor)
-                            && head.fact_seq <= fact_seq
-                            && head.control_seq <= control_seq
-                        {
-                            continue;
-                        }
+                    changed = draft_changes.changed() => {
+                        if changed.is_err() { break; }
+                        None
                     }
-                }
+                    changed = durable_changes.next() => {
+                        let Some(mut head) = changed else { break };
+                        if let (Some(minimum), ProjectionCursor::Durable { fact_seq, control_seq }) =
+                            (&mut head, cursor)
+                        {
+                            if minimum.fact_seq <= fact_seq && minimum.control_seq <= control_seq {
+                                continue;
+                            }
+                            minimum.fact_seq = minimum.fact_seq.max(fact_seq);
+                            minimum.control_seq = minimum.control_seq.max(control_seq);
+                        }
+                        head
+                    }
+                };
                 // Mark before capture: a mutation during the callback remains unseen.
                 draft_changes.borrow_and_update();
-                let next = handle.capture_projection().await?;
-                if next.snapshot().header_sha256() != header { break; }
+                let next = handle.capture_projection(observed).await?;
+                if rsi_counters::observe!(Verification, next.snapshot().header_sha256() != header) { break; }
                 let next_cursor = next.snapshot().cursor();
                 if !next_cursor.can_follow(cursor) {
                     Err(SessionError::Backend("Session projection cursor regressed".into()))?;

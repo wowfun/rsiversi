@@ -2000,7 +2000,7 @@ async fn cold_projection_and_resume_supply_current_committed_state_to_the_select
     let kernel = AgentKernel::recover_with_clock(store, recording.clone(), Arc::new(FixedClock))
         .await
         .unwrap();
-    kernel.projection_snapshot(&session).await.unwrap();
+    kernel.projection_snapshot(&session, None).await.unwrap();
     kernel.prepare_resume(&session).await.unwrap();
     assert_eq!(
         kernel.domain_states(&session).await.unwrap()[0]

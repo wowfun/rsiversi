@@ -433,6 +433,7 @@ impl SessionProjections for Roster {
     async fn projection_snapshot(
         &self,
         _: &SessionId,
+        _: Option<rsi_agent_turn_protocol::ObservationCursor>,
     ) -> TurnResult<rsi_agent_session_protocol::SessionProjectionSnapshot> {
         panic!("attention cannot hydrate history")
     }

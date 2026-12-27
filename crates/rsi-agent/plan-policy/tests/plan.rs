@@ -392,7 +392,7 @@ async fn check_actual_draft(review_tools: bool) {
     assert_eq!(context.domains[0].snapshot.state().value(), &true);
     assert_enabled_plan(&pin, &context, review_tools).await;
     let snapshot = kernel
-        .projection_snapshot(fixture.header().session_id())
+        .projection_snapshot(fixture.header().session_id(), None)
         .await
         .unwrap();
     assert_eq!(

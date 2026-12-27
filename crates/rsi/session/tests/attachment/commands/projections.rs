@@ -157,6 +157,42 @@ async fn draft_projection_reconnect_coalesces_changes_and_follows_actual_publica
 }
 
 #[tokio::test]
+async fn positioned_resident_projection_refresh_reads_only_the_complete_domain_page() {
+    use rsi_agent_turn_protocol::TurnExecution;
+    let fixture = Fixture::new().await;
+    let handle = fixture.create("resident-projection").await;
+    submit_text(handle.clone(), "wake", "start").await.unwrap();
+    let executor = fixture.kernel.register("watch".into()).unwrap();
+    let claim = fixture
+        .kernel
+        .claim("watch", CancellationToken::new())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut stream = handle.observe_projections().await.unwrap();
+    let initial = stream.next().await.unwrap().unwrap();
+    submit_text(handle, "more", "continue").await.unwrap();
+    let (marks, prepared, windows) = fixture.store.history_read_counts();
+    let next = stream.next().await.unwrap().unwrap();
+    assert_eq!(
+        fixture.store.history_read_counts(),
+        (marks, prepared + 1, windows),
+        "the committed watch event supplied both durable positions"
+    );
+    assert_ne!(next.snapshot().cursor(), initial.snapshot().cursor());
+    fixture
+        .kernel
+        .finish_turn(&claim, &rsi_agent_session_protocol::TurnOutcome::Completed)
+        .await
+        .unwrap();
+    let settled = stream.next().await.unwrap().unwrap();
+    assert_ne!(settled.snapshot().cursor(), next.snapshot().cursor());
+    drop(stream);
+    drop(executor);
+    fixture.stop().await;
+}
+
+#[tokio::test]
 async fn same_preset_resets_values_and_another_preset_ends_the_old_header_subscription() {
     let fixture = Fixture::new().await;
     let handle = fixture.create("preset-projection").await;

@@ -114,10 +114,13 @@ pub trait SessionProjections: fmt::Debug + Send + Sync + 'static {
         &self,
         session_id: &SessionId,
     ) -> crate::Result<SessionProjectionChanges>;
-    /// Reads a consistent current cut without hydrating or claiming the Session.
+    /// Reads a complete cut without hydrating or claiming the Session.
+    /// A positioned watch refresh supplies its observed minimum. Initial
+    /// and unpositioned reads use the current durable positions.
     async fn projection_snapshot(
         &self,
         session_id: &SessionId,
+        observed: Option<crate::ObservationCursor>,
     ) -> crate::Result<SessionProjectionSnapshot>;
 }
 

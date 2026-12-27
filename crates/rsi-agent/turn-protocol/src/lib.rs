@@ -1390,6 +1390,11 @@ impl TurnClaim {
         &self.turn_id
     }
 
+    /// Compares exact resident Header ownership independently of issuer admission.
+    pub fn shares_header(&self, header: &Arc<SessionHeader>) -> bool {
+        Arc::ptr_eq(&self.header, header)
+    }
+
     /// Shares the immutable Header with callbacks for this claim.
     pub fn shared_header(&self) -> Arc<SessionHeader> {
         self.header.clone()
@@ -1538,11 +1543,6 @@ impl TurnClaimIssuer {
     /// Revalidates the private issuer identity.
     pub fn validates(&self, claim: &TurnClaim) -> bool {
         Arc::ptr_eq(&self.seal, &claim.authority.issuer_seal)
-    }
-
-    /// Revalidates issuer identity and shared resident Header ownership.
-    pub fn validates_header(&self, claim: &TurnClaim, header: &Arc<SessionHeader>) -> bool {
-        self.validates(claim) && Arc::ptr_eq(&claim.header, header)
     }
 
     /// Derives a caller authority only from this issuer's exact live claim.

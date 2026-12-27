@@ -2614,6 +2614,7 @@ impl rsi_agent_turn_protocol::SessionProjections for UnavailableProjections {
     async fn projection_snapshot(
         &self,
         _: &SessionId,
+        _: Option<rsi_agent_turn_protocol::ObservationCursor>,
     ) -> rsi_agent_turn_protocol::Result<rsi_agent_session_protocol::SessionProjectionSnapshot>
     {
         panic!("unexpected projection capture")

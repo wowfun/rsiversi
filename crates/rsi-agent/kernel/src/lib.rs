@@ -764,7 +764,7 @@ impl Drop for TurnControl {
     fn drop(&mut self) {
         if self.authoritative {
             if let Some(owner) = &self.claim {
-                owner.live_fence.store(false, Ordering::Release);
+                owner.mutations.live_fence.store(false, Ordering::Release);
             }
             for effect in self.effects.values() {
                 if let ActiveEffect::Model {
@@ -799,7 +799,6 @@ struct ClaimOwner {
     claim: u64,
     live_seq: u64,
     mutations: Arc<mutation::ClaimMutationGate>,
-    live_fence: Arc<AtomicBool>,
     tree_lane: Arc<TreeClaimLane>,
 }
 

@@ -1239,7 +1239,7 @@ async fn incompatible_state_and_unsettled_model_calls_cannot_change_the_generati
         .unwrap();
     let projection = run
         .kernel
-        .projection_snapshot(run.claim.session_id())
+        .projection_snapshot(run.claim.session_id(), None)
         .await
         .unwrap();
     assert!(
@@ -1271,7 +1271,7 @@ async fn incompatible_state_and_unsettled_model_calls_cannot_change_the_generati
         .unwrap();
     let cleared = run
         .kernel
-        .projection_snapshot(run.claim.session_id())
+        .projection_snapshot(run.claim.session_id(), None)
         .await
         .unwrap();
     assert_eq!(cleared.cursor(), projection.cursor());
@@ -1467,7 +1467,7 @@ async fn cold_recovery_does_not_read_historical_executable_cas() {
     *store.missing_cas.lock().unwrap() = None;
     assert_eq!(
         run.kernel
-            .projection_snapshot(run.claim.session_id())
+            .projection_snapshot(run.claim.session_id(), None)
             .await
             .unwrap()
             .generation_sha256(),
@@ -1565,7 +1565,7 @@ async fn lost_generation_ack_requires_canonical_proof_before_installing_the_pin(
                 .unwrap();
             assert!(cold.prepare_resume(run.claim.session_id()).await.is_ok());
             assert_eq!(
-                cold.projection_snapshot(run.claim.session_id())
+                cold.projection_snapshot(run.claim.session_id(), None)
                     .await
                     .unwrap()
                     .generation_sha256(),

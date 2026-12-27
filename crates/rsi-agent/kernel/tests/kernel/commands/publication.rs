@@ -52,7 +52,7 @@ async fn queued_input_uses_the_last_unstarted_preset_and_keeps_its_identity_on_r
             .definition("echo")
             .is_some()
     );
-    let original = initial.projection_snapshot(id).await.unwrap();
+    let original = initial.projection_snapshot(id, None).await.unwrap();
     assert_eq!(original.selected_preset(), Some(origin.agent_preset_id()));
     assert!(original.preset_selectable());
     let next = AgentPresetId::new("without-echo").unwrap();
@@ -61,7 +61,7 @@ async fn queued_input_uses_the_last_unstarted_preset_and_keeps_its_identity_on_r
         .await
         .unwrap();
     assert_eq!(cut, before.durable_control_seq + 1);
-    let view = initial.projection_snapshot(id).await.unwrap();
+    let view = initial.projection_snapshot(id, None).await.unwrap();
     assert_eq!(view.selected_preset(), Some(&next));
     assert!(view.preset_selectable());
     assert_eq!(view.header_sha256(), origin.fingerprint());
@@ -85,7 +85,7 @@ async fn queued_input_uses_the_last_unstarted_preset_and_keeps_its_identity_on_r
     let worker = restarted.start_workers();
     assert_eq!(
         restarted
-            .projection_snapshot(id)
+            .projection_snapshot(id, None)
             .await
             .unwrap()
             .selected_preset(),
@@ -106,7 +106,7 @@ async fn queued_input_uses_the_last_unstarted_preset_and_keeps_its_identity_on_r
         .unwrap();
     assert!(
         !restarted
-            .projection_snapshot(id)
+            .projection_snapshot(id, None)
             .await
             .unwrap()
             .preset_selectable()

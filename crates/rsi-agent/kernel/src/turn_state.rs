@@ -806,12 +806,14 @@ pub(super) fn install_staged_turn(turn: &mut TurnControl, mut staged: TurnContro
         }
     }
     if let Some(old_owner) = &turn.claim {
-        let kept = staged
-            .claim
-            .as_ref()
-            .is_some_and(|next| Arc::ptr_eq(&old_owner.live_fence, &next.live_fence));
+        let kept = staged.claim.as_ref().is_some_and(|next| {
+            Arc::ptr_eq(&old_owner.mutations.live_fence, &next.mutations.live_fence)
+        });
         if !kept {
-            old_owner.live_fence.store(false, Ordering::Release);
+            old_owner
+                .mutations
+                .live_fence
+                .store(false, Ordering::Release);
         }
     }
     turn.authoritative = false;
@@ -959,7 +961,6 @@ pub(super) fn deregister_executor(
 /// Closes one current claim; returns whether nonterminal work can be requeued now.
 pub(super) fn retire_claim(turn: &mut TurnControl) -> bool {
     let owner = turn.claim.as_ref().expect("current claim owner");
-    owner.live_fence.store(false, Ordering::Release);
     if !owner.mutations.retire() {
         return false;
     }

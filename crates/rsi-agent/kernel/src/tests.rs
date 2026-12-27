@@ -1158,7 +1158,6 @@ async fn claimed_model_effect() -> (AgentKernel, TurnClaim, EffectId) {
         1,
         1,
     );
-    let claim_fence = Arc::new(AtomicBool::new(true));
     let effect_fence = Arc::new(AtomicBool::new(true));
     let mut turn = TurnControl::new(1, 1);
     turn.current_step = Some(step_id);
@@ -1169,8 +1168,7 @@ async fn claimed_model_effect() -> (AgentKernel, TurnClaim, EffectId) {
         registration: registration_id,
         claim: claim_id,
         live_seq: 1,
-        mutations: Arc::new(mutation::ClaimMutationGate::with_fence(claim_fence.clone())),
-        live_fence: claim_fence,
+        mutations: Arc::default(),
         tree_lane: Arc::new(TreeClaimLane {
             pool: Arc::new(Semaphore::new(1)),
             permit: Mutex::new(None),
@@ -1297,6 +1295,10 @@ async fn live_model_publish_is_lock_free_survives_speculative_drop_and_stops_on_
     }
     drop(lease);
     let mut lease2 = open_lease();
+    // An abandoned drain replaces mutation admission while preserving
+    // the same claim, including already-started live publishers.
+    drop(kernel.drain_agent_mutations(&claim).await.unwrap());
+    lease2.publish(prefix.clone()).unwrap();
     {
         let mut state = lock_state(&kernel.inner);
         let turn = claimed_turn_mut(&mut state, &claim);

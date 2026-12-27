@@ -910,9 +910,7 @@ impl AgentKernel {
         state: &'a KernelState,
         claim: &TurnClaim,
     ) -> TurnResult<&'a TurnControl> {
-        if !self.inner.claim_issuer.validates(claim) {
-            return Err(TurnError::StaleClaim);
-        }
+        self.validate_issued_claim(claim)?;
         let registration_id = state
             .executors
             .get(claim.executor_id())
@@ -929,16 +927,19 @@ impl AgentKernel {
         match &turn.claim {
             Some(owner)
                 if !owner.mutations.is_retiring()
-                    && owner.executor == claim.executor_id()
-                    && owner.registration == registration_id
-                    && owner.claim == claim.claim_id()
-                    && owner.live_seq == claim.live_seq()
-                    && turn.accepted_at_ms == claim.accepted_at_ms()
-                    && turn.accepted_seq == claim.accepted_seq()
-                    && self
-                        .inner
-                        .claim_issuer
-                        .validates_header(claim, &session.header) =>
+                    && rsi_counters::observe!(
+                        Verification,
+                        owner.executor == claim.executor_id()
+                            && owner.registration == registration_id
+                            && owner.claim == claim.claim_id()
+                            && owner.live_seq == claim.live_seq()
+                            && turn.accepted_at_ms == claim.accepted_at_ms()
+                            && turn.accepted_seq == claim.accepted_seq()
+                    )
+                    && rsi_counters::observe!(
+                        Verification,
+                        claim.shares_header(&session.header)
+                    ) =>
             {
                 Ok(turn)
             }
@@ -973,9 +974,7 @@ impl AgentKernel {
     }
 
     pub(super) fn validate_issued_claim(&self, claim: &TurnClaim) -> TurnResult<()> {
-        self.inner
-            .claim_issuer
-            .validates(claim)
+        rsi_counters::observe!(Verification, self.inner.claim_issuer.validates(claim))
             .then_some(())
             .ok_or(TurnError::StaleClaim)
     }

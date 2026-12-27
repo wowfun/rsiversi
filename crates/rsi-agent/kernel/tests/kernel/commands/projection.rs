@@ -150,7 +150,7 @@ async fn failed_cold_capture_yields_to_a_concurrently_published_resident_pin() {
     let capture = tokio::spawn({
         let kernel = fixture.kernel.clone();
         let id = fixture.session_id.clone();
-        async move { kernel.projection_snapshot(&id).await }
+        async move { kernel.projection_snapshot(&id, None).await }
     });
     gate.entered.acquire().await.unwrap().forget();
     fixture
@@ -180,7 +180,7 @@ async fn capture_deadline_includes_cold_generation_resolution_and_releases_admis
     let capture = tokio::spawn({
         let kernel = fixture.kernel.clone();
         let id = fixture.session_id.clone();
-        async move { kernel.projection_snapshot(&id).await }
+        async move { kernel.projection_snapshot(&id, None).await }
     });
     gate.entered.acquire().await.unwrap().forget();
     tokio::time::advance(Duration::from_secs(31)).await;
@@ -189,7 +189,7 @@ async fn capture_deadline_includes_cold_generation_resolution_and_releases_admis
     assert!(
         fixture
             .kernel
-            .projection_snapshot(&fixture.session_id)
+            .projection_snapshot(&fixture.session_id, None)
             .await
             .is_ok()
     );
@@ -297,7 +297,7 @@ async fn idle_commands_advance_the_projection_control_cut_without_manufacturing_
         let fixture = Fixture::start(store, false).await;
         let before = fixture
             .kernel
-            .projection_snapshot(&fixture.session_id)
+            .projection_snapshot(&fixture.session_id, None)
             .await
             .unwrap();
         assert_eq!(before.entries()[0].view().unwrap().value(), &false);
@@ -316,7 +316,7 @@ async fn idle_commands_advance_the_projection_control_cut_without_manufacturing_
             .unwrap();
         let after = fixture
             .kernel
-            .projection_snapshot(&fixture.session_id)
+            .projection_snapshot(&fixture.session_id, None)
             .await
             .unwrap();
         assert_eq!(after.entries()[0].view().unwrap().value(), &true);
@@ -358,7 +358,7 @@ async fn snapshot_is_one_captured_cut_even_when_a_command_commits_during_its_cal
     let task = tokio::spawn({
         let kernel = fixture.kernel.clone();
         let id = fixture.session_id.clone();
-        async move { kernel.projection_snapshot(&id).await }
+        async move { kernel.projection_snapshot(&id, None).await }
     });
     fixture.projection.entered.acquire().await.unwrap().forget();
     fixture
@@ -376,7 +376,7 @@ async fn snapshot_is_one_captured_cut_even_when_a_command_commits_during_its_cal
     let newer = tokio::spawn({
         let kernel = fixture.kernel.clone();
         let id = fixture.session_id.clone();
-        async move { kernel.projection_snapshot(&id).await }
+        async move { kernel.projection_snapshot(&id, None).await }
     });
     fixture.projection.entered.acquire().await.unwrap().forget();
     fixture.projection.release.add_permits(2);
@@ -395,7 +395,7 @@ async fn snapshot_is_one_captured_cut_even_when_a_command_commits_during_its_cal
     fixture.projection.blocked.store(false, Ordering::SeqCst);
     let current = fixture
         .kernel
-        .projection_snapshot(&fixture.session_id)
+        .projection_snapshot(&fixture.session_id, None)
         .await
         .unwrap();
     assert_eq!(current.entries()[0].view().unwrap().value(), &true);
@@ -411,7 +411,7 @@ async fn cold_projection_reads_one_summary_and_prepares_only_the_domain_page() {
     let (_, _, headers) = store.activity_read_counts();
     let snapshot = fixture
         .kernel
-        .projection_snapshot(&fixture.session_id)
+        .projection_snapshot(&fixture.session_id, None)
         .await
         .unwrap();
     assert_eq!(snapshot.entries()[0].view().unwrap().value(), &false);
@@ -429,14 +429,17 @@ async fn a_cold_summary_cannot_authorize_blank_or_unvalidated_state() {
     memory.save_blank(blank.clone(), None).await.unwrap();
     let reads = store.projection_reads.load(Ordering::SeqCst);
     assert!(matches!(
-        fixture.kernel.projection_snapshot(blank.session_id()).await,
+        fixture
+            .kernel
+            .projection_snapshot(blank.session_id(), None)
+            .await,
         Err(TurnError::SessionNotFound(_))
     ));
     *store.failed_validation.lock().unwrap() = Some(fixture.session_id.clone());
     assert!(matches!(
         fixture
             .kernel
-            .projection_snapshot(&fixture.session_id)
+            .projection_snapshot(&fixture.session_id, None)
             .await,
         Err(TurnError::Invariant(_))
     ));
@@ -445,7 +448,7 @@ async fn a_cold_summary_cannot_authorize_blank_or_unvalidated_state() {
     store.failed_validation.lock().unwrap().take();
     fixture
         .kernel
-        .projection_snapshot(&fixture.session_id)
+        .projection_snapshot(&fixture.session_id, None)
         .await
         .unwrap();
     assert_eq!(store.projection_reads.load(Ordering::SeqCst), reads + 1);
@@ -472,7 +475,7 @@ async fn cold_projection_uses_current_code_without_hydrating_execution() {
     assert!(
         fixture
             .kernel
-            .projection_snapshot(&fixture.session_id)
+            .projection_snapshot(&fixture.session_id, None)
             .await
             .is_ok()
     );
@@ -487,7 +490,7 @@ async fn cold_projection_uses_current_code_without_hydrating_execution() {
     for _ in 0..2 {
         let snapshot = fixture
             .kernel
-            .projection_snapshot(&fixture.session_id)
+            .projection_snapshot(&fixture.session_id, None)
             .await
             .unwrap();
         assert_eq!(snapshot.generation_sha256(), old.source_digest());
@@ -524,7 +527,12 @@ async fn cold_projection_uses_current_code_without_hydrating_execution() {
 
 #[tokio::test]
 async fn resident_projection_keeps_the_original_pin_when_current_generation_is_unavailable() {
-    let fixture = Fixture::start(Arc::new(MemoryStore::new()), false).await;
+    use futures_util::StreamExt as _;
+    let store = Arc::new(MemoryStore::new());
+    let fixture = Fixture::start(store.clone(), false).await;
+    let kernel = &fixture.kernel;
+    let id = &fixture.session_id;
+    let mut changes = kernel.watch_projection_changes(id).unwrap();
     fixture
         .kernel
         .submit(SubmitTurn {
@@ -545,11 +553,27 @@ async fn resident_projection_keeps_the_original_pin_when_current_generation_is_u
         .unwrap();
     fixture.composition.reject.store(true, Ordering::SeqCst);
     let calls = fixture.composition.calls.load(Ordering::SeqCst);
-    let snapshot = fixture
-        .kernel
-        .projection_snapshot(&fixture.session_id)
-        .await
-        .unwrap();
+    let cut = changes.next().await.unwrap().unwrap();
+    let (marks, prepared, windows) = store.history_read_counts();
+    let snapshot = kernel.projection_snapshot(id, Some(cut)).await.unwrap();
+    assert_eq!(store.history_read_counts(), (marks, prepared + 1, windows));
+    let current = kernel.projection_snapshot(id, None).await.unwrap();
+    assert_eq!(current, snapshot);
+    assert_eq!(
+        store.history_read_counts(),
+        (marks + 1, prepared + 2, windows)
+    );
+    let future = rsi_agent_turn_protocol::ObservationCursor {
+        control_seq: u64::MAX,
+        ..cut
+    };
+    assert!(
+        matches!(
+            kernel.projection_snapshot(id, Some(future)).await,
+            Err(TurnError::Invalid(_))
+        ),
+        "a snapshot must cover the entire requested cursor"
+    );
     assert_eq!(snapshot.generation_sha256(), "c".repeat(64));
     assert_eq!(fixture.composition.calls.load(Ordering::SeqCst), calls);
     fixture.stop().await;
@@ -571,7 +595,7 @@ async fn pending_capture_capacity_and_drop_shutdown_release_callback_ownership()
         tasks.push(tokio::spawn({
             let kernel = fixture.kernel.clone();
             let id = fixture.session_id.clone();
-            async move { kernel.projection_snapshot(&id).await }
+            async move { kernel.projection_snapshot(&id, None).await }
         }));
     }
     store
@@ -587,7 +611,7 @@ async fn pending_capture_capacity_and_drop_shutdown_release_callback_ownership()
     assert!(matches!(
         fixture
             .kernel
-            .projection_snapshot(&fixture.session_id)
+            .projection_snapshot(&fixture.session_id, None)
             .await,
         Err(TurnError::ProjectionCapacity)
     ));
@@ -610,7 +634,7 @@ async fn pending_capture_capacity_and_drop_shutdown_release_callback_ownership()
     let task = tokio::spawn({
         let kernel = fixture.kernel.clone();
         let id = fixture.session_id.clone();
-        async move { kernel.projection_snapshot(&id).await }
+        async move { kernel.projection_snapshot(&id, None).await }
     });
     fixture.projection.entered.acquire().await.unwrap().forget();
     assert_eq!(store.projection_reads.load(Ordering::SeqCst) - reads, 2);
@@ -620,7 +644,7 @@ async fn pending_capture_capacity_and_drop_shutdown_release_callback_ownership()
     let task = tokio::spawn({
         let kernel = fixture.kernel.clone();
         let id = fixture.session_id.clone();
-        async move { kernel.projection_snapshot(&id).await }
+        async move { kernel.projection_snapshot(&id, None).await }
     });
     fixture.projection.entered.acquire().await.unwrap().forget();
     fixture.kernel.shutdown(fixture.workers).await.unwrap();
@@ -645,7 +669,7 @@ async fn projection_rejects_a_historical_page_returned_for_current_state() {
     assert!(matches!(
         fixture
             .kernel
-            .projection_snapshot(&fixture.session_id)
+            .projection_snapshot(&fixture.session_id, None)
             .await,
         Err(TurnError::Invariant(_))
     ));
@@ -653,7 +677,7 @@ async fn projection_rejects_a_historical_page_returned_for_current_state() {
     store.stale_domain_read.store(false, Ordering::Release);
     fixture
         .kernel
-        .projection_snapshot(&fixture.session_id)
+        .projection_snapshot(&fixture.session_id, None)
         .await
         .unwrap();
     fixture.stop().await;
@@ -680,7 +704,7 @@ async fn different_cold_sessions_keep_the_sixteen_caller_bound() {
             .unwrap();
         tasks.push(tokio::spawn({
             let kernel = fixture.kernel.clone();
-            async move { kernel.projection_snapshot(&id).await }
+            async move { kernel.projection_snapshot(&id, None).await }
         }));
         fixture.projection.entered.acquire().await.unwrap().forget();
     }
@@ -688,7 +712,7 @@ async fn different_cold_sessions_keep_the_sixteen_caller_bound() {
     assert!(matches!(
         fixture
             .kernel
-            .projection_snapshot(&fixture.session_id)
+            .projection_snapshot(&fixture.session_id, None)
             .await,
         Err(TurnError::ProjectionCapacity)
     ));
@@ -708,7 +732,7 @@ async fn different_cold_sessions_keep_the_sixteen_caller_bound() {
     fixture.projection.blocked.store(false, Ordering::SeqCst);
     fixture
         .kernel
-        .projection_snapshot(&fixture.session_id)
+        .projection_snapshot(&fixture.session_id, None)
         .await
         .unwrap();
     fixture.stop().await;
@@ -753,7 +777,7 @@ async fn joining_waiter_cannot_extend_the_creators_capture_deadline() {
     let first = tokio::spawn({
         let kernel = fixture.kernel.clone();
         let id = fixture.session_id.clone();
-        async move { kernel.projection_snapshot(&id).await }
+        async move { kernel.projection_snapshot(&id, None).await }
     });
     store.domain_read_entered.notified().await;
     tokio::time::advance(Duration::from_secs(20)).await;
@@ -763,7 +787,7 @@ async fn joining_waiter_cannot_extend_the_creators_capture_deadline() {
     let second = tokio::spawn({
         let kernel = fixture.kernel.clone();
         let id = fixture.session_id.clone();
-        async move { kernel.projection_snapshot(&id).await }
+        async move { kernel.projection_snapshot(&id, None).await }
     });
     store.watermark_reads.acquire().await.unwrap().forget();
     tokio::time::advance(Duration::from_secs(11)).await;
@@ -778,7 +802,7 @@ async fn joining_waiter_cannot_extend_the_creators_capture_deadline() {
     store.release_domain_read.notify_one();
     fixture
         .kernel
-        .projection_snapshot(&fixture.session_id)
+        .projection_snapshot(&fixture.session_id, None)
         .await
         .unwrap();
     fixture
@@ -822,7 +846,7 @@ async fn capture_uses_actual_cut_when_a_commit_follows_its_demand_watermark() {
     let capture = tokio::spawn({
         let kernel = fixture.kernel.clone();
         let id = fixture.session_id.clone();
-        async move { kernel.projection_snapshot(&id).await }
+        async move { kernel.projection_snapshot(&id, None).await }
     });
     tokio::time::timeout(Duration::from_secs(2), store.domain_read_entered.notified())
         .await
@@ -928,7 +952,7 @@ async fn projection_pairs_new_state_with_new_code_before_resident_installation_i
     let capture = tokio::spawn({
         let kernel = fixture.kernel.clone();
         let id = fixture.session_id.clone();
-        async move { kernel.projection_snapshot(&id).await }
+        async move { kernel.projection_snapshot(&id, None).await }
     });
     store.domain_read_entered.notified().await;
     *fixture.composition.pin.write().unwrap() = next.clone();

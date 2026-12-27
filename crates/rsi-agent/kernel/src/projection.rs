@@ -14,8 +14,7 @@ pub(super) struct Flight {
     identity: Arc<()>,
     header: Arc<SessionHeader>,
     pin: Option<AgentCompositionPin>,
-    fact_seq: u64,
-    control_seq: u64,
+    minimum: ObservationCursor,
     capture: WeakShared<Capture>,
 }
 struct FlightCleanup {
@@ -159,6 +158,7 @@ impl SessionProjections for AgentKernel {
     async fn projection_snapshot(
         &self,
         session_id: &SessionId,
+        observed: Option<ObservationCursor>,
     ) -> TurnResult<SessionProjectionSnapshot> {
         if self.inner.submission_admission.closed.is_cancelled() {
             return Err(TurnError::ShuttingDown);
@@ -174,7 +174,7 @@ impl SessionProjections for AgentKernel {
         tokio::select! {
             biased;
             () = self.inner.submission_admission.closed.cancelled() => Err(TurnError::ShuttingDown),
-            result = tokio::time::timeout_at(deadline, self.shared_projection(session_id, deadline)) => result.map_err(|_| capture_timeout())?,
+            result = tokio::time::timeout_at(deadline, self.shared_projection(session_id, observed, deadline)) => result.map_err(|_| capture_timeout())?,
         }
     }
 }
@@ -203,29 +203,38 @@ impl AgentKernel {
     async fn shared_projection(
         &self,
         session: &SessionId,
+        observed: Option<ObservationCursor>,
         deadline: tokio::time::Instant,
     ) -> TurnResult<SessionProjectionSnapshot> {
-        let (header, pin, fact_seq, control_seq) = match self.projection_selection(session).await? {
+        let (header, pin, minimum) = match self.projection_selection(session).await? {
             ProjectionSource::Resident(header, pin) => {
-                let cut = self
-                    .inner
-                    .store
-                    .read_watermarks(session)
-                    .await
-                    .map_err(turn_store_error)?;
+                let minimum = if let Some(cut) = observed {
+                    cut
+                } else {
+                    let cut = self
+                        .inner
+                        .store
+                        .read_watermarks(session)
+                        .await
+                        .map_err(turn_store_error)?;
+                    ObservationCursor {
+                        fact_seq: cut.durable_fact_seq,
+                        control_seq: cut.durable_control_seq,
+                    }
+                };
+                (header, Some(pin), minimum)
+            }
+            ProjectionSource::Stored(row) => {
+                let cut = observed.unwrap_or_default();
                 (
-                    header,
-                    Some(pin),
-                    cut.durable_fact_seq,
-                    cut.durable_control_seq,
+                    Arc::new(row.header),
+                    None,
+                    ObservationCursor {
+                        fact_seq: row.durable_fact_seq.max(cut.fact_seq),
+                        control_seq: row.durable_control_seq.max(cut.control_seq),
+                    },
                 )
             }
-            ProjectionSource::Stored(row) => (
-                Arc::new(row.header),
-                None,
-                row.durable_fact_seq,
-                row.durable_control_seq,
-            ),
         };
         let capture: Shared<Capture> = {
             let mut entries = self
@@ -236,15 +245,15 @@ impl AgentKernel {
             let existing = entries
                 .iter()
                 .find(|entry| {
-                    entry.fact_seq == fact_seq
-                        && entry.control_seq == control_seq
-                        && entry.header.session_id() == session
+                    entry.minimum == minimum
+                        && rsi_counters::observe!(Verification, entry.header == header)
                         && match (&entry.pin, &pin) {
-                            (Some(left), Some(right)) => left.same_generation(right),
+                            (Some(left), Some(right)) => {
+                                rsi_counters::observe!(Verification, left.same_generation(right))
+                            }
                             (None, None) => true,
                             _ => false,
                         }
-                        && entry.header == header
                 })
                 .and_then(|entry| entry.capture.upgrade());
             if let Some(capture) = existing {
@@ -252,7 +261,7 @@ impl AgentKernel {
             } else {
                 // Cancellation may release caller admission before its final cleanup locks
                 // this registry. Bound those retiring entries as well as live captures.
-                if entries.len() >= MAXIMUM_CAPTURES {
+                if rsi_counters::observe!(Budgets, entries.len() >= MAXIMUM_CAPTURES) {
                     return Err(TurnError::ProjectionCapacity);
                 }
                 let identity = Arc::new(());
@@ -271,7 +280,7 @@ impl AgentKernel {
                     let result = tokio::select! {
                         biased;
                         () = cancellation.cancelled() => Err(TurnError::ShuttingDown),
-                        result = tokio::time::timeout_at(deadline, kernel.capture_projection(capture_header, capture_pin, fact_seq, control_seq, cancellation.clone())) => result.map_err(|_| capture_timeout()).and_then(std::convert::identity),
+                        result = tokio::time::timeout_at(deadline, kernel.capture_projection(capture_header, capture_pin, minimum, cancellation.clone())) => result.map_err(|_| capture_timeout()).and_then(std::convert::identity),
                     };
                     // Remove before publishing Ready; outstanding waiters may retain Shared output.
                     drop(cleanup);
@@ -281,8 +290,7 @@ impl AgentKernel {
                     identity,
                     header,
                     pin,
-                    fact_seq,
-                    control_seq,
+                    minimum,
                     capture: capture.downgrade().expect("unpolled capture"),
                 });
                 capture
@@ -379,16 +387,15 @@ impl AgentKernel {
         &self,
         header: Arc<SessionHeader>,
         pin: Option<AgentCompositionPin>,
-        minimum_fact_seq: u64,
-        minimum_control_seq: u64,
+        minimum: ObservationCursor,
         cancellation: CancellationToken,
     ) -> TurnResult<SessionProjectionSnapshot> {
         let session_id = header.session_id();
         let page = observation::read_domain_states_bounded(&self.inner, session_id, None)
             .await
             .map_err(turn_store_error)?;
-        if page.durable_fact_seq < minimum_fact_seq
-            || page.durable_control_seq < minimum_control_seq
+        if page.durable_fact_seq < minimum.fact_seq
+            || page.durable_control_seq < minimum.control_seq
         {
             return Err(TurnError::Invalid(
                 "projection capture precedes requested durable watermarks".into(),
@@ -402,13 +409,18 @@ impl AgentKernel {
             })?
             .selection;
         let pin = match pin {
-            Some(pin) if pin.selection() == selection => pin,
+            Some(pin) if rsi_counters::observe!(Verification, pin.selection() == selection) => pin,
             _ => {
                 let prepared = self.pin_projection_composition(&header, &page).await;
                 // Cold resolution can race a successful resume using an already retained pin.
                 loop {
                     match select_generation(&self.inner, session_id)? {
-                        Selection::Resident(_, pin) if pin.selection() == selection => {
+                        Selection::Resident(_, pin)
+                            if rsi_counters::observe!(
+                                Verification,
+                                pin.selection() == selection
+                            ) =>
+                        {
                             break pin;
                         }
                         Selection::Loading(load) if prepared.is_err() => {

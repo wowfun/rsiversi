@@ -46,7 +46,7 @@ pub(super) struct ClaimMutationGate {
     state: Mutex<ClaimMutationState>,
     drained: Notify,
     stopping: CancellationToken,
-    claim_fence: Arc<AtomicBool>,
+    pub(super) live_fence: Arc<AtomicBool>,
 }
 
 impl Default for ClaimMutationGate {
@@ -68,7 +68,6 @@ enum MutationAdmission {
 #[derive(Default)]
 struct ClaimMutationState {
     admission: MutationAdmission,
-    retiring: bool,
     terminal_drainer: bool,
     waiting: bool,
     // Only a coordinator can contain multiple waits inside one root call.
@@ -77,12 +76,12 @@ struct ClaimMutationState {
 }
 
 impl ClaimMutationGate {
-    pub(super) fn with_fence(claim_fence: Arc<AtomicBool>) -> Self {
+    fn with_fence(live_fence: Arc<AtomicBool>) -> Self {
         Self {
             state: Mutex::new(ClaimMutationState::default()),
             drained: Notify::new(),
             stopping: CancellationToken::new(),
-            claim_fence,
+            live_fence,
         }
     }
 
@@ -118,13 +117,13 @@ impl ClaimMutationGate {
     }
 
     pub(super) fn is_retiring(&self) -> bool {
-        self.lock().retiring
+        !self.live_fence.load(Ordering::Acquire)
     }
 
     pub(super) fn retire(&self) -> bool {
+        self.live_fence.store(false, Ordering::Release);
         let drained = {
             let mut state = self.lock();
-            state.retiring = true;
             if !matches!(
                 state.admission,
                 MutationAdmission::TerminalAdmitted | MutationAdmission::Failed
@@ -133,7 +132,6 @@ impl ClaimMutationGate {
             }
             state.active == 0
         };
-        self.claim_fence.store(false, Ordering::Release);
         self.stopping.cancel();
         drained
     }
@@ -185,7 +183,7 @@ impl Drop for TerminalMutationDrain {
     fn drop(&mut self) {
         let inner = self.inner.upgrade();
         let mut kernel_state = inner.as_ref().map(|inner| lock_state(inner));
-        {
+        let reopen = {
             let mut state = self.gate.lock();
             state.terminal_drainer = false;
             if !matches!(
@@ -194,32 +192,35 @@ impl Drop for TerminalMutationDrain {
             ) {
                 state.admission = MutationAdmission::ReopenPending;
             }
-        }
-        if let Some(turn) = kernel_state
-            .as_mut()
-            .and_then(|state| state.sessions.get_mut(&self.session_id))
-            .and_then(|session| session.turns.get_mut(&self.turn_id))
+            state.can_reopen()
+        };
+        if reopen
+            && let Some(turn) = kernel_state
+                .as_mut()
+                .and_then(|state| state.sessions.get_mut(&self.session_id))
+                .and_then(|session| session.turns.get_mut(&self.turn_id))
         {
             reopen_drained_gate(turn, &self.gate);
         }
     }
 }
 
+impl ClaimMutationState {
+    fn can_reopen(&self) -> bool {
+        self.admission == MutationAdmission::ReopenPending
+            && !self.terminal_drainer
+            && self.active == 0
+    }
+}
+
 fn reopen_drained_gate(turn: &mut TurnControl, gate: &Arc<ClaimMutationGate>) {
-    let can_reopen = {
-        let state = gate.lock();
-        state.admission == MutationAdmission::ReopenPending
-            && !state.retiring
-            && !state.terminal_drainer
-            && state.active == 0
-    };
-    if can_reopen
+    if !gate.is_retiring()
         && turn.terminal.is_none()
         && !turn.cancellation.is_cancelled()
         && let Some(owner) = &mut turn.claim
         && Arc::ptr_eq(&owner.mutations, gate)
     {
-        owner.mutations = Arc::new(ClaimMutationGate::with_fence(owner.live_fence.clone()));
+        owner.mutations = Arc::new(ClaimMutationGate::with_fence(gate.live_fence.clone()));
     }
 }
 
@@ -286,45 +287,45 @@ impl Drop for AgentMutationLease {
             return;
         };
         let mut state = lock_state(&inner);
-        let (remaining, retiring) = {
+        let reopen = {
             let mut gate = self.gate.lock();
             gate.active = gate
                 .active
                 .checked_sub(1)
                 .expect("every mutation lease releases once");
-            (gate.active, gate.retiring)
+            if gate.active != 0 {
+                return;
+            }
+            gate.can_reopen()
         };
-        if remaining == 0 {
-            if retiring {
-                let mut requeue = false;
-                if let Some(turn) = state
-                    .sessions
-                    .get_mut(&self.session_id)
-                    .and_then(|session| session.turns.get_mut(&self.turn_id))
-                    && turn
-                        .claim
-                        .as_ref()
-                        .is_some_and(|owner| Arc::ptr_eq(&owner.mutations, &self.gate))
-                {
-                    requeue = super::turn_state::retire_claim(turn);
-                }
-                if requeue {
-                    enqueue(&mut state, self.session_id.clone(), self.turn_id.clone());
-                }
-            } else if let Some(turn) = state
+        let retiring = self.gate.is_retiring();
+        if (retiring || reopen)
+            && let Some(turn) = state
                 .sessions
                 .get_mut(&self.session_id)
                 .and_then(|session| session.turns.get_mut(&self.turn_id))
-            {
+        {
+            if retiring {
+                if turn
+                    .claim
+                    .as_ref()
+                    .is_some_and(|owner| Arc::ptr_eq(&owner.mutations, &self.gate))
+                {
+                    // Retirement already closed the gate. The final retained
+                    // owner releases this exact claim without cancelling twice.
+                    turn.claim = None;
+                    if turn.terminal.is_none() {
+                        enqueue(&mut state, self.session_id.clone(), self.turn_id.clone());
+                    }
+                }
+            } else {
                 reopen_drained_gate(turn, &self.gate);
             }
         }
         drop(state);
-        if remaining == 0 {
-            self.gate.drained.notify_waiters();
-            if retiring {
-                inner.claim_changed.notify_waiters();
-            }
+        self.gate.drained.notify_waiters();
+        if retiring {
+            inner.claim_changed.notify_waiters();
         }
     }
 }

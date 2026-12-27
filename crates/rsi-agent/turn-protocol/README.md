@@ -135,6 +135,10 @@ The started Tool caller seals its producing Conversation intent position
 for a `BeforeStep` subagent fork. Nested calls inherit the coordinator's cut.
 This authority is separate from independent draft creation.
 
+The claim issuer validates its private seal. A claim can separately compare
+the exact resident Header allocation with its own. Header identity alone
+grants no authority.
+
 An exact started Tool caller can request a bounded, read-only durable Fact prefix. The owner revalidates its live claim and effect across the watermark read. The prefix remains clamped to that captured horizon; it grants neither Store access nor Step preparation while effects are active.
 
 Tool caller authority retains the producing Step's optional Tool subset along
@@ -571,7 +575,11 @@ commit hints before capture, including an unpublished identity. Hints contain no
 Facts, domain values or execution authority. They share the Kernel observer
 count bound, terminate on shutdown, and release their registry entry on final
 drop. Consumers requery a complete snapshot and compare both durable cursors;
-duplicate hints never establish progress by themselves.
+duplicate hints never establish progress by themselves. A positioned refresh
+may supply its observed Fact and control positions to `projection_snapshot`
+as a lower bound. The returned snapshot always describes the complete cut
+actually read. Initial reads, explicit requests and unpositioned wakes
+request a fresh lower bound by passing `None`.
 
 The edited-domain watch also invalidates its selection when a generation
 removes the named domain. A hint requires a fresh authorized read, including
