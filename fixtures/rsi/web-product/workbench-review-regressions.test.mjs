@@ -4306,7 +4306,8 @@ Object.assign(window.__E2E__, {
     const inverse = ['rgb(5, 8, 113)', 'rgb(255, 0, 0)'];
     assert.deepEqual(terminalColors, [
       ['rgb(17, 34, 51)', 'rgb(255, 255, 0)'], inverse,
-      ['rgb(255, 0, 0)', 'rgb(0, 0, 0)'], inverse,
+      // The focused block has its own contrasting ink. Blur restores reverse video.
+      ['rgb(255, 255, 255)', 'rgb(0, 0, 0)'], inverse,
     ]);
     for (const colorScheme of ["dark", "light"]) {
       await emulateTheme(page, colorScheme);
