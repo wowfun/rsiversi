@@ -10,19 +10,11 @@ import { createFenceBlock, type FenceBlock } from "../primitives/syntax-highligh
 let grammarModCache: typeof import("./markdown-grammar.ts") | undefined;
 let grammarModPromise: Promise<typeof import("./markdown-grammar.ts")> | undefined;
 
-function loadMarkdownGrammar() {
+export function loadMarkdownGrammar() {
   return (grammarModPromise ??= import("./markdown-grammar.ts").then(mod => {
     grammarModCache = mod;
     return mod;
   }));
-}
-
-export function preloadMarkdownGrammar(): void {
-  void loadMarkdownGrammar();
-}
-
-if (typeof window === "undefined" || import.meta.url.endsWith("/plugins/markdown.js")) {
-  void loadMarkdownGrammar();
 }
 
 /**

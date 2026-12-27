@@ -16361,7 +16361,8 @@ async function checkLiveReasoning(page, locale, touch) {
 
 async function checkStreamingMarkdown(page) {
   const observed = await page.evaluate(async () => {
-    const {renderSafeMarkdown, renderedMarkdownPrefix} = await import('/document/assets/plugins/markdown.js');
+    const {loadMarkdownGrammar, renderSafeMarkdown, renderedMarkdownPrefix} = await import('/document/assets/plugins/markdown.js');
+    await loadMarkdownGrammar();
     const store = window.__E2E__.controller.store;
     const prefix = '# Heading\r\n\n```js\r\nanswer()\r\n```\r\n';
     const append=window.__E2E__.textStream();
@@ -16527,7 +16528,8 @@ async function checkStreamingMarkdown(page) {
 
 async function checkCodeFenceHighlights(page) {
   const result = await page.evaluate(async () => {
-    const { streamMarkdown, renderSafeMarkdown } = await import('/document/assets/plugins/markdown.js');
+    const { loadMarkdownGrammar, streamMarkdown, renderSafeMarkdown } = await import('/document/assets/plugins/markdown.js');
+    await loadMarkdownGrammar();
     const { applyCssHighlights } = await import('/document/assets/primitives/syntax-highlight.js');
     const host = document.createElement('div');
     host.style.cssText = 'position:fixed;top:120vh;left:0;width:340px;background:var(--rsi-surface)';

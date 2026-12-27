@@ -14,7 +14,9 @@ future marks against the Host, and interrupts one reply before delivery.
 Only the provider and that transport fault are synthetic.
 
 With the same inputs, `node markdown-verify.mjs` follows real replies
-through the installed launcher. Ordinary Markdown incurs no formula module
+through the installed launcher. The blank workbench leaves the Markdown
+parser unloaded. The first formatted reply decodes named references
+without a second render. Ordinary Markdown incurs no formula module
 request. Settled formulas share one local module and render accessible
 MathML. The check also covers CJK emphasis, task lists, diff highlighting,
 inert HTML and a workspace link. It seeds a saved answer judgment directly

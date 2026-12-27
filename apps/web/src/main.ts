@@ -3,7 +3,6 @@ import { GovernedModuleLoader, readBootManifestFromDocument, type WebBootManifes
 import { MuxClient } from "./kernel/mux-client.ts";
 import type { ClientPreferenceSnapshot } from "./models/client-preferences.ts";
 import { WorkbenchController } from "./models/session-store.ts";
-import { preloadMarkdownGrammar } from "./plugins/markdown.ts";
 import { mountWorkbenchApp } from "./plugins/workbench-view.ts";
 import { hostReleasePrompt } from "./plugins/service-status.ts";
 
@@ -44,7 +43,6 @@ export async function bootOwnedWorkbench(bootstrap?: WorkbenchBootPayload | null
     const app = mountWorkbenchApp(root, {controller});
     mounted = app;
     progress?.mounted();
-    setTimeout(preloadMarkdownGrammar, 40);
 
     const bootManifest = bootstrap?.boot_manifest ?? readBootManifestFromDocument(document);
     const loader = new GovernedModuleLoader({

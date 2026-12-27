@@ -50,7 +50,7 @@ import {
 import { createStore } from "../src/kernel/store.ts";
 import { createTeamMode } from "../src/features/composer/team-mode.ts";
 import { createPermissionPresets } from "../src/features/composer/permission-presets.ts";
-import { renderSafeMarkdown, sanitizeImageSrc, streamMarkdown } from "../src/plugins/markdown.ts";
+import { loadMarkdownGrammar, renderSafeMarkdown, sanitizeImageSrc, streamMarkdown } from "../src/plugins/markdown.ts";
 import { workspaceLabels } from "../src/models/navigation.ts";
 import { createWorkspaceBrowser } from "../src/plugins/workspace-browser.ts";
 import {
@@ -58,6 +58,8 @@ import {
   serializePromptWithQuotes,
   sortSessionsForFlatList,
 } from "../src/models/session-store.ts";
+
+await loadMarkdownGrammar();
 
 class FakeClassList {
   #el;

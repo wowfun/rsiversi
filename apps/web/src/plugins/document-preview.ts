@@ -1,5 +1,5 @@
-import {walkTokens} from "marked";
-import {parseMarkdownFile} from "./markdown-grammar.ts";
+import {loadMarkdownGrammar} from "./markdown.ts";
+import type {parseMarkdownFile} from "./markdown-grammar.ts";
 import type { SlotAuthorityHandle, SlotOutletController } from "../kernel/slots.ts";
 import { mountPresentations } from "./presentations.ts";
 import { fileExtension } from "../primitives/file-type-icon.ts";
@@ -135,22 +135,21 @@ export interface PackedDocument {
   markdown?: ReturnType<typeof parseMarkdownFile>;
 }
 
-function markdownImages({tokens}:NonNullable<PackedDocument["markdown"]>) {
-  const references:[string,AssetKind][] = [];
-  walkTokens(tokens,token => {
-    if (token.type === "image") references.push([token.href,"image"]);
-  });
-  return references;
-}
-
 export async function packDocument(doc:Document, kind:"markdown"|"html", file:string, bytes:Uint8Array,
   read:AssetRead, signal:AbortSignal):Promise<PackedDocument> {
   if (kind === "markdown" && !bytes.includes(33)) return {};
   const base = workspacePathText(file);
   if (!base) return {};
   const source = new TextDecoder().decode(bytes);
-  const markdown = kind === "markdown" ? parseMarkdownFile(source) : undefined;
-  const references = markdown ? markdownImages(markdown) : packHtml(doc,source);
+  let markdown: PackedDocument["markdown"];
+  let references: Iterable<[string, AssetKind]>;
+  if (kind === "markdown") {
+    const grammar = await loadMarkdownGrammar();
+    markdown = grammar.parseMarkdownFile(source);
+    references = grammar.markdownImages(markdown.tokens);
+  } else {
+    references = packHtml(doc,source);
+  }
   const targets = new Map<string, {type: AssetKind; refs: string[]}>();
   const seenRefs = new Set<string>();
   for (const [reference, type] of references) {

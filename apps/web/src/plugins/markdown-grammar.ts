@@ -1,62 +1,11 @@
-import { Marked, type Token, type TokenizerExtension } from "marked";
+import { Marked, walkTokens, type Token, type TokenizerExtension } from "marked";
 import markedCjkFriendly from "marked-cjk-friendly";
+export { decodeHTMLStrict as decodeHtmlEntities } from "entities/decode";
 
 let asciiGfm: Marked | undefined;
 let gfm: Marked | undefined;
 let notes: Marked | undefined;
 let formulas: Marked | undefined;
-let fullDecodeCache: ((text: string) => string) | undefined;
-let fullDecodePromise: Promise<void> | undefined;
-
-function ensureFullEntityDecoder(): void {
-  fullDecodePromise ??= import("entities/decode").then(mod => {
-    fullDecodeCache = mod.decodeHTMLStrict;
-  });
-}
-
-if (typeof window === "undefined") {
-  ensureFullEntityDecoder();
-}
-
-const BASIC_ENTITIES: Readonly<Record<string, string>> = {
-  amp: "&",
-  lt: "<",
-  gt: ">",
-  quot: '"',
-  apos: "'",
-  nbsp: "\u00A0",
-  ndash: "\u2013",
-  mdash: "\u2014",
-  hellip: "\u2026",
-  copy: "\u00A9",
-  reg: "\u00AE",
-  trade: "\u2122",
-  times: "\u00D7",
-  middot: "\u00B7",
-};
-
-function decodeNumericCodePoint(cp: number): string | null {
-  if (!Number.isInteger(cp) || cp < 1 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
-    return "\uFFFD";
-  }
-  return String.fromCodePoint(cp);
-}
-
-export function decodeHtmlEntities(text: string): string {
-  if (!text.includes("&")) return text;
-  if (fullDecodeCache) return fullDecodeCache(text);
-  let sawExoticNamed = false;
-  const replaced = text.replace(/&(?:#(\d+)|#[xX]([0-9a-fA-F]+)|([A-Za-z][A-Za-z0-9]+));/g, (full, dec, hex, named) => {
-    if (dec !== undefined) return decodeNumericCodePoint(Number.parseInt(dec, 10)) ?? full;
-    if (hex !== undefined) return decodeNumericCodePoint(Number.parseInt(hex, 16)) ?? full;
-    const hit = BASIC_ENTITIES[named as string];
-    if (hit !== undefined) return hit;
-    sawExoticNamed = true;
-    return full;
-  });
-  if (sawExoticNamed) ensureFullEntityDecoder();
-  return replaced;
-}
 
 const NON_ASCII_RE = /[^\x00-\x7f]/;
 
@@ -115,4 +64,12 @@ export function parseMarkdownFile(source: string) {
   const hasFront = front && front.index === 0;
   const text = hasFront ? source.slice(front[0].length) : source;
   return {source, frontmatter:hasFront ? front[1] : undefined, tokens:lexMarkdown(text,true)};
+}
+
+export function markdownImages(tokens: Token[]) {
+  const images: [string, "image"][] = [];
+  walkTokens(tokens, token => {
+    if (token.type === "image") images.push([token.href, "image"]);
+  });
+  return images;
 }

@@ -24,7 +24,10 @@ individual source modules for browser inspection. Both builds resolve the QR
 encoder locally: the development build serves the pinned ESM distribution
 beside the workbench modules and the release build emits a lazy ESM chunk
 loaded only when rendering a pairing invitation QR canvas.
-Markdown uses the local Marked GFM lexer with CJK emphasis. Only a
+A blank document and single lines of plain prose need no Markdown parser.
+On the first formatted message or Markdown preview, the browser loads
+the local Marked GFM lexer with CJK emphasis. It decodes character
+references consistently from the first render. Only a
 complete formula in settled content imports the separate KaTeX module,
 external HTTP links lazily import the site-glyph chunk, and browser documents
 lazily import the multi-gradient code-file artwork table on first code-file

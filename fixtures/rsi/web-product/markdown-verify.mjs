@@ -19,9 +19,10 @@ try {
   const page = await browser.newPage({locale:'en', ignoreHTTPSErrors:true, viewport:{width:1440,height:900}});
   page.setDefaultTimeout(10_000);
   const errors = [];
-  let imports = 0;
+  let imports = 0, grammars = 0;
   page.on('pageerror', error => errors.push(error.message));
   page.on('request', request => {
+    if (/\/chunks\/markdown-grammar-[\w-]+\.js$/.test(new URL(request.url()).pathname)) grammars++;
     if (/\/chunks\/katex-[\w-]+\.js$/.test(new URL(request.url()).pathname)) imports++;
   });
   let documentReads = 0;
@@ -51,12 +52,17 @@ try {
     await waitUntil(() => isSessionSettled(page, session), 'settled reply');
     return reply;
   }
+  const blankGrammarLoads = grammars;
   const ordinary = await turn([
-    'Release notes', 'See @example.ts#L4900, @example.ts#L12 and @guides/ with @"guides/first draft.md". @absent.ts @../outside', '', '这里**「完成」**了。 Read [the file](./sample.md).', '',
+    'Release notes &euro; &constructor;', 'See @example.ts#L4900, @example.ts#L12 and @guides/ with @"guides/first draft.md". @absent.ts @../outside', '', '这里**「完成」**了。 Read [the file](./sample.md).', '',
     'Jump to [line 4900](./example.ts#L4900) or [line 12](./example.ts#L12).',
     '> The change is ready.', '', '- [x] ~~Old~~ *New*', '- [ ] Follow up',
     '', '```diff', '@@ -1 +1 @@', '-old', '+new', '```',
   ].join('\n'), 'Release notes');
+  await ordinary.locator('strong').waitFor();
+  assert((await ordinary.innerText()).includes('Release notes € &constructor;'), 'decode named references on first render');
+  assert.equal(blankGrammarLoads, 0, 'blank workbench does not import Markdown');
+  assert.equal(grammars, 1);
   const human = page.locator(".rsi-entry-user").filter({hasText:"Release notes"});
   const refs = human.locator('button[data-ref-chip=file]');
   await refs.nth(2).waitFor();
@@ -129,7 +135,7 @@ try {
   await page.screenshot({path:join(report, 'workspace-link.png')});
   assert.deepEqual(errors, []);
   await writeBrowserResult(join(report, 'result.json'), browser,
-    {status:'passed', presence, sessionFeedback, coldRetraction:true, ratingReads, ordinaryImports:0, formulaImports:imports, formulas:2, sourceLines:6000, rendered, sourceReads:1, workspacePreview:true, systemPromptPreview:true});
+    {status:'passed', presence, sessionFeedback, coldRetraction:true, ratingReads, blankGrammarLoads, grammars, ordinaryImports:0, formulaImports:imports, formulas:2, sourceLines:6000, rendered, sourceReads:1, workspacePreview:true, systemPromptPreview:true});
 } finally {
   await browser?.close();
   try { await service?.close(); } finally { await closePaired(); }
