@@ -37,6 +37,11 @@ export class StreamingDiffParser {
   #oldCursor = 0;
   #newCursor = 0;
 
+  readonly #keepMetadata: boolean;
+  constructor({keepMetadata = false} = {}) {
+    this.#keepMetadata = keepMetadata;
+  }
+
   pushChunk(chunk: string): void {
     let start = 0;
     while (start < chunk.length) {
@@ -100,6 +105,7 @@ export class StreamingDiffParser {
       const newLines = headerMatch[4] !== undefined ? Number(headerMatch[4]) : 1;
       if (!Number.isSafeInteger(oldStart + oldLines) || !Number.isSafeInteger(newStart + newLines)) {
         this.#currentHunk = null;
+        this.#metadata(line);
         return;
       }
       this.#oldCursor = oldStart;
@@ -120,9 +126,16 @@ export class StreamingDiffParser {
     this.#appendBody(line, false);
   }
 
+  #metadata(text: string) {
+    if (!this.#keepMetadata) return;
+    const previous = this.#hunks.at(-1);
+    if (previous) previous.lines.push({kind:"meta", text, oldLine:null, newLine:null, truncated:false});
+    else this.#hunks.push({header:text, oldStart:0, oldLines:0, newStart:0, newLines:0, lines:[], truncation:"none"});
+  }
+
   #appendBody(line: string, truncated: boolean): void {
     const hunk = this.#currentHunk;
-    if (!hunk) return;
+    if (!hunk) return this.#metadata(line);
     const prefix = line[0];
     let kind: DiffLineKind;
     let oldLine: number | null = null;
@@ -143,7 +156,7 @@ export class StreamingDiffParser {
       kind = "meta";
     } else {
       this.#currentHunk = null;
-      return;
+      return this.#metadata(line);
     }
     if (truncated) hunk.truncation = "line_too_long";
     hunk.lines.push({kind: truncated ? "meta" : kind,

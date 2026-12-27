@@ -5,7 +5,7 @@ import {
   languageFromPath,
   type HighlightTarget,
 } from "../primitives/syntax-highlight.ts";
-import type { ParsedDiffHunk } from "../models/review-diff.ts";
+import { StreamingDiffParser, type ParsedDiffHunk } from "../models/review-diff.ts";
 
 const pageRows = 5000;
 const pageHunks = 48;
@@ -88,6 +88,7 @@ interface Block {
   hunk: ParsedDiffHunk;
   left: number | null;
   right: number | null;
+  compare?: number;
   count: number;
 }
 
@@ -107,10 +108,10 @@ export function* pageBlocks(hunks: ParsedDiffHunk[], first: Cursor, split: boole
       const deleted = middle - start;
       const added = end - middle;
       if (!split) {
-        if (offset < deleted) yield {hunk, left:start + offset, right:null, count:Math.min(until, deleted) - offset};
+        if (offset < deleted) yield {hunk, left:start + offset, right:null, compare:middle + offset, count:Math.min(until, deleted) - offset};
         if (until > deleted) {
           const from = Math.max(offset, deleted);
-          yield {hunk, left:null, right:start + from, count:until - from};
+          yield {hunk, left:null, right:start + from, compare:start + from - deleted, count:until - from};
         }
       } else {
         const paired = Math.min(deleted, added);
@@ -149,7 +150,7 @@ export function renderReviewLines(
   view: ReviewView,
   filePath?: string,
   fileControls?: HTMLElement,
-): void {
+) {
   const doc = container.ownerDocument;
   const lang = languageFromPath(filePath);
   const body = doc.createElement("div");
@@ -211,11 +212,13 @@ export function renderReviewLines(
     }
   }
 
+  let clearHighlights: (() => void) | undefined;
   function paint(page: number): void {
+    clearHighlights?.();
     const contents = doc.createDocumentFragment();
     const highlightTargets: HighlightTarget[] = [];
 
-    function cell({hunk, count}: Block, start: number | null, side: "old" | "new") {
+    function cell({hunk, count, compare, left, right}: Block, start: number | null, side: "old" | "new") {
       const el = doc.createElement("div");
       if (start === null) {
         el.className = "rsi-diff-cell rsi-diff-empty";
@@ -250,8 +253,13 @@ export function renderReviewLines(
           newNumbers += line.newLine ?? "";
         }
         text += prefix;
-        if (lang !== "text" && kind !== "meta") {
-          highlightTargets.push({textNode, text:line.text, offset:text.length});
+        const partner = split ? (side === "old" ? right : left) : compare;
+        const peer = partner == null ? undefined : lines[partner + i - start];
+        const change = (kind === "add" && peer?.kind === "del") || (kind === "del" && peer?.kind === "add");
+        if (kind !== "meta" && (lang !== "text" || change)) {
+          highlightTargets.push({textNode, text:line.text, offset:text.length,
+            side:kind === "add" ? "new" : kind === "del" ? "old" : side,
+            compare:change ? peer?.text : undefined});
         }
         text += line.text;
       }
@@ -305,7 +313,7 @@ export function renderReviewLines(
       if (right) right.append(cell(block, block.right, "new"));
     }
     body.replaceChildren(contents);
-    applyCssHighlights(highlightTargets, lang);
+    clearHighlights = applyCssHighlights(highlightTargets, lang);
   }
 
   function choose(mode: ReviewView["mode"]) {
@@ -377,4 +385,13 @@ export function renderReviewLines(
   syncMode();
   paint(view.page);
   container.append(tools, body);
+  return () => clearHighlights?.();
+}
+
+export function renderPatch(host: HTMLElement, text: string, name: string) {
+  const parser = new StreamingDiffParser({keepMetadata:true});
+  parser.pushChunk(text);
+  const hunks = parser.finish();
+  const file = /^\+\+\+ (?:b\/)?([^\t\r\n]+)/m.exec(text)?.[1] ?? name.replace(/\.(diff|patch)$/i,"");
+  return renderReviewLines(host,hunks,{mode:"unified",page:1},file);
 }

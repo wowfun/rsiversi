@@ -82,3 +82,12 @@ export function lexMarkdown(source: string, streaming: boolean): Token[] {
         }));
   return engine.lexer(source);
 }
+
+/** Local documents use the same GFM tree for asset resolution and visible blocks. */
+export function parseMarkdownFile(source: string) {
+  const front = source.startsWith("---")
+    ? /^---[ \t]*\r?\n([\s\S]*?)^(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/m.exec(source) : null;
+  const hasFront = front && front.index === 0;
+  const text = hasFront ? source.slice(front[0].length) : source;
+  return {source, frontmatter:hasFront ? front[1] : undefined, tokens:lexMarkdown(text,true)};
+}

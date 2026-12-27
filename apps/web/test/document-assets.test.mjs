@@ -6,7 +6,7 @@ import {relativeAsset,workspacePathText,workspacePathHex} from "../src/features/
 const utf8 = new TextEncoder();
 const doc = "手册/intro.md";
 const pack = (source,read,signal = new AbortController().signal) =>
-  packDocument(null,"markdown",workspacePathHex(doc),utf8.encode(source),read,signal);
+  packDocument(null,"markdown",workspacePathHex(doc),utf8.encode(source),read,signal).then(result=>result.assets);
 
 test("preview links resolve once within the document's workspace",()=>{
   assert.equal(relativeAsset(doc,"../charts/图%201.png?v=2#end"),"charts/图 1.png");
@@ -43,4 +43,16 @@ test("many missing siblings cannot issue unlimited reads and cancellation stops 
   assert.equal(reads,64);
   const active = new AbortController();
   await assert.rejects(pack(many,()=>{active.abort(); throw Error();},active.signal),{name:"AbortError"});
+});
+
+test("asset resolution uses the rendered Markdown tree, excluding metadata and fenced content",async()=>{
+  const reads = [];
+  const source = [
+    "---","hidden: '![meta](unseen.png)'","---","",
+    "![display][ref]","","> ![chart](a(b).png)","",
+    "~~~md","![code](unused.png)","~~~","",
+    '[ref]: /not-allowed.png', "![alt][chart]", "", '[chart]: view.png "diagram"',
+  ].join("\n");
+  await pack(source,path=>{ reads.push(workspacePathText(path)); throw Error("missing"); });
+  assert.deepEqual(reads,["手册/a(b).png","手册/view.png"]);
 });

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {defaultSearch,exclusion,matchSpans,readSearch,searchOptions,searchOverrides} from "../src/features/files/file-search.ts";
+import {buildSearchTree,defaultSearch,exclusion,matchSpans,readSearch,searchOptions,searchOverrides} from "../src/features/files/file-search.ts";
 import {completeWorkspacePaths} from "../src/models/workspace-files.ts";
 
 test("literal names and root-relative exclusions normalize without interpreting globs",()=>{
@@ -42,4 +42,19 @@ test("composer and search select different visibility on the same endpoint",asyn
   assert.deepEqual(calls.map(call=>call[1]),[{query:"a"},{query:"a",search}]);
   assert.equal(calls[0][0],calls[1][0]);
   assert.match(calls[0][0],/files\/complete-reference\/2\/read$/);
+});
+
+test("search groups exact byte paths under open folders in the first match order",()=>{
+  const tree = buildSearchTree([
+    {display_path:"A/B/a",path:"412f422f61",kind:"file"},
+    {display_path:"A/B",path:"412f42",kind:"directory"},
+    {display_path:"A/�",path:"412fff",kind:"file"},
+    {display_path:"A/�",path:"412ffe",kind:"file"},
+    {display_path:"empty",path:"656d707479",kind:"directory"},
+  ]);
+  assert.deepEqual([...tree.keys()],["41","656d707479"]);
+  assert.equal(tree.get("656d707479").children.size,0);
+  const children = tree.get("41").children;
+  assert.deepEqual([...children.keys()],["412f42","412fff","412ffe"]);
+  assert.equal(children.get("412f42").children.get("412f422f61").display,"A/B/a");
 });

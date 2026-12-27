@@ -1,5 +1,6 @@
 import DOMPurify from "dompurify";
-import {mountSource} from "./source-view.js";
+import {mountSource,sourceFindLabels} from "./source-view.js";
+import {createCodeHighlights, languageFromPath as langFromName} from "../src/primitives/syntax-highlight.ts";
 
 const labels = {
   en: {
@@ -23,10 +24,9 @@ const labels = {
     source: "Source",
     staticSafe: "Static safe",
     preview: "Preview",
+    scripted: "Run local scripts in an isolated preview",
     wrap: "Wrap lines",
-    find:"Find in file", previous:"Previous match", next:"Next match", close:"Close search", noMatches:"No matches",
-    unified: "Unified",
-    split: "Split",
+    ...sourceFindLabels.en,
     frontmatter: "Frontmatter",
   },
   "zh-CN": {
@@ -50,147 +50,12 @@ const labels = {
     source: "源码",
     staticSafe: "安全静态",
     preview: "预览",
+    scripted: "在独立预览中运行本地脚本",
     wrap: "自动换行",
-    find:"在文件中查找", previous:"上一个匹配项", next:"下一个匹配项", close:"关闭查找", noMatches:"无匹配项",
-    unified: "统一视图",
-    split: "并排视图",
+    ...sourceFindLabels["zh-CN"],
     frontmatter: "前置元数据",
   },
 };
-
-const PREVIEW_HIGHLIGHT_KEYS = [
-  "source-match",
-  "rsi-tok-kw",
-  "rsi-tok-str",
-  "rsi-tok-cmt",
-  "rsi-tok-num",
-  "rsi-tok-typ",
-  "rsi-tok-tag",
-];
-
-/* ---------- Single-Pass Syntax Highlighting via CSS Custom Highlight API ---------- */
-const KW_SET = new Set([
-  "as", "async", "await", "break", "case", "catch", "class", "const", "continue", "crate",
-  "default", "def", "del", "do", "dyn", "elif", "else", "enum", "export", "extends", "extern",
-  "false", "finally", "fn", "for", "from", "func", "function", "go", "if", "impl", "import",
-  "in", "instanceof", "interface", "is", "lambda", "let", "loop", "match", "mod", "move",
-  "mut", "namespace", "new", "nil", "None", "not", "null", "or", "package", "pass", "private",
-  "protected", "pub", "public", "raise", "readonly", "ref", "return", "self", "Self", "static",
-  "struct", "super", "switch", "this", "throw", "trait", "true", "True", "False", "try",
-  "type", "typeof", "undefined", "unsafe", "use", "var", "void", "where", "while", "with", "yield",
-]);
-
-function langFromName(name) {
-  const ext = /\.([a-z0-9]+)$/i.exec(name || "")?.[1]?.toLowerCase() || "";
-  if (["ts", "tsx", "mts", "js", "jsx", "mjs", "cjs"].includes(ext)) return "ts";
-  if (ext === "rs") return "rust";
-  if (ext === "py") return "python";
-  if (["go", "c", "h", "cpp", "hpp", "java", "kt", "cs"].includes(ext)) return "c";
-  if (["json", "jsonc"].includes(ext)) return "json";
-  if (["toml", "yaml", "yml", "sh", "bash"].includes(ext)) return "hash";
-  if (["html", "htm", "xml", "svg"].includes(ext)) return "html";
-  if (["css", "scss"].includes(ext)) return "css";
-  if (["md", "markdown"].includes(ext)) return "md";
-  return "text";
-}
-
-const CHAR_FLAGS = new Uint8Array(128);
-for (let c = 48; c <= 57; c++) CHAR_FLAGS[c] |= 1 | 2 | 4;
-for (let c = 65; c <= 90; c++) CHAR_FLAGS[c] |= 1 | 4 | (c <= 70 ? 2 : 0);
-for (let c = 97; c <= 122; c++) CHAR_FLAGS[c] |= 1 | 4 | 8 | (c <= 102 ? 2 : 0);
-CHAR_FLAGS[95] |= 1 | 2 | 4; // '_'
-CHAR_FLAGS[45] |= 1; // '-'
-CHAR_FLAGS[46] |= 2; // '.'
-CHAR_FLAGS[120] |= 2; // 'x'
-CHAR_FLAGS[88] |= 2; // 'X'
-CHAR_FLAGS[36] |= 4; // '$'
-
-function tokenizeLine(line, lang) {
-  if (!line || lang === "text") return [];
-  const toks = [];
-  const len = line.length;
-  const hashCmt = lang === "python" || lang === "hash";
-  const slashCmt = !hashCmt && lang !== "html" && lang !== "md";
-  let i = 0;
-  while (i < len) {
-    const ch = line.charCodeAt(i);
-    if (slashCmt && ch === 47 && line.charCodeAt(i + 1) === 47) {
-      toks.push(["cmt", i, len]);
-      break;
-    }
-    if (slashCmt && ch === 47 && line.charCodeAt(i + 1) === 42) {
-      const end = line.indexOf("*/", i + 2);
-      const stop = end >= 0 ? end + 2 : len;
-      toks.push(["cmt", i, stop]);
-      i = stop;
-      continue;
-    }
-    if (hashCmt && ch === 35) {
-      toks.push(["cmt", i, len]);
-      break;
-    }
-    if (lang === "html" && ch === 60) {
-      let j = i + 1;
-      if (line.charCodeAt(j) === 47) j++;
-      const c0 = line.charCodeAt(j);
-      if ((c0 >= 65 && c0 <= 90) || (c0 >= 97 && c0 <= 122)) {
-        while (j < len) {
-          const cj = line.charCodeAt(j);
-          if (cj >= 128 || (CHAR_FLAGS[cj] & 1) === 0) break;
-          j++;
-        }
-        toks.push(["tag", i, j]);
-        i = j;
-        continue;
-      }
-    }
-    if (ch === 34 || ch === 39 || ch === 96) {
-      let j = i + 1;
-      while (j < len) {
-        const c = line.charCodeAt(j);
-        if (c === 92) { j += 2; continue; }
-        if (c === ch) { j++; break; }
-        j++;
-      }
-      toks.push(["str", i, Math.min(j, len)]);
-      i = j;
-      continue;
-    }
-    if (ch >= 48 && ch <= 57) {
-      let j = i + 1;
-      while (j < len) {
-        const cj = line.charCodeAt(j);
-        if (cj >= 128 || (CHAR_FLAGS[cj] & 2) === 0) break;
-        j++;
-      }
-      toks.push(["num", i, j]);
-      i = j;
-      continue;
-    }
-    if ((ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || ch === 95 || ch === 36) {
-      let j = i + 1;
-      let hasLower = false;
-      while (j < len) {
-        const cj = line.charCodeAt(j);
-        if (cj >= 128 || (CHAR_FLAGS[cj] & 4) === 0) break;
-        if ((CHAR_FLAGS[cj] & 8) !== 0) hasLower = true;
-        j++;
-      }
-      const word = line.slice(i, j);
-      if (lang === "json") {
-        if (word === "true" || word === "false" || word === "null") toks.push(["kw", i, j]);
-      } else if (KW_SET.has(word)) {
-        toks.push(["kw", i, j]);
-      } else if (ch >= 65 && ch <= 90 && j - i > 1 && hasLower) {
-        toks.push(["typ", i, j]);
-      }
-      i = j;
-      continue;
-    }
-    i++;
-  }
-  return toks;
-}
 
 let cachedPdfParser;
 let cachedOpenXmlDoc;
@@ -205,20 +70,12 @@ export function createLocalPreviewRenderer(hostElement) {
   let sourceView, revealLine;
   let docAbort = new AbortController();
   let docAbortUsed = false;
-  let hasTokenHighlights = false;
+  const tokenHighlights = createCodeHighlights();
   let activeCleanups = [];
   let pooledPdfCanvas = null;
   let pooledImageView = null;
   const frameByteCache = new Map();
   const activeBlobUrls = new Set();
-
-  function clearTokenHighlights() {
-    if (!hasTokenHighlights) return;
-    hasTokenHighlights = false;
-    const highlights = win.CSS?.highlights;
-    if (!highlights) return;
-    for (const key of PREVIEW_HIGHLIGHT_KEYS) highlights.delete(key);
-  }
 
   function createManagedBlobUrl(bytes, mime) {
     const url = URL.createObjectURL(new Blob([bytes], { type: mime || "application/octet-stream" }));
@@ -284,7 +141,7 @@ export function createLocalPreviewRenderer(hostElement) {
       if (pooledImageView) pooledImageView.img.removeAttribute("src");
       revokeManagedBlobUrls();
     }
-    if (hasTokenHighlights) clearTokenHighlights();
+    tokenHighlights.clear();
     setSheetHostClass(false);
     if (hostElement.firstChild) hostElement.replaceChildren();
   }
@@ -296,40 +153,12 @@ export function createLocalPreviewRenderer(hostElement) {
     hostElement.replaceChildren(notice);
   }
 
-  function applyTokenHighlights(targets, lang, append = false, start = 0, end = targets.length) {
-    const highlights = win.CSS?.highlights;
-    if (!highlights || typeof win.Highlight !== "function" || typeof win.StaticRange !== "function") {
-      return 0;
-    }
-    const buckets = {};
-    if (!append) clearTokenHighlights();
-    let total = 0;
-    for (let i = start; i < end; i++) {
-      const {node,text,offset} = targets[i];
-      for (const [kind,s,e] of tokenizeLine(text,lang)) {
-        let bucket = buckets[kind];
-        if (!bucket) {
-          const key = "rsi-tok-" + kind;
-          bucket = highlights.get(key);
-          if (!bucket) {
-            hasTokenHighlights = true;
-            highlights.set(key, bucket = new win.Highlight());
-          }
-          buckets[kind] = bucket;
-        }
-        bucket.add(new win.StaticRange({startContainer:node,startOffset:offset+s,endContainer:node,endOffset:offset+e}));
-        total++;
-      }
-    }
-    return total;
-  }
-
 /* ---------- Code & Diff Preview ---------- */
 function mountCode(text, name, strings) {
   const lang = langFromName(name);
   const shell = node("div", "preview-shell");
   const stage = node("div", lang === "text" ? "preview-stage code-wrap is-plain-text" : "preview-stage code-wrap");
-  sourceView = mountSource(stage,text,lang,strings,applyTokenHighlights);
+  sourceView = mountSource(stage,text,lang,strings,tokenHighlights);
   revealLine = sourceView.scrollToLine;
   if (lang === "text") {
     shell.append(stage);
@@ -349,375 +178,8 @@ function mountCode(text, name, strings) {
   hostElement.replaceChildren(shell);
 }
 
-function mountDiff(text, name, strings) {
-  const shell = node("div", "preview-shell");
-  const bar = node("div", "preview-bar");
-  const stage = node("div", "preview-stage");
-  let mode = "unified";
-  const rawLines = text.split(/\r?\n/);
-
-  const parsed = [];
-  let oldLn = 1, newLn = 1;
-  for (const raw of rawLines) {
-    const hm = /^@@\s+-(\d+)(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s+@@/.exec(raw);
-    if (hm) {
-      oldLn = Number(hm[1]);
-      newLn = Number(hm[2]);
-      parsed.push({ kind: "hdr", text: raw, oldLn: null, newLn: null });
-    } else if (raw.startsWith("+++") || raw.startsWith("---") || raw.startsWith("diff ")) {
-      parsed.push({ kind: "hdr", text: raw, oldLn: null, newLn: null });
-    } else if (raw.startsWith("+")) {
-      parsed.push({ kind: "add", text: raw, oldLn: null, newLn: newLn++ });
-    } else if (raw.startsWith("-")) {
-      parsed.push({ kind: "del", text: raw, oldLn: oldLn++, newLn: null });
-    } else {
-      parsed.push({ kind: "ctx", text: raw, oldLn: oldLn++, newLn: newLn++ });
-    }
-  }
-
-  function render() {
-    const frag = doc.createDocumentFragment();
-    const hlTargets = [];
-    const pre = node("pre", "diff-pre");
-    pre.dataset.diffMode = mode;
-    if (mode === "unified") {
-      for (const row of parsed) {
-        if (row.kind === "hdr") {
-          frag.append(node("div", "diff-hdr", row.text));
-          continue;
-        }
-        const el = node("div", `diff-line diff-${row.kind}`);
-        const ln = row.newLn ?? row.oldLn;
-        if (ln !== null) el.dataset.ln = String(ln);
-        const tn = doc.createTextNode(row.text);
-        el.append(tn);
-        hlTargets.push({ node: tn, text: row.text.slice(1), offset: 1 });
-        frag.append(el);
-      }
-    } else {
-      for (let i = 0; i < parsed.length; ) {
-        const cur = parsed[i];
-        if (cur.kind === "hdr") {
-          frag.append(node("div", "diff-hdr", cur.text));
-          i++;
-          continue;
-        }
-        if (cur.kind === "del") {
-          const dels = [];
-          while (i < parsed.length && parsed[i].kind === "del") dels.push(parsed[i++]);
-          const adds = [];
-          while (i < parsed.length && parsed[i].kind === "add") adds.push(parsed[i++]);
-          const n = Math.max(dels.length, adds.length);
-          for (let k = 0; k < n; k++) {
-            const pair = node("div", "diff-split-row");
-            const l = dels[k], r = adds[k];
-            const lc = node("div", l ? "diff-split-cell diff-line diff-del" : "diff-split-cell diff-split-empty");
-            if (l) {
-              lc.dataset.ln = String(l.oldLn);
-              const tn = doc.createTextNode(l.text);
-              lc.append(tn);
-              hlTargets.push({ node: tn, text: l.text.slice(1), offset: 1 });
-            }
-            const rc = node("div", r ? "diff-split-cell diff-line diff-add" : "diff-split-cell diff-split-empty");
-            if (r) {
-              rc.dataset.ln = String(r.newLn);
-              const tn = doc.createTextNode(r.text);
-              rc.append(tn);
-              hlTargets.push({ node: tn, text: r.text.slice(1), offset: 1 });
-            }
-            pair.append(lc, rc);
-            frag.append(pair);
-          }
-        } else if (cur.kind === "add") {
-          const pair = node("div", "diff-split-row");
-          const lc = node("div", "diff-split-cell diff-split-empty");
-          const rc = node("div", "diff-split-cell diff-line diff-add");
-          rc.dataset.ln = String(cur.newLn);
-          const tn = doc.createTextNode(cur.text);
-          rc.append(tn);
-          hlTargets.push({ node: tn, text: cur.text.slice(1), offset: 1 });
-          pair.append(lc, rc);
-          frag.append(pair);
-          i++;
-        } else {
-          const pair = node("div", "diff-split-row");
-          for (const side of ["l", "r"]) {
-            const cell = node("div", "diff-split-cell diff-line");
-            cell.dataset.ln = String(side === "l" ? cur.oldLn : cur.newLn);
-            const tn = doc.createTextNode(cur.text);
-            cell.append(tn);
-            hlTargets.push({ node: tn, text: cur.text.slice(1), offset: 1 });
-            pair.append(cell);
-          }
-          frag.append(pair);
-          i++;
-        }
-      }
-    }
-    pre.append(frag);
-    stage.replaceChildren(pre);
-    applyTokenHighlights(hlTargets, "ts", false, 0, Math.min(4000,hlTargets.length));
-  }
-
-  const uBtn = makeButton(strings.unified, () => {
-    mode = "unified";
-    uBtn.setAttribute("aria-pressed", "true");
-    sBtn.setAttribute("aria-pressed", "false");
-    render();
-  }, true);
-  const sBtn = makeButton(strings.split, () => {
-    mode = "split";
-    uBtn.setAttribute("aria-pressed", "false");
-    sBtn.setAttribute("aria-pressed", "true");
-    render();
-  }, false);
-  bar.append(uBtn, sBtn);
-  shell.append(bar, stage);
-  hostElement.replaceChildren(shell);
-  render();
-}
-
 /* ---------- Markdown + YAML Frontmatter ---------- */
-function parseFrontmatter(source) {
-  const m = /^---\r?\n([\s\S]*?)\r?\n(?:---|\.\.\.)(?:\r?\n|$)/.exec(source);
-  if (!m) return { fields: [], body: source };
-  const fields = [];
-  for (const line of m[1].split(/\r?\n/)) {
-    const kv = /^\s*([A-Za-z0-9_.-]+)\s*:\s*(.*)$/.exec(line);
-    if (kv) fields.push([kv[1], kv[2].replace(/^['"]|['"]$/g, "")]);
-  }
-  return { fields, body: source.slice(m[0].length) };
-}
-
-const INLINE_MD_RE = /(\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*|(?<!\\)!?\[([^\[\]]*)\]\(([^()]+)\))/g;
-
-function appendInline(parent, text, assets) {
-  if (!text) return;
-  if (text.indexOf("*") < 0 && text.indexOf("`") < 0 && text.indexOf("[") < 0) {
-    parent.textContent = text;
-    return;
-  }
-  INLINE_MD_RE.lastIndex = 0;
-  let last = 0, m;
-  while ((m = INLINE_MD_RE.exec(text)) !== null) {
-    if (m.index > last) parent.append(doc.createTextNode(text.slice(last, m.index)));
-    const tok = m[0];
-    if (tok.startsWith("**")) parent.append(node("strong", "", tok.slice(2, -2)));
-    else if (tok.startsWith("`")) parent.append(node("code", "", tok.slice(1, -1)));
-    else if (tok.startsWith("*")) parent.append(node("em", "", tok.slice(1, -1)));
-    else if (tok.startsWith("!")) {
-      const asset = assets?.get(m[3].trim());
-      if (asset) {
-        const image = node("img");
-        image.alt = m[2];
-        image.loading = "lazy";
-        image.decoding = "async";
-        if (!asset.url) {
-          asset.url = URL.createObjectURL(asset.data);
-          activeBlobUrls.add(asset.url);
-        }
-        image.src = asset.url;
-        parent.append(image);
-      } else parent.append(m[2] || m[3]);
-    } else if (m[3]) {
-      const href = m[3].trim();
-      if (/^https?:\/\//i.test(href) || /^mailto:/i.test(href)) {
-        const a = node("a", "", m[2]);
-        a.href = href;
-        a.target = "_blank";
-        a.rel = "noopener noreferrer";
-        parent.append(a);
-      } else {
-        parent.append(doc.createTextNode(m[2]));
-      }
-    }
-    last = m.index + tok.length;
-  }
-  if (last < text.length) parent.append(doc.createTextNode(text.slice(last)));
-}
-
-function renderMarkdownDom(source, strings, assets) {
-  const appendInlineMarkdown = (parent,text) => appendInline(parent,text,assets);
-  const { fields, body } = parseFrontmatter(source);
-  const article = node("article", "md-body");
-  let blockCount = 0;
-  let chunkEl = null;
-  const eagerBlocks = 16;
-  const chunkSize = 24;
-  if (fields.length > 0) {
-    const fm = node("section", "md-frontmatter");
-    fm.setAttribute("aria-label", strings.frontmatter);
-    const tbl = node("table");
-    for (const [k, v] of fields) {
-      const tr = node("tr");
-      tr.append(node("th", "", k), node("td", "", v));
-      tbl.append(tr);
-    }
-    fm.append(tbl);
-    article.append(fm);
-  }
-  const hlTargets = [];
-  const bodyLen = body.length;
-  let cursor = 0;
-  let peeked = null;
-  function sliceLineAt(start) {
-    if (start >= bodyLen) return null;
-    const nl = body.indexOf("\n", start);
-    if (nl < 0) {
-      const line = body.charCodeAt(bodyLen - 1) === 13 ? body.slice(start, bodyLen - 1) : body.slice(start);
-      return { line, next: bodyLen };
-    }
-    const end = nl > start && body.charCodeAt(nl - 1) === 13 ? nl - 1 : nl;
-    return { line: body.slice(start, end), next: nl + 1 };
-  }
-  function readLine() {
-    if (peeked !== null) {
-      const line = peeked;
-      peeked = null;
-      return line;
-    }
-    const hit = sliceLineAt(cursor);
-    if (!hit) return null;
-    cursor = hit.next;
-    return hit.line;
-  }
-  function peekLine() {
-    if (peeked === null && cursor < bodyLen) peeked = readLine();
-    return peeked;
-  }
-  function peekSecondLine() {
-    peekLine();
-    const hit = sliceLineAt(cursor);
-    return hit ? hit.line : null;
-  }
-  function parseBlocks(targetParent, maxBlocks) {
-    const limit = blockCount + maxBlocks;
-    const appendBlock = el => {
-      if (blockCount < eagerBlocks) {
-        targetParent.append(el);
-      } else {
-        if (!chunkEl || (blockCount - eagerBlocks) % chunkSize === 0) {
-          chunkEl = node("div", "md-chunk");
-          targetParent.append(chunkEl);
-        }
-        chunkEl.append(el);
-      }
-      blockCount++;
-    };
-    while (blockCount < limit) {
-      const line = peekLine();
-      if (line === null) break;
-      if (!line.trim()) { readLine(); continue; }
-      const fence = /^```([a-z0-9_-]*)/i.exec(line);
-      if (fence) {
-        readLine();
-        const codeLang = fence[1] ? langFromName("x." + fence[1]) : "text";
-        const codeLines = [];
-        while (true) {
-          const next = peekLine();
-          if (next === null) break;
-          readLine();
-          if (/^```/.test(next)) break;
-          codeLines.push(next);
-        }
-        const pre = node("pre");
-        const code = node("code");
-        const text = codeLines.join("\n");
-        const tn = doc.createTextNode(text);
-        code.append(tn);
-        if (codeLang !== "text") hlTargets.push({ node: tn, text, offset: 0 });
-        pre.append(code);
-        appendBlock(pre);
-        continue;
-      }
-      const hm = /^(#{1,6})\s+(.*)$/.exec(line);
-      if (hm) {
-        readLine();
-        const h = node(`h${hm[1].length}`);
-        appendInlineMarkdown(h, hm[2]);
-        appendBlock(h);
-        continue;
-      }
-      if (line.includes("|")) {
-        const sep = peekSecondLine();
-        if (sep !== null && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(sep)) {
-          readLine();
-          readLine();
-          const splitRow = r => r.replace(/^\s*\||\|\s*$/g, "").split("|").map(s => s.trim());
-          const headers = splitRow(line);
-          const tbl = node("table");
-          const thead = node("thead");
-          const htr = node("tr");
-          for (const h of headers) { const th = node("th"); appendInlineMarkdown(th, h); htr.append(th); }
-          thead.append(htr);
-          tbl.append(thead);
-          const tbody = node("tbody");
-          while (true) {
-            const rowLine = peekLine();
-            if (rowLine === null || !rowLine.includes("|") || !rowLine.trim()) break;
-            readLine();
-            const tr = node("tr");
-            for (const cell of splitRow(rowLine)) { const td = node("td"); appendInlineMarkdown(td, cell); tr.append(td); }
-            tbody.append(tr);
-          }
-          tbl.append(tbody);
-          appendBlock(tbl);
-          continue;
-        }
-      }
-      if (/^\s*>\s?/.test(line)) {
-        const bq = node("blockquote");
-        const qLines = [];
-        while (true) {
-          const ql = peekLine();
-          if (ql === null || !/^\s*>\s?/.test(ql)) break;
-          readLine();
-          qLines.push(ql.replace(/^\s*>\s?/, ""));
-        }
-        appendInlineMarkdown(bq, qLines.join(" "));
-        appendBlock(bq);
-        continue;
-      }
-      if (/^\s*[-*+]\s+/.test(line)) {
-        const ul = node("ul");
-        while (true) {
-          const il = peekLine();
-          if (il === null || !/^\s*[-*+]\s+/.test(il)) break;
-          readLine();
-          const li = node("li");
-          appendInlineMarkdown(li, il.replace(/^\s*[-*+]\s+/, ""));
-          ul.append(li);
-        }
-        appendBlock(ul);
-        continue;
-      }
-      const pLines = [];
-      while (true) {
-        const pl = peekLine();
-        if (pl === null || !pl.trim() || /^(#{1,6}\s|```|\s*>\s?|\s*[-*+]\s+)/.test(pl)) break;
-        readLine();
-        pLines.push(pl);
-      }
-      const p = node("p");
-      appendInlineMarkdown(p, pLines.join(" "));
-      appendBlock(p);
-    }
-  }
-  parseBlocks(article, eagerBlocks);
-  const appendNextBatch = peekLine() !== null
-    ? (batchBlocks = chunkSize * 2) => {
-        if (peekLine() === null) return false;
-        const frag = doc.createDocumentFragment();
-        chunkEl = null;
-        parseBlocks(frag, batchBlocks);
-        article.append(frag);
-        return peekLine() !== null;
-      }
-    : null;
-  return { article, hlTargets, appendNextBatch };
-}
-
-function mountMarkdown(text, strings, assets) {
+function mountMarkdown(text, strings, assets, markdownDocument, parsed) {
   const shell = node("div", "preview-shell");
   const bar = node("div", "preview-bar");
   const stage = node("div", "preview-stage");
@@ -733,39 +195,27 @@ function mountMarkdown(text, strings, assets) {
     sourceView?.dispose();
     sourceView = undefined;
     if (view === "source") {
-      clearTokenHighlights();
-      sourceView = mountSource(stage,text,"text",strings,applyTokenHighlights,true);
+      tokenHighlights.clear();
+      sourceView = mountSource(stage,text,"text",strings,tokenHighlights,true);
     } else {
-      const { article, hlTargets, appendNextBatch } = renderMarkdownDom(text, strings, assets);
-      let highlighted = Math.min(4, hlTargets.length);
-      applyTokenHighlights(hlTargets, "ts", false, 0, highlighted);
-      if (appendNextBatch) {
-        if (typeof win.IntersectionObserver === "function") {
-          const sentinel = node("div", "md-tail-sentinel");
-          article.append(sentinel);
-          mdObserver = new win.IntersectionObserver(entries => {
-            if (!entries.some(e => e.isIntersecting)) return;
-            sentinel.remove();
-            const hasMore = appendNextBatch(48);
-            if (hlTargets.length > highlighted) {
-              applyTokenHighlights(hlTargets, "ts", true, highlighted, hlTargets.length);
-              highlighted = hlTargets.length;
-            }
-            if (hasMore) {
-              article.append(sentinel);
-            } else {
-              disconnectMdObserver();
-            }
-          }, { root: stage, rootMargin: "400px" });
-          mdObserver.observe(sentinel);
-        } else {
-          appendNextBatch(Infinity);
-          if (hlTargets.length > highlighted) {
-            applyTokenHighlights(hlTargets, "ts", true, highlighted, hlTargets.length);
-          }
+      tokenHighlights.clear();
+      const {article, more} = markdownDocument(text, assets, node, strings, tokenHighlights, asset => {
+        if (!activeBlobUrls.has(asset.url)) {
+          asset.url = URL.createObjectURL(asset.data);
+          activeBlobUrls.add(asset.url);
         }
-      } else if (hlTargets.length > highlighted) {
-        applyTokenHighlights(hlTargets, "ts", true, highlighted, hlTargets.length);
+        return asset.url;
+      }, parsed);
+      if (more()) {
+        const sentinel = node("div","md-tail-sentinel");
+        article.append(sentinel);
+        mdObserver = new win.IntersectionObserver(entries => {
+          if (!entries.some(e => e.isIntersecting)) return;
+          sentinel.remove();
+          if (more()) article.append(sentinel);
+          else disconnectMdObserver();
+        }, {root:stage,rootMargin:"400px"});
+        mdObserver.observe(sentinel);
       }
       stage.replaceChildren(article);
     }
@@ -793,30 +243,39 @@ function mountMarkdown(text, strings, assets) {
 }
 
 /* ---------- Sandboxed HTML Preview ---------- */
-function packedHtml(DOMPurify, text, assets, preview) {
-  const fragment = DOMPurify.sanitize(text, {
-    RETURN_DOM_FRAGMENT:true,
-    FORCE_BODY:true,
-    FORBID_TAGS:["noscript","base","meta","iframe","frame","object","embed",
-      "set","animate","animateMotion","animateTransform","template"],
-    FORBID_ATTR:preview ? ["xlink:href"] : ["href","xlink:href"],
-    ADD_TAGS:preview && assets ? ["link"] : [],
-  });
-  if (preview) {
-    for (const link of fragment.querySelectorAll("link")) {
-      const asset = assets?.get(link.getAttribute("href"));
-      if (asset?.kind === "stylesheet" && link.rel.toLowerCase().split(/\s+/).includes("stylesheet")) {
-        const sheet = node("style","",asset.data);
-        if (link.media) sheet.media = link.media;
-        link.replaceWith(sheet);
-      } else link.remove();
-    }
-    for (const anchor of fragment.querySelectorAll('[href]:not([href^="#"])')) anchor.removeAttribute("href");
+function packedHtml(text, assets, scripted) {
+  const scripts = scripted ? "'unsafe-inline'" : "'none'";
+  const policy = `default-src 'none'; script-src ${scripts}; style-src 'unsafe-inline'; img-src data:; font-src data:; frame-src 'none'; base-uri 'none'; form-action 'none'`;
+  const header = '<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="' + policy + '">';
+  const excluded = ["noscript","base","meta","iframe","frame","object","embed",
+    "set","animate","animateMotion","animateTransform","template"];
+  if (!scripted) {
+    return header + DOMPurify.sanitize(text, {
+      WHOLE_DOCUMENT:true, FORBID_TAGS:excluded, FORBID_ATTR:["href","xlink:href"],
+    });
   }
-  return fragment;
+  // Use an inert tree until all URLs have been resolved against the finite asset map.
+  const template = doc.createElement("template");
+  template.innerHTML = text;
+  const fragment = template.content;
+  for (const el of fragment.querySelectorAll(excluded.join(","))) el.remove();
+  for (const el of fragment.querySelectorAll("link,script[src]")) {
+    const script = el.localName === "script";
+    const asset = assets?.get(el.getAttribute(script ? "src" : "href"));
+    if (script && asset?.kind === "script") {
+      el.removeAttribute("src");
+      el.textContent = asset.data.replace(/<\/script/gi,"<\\/script");
+    } else if (!script && asset?.kind === "stylesheet" && el.relList.contains("stylesheet")) {
+      const sheet = node("style","",asset.data.replace(/<\/style/gi,"<\\/style"));
+      if (el.media) sheet.media = el.media;
+      el.replaceWith(sheet);
+    } else el.remove();
+  }
+  for (const anchor of fragment.querySelectorAll('[href]:not([href^="#"])')) anchor.removeAttribute("href");
+  return header + template.innerHTML;
 }
 
-function mountHtml(DOMPurify, text, strings, name, assets) {
+function mountHtml(text, strings, name, assets) {
   const shell = node("div","preview-shell");
   const bar = node("div","preview-bar");
   const stage = node("div","preview-stage");
@@ -838,12 +297,17 @@ function mountHtml(DOMPurify, text, strings, name, assets) {
     if (mode === "source") {
       const source = assets?.get(file?.value);
       sourceView = mountSource(stage,source?.data ?? text,source?.kind === "script" ? "js" : "text",
-        strings,applyTokenHighlights,true);
+        strings,tokenHighlights,true);
       return;
     }
-    const host = node("div","html-sandbox-host");
-    host.attachShadow({mode:"open"}).append(packedHtml(DOMPurify,text,assets,mode === "preview"));
-    stage.replaceChildren(host);
+    const scripted = mode === "preview";
+    const frame = node("iframe","html-sandbox-host");
+    frame.title = name;
+    frame.setAttribute("sandbox",scripted ? "allow-scripts" : "");
+    frame.referrerPolicy = "no-referrer";
+    frame.addEventListener("load",() => { frame.dataset.loaded = ""; },{once:true});
+    frame.srcdoc = packedHtml(text,assets,scripted);
+    stage.replaceChildren(frame);
   }
 
   for (const [value, label] of [["static", strings.staticSafe], ["preview", strings.preview], ["source", strings.source]]) {
@@ -854,6 +318,10 @@ function mountHtml(DOMPurify, text, strings, name, assets) {
       button.setAttribute("aria-pressed", "true");
       render();
     }, mode === value);
+    if (value === "preview") {
+      button.title = strings.scripted;
+      button.setAttribute("aria-description",strings.scripted);
+    }
     if (value === "source") revealLine = line => {
       if (file?.value) {
         file.value = "";
@@ -1864,14 +1332,19 @@ function openWorkerSheet(bytes, parser, format, strings) {
     } else if (typeof mime === "string" && mime.startsWith("image/")) {
       mountImage(bytes, mime, name, strings);
     } else if (ext === "md" || ext === "markdown" || ext === "mdx") {
-      mountMarkdown(new TextDecoder().decode(bytes), strings, assets);
+      void import("./markdown-document.js").then(({markdownDocument}) => {
+        if (gen !== renderGeneration) return;
+        mountMarkdown(payload.markdown?.source ?? new TextDecoder().decode(bytes), strings, assets, markdownDocument, payload.markdown);
+        if (line) revealLine?.(line);
+      }).catch(error => { if (gen === renderGeneration) mountErrorNotice(error,strings); });
+      return;
     } else if (ext === "html" || ext === "htm") {
       const decodedHtml = new TextDecoder().decode(bytes);
-      mountHtml(DOMPurify, decodedHtml, strings, name, assets);
+      mountHtml(decodedHtml, strings, name, assets);
       if (line) revealLine?.(line);
       return;
-    } else if (ext === "diff" || ext === "patch") {
-      mountDiff(new TextDecoder().decode(bytes), name, strings);
+    } else if ((ext === "diff" || ext === "patch") && bytes.length && payload.renderPatch) {
+      activeCleanups.push(payload.renderPatch(hostElement,new TextDecoder().decode(bytes),name));
     } else if (mime === "text/plain" || typeof mime === "string") {
       mountCode(new TextDecoder().decode(bytes), name, strings);
     }

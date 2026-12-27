@@ -2,6 +2,8 @@ import { MuxCallError, parseFrameJson, type MuxClient } from "../kernel/mux-clie
 import { t } from "../kernel/i18n.ts";
 import { FILES_API } from "../kernel/wire-contracts.ts";
 
+import type { WorkspaceLocation } from "./session-store.ts";
+
 export { FILES_API };
 
 interface OpeningWatch {
@@ -50,7 +52,33 @@ export function completeWorkspacePaths(
     `/api/v2/${FILES_API}/files/complete-reference/2/read`, {target, input:{query, search}}, signal);
 }
 
-export function workspaceFiles(mux: MuxClient, target: string) {
+export function sessionFileUrl(
+  target: string, path: string, location: WorkspaceLocation, device: string | null,
+) {
+  if (!device) throw new Error(t("files.unconfirmed"));
+  const file = JSON.stringify({target, input:{path, location}});
+  return `/api/v2/session-file?${new URLSearchParams({device, file})}`;
+}
+
+interface FilePageMetadata {
+  mime: string;
+  total: number;
+  offset: number;
+  eof: boolean;
+  version: string | null;
+}
+
+export function workspaceFiles(mux: MuxClient, target: string, location: WorkspaceLocation = {kind:"local"}) {
+  function windowRequest(path: string, operation: "read-bytes" | "read-lines", range: object | undefined, signal?: AbortSignal) {
+    const input = range ? {path, location, range} : {path, location};
+    return mux.callRaw(`/api/v2/${FILES_API}/files/${operation}/1/read`, {target,input}, signal);
+  }
+
+  async function page(path: string, operation: "read-bytes" | "read-lines", range: object, signal?: AbortSignal) {
+    const reply = await windowRequest(path, operation, range, signal);
+    return {...parseFrameJson<FilePageMetadata>(reply), bytes:reply.binaryBytes};
+  }
+
   async function mutate<T>(
     operation: "create" | "write" | "rename" | "delete",
     input: object, matches: (body: T) => boolean,
@@ -76,6 +104,7 @@ export function workspaceFiles(mux: MuxClient, target: string) {
   }
 
   return {
+    location,
     createEntry(path: string, kind: "file" | "directory", options?: { contentBytes?: Uint8Array; createParents?: boolean }) {
       return upload("create", path, kind, kind === "file" ? options?.contentBytes : undefined, Boolean(options?.createParents));
     },
@@ -89,16 +118,22 @@ export function workspaceFiles(mux: MuxClient, target: string) {
     deleteEntry(path: string, recursive = false) {
       return mutate<{path:string}>("delete", {path, recursive}, body => body.path === path);
     },
+    readLines(path: string, range: {offset?:number; limit?:number} = {}, signal?: AbortSignal) {
+      return page(path, "read-lines", range, signal);
+    },
+    readBytes(path: string, range: {offset?:number; length?:number} = {}, signal?: AbortSignal) {
+      return page(path, "read-bytes", range, signal);
+    },
     async readDisplay(path: string, kind: "image" | "body" | "document", signal: AbortSignal,
       opening?: OpeningWatch): Promise<PreviewRead> {
-      const endpoint = kind === "body" ? "workspace-body/2" : kind === "image" ? "workspace-image/1" : "document/3";
-      const read = () => mux.callRaw(`/api/v2/${FILES_API}/files/${endpoint}/read`, {target, input:path}, signal);
+
       if (kind === "image") {
         if (opening) await opening.ready;
-        const reply = await read();
+        const reply = await mux.callRaw(`/api/v2/${FILES_API}/files/workspace-image/1/read`, {target, input:path}, signal);
         return {mime:parseFrameJson<string>(reply), bytes:reply.binaryBytes};
       }
       // The watch is already running. Dispatch the read before waiting for Ready.
+      const read = () => windowRequest(path, kind === "document" ? "read-lines" : "read-bytes", undefined, signal);
       let reply = await read();
       const version = opening && await opening.ready;
       for (let rereads = 0; ; rereads++) {

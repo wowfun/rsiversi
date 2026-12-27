@@ -1,3 +1,5 @@
+import {walkTokens} from "marked";
+import {parseMarkdownFile} from "./markdown-grammar.ts";
 import type { SlotAuthorityHandle, SlotOutletController } from "../kernel/slots.ts";
 import { mountPresentations } from "./presentations.ts";
 import { fileExtension } from "../primitives/file-type-icon.ts";
@@ -139,42 +141,27 @@ function* packHtml(doc:Document, source:string): Generator<[string,AssetKind]> {
   }
 }
 
-function* markdownImages(source:string): Generator<[string,AssetKind]> {
-  let fenced = false;
-  for (const [line] of source.matchAll(/[^\n]+/g)) {
-    if (line.startsWith("```")) fenced = !fenced;
-    if (fenced || !line.includes("![")) continue;
-    for (const hit of line.matchAll(/`[^`]*`|(?<!\\)!\[[^\[\]]*\]\(([^()]+)\)/g)) {
-      if (hit[1]) yield [hit[1].trim(),"image"];
-    }
-  }
+export interface PackedDocument {
+  assets?: PreviewAssets;
+  markdown?: ReturnType<typeof parseMarkdownFile>;
 }
 
-function hasHtmlExternalTag(bytes: Uint8Array): boolean {
-  // Fast ASCII scan for `<link` or `<script` (case-insensitive) to skip UTF-8 decoding when absent.
-  for (let i = 0; i + 5 < bytes.length; i++) {
-    if (bytes[i] !== 60) continue; // '<'
-    const c1 = bytes[i + 1]! | 32;
-    if (c1 === 108 && (bytes[i + 2]! | 32) === 105 && (bytes[i + 3]! | 32) === 110 && (bytes[i + 4]! | 32) === 107) {
-      return true; // <link
-    }
-    if (c1 === 115 && i + 7 < bytes.length && (bytes[i + 2]! | 32) === 99 && (bytes[i + 3]! | 32) === 114
-      && (bytes[i + 4]! | 32) === 105 && (bytes[i + 5]! | 32) === 112 && (bytes[i + 6]! | 32) === 116) {
-      return true; // <script
-    }
-  }
-  return false;
+function markdownImages({tokens}:NonNullable<PackedDocument["markdown"]>) {
+  const references:[string,AssetKind][] = [];
+  walkTokens(tokens,token => {
+    if (token.type === "image") references.push([token.href,"image"]);
+  });
+  return references;
 }
 
 export async function packDocument(doc:Document, kind:"markdown"|"html", file:string, bytes:Uint8Array,
-  read:AssetRead, signal:AbortSignal):Promise<PreviewAssets | undefined> {
-  if (kind === "markdown" && !bytes.includes(33)) return;
-  if (kind === "html" && !hasHtmlExternalTag(bytes)) return;
+  read:AssetRead, signal:AbortSignal):Promise<PackedDocument> {
+  if (kind === "markdown" && !bytes.includes(33)) return {};
   const base = workspacePathText(file);
-  if (!base) return;
-  const decoder = new TextDecoder("utf-8",{fatal:true});
+  if (!base) return {};
   const source = new TextDecoder().decode(bytes);
-  const references = kind === "html" ? packHtml(doc,source) : markdownImages(source);
+  const markdown = kind === "markdown" ? parseMarkdownFile(source) : undefined;
+  const references = markdown ? markdownImages(markdown) : packHtml(doc,source);
   const targets = new Map<string, {type: AssetKind; refs: string[]}>();
   const seenRefs = new Set<string>();
   for (const [reference, type] of references) {
@@ -191,32 +178,23 @@ export async function packDocument(doc:Document, kind:"markdown"|"html", file:st
       entry.refs.push(reference);
     }
   }
-  if (!targets.size) return;
+  const assets:PreviewAssets = new Map();
   let remaining = 32 * 1024 * 1024 - bytes.length;
-  if (remaining <= 0) return;
-  const ordered = [...targets.entries()];
-  const bodies = await Promise.all(ordered.map(async ([path, {type}]) => {
+  const decoder = new TextDecoder("utf-8",{fatal:true});
+  for (const [path,{type,refs}] of targets) {
+    if (remaining <= 0) break;
     signal.throwIfAborted();
     try {
-      return await read(workspacePathHex(path), type === "image");
+      const body = await read(workspacePathHex(path),type === "image");
+      signal.throwIfAborted();
+      if (body.bytes.length > remaining || (type !== "image" && body.bytes.length > 4 * 1024 * 1024)) continue;
+      const asset:Asset = type === "image" ? {kind:type,data:new Blob([body.bytes],{type:body.mime})}
+        : {kind:type,data:decoder.decode(body.bytes)};
+      remaining -= body.bytes.length;
+      for (const ref of refs) assets.set(ref,asset);
     } catch {
       signal.throwIfAborted();
-      return undefined;
     }
-  }));
-  const assets:PreviewAssets = new Map();
-  for (let i = 0; i < ordered.length; i++) {
-    const body = bodies[i];
-    if (!body) continue;
-    remaining -= body.bytes.length;
-    if (remaining < 0) break;
-    const {type, refs} = ordered[i]![1];
-    let asset:Asset | undefined;
-    if (type === "image") asset = {kind:type, data:new Blob([body.bytes], {type:body.mime})};
-    else if (body.bytes.length <= 4 * 1024 * 1024) {
-      try { asset = {kind:type, data:decoder.decode(body.bytes)}; } catch { /* invalid utf-8 sibling */ }
-    }
-    if (asset) for (const ref of refs) assets.set(ref, asset);
   }
-  return assets.size ? assets : undefined;
+  return {markdown, assets:assets.size ? assets : undefined};
 }

@@ -4,7 +4,7 @@ import { strToU8, zipSync, zlibSync } from "fflate";
 import { readDocx, readPptx } from "../viewers/openxml-doc.js";
 import { readPdf } from "../viewers/pdf-parser.js";
 import { readOpenXml } from "../viewers/openxml-sheet.js";
-import { languageFromPath, tokenizeLine } from "../src/primitives/syntax-highlight.ts";
+import { innerChange, languageFromPath, tokenizeLine } from "../src/primitives/syntax-highlight.ts";
 import { StreamingDiffParser, MAXIMUM_DIFF_LINE_BYTES } from "../src/models/review-diff.ts";
 import { reviewLayout, pageBlocks } from "../src/plugins/review-lines.ts";
 
@@ -471,4 +471,48 @@ test("paged review preserves every source coordinate through uneven and empty re
       assert.deepEqual(visible.flatMap(({right}) => right ?? []),ordered.filter(line => line.kind !== "del"));
     } else assert.deepEqual(visible.map(({left,right}) => left ?? right), ordered);
   }
+});
+
+test("syntax carry crosses chunks for block comments, multiline strings and markup", () => {
+  const state = {};
+  tokenizeLine("/* comment", "ts", state);
+  assert.deepEqual(tokenizeLine("still open", "ts", state), [{kind:"cmt",start:0,end:10}]);
+  assert.deepEqual(tokenizeLine("*/ run()", "ts", state).map(token=>token.kind),["cmt","fn"]);
+  tokenizeLine('"""doc', "python", state);
+  assert.deepEqual(tokenizeLine('more""" # trailing', "python", state).map(token=>token.kind),["str","cmt"]);
+  tokenizeLine("<!--", "html", state);
+  assert.deepEqual(tokenizeLine("--><h1>", "html", state).map(token=>token.kind),["cmt","tag"]);
+  assert.equal(tokenizeLine("SELECT 1 -- query", "sql")[0].kind,"kw");
+  assert.equal(languageFromPath("/dev/Dockerfile"),"docker");
+  for(const name of ["cfg","tex","exs","hcl","hs","rb","jl","graphql","swift","ps1","php","scala","proto","groovy"]) {
+    assert.notEqual(languageFromPath("sample."+name),"text");
+  }
+});
+
+
+test("inner replacements retain complete astral code points at both boundaries", () => {
+  assert.deepEqual(innerChange("a🍁b", "a🍂b"), {start:1,end:3});
+  assert.deepEqual(innerChange("x𐌀__", "y𐬀__"), {start:0,end:3});
+  assert.deepEqual(innerChange("same old", "same "), {start:5,end:8});
+  assert.equal(innerChange("unchanged", "unchanged"), undefined);
+});
+
+test("standalone patches keep metadata between files without consuming line numbers", () => {
+  const parser = new StreamingDiffParser({keepMetadata:true});
+  parser.pushChunk("--- a/a.ts\n+++ b/a.ts\n@@ -10 +11 @@\n-old\n+new\n--- /dev/null\n+++ b/b.ts\n@@ -0,0 +1 @@\n+line");
+  const [headers, first, second] = parser.finish();
+  assert.equal(headers.header, "--- a/a.ts");
+  assert.equal(headers.lines[0].text,"+++ b/a.ts");
+  assert.deepEqual(first.lines.map(({text,kind})=>[text,kind]),
+    [["old","del"],["new","add"],["--- /dev/null","meta"],["+++ b/b.ts","meta"]]);
+  assert.equal(second.lines[0].newLine,1);
+});
+
+test("frontmatter uses the YAML syntax tree, never expanding aliases",async()=>{
+  const {frontmatterFields} = await import("../viewers/markdown-document.js");
+  assert.deepEqual(await frontmatterFields("owner: 'Jane Doe'\nlabels: &tags\n  - qa\n  - dev\nfound: *tags\nversion: 1.0\nsummary: >-\n  Testing\n  notes"),
+    [["owner","Jane Doe"],["labels","- qa\n- dev"],["found","*tags"],["version","1.0"],["summary","Testing notes"]]);
+  assert.equal(await frontmatterFields("bad: [open"),undefined);
+  assert.equal(await frontmatterFields("- test"),undefined);
+  assert.deepEqual(await frontmatterFields("loop: &loop [*loop]"),[["loop","[*loop]"]]);
 });

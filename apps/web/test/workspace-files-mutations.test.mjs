@@ -3,8 +3,8 @@ import test from "node:test";
 import { MuxCallError } from "../src/kernel/mux-client.ts";
 import { FILES_API, workspaceFiles } from "../src/models/workspace-files.ts";
 
-test("workspace mutations address rsi-session-files/15 and never replay delete on outcome_unknown", async () => {
-  assert.equal(FILES_API, "rsi-session-files/15");
+test("workspace mutations address rsi-session-files/16 and never replay delete on outcome_unknown", async () => {
+  assert.equal(FILES_API, "rsi-session-files/16");
 
   const calls = [];
   let watchHandlers = null;
@@ -140,8 +140,8 @@ test("start display reads beside Ready and stop reconciling after two rereads", 
       const files = workspaceFiles({
         subscribe(_path, _input, handlers) { watch=handlers; return () => {}; },
         async callRaw(path,payload) {
-          assert.equal(path,"/api/v2/"+FILES_API+"/files/"+(kind==="document"?"document/3":"workspace-body/2")+"/read");
-          assert.deepEqual(payload,{target:"id",input:"ff"});
+          assert.equal(path,"/api/v2/"+FILES_API+"/files/"+(kind==="document"?"read-lines/1":"read-bytes/1")+"/read");
+          assert.deepEqual(payload,{target:"id",input:{path:"ff",location:{kind:"local"}}});
           const mime = kind === "body" ? "application/octet-stream" : "text/plain";
           return {jsonText:JSON.stringify({mime,version:versions[reads++]}), binaryBytes:Uint8Array.of(reads)};
         },
@@ -181,4 +181,28 @@ test("a lost observation neither repeats a read nor stalls an image", async () =
     assert.equal(reads,1);
     assert(!reply.changing);
   }
+});
+
+test("a file window and media URL pin the exact SSH target and connected device", async () => {
+  const {sessionFileUrl} = await import("../src/models/workspace-files.ts");
+  const location = {kind:"ssh", target:"remote-A"};
+  const file = {target:"session", input:{path:"66", location}};
+  const url = new URL(sessionFileUrl(file.target, "66", location, "device"), "https://host/");
+  assert.equal(url.pathname, "/api/v2/session-file");
+  assert.equal(url.searchParams.get("device"), "device");
+  assert.deepEqual(JSON.parse(url.searchParams.get("file")), file);
+  assert.throws(() => sessionFileUrl(file.target, "66", location, null));
+  const calls = [];
+  const files = workspaceFiles({
+    async callRaw(path, request) {
+      calls.push([path,request]);
+      return {jsonText:JSON.stringify({version:"a",offset:request.input.range.offset,total:4,eof:true}),binaryBytes:Uint8Array.of(97)};
+    },
+  }, "session", location);
+  assert.equal((await files.readLines("66",{offset:1,limit:2})).bytes[0],97);
+  assert.equal((await files.readBytes("66",{offset:0,length:2})).total,4);
+  assert.deepEqual(calls, [
+    [`/api/v2/${FILES_API}/files/read-lines/1/read`, {target:"session",input:{...file.input,range:{offset:1,limit:2}}}],
+    [`/api/v2/${FILES_API}/files/read-bytes/1/read`, {target:"session",input:{...file.input,range:{offset:0,length:2}}}],
+  ]);
 });

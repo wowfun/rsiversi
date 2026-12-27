@@ -171,7 +171,7 @@ export async function compileOwnedWorkbenchAssets({ minify = false, releaseVersi
   files.set("assets/chat-import-LICENSE.txt", await readFile(join(webDir, "node_modules/unzipit/LICENSE.md")));
   const licenseTexts = names => Promise.all(names.map(async name =>
     name + "\n\n" + await readFile(join(webDir, "node_modules", name, "LICENSE"), "utf8")));
-  const markdown = await licenseTexts(["marked", "marked-cjk-friendly", "entities", "katex"]);
+  const markdown = await licenseTexts(["marked", "marked-cjk-friendly", "entities", "katex", "yaml"]);
   files.set("assets/markdown-LICENSE.txt", Buffer.from(markdown.join("\n\n")));
   const licenses = await licenseTexts(["dompurify", "fflate", "xlsx", "xmlchars"]);
   // saxes 6.0.0 omits its upstream LICENSE from the npm tarball.

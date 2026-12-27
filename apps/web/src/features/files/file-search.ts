@@ -1,4 +1,4 @@
-import type { PathSearch } from "../../models/workspace-files.ts";
+import type { PathSearch, WorkspacePathCandidate } from "../../models/workspace-files.ts";
 
 const defaultExclusions = [
   "node_modules", "dist", "build", "out", "coverage", "target", ".next", ".nuxt", ".turbo", ".venv",
@@ -91,4 +91,42 @@ export function matchSpans(path:string,query:string) {
     offset = end;
   }
   return cursor === needle.length ? spans : [];
+}
+
+interface SearchNode {
+  path: string;
+  display: string;
+  name: string;
+  kind: WorkspacePathCandidate["kind"];
+  children?: SearchLevel;
+}
+export type SearchLevel = Map<string,SearchNode>;
+
+/** Synthesize open ancestors from path bytes without turning a lossy display name into a file key. */
+export function buildSearchTree(items: readonly WorkspacePathCandidate[]) {
+  const root: SearchLevel = new Map();
+  for (const {display_path,path,kind} of items) {
+    const names = display_path.split("/");
+    let level = root;
+    let start = 0;
+    let display = "";
+    for (const [index,name] of names.entries()) {
+      const last = index === names.length - 1;
+      let end = last ? path.length : start;
+      while (end < path.length && path.slice(end,end+2) !== "2f") end += 2;
+      const key = path.slice(0,end);
+      start = end+2;
+      display = display ? display + "/" + name : name;
+      let entry = level.get(key);
+      if (!entry) {
+        entry = {path:key,display,name,kind};
+        level.set(key,entry);
+      }
+      if (!last || kind === "directory") {
+        entry.kind = "directory";
+        level = entry.children ??= new Map();
+      }
+    }
+  }
+  return root;
 }

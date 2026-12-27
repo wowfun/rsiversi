@@ -24,7 +24,7 @@ try {
   const html = `<!doctype html><html><head><style>h1{color:rgb(11, 93, 83)}</style><link rel="stylesheet" href="./style.css?v=2"></head>
     <body><h1>Review complete</h1><style>p{font-weight:600}</style><p>Text with an <a href="#link">inline link</a>.</p>
     <img alt="diagram" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12'%3E%3Ccircle fill='teal' cx='6' cy='6' r='6'/%3E%3C/svg%3E">
-    <script src="code.js"></script><script>window.fixtureScript = true</script><iframe></iframe></body></html>`;
+    <script src="code.js"></script><script>window.inlineScript = window.fixtureScript</script><iframe></iframe></body></html>`;
   await mkdir(join(service.workspace, folder));
   const skill = join(service.workspace,".agents","skills","audit-notes");
   await mkdir(skill,{recursive:true});
@@ -61,8 +61,8 @@ try {
   let skillReads = 0, documentReads = 0, appReads = 0, capabilityReads = 0;
   page.on('websocket', socket => socket.on('framesent', ({payload}) => {
     if (typeof payload === 'string' && payload.startsWith('01:') && payload.includes('/session/resource/1/read\n')) skillReads++;
-    if (typeof payload === 'string' && payload.startsWith('01:') && payload.includes('/files/document/3/read\n')) documentReads++;
-    if (typeof payload === 'string' && payload.startsWith('01:') && payload.includes('/directory-picker/apps/1/read\n')) appReads++;
+    if (typeof payload === 'string' && payload.startsWith('01:') && payload.includes('/files/read-lines/1/read\n')) documentReads++;
+    if (typeof payload === 'string' && payload.startsWith('01:') && payload.includes('/directory/open-targets/2/read\n')) appReads++;
     if (typeof payload === 'string' && payload.startsWith('01:') && payload.includes('/directory-picker/settings-document/1/read\n')) capabilityReads++;
   }));
   await connectWithLocalLaunch(page, service.launchUrl);
@@ -204,7 +204,7 @@ try {
   await waitUntil(() => readFile(join(service.workspace, renamed), 'utf8').then(text => text === 'Recorded notes.', () => false), 'renamed file on disk');
   await assert.rejects(access(join(service.workspace, original)), {code:'ENOENT'});
   await nav.getByRole('button', {name:'Notes 2.txt', exact:true}).click();
-  const inlineViewer = page.locator('.rsi-file-viewer .rsi-inline-preview');
+  const inlineViewer = page.locator('.rsi-dock-host:not([hidden]) .rsi-file-viewer .rsi-inline-preview');
   const htmlViewer = page.frameLocator('.rsi-file-viewer iframe');
   await inlineViewer.getByText('Recorded notes.', {exact:true}).waitFor();
   const beforeTheme = documentReads;
@@ -225,10 +225,10 @@ try {
   await confirm.click();
   await waitUntil(() => access(join(service.workspace, created)).then(() => false, err => err.code === 'ENOENT'), 'removed created file');
   assert.equal(await readFile(join(service.workspace, renamed), 'utf8'), 'Updated notes.');
-  const toggle = page.getByRole('button', {name:'File navigator',exact:true});
+  const filesTab = page.locator('[data-dock-strip-tab=files]');
   const reads = documentReads;
   async function show(name, first) {
-    if (!await nav.isVisible()) await toggle.click();
+    if (!await nav.isVisible()) await filesTab.click();
     await nav.getByRole('button', {name,exact:true}).click();
     await waitUntil(() => inlineViewer.locator('pre').evaluate(
       (el, expected) => el.textContent.charAt(0) === expected, first,
@@ -236,7 +236,7 @@ try {
   }
   for (const name of ['A','B','A','C','A','B']) await show(name + '.txt', name);
   const largeReads = documentReads - reads;
-  assert.equal(largeReads,4, 'A and B are hot, C evicts B after A is reused');
+  assert.equal(largeReads,3, 'each live document owns one watched read');
   await show('empty.txt', '');
   await show('B.txt', 'B');
   assert.equal(await page.evaluate(() => window.previewMessages), 0);
@@ -262,13 +262,14 @@ try {
   await page.getByRole('button', {name:'Close file preview', exact:true}).click();
   await nav.getByRole('button', {name:htmlName, exact:true}).click();
   const viewer = htmlViewer;
-  const title = viewer.getByRole('heading',{name:'Review complete'});
+  const htmlChild = viewer.frameLocator('iframe.html-sandbox-host');
+  const title = htmlChild.getByRole('heading',{name:'Review complete'});
   await title.waitFor();
   assert.equal(await viewer.getByRole('button', {name:'Static safe'}).getAttribute('aria-pressed'),'true');
   assert.equal(await title.evaluate(el => getComputedStyle(el).color),'rgb(11, 93, 83)');
-  assert.equal(await viewer.locator('.html-sandbox-host :is(script, iframe, [href])').count(),0);
+  assert.equal(await htmlChild.locator('script, iframe, [href]').count(),0);
   assert.equal(await title.evaluate(() => window.origin === 'null' && !window.fixtureScript),true);
-  assert.equal(await viewer.getByRole('img',{name:'diagram'}).evaluate(img => img.decode().then(() => img.naturalWidth)),12);
+  assert.equal(await htmlChild.getByRole('img',{name:'diagram'}).evaluate(img => img.decode().then(() => img.naturalWidth)),12);
   const modeSizes = await viewer.locator('.preview-bar button').evaluateAll(buttons =>
     buttons.map(el => Math.min(el.offsetWidth, el.offsetHeight)));
   assert.equal(modeSizes.length,3);
@@ -290,10 +291,10 @@ try {
       weight:getComputedStyle(shadow.querySelector("p")).fontWeight,
       stylesheet:getComputedStyle(shadow.querySelector("p")).color,
       href:shadow.querySelector("a").getAttribute("href"),
-      isolated:window.origin === "null" && !window.fixtureScript,
+      isolated:window.origin === "null" && window.inlineScript === "external" && !window.__TAURI_INTERNALS__,
     };
   });
-  assert.deepEqual(preview,{styles:[null,"STYLE","H1"], foreground:"rgb(11, 93, 83)", weight:"600", stylesheet:"rgb(21, 78, 133)", href:"#link", isolated:true});
+  assert.deepEqual(preview,{styles:["META","STYLE","H1"], foreground:"rgb(11, 93, 83)", weight:"600", stylesheet:"rgb(21, 78, 133)", href:"#link", isolated:true});
   await page.screenshot({path:join(report,'html-preview.png')});
   await viewer.getByRole('button',{name:'Source'}).click();
   assert.equal(await viewer.locator('pre').textContent(),html);
@@ -302,12 +303,10 @@ try {
   assert(await viewer.locator("pre").evaluate(()=>!window.fixtureScript));
   await viewer.getByRole('button',{name:'Static safe'}).click();
   await title.waitFor();
-  assert.equal(await viewer.locator('.html-sandbox-host :is(script, iframe, [href])').count(),0);
+  assert.equal(await htmlChild.locator('script, iframe, [href]').count(),0);
   const previous = await page.locator('.rsi-file-viewer iframe').elementHandle();
   await page.getByRole('button', {name:'Close file preview', exact:true}).click();
-  assert.equal(await previous.evaluate(el => el.isConnected),true);
-  await page.waitForFunction(() => document.querySelector('.rsi-file-viewer iframe')?.hidden === true);
-  assert.equal(await viewer.locator('.html-sandbox-host').count(),0);
+  assert.equal(await previous.evaluate(el => el.isConnected),false);
   await writeBrowserResult(join(report, 'result.json'), browser, {
     ok:true, emptyWorkbench, toolbar, original, renamed, created, downloaded:true, watchedPreview:true, pathCompletion:true,skillReads,
     colors,cache:{dormantFrames,largeReads,empty:true,reopenReads:1},

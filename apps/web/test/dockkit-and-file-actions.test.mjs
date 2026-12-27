@@ -25,41 +25,35 @@ test("navigation resizing leaves room for content and for a visible inline inspe
   assert.equal(maxSidebarWidth(1600,true),420);
 });
 
-test("file saves write just the requested view and abort after a failed write or close", async () => {
-  const frame = Uint8Array.of(11,12,13,14);
-  const part = frame.subarray(1,3);
+test("Save As streams the original view and aborts the destination after an interrupted read", async context => {
+  const part = Uint8Array.of(11,12,13,14).subarray(1,3);
   const blob = fileBlob(part, "image/png");
   assert.equal(blob.type, "image/png");
   assert.deepEqual(new Uint8Array(await blob.arrayBuffer()), part);
-  for (const [failure, expected] of [
-    ["write", ["write", "abort"]],
-    ["close", ["write", "close", "abort"]],
-    [null, ["write", "close"]],
-  ]) {
+  const failed = new Error("read interrupted");
+  let interrupt = false;
+  context.mock.method(globalThis, "fetch", async (url, {mode,redirect}) => {
+    assert.equal(mode,"same-origin");
+    assert.equal(redirect,"error");
+    assert.equal(url,"/api/v2/session-file");
+    return new Response(new ReadableStream({
+      start(source) { source.enqueue(part); },
+      pull(source) { if (interrupt) source.error(failed); else source.close(); },
+    }));
+  });
+  for (interrupt of [false,true]) {
     const order = [];
-    const failed = new Error("failed");
-    const handle = {
-      async createWritable() {
-        return {
-          async write(bytes) {
-            order.push("write");
-            assert.equal(bytes,part);
-            if (failure === "write") throw failed;
-          },
-          async close() {
-            order.push("close");
-            if (failure === "close") throw failed;
-          },
-          async abort(reason) {
-            assert.equal(reason,failed);
-            order.push("abort");
-          },
-        };
-      },
-    };
-    if (failure) await assert.rejects(saveFile(handle,part), failed);
-    else await saveFile(handle,part);
-    assert.deepEqual(order, expected);
+    const handle = {async createWritable() {
+      return new WritableStream({
+        write(bytes) { order.push("write"); assert.deepEqual(bytes,part); },
+        close() { order.push("close"); },
+        abort(reason) { assert.equal(reason,failed); order.push("abort"); },
+      });
+    }};
+    const result = saveFile(handle,"/api/v2/session-file",new AbortController().signal);
+    if (interrupt) await assert.rejects(result,failed);
+    else await result;
+    assert.deepEqual(order,["write",interrupt?"abort":"close"]);
   }
 });
 
@@ -214,26 +208,31 @@ test("dockkit supports multi-tab browser occurrences, bounded split, clamped flo
   assert.equal(clampSplitRatio(Number.NaN), 0.5);
 
   // Floating clamps top >= 20px and keeps rect inside viewport.
-  dock.toggleFloat(1280, 800);
-  assert.equal(dock.store.getSnapshot().floatMode, true);
-  dock.setFloatRect({ x: -100, y: 0, width: 500, height: 400 }, 1280, 800);
-  const rect = dock.store.getSnapshot().floatRect;
+  dock.syncViewportWidth(1280, 800);
+  const tab = dock.store.getSnapshot().rightTab;
+  dock.floatTab(tab);
+  assert.equal(dock.store.getSnapshot().floating.length, 1);
+  dock.setFloatRect(tab, { x: -100, y: 0, width: 500, height: 400 });
+  const rect = dock.store.getSnapshot().floating[0].rect;
   assert.ok(rect.y >= DOCK_FLOAT_TOP_CLEARANCE);
   assert.ok(rect.x >= 8 && rect.x + rect.width <= 1280);
   const before = dock.store.getSnapshot();
-  dock.setFloatRect({ ...rect, x: -500 }, 1280, 800);
+  dock.setFloatRect(tab, { ...rect, x: -500 });
   assert.equal(dock.store.getSnapshot(), before);
   assert.equal(clampFloatRect({ x: 9999, y: -50, width: 400, height: 300 }, 1000, 600).y, DOCK_FLOAT_TOP_CLEARANCE);
 
-  // Fullscreen clears float mode.
+  // Fullscreen does not discard the independent floating window.
   dock.toggleFullscreen();
   assert.equal(dock.store.getSnapshot().fullscreen, true);
-  assert.equal(dock.store.getSnapshot().floatMode, false);
+  assert.equal(dock.store.getSnapshot().floating.length, 1);
+  dock.dockTab(tab);
 
-  // Closing the last browser tab returns to Start.
+  // Closing browser tabs promotes the split review before returning to Start.
   dock.closeBrowserTab(id2);
   assert.deepEqual(dock.store.getSnapshot().rightTab, { kind: "browser", id: id1 });
   dock.closeBrowserTab(id1);
+  assert.deepEqual(dock.store.getSnapshot().rightTab, {kind:"builtin",tab:"review"});
+  dock.closeTab(dock.store.getSnapshot().rightTab);
   assert.deepEqual(dock.store.getSnapshot().rightTab, { kind: "builtin", tab: "guide" });
 });
 

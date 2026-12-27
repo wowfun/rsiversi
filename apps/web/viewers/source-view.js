@@ -11,34 +11,89 @@ export function sourcePages(text) {
   return {starts,lines};
 }
 
-export function findLiteral(text, query, from = 0, previous = false) {
-  if (!query) return;
-  const literal = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g,"\\$&"),"giu");
-  if (!previous) {
-    literal.lastIndex = from;
-    return literal.exec(text) ?? (from ? literal.exec(text) : undefined);
+const LIMIT = 10000;
+
+/** Non-overlapping UTF-16 ranges. The extra pair distinguishes exactly 10,000 from more. */
+export function createSourceSearch(text) {
+  const pairs = new Uint32Array(2 * (LIMIT + 1));
+  let regex, count, current;
+  function advance(from) {
+    regex.lastIndex = from;
+    let match;
+    while ((match = regex.exec(text))) {
+      if (match[0].length) return {start:match.index,end:regex.lastIndex};
+      regex.lastIndex += text.codePointAt(match.index) > 0xffff ? 2 : 1;
+    }
   }
-  let last;
-  for (let match; (match = literal.exec(text)); ) {
-    if (match.index >= from && last) break;
-    last = match;
-    // Starting at the first occurrence wraps to the end.
-    if (match.index >= from) from = text.length;
+  function cached(index) {
+    return {start:pairs[index * 2],end:pairs[index * 2 + 1],index};
   }
-  return last;
+  function search(query, options = {}) {
+    current = undefined;
+    count = 0;
+    if (!query) return;
+    let pattern = options.re ? query : query.replace(/[.*+?^$()|[\]\\{}]/g, "\\$&");
+    if (options.word) pattern = "(?<![\\p{L}\\p{N}_])(?:" + pattern + ")(?![\\p{L}\\p{N}_])";
+    regex = new RegExp(pattern, options.case ? "gmu" : "gimu");
+    let from = 0;
+    while (count <= LIMIT) {
+      const match = advance(from);
+      if (!match) break;
+      pairs[count * 2] = match.start;
+      pairs[count * 2 + 1] = from = match.end;
+      count++;
+    }
+    if (count) return current = cached(0);
+  }
+  function move(backward = false) {
+    if (!current) return;
+    const index = current.index + (backward ? -1 : 1);
+    if (index >= 0 && index < count) return current = cached(index);
+    if (!backward) {
+      const next = count > LIMIT && advance(current.end);
+      return current = next ? {...next,index} : cached(0);
+    }
+    let previous = cached(count-1);
+    if (count > LIMIT) {
+      for (;;) {
+        const match = advance(previous.end);
+        if (!match || (index >= 0 && match.start >= current.start)) break;
+        previous = {...match,index:previous.index + 1};
+      }
+    }
+    return current = previous;
+  }
+  return {
+    search, move,
+    get countLabel() { return count > LIMIT ? LIMIT + "+" : String(count); },
+  };
 }
+
+
+export const sourceFindLabels = {
+  en: {
+    find:"Find in file", previous:"Previous match", next:"Next match", close:"Close search", noMatches:"No matches",
+    case:"Match case", word:"Whole word", re:"Regular expression", invalidRegex:"Invalid pattern",
+  },
+  "zh-CN": {
+    find:"在文件中查找", previous:"上一个匹配项", next:"下一个匹配项", close:"关闭查找", noMatches:"无匹配项",
+    case:"区分大小写", word:"全字匹配", re:"正则表达式", invalidRegex:"无效的正则表达式",
+  },
+};
 
 export function mountSource(stage, text, lang, strings, highlight, wrapped = false) {
   const doc = stage.ownerDocument;
   const win = doc.defaultView || window;
   const highlights = win.CSS?.highlights;
-  function clearPreviewHighlights(includeTokens = false) {
-    highlights?.delete("source-match");
-    if (includeTokens) {
-      for (const kind of ["kw", "str", "cmt", "num", "typ", "tag"]) {
-        highlights?.delete("rsi-tok-" + kind);
-      }
-    }
+  let selection;
+  const carries = [{}];
+  function position(at) {
+    let page = 0;
+    while (page + 1 < starts.length && starts[page+1] <= at) page++;
+    let line = page * PAGE + 1;
+    let base = starts[page];
+    for (let newline; (newline = text.indexOf("\n",base)) >= 0 && newline < at; line++) base = newline + 1;
+    return {row:row(line),base};
   }
   const pre = doc.createElement("pre");
   pre.className = "code-pre";
@@ -59,7 +114,17 @@ export function mountSource(stage, text, lang, strings, highlight, wrapped = fal
     let number = Number(chunk.dataset.first);
     const end = Math.min(number + PAGE, lines + 1);
     let start = 0;
-    const tokens = [];
+    const page = (number - 1) / PAGE;
+    const paint = lang !== "text" && highlight;
+    // Direct jumps only scan skipped text for its delimiter state. No hidden line nodes.
+    while (paint && carries.length <= page) {
+      const next = carries.length;
+      const carry = {...carries[next-1]};
+      paint.scan(text.slice(starts[next-1],starts[next]),lang,carry);
+      carries.push(carry);
+    }
+    const carry = {...carries[page]};
+    let marked = 0;
     while (number < end) {
       const row = doc.createElement("span");
       row.className = "code-line";
@@ -69,11 +134,14 @@ export function mountSource(stage, text, lang, strings, highlight, wrapped = fal
       const node = doc.createTextNode(content.slice(start,stop));
       row.append(node);
       rows.append(row);
-      if (lang !== "text") tokens.push({node,text:node.data,offset:0});
+      if (paint) marked += paint.paint(node,node.data,0,lang,carry);
       start = stop;
     }
     chunk.replaceChildren(rows);
-    if (tokens.length) pre.dataset.highlighted = String(Number(pre.dataset.highlighted || 0) + highlight(tokens,lang,true));
+    if (paint) {
+      carries[page+1] = carry;
+      if (marked) pre.dataset.highlighted = String(Number(pre.dataset.highlighted || 0) + marked);
+    }
   }
   for (let i = 0; i < starts.length; i++) {
     const chunk = doc.createElement("span");
@@ -90,7 +158,12 @@ export function mountSource(stage, text, lang, strings, highlight, wrapped = fal
     clearTimeout(fade);
     marker?.classList.remove("is-target");
     marker = undefined;
-    clearPreviewHighlights(false);
+    if (selection) {
+      const color = highlights.get("source-match");
+      color?.delete(selection);
+      if (!color?.size) highlights.delete("source-match");
+      selection = undefined;
+    }
   }
   function row(number) {
     const chunk = pre.children[Math.floor((number - 1) / PAGE)];
@@ -122,28 +195,35 @@ export function mountSource(stage, text, lang, strings, highlight, wrapped = fal
     input.setAttribute("aria-label",strings.find);
     const status = doc.createElement("output");
     status.setAttribute("aria-live","polite");
-    let match;
-    function find(backward) {
+    const search = createSourceSearch(text);
+    const options = {case:false,word:false,re:false};
+    function find(direction) {
       clear();
-      const from = match ? match.index + (backward ? 0 : match[0].length) : 0;
-      match = findLiteral(text,input.value,from,backward);
-      status.textContent = input.value && !match ? strings.noMatches : "";
+      let match;
+      try {
+        match = direction === undefined ? search.search(input.value,options) : search.move(direction);
+        input.removeAttribute("aria-invalid");
+      } catch {
+        input.setAttribute("aria-invalid","true");
+        status.textContent = strings.invalidRegex;
+        return;
+      }
+      status.textContent = match ? (match.index + 1) + " / " + search.countLabel : input.value ? strings.noMatches : "";
       if (!match) return;
-      const at = match.index;
-      let page = 0;
-      while (page + 1 < starts.length && starts[page + 1] <= at) page++;
-      let line = page * PAGE + 1;
-      let start = starts[page];
-      for (let next; (next = text.indexOf("\n",start)) >= 0 && next < at; line++) start = next + 1;
-      const target = row(line);
+      const start = position(match.start);
+      const end = match.end <= start.base + start.row.firstChild.length ? start : position(match.end);
       const range = doc.createRange();
-      range.setStart(target.firstChild, at - start);
-      range.setEnd(target.firstChild, at - start + match[0].length);
-      target.scrollIntoView({block:"center",inline:"nearest"});
-      if (highlights) highlights.set("source-match",new win.Highlight(range));
-      else {
-        marker = target;
-        target.classList.add("is-target");
+      range.setStart(start.row.firstChild, match.start - start.base);
+      range.setEnd(end.row.firstChild, match.end - end.base);
+      start.row.scrollIntoView({block:"center",inline:"nearest"});
+      if (highlights) {
+        let color = highlights.get("source-match");
+        if (!color) highlights.set("source-match",color = new win.Highlight());
+        color.add(range);
+        selection = range;
+      } else {
+        marker = start.row;
+        marker.classList.add("is-target");
       }
       const bounds = range.getBoundingClientRect();
       const view = stage.getBoundingClientRect();
@@ -155,7 +235,7 @@ export function mountSource(stage, text, lang, strings, highlight, wrapped = fal
       form = undefined;
       pre.focus({preventScroll:true});
     }
-    input.oninput = () => { match = undefined; find(false); };
+    input.oninput = event => { if (!event.isComposing) find(); };
     form.onsubmit = e => e.preventDefault();
     form.onkeydown = event => {
       if (event.isComposing) return;
@@ -163,17 +243,32 @@ export function mountSource(stage, text, lang, strings, highlight, wrapped = fal
       else if (event.key === "Enter" && event.target === input) find(event.shiftKey);
       else return;
       event.preventDefault();
+      event.stopPropagation();
     };
-    form.append(input,status);
-    for (const [glyph,title,action] of [["↑",strings.previous,()=>find(true)],["↓",strings.next,()=>find(false)],["×",strings.close,close]]) {
+    form.append(input);
+    function action(glyph,title,run) {
       const button = doc.createElement("button");
       button.type = "button";
       button.textContent = glyph;
       button.title = title;
       button.setAttribute("aria-label",title);
-      button.onclick = action;
+      button.onclick = run;
       form.append(button);
+      return button;
     }
+    for (const [key,glyph] of [["case","Aa"],["word","ab"],["re",".*"]]) {
+      const button = action(glyph,strings[key],() => {
+        options[key] = !options[key];
+        button.setAttribute("aria-pressed",String(options[key]));
+        find();
+        input.focus();
+      });
+      button.setAttribute("aria-pressed","false");
+    }
+    form.append(status);
+    action("↑",strings.previous,()=>find(true));
+    action("↓",strings.next,()=>find(false));
+    action("×",strings.close,close);
     stage.before(form);
     input.focus();
   }
@@ -193,7 +288,7 @@ export function mountSource(stage, text, lang, strings, highlight, wrapped = fal
       observer.disconnect();
       clear();
       form?.remove();
-      clearPreviewHighlights(true);
+      highlight?.clear();
     },
   };
 }

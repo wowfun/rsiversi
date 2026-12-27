@@ -1,6 +1,6 @@
 /** Single-pass O(n) syntax tokenizer and zero-DOM-bloat CSS Custom Highlight API helper. */
 
-export type TokenKind = "kw" | "str" | "cmt" | "num" | "typ" | "tag" | "add" | "del";
+export type TokenKind = "kw" | "str" | "cmt" | "num" | "typ" | "tag" | "fn" | "add" | "del";
 
 export interface SyntaxToken {
   readonly kind: TokenKind;
@@ -16,9 +16,17 @@ const KEYWORDS_C_LIKE = new Set([
   "mut", "namespace", "new", "nil", "None", "not", "null", "or", "package", "pass", "private",
   "protected", "pub", "public", "raise", "readonly", "ref", "return", "self", "Self", "static",
   "struct", "super", "switch", "this", "throw", "trait", "true", "True", "False", "try",
-  "type", "typeof", "undefined", "unsafe", "use", "var", "void", "where", "while", "with", "yield",
+  "abstract", "alias", "and", "assert", "auto", "begin", "bool", "boolean", "catch", "char",
+  "defer", "double", "elif", "end", "esac", "eval", "except", "fi", "final", "float", "fun",
+  "guard", "implements", "int", "internal", "local", "long", "module", "override", "operator", "print",
+  "raise", "require", "rescue", "short", "signed", "string", "then", "throws", "unless", "unsigned", "val",
+  "when", "until", "type", "typeof", "undefined", "unsafe", "use", "var", "void", "where", "while", "with", "yield",
 ]);
 
+const sqlKeywords = new Set(["add", "all", "alter", "and", "as", "asc", "by", "case", "create", "database",
+  "delete", "desc", "distinct", "drop", "else", "end", "exists", "from", "group", "having", "if", "in",
+  "index", "inner", "insert", "into", "is", "join", "left", "like", "limit", "not", "null", "on", "or",
+  "order", "outer", "right", "select", "set", "table", "then", "union", "update", "values", "when", "where"]);
 const maxLineLength = 1000;
 
 const EXT_TO_LANG: Record<string, string> = {
@@ -30,20 +38,31 @@ const EXT_TO_LANG: Record<string, string> = {
   py: "python",
   go: "go",
   c: "c", h: "c", cc: "c", cpp: "c", hpp: "c",
-  java: "java", kt: "java", cs: "java",
+  java: "java", kt: "kotlin", cs: "csharp",
   json: "json", jsonc: "json",
   toml: "toml", yaml: "yaml", yml: "yaml",
   css: "css", scss: "css",
   html: "html", htm: "html", xml: "html", svg: "html",
   sh: "sh", bash: "sh", zsh: "sh",
   sql: "sql",
-  md: "md", markdown: "md",
+  md: "md", markdown: "md", mdx: "md", vue: "html", svelte: "html", xhtml: "html",
+  swift: "swift", dart: "dart", scala: "scala", groovy: "groovy", gradle: "groovy",
+  kotlin: "kotlin", kts: "kotlin", m: "objc", mm: "objc", csharp: "csharp", fs: "fsharp",
+  cxx: "c", hxx: "c", cu: "cuda", zig: "zig", d: "d", php: "php", rb: "ruby", ruby: "ruby",
+  r: "r", pl: "perl", perl: "perl", jl: "julia", lua: "lua", hs: "haskell", ex: "elixir", exs: "elixir",
+  tsql: "sql", psql: "sql", mysql: "sql", less: "css", sass: "css", styl: "css", wasm: "wat", wat: "wat",
+  ini: "ini", cfg: "ini", properties: "ini", env: "sh", fish: "sh", ps1: "powershell", psm1: "powershell",
+  dockerfile: "docker", makefile: "make", cmake: "cmake", tf: "hcl", hcl: "hcl", graphql: "graphql",
+  gql: "graphql", proto: "proto", tex: "latex", latex: "latex", clj: "clojure", lisp: "lisp", vim: "vim",
 };
 
 export function languageFromPath(filePath?: string | null): string {
   if (!filePath) return "text";
   const ext = /\.([a-z0-9]+)$/i.exec(filePath)?.[1]?.toLowerCase();
-  return (ext && EXT_TO_LANG[ext]) || "text";
+  if (ext) return EXT_TO_LANG[ext] ?? "text";
+  if (/(?:^|[/\\])Dockerfile$/i.test(filePath)) return "docker";
+  if (/(?:^|[/\\])Makefile$/i.test(filePath)) return "make";
+  return "text";
 }
 
 const CHAR_FLAGS = new Uint8Array(128);
@@ -65,7 +84,15 @@ function isDigit(ch: number): boolean {
   return ch >= 48 && ch <= 57;
 }
 
-export function tokenizeLine(line: string, lang: string): SyntaxToken[] {
+const hashLanguages = new Set(["python","sh","ruby","toml","yaml","perl","julia","r","make","cmake","ini",
+  "graphql","powershell","hcl","docker","elixir"]);
+const dashLanguages = new Set(["sql","lua","haskell"]);
+const semicolonLanguages = new Set(["ini","lisp","clojure","wat"]);
+
+/** Closing delimiter of a multiline comment or string crossing a line or chunk boundary. */
+export interface ChunkCarryState { end?: string; }
+
+export function tokenizeLine(line: string, lang: string, carry?: ChunkCarryState): SyntaxToken[] {
   if (!line || lang === "text") return [];
   const tokens: SyntaxToken[] = [];
   const len = line.length;
@@ -74,8 +101,9 @@ export function tokenizeLine(line: string, lang: string): SyntaxToken[] {
       : line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : undefined;
     return kind ? [{kind, start:0, end:len}] : [];
   }
-  const hashComment = lang === "python" || lang === "sh" || lang === "toml" || lang === "yaml";
-  const slashComment = !hashComment && lang !== "html" && lang !== "md";
+  const hashComment = hashLanguages.has(lang);
+  const slashComment = !hashComment && !dashLanguages.has(lang) && !semicolonLanguages.has(lang) &&
+    lang !== "html" && lang !== "md" && lang !== "latex";
 
   if (lang === "md") {
     if (/^\s*#{1,6}\s/.test(line)) {
@@ -88,7 +116,16 @@ export function tokenizeLine(line: string, lang: string): SyntaxToken[] {
     }
   }
 
-  let i = 0;
+  function block(start: number, from: number, delimiter: string) {
+    const close = line.indexOf(delimiter, from);
+    const end = close < 0 ? len : close + delimiter.length;
+    const string = delimiter[0] === '"' || delimiter[0] === "'" || delimiter[0] === "`";
+    tokens.push({kind:string ? "str" : "cmt", start, end});
+    if (carry) carry.end = close < 0 ? delimiter : undefined;
+    return end;
+  }
+
+  let i = carry?.end ? block(0, 0, carry.end) : 0;
   while (i < len) {
     const ch = line.charCodeAt(i);
     // Line comments
@@ -96,20 +133,18 @@ export function tokenizeLine(line: string, lang: string): SyntaxToken[] {
       tokens.push({ kind: "cmt", start: i, end: len });
       break;
     }
-    if (slashComment && ch === 47 && line.charCodeAt(i + 1) === 42) {
-      const close = line.indexOf("*/", i + 2);
-      const end = close >= 0 ? close + 2 : len;
-      tokens.push({ kind: "cmt", start: i, end });
-      i = end;
+    if ((slashComment || lang === "sql" || lang === "hcl") && ch === 47 && line.charCodeAt(i + 1) === 42) {
+      i = block(i, i + 2, "*/");
       continue;
     }
-    if (hashComment && ch === 35) {
+    if ((hashComment && ch === 35) || (dashLanguages.has(lang) && line.startsWith("--", i)) ||
+        (semicolonLanguages.has(lang) && ch === 59) || (lang === "latex" && ch === 37)) {
       tokens.push({ kind: "cmt", start: i, end: len });
       break;
     }
-    if (lang === "sql" && ch === 45 && line.charCodeAt(i + 1) === 45) {
-      tokens.push({ kind: "cmt", start: i, end: len });
-      break;
+    if (ch === 60 && lang === "html" && line.startsWith("<!--", i)) {
+      i = block(i, i + 4, "-->");
+      continue;
     }
     // HTML / XML tags
     if (lang === "html" && ch === 60) {
@@ -128,6 +163,11 @@ export function tokenizeLine(line: string, lang: string): SyntaxToken[] {
     }
     // Strings ("..." '...' `...`)
     if (ch === 34 || ch === 39 || ch === 96) {
+      if ((lang === "python" || lang === "julia" || lang === "kotlin") &&
+          line.charCodeAt(i+1) === ch && line.charCodeAt(i+2) === ch) {
+        i = block(i, i+3, line.slice(i,i+3));
+        continue;
+      }
       const quote = ch;
       let j = i + 1;
       while (j < len) {
@@ -142,6 +182,7 @@ export function tokenizeLine(line: string, lang: string): SyntaxToken[] {
         }
         j++;
       }
+      if (carry && quote === 96 && j >= len && (j === i+1 || line.charCodeAt(j-1) !== quote)) carry.end = "`";
       tokens.push({ kind: "str", start: i, end: Math.min(j, len) });
       i = j;
       continue;
@@ -174,8 +215,10 @@ export function tokenizeLine(line: string, lang: string): SyntaxToken[] {
         if (word === "true" || word === "false" || word === "null") {
           tokens.push({ kind: "kw", start: i, end: j });
         }
-      } else if (KEYWORDS_C_LIKE.has(word)) {
+      } else if (lang === "sql" ? sqlKeywords.has(word.toLowerCase()) : KEYWORDS_C_LIKE.has(word)) {
         tokens.push({ kind: "kw", start: i, end: j });
+      } else if (line.charCodeAt(j) === 40) {
+        tokens.push({ kind: "fn", start: i, end: j });
       } else if (ch >= 65 && ch <= 90 && j - i > 1 && hasLower) {
         tokens.push({ kind: "typ", start: i, end: j });
       }
@@ -187,15 +230,15 @@ export function tokenizeLine(line: string, lang: string): SyntaxToken[] {
   return tokens;
 }
 
-const HIGHLIGHT_NAMES: readonly TokenKind[] = ["kw", "str", "cmt", "num", "typ", "tag", "add", "del"];
-
 export interface HighlightTarget {
   readonly textNode: Text;
   readonly text: string;
   readonly offset: number;
+  readonly side?: "old" | "new";
+  readonly compare?: string;
 }
 
-function tokenRange(source: Text, offset: number, token: SyntaxToken): StaticRange {
+function tokenRange(source: Text, offset: number, token: Pick<SyntaxToken, "start" | "end">): StaticRange {
   return new StaticRange({
     startContainer: source, startOffset: offset + token.start,
     endContainer: source, endOffset: offset + token.end,
@@ -207,21 +250,23 @@ export interface FenceBlock extends HTMLElement {
   highlight?(appended: string): void;
 }
 
-type FenceMarks = Map<TokenKind, { color: Highlight; ranges: StaticRange[] }>;
+type Marks = Map<string, { color: Highlight; ranges: StaticRange[] }>;
 
-function paintLine(marks: FenceMarks, source: Text, grammar: string, offset: number, end: number) {
+function mark(marks: Marks, name: string, range: StaticRange) {
+  let group = marks.get(name);
+  if (!group) {
+    let color = CSS.highlights.get(name);
+    if (!color) CSS.highlights.set(name, color = new Highlight());
+    marks.set(name, group = {color, ranges:[]});
+  }
+  group.color.add(range);
+  group.ranges.push(range);
+}
+
+function paintLine(marks: Marks, source: Text, grammar: string, offset: number, end: number, carry: ChunkCarryState) {
   const text = source.substringData(offset, end - offset);
-  for (const token of tokenizeLine(text, grammar)) {
-    let group = marks.get(token.kind);
-    if (!group) {
-      const name = "rsi-md-" + token.kind;
-      let color = CSS.highlights.get(name);
-      if (!color) CSS.highlights.set(name, color = new Highlight());
-      marks.set(token.kind, group = {color, ranges: []});
-    }
-    const range = tokenRange(source, offset, token);
-    group.color.add(range);
-    group.ranges.push(range);
+  for (const token of tokenizeLine(text, grammar, carry)) {
+    mark(marks, "rsi-md-" + token.kind, tokenRange(source, offset, token));
   }
 }
 
@@ -237,14 +282,16 @@ function registerCodeBlock() {
   class CodeBlock extends HTMLElement {
     source!: Text;
     grammar!: string;
-    private marks?: FenceMarks;
+    private marks?: Marks;
     private line = 0;
+    private readonly carry: ChunkCarryState = {};
 
     connectedCallback() { visible.observe(this); }
 
     disconnectedCallback() {
       visible.unobserve(this);
       this.line = 0;
+      this.carry.end = undefined;
       this.clearTail();
       this.marks = undefined;
     }
@@ -261,7 +308,7 @@ function registerCodeBlock() {
         while (ranges.length && ranges[ranges.length - 1]!.startOffset >= this.line) {
           color.delete(ranges.pop()!);
         }
-        if (!color.size) CSS.highlights.delete("rsi-md-" + kind);
+        if (!color.size) CSS.highlights.delete(kind);
         if (!ranges.length) this.marks.delete(kind);
       }
     }
@@ -277,7 +324,7 @@ function registerCodeBlock() {
         const newline = appended.indexOf("\n", from);
         const end = newline < 0 ? source.length : base + newline;
         if (end - this.line <= maxLineLength) {
-          paintLine(this.marks, source, this.grammar, this.line, end);
+          paintLine(this.marks, source, this.grammar, this.line, end, newline < 0 ? {...this.carry} : this.carry);
         }
         if (newline < 0) break;
         from = newline + 1;
@@ -297,57 +344,66 @@ export function createFenceBlock(doc: Document, source: Text, info: string): Fen
   return Object.assign(doc.createElement("rsi-code-block"), { source, grammar });
 }
 
-let reviewHighlightGeneration = 0;
-let reviewHighlightTimer: ReturnType<typeof setTimeout> | undefined;
-
-export function clearReviewHighlights(): void {
-  reviewHighlightGeneration++;
-  if (reviewHighlightTimer !== undefined) {
-    clearTimeout(reviewHighlightTimer);
-    reviewHighlightTimer = undefined;
-  }
-  if (!CSS.highlights?.size) return;
-  for (const kind of HIGHLIGHT_NAMES) CSS.highlights.delete("rsi-tok-" + kind);
+/** Exclude a replacement's common prefix and suffix without splitting UTF-16 surrogate pairs. */
+export function innerChange(text: string, other: string) {
+  let start = 0;
+  const shortest = Math.min(text.length,other.length);
+  while (start < shortest && text[start] === other[start]) start++;
+  if (start && /[\ud800-\udbff]/.test(text[start - 1]!)) start--;
+  let tail = 0;
+  while (tail < shortest - start && text[text.length - 1 - tail] === other[other.length - 1 - tail]) tail++;
+  if (tail && /[\udc00-\udfff]/.test(text[text.length - tail]!)) tail--;
+  const end = text.length - tail;
+  return start < end ? {start,end} : undefined;
 }
 
-const EAGER_REVIEW_HIGHLIGHT_LINES = 64;
-const REVIEW_HIGHLIGHT_CHUNK = 320;
-
-export function applyCssHighlights(targets: readonly HighlightTarget[], lang: string): void {
-  if (!CSS.highlights || typeof Highlight !== "function" || typeof StaticRange !== "function") return;
-  const generation = ++reviewHighlightGeneration;
-  if (reviewHighlightTimer !== undefined) {
-    clearTimeout(reviewHighlightTimer);
-    reviewHighlightTimer = undefined;
+/** Highlights share their styles across panes. Each pane removes only its own ranges. */
+export function createCodeHighlights() {
+  const marks: Marks = new Map();
+  const enabled = globalThis.CSS?.highlights && typeof Highlight === "function" && typeof StaticRange === "function";
+  function paint(source: Text, text: string, offset: number, lang: string, carry: ChunkCarryState) {
+    if (!enabled || text.length > maxLineLength) return 0;
+    const tokens = tokenizeLine(text, lang, carry);
+    for (const token of tokens) mark(marks,"rsi-tok-" + token.kind,tokenRange(source,offset,token));
+    return tokens.length;
   }
-  const colors = new Map<TokenKind, Highlight>();
-  const paintRange = (from: number, to: number) => {
-    for (let i = from; i < to; i++) {
-      const { textNode, text, offset } = targets[i]!;
-      if (text.length > maxLineLength) continue;
-      for (const token of tokenizeLine(text, lang)) {
-        let color = colors.get(token.kind);
-        if (!color) colors.set(token.kind, color = new Highlight());
-        color.add(tokenRange(textNode, offset, token));
-      }
+  function compare(source: Text, text: string, offset: number, other: string, side: "old" | "new") {
+    if (!enabled) return;
+    const range = innerChange(text,other);
+    if (range) mark(marks,"rsi-diff-" + side,tokenRange(source,offset,range));
+  }
+  function clear() {
+    for (const [name,{color,ranges}] of marks) {
+      for (const range of ranges) color.delete(range);
+      if (!color.size) CSS.highlights.delete(name);
     }
-    for (const kind of HIGHLIGHT_NAMES) {
-      const color = colors.get(kind);
-      if (color) CSS.highlights.set("rsi-tok-" + kind, color);
-      else CSS.highlights.delete("rsi-tok-" + kind);
+    marks.clear();
+  }
+  function scan(text:string, lang:string, carry:ChunkCarryState) {
+    for (let from = 0; from < text.length;) {
+      const newline = text.indexOf("\n",from);
+      const end = newline < 0 ? text.length : newline;
+      if (end - from <= maxLineLength) tokenizeLine(text.slice(from,end),lang,carry);
+      from = end+1;
     }
-  };
-  const eagerEnd = Math.min(targets.length, EAGER_REVIEW_HIGHLIGHT_LINES);
-  paintRange(0, eagerEnd);
-  if (eagerEnd >= targets.length) return;
-  let cursor = eagerEnd;
-  const step = () => {
-    reviewHighlightTimer = undefined;
-    if (generation !== reviewHighlightGeneration) return;
-    const next = Math.min(targets.length, cursor + REVIEW_HIGHLIGHT_CHUNK);
-    paintRange(cursor, next);
-    cursor = next;
-    if (cursor < targets.length) reviewHighlightTimer = setTimeout(step, 0);
-  };
-  reviewHighlightTimer = setTimeout(step, 0);
+  }
+  return {paint,compare,clear,scan};
+}
+
+export function applyCssHighlights(targets: readonly HighlightTarget[], lang: string) {
+  const highlights = createCodeHighlights();
+  const carry = {old:{} as ChunkCarryState, new:{} as ChunkCarryState};
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let i = 0;
+  function paint() {
+    const end = Math.min(targets.length, i === 0 ? 64 : i + 320);
+    for (; i < end; i++) {
+      const {textNode,text,offset,compare,side = "new"} = targets[i]!;
+      highlights.paint(textNode,text,offset,lang,carry[side]);
+      if (compare !== undefined) highlights.compare(textNode,text,offset,compare,side);
+    }
+    if (i < targets.length) timer = setTimeout(paint, 0);
+  }
+  paint();
+  return () => { clearTimeout(timer); highlights.clear(); };
 }
