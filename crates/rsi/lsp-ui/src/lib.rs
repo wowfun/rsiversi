@@ -15,8 +15,8 @@ use rsi_ui::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    borrow::Borrow,
-    collections::VecDeque,
+    borrow::{Borrow, Cow},
+    collections::{BTreeMap, VecDeque},
     path::PathBuf,
     sync::{Arc, Mutex, Weak},
 };
@@ -74,14 +74,14 @@ impl PluginFactory for LanguageUiFactory {
 }
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-enum Action {
+enum Action<'a> {
     Query { operation: Operation },
-    Repeat { query: Query },
+    Repeat { query: Cow<'a, Query> },
     Page { result: String, offset: usize },
-    Open { location: Location },
+    Open { location: Cow<'a, Location> },
     Start,
 }
-fn button(label: impl Into<String>, action: Action) -> UiElement {
+fn button(label: impl Into<String>, action: Action<'_>) -> UiElement {
     UiElement::Button {
         action: "read".into(),
         label: label.into(),
@@ -206,14 +206,33 @@ fn visible_result(result: Result<UiView>) -> Result<UiView> {
         Ok(view) => Ok(view),
     }
 }
+fn form_query(operation: Operation, mut fields: BTreeMap<String, String>) -> Result<Query> {
+    if fields.len() != 3 {
+        return Err(error("Language query requires file, line and column"));
+    }
+    let mut field = |name: &str| {
+        fields
+            .remove(name)
+            .ok_or_else(|| error("Missing language input"))
+    };
+    Ok(Query {
+        operation,
+        path: field("path")?,
+        line: field("line")?.parse().map_err(|_| error("Invalid line"))?,
+        column: field("column")?
+            .parse()
+            .map_err(|_| error("Invalid column"))?,
+    })
+}
+
 async fn read(
     results: &Mutex<Results>,
     context: &Context,
     input: ActionInput,
     stop: CancellationToken,
 ) -> Result<UiView> {
-    let mut fields = input.fields;
-    let action: Action = serde_json::from_value(input.value)
+    let fields = input.fields;
+    let action: Action<'_> = serde_json::from_value(input.value)
         .map_err(|_| UiError::Invalid("Invalid language action".into()))?;
     let controller = context
         .lookup_local::<rsi_client::SessionControllerContract>()
@@ -250,25 +269,8 @@ async fn read(
     };
     let query = match action {
         Action::Start => return Ok(start()),
-        Action::Query { operation } => {
-            if fields.len() != 3 {
-                return Err(error("Language query requires file, line and column"));
-            }
-            let mut field = |name: &str| {
-                fields
-                    .remove(name)
-                    .ok_or_else(|| error("Missing language input"))
-            };
-            Query {
-                operation,
-                path: field("path")?,
-                line: field("line")?.parse().map_err(|_| error("Invalid line"))?,
-                column: field("column")?
-                    .parse()
-                    .map_err(|_| error("Invalid column"))?,
-            }
-        }
-        Action::Repeat { query } => query,
+        Action::Query { operation } => form_query(operation, fields)?,
+        Action::Repeat { query } => query.into_owned(),
         Action::Page { result, offset } => {
             let lease = acquire().await?;
             let binding = binding(&lease);
@@ -312,7 +314,12 @@ async fn read(
         }),
         Err(error) => Ok(view(vec![
             button("New language query", Action::Start),
-            button("Repeat query", Action::Repeat { query }),
+            button(
+                "Repeat query",
+                Action::Repeat {
+                    query: Cow::Owned(query),
+                },
+            ),
             text(format!("Language read failed: {error}")),
         ])),
     }
@@ -368,7 +375,7 @@ fn result_view<T: Borrow<Output>>(
         button(
             "Repeat query",
             Action::Repeat {
-                query: output.query.clone(),
+                query: Cow::Borrowed(&output.query),
             },
         ),
         UiElement::Field {
@@ -424,7 +431,7 @@ fn result_view<T: Borrow<Output>>(
                     elements.push(button(
                         label,
                         Action::Open {
-                            location: location.clone(),
+                            location: Cow::Borrowed(location),
                         },
                     ));
                 }
@@ -631,11 +638,32 @@ mod tests {
     }
 
     #[test]
+    fn query_form_requires_only_the_three_named_fields() {
+        let mut fields = BTreeMap::from([
+            ("path".into(), "bird.rs".into()),
+            ("line".into(), "42".into()),
+            ("column".into(), "12".into()),
+        ]);
+        let query = form_query(Operation::Definition, fields.clone()).unwrap();
+        assert_eq!(
+            (query.path.as_str(), query.line, query.column),
+            ("bird.rs", 42, 12)
+        );
+        fields.insert("extra".into(), "1".into());
+        assert!(form_query(Operation::Definition, fields.clone()).is_err());
+        fields.remove("column");
+        assert!(form_query(Operation::Definition, fields.clone()).is_err());
+        fields.remove("extra");
+        fields.insert("column".into(), "-1".into());
+        assert!(form_query(Operation::Definition, fields).is_err());
+    }
+
+    #[test]
     fn adjacent_matches_share_a_heading_and_keep_exact_actions() {
         let locations = ["bird.rs", "bird.rs", "fish.rs", "bird.rs"]
             .into_iter()
-            .enumerate()
-            .map(|(i, path)| location(path.into(), i as u32))
+            .zip(0..)
+            .map(|(path, line)| location(path.into(), line))
             .collect::<Vec<_>>();
         let output = Output {
             query: Query {
@@ -648,6 +676,7 @@ mod tests {
                 locations: locations.clone(),
             },
         };
+        let query = output.query.clone();
         let view = result_view(output, 0, |_| panic!("one page")).unwrap();
         assert_eq!(
             view.elements
@@ -657,13 +686,17 @@ mod tests {
             1
         );
         let mut opened = Vec::new();
+        let mut repeated = None;
         for element in view.elements {
-            if let UiElement::Button { value, .. } = element
-                && let Action::Open { location } = serde_json::from_value(value).unwrap()
-            {
-                opened.push(location);
+            if let UiElement::Button { value, .. } = element {
+                match serde_json::from_value(value).unwrap() {
+                    Action::Open { location } => opened.push(location.into_owned()),
+                    Action::Repeat { query } => repeated = Some(query.into_owned()),
+                    _ => {}
+                }
             }
         }
+        assert_eq!(repeated, Some(query));
         assert_eq!(opened, locations);
     }
 

@@ -7,8 +7,9 @@ controller and Session service on the actual action target, which is selected
 after activation. These are target requirements, not provider-root dependencies.
 
 Opening the empty form uses the existing target without reading a file or
-acquiring a workspace lease. The query form and displayed results change on
-explicit actions. Session feed
+acquiring a workspace lease. A new query takes only the file, line and column
+fields. Other actions carry their own inputs. The query form and displayed
+results change on explicit actions. Session feed
 updates cannot reset the current form, cursor or displayed result. Opening a
 location reads the current file under the bound Session's authority. The
 viewer checks both endpoints against the current file and shows the path, line,
@@ -16,7 +17,8 @@ Unicode column and source. An earlier result can become stale.
 It exposes no rename, workspace edit, rollback or editor execution.
 
 A page shows up to 16 locations in server order. Consecutive matches in
-one file share a path heading and one-based UTF-16 column labels. A page
+one file share a path heading and one-based UTF-16 column labels. Open and
+Repeat actions serialize the displayed locations and query directly. A page
 can end early for long paths to fit the shared encoded view including escaped
 filenames and the actions that open them. Simple fenced hover snippets appear
 as plain code. Mixed hover content stays literal.
