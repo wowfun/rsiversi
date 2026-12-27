@@ -16046,15 +16046,33 @@ async function checkConversationScroll(context, origin, locale) {
       const el = document.querySelector("[data-conversation-scroll]");
       return el.scrollHeight > el.clientHeight && el.scrollHeight - el.clientHeight - el.scrollTop <= 1;
     });
-    await page.evaluate(() => {
-      const entries = Array.from({length:90}, (_, i) => [
-        {id:"q"+i, role:"user", text:"Question "+i, turnId:"t"+i},
-        {id:"a"+i, role:"assistant", text:"A **paragraph** for reply "+i+"\n\nThe next paragraph.", turnId:"t"+i},
-      ]).flat();
-      window.__E2E__.controller.store.setState(s => ({...s, entries, liveEntries:[]}));
-    });
-    await atEnd();
-    assert.equal(await jump.count(), 0);
+    const running = page.locator(".rsi-chat-running");
+    const setRunning = activeSessionRunning => page.evaluate(activeSessionRunning =>
+      window.__E2E__.controller.store.setState(s => ({...s, activeSessionRunning})), activeSessionRunning);
+    for (const length of [8, 90]) {
+      await page.evaluate(length => {
+        const entries = Array.from({length}, (_, i) => [
+          {id:"q"+i, role:"user", text:"Question "+i, turnId:"t"+i},
+          {id:"a"+i, role:"assistant", text:"A **paragraph** for reply "+i+"\n\nThe next paragraph.", turnId:"t"+i},
+        ]).flat();
+        window.__E2E__.controller.store.setState(s => ({...s, entries, liveEntries:[], activeSessionRunning:false}));
+      }, length);
+      await atEnd();
+      await setRunning(true);
+      await running.waitFor();
+      const status = await reader.evaluate(async el => {
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        return {
+          remaining: el.scrollHeight - el.clientHeight - el.scrollTop,
+          clearance: el.querySelector(".rsi-composer-seat").getBoundingClientRect().top -
+            el.querySelector(".rsi-chat-running").getBoundingClientRect().bottom,
+        };
+      });
+      assert(Math.abs(status.remaining) <= 1 && status.clearance >= 0, JSON.stringify({length, status}));
+      await setRunning(false);
+      await atEnd();
+      assert.equal(await jump.count(), 0);
+    }
     if (locale === 'en') await checkSettledRowStyles(page);
     const position = () => reader.evaluate(async el => {
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -16070,7 +16088,10 @@ async function checkConversationScroll(context, origin, locale) {
         {id:"partial", role:"assistant", turnId:"next", text:"Still working.\n\n".repeat(n), streaming:true},
       ]}));
     },count);
+    await setRunning(true);
     await append(20);
+    assert.deepEqual(await position(), middle);
+    await setRunning(false);
     assert.deepEqual(await position(), middle);
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"scroll-"+locale+".png")});
     await jump.click();

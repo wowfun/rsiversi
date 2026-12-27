@@ -2,6 +2,7 @@ import { t } from "../../kernel/i18n.ts";
 import type { ModelRequest, WorkbenchModelState } from "../../models/session-store.ts";
 import { durationLabel } from "../../primitives/duration.ts";
 import { icon } from "../../primitives/icon.ts";
+import { nearListEnd } from "../../primitives/virtual-list.ts";
 
 type Retry = NonNullable<ModelRequest["retry"]>;
 
@@ -17,7 +18,8 @@ export function liveRetry(requests:readonly ModelRequest[]) {
 }
 
 /** One visible clock drives elapsed work and the active retry row. */
-export function runningStatus(doc:Document, retryLabel:(id:string) => HTMLElement | undefined) {
+export function runningStatus(scrollPort:HTMLElement, retryLabel:(id:string) => HTMLElement | undefined) {
+  const doc = scrollPort.ownerDocument;
   const element = doc.createElement("div");
   element.className = "rsi-chat-running";
   element.hidden = true;
@@ -67,7 +69,8 @@ export function runningStatus(doc:Document, retryLabel:(id:string) => HTMLElemen
     const compacting = request?.purpose === "context_compaction" && !request.settled_seq;
     if ((!state.activeSessionRunning && !(compacting && !request.turn_id)) ||
         state.approvals.length || state.questions.length) return hide();
-    element.hidden = false;
+    const follow = element.hidden && nearListEnd(scrollPort);
+    if (element.hidden) element.hidden = false;
     const label = t(compacting ? "history.compacting" : "fold.working");
     if (status.textContent !== label) status.textContent = label;
     started = admitted ?? (compacting ? request.timestamp_ms : undefined);
@@ -84,6 +87,7 @@ export function runningStatus(doc:Document, retryLabel:(id:string) => HTMLElemen
       current = {retry:active.retry, title, original:title.textContent, waiting:active.waiting,
         deadline:Date.now() + active.retry.delay_ms};
     }
+    if (follow) scrollPort.scrollTop = scrollPort.scrollHeight;
     if (doc.hidden || !state.connected) return stopTimer();
     tick();
     if (started === undefined && (!current?.waiting || current.deadline <= Date.now())) stopTimer();

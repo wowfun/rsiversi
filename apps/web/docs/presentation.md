@@ -583,7 +583,9 @@ composer stays at the bottom with a 36px fade. Its height reserves space
 for the Session panel, turn navigation, keyboard scrolling and a floating
 Jump to latest control. The control appears above the composer when the
 reader leaves the end. New output follows an end-aligned reader without
-moving someone reading earlier history.
+moving someone reading earlier history. Showing or hiding the running
+status also preserves this choice. The status and final reply stay clear
+of the composer when following output.
 
 A new conversation centers the workspace and composer in the same column.
 The workspace and preset controls use 13px text in a 28px row. On touch

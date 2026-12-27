@@ -4191,7 +4191,7 @@ export function mountWorkbenchApp(
   }
   const flowHost = doc.createElement("div");
   flowHost.hidden = true;
-  const running = runningStatus(doc, durableRows.retryLabel);
+  const running = runningStatus(scrollBody, durableRows.retryLabel);
   transcript.append(flowHost, durableRows.root, running.element, surfaceStrip);
 
   function syncRunning() {
