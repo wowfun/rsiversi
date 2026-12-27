@@ -12,6 +12,7 @@ pub async fn verify(client: &ProcessConnection, workspace: &Path) {
     let plan = client
         .prepare(Preparation {
             source_reader: false,
+            extra_workspaces: Vec::new(),
             mode: rsi_sandbox::SandboxMode::WorkspaceWrite,
             pty: false,
             program: program.program,

@@ -55,6 +55,7 @@ async fn prepare(
     client
         .prepare(Preparation {
             source_reader: false,
+            extra_workspaces: Vec::new(),
             program: program.program,
             environment: program.environment,
             arguments: vec![

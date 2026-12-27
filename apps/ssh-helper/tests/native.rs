@@ -155,6 +155,7 @@ async fn verify_killed_request(client: &ProcessConnection, root: &std::path::Pat
     let plan = client
         .prepare(Preparation {
             source_reader: false,
+            extra_workspaces: Vec::new(),
             mode: SandboxMode::WorkspaceWrite,
             pty: false,
             program: program.program,
@@ -235,7 +236,7 @@ async fn verify_execution(client: &ProcessConnection, root: &std::path::Path) {
         "/usr/local/bin:/usr/bin:/bin"
     );
     let path = client.canonicalize(root.to_str().unwrap()).await.unwrap();
-    let plan = client.prepare(Preparation { source_reader: false, mode: SandboxMode::WorkspaceWrite, pty: false, program: program.program, environment: program.environment, cwd: path.clone(), workspace: path, arguments: vec!["--noprofile".into(), "--norc".into(), "-c".into(), "printf target > proof; printf '%s:%s:%s:%s' \"${RSI_SERVICE_SECRET-unset}\" \"${NOTIFY_SOCKET-unset}\" \"${WATCHDOG_USEC-unset}\" \"${DBUS_SESSION_BUS_ADDRESS-unset}\"".into()] }).await.unwrap();
+    let plan = client.prepare(Preparation { source_reader: false, extra_workspaces: Vec::new(), mode: SandboxMode::WorkspaceWrite, pty: false, program: program.program, environment: program.environment, cwd: path.clone(), workspace: path, arguments: vec!["--noprofile".into(), "--norc".into(), "-c".into(), "printf target > proof; printf '%s:%s:%s:%s' \"${RSI_SERVICE_SECRET-unset}\" \"${NOTIFY_SOCKET-unset}\" \"${WATCHDOG_USEC-unset}\" \"${DBUS_SESSION_BUS_ADDRESS-unset}\"".into()] }).await.unwrap();
     let process = bounded(client.spawn(
         plan,
         StartOptions::Batch {
