@@ -362,19 +362,24 @@ export class MuxClient {
     if (this.#reconnectTimer === null) return;
     clearTimeout(this.#reconnectTimer);
     this.#reconnectTimer = null;
+    if (typeof window !== "undefined") window.removeEventListener("online", this.#retry);
   }
+
+  #retry = (online?: Event): void => {
+    this.#cancelRetry();
+    if (this.#closedExplicitly || this.connected) return;
+    if (online) this.#reconnectAttempt = 0;
+    void this.connect().catch(() => {
+      // connect handles failed attempts and sign-in notifications.
+    });
+  };
 
   #scheduleReconnect(): void {
     if (this.#closedExplicitly || this.#reconnectTimer !== null) return;
     const delayMs = 500 * 2 ** Math.min(4, this.#reconnectAttempt);
     this.#reconnectAttempt += 1;
-    this.#reconnectTimer = setTimeout(() => {
-      this.#reconnectTimer = null;
-      if (this.#closedExplicitly || this.connected) return;
-      void this.connect().catch(() => {
-        // `#scheduleReconnect` already queued the next bounded backoff attempt.
-      });
-    }, delayMs);
+    this.#reconnectTimer = setTimeout(this.#retry, delayMs);
+    if (typeof window !== "undefined") window.addEventListener("online", this.#retry);
   }
 
   #bindSocket(ws: WebSocket): void {

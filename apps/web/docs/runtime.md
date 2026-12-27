@@ -148,6 +148,12 @@ identity or epoch negotiation returns 401 the workbench stops automatic
 reconnects and tells the user to save unsent text before reloading.
 A new document can use the new login.
 
+While waiting to reconnect, a browser `online` event starts the pending
+attempt immediately and resets the retry delay. An `offline` report
+cannot determine whether a local Host is reachable. Both automatic and
+manual retries remain available. Connecting or closing the mux cancels
+the pending timer and network listener together.
+
 `/api/v2/mux` carries JSON envelopes as WebSocket Text frames (zero browser
 `TextEncoder`/`TextDecoder` overhead) and raw binary attachments as bounded
 `<= 64 KiB` Binary chunks. Calls and subscriptions receive the attachment

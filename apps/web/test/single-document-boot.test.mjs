@@ -6,6 +6,8 @@ import { MuxClient } from "../src/kernel/mux-client.ts";
 function sockets(t, accept = () => true) {
   const originalWebSocket = globalThis.WebSocket;
   const originalLocation = globalThis.location;
+  const originalWindow = globalThis.window;
+  const network = globalThis.window = new EventTarget();
   const opened = [];
   globalThis.WebSocket = class extends EventTarget {
     static OPEN = 1;
@@ -27,15 +29,17 @@ function sockets(t, accept = () => true) {
     mux.close();
     globalThis.WebSocket = originalWebSocket;
     globalThis.location = originalLocation;
+    if (originalWindow === undefined) delete globalThis.window;
+    else globalThis.window = originalWindow;
   });
-  return {mux, opened};
+  return {mux, opened, network};
 }
 
 async function seeded(t) {
-  const {mux, opened} = sockets(t);
+  const {mux, opened, network} = sockets(t);
   mux.bootstrapIdentity = async () => ({deviceId:"1".repeat(32),hostEpoch:"a".repeat(32)});
   await mux.connect();
-  return {mux, opened};
+  return {mux, opened, network};
 }
 
 test("a delayed socket close and buffered messages cannot reach operations after reconnect", async t => {
@@ -172,6 +176,39 @@ test("end-handler errors reach the sink once, including after a delayed item", a
   }
 });
 
+test("network return wakes one pending retry and cannot reopen a closed mux", async t => {
+  t.mock.timers.enable({apis:["setTimeout"]});
+  const {mux, opened, network} = await seeded(t);
+  const drop = () => {
+    const ws = opened.at(-1);
+    ws.close();
+    ws.dispatchEvent(new Event("close"));
+  };
+  const online = () => network.dispatchEvent(new Event("online"));
+  assert.equal(getEventListeners(network, "online").length, 0);
+  drop();
+  online();
+  await new Promise(setImmediate);
+  assert.equal(opened.length, 2);
+  assert.equal(getEventListeners(network, "online").length, 0);
+  t.mock.timers.tick(1_000);
+  assert.equal(opened.length, 2);
+
+  drop();
+  t.mock.timers.tick(500);
+  await new Promise(setImmediate);
+  assert.equal(opened.length, 3);
+  assert.equal(getEventListeners(network, "online").length, 0);
+
+  drop();
+  mux.close();
+  online();
+  t.mock.timers.tick(30_000);
+  await new Promise(setImmediate);
+  assert.equal(opened.length, 3);
+  assert.equal(getEventListeners(network, "online").length, 0);
+});
+
 test("a reconnect reuses the document device and refreshes only a rejected epoch", async t => {
   const {mux, opened} = sockets(t, () => opened.length !== 3);
   const deviceId = "1".repeat(32);
@@ -197,7 +234,7 @@ test("a reconnect reuses the document device and refreshes only a rejected epoch
 
 test("a replaced cookie cannot rebind the workbench on fallback, epoch refresh or retry", async t => {
   t.mock.timers.enable({apis:["setTimeout"]});
-  const {mux, opened} = sockets(t, () => false);
+  const {mux, opened, network} = sockets(t, () => false);
   const deviceId = "1".repeat(32);
   const hostEpoch = "a".repeat(32);
   mux.seedIdentity({deviceId, hostEpoch});
@@ -211,6 +248,7 @@ test("a replaced cookie cannot rebind the workbench on fallback, epoch refresh o
   await assert.rejects(mux.call("/setup/mutation"), {kind:"unauthorized"});
   await assert.rejects(mux.connect(), /handshake/);
   await assert.rejects(mux.connect(), {kind:"unauthorized"});
+  assert.equal(getEventListeners(network, "online").length, 0);
   t.mock.timers.tick(30_000);
   assert.deepEqual(status, [[false, true]]);
   assert.equal(opened.length, 1);
