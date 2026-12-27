@@ -21,6 +21,7 @@ use rsi_ai_transport::{
 use rsi_credentials_protocol::SecretValue;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Provider plugin for an exact Anthropic deployment.
 pub type AnthropicFactory = Factory<Messages>;
@@ -307,7 +308,7 @@ struct Start {
 }
 #[derive(Deserialize)]
 struct End {
-    stop_reason: String,
+    stop_reason: Option<String>,
 }
 #[derive(Deserialize)]
 struct Usage {
@@ -319,6 +320,40 @@ struct Usage {
     created: Option<u64>,
     #[serde(rename = "cache_read_input_tokens")]
     read: Option<u64>,
+    output_tokens_details: Option<OutputDetails>,
+}
+#[derive(Deserialize)]
+struct OutputDetails {
+    thinking_tokens: Option<u64>,
+}
+
+impl Usage {
+    fn update(&mut self, delta: Self) {
+        self.input = delta.input.or(self.input);
+        self.output = delta.output;
+        self.read = delta.read.or(self.read);
+        self.created = delta.created.or(self.created);
+        if delta
+            .output_tokens_details
+            .as_ref()
+            .is_some_and(|details| details.thinking_tokens.is_some())
+        {
+            self.output_tokens_details = delta.output_tokens_details;
+        }
+    }
+
+    fn finish(self) -> Result<TokenUsage, AiError> {
+        let input = self
+            .input
+            .and_then(|n| n.checked_add(self.read.unwrap_or(0)))
+            .and_then(|n| n.checked_add(self.created.unwrap_or(0)))
+            .ok_or_else(|| protocol("invalid Anthropic usage"))?;
+        let thoughts = self
+            .output_tokens_details
+            .and_then(|details| details.thinking_tokens);
+        TokenUsage::new(input, self.output, self.read, self.created, thoughts)
+            .map_err(|_| protocol("invalid Anthropic usage"))
+    }
 }
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -328,6 +363,11 @@ enum Block {
     },
     Thinking {
         thinking: String,
+        #[serde(default)]
+        signature: String,
+    },
+    RedactedThinking {
+        data: String,
     },
     ToolUse {
         id: String,
@@ -348,42 +388,81 @@ enum Delta {
     Signature { signature: String },
 }
 
-/// Only signed blocks participating in a live tool exchange are sent back.
+struct Thought {
+    // A redacted block has an opaque payload instead of reasoning text.
+    text: Option<String>,
+    signature: String,
+    open: bool,
+}
+
 /// A long, tool-free answer does not require a replay envelope.
 #[derive(Default)]
 struct Thinking {
-    text: String,
     bytes: usize,
-    blocks: Vec<Value>,
+    blocks: BTreeMap<u32, Thought>,
 }
 
 impl Thinking {
-    fn append(&mut self, value: &str) {
-        self.bytes += value.len();
-        if self.bytes <= rsi_ai_protocol::MAX_EXTENSION_BYTES {
-            self.text.push_str(value);
-        }
+    fn start(&mut self, index: u32, text: Option<&str>, signature: String) {
+        self.bytes = self
+            .bytes
+            .saturating_add(text.map_or(0, str::len) + signature.len());
+        let retain = self.bytes <= rsi_ai_protocol::MAX_EXTENSION_BYTES;
+        self.blocks.insert(
+            index,
+            Thought {
+                text: text.map(|s| if retain { s.to_owned() } else { String::new() }),
+                signature: if retain { signature } else { String::new() },
+                open: text.is_some(),
+            },
+        );
     }
 
-    fn sign(&mut self, index: u32, signature: String) {
-        self.bytes += signature.len();
+    fn append(&mut self, index: u32, text: &str, signature: &str) -> Result<(), AiError> {
+        let block = self
+            .blocks
+            .get_mut(&index)
+            .filter(|block| block.open)
+            .ok_or_else(|| protocol("unexpected Anthropic thinking delta"))?;
+        self.bytes = self.bytes.saturating_add(text.len() + signature.len());
         if self.bytes <= rsi_ai_protocol::MAX_EXTENSION_BYTES {
-            let mut signed = json!({"index": index, "block":{"type":"thinking"}});
-            signed["block"]["thinking"] = Value::String(std::mem::take(&mut self.text));
-            signed["block"]["signature"] = Value::String(signature);
-            self.blocks.push(signed);
+            block
+                .text
+                .as_mut()
+                .expect("open thinking block")
+                .push_str(text);
+            block.signature.push_str(signature);
         }
+        Ok(())
     }
 
     fn finish(self, id: Option<&str>) -> Result<Option<ProviderExtension>, AiError> {
         if self.bytes > rsi_ai_protocol::MAX_EXTENSION_BYTES {
             return Err(protocol("oversized Anthropic tool continuation"));
         }
-        if self.blocks.is_empty() {
+        let mut blocks = Vec::with_capacity(self.blocks.len());
+        let mut skipped = 0;
+        for (index, block) in self.blocks {
+            if block.signature.is_empty() {
+                skipped += 1;
+                continue;
+            }
+            let mut item = json!({"index": index - skipped, "block":{}});
+            if let Some(text) = block.text {
+                item["block"]["type"] = json!("thinking");
+                item["block"]["thinking"] = Value::String(text);
+                item["block"]["signature"] = Value::String(block.signature);
+            } else {
+                item["block"]["type"] = json!("redacted_thinking");
+                item["block"]["data"] = Value::String(block.signature);
+            }
+            blocks.push(item);
+        }
+        if blocks.is_empty() {
             return Ok(None);
         }
         let mut value = json!({"id":id});
-        value["blocks"] = Value::Array(self.blocks);
+        value["blocks"] = Value::Array(blocks);
         ProviderExtension::new(THINKING, 1, value)
             .map(Some)
             .map_err(|_| protocol("invalid Anthropic tool continuation"))
@@ -394,7 +473,7 @@ fn messages(mut stream: SseStream) -> LanguageAdapterStream {
     Box::pin(try_stream! {
         let mut start = None;
         let mut end = None;
-        let mut empty_tool = false;
+        let mut empty_tools = BTreeSet::new();
         let mut thinking = Thinking::default();
         let mut first_tool = None;
         while let Some(frame) = stream.next().await {
@@ -407,20 +486,25 @@ fn messages(mut stream: SseStream) -> LanguageAdapterStream {
                 Frame::MessageStart {message} if start.is_none() => start = Some(message.usage),
                 Frame::MessageStart {..} => Err(protocol("duplicate Anthropic start"))?,
                 _ if start.is_none() => Err(protocol("missing Anthropic start"))?,
+                _ if end.is_some() && !matches!(frame, Frame::MessageStop) => Err(protocol("unexpected Anthropic event after stop reason"))?,
                 Frame::ContentBlockStart { index, content_block } => {
                     let (content, initial) = match content_block {
                         Block::Text {text} => (ContentStart::Text, ContentDelta::Text(text)),
-                        Block::Thinking {thinking:text} => {
-                            thinking.text.clear();
-                            thinking.append(&text);
+                        Block::Thinking {thinking:text, signature} => {
+                            thinking.start(index, Some(&text), signature);
                             (ContentStart::Reasoning, ContentDelta::Reasoning(text))
                         },
+                        Block::RedactedThinking {data} => {
+                            if data.is_empty() { Err(protocol("missing Anthropic redacted thinking"))?; }
+                            thinking.start(index, None, data);
+                            (ContentStart::Reasoning, ContentDelta::Reasoning("[Reasoning redacted]".into()))
+                        }
                         Block::ToolUse {id,name,input} => {
                             first_tool.get_or_insert_with(|| id.clone());
                             let args = input.as_object().ok_or_else(|| protocol("invalid tool input"))?;
-                            empty_tool = args.is_empty();
+                            if args.is_empty() { empty_tools.insert(index); }
                             (ContentStart::ToolCall { id, name, kind:ToolCallKind::Function },
-                                ContentDelta::ToolArguments(if empty_tool {String::new()} else {input.to_string()}))
+                                ContentDelta::ToolArguments(if args.is_empty() {String::new()} else {input.to_string()}))
                         }
                     };
                     yield Event::ContentStarted {index, content};
@@ -430,43 +514,41 @@ fn messages(mut stream: SseStream) -> LanguageAdapterStream {
                     let delta = match delta {
                         Delta::Text { text } => ContentDelta::Text(text),
                         Delta::Thinking { thinking:text } => {
-                            thinking.append(&text);
+                            thinking.append(index, &text, "")?;
                             ContentDelta::Reasoning(text)
                         },
                         Delta::InputJson { partial_json } => {
-                            if !partial_json.is_empty() {empty_tool=false;}
+                            if !partial_json.is_empty() { empty_tools.remove(&index); }
                             ContentDelta::ToolArguments(partial_json)
                         }
                         Delta::Signature {signature} => {
-                            thinking.sign(index,signature);
+                            thinking.append(index, "", &signature)?;
                             continue;
                         },
                     };
                     if !delta.parts().1.is_empty() {yield Event::ContentDelta {index,delta};}
                 }
                 Frame::ContentBlockStop {index} => {
-                    if std::mem::take(&mut empty_tool) {
+                    if let Some(block) = thinking.blocks.get_mut(&index) { block.open = false; }
+                    if empty_tools.remove(&index) {
                         yield Event::ContentDelta {index,delta:ContentDelta::ToolArguments("{}".into())};
                     }
                     yield Event::ContentFinished {index};
                 }
                 Frame::MessageDelta { delta, usage } => {
-                    end = Some((match delta.stop_reason.as_str() {
+                    start.as_mut().expect("checked start").update(usage);
+                    let Some(reason) = delta.stop_reason else { continue };
+                    end = Some(match reason.as_str() {
                         "end_turn" | "stop_sequence" => FinishReason::Stop,
                         "max_tokens" | "model_context_window_exceeded" => FinishReason::MaxTokens,
                         "tool_use" => FinishReason::ToolCalls,
                         "refusal" => FinishReason::ContentFilter,
                         _ => Err(protocol("unsupported Anthropic stop reason"))?,
-                    }, usage.output));
+                    });
                 }
                 Frame::MessageStop => {
-                    let (reason, output) = end.ok_or_else(|| protocol("missing Anthropic stop reason"))?;
-                    let counts = start.expect("checked start");
-                    let read = counts.read;
-                    let write = counts.created;
-                    let input = counts.input.and_then(|n| n.checked_add(read.unwrap_or(0)))
-                        .and_then(|n| n.checked_add(write.unwrap_or(0))).ok_or_else(|| protocol("invalid Anthropic usage"))?;
-                    let usage = TokenUsage::new(input, output, read, write, None).map_err(|_| protocol("invalid Anthropic usage"))?;
+                    let reason = end.ok_or_else(|| protocol("missing Anthropic stop reason"))?;
+                    let usage = start.expect("checked start").finish()?;
                     yield Event::Usage {usage};
                     let replay= if reason==FinishReason::ToolCalls {thinking.finish(first_tool.as_deref())?} else {None};
                     yield Event::Finished {reason,replay};

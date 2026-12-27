@@ -3,18 +3,108 @@ use axum::{
     http::{HeaderMap, Uri},
     routing::{get, post},
 };
+use futures_util::{TryStreamExt, stream};
 use rsi_ai_anthropic::{Messages, discover_models};
-use rsi_ai_http_language::Api;
+use rsi_ai_http_language::{Api, Dialect};
 use rsi_ai_protocol::{
-    ContentBlock, ErrorKind, FinishReason, LanguageCallOrigin, LanguageModelLimits,
-    LanguageRequest, Message, MessageContent, TokenUsage, ToolChoice, ToolDefinition,
+    AiError, ContentBlock, ErrorKind, FinishReason, LanguageAssembler, LanguageCallOrigin,
+    LanguageEvent, LanguageModelLimits, LanguageRequest, Message, MessageContent, TokenUsage,
+    ToolChoice, ToolDefinition,
 };
 use rsi_ai_provider::{LanguageAdapter, ModelCatalog};
 use rsi_ai_testkit::{complete_language, language_context};
-use rsi_ai_transport::ReqwestTransport;
+use rsi_ai_transport::{DEFAULT_SSE_FRAME_BYTES, ReqwestTransport, SseTermination, decode_sse};
 use rsi_credentials_protocol::{CredentialSource, ResolvedCredential, SecretValue};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};
+
+async fn decode(frames: Vec<Value>) -> Result<Vec<LanguageEvent>, AiError> {
+    let start =
+        json!({"type":"message_start","message":{"usage":{"input_tokens":2,"output_tokens":0}}});
+    let events = std::iter::once(start)
+        .chain(frames)
+        .chain([json!({"type":"message_stop"})]);
+    let body = stream::iter(events.map(|event| Ok(format!("data: {event}\n\n").into())));
+    let sse = decode_sse(Box::pin(body), SseTermination::Eof, DEFAULT_SSE_FRAME_BYTES);
+    Messages::decode(sse, "test").try_collect().await
+}
+
+#[tokio::test]
+async fn signatures_require_an_open_thinking_block_and_their_aggregate_fits_one_envelope() {
+    let start = json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"start"}});
+    let close = json!({"type":"content_block_stop","index":0});
+    let signature = |index, data: &str| json!({"type":"content_block_delta","index":index,"delta":{"type":"signature_delta","signature":data}});
+    let end = |reason: &str| json!({"type":"message_delta","delta":{"stop_reason":reason},"usage":{"output_tokens":3}});
+    for frames in [
+        vec![signature(0, "private"), end("end_turn")],
+        vec![
+            start.clone(),
+            signature(1, "private"),
+            close.clone(),
+            end("end_turn"),
+        ],
+        vec![
+            start.clone(),
+            close.clone(),
+            signature(0, "private"),
+            end("end_turn"),
+        ],
+        vec![
+            start.clone(),
+            close.clone(),
+            end("end_turn"),
+            end("max_tokens"),
+        ],
+    ] {
+        let error = decode(frames).await.unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Protocol);
+        assert!(!format!("{error:?}").contains("private"));
+    }
+    let chunk = "x".repeat(rsi_ai_protocol::MAX_EXTENSION_BYTES / 2);
+    let mut frames = vec![
+        start,
+        signature(0, &chunk),
+        signature(0, &chunk),
+        close,
+        end("end_turn"),
+    ];
+    assert!(matches!(
+        decode(frames.clone()).await.unwrap().last(),
+        Some(LanguageEvent::Finished { replay: None, .. })
+    ));
+    frames.pop();
+    frames.extend([
+        json!({"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"a","name":"f","input":{}}}),
+        json!({"type":"content_block_stop","index":1}),
+        end("tool_use"),
+    ]);
+    assert_eq!(
+        decode(frames).await.unwrap_err().kind(),
+        ErrorKind::Protocol
+    );
+}
+
+#[tokio::test]
+async fn interleaved_calls_keep_empty_arguments_on_the_matching_block() {
+    let events = decode(vec![
+        json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"a","name":"f","input":{}}}),
+        json!({"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"b","name":"f","input":{}}}),
+        json!({"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"n\":1}"}}),
+        json!({"type":"content_block_stop","index":1}),
+        json!({"type":"content_block_stop","index":0}),
+        json!({"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":3}}),
+    ]).await.unwrap();
+    let mut assembler = LanguageAssembler::new();
+    for event in events {
+        assembler.push(&event).unwrap();
+    }
+    let output = assembler.finish().unwrap();
+    let [ContentBlock::ToolCall(a), ContentBlock::ToolCall(b)] = output.content.as_slice() else {
+        panic!("expected two tool calls")
+    };
+    assert_eq!(a.arguments, "{}");
+    assert_eq!(b.arguments, r#"{"n":1}"#);
+}
 
 fn router() -> Router {
     Router::new()
@@ -40,7 +130,9 @@ fn router() -> Router {
             }
             if body["messages"].as_array().unwrap().len()>1 {
                 assert_eq!(body["messages"][1]["content"][0],json!({"type":"thinking","thinking":"one two","signature":"sig"}));
-                assert_eq!(body["messages"][1]["content"][2]["id"],"t1");
+                assert_eq!(body["messages"][1]["content"][1],json!({"type":"text","text":"hello 世界"}));
+                assert_eq!(body["messages"][1]["content"][2],json!({"type":"redacted_thinking","data":"opaque"}));
+                assert_eq!(body["messages"][1]["content"][3]["id"],"t1");
                 assert_eq!(body["messages"][2]["content"][0]["tool_use_id"],"t1");
                 return r#"data: {"type":"message_start","message":{"usage":{"input_tokens":12,"output_tokens":0}}}
 
@@ -62,11 +154,13 @@ data: {"type":"message_start","message":{"usage":{"input_tokens":3,"cache_read_i
 
 data: {"type":"ping"}
 
-data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"one"}}
+data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"one","signature":"s"}}
 
 data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" two"}}
 
-data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig"}}
+data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"i"}}
+
+data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"g"}}
 
 data: {"type":"content_block_stop","index":0}
 
@@ -76,15 +170,21 @@ data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text
 
 data: {"type":"content_block_stop","index":1}
 
-data: {"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"t1","name":"lookup","input":{}}}
-
-data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"x\":"}}
-
-data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"9}"}}
+data: {"type":"content_block_start","index":2,"content_block":{"type":"redacted_thinking","data":"opaque"}}
 
 data: {"type":"content_block_stop","index":2}
 
-data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":13}}
+data: {"type":"content_block_start","index":3,"content_block":{"type":"tool_use","id":"t1","name":"lookup","input":{}}}
+
+data: {"type":"content_block_delta","index":3,"delta":{"type":"input_json_delta","partial_json":"{\"x\":"}}
+
+data: {"type":"content_block_delta","index":3,"delta":{"type":"input_json_delta","partial_json":"9}"}}
+
+data: {"type":"content_block_stop","index":3}
+
+data: {"type":"message_delta","delta":{"stop_reason":null},"usage":{"input_tokens":4,"output_tokens":7,"cache_read_input_tokens":8}}
+
+data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":13,"output_tokens_details":{"thinking_tokens":3}}}
 
 data: {"type":"message_stop"}
 
@@ -161,9 +261,16 @@ async fn messages_and_catalog_share_root_and_translate_fragmented_tool_input() {
     assert_eq!(output.finish_reason, FinishReason::ToolCalls);
     assert_eq!(
         output.usage,
-        Some(TokenUsage::new(12, 13, Some(7), Some(2), None).unwrap())
+        Some(TokenUsage::new(14, 13, Some(8), Some(2), Some(3)).unwrap())
     );
-    let ContentBlock::ToolCall(call) = &output.content[2] else {
+    assert_eq!(
+        output.content[2],
+        ContentBlock::Reasoning {
+            text: "[Reasoning redacted]".into()
+        }
+    );
+    assert!(!format!("{output:?}").contains("opaque"));
+    let ContentBlock::ToolCall(call) = &output.content[3] else {
         panic!("expected a tool call")
     };
     assert_eq!(call.id, "t1");
