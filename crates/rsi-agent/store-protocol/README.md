@@ -85,6 +85,11 @@ from `session_access` and applies current view policy. An inbox pause has
 no bearing on that decision. `list_history_sources` and
 `history_sources_by_id` project up to 256 immutable `(SessionHeader, durable_fact_seq)`
 pairs per single-snapshot metadata read for bounded history discovery and visibility checks.
+Discovery checks a page against the requested cursor and row limit before
+charging or admitting any result. Entries, including errors, have strictly
+increasing IDs. A successful Header belongs to its entry. The final scanned
+ID covers every entry and advances the cursor even when all inspected rows
+were blank. Only an exhausted page may have no scanned ID.
 Metadata lookups require distinct IDs and a nonempty selection. A window
 selection may be empty or repeat an ID at any cursor.
 The caller transfers the ordered selection to `history_sources_by_id` and

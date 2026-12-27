@@ -1928,14 +1928,49 @@ pub struct StoreHistorySource {
 /// One bounded page of history sources in strictly increasing `SessionId` order.
 #[derive(Clone, Debug)]
 pub struct StoreHistorySourcePage {
-    /// Exclusive lexical cursor supplied by the caller.
-    pub after: Option<SessionId>,
     /// Last live `SessionId` examined within `limit` (including blank sessions), for monotonic cursor advancement.
     pub last_scanned: Option<SessionId>,
     /// Per-identity results in ascending `SessionId` order; non-blank rows only.
     pub entries: Vec<(SessionId, Result<StoreHistorySource>)>,
     /// Whether at least one later live Session existed at read time.
     pub has_more: bool,
+}
+
+impl StoreHistorySourcePage {
+    /// Checks an ordered projection against the requested scan, including skipped blank rows.
+    pub fn validate(&self, after: Option<&SessionId>, limit: usize) -> Result<()> {
+        let Some(last) = self.last_scanned.as_ref() else {
+            if self.has_more || !self.entries.is_empty() {
+                return Err(StoreError::Corrupt(
+                    "history page has no scan cursor".into(),
+                ));
+            }
+            return Ok(());
+        };
+        if self.entries.len() > limit.min(MAXIMUM_SESSIONS_PER_READ)
+            || after.is_some_and(|start| last <= start)
+            || (self.entries.len() == limit && self.entries.last().map(|(id, _)| id) != Some(last))
+        {
+            return Err(StoreError::Corrupt(
+                "history scan exceeds its requested bounds".into(),
+            ));
+        }
+        let mut previous = after;
+        for (id, entry) in &self.entries {
+            if previous.is_some_and(|previous| id <= previous)
+                || id > last
+                || entry
+                    .as_ref()
+                    .is_ok_and(|source| source.header.session_id() != id)
+            {
+                return Err(StoreError::Corrupt(
+                    "history page has unordered or misidentified entries".into(),
+                ));
+            }
+            previous = Some(id);
+        }
+        Ok(())
+    }
 }
 
 /// One bounded lexical page of durable session identities.
@@ -2804,7 +2839,6 @@ pub trait SessionStore: fmt::Debug + Send + Sync + 'static {
             }
         }
         Ok(StoreHistorySourcePage {
-            after: after.cloned(),
             last_scanned,
             entries,
             has_more: page.has_more,
@@ -3382,6 +3416,66 @@ pub fn store_fact_model_coordinate(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn history_scan_advances_across_blanks_and_checks_errors_and_header_identity() {
+        use super::{
+            SessionHeader, SessionId, StoreError, StoreHistorySource, StoreHistorySourcePage,
+        };
+        use rsi_agent_session_protocol::{AgentPresetId, FrozenAgentSettings};
+
+        let [a, b, c, d] = ["a", "b", "c", "d"].map(|id| SessionId::new(id).unwrap());
+        let mut page = StoreHistorySourcePage {
+            last_scanned: None,
+            entries: vec![],
+            has_more: false,
+        };
+        page.validate(Some(&a), 2).unwrap();
+        page.has_more = true;
+        assert!(page.validate(Some(&a), 2).is_err());
+        page.last_scanned = Some(c.clone());
+        page.validate(Some(&a), 2).unwrap();
+        assert!(page.validate(Some(&c), 2).is_err());
+        let header = SessionHeader::new_local(
+            b.clone(),
+            1,
+            "/workspace",
+            AgentPresetId::new("test").unwrap(),
+            FrozenAgentSettings::new(
+                "test",
+                "system",
+                rsi_ai_protocol::ModelRef::new("test", "test").unwrap(),
+                serde_json::from_str(r#""read-only""#).unwrap(),
+                false,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        page.entries.push((
+            b.clone(),
+            Ok(StoreHistorySource {
+                header,
+                durable_fact_seq: 1,
+            }),
+        ));
+        page.validate(Some(&a), 2).unwrap();
+        assert!(page.validate(Some(&a), 1).is_err());
+        assert!(page.validate(Some(&b), 2).is_err());
+        page.entries[0].0 = c.clone();
+        assert!(page.validate(Some(&a), 2).is_err());
+        page.entries[0].0 = b.clone();
+        page.entries
+            .push((d, Err(StoreError::Io("unavailable".into()))));
+        assert!(page.validate(Some(&a), 3).is_err());
+        page.entries[1].0 = b;
+        assert!(page.validate(Some(&a), 3).is_err());
+        page.entries[1].0 = c;
+        page.validate(Some(&a), 2).unwrap();
+        assert!(page.validate(Some(&a), 1).is_err());
+        page.has_more = false;
+        page.last_scanned = None;
+        assert!(page.validate(Some(&a), 2).is_err());
+    }
+
     #[test]
     fn ready_page_must_advance_the_requested_cursor_and_each_returned_row() {
         use super::{StoreReadyMessage, StoreReadyMessagePage};

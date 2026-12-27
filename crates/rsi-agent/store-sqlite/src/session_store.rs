@@ -2103,7 +2103,6 @@ impl SessionStore for SqliteStore {
         rsi_agent_store_protocol::validate_session_read_limit(limit)?;
         if self.inner.connections.get().is_none() {
             return Ok(rsi_agent_store_protocol::StoreHistorySourcePage {
-                after: after.cloned(),
                 last_scanned: None,
                 entries: Vec::new(),
                 has_more: false,
@@ -2155,7 +2154,6 @@ impl SessionStore for SqliteStore {
                 }
             }
             Ok(rsi_agent_store_protocol::StoreHistorySourcePage {
-                after,
                 last_scanned,
                 entries,
                 has_more,
