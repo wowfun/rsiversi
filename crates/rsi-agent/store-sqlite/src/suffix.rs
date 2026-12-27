@@ -1,6 +1,6 @@
 use super::session_index_pages::{PagedIndexCache, visit_fact_metas_backward};
 use super::session_log;
-use super::{MAXIMUM_SESSION_FACT_BYTES, Result, SessionId, SqliteStore, StoreError, sql_error};
+use super::{Result, SessionId, SqliteStore, StoreError, sql_error};
 use rsi_agent_store_protocol::{StoreFactSuffix, validate_suffix_limits};
 use std::ops::ControlFlow;
 
@@ -44,12 +44,7 @@ impl SqliteStore {
                     through_seq,
                     |seq, meta| {
                         let length = meta.logical_bytes();
-                        if length == 0 || length > MAXIMUM_SESSION_FACT_BYTES {
-                            return Err(StoreError::Corrupt(
-                                "Fact exceeds durable byte bound".into(),
-                            ));
-                        }
-                        if length > maximum_bytes - encoded_bytes {
+                        if rsi_counters::observe!(Budgets, length > maximum_bytes - encoded_bytes) {
                             byte_limited = true;
                             return Ok(ControlFlow::Break(()));
                         }

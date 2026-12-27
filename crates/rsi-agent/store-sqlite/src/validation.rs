@@ -517,7 +517,6 @@ fn validate_turn_index(
         .chain(state.index.tail.facts.iter())
     {
         seq += 1;
-        meta.checked_logical_bytes()?;
         if let Some(acc) = meta.acceptance_control_seq()
             && acc > state.control_seq
         {

@@ -692,9 +692,17 @@ and excluded before joining. A requested identity absent from the catalog
 still has a row in the caller's order. Summaries read no Headers. Cuts
 retain the validated Session proofs through the read.
 
+The hot index and its spilled pages admit the first member of each Fact
+tuple as a nonzero length within the protocol ceiling. Appends take that
+length from the admitted Fact. Selection uses these lengths directly.
+The reader still checks the exact body and frame against the committed
+entry before returning a Fact.
+
 Forward Fact windows use indexed logical lengths to select up to 256 coordinates
-within the caller's byte budget. A Fact that exceeds the entire budget is
-reported by sequence and length. Suffix reads walk lengths backward and return
+within the caller's byte budget. A Fact that fits the remaining budget can
+be selected immediately. Otherwise the window stops, except that a Fact
+larger than the entire original budget advances the cursor and is reported
+by sequence and length. Suffix reads walk lengths backward and return
 the admitted contiguous range in ascending order. Both paths select and decode
 in one snapshot, skipping unselected bodies within shared frames. Contiguous
 Fact and control reads stop at the requested row count without opening the

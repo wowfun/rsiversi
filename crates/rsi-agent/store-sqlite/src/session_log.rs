@@ -76,23 +76,32 @@ pub(super) fn model_effect_bit(stage: rsi_agent_session_protocol::LanguageAttemp
 
 /// Compact per-Fact index entry: `(logical_bytes, turn_ord_or_max, acceptance_control_seq)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct FactEntryMeta(pub u32, pub u32, pub u64);
+pub(super) struct FactEntryMeta(
+    #[serde(deserialize_with = "decode_fact_length")] pub u32,
+    pub u32,
+    pub u64,
+);
+
+fn decode_fact_length<'de, D: serde::Deserializer<'de>>(
+    decoder: D,
+) -> std::result::Result<u32, D::Error> {
+    let length = u32::deserialize(decoder)?;
+    if rsi_counters::observe!(
+        Budgets,
+        !(1..=MAXIMUM_SESSION_FACT_BYTES).contains(&(length as usize))
+    ) {
+        return Err(serde::de::Error::custom(
+            "indexed length exceeds the session Fact byte bound",
+        ));
+    }
+    Ok(length)
+}
 
 impl FactEntryMeta {
     pub const NO_TURN: u32 = u32::MAX;
 
     pub const fn logical_bytes(self) -> usize {
         self.0 as usize
-    }
-
-    pub(super) fn checked_logical_bytes(self) -> Result<usize> {
-        let len = self.logical_bytes();
-        if rsi_counters::observe!(Budgets, !(1..=MAXIMUM_SESSION_FACT_BYTES).contains(&len)) {
-            return Err(StoreError::Corrupt(
-                "indexed length exceeds the session Fact byte bound".into(),
-            ));
-        }
-        Ok(len)
     }
 
     pub const fn turn_ord(self) -> Option<usize> {
@@ -548,7 +557,7 @@ fn validate_record_extents(
     let mut minimum = 0_usize;
     let mut maximum = 0_usize;
     for fact in facts {
-        let len = fact.checked_logical_bytes()?;
+        let len = fact.logical_bytes();
         if fact.acceptance_control_seq().is_some() {
             // References replace the claimed content and include two bounded IDs.
             minimum = minimum.saturating_add(br#"{"k":"f","s":1,"ms":1,"d":{}}"#.len() + 1);
@@ -2787,7 +2796,6 @@ pub(super) fn read_facts_admitted_mode(
 
     for &seq in seqs {
         let (meta, source) = cache.locate_fact(connection, session_id, &state.index, seq)?;
-        meta.checked_logical_bytes()?;
         if let Some(acc_seq) = meta.acceptance_control_seq() {
             let (ctrl_meta, ctrl_source) =
                 cache.locate_control(connection, session_id, &state.index, acc_seq)?;
@@ -3930,6 +3938,22 @@ mod frame_tests {
         let ReferencedFact::InputMessageClaimed { turn_id, .. }: ReferencedFact =
             decode_body(escaped.as_bytes()).unwrap();
         assert_eq!(turn_id.as_str(), "t:1");
+    }
+
+    #[test]
+    fn fact_tuple_admits_only_bounded_nonzero_logical_lengths() {
+        for length in [1, MAXIMUM_SESSION_FACT_BYTES] {
+            let raw = format!("[{length},3,17]");
+            let meta = serde_json::from_str::<FactEntryMeta>(&raw).unwrap();
+            assert_eq!(meta.logical_bytes(), length);
+            assert_eq!(meta.turn_ord(), Some(3));
+            assert_eq!(meta.acceptance_control_seq(), Some(17));
+            assert_eq!(serde_json::to_string(&meta).unwrap(), raw);
+        }
+        for length in [0, MAXIMUM_SESSION_FACT_BYTES + 1] {
+            let raw = format!("[{length},3,17]");
+            assert!(serde_json::from_str::<FactEntryMeta>(&raw).is_err());
+        }
     }
 
     #[test]

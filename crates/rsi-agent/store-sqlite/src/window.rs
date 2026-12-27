@@ -1,8 +1,6 @@
 use super::session_index_pages::{PagedIndexCache, visit_fact_metas_forward};
 use super::session_log;
-use super::{
-    Connection, MAXIMUM_SESSION_FACT_BYTES, Result, SessionId, SqliteStore, StoreError, sql_error,
-};
+use super::{Connection, Result, SessionId, SqliteStore, StoreError, sql_error};
 use rsi_agent_store_protocol::{
     StoreFactOmission, StoreFactWindow, StoreHistoryWindow, validate_history_window_limits,
     validate_window_limits,
@@ -74,26 +72,17 @@ fn fact_window_in_tx(
                 let length = meta.logical_bytes();
                 if rsi_counters::observe!(
                     Budgets,
-                    length == 0 || length > MAXIMUM_SESSION_FACT_BYTES
+                    length <= request.available_bytes - window.encoded_bytes
                 ) {
-                    return Err(StoreError::Corrupt(
-                        "Fact exceeds durable byte bound".into(),
-                    ));
-                }
-                if rsi_counters::observe!(Budgets, length > request.original_bytes) {
+                    window.encoded_bytes += length;
+                    admitted.push(seq);
+                } else if rsi_counters::observe!(Budgets, length > request.original_bytes) {
                     window.omitted.push(StoreFactOmission {
                         seq,
                         encoded_bytes: length,
                     });
                 } else {
-                    if rsi_counters::observe!(
-                        Budgets,
-                        length > request.available_bytes - window.encoded_bytes
-                    ) {
-                        return Ok(ControlFlow::Break(()));
-                    }
-                    window.encoded_bytes += length;
-                    admitted.push(seq);
+                    return Ok(ControlFlow::Break(()));
                 }
                 window.through_seq = seq;
                 Ok(ControlFlow::Continue(()))
