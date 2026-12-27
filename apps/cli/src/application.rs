@@ -481,7 +481,7 @@ fn resolve_browser_opener() -> Option<tokio::process::Command> {
     Some(Command::new("xdg-open"))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod opener_tests {
     use super::find_in_path_env;
     use std::ffi::OsString;
@@ -536,7 +536,6 @@ test "$2" = 'http://127.0.0.1/#rsi-launch=fixture&test'
             .unwrap();
     }
 
-    #[cfg(unix)]
     #[test]
     fn find_in_path_skips_empty_entries_and_non_executable_files() {
         use std::os::unix::fs::PermissionsExt as _;
