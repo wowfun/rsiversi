@@ -60,7 +60,7 @@ pub fn encode_index_json(val: &serde_json::Value) -> Vec<u8> {
         return Vec::new();
     }
     let raw = serde_json::to_vec(val).unwrap();
-    let raw_len = raw.len() as u32;
+    let raw_len = u32::try_from(raw.len()).unwrap();
     let compressed = compress_frame(&raw);
     let mut blob = Vec::with_capacity(4 + compressed.len());
     blob.extend_from_slice(&raw_len.to_le_bytes());
@@ -83,7 +83,7 @@ fn pack_log_blob(tail: Option<&[u8]>, index_blob: &[u8]) -> Vec<u8> {
         return Vec::new();
     }
     let mut out = Vec::with_capacity(4 + tail.len() + index_blob.len());
-    out.extend_from_slice(&(tail.len() as u32).to_le_bytes());
+    out.extend_from_slice(&u32::try_from(tail.len()).unwrap().to_le_bytes());
     out.extend_from_slice(tail);
     out.extend_from_slice(index_blob);
     out
@@ -142,8 +142,8 @@ fn parse_raw_chunk(
         .flatten()
         .map(|meta| {
             (
-                meta[0].as_u64().unwrap() as u32,
-                meta[1].as_u64().unwrap() as u32,
+                u32::try_from(meta[0].as_u64().unwrap()).unwrap(),
+                u32::try_from(meta[1].as_u64().unwrap()).unwrap(),
                 meta[2].as_u64().unwrap(),
             )
         });
@@ -173,37 +173,23 @@ pub fn load_raw_records(
     let mut controls = Vec::new();
     if let Some(segs) = idx.get("segments").and_then(serde_json::Value::as_array) {
         for seg in segs {
-            let offset = seg["byte_offset"].as_u64().unwrap() as usize;
-            let len = seg["byte_len"].as_u64().unwrap() as usize;
-            let raw_len = seg["raw_len"].as_u64().unwrap() as usize;
+            let offset = usize::try_from(seg["byte_offset"].as_u64().unwrap()).unwrap();
+            let len = usize::try_from(seg["byte_len"].as_u64().unwrap()).unwrap();
+            let raw_len = usize::try_from(seg["raw_len"].as_u64().unwrap()).unwrap();
             let raw = decompress_frame(&log_data[offset..offset + len], raw_len);
             parse_raw_chunk(&raw, seg, &mut facts, &mut controls);
         }
     }
     if let Some(tail_bytes) = tail_frame {
         let tail = &idx["tail"];
-        let raw_len = tail["raw_len"].as_u64().unwrap() as usize;
+        let raw_len = usize::try_from(tail["raw_len"].as_u64().unwrap()).unwrap();
         let raw = decompress_frame(tail_bytes, raw_len);
         parse_raw_chunk(&raw, tail, &mut facts, &mut controls);
     }
     (facts, controls)
 }
 
-pub fn rewrite_raw_records(
-    root: &Path,
-    db: &Connection,
-    session_id: &str,
-    sync_index: bool,
-    facts: Vec<RawFactRow>,
-    controls: Vec<RawControlRow>,
-) {
-    let header_json: String = db
-        .query_row(
-            "SELECT header_json FROM sessions WHERE session_id = ?1",
-            [session_id],
-            |row| row.get(0),
-        )
-        .unwrap();
+fn write_log(root: &Path, session_id: &str, empty: bool, out_bytes: &[u8]) -> i64 {
     let (shard_dir, digest) = session_shard_dir(root, session_id);
     if !shard_dir.exists() {
         #[cfg(windows)]
@@ -230,48 +216,9 @@ pub fn rewrite_raw_records(
         }
     }
     let log_path = shard_dir.join(format!("{digest}.log.zst"));
-    let mut header_raw = Vec::with_capacity(1 + header_json.len());
-    header_raw.extend_from_slice(header_json.as_bytes());
-    header_raw.push(b'\n');
-    let mut out_bytes = compress_frame(&header_raw);
-
-    let first_ctrl_seq = controls.first().map_or(1, |c| c.seq);
-    let after_last_fact_seq = facts.last().map_or(1, |f| f.seq.saturating_add(1));
-    let mut segments = Vec::new();
-    for fact in &facts {
-        let raw = raw_line(fact.seq, None, &fact.json);
-        let compressed = compress_frame(&raw);
-        let byte_offset = out_bytes.len() as u64;
-        let byte_len = compressed.len() as u32;
-        out_bytes.extend_from_slice(&compressed);
-        segments.push(serde_json::json!({
-            "byte_offset": byte_offset,
-            "byte_len": byte_len,
-            "raw_len": raw.len() as u32,
-            "first_fact_seq": fact.seq,
-            "facts": [[fact.logical_bytes, fact.turn_ord, fact.acceptance]],
-            "first_control_seq": first_ctrl_seq,
-        }));
-    }
-    for ctrl in &controls {
-        let raw = raw_line(ctrl.seq, Some(ctrl.fact_seq), &ctrl.json);
-        let compressed = compress_frame(&raw);
-        let byte_offset = out_bytes.len() as u64;
-        let byte_len = compressed.len() as u32;
-        out_bytes.extend_from_slice(&compressed);
-        segments.push(serde_json::json!({
-            "byte_offset": byte_offset,
-            "byte_len": byte_len,
-            "raw_len": raw.len() as u32,
-            "first_fact_seq": after_last_fact_seq,
-            "first_control_seq": ctrl.seq,
-            "controls": [[ctrl.fact_seq, ctrl.encoded_bytes]],
-        }));
-    }
-
-    let log_bytes = if segments.is_empty() {
+    if empty {
         let _ = std::fs::remove_file(&log_path);
-        0_u64
+        0
     } else {
         #[cfg(windows)]
         {
@@ -281,21 +228,75 @@ pub fn rewrite_raw_records(
             let _ = dir.remove_child(rel);
             let mut file =
                 rsi_files_native_fs::create_relative_private_file_no_follow(&dir, rel).unwrap();
-            file.write_all(&out_bytes).unwrap();
+            file.write_all(out_bytes).unwrap();
             file.sync_data().unwrap();
         }
         #[cfg(not(windows))]
         {
-            std::fs::write(&log_path, &out_bytes).unwrap();
+            std::fs::write(&log_path, out_bytes).unwrap();
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt as _;
                 let _ = std::fs::set_permissions(&log_path, std::fs::Permissions::from_mode(0o600));
             }
         }
-        out_bytes.len() as u64
-    };
+        i64::try_from(out_bytes.len()).unwrap()
+    }
+}
 
+pub fn rewrite_raw_records(
+    root: &Path,
+    db: &Connection,
+    session_id: &str,
+    sync_index: bool,
+    facts: Vec<RawFactRow>,
+    controls: Vec<RawControlRow>,
+) {
+    let header_json: String = db
+        .query_row(
+            "SELECT header_json FROM sessions WHERE session_id = ?1",
+            [session_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let mut header_raw = Vec::with_capacity(1 + header_json.len());
+    header_raw.extend_from_slice(header_json.as_bytes());
+    header_raw.push(b'\n');
+    let mut out_bytes = compress_frame(&header_raw);
+
+    let first_ctrl_seq = controls.first().map_or(1, |c| c.seq);
+    let after_last_fact_seq = facts.last().map_or(1, |f| f.seq.saturating_add(1));
+    let mut segments = Vec::with_capacity(facts.len() + controls.len());
+    for fact in facts {
+        let raw = raw_line(fact.seq, None, &fact.json);
+        let compressed = compress_frame(&raw);
+        let byte_offset = out_bytes.len() as u64;
+        out_bytes.extend_from_slice(&compressed);
+        segments.push(serde_json::json!({
+            "byte_offset": byte_offset,
+            "byte_len": compressed.len(),
+            "raw_len": raw.len(),
+            "first_fact_seq": fact.seq,
+            "facts": [[fact.logical_bytes, fact.turn_ord, fact.acceptance]],
+            "first_control_seq": first_ctrl_seq,
+        }));
+    }
+    for ctrl in controls {
+        let raw = raw_line(ctrl.seq, Some(ctrl.fact_seq), &ctrl.json);
+        let compressed = compress_frame(&raw);
+        let byte_offset = out_bytes.len() as u64;
+        out_bytes.extend_from_slice(&compressed);
+        segments.push(serde_json::json!({
+            "byte_offset": byte_offset,
+            "byte_len": compressed.len(),
+            "raw_len": raw.len(),
+            "first_fact_seq": after_last_fact_seq,
+            "first_control_seq": ctrl.seq,
+            "controls": [[ctrl.fact_seq, ctrl.encoded_bytes]],
+        }));
+    }
+
+    let log_bytes = write_log(root, session_id, segments.is_empty(), &out_bytes);
     let mut idx = read_index_json(db, session_id);
     let obj = idx.as_object_mut().unwrap();
     obj.remove("tail");
@@ -309,7 +310,7 @@ pub fn rewrite_raw_records(
     let blob = pack_log_blob(None, &encode_index_json(&idx));
     db.execute(
         "UPDATE sessions SET meta_json = CASE WHEN ?1 = 0 THEN json_remove(meta_json, '$.lb') ELSE json_set(meta_json, '$.lb', ?1) END, log_blob = ?2 WHERE session_id = ?3",
-        params![log_bytes as i64, blob, session_id],
+        params![log_bytes, blob, session_id],
     )
     .unwrap();
     if db.is_autocommit() {

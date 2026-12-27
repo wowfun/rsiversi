@@ -559,32 +559,30 @@ async fn large_domain_command_round_trips_states_and_receipt() {
     );
 }
 
-#[tokio::test]
-async fn imported_prefix_reopens_without_open_turns_and_joins_selected_fork_intervals() {
-    use rsi_agent_store_protocol::{AppendBatch, AtomicAgentCommit, AtomicSessionAppend};
-    use std::sync::Arc;
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("archive");
-    let store = SqliteStore::open(&root).unwrap();
-    let id = header().session_id().clone();
-    let exchange = |n, asked_at_ms| {
-        Arc::new(
-            SessionFact::new(
-                n,
-                n + 3,
-                SessionFactBody::ImportedExchange {
-                    title: (n == 1).then(|| "例".repeat(25)),
-                    question: "old".into(),
-                    asked_at_ms,
-                    reply: ImportedReply::Answer {
-                        text: "answer".into(),
-                        reasoning: None,
-                    },
+fn exchange(n: u64, asked_at_ms: u64) -> std::sync::Arc<SessionFact> {
+    std::sync::Arc::new(
+        SessionFact::new(
+            n,
+            n + 3,
+            SessionFactBody::ImportedExchange {
+                title: (n == 1).then(|| "例".repeat(25)),
+                question: "old".into(),
+                asked_at_ms,
+                reply: ImportedReply::Answer {
+                    text: "answer".into(),
+                    reasoning: None,
                 },
-            )
-            .unwrap(),
+            },
         )
-    };
+        .unwrap(),
+    )
+}
+
+fn imported_commit(
+    facts: Vec<std::sync::Arc<SessionFact>>,
+) -> rsi_agent_store_protocol::AtomicAgentCommit {
+    use rsi_agent_store_protocol::{AtomicAgentCommit, AtomicSessionAppend};
+    let header = header();
     let generation = DomainStateCommit::new(
         None,
         DomainMutationSource::Generation {
@@ -594,10 +592,10 @@ async fn imported_prefix_reopens_without_open_turns_and_joins_selected_fork_inte
         vec![],
     )
     .unwrap();
-    let commit = |facts| AtomicAgentCommit {
+    AtomicAgentCommit {
         sessions: vec![AtomicSessionAppend {
-            session_id: id.clone(),
-            header: Some(header()),
+            session_id: header.session_id().clone(),
+            header: Some(header),
             expected_fact_seq: 0,
             expected_control_seq: 0,
             facts,
@@ -605,26 +603,38 @@ async fn imported_prefix_reopens_without_open_turns_and_joins_selected_fork_inte
                 AgentControlRecord::new(
                     1,
                     1,
-                    AgentControlRecordBody::DomainStateCommitted {
-                        commit: generation.clone(),
-                    },
+                    AgentControlRecordBody::DomainStateCommitted { commit: generation },
                 )
                 .unwrap(),
             ],
         }],
         required_active_activations: vec![],
         quiescent_descendants_of: None,
-    };
+    }
+}
+
+#[tokio::test]
+async fn imported_prefix_reopens_without_open_turns_and_joins_selected_fork_intervals() {
+    use rsi_agent_store_protocol::AppendBatch;
+    use std::sync::Arc;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("archive");
+    let store = SqliteStore::open(&root).unwrap();
+    let id = header().session_id().clone();
     assert!(
         store
-            .commit_agent(commit(vec![exchange(1, 1), exchange(2, 3)]))
+            .commit_agent(imported_commit(vec![exchange(1, 1), exchange(2, 3)]))
             .await
             .is_err()
     );
     let live = Arc::new(SessionFact::new(3, 6, accepted().into_body()).unwrap());
     assert!(
         store
-            .commit_agent(commit(vec![exchange(1, 1), exchange(2, 4), live.clone()]))
+            .commit_agent(imported_commit(vec![
+                exchange(1, 1),
+                exchange(2, 4),
+                live.clone()
+            ]))
             .await
             .is_err()
     );
@@ -633,7 +643,7 @@ async fn imported_prefix_reopens_without_open_turns_and_joins_selected_fork_inte
         Err(StoreError::NotFound(_))
     ));
     store
-        .commit_agent(commit(vec![exchange(1, 1), exchange(2, 4)]))
+        .commit_agent(imported_commit(vec![exchange(1, 1), exchange(2, 4)]))
         .await
         .unwrap();
     drop(store);

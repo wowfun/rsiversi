@@ -261,10 +261,8 @@ async fn cold_catalog_summaries_need_one_reader_without_canonical_history_proofs
 static ACTIVITY_MEASUREMENT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static ACTIVITY_STATEMENTS: AtomicU64 = AtomicU64::new(0);
 
-fn count_activity_statements(event: TraceEvent<'_>) {
-    if let TraceEvent::Profile(_, _) = event {
-        ACTIVITY_STATEMENTS.fetch_add(1, Ordering::Relaxed);
-    }
+fn count_activity_statements(_: TraceEvent<'_>) {
+    ACTIVITY_STATEMENTS.fetch_add(1, Ordering::Relaxed);
 }
 
 #[tokio::test]

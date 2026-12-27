@@ -190,8 +190,7 @@ async fn cold_terminal_index_validation_rejects_missing_and_mismatched_metadata(
                     let mut c1: serde_json::Value =
                         serde_json::from_str(&raw_controls[0].json).unwrap();
                     c1["turn_id"] = serde_json::json!("wrong-turn");
-                    raw_controls[0].json = serde_json::to_string(&c1).unwrap();
-                    raw_controls[0].encoded_bytes = raw_controls[0].json.len() as u32;
+                    raw_controls[0].replace_json(serde_json::to_string(&c1).unwrap());
                     log_tamper::rewrite_raw_records(
                         root.path(),
                         &connection,
@@ -207,8 +206,7 @@ async fn cold_terminal_index_validation_rejects_missing_and_mismatched_metadata(
                     let mut c1: serde_json::Value =
                         serde_json::from_str(&raw_controls[0].json).unwrap();
                     c1["terminal_fact_seq"] = serde_json::json!(1);
-                    raw_controls[0].json = serde_json::to_string(&c1).unwrap();
-                    raw_controls[0].encoded_bytes = raw_controls[0].json.len() as u32;
+                    raw_controls[0].replace_json(serde_json::to_string(&c1).unwrap());
                     log_tamper::rewrite_raw_records(
                         root.path(),
                         &connection,
@@ -625,6 +623,7 @@ async fn durable_agent_tree_accepts_exactly_its_declared_node_bound() {
 
 #[tokio::test]
 async fn ready_membership_implies_next_turn_and_rejects_a_nonwaking_pending_message() {
+    use rsi_agent_session_protocol::{ActivationId, ActivationOutcome, MessageDelivery};
     let root = tempfile::tempdir().unwrap();
     let store = SqliteStore::open(root.path()).unwrap();
     let session = SessionId::new("ready-target-schema").unwrap();
@@ -636,14 +635,9 @@ async fn ready_membership_implies_next_turn_and_rejects_a_nonwaking_pending_mess
             message: AgentMessage {
                 message_id: message.clone(),
                 source: AgentMessageSource::Completion {
-                    outcome: rsi_agent_session_protocol::ActivationOutcome::Completed {
-                        result: None,
-                    },
+                    outcome: ActivationOutcome::Completed { result: None },
                     child_session_id: SessionId::new("ready-target-source").unwrap(),
-                    activation_id: rsi_agent_session_protocol::ActivationId::new(
-                        "ready-target-activation",
-                    )
-                    .unwrap(),
+                    activation_id: ActivationId::new("ready-target-activation").unwrap(),
                 },
                 content: vec![AgentMessageContent::Text {
                     text: "done".into(),
@@ -651,7 +645,7 @@ async fn ready_membership_implies_next_turn_and_rejects_a_nonwaking_pending_mess
                 options: MessageOptions::default(),
             },
             root_session_id: session.clone(),
-            delivery: rsi_agent_session_protocol::MessageDelivery::NextStep,
+            delivery: MessageDelivery::NextStep,
             bound_turn_id: None,
             target: MessageTarget::NextStep,
             wake_required: false,
@@ -689,14 +683,8 @@ async fn ready_membership_implies_next_turn_and_rejects_a_nonwaking_pending_mess
             "pm payload.{redundant} duplicates the resolved route"
         );
     }
-    assert!(
-        store
-            .list_ready_messages(&session, None, 1)
-            .await
-            .unwrap()
-            .messages
-            .is_empty()
-    );
+    let ready = store.list_ready_messages(&session, None, 1).await.unwrap();
+    assert!(ready.messages.is_empty());
     assert_eq!(
         connection
             .query_row(
@@ -2046,8 +2034,7 @@ async fn verification_derives_activation_lineage_from_the_immutable_header() {
     let connection = Connection::open(database).unwrap();
     let (raw_facts, mut raw_controls) =
         log_tamper::load_raw_records(root.path(), &connection, "lineage-root");
-    raw_controls[0].json = serde_json::to_string(&corrupted).unwrap();
-    raw_controls[0].encoded_bytes = raw_controls[0].json.len() as u32;
+    raw_controls[0].replace_json(serde_json::to_string(&corrupted).unwrap());
     log_tamper::rewrite_raw_records(
         root.path(),
         &connection,
@@ -2716,8 +2703,7 @@ async fn activity_metadata_avoids_corrupt_history_and_offline_audit_detects_proj
     let connection = Connection::open(&database).unwrap();
     let (mut raw_facts, raw_controls) =
         log_tamper::load_raw_records(root.path(), &connection, "activity-a");
-    raw_facts[0].json = "\"not a Fact\"".into();
-    raw_facts[0].logical_bytes = raw_facts[0].json.len() as u32;
+    raw_facts[0].replace_json("\"not a Fact\"".into());
     log_tamper::rewrite_raw_records(
         root.path(),
         &connection,

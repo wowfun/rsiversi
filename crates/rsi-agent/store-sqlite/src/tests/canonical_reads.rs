@@ -63,23 +63,27 @@ async fn history_pages_read_the_header_only_when_requested() {
     assert_eq!(HEADER_QUERIES.load(Ordering::Relaxed), 0);
 }
 
+fn count_select(event: &TraceEvent<'_>, pattern: &str, counter: &AtomicUsize) {
+    if let TraceEvent::Stmt(_, sql) = event
+        && sql.trim_start().starts_with("SELECT")
+        && sql.contains(pattern)
+    {
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 #[tokio::test]
 async fn ordinary_appends_read_the_session_head_once() {
     static READS: AtomicUsize = AtomicUsize::new(0);
-    fn trace(event: TraceEvent<'_>) {
-        if let TraceEvent::Stmt(_, sql) = event
-            && sql.trim_start().starts_with("SELECT")
-            && sql.contains("FROM sessions")
-        {
-            READS.fetch_add(1, Ordering::Relaxed);
-        }
-    }
     let root = private_tempdir();
     let store = SqliteStore::initialize(root.path()).unwrap();
     store
         .with_writer(|db| {
-            db.trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(trace))
-                .map_err(sql_error)
+            db.trace_v2(
+                TraceEventCodes::SQLITE_TRACE_STMT,
+                Some(|event: TraceEvent<'_>| count_select(&event, "FROM sessions", &READS)),
+            )
+            .map_err(sql_error)
         })
         .await
         .unwrap();
@@ -100,21 +104,16 @@ async fn ordinary_appends_read_the_session_head_once() {
 #[tokio::test]
 async fn both_writers_resolve_events_in_the_open_turn_index() {
     static OPEN_QUERIES: AtomicUsize = AtomicUsize::new(0);
-    fn trace(event: TraceEvent<'_>) {
-        if let TraceEvent::Stmt(_, sql) = event
-            && sql.trim_start().starts_with("SELECT")
-            && sql.contains("'ot:'")
-        {
-            OPEN_QUERIES.fetch_add(1, Ordering::Relaxed);
-        }
-    }
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
     let id = seed_session(&store, "indexed-events").await;
     store
         .with_writer(|db| {
-            db.trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(trace))
-                .map_err(sql_error)
+            db.trace_v2(
+                TraceEventCodes::SQLITE_TRACE_STMT,
+                Some(|event: TraceEvent<'_>| count_select(&event, "'ot:'", &OPEN_QUERIES)),
+            )
+            .map_err(sql_error)
         })
         .await
         .unwrap();
@@ -368,12 +367,10 @@ async fn canonical_pages_decode_only_selected_history() {
         let (mut facts, mut controls) = load_raw_records(root, db, id);
         let mut f2: serde_json::Value = serde_json::from_str(&facts[1].json).unwrap();
         f2["timestamp_ms"] = serde_json::json!("broken");
-        facts[1].json = serde_json::to_string(&f2).unwrap();
-        facts[1].logical_bytes = facts[1].json.len() as u32;
+        facts[1].replace_json(serde_json::to_string(&f2).unwrap());
         let mut c3: serde_json::Value = serde_json::from_str(&controls[2].json).unwrap();
         c3["timestamp_ms"] = serde_json::json!("broken");
-        controls[2].json = serde_json::to_string(&c3).unwrap();
-        controls[2].encoded_bytes = controls[2].json.len() as u32;
+        controls[2].replace_json(serde_json::to_string(&c3).unwrap());
         rewrite_raw_records(root, db, id, true, facts, controls);
     })
     .await;

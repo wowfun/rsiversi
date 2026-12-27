@@ -65,7 +65,7 @@ pub(super) fn load_raw_records(
         Vec::new()
     };
     for seg in &state.index.segments {
-        let start = seg.byte_offset as usize;
+        let start = usize::try_from(seg.byte_offset).unwrap();
         let end = start + seg.byte_len as usize;
         let raw = decompress_frame(&log_data[start..end], seg.raw_len as usize).unwrap();
         read_rows(
@@ -105,41 +105,40 @@ pub(super) fn rewrite_raw_records(
     let (shard_dir, digest) = session_shard_dir(root, session_id);
     crate::filesystem::prepare_owned_directory(&shard_dir, "Session shard directory").unwrap();
     let log_path = shard_dir.join(format!("{digest}.log.zst"));
-    let mut out_bytes = Vec::new();
-    let frame0 = compress_frame(&read_header_frame(connection, session_id).unwrap()).unwrap();
-    out_bytes.extend_from_slice(&frame0);
+    let mut out_bytes =
+        compress_frame(&read_header_frame(connection, session_id).unwrap()).unwrap();
 
     let first_ctrl_seq = controls.first().map_or(1, |c| c.seq);
     let after_last_fact_seq = facts.last().map_or(1, |f| f.seq.saturating_add(1));
-    let mut segments = Vec::new();
-    for fact in &facts {
+    let mut segments = Vec::with_capacity(facts.len() + controls.len());
+    for fact in facts {
         let meta = FactEntryMeta(fact.logical_bytes, fact.turn_ord, fact.acceptance);
         let raw = raw_line(fact.seq, None, &fact.json);
         let compressed = compress_frame(&raw).unwrap();
         let byte_offset = out_bytes.len() as u64;
-        let byte_len = compressed.len() as u32;
+        let byte_len = u32::try_from(compressed.len()).unwrap();
         out_bytes.extend_from_slice(&compressed);
         segments.push(LogSegmentMeta {
             byte_offset,
             byte_len,
-            raw_len: raw.len() as u32,
+            raw_len: u32::try_from(raw.len()).unwrap(),
             first_fact_seq: fact.seq,
             facts: vec![meta],
             first_control_seq: first_ctrl_seq,
             controls: Vec::new(),
         });
     }
-    for ctrl in &controls {
+    for ctrl in controls {
         let meta = ControlEntryMeta(ctrl.fact_seq, ctrl.encoded_bytes);
         let raw = raw_line(ctrl.seq, Some(ctrl.fact_seq), &ctrl.json);
         let compressed = compress_frame(&raw).unwrap();
         let byte_offset = out_bytes.len() as u64;
-        let byte_len = compressed.len() as u32;
+        let byte_len = u32::try_from(compressed.len()).unwrap();
         out_bytes.extend_from_slice(&compressed);
         segments.push(LogSegmentMeta {
             byte_offset,
             byte_len,
-            raw_len: raw.len() as u32,
+            raw_len: u32::try_from(raw.len()).unwrap(),
             first_fact_seq: after_last_fact_seq,
             facts: Vec::new(),
             first_control_seq: ctrl.seq,
@@ -222,7 +221,7 @@ pub(super) fn append_raw_control(
     if let Some(session_log::TailFrame::Stored(tail)) = state.tail_frame.take() {
         file.seek(SeekFrom::Start(state.meta.lb)).unwrap();
         file.write_all(&tail).unwrap();
-        let byte_len = tail.len() as u32;
+        let byte_len = u32::try_from(tail.len()).unwrap();
         let tail_meta = std::mem::take(&mut state.index.tail);
         state.index.segments.push(LogSegmentMeta {
             byte_offset: state.meta.lb,
@@ -235,14 +234,14 @@ pub(super) fn append_raw_control(
         });
         state.meta.lb += u64::from(byte_len);
     }
-    let meta = ControlEntryMeta(fact_seq, json.len() as u32);
+    let meta = ControlEntryMeta(fact_seq, u32::try_from(json.len()).unwrap());
     let raw = raw_line(seq, Some(fact_seq), json);
     let compressed = compress_frame(&raw).unwrap();
     file.seek(SeekFrom::Start(state.meta.lb)).unwrap();
     file.write_all(&compressed).unwrap();
     file.sync_data().unwrap();
     let byte_offset = state.meta.lb;
-    let byte_len = compressed.len() as u32;
+    let byte_len = u32::try_from(compressed.len()).unwrap();
     state.meta.lb += u64::from(byte_len);
     let next_fact_seq = state
         .index
@@ -254,7 +253,7 @@ pub(super) fn append_raw_control(
     state.index.segments.push(LogSegmentMeta {
         byte_offset,
         byte_len,
-        raw_len: raw.len() as u32,
+        raw_len: u32::try_from(raw.len()).unwrap(),
         first_fact_seq: next_fact_seq,
         facts: Vec::new(),
         first_control_seq: seq,

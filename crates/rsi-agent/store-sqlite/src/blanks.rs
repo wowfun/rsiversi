@@ -934,6 +934,165 @@ mod tests {
         }
     }
 
+    async fn check_blank_views(
+        reopened: &SqliteStore,
+        first: &SessionHeader,
+        second: &SessionHeader,
+    ) {
+        let id1 = first.session_id();
+        let id2 = second.session_id();
+        let s1 = reopened.session_summary(id1).await.unwrap();
+        assert!(s1.is_blank());
+        assert_eq!(s1.header, *first);
+        assert!(matches!(
+            reopened.header(id1).await,
+            Err(StoreError::NotFound(_))
+        ));
+
+        let activity = reopened
+            .list_session_activity(&ExecutionLocations::all(), ActivityScope::All, None, 10)
+            .await
+            .unwrap();
+        assert_eq!(activity.sessions.len(), 2);
+        assert_eq!(activity.sessions[0].session_id, *id2);
+        assert_eq!(activity.sessions[1].session_id, *id1);
+
+        let recent = reopened
+            .list_recent_sessions(&ExecutionLocations::all(), None, 10, None)
+            .await
+            .unwrap();
+        assert_eq!(recent.sessions.len(), 2);
+        assert_eq!(recent.sessions[0].header, *second);
+        assert_eq!(recent.sessions[1].header, *first);
+
+        let listed = reopened.list_sessions(None, 10).await.unwrap();
+        let ids = [id1.clone(), id2.clone()];
+        assert_eq!(listed.sessions, ids);
+
+        let access = reopened.session_access(&ids).await.unwrap();
+        assert!(access.iter().all(Result::is_ok));
+
+        let cuts = reopened.session_activity_cuts(&ids).await.unwrap();
+        assert_eq!(cuts[0].as_ref().unwrap().durable_fact_seq, 0);
+        assert_eq!(cuts[1].as_ref().unwrap().durable_fact_seq, 0);
+
+        let page = reopened.read_facts(id1, 0, 10, 64 * 1024).await.unwrap();
+        assert!(page.facts.is_empty());
+        assert_eq!(page.durable_seq, 0);
+    }
+
+    async fn check_blank_without_catalog_reader(reopened: &SqliteStore, header: &SessionHeader) {
+        let id = header.session_id();
+        // The compact Session has no dependency on the readers serving the catalog.
+        let readers = reopened
+            .inner
+            .reader_admission
+            .acquire_many(2)
+            .await
+            .unwrap();
+        let reads = async {
+            let one = std::slice::from_ref(id);
+            assert!(
+                reopened.session_access(one).await.unwrap()[0]
+                    .as_ref()
+                    .unwrap()
+                    .before_first_turn
+            );
+            assert!(reopened.session_activity_summaries(one).await.unwrap()[0].is_some());
+            assert_eq!(
+                reopened.session_activity_cuts(one).await.unwrap()[0]
+                    .as_ref()
+                    .unwrap()
+                    .durable_fact_seq,
+                0
+            );
+            assert_eq!(
+                reopened
+                    .read_history_fact_windows(vec![(id.clone(), 0)], 1, 4096)
+                    .await
+                    .unwrap()[0]
+                    .as_ref()
+                    .unwrap()
+                    .durable_seq,
+                0
+            );
+            assert_eq!(reopened.session_summary(id).await.unwrap().header, *header);
+            assert!(matches!(
+                reopened.header(id).await,
+                Err(StoreError::NotFound(_))
+            ));
+            assert_eq!(reopened.inspect_session(id).await.unwrap().header, *header);
+            assert_eq!(
+                reopened.read_watermarks(id).await.unwrap().durable_fact_seq,
+                0
+            );
+            assert!(
+                reopened
+                    .read_facts(id, 0, 1, 4096)
+                    .await
+                    .unwrap()
+                    .facts
+                    .is_empty()
+            );
+            assert!(matches!(
+                reopened.read_controls(id, 1, 1, 4096).await,
+                Err(StoreError::Invalid(_))
+            ));
+            assert_eq!(reopened.queue_mutation_count(id).await.unwrap(), 0);
+            assert!(
+                reopened
+                    .list_agent_children(id, None, 1)
+                    .await
+                    .unwrap()
+                    .children
+                    .is_empty()
+            );
+        };
+        assert!(
+            std::pin::pin!(reads)
+                .as_mut()
+                .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+                .is_ready()
+        );
+        drop(readers);
+    }
+
+    async fn check_mixed_reads(reopened: &SqliteStore, promoted: &SessionId, blank: &SessionId) {
+        assert_eq!(
+            reopened
+                .read_watermarks(promoted)
+                .await
+                .unwrap()
+                .durable_fact_seq,
+            1
+        );
+        let unknown = SessionId::new("no-such-blank").unwrap();
+        let mixed = [blank.clone(), promoted.clone(), unknown.clone()];
+        let summaries = reopened.session_activity_summaries(&mixed).await.unwrap();
+        assert_eq!(summaries[0].as_ref().unwrap().session_id, *blank);
+        assert_eq!(summaries[1].as_ref().unwrap().session_id, *promoted);
+        assert!(summaries[2].is_none());
+        let access = reopened.session_access(&mixed).await.unwrap();
+        assert!(access[0].as_ref().unwrap().before_first_turn);
+        assert!(!access[1].as_ref().unwrap().before_first_turn);
+        assert!(matches!(access[2], Err(StoreError::NotFound(_))));
+        let cuts = reopened.session_activity_cuts(&mixed).await.unwrap();
+        assert_eq!(cuts[0].as_ref().unwrap().durable_fact_seq, 0);
+        assert_eq!(cuts[1].as_ref().unwrap().durable_fact_seq, 1);
+        assert!(matches!(cuts[2], Err(StoreError::NotFound(_))));
+        let windows = reopened
+            .read_history_fact_windows(mixed.into_iter().map(|id| (id, 0)).collect(), 1, 4096)
+            .await
+            .unwrap();
+        assert_eq!(windows[0].as_ref().unwrap().durable_seq, 0);
+        assert_eq!(windows[1].as_ref().unwrap().durable_seq, 1);
+        assert!(matches!(windows[2], Err(StoreError::NotFound(_))));
+        assert!(matches!(
+            reopened.read_watermarks(&unknown).await,
+            Err(StoreError::NotFound(_))
+        ));
+    }
+
     #[tokio::test]
     async fn deferred_blanks_avoid_sqlite_creation_under_110b_delta_and_survive_reopen() {
         let root = private_tempdir();
@@ -993,86 +1152,24 @@ mod tests {
                 .unwrap();
         assert!(!root.path().join("sessions.sqlite3").exists());
 
-        let s1 = reopened.session_summary(&id1).await.unwrap();
-        assert!(s1.is_blank());
-        assert_eq!(s1.header, h1_preset2);
-        assert!(matches!(
-            reopened.header(&id1).await,
-            Err(StoreError::NotFound(_))
-        ));
-
-        let activity = reopened
-            .list_session_activity(&ExecutionLocations::all(), ActivityScope::All, None, 10)
-            .await
-            .unwrap();
-        assert_eq!(activity.sessions.len(), 2);
-        assert_eq!(activity.sessions[0].session_id, id2);
-        assert_eq!(activity.sessions[1].session_id, id1);
-
-        let recent = reopened
-            .list_recent_sessions(&ExecutionLocations::all(), None, 10, None)
-            .await
-            .unwrap();
-        assert_eq!(recent.sessions.len(), 2);
-        assert_eq!(recent.sessions[0].header, h2);
-        assert_eq!(recent.sessions[1].header, h1_preset2);
-
-        let listed = reopened.list_sessions(None, 10).await.unwrap();
-        assert_eq!(listed.sessions, vec![id1.clone(), id2.clone()]);
-
-        let access = reopened
-            .session_access(&[id1.clone(), id2.clone()])
-            .await
-            .unwrap();
-        assert!(access.iter().all(Result::is_ok));
-
-        let cuts = reopened
-            .session_activity_cuts(&[id1.clone(), id2.clone()])
-            .await
-            .unwrap();
-        assert_eq!(cuts[0].as_ref().unwrap().durable_fact_seq, 0);
-        assert_eq!(cuts[1].as_ref().unwrap().durable_fact_seq, 0);
-
-        let page = reopened.read_facts(&id1, 0, 10, 64 * 1024).await.unwrap();
-        assert!(page.facts.is_empty());
-        assert_eq!(page.durable_seq, 0);
+        check_blank_views(&reopened, &h1_preset2, &h2).await;
         let _lease = reopened.prepare_session(&id1).await.unwrap();
         assert!(!root.path().join("sessions.sqlite3").exists());
 
-        // Header fence rejects missing or stale header without corrupting blank state.
-        assert!(
-            reopened
-                .append(AppendBatch {
-                    session_id: id1.clone(),
-                    expected_seq: 0,
-                    header: None,
-                    facts: vec![Arc::new(test_fact(1))],
-                })
-                .await
-                .is_err()
-        );
-        assert!(
-            reopened
-                .append(AppendBatch {
-                    session_id: id1.clone(),
-                    expected_seq: 0,
-                    header: Some(h1.clone()),
-                    facts: vec![Arc::new(test_fact(1))],
-                })
-                .await
-                .is_err()
-        );
-
+        let append = |header| AppendBatch {
+            session_id: id1.clone(),
+            expected_seq: 0,
+            header,
+            facts: vec![Arc::new(test_fact(1))],
+        };
+        for header in [None, Some(h1)] {
+            assert!(reopened.append(append(header)).await.is_err());
+        }
         let before_promotion = reopened.history_write_epoch().unwrap();
         // Matching header atomically promotes blank 1 to SQLite and prunes its stub,
         // while blank 2 remains in the blank unit.
         reopened
-            .append(AppendBatch {
-                session_id: id1.clone(),
-                expected_seq: 0,
-                header: Some(h1_preset2.clone()),
-                facts: vec![Arc::new(test_fact(1))],
-            })
+            .append(append(Some(h1_preset2.clone())))
             .await
             .unwrap();
         let after_promotion = reopened.history_write_epoch().unwrap();
@@ -1083,115 +1180,8 @@ mod tests {
         assert!(reopened.inner.blanks.get(&id1).is_none());
         assert!(reopened.inner.blanks.get(&id2).is_some());
 
-        // The compact Session has no dependency on the readers serving the catalog.
-        let readers = reopened
-            .inner
-            .reader_admission
-            .acquire_many(2)
-            .await
-            .unwrap();
-        let reads = async {
-            let one = std::slice::from_ref(&id2);
-            assert!(
-                reopened.session_access(one).await.unwrap()[0]
-                    .as_ref()
-                    .unwrap()
-                    .before_first_turn
-            );
-            assert!(reopened.session_activity_summaries(one).await.unwrap()[0].is_some());
-            assert_eq!(
-                reopened.session_activity_cuts(one).await.unwrap()[0]
-                    .as_ref()
-                    .unwrap()
-                    .durable_fact_seq,
-                0
-            );
-            assert_eq!(
-                reopened
-                    .read_history_fact_windows(vec![(id2.clone(), 0)], 1, 4096)
-                    .await
-                    .unwrap()[0]
-                    .as_ref()
-                    .unwrap()
-                    .durable_seq,
-                0
-            );
-            assert_eq!(reopened.session_summary(&id2).await.unwrap().header, h2);
-            assert!(matches!(
-                reopened.header(&id2).await,
-                Err(StoreError::NotFound(_))
-            ));
-            assert_eq!(reopened.inspect_session(&id2).await.unwrap().header, h2);
-            assert_eq!(
-                reopened
-                    .read_watermarks(&id2)
-                    .await
-                    .unwrap()
-                    .durable_fact_seq,
-                0
-            );
-            assert!(
-                reopened
-                    .read_facts(&id2, 0, 1, 4096)
-                    .await
-                    .unwrap()
-                    .facts
-                    .is_empty()
-            );
-            assert!(matches!(
-                reopened.read_controls(&id2, 1, 1, 4096).await,
-                Err(StoreError::Invalid(_))
-            ));
-            assert_eq!(reopened.queue_mutation_count(&id2).await.unwrap(), 0);
-            assert!(
-                reopened
-                    .list_agent_children(&id2, None, 1)
-                    .await
-                    .unwrap()
-                    .children
-                    .is_empty()
-            );
-        };
-        assert!(
-            std::pin::pin!(reads)
-                .as_mut()
-                .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
-                .is_ready()
-        );
-        drop(readers);
-        assert_eq!(
-            reopened
-                .read_watermarks(&id1)
-                .await
-                .unwrap()
-                .durable_fact_seq,
-            1
-        );
-        let unknown = SessionId::new("no-such-blank").unwrap();
-        let mixed = [id2.clone(), id1.clone(), unknown.clone()];
-        let summaries = reopened.session_activity_summaries(&mixed).await.unwrap();
-        assert_eq!(summaries[0].as_ref().unwrap().session_id, id2);
-        assert_eq!(summaries[1].as_ref().unwrap().session_id, id1);
-        assert!(summaries[2].is_none());
-        let access = reopened.session_access(&mixed).await.unwrap();
-        assert!(access[0].as_ref().unwrap().before_first_turn);
-        assert!(!access[1].as_ref().unwrap().before_first_turn);
-        assert!(matches!(access[2], Err(StoreError::NotFound(_))));
-        let cuts = reopened.session_activity_cuts(&mixed).await.unwrap();
-        assert_eq!(cuts[0].as_ref().unwrap().durable_fact_seq, 0);
-        assert_eq!(cuts[1].as_ref().unwrap().durable_fact_seq, 1);
-        assert!(matches!(cuts[2], Err(StoreError::NotFound(_))));
-        let windows = reopened
-            .read_history_fact_windows(mixed.into_iter().map(|id| (id, 0)).collect(), 1, 4096)
-            .await
-            .unwrap();
-        assert_eq!(windows[0].as_ref().unwrap().durable_seq, 0);
-        assert_eq!(windows[1].as_ref().unwrap().durable_seq, 1);
-        assert!(matches!(windows[2], Err(StoreError::NotFound(_))));
-        assert!(matches!(
-            reopened.read_watermarks(&unknown).await,
-            Err(StoreError::NotFound(_))
-        ));
+        check_blank_without_catalog_reader(&reopened, &h2).await;
+        check_mixed_reads(&reopened, &id1, &id2).await;
         assert!(
             !records
                 .lock()
@@ -1207,7 +1197,7 @@ mod tests {
 
         // Mixed listing merges SQLite (id1) and blank unit (id2) cleanly.
         let mixed = reopened.list_sessions(None, 10).await.unwrap();
-        assert_eq!(mixed.sessions, vec![id1.clone(), id2.clone()]);
+        assert_eq!(mixed.sessions, vec![id1, id2]);
     }
 
     #[tokio::test]
@@ -1287,34 +1277,7 @@ mod tests {
         assert!(members.iter().map(|m| &m.session).eq(&ids));
     }
 
-    #[tokio::test]
-    async fn blank_parent_promotes_for_plugin_child_and_purge_and_crash_recovery_prefers_sqlite() {
-        let root = private_tempdir();
-        let (_, records) = MemoryBlankUnit::new();
-        let store =
-            SqliteStore::open_with_blanks(root.path(), MemoryBlankUnit::open_from(records.clone()))
-                .unwrap();
-
-        let parent = test_header("blank-parent");
-        let to_purge = test_header("blank-purge");
-        store.save_blank(parent.clone(), None).await.unwrap();
-        store.save_blank(to_purge.clone(), None).await.unwrap();
-        assert!(!root.path().join("sessions.sqlite3").exists());
-
-        // Preview purge works before SQLite is created!
-        let purge_req = PurgeRequest {
-            operation_id: MaintenanceOperationId::new("op-purge-blank").unwrap(),
-            targets: vec![PurgeTarget {
-                session_id: to_purge.session_id().clone(),
-                header_sha256: to_purge.fingerprint().to_owned(),
-                fact_seq: 0,
-                control_seq: 0,
-            }],
-        };
-        let preview = store.preview_purge(&purge_req).await.unwrap();
-        assert!(preview.blockers.is_empty());
-        assert!(!root.path().join("sessions.sqlite3").exists());
-
+    async fn check_child_promotes_parent(store: &SqliteStore, parent: &SessionHeader) {
         // Saving a plugin child promotes its blank parent atomically.
         let child = parent
             .plugin_child(
@@ -1367,7 +1330,37 @@ mod tests {
             .unwrap();
         assert_eq!(tree.descendants.len(), 1);
         assert_eq!(tree.descendants[0].status.session_id, *child.session_id());
+    }
 
+    #[tokio::test]
+    async fn blank_parent_promotes_for_plugin_child_and_purge_and_crash_recovery_prefers_sqlite() {
+        let root = private_tempdir();
+        let (_, records) = MemoryBlankUnit::new();
+        let store =
+            SqliteStore::open_with_blanks(root.path(), MemoryBlankUnit::open_from(records.clone()))
+                .unwrap();
+
+        let parent = test_header("blank-parent");
+        let to_purge = test_header("blank-purge");
+        store.save_blank(parent.clone(), None).await.unwrap();
+        store.save_blank(to_purge.clone(), None).await.unwrap();
+        assert!(!root.path().join("sessions.sqlite3").exists());
+
+        // Preview purge works before SQLite is created!
+        let purge_req = PurgeRequest {
+            operation_id: MaintenanceOperationId::new("op-purge-blank").unwrap(),
+            targets: vec![PurgeTarget {
+                session_id: to_purge.session_id().clone(),
+                header_sha256: to_purge.fingerprint().to_owned(),
+                fact_seq: 0,
+                control_seq: 0,
+            }],
+        };
+        let preview = store.preview_purge(&purge_req).await.unwrap();
+        assert!(preview.blockers.is_empty());
+        assert!(!root.path().join("sessions.sqlite3").exists());
+
+        check_child_promotes_parent(&store, &parent).await;
         // Begin & complete purge of the second blank session.
         let started = store.begin_purge(purge_req).await.unwrap().unwrap();
         assert!(!started.complete);
@@ -1392,14 +1385,12 @@ mod tests {
                 Address::record(TABLE_TEMPLATES, "stale000").unwrap(),
                 stale_tpl,
             );
-            guard.insert(
-                Address::record(TABLE_BLANKS, parent.session_id().as_str()).unwrap(),
-                EncodedValue::encode(&BlankStub(parent.created_at_ms(), "stale000")).unwrap(),
-            );
-            guard.insert(
-                Address::record(TABLE_BLANKS, to_purge.session_id().as_str()).unwrap(),
-                EncodedValue::encode(&BlankStub(to_purge.created_at_ms(), "stale000")).unwrap(),
-            );
+            for header in [&parent, &to_purge] {
+                guard.insert(
+                    Address::record(TABLE_BLANKS, header.session_id().as_str()).unwrap(),
+                    EncodedValue::encode(&BlankStub(header.created_at_ms(), "stale000")).unwrap(),
+                );
+            }
         }
         drop(store);
 

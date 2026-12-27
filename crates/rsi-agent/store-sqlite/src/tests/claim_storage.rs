@@ -211,6 +211,10 @@ async fn check_reads(store: &SqliteStore, id: &SessionId, expected: &[SessionFac
         store.read_fact_suffix(id, 64, maximum).await.unwrap().facts,
         expected
     );
+    check_read_limits(store, id, expected).await;
+}
+
+async fn check_read_limits(store: &SqliteStore, id: &SessionId, expected: &[SessionFact]) {
     let bound = expected[2].encoded_len();
     // The second source's first Fact fits a fresh batch, but not this batch's remainder.
     let projections = store
@@ -279,7 +283,7 @@ async fn sparse_fact_selection_respects_the_physical_frame_order() {
             &db,
             id,
             state,
-            &mut Default::default(),
+            &mut crate::session_index_pages::PagedIndexCache::default(),
             &[1, 3],
         )
     };
@@ -316,7 +320,7 @@ async fn queued_claims_store_one_body_and_preserve_every_logical_reader() {
         assert_eq!(facts[2].acceptance, 1);
         assert_eq!(facts[2].logical_bytes as usize, expected[2].encoded_len());
         let length = controls[0].encoded_bytes as usize;
-        let canonical = controls[0].json.clone();
+        let canonical = controls[0].json.as_str();
         assert_eq!(canonical.matches("ONE_COPY_BODY:").count(), 1);
         let total_copies: usize = facts
             .iter()
@@ -335,7 +339,7 @@ async fn queued_claims_store_one_body_and_preserve_every_logical_reader() {
             )
             .unwrap();
         assert!(
-            (sqlite_bytes as usize) < length / 2,
+            usize::try_from(sqlite_bytes).unwrap() < length / 2,
             "compressed stream + index must stay compact: {sqlite_bytes} vs {length}"
         );
         let page = store
@@ -567,8 +571,7 @@ async fn normalized_claim_rejects_broken_references_and_false_byte_projections()
             _ => {
                 let mut c1: serde_json::Value = serde_json::from_str(&controls[0].json).unwrap();
                 c1["wake_required"] = serde_json::json!(false);
-                controls[0].json = serde_json::to_string(&c1).unwrap();
-                controls[0].encoded_bytes = controls[0].json.len() as u32;
+                controls[0].replace_json(serde_json::to_string(&c1).unwrap());
                 rewrite_raw_records(root.path(), &db, id, true, facts, controls);
             }
         }

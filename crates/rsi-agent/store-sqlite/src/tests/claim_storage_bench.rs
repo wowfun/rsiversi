@@ -25,8 +25,7 @@ async fn compare_referenced_and_inline_claim_storage() {
             let (mut raw_facts, raw_controls) = load_raw_records(root.path(), &db, &id);
             let encoded = serde_json::to_string(&expected[2]).unwrap();
             raw_facts[2].acceptance = 0;
-            raw_facts[2].logical_bytes = encoded.len() as u32;
-            raw_facts[2].json = encoded;
+            raw_facts[2].replace_json(encoded);
             rewrite_raw_records(root.path(), &db, &id, true, raw_facts, raw_controls);
         }
         SqliteStore::verify(root.path()).unwrap();

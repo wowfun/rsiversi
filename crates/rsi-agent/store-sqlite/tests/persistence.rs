@@ -450,57 +450,28 @@ async fn idle_plugin_child_reopens_in_its_parent_tree_and_rejects_stale_creation
     );
 }
 
-#[tokio::test]
-async fn compressed_model_events_reopen_and_reject_wrong_coordinates_or_damaged_frames() {
-    let root = tempfile::tempdir().unwrap();
-    let path = root.path().join("frames");
-    let store = SqliteStore::open(&path).unwrap();
-    execution::capture(&store, &path).await;
-    drop(store);
-    let db = Connection::open(path.join("sessions.sqlite3")).unwrap();
-    let id = header("model-tools").session_id().clone();
-    let (raw_facts, raw_controls) = log_tamper::load_raw_records(&path, &db, id.as_str());
-    let intent_row = raw_facts
-        .iter()
-        .find(|f| {
-            f.json.contains("\"type\":\"model_intent\"") && (256..=1023).contains(&f.logical_bytes)
-        })
-        .unwrap();
-    let intent_seq = intent_row.seq;
-    let intent_bytes = intent_row.logical_bytes as usize;
-    let settled_pos = raw_facts
-        .iter()
-        .position(|f| f.json.contains("\"type\":\"model_attempt_settled\""))
-        .unwrap();
-    let seq = raw_facts[settled_pos].seq;
-    let logical = raw_facts[settled_pos].logical_bytes as usize;
-    let log_file_len = std::fs::metadata(log_tamper::session_log_path(&path, id.as_str()))
+fn corrupt_model_frame(path: &Path, db: &Connection, id: &SessionId, seq: u64) {
+    let log_path = log_tamper::session_log_path(path, id.as_str());
+    let mut log_bytes = std::fs::read(&log_path).unwrap();
+    let idx = log_tamper::read_index_json(db, id.as_str());
+    let seg = idx["segments"]
+        .as_array()
         .unwrap()
-        .len() as usize;
-    assert!(logical > log_file_len);
-    let after = seq - 1;
-    let store = SqliteStore::open(&path).unwrap();
-    let intent = store
-        .read_facts(&id, intent_seq - 1, 1, intent_bytes)
-        .await
+        .iter()
+        .find(|s| s["first_fact_seq"].as_u64() == Some(seq))
         .unwrap();
-    assert!(matches!(
-        intent.facts[0].body(),
-        SessionFactBody::ModelIntent { .. }
-    ));
-    assert!(matches!(
-        store.read_facts(&id, after, 1, log_file_len).await,
-        Err(StoreError::ReadRequiresCapacity { minimum_bytes }) if minimum_bytes == logical
-    ));
-    let page = store.read_facts(&id, after, 1, logical).await.unwrap();
-    assert_eq!(page.facts[0].encoded_len(), logical);
-    assert!(matches!(
-        page.facts[0].body(),
-        SessionFactBody::ModelAttemptSettled { .. }
-    ));
+    let flip_at = usize::try_from(
+        seg["byte_offset"].as_u64().unwrap() + seg["byte_len"].as_u64().unwrap() - 1,
+    )
+    .unwrap();
+    log_bytes[flip_at] ^= 1;
+    std::fs::write(&log_path, &log_bytes).unwrap();
+}
+
+async fn assert_conversation_stages(store: &SqliteStore, id: &SessionId) {
     let window = store
         .read_conversation_facts_before(
-            &id,
+            id,
             0,
             128,
             rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES,
@@ -529,7 +500,68 @@ async fn compressed_model_events_reopen_and_reject_wrong_coordinates_or_damaged_
             .map(|id| [(id, "intent"), (id, "start"), (id, "settle")])
             .as_flattened()
     );
+}
+
+#[tokio::test]
+async fn compressed_model_events_reopen_and_reject_wrong_coordinates_or_damaged_frames() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("frames");
+    let store = SqliteStore::open(&path).unwrap();
+    execution::capture(&store, &path).await;
     drop(store);
+    let db = Connection::open(path.join("sessions.sqlite3")).unwrap();
+    let id = header("model-tools").session_id().clone();
+    let (raw_facts, raw_controls) = log_tamper::load_raw_records(&path, &db, id.as_str());
+    let intent_row = raw_facts
+        .iter()
+        .find(|f| {
+            f.json.contains("\"type\":\"model_intent\"") && (256..=1023).contains(&f.logical_bytes)
+        })
+        .unwrap();
+    let intent_seq = intent_row.seq;
+    let intent_bytes = intent_row.logical_bytes as usize;
+    let settled_pos = raw_facts
+        .iter()
+        .position(|f| f.json.contains("\"type\":\"model_attempt_settled\""))
+        .unwrap();
+    let seq = raw_facts[settled_pos].seq;
+    let logical = raw_facts[settled_pos].logical_bytes as usize;
+    let log_file_len = std::fs::metadata(log_tamper::session_log_path(&path, id.as_str()))
+        .unwrap()
+        .len()
+        .try_into()
+        .unwrap();
+    assert!(logical > log_file_len);
+    let after = seq - 1;
+    let store = SqliteStore::open(&path).unwrap();
+    let intent = store
+        .read_facts(&id, intent_seq - 1, 1, intent_bytes)
+        .await
+        .unwrap();
+    assert!(matches!(
+        intent.facts[0].body(),
+        SessionFactBody::ModelIntent { .. }
+    ));
+    assert!(matches!(
+        store.read_facts(&id, after, 1, log_file_len).await,
+        Err(StoreError::ReadRequiresCapacity { minimum_bytes }) if minimum_bytes == logical
+    ));
+    let page = store.read_facts(&id, after, 1, logical).await.unwrap();
+    assert_eq!(page.facts[0].encoded_len(), logical);
+    assert!(matches!(
+        page.facts[0].body(),
+        SessionFactBody::ModelAttemptSettled { .. }
+    ));
+    assert_conversation_stages(&store, &id).await;
+    drop(store);
+
+    let assert_corrupt = || async {
+        let store = SqliteStore::open(&path).unwrap();
+        assert!(matches!(
+            store.read_facts(&id, after, 1, logical).await,
+            Err(StoreError::Corrupt(_))
+        ));
+    };
 
     // A well-framed, re-compressed record can still assign arguments to a closed text block.
     let mut invalid_run = raw_facts.clone();
@@ -548,12 +580,7 @@ async fn compressed_model_events_reopen_and_reject_wrong_coordinates_or_damaged_
         invalid_run,
         raw_controls.clone(),
     );
-    let store = SqliteStore::open(&path).unwrap();
-    assert!(matches!(
-        store.read_facts(&id, after, 1, logical).await,
-        Err(StoreError::Corrupt(_))
-    ));
-    drop(store);
+    assert_corrupt().await;
 
     let mut damaged_facts = raw_facts.clone();
     let mut settled_val: serde_json::Value =
@@ -568,32 +595,11 @@ async fn compressed_model_events_reopen_and_reject_wrong_coordinates_or_damaged_
         damaged_facts,
         raw_controls.clone(),
     );
-    let store = SqliteStore::open(&path).unwrap();
-    assert!(matches!(
-        store.read_facts(&id, after, 1, logical).await,
-        Err(StoreError::Corrupt(_))
-    ));
-    drop(store);
+    assert_corrupt().await;
 
     log_tamper::rewrite_raw_records(&path, &db, id.as_str(), true, raw_facts, raw_controls);
-    let log_path = log_tamper::session_log_path(&path, id.as_str());
-    let mut log_bytes = std::fs::read(&log_path).unwrap();
-    let idx = log_tamper::read_index_json(&db, id.as_str());
-    let seg = idx["segments"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["first_fact_seq"].as_u64() == Some(seq))
-        .unwrap();
-    let flip_at =
-        (seg["byte_offset"].as_u64().unwrap() + seg["byte_len"].as_u64().unwrap() - 1) as usize;
-    log_bytes[flip_at] ^= 1;
-    std::fs::write(&log_path, &log_bytes).unwrap();
-    let store = SqliteStore::open(&path).unwrap();
-    assert!(matches!(
-        store.read_facts(&id, after, 1, logical).await,
-        Err(StoreError::Corrupt(_))
-    ));
+    corrupt_model_frame(&path, &db, &id, seq);
+    assert_corrupt().await;
 }
 
 #[tokio::test]
@@ -862,7 +868,7 @@ async fn retained_writer_corpus() {
                         let caught_up = cpage
                             .records
                             .last()
-                            .map_or(true, |r| r.seq() == cpage.durable_seq);
+                            .is_none_or(|r| r.seq() == cpage.durable_seq);
                         for ctrl in &cpage.records {
                             let val = serde_json::to_value(ctrl).unwrap();
                             assert!(control_validator.is_valid(&val));
