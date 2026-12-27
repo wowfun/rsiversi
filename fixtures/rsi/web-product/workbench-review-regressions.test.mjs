@@ -20123,7 +20123,13 @@ async function checkWorkspaceSchedule(context, origin, locale) {
       const call=mux.call.bind(mux);
       const source=[...env.streams.values()].find(s=>s.path.endsWith("/schedule/observe/1/stream"));
       let task;
-      window.refreshWorkspaceTask=running=>source.handlers.onItem([{...structuredClone(task),running}]);
+      let created=0;
+      window.refreshWorkspaceTask=(running,consumed=false)=>{
+        const item=structuredClone(task);
+        item.running=running;
+        item.reminder.consumed=consumed;
+        source.handlers.onItem([item]);
+      };
       const due_ms=Date.parse("2030-06-18T10:00:00Z");
       const delivery={message_id:"first",target_session_id:"sess_b",occurrence_ms:due_ms-120000,delivered_ms:due_ms-120000,available_ms:due_ms-60000};
       window.atRunBoundary=offset=>{Date.now=()=>delivery.available_ms+offset;};
@@ -20144,8 +20150,9 @@ async function checkWorkspaceSchedule(context, origin, locale) {
           });
         }
         if(request.action==="create"){
+          const recurrence=request.rule.kind==="at_local"?{kind:"once"}:request.rule;
           task={workspace_id:request.workspace_id,target:request.target,revision:1,pending:false,running:false,
-            reminder:{id:"task-1",title:request.title,prompt:request.prompt,active:true,consumed:false,due_ms,recurrence:request.rule}};
+            reminder:{id:"task-"+(++created),title:request.title,prompt:request.prompt,active:true,consumed:false,due_ms,recurrence}};
         }else{
           if(request.revision!==task.revision) throw new Error("Stale workspace edit");
           if(request.action==="edit"){
@@ -20155,8 +20162,8 @@ async function checkWorkspaceSchedule(context, origin, locale) {
             task={...task,revision:task.revision+1,reused_session_id:"sess_b",last_delivery:delivery};
           }else task=undefined;
         }
-        source.handlers.onItem(task?[task]:[]);
-        return {id:"task-1",revision:task?.revision,deleted:task?0:1};
+        if(!window.deferWorkspaceCatalog) source.handlers.onItem(task?[task]:[]);
+        return {id:task?.reminder.id??request.id,revision:task?.revision,deleted:task?0:1};
       };
     });
     await action("reminder-options").click();
@@ -20270,6 +20277,25 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     assert.deepEqual(changes[2],changes[3]);
     assert.equal(changes[1].patch.rule.day,27);
     assert.equal(changes[2].patch.rule.kind,"rrule");
+    await page.evaluate(()=>{window.deferWorkspaceCatalog=true;});
+    for(const id of ["task-2","task-3"]) {
+      await action("reminder-options").click();
+      await action("manual-reminder").click();
+      await field("title").fill(id);
+      await field("task").fill("Review the release");
+      await action("save-reminder").click();
+      if(id==="task-2") {
+        await page.evaluate(()=>{
+          const stream=[...window.__E2E__.streams.values()].find(s=>s.path.endsWith("/scheduled-tasks-observe/6/stream"));
+          stream.handlers.onItem({kind:"complete",pages:1});
+        });
+        assert(await field("title").isDisabled(),"a saved task stays visible while its Workspace catalog catches up");
+      } else await other.click();
+      await page.evaluate(ended=>window.refreshWorkspaceTask(false,ended),id==="task-2");
+      const saved=page.locator('[data-task-id="'+id+'"] button');
+      assert.equal(await (id==="task-2"?saved:other).getAttribute("aria-current"),"true");
+      assert(await page.locator("#rsi-selected-reminder").evaluate(el=>el===document.activeElement));
+    }
   } finally {
     await page.close();
   }

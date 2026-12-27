@@ -354,10 +354,10 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
         id=receipt.id;
       }
     } catch(error) {
+      submitted.saving=false;
       if(!uncertainCommandOutcome(error)) submitted.retry=undefined;
       submitted.failure=error instanceof Error?error.message:String(error);
     }
-    submitted.saving=false;
     source.settled(submitted,id);
   };
   reveal();

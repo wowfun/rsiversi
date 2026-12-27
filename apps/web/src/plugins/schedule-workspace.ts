@@ -304,14 +304,18 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
         if(saved) drafts.delete(key);
         if(key!==(creating?"new":selected?.key)) return;
         if(creating && saved) {
-          const filtered=filter!=="active" || !!search.value;
-          filter="active";
+          const target=id?"all":"active";
+          const filtered=filter!==target || !!search.value;
+          filter=target;
           search.value="";
           const view=id ? rows.get(rowKey(id)) : undefined;
-          select(view ?? null);
-          if(id && !view) reveal={id};
+          if(id && !view) {
+            reveal={id};
+            name.textContent=draft.values.title || draft.values.task;
+            feedback.textContent=t("schedule.loading");
+          } else select(view ?? null);
           if(filtered) renderList();
-          (selected?name:search).focus();
+          (selected||creating?name:search).focus();
         } else {
           mountEditor();
           syncActions();
@@ -322,7 +326,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     editorHost.replaceChildren(editor.form);
   }
   function startEditor() {
-    if(creating){editor?.focus();return;}
+    if(creating && !reveal){editor?.focus();return;}
     select(null);
     creating=true;
     detail.hidden=false;
@@ -369,6 +373,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     return parts.join(" · ");
   }
   function select(view: Row | null) {
+    reveal=undefined;
     if (view === selected && !creating) return;
     selected?.row.removeAttribute("aria-current");
     selected = view;
@@ -499,7 +504,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
           if((changed || relabel) && !drafts.has(key)) mountEditor();
         }
       }
-      if(reveal?.id===rule.id && reveal.session===group?.position.session_id){reveal=undefined;select(view);}
+      if(reveal?.id===rule.id && reveal.session===group?.position.session_id) select(view);
       if (view.li === cursor) cursor = cursor.nextElementSibling;
       else list.insertBefore(view.li, cursor);
     }
@@ -644,7 +649,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
       ready=catalogReady && workspaceReady && !failure;
       if (ready) reflectCatalog(controller,pages,workspaceTasks);
       renderList();
-      if (ready && reveal) {
+      if (ready && reveal && !creating) {
         reveal=undefined;
         clearStatus.textContent=t("schedule.gone");
         clearStatus.hidden=false;
