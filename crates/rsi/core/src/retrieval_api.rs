@@ -1,6 +1,6 @@
 //! Fixed Exa credential operations through the actual Configuration grant owner.
 use async_trait::async_trait;
-use rsi_api_protocol::{ApiError, ApiRegistrarContract, ApiRegistration, Result, json_handler};
+use rsi_api_protocol::{ApiError, ApiRegistrarContract, Result, json_handler};
 use rsi_configuration_access::ConfigurationAccessContract;
 use rsi_configuration_api::{
     ExaCredentialReceipt, ExaCredentialStatus, ExaOperation, RetrievalOperation,
@@ -43,6 +43,24 @@ fn mutation<T>(
         Err(_) => Err(ApiError::OutcomeUnknown),
     }
 }
+fn providers(service: &rsi_retrieval::RetrievalService) -> RetrievalProviders {
+    let (search, fetch) = service.providers();
+    let descriptors = |list: &[rsi_retrieval::RetrievalProviderDescriptor]| {
+        list.iter()
+            .map(|item| RetrievalProviderInfo {
+                id: item.id.into(),
+                title: item.title.into(),
+                description: item.description.into(),
+                requires_credential: item.requires_credential,
+            })
+            .collect()
+    };
+    RetrievalProviders {
+        search: descriptors(search),
+        fetch: descriptors(fetch),
+    }
+}
+
 fn meta(error: impl std::fmt::Display) -> MetaError {
     MetaError::Activation(error.to_string())
 }
@@ -67,116 +85,76 @@ impl PluginFactory for RetrievalApiFactory {
         let status = plan.local::<CredentialsStatusContract>()?;
         let admin = plan.local::<CredentialsAdminContract>()?;
         let retrieval = plan.local::<rsi_retrieval::RetrievalContract>()?;
-        let mut registrations: Vec<ApiRegistration> = vec![];
-        let authority = grant.clone();
-        registrations.push(
+        let directory = grant.clone();
+        let reader = grant.clone();
+        let editor = grant.clone();
+        let writer = admin.clone();
+        let registrations = [
             registrar
                 .register(
                     RetrievalOperation::Providers.spec(),
                     json_handler(move |context, _: Empty| {
-                        let grant = authority.clone();
-                        let retrieval = retrieval.clone();
-                        async move {
-                            grant
-                                .retained(&context.origin, async move {
-                                    let (search, fetch) = retrieval.providers();
-                                    let map =
-                                        |list: Vec<rsi_retrieval::RetrievalProviderDescriptor>| {
-                                            list.into_iter()
-                                                .map(|item| RetrievalProviderInfo {
-                                                    id: item.id.into(),
-                                                    title: item.title.into(),
-                                                    description: item.description.into(),
-                                                    requires_credential: item.requires_credential,
-                                                })
-                                                .collect()
-                                        };
-                                    Ok(Ok::<_, Never>(RetrievalProviders {
-                                        search: map(search),
-                                        fetch: map(fetch),
-                                    }))
-                                })?
-                                .await
-                        }
+                        std::future::ready(
+                            directory
+                                .admit(&context.origin)
+                                .map(|_lease| Ok::<_, Never>(providers(&retrieval))),
+                        )
                     }),
                 )
                 .map_err(meta)?,
-        );
-        let authority = grant.clone();
-        registrations.push(
             registrar
                 .register(
                     ExaOperation::Status.spec(),
                     json_handler(move |context, _: Empty| {
-                        let grant = authority.clone();
                         let status = status.clone();
-                        async move {
-                            grant
-                                .retained(&context.origin, async move {
-                                    let status = status
-                                        .status(&rsi_retrieval::exa_credential())
-                                        .await
-                                        .map_err(|_| ApiError::Unavailable)?;
-                                    Ok(Ok::<_, Never>(ExaCredentialStatus {
-                                        availability: status.availability,
-                                        editable: status.editable,
-                                    }))
-                                })?
+                        let result = reader.retained(&context.origin, async move {
+                            let status = status
+                                .status(&rsi_retrieval::exa_credential())
                                 .await
-                        }
+                                .map_err(|_| ApiError::Unavailable)?;
+                            Ok(Ok::<_, Never>(ExaCredentialStatus {
+                                availability: status.availability,
+                                editable: status.editable,
+                            }))
+                        });
+                        async move { result?.await }
                     }),
                 )
                 .map_err(meta)?,
-        );
-        let authority = grant.clone();
-        let writer = admin.clone();
-        registrations.push(
             registrar
                 .register(
                     ExaOperation::Set.spec(),
                     json_handler(move |context, input: Set| {
-                        let grant = authority.clone();
                         let admin = writer.clone();
-                        async move {
-                            grant
-                                .retained(&context.origin, async move {
-                                    mutation(
-                                        admin
-                                            .set(&rsi_retrieval::exa_credential(), input.secret)
-                                            .await
-                                            .map(|()| ExaCredentialReceipt { removed: None }),
-                                    )
-                                })?
-                                .await
-                        }
+                        let result = editor.retained(&context.origin, async move {
+                            mutation(
+                                admin
+                                    .set(&rsi_retrieval::exa_credential(), input.secret)
+                                    .await
+                                    .map(|()| ExaCredentialReceipt { removed: None }),
+                            )
+                        });
+                        async move { result?.await }
                     }),
                 )
                 .map_err(meta)?,
-        );
-        registrations.push(
             registrar
                 .register(
                     ExaOperation::Unset.spec(),
                     json_handler(move |context, _: Empty| {
-                        let grant = grant.clone();
                         let admin = admin.clone();
-                        async move {
-                            grant
-                                .retained(&context.origin, async move {
-                                    mutation(
-                                        admin.unset(&rsi_retrieval::exa_credential()).await.map(
-                                            |removed| ExaCredentialReceipt {
-                                                removed: Some(removed),
-                                            },
-                                        ),
-                                    )
-                                })?
-                                .await
-                        }
+                        let result = grant.retained(&context.origin, async move {
+                            mutation(admin.unset(&rsi_retrieval::exa_credential()).await.map(
+                                |removed| ExaCredentialReceipt {
+                                    removed: Some(removed),
+                                },
+                            ))
+                        });
+                        async move { result?.await }
                     }),
                 )
                 .map_err(meta)?,
-        );
+        ];
         plan.defer(
             "close Exa credential API",
             Box::new(move || {

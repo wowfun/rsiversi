@@ -73,16 +73,16 @@ impl RetrievalService {
     pub fn providers(
         &self,
     ) -> (
-        Vec<RetrievalProviderDescriptor>,
-        Vec<RetrievalProviderDescriptor>,
+        &'static [RetrievalProviderDescriptor],
+        &'static [RetrievalProviderDescriptor],
     ) {
-        let search = vec![RetrievalProviderDescriptor {
+        let search = &[RetrievalProviderDescriptor {
             id: "exa",
             title: "Exa Search",
             description: "Searches the public web via the Exa API using an independent Host credential.",
             requires_credential: true,
         }];
-        let fetch = vec![RetrievalProviderDescriptor {
+        let fetch = &[RetrievalProviderDescriptor {
             id: "local",
             title: "Local HTTP/S Fetch",
             description: "Fetches public HTTP/S pages directly from the Host with private-network filtering.",

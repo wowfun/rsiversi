@@ -68,7 +68,9 @@ ToolResults retain versioned structured sources and useful attributed model
 text. Human source views derive from the exact recorded Tool intent/result;
 history and rendering never refetch a URL. Opening a URL is an explicit user
 action. Enabling Tools and storing/removing the Exa credential are independent
-configuration operations; neither submits a search.
+configuration operations. Neither submits a search. Listing providers reads the
+registered descriptors synchronously under the current configuration grant.
+Availability and credential status do not filter the lists.
 
 ## Verification
 

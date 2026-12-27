@@ -756,6 +756,7 @@ async fn remote_exa_credential_uses_fixed_owner_and_grant_without_enabling_or_qu
         .unwrap()
         .await
         .unwrap();
+    assert!(matches!(api.providers().await, Err(ApiError::Unauthorized)));
     assert!(matches!(api.unset().await, Err(ApiError::Unauthorized)));
     drop((api, grant));
     assert!(host.shutdown().await.is_clean());
