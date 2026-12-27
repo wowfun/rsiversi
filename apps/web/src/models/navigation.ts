@@ -221,8 +221,9 @@ export function workspaceLabels(workspaces: WorkspaceItem[], defaultName = t("wo
   for (const item of workspaces) {
     const title = displayWorkspaceName(item, defaultName);
     const host = item.location.kind === "ssh" ? item.location.target : "";
+    const detail = item.sshName ?? host;
     labels.set(item.id, {
-      title, detail:host, name:host ? title + " · " + host : title,
+      title, detail, name:detail ? title + " · " + detail : title,
       path:host ? host + ":" + item.path : item.path,
     });
     if (workspaces.length > 1) group(groups, host + "\0" + title, item, 0);
@@ -239,7 +240,7 @@ export function workspaceLabels(workspaces: WorkspaceItem[], defaultName = t("wo
       if (start) group(components, item.path.slice(start, end), item, item.path.length - start);
       const row = labels.get(item.id)!;
       const suffix = item.path.slice(start);
-      row.detail = item.location.kind === "ssh" ? item.location.target + " · " + suffix : suffix;
+      row.detail = item.location.kind === "ssh" ? (item.sshName ?? item.location.target) + " · " + suffix : suffix;
       row.name = row.title + " · " + row.detail;
     }
   }

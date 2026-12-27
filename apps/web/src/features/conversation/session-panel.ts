@@ -568,7 +568,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       const label = directoryLabel(cwd);
       name.textContent = label.name;
       const parentText = location.kind === "ssh"
-        ? t("sessionPanel.targetSsh", {target:location.target}) : label.parent;
+        ? t("sessionPanel.targetSsh", {target:workspace?.sshName ?? location.target}) : label.parent;
       origin.hidden = !parentText;
       origin.dir = location.kind === "ssh" ? "ltr" : "rtl";
       locationLabel.textContent = parentText;

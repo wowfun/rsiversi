@@ -178,7 +178,7 @@ export function openWorkspacePicker(
   root: HTMLElement,
   controller: WorkbenchController,
   conversation: "recent" | "blank" | "create" | ((id: string) => void) |
-    { location: WorkspaceLocation; pickFolder(path: string): void },
+    { location: WorkspaceLocation; sshName?: string; pickFolder(path: string): void },
   bridge: DesktopBridgeClient,
   slots: SlotRegistry,
   owner: SlotAuthorityHandle | undefined,
@@ -243,7 +243,7 @@ export function openWorkspacePicker(
     }
   }
 
-  async function register(location: WorkspaceLocation, path: string, live: () => boolean) {
+  async function register(location: WorkspaceLocation, path: string, live: () => boolean, sshName?: string) {
     if (busy || !live()) return;
     if (typeof conversation === "object") {
       conversation.pickFolder(path);
@@ -256,7 +256,7 @@ export function openWorkspacePicker(
     manual?.setBusy(true);
     manual?.abort();
     try {
-      const id = await controller.registerWorkspace(location, path);
+      const id = await controller.registerWorkspace(location, path, sshName);
       if (!live()) return;
       if (typeof conversation === "function") conversation(id);
       else controller.selectWorkspace(id, conversation === "recent" ? "recent" : "blank");
@@ -303,7 +303,7 @@ export function openWorkspacePicker(
     sshTarget.setAttribute("aria-label", t("workspace.target"));
     if (picking) {
       location.value = picking.location.kind;
-      locationBar.textContent = picking.location.kind === "ssh" ? picking.location.target : t("workspace.local");
+      locationBar.textContent = picking.location.kind === "ssh" ? picking.sshName ?? picking.location.target : t("workspace.local");
     } else locationBar.append(location);
     titleRow.append(heading, locationBar);
 
@@ -856,7 +856,7 @@ export function openWorkspacePicker(
       const targetPath = currentTargetPath();
       const canOpenDraft = listingUnsupported && Boolean(pathDraft?.trim());
       if (!targetPath || loading || busy || (pathDraft !== null && !canOpenDraft)) return;
-      void register(selectedLocation(), targetPath, live);
+      void register(selectedLocation(), targetPath, live, sshTarget.selectedOptions[0]?.label);
     };
 
     function openCreateFolderDialog() {
@@ -1036,19 +1036,14 @@ export function openWorkspacePicker(
       placeholder.disabled = true;
       sshTarget.replaceChildren(placeholder);
       try {
-        const { targets } = await controller.sshDirectoryTargets(pending.signal);
+        const choices = await controller.sshDirectoryTargets(pending.signal);
         if (pending.signal.aborted) return;
-        const names = new Map<string, HTMLOptionElement>();
-        for (const { candidate, connected, permissions } of targets) {
-          if (!connected || !permissions.use_target) continue;
+        for (const [target, { name, connected, endpoint }] of choices) {
+          if (!connected) continue;
           const option = doc.createElement("option");
-          const { name, endpoint: { user, host, port } } = candidate;
-          option.value = candidate.target;
-          option.title = `${user}@${host}:${port}`;
-          const shared = names.get(name);
-          if (shared) shared.textContent = `${name} · ${shared.title}`;
-          else names.set(name, option);
-          option.textContent = shared ? `${name} · ${option.title}` : name;
+          option.value = target;
+          option.title = endpoint;
+          option.textContent = name;
           sshTarget.append(option);
         }
         if (sshTarget.options.length === 1) errorMessage = t("workspace.noSshTargets");

@@ -3177,6 +3177,9 @@ test("workspace labels distinguish peers before filtering and preserve roots, ho
     "Docs · D:\\site\\docs", "Docs · E:\\site\\docs", "Docs · Z:\\", "Notes", "Docs · builder",
   ]);
   assert.equal(labels.get("remote").path, "builder:/projects/one/guides/docs");
+  const named = workspaceLabels([{ ...list.at(-1), sshName: "Remote build" }]).get("remote");
+  assert.equal(named.name, "Docs · Remote build");
+  assert.equal(named.path, "builder:/projects/one/guides/docs");
   assert.equal(workspaceLabels([list[0]]).get(list[0].id).name, "Docs");
   const tail = "/x".repeat(8000);
   const deep = workspaceLabels([local("/one" + tail), local("/two" + tail)]);

@@ -1522,7 +1522,7 @@ export function mountWorkbenchApp(
   }
   function editWorkspace(ws: WorkspaceItem) {
     void import("./workspace-dialogs.ts").then(m => m.openEditWorkspace(shell, controller, ws, isCompositionKey,
-      pickFolder => openWorkspacePicker(shell, controller, {location:ws.location, pickFolder}, bridge, slots,
+      pickFolder => openWorkspacePicker(shell, controller, {location:ws.location, sshName:ws.sshName, pickFolder}, bridge, slots,
         composition.handles["workspace.picker.directoryFlow"], t("workspace.addFolder"))));
   }
   const workspaceBrowser = createWorkspaceBrowser(doc, controller, navigateToConversation, archive,

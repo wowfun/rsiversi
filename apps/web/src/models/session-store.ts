@@ -109,16 +109,19 @@ export interface DirectoryListing {
   unrepresentable: boolean;
 }
 
-function workspaceItem(record: WorkspaceRecord): WorkspaceItem {
+function workspaceItem(record: WorkspaceRecord, sshName?: string): WorkspaceItem {
   const { path, location } = record.coordinates;
   return {
     id: record.id, name: record.name ?? (pathLeaf(path) || directoryLabel(path).name),
     path, location, extraPaths: record.extra_paths ?? [], environmentRevision: record.environment_revision,
+    ...(sshName ? {sshName} : {}),
   };
 }
 
 export interface WorkspaceItem extends WorkspaceCoordinates {
   id: string;
+  /** Display only. The SSH target id in location remains authoritative. */
+  sshName?: string;
   name: string;
   extraPaths: string[];
   environmentRevision: number;
@@ -2264,6 +2267,8 @@ export class WorkbenchController {
         for (const w of state.workspaces) if (!previous.has(w)) merged.set(w.id, w);
         workspaces = [...merged.values()];
       }
+      // Captions never hold up a workspace list or a Session restore.
+      if (workspaces.some(w => w.location.kind === "ssh")) void this.sshDirectoryTargets().catch(() => {});
       if (state.activeSessionId) {
         const item = state.sessions.find(row => row.sessionId === state.activeSessionId);
         const workspace = sessionWorkspace(state, item, state.activeWorkspace, workspaces);
@@ -2287,12 +2292,36 @@ export class WorkbenchController {
     }
   }
 
-  sshDirectoryTargets(signal: AbortSignal) {
-    return this.mux.call<{ targets: {
+  async sshDirectoryTargets(signal?: AbortSignal) {
+    const { targets } = await this.mux.call<{ targets: {
       candidate: { target: string; name: string; endpoint: { host: string; port: number; user: string } };
       connected: boolean;
       permissions: { use_target: boolean };
     }[] }>(`/api/v2/${CONFIG_API}/ssh-targets/catalog/1/read`, {}, signal);
+    type Target = { name: string; endpoint: string; connected: boolean };
+    const choices = new Map<string, Target>();
+    const names = new Map<string, Target>();
+    for (const { candidate, connected, permissions } of targets) {
+      if (!permissions.use_target) continue;
+      const { target, name, endpoint: { user, host, port } } = candidate;
+      const choice = { name, endpoint: `${user}@${host}:${port}`, connected };
+      const shared = names.get(name);
+      if (shared) {
+        shared.name = `${name} · ${shared.endpoint}`;
+        choice.name = `${name} · ${choice.endpoint}`;
+      } else names.set(name, choice);
+      choices.set(target, choice);
+    }
+
+    const state = this.store.getSnapshot();
+    let rows: WorkspaceItem[] | undefined;
+    for (const [index, row] of state.workspaces.entries()) {
+      if (row.location.kind === "local") continue;
+      const sshName = choices.get(row.location.target)?.name;
+      if (sshName !== row.sshName) (rows ??= state.workspaces.slice())[index] = { ...row, sshName };
+    }
+    if (rows) this.store.setState({ ...state, workspaces: rows });
+    return choices;
   }
 
   browseWorkspace(location: WorkspaceLocation, path: string | null, signal: AbortSignal): Promise<DirectoryListing> {
@@ -2326,11 +2355,11 @@ export class WorkbenchController {
     return activeSessionId && activeWorkspace?.location.kind === "local" ? activeWorkspace.path : undefined;
   }
 
-  async registerWorkspace(location: WorkspaceLocation, path: string): Promise<string> {
+  async registerWorkspace(location: WorkspaceLocation, path: string, sshName?: string): Promise<string> {
     const record = await this.mux.call<WorkspaceRecord>(
       `/api/v2/${WORKSPACE_API}/workspace/register/7/mutation`, { location, path },
     );
-    const workspace = workspaceItem(record);
+    const workspace = workspaceItem(record, sshName);
     this.store.setState(s => ({
       ...s,
       workspaces: s.workspaces.some(item => item.id === workspace.id)
@@ -2355,7 +2384,9 @@ export class WorkbenchController {
     const record = await this.mux.call<WorkspaceRecord>(
       `/api/v2/${WORKSPACE_API}/workspace/update/7/mutation`, { id: workspaceId, ...change },
     );
-    const workspace = workspaceItem(record);
+    const sshName = record.coordinates.location.kind === "ssh"
+      ? this.store.getSnapshot().workspaces.find(w => w.id === workspaceId)?.sshName : undefined;
+    const workspace = workspaceItem(record, sshName);
     this.store.setState(s => ({
       ...s,
       workspaces: s.workspaces.map(item => item.id === workspace.id ? workspace : item),

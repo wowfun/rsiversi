@@ -1495,7 +1495,13 @@ the workspace action before any registration. The workspace button identifies th
 selection. Opening it lists registered workspaces and keeps Add workspace outside the
 scrolling results. The workspace button, its choices, sidebar headings and
 empty session identify SSH targets and show distinguishing path suffixes
-for workspaces with the same display name on the same host.
+for workspaces with the same display name on the same host. Known SSH
+targets use the same captions as the picker. The workspace preview,
+accessible path and Environment details retain the exact target id.
+A window with SSH registrations loads those captions in the background
+from one catalog read. Local inventories need no catalog. A missing
+caption falls back to the id. Captions stay out of saved state, file
+coordinates and access decisions.
 An empty Session uses the same workspace button. If its registration
 disappears, the button offers a workspace choice without the previous
 directory or its marks. Its

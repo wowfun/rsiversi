@@ -2614,6 +2614,54 @@ test("New Session explains a missing default model", async () => {
   }
 });
 
+test("SSH workspace captions load off the critical path and never become execution coordinates", async () => {
+  const target = "a".repeat(32);
+  const location = {kind:"ssh",target};
+  const local = {id:"one",coordinates:{location:{kind:"local"},path:"/one"}};
+  const remote = {id:"two",coordinates:{location,path:"/two"}};
+  const records = [local];
+  const catalog = Promise.withResolvers();
+  let catalogs = 0;
+  const mux = new MuxClient();
+  mux.call = async (path, input) => {
+    if (path.includes("/workspace/list/")) return {records,next:null};
+    if (path.includes("/ssh-targets/catalog/")) { catalogs++; return catalog.promise; }
+    if (path.includes("/workspace/update/")) {
+      assert.deepEqual(input, {id:"two",name:"Docs"});
+      return {...remote,name:input.name};
+    }
+    if (path.includes("/workspace/register/")) {
+      assert.deepEqual(input,{location,path:"/two"});
+      return remote;
+    }
+    return {};
+  };
+  const controller = new WorkbenchController(mux);
+  try {
+    await controller.refreshWorkspaces();
+    assert.equal(catalogs,0);
+    records.push(remote);
+    await controller.refreshWorkspaces();
+    assert.equal(catalogs,1);
+    const row = () => controller.store.getSnapshot().workspaces.find(item => item.id === remote.id);
+    assert.deepEqual(row().location, location);
+    assert.equal(row().sshName, undefined);
+    catalog.resolve({targets:[{
+      candidate:{target,name:"Build",endpoint:{user:"operator",host:"ssh.test",port:22}},
+      connected:false,permissions:{use_target:true},
+    }]});
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(row().sshName, "Build");
+    assert.deepEqual(row().location, location);
+    assert.equal((await controller.updateWorkspace(remote.id,{name:"Docs"})).sshName, "Build");
+    await controller.registerWorkspace(location, "/two", "Renamed");
+    assert.equal(row().sshName,"Renamed");
+    assert.equal(catalogs,1);
+  } finally {
+    controller.dispose();
+  }
+});
+
 test("review scopes use the Session location before its workspace is listed", async () => {
   const scopes = [];
   const coordinate = target => ({location:{kind:"ssh", target}, path:"/same"});
