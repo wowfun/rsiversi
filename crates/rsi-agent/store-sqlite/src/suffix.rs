@@ -1,9 +1,6 @@
 use super::session_index_pages::{PagedIndexCache, visit_fact_metas_backward};
 use super::session_log;
-use super::{
-    MAXIMUM_SESSION_FACT_BYTES, Result, SessionId, SqliteStore, StoreError, TransactionBehavior,
-    sql_error,
-};
+use super::{MAXIMUM_SESSION_FACT_BYTES, Result, SessionId, SqliteStore, StoreError, sql_error};
 use rsi_agent_store_protocol::{StoreFactSuffix, validate_suffix_limits};
 use std::ops::ControlFlow;
 
@@ -28,9 +25,7 @@ impl SqliteStore {
         #[cfg(any(test, feature = "test-support"))]
         let materializations = self.inner.fact_materializations.clone();
         self.with_reader_named(super::StoreOperation::FactSuffix, move |connection| {
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Deferred)
-                .map_err(sql_error)?;
+            let transaction = crate::read_snapshot(connection)?;
             let state = session_log::load_live_session_log_state(&transaction, &session_id)?;
             let through_seq = state.durable_seq;
             if state.index.fact_count()? != through_seq {
@@ -49,9 +44,7 @@ impl SqliteStore {
                     through_seq,
                     |seq, meta| {
                         let length = meta.logical_bytes();
-                        if length == 0
-                            || length > MAXIMUM_SESSION_FACT_BYTES
-                        {
+                        if length == 0 || length > MAXIMUM_SESSION_FACT_BYTES {
                             return Err(StoreError::Corrupt(
                                 "Fact exceeds durable byte bound".into(),
                             ));

@@ -243,9 +243,7 @@ fn run_validation<T, U>(
     super::run_connection(&mut connection, &owner.validation_admission, |connection| {
         let cancellable = matches!(mode, ReadMode::Private(_));
         let read = |db: &mut Connection| {
-            let transaction = db
-                .transaction_with_behavior(TransactionBehavior::Deferred)
-                .map_err(sql_error)?;
+            let transaction = crate::read_snapshot(db)?;
             let scope = ReadScope::enter(mode);
             #[cfg(any(test, feature = "test-support"))]
             let started = std::time::Instant::now();

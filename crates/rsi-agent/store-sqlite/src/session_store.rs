@@ -164,7 +164,7 @@ impl SqliteStore {
         self.ensure_catalog_validated(session).await?;
         let id = session.clone();
         self.with_reader(move |connection| {
-            let transaction = connection.transaction().map_err(sql_error)?;
+            let transaction = crate::read_snapshot(connection)?;
             let result = read(&transaction, &id)?;
             transaction.commit().map_err(sql_error)?;
             Ok(result)
@@ -470,9 +470,7 @@ impl SessionStore for SqliteStore {
         let owner = Arc::clone(&self.inner);
         let promoted_any = self
             .with_writer(move |connection| {
-                let tx = connection
-                    .transaction_with_behavior(TransactionBehavior::Immediate)
-                    .map_err(sql_error)?;
+                let tx = crate::begin_write(connection)?;
                 let promoted = owner.blanks.promote(&tx, fork_ancestors(&header))?;
                 let id = header.session_id();
                 let references = reference_index::Writer::new(&tx, id)?;
@@ -526,7 +524,7 @@ impl SessionStore for SqliteStore {
         let id = id.clone();
         let root = Arc::clone(&self.inner.root);
         self.with_reader(move |connection| {
-            let tx = connection.transaction().map_err(sql_error)?;
+            let tx = crate::read_snapshot(connection)?;
             let state = session_log::load_live_session_log_state(&tx, &id)?;
             let current = super::feedback::read(&root, &tx, &id, &state, &[], message)?;
             Ok(rsi_agent_store_protocol::StoreMessageFeedback {
@@ -553,7 +551,7 @@ impl SessionStore for SqliteStore {
         let command = command.clone();
         let root = Arc::clone(&self.inner.root);
         self.with_reader(move |connection| {
-            let tx = connection.transaction().map_err(sql_error)?;
+            let tx = crate::read_snapshot(connection)?;
             reference_index::available(&tx, &id)?;
             let state = match session_log::load_live_session_log_state(&tx, &id) {
                 Ok(state) => state,
@@ -588,7 +586,7 @@ impl SessionStore for SqliteStore {
         self.ensure_catalog_validated(session_id).await?;
         let id = session_id.clone();
         self.with_reader(move |connection| {
-            let tx = connection.transaction().map_err(sql_error)?;
+            let tx = crate::read_snapshot(connection)?;
             let state = session_log::load_live_session_log_state(&tx, &id)?;
             let upper = before.saturating_sub(1).min(state.durable_seq);
             if upper == 0 {
@@ -617,7 +615,7 @@ impl SessionStore for SqliteStore {
         let turn_id = turn_id.clone();
         let effect_id = effect_id.clone();
         self.with_reader(move |connection| {
-            let transaction = connection.transaction().map_err(sql_error)?;
+            let transaction = crate::read_snapshot(connection)?;
             reference_index::available(&transaction, &session_id)?;
             let state = match session_log::load_live_session_log_state(&transaction, &session_id) {
                 Ok(state) => state,
@@ -723,9 +721,7 @@ impl SessionStore for SqliteStore {
             .with_writer_state(move |connection, active| {
                 let mut journal = session_log::LogRollbackJournal::new(&owner.root);
                 journal.active = active.take();
-                let transaction = connection
-                    .transaction_with_behavior(TransactionBehavior::Immediate)
-                    .map_err(sql_error)?;
+                let transaction = crate::begin_write(connection)?;
                 let promoted = owner.blanks.promote(&transaction, [&batch.session_id])?;
                 let references = reference_index::Writer::new(&transaction, &batch.session_id)?;
                 let durable_seq =
@@ -773,9 +769,7 @@ impl SessionStore for SqliteStore {
                 .with_writer_state(move |connection, active| {
                     let mut journal = session_log::LogRollbackJournal::new(&owner.root);
                     journal.active = active.take();
-                    let transaction = connection
-                        .transaction_with_behavior(TransactionBehavior::Immediate)
-                        .map_err(sql_error)?;
+                    let transaction = crate::begin_write(connection)?;
                     validate_sqlite_activation_guards(&transaction, &commit)?;
                     if let Some(guard) = &commit.quiescent_descendants_of {
                         let missing = owner.missing_subtree_proofs(
@@ -889,7 +883,7 @@ impl SessionStore for SqliteStore {
         let sessions = sessions.to_vec();
         let owner = Arc::clone(&self.inner);
         self.with_reader_named(StoreOperation::AccessBatch, move |connection| {
-            let transaction = connection.transaction().map_err(sql_error)?;
+            let transaction = crate::read_snapshot(connection)?;
             let mut statement = validation::live_headers(&transaction)?;
             let blanks = owner.blanks.view();
             let result = sessions
@@ -950,9 +944,7 @@ impl SessionStore for SqliteStore {
         let id = session_id.clone();
         let root = Arc::clone(&self.inner.root);
         self.with_reader_named(StoreOperation::DomainStates, move |connection| {
-            let tx = connection
-                .transaction_with_behavior(TransactionBehavior::Deferred)
-                .map_err(sql_error)?;
+            let tx = crate::read_snapshot(connection)?;
             let generation = domain::read_executable_generation(&root, &tx, &id)?;
             tx.commit().map_err(sql_error)?;
             Ok(generation)
@@ -1006,9 +998,7 @@ impl SessionStore for SqliteStore {
         let owner = Arc::clone(&self.inner);
         self.with_reader_named(StoreOperation::DomainStates, move |connection| {
             let epoch = owner.catalog_epoch.load(Ordering::Acquire);
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Deferred)
-                .map_err(sql_error)?;
+            let transaction = crate::read_snapshot(connection)?;
             let states = super::domain::read_states_cached(
                 &owner.root,
                 &transaction,
@@ -1036,9 +1026,7 @@ impl SessionStore for SqliteStore {
         let request_id = request_id.clone();
         let root = Arc::clone(&self.inner.root);
         self.with_reader(move |connection| {
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Deferred)
-                .map_err(sql_error)?;
+            let transaction = crate::read_snapshot(connection)?;
             reference_index::available(&transaction, &session_id)?;
             let record =
                 super::domain::read_request(&root, &transaction, &session_id, &request_id)?;
@@ -1144,9 +1132,7 @@ impl SessionStore for SqliteStore {
         let barrier = Arc::clone(&self.inner.fact_page_barrier);
         let page = self
             .with_reader_named(StoreOperation::FactPage, move |connection| {
-                let transaction = connection
-                    .transaction_with_behavior(TransactionBehavior::Deferred)
-                    .map_err(sql_error)?;
+                let transaction = crate::read_snapshot(connection)?;
                 let state = session_log::load_live_session_log_state(&transaction, &session_id)?;
                 #[cfg(test)]
                 if let Some((entered, release)) =
@@ -1261,9 +1247,7 @@ impl SessionStore for SqliteStore {
         let session_id = session_id.clone();
         let root = Arc::clone(&self.inner.root);
         self.with_reader(move |connection| {
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Deferred)
-                .map_err(sql_error)?;
+            let transaction = crate::read_snapshot(connection)?;
             let state = session_log::load_live_session_log_state(&transaction, &session_id)?;
             let durable_seq = state.control_seq;
             let durable_fact_seq = state.durable_seq;
@@ -1359,9 +1343,7 @@ impl SessionStore for SqliteStore {
         #[cfg(any(test, feature = "test-support"))]
         let materializations = Arc::clone(&self.inner.fact_materializations);
         self.with_reader_named(StoreOperation::FactPage, move |connection| {
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Deferred)
-                .map_err(sql_error)?;
+            let transaction = crate::read_snapshot(connection)?;
             let state = session_log::load_live_session_log_state(&transaction, &session_id)?;
             let durable_seq = state.durable_seq;
             let maximum_before = durable_seq
@@ -1479,9 +1461,7 @@ impl SessionStore for SqliteStore {
         #[cfg(any(test, feature = "test-support"))]
         let materializations = Arc::clone(&self.inner.fact_materializations);
         self.with_reader_named(StoreOperation::FactPage, move |connection| {
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Deferred)
-                .map_err(sql_error)?;
+            let transaction = crate::read_snapshot(connection)?;
             let state = session_log::load_live_session_log_state(&transaction, &session_id)?;
             let durable_seq = state.durable_seq;
             let maximum_before = durable_seq
@@ -1595,7 +1575,7 @@ impl SessionStore for SqliteStore {
         let session_id = session_id.clone();
         let root = Arc::clone(&self.inner.root);
         self.with_reader(move |connection| {
-            let tx = connection.transaction().map_err(sql_error)?;
+            let tx = crate::read_snapshot(connection)?;
             let state = session_log::load_live_session_log_state(&tx, &session_id)?;
             outline::read(&root, &tx, &session_id, &state, number.get())
         })
@@ -1629,9 +1609,7 @@ impl SessionStore for SqliteStore {
         #[cfg(any(test, feature = "test-support"))]
         let materializations = Arc::clone(&self.inner.fact_materializations);
         self.with_reader_named(StoreOperation::FactPage, move |connection| {
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Deferred)
-                .map_err(sql_error)?;
+            let transaction = crate::read_snapshot(connection)?;
             let state = session_log::load_live_session_log_state(&transaction, &session_id)?;
             let durable_seq = state.durable_seq;
             if after_seq > durable_seq {
@@ -1732,9 +1710,7 @@ impl SessionStore for SqliteStore {
         let turn_id = turn_id.clone();
         let root = Arc::clone(&self.inner.root);
         self.with_reader(move |connection| {
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Deferred)
-                .map_err(sql_error)?;
+            let transaction = crate::read_snapshot(connection)?;
             let state = session_log::load_live_session_log_state(&transaction, &session_id)?;
             let Some((_, turn)) =
                 find_turn_anywhere(&transaction, &session_id, &state.index, turn_id.as_str())?
@@ -1834,7 +1810,7 @@ impl SessionStore for SqliteStore {
             .await
         } else {
             self.with_reader(move |connection| {
-                let transaction = connection.transaction().map_err(sql_error)?;
+                let transaction = crate::read_snapshot(connection)?;
                 let boundary = resolve_fork(&transaction, &key)?;
                 transaction.commit().map_err(sql_error)?;
                 Ok(boundary)
@@ -1867,9 +1843,7 @@ impl SessionStore for SqliteStore {
         self.ensure_catalog_validated(session_id).await?;
         let session_id = session_id.clone();
         self.with_reader(move |connection| {
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Deferred)
-                .map_err(sql_error)?;
+            let transaction = crate::read_snapshot(connection)?;
             let watermarks = live_watermarks(&transaction, session_id.clone())?;
             let durable_seq = watermarks.durable_fact_seq;
             let durable_control_seq = watermarks.durable_control_seq;
@@ -2112,7 +2086,7 @@ impl SessionStore for SqliteStore {
                 .collect());
         }
         self.with_reader_named(StoreOperation::AccessBatch, move |connection| {
-            let transaction = connection.transaction().map_err(sql_error)?;
+            let transaction = crate::read_snapshot(connection)?;
             let mut statement = validation::live_headers(&transaction)?;
             let result = sessions
                 .iter()
@@ -2219,7 +2193,6 @@ impl SessionStore for SqliteStore {
                 sessions,
                 has_more,
             };
-            page.validate()?;
             return Ok(page);
         }
         let locations = locations.clone();
@@ -2227,9 +2200,6 @@ impl SessionStore for SqliteStore {
         let edited_domain = edited_domain.map(str::to_owned);
         let owner = Arc::clone(&self.inner);
         self.with_reader(move |connection| {
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Deferred)
-                .map_err(sql_error)?;
             let (sql, parameters) = crate::activity::ordered_query(
                 &locations,
                 None,
@@ -2248,7 +2218,7 @@ impl SessionStore for SqliteStore {
             let mut sessions = Vec::with_capacity(limit);
             let mut sql_has_more = false;
             {
-                let mut statement = transaction.prepare_cached(&sql).map_err(sql_error)?;
+                let mut statement = connection.prepare_cached(&sql).map_err(sql_error)?;
                 let mut rows = statement
                     .query(rusqlite::params_from_iter(parameters))
                     .map_err(sql_error)?;
@@ -2289,8 +2259,6 @@ impl SessionStore for SqliteStore {
                 sessions,
                 has_more,
             };
-            page.validate()?;
-            transaction.commit().map_err(sql_error)?;
             Ok(page)
         })
         .await
@@ -2450,9 +2418,7 @@ impl SessionStore for SqliteStore {
         self.ensure_catalog_validated(session_id).await?;
         let id = session_id.clone();
         self.with_reader(move |connection| {
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Deferred)
-                .map_err(sql_error)?;
+            let transaction = crate::read_snapshot(connection)?;
             let (meta_raw, has_open_turn, has_active_activation, has_ready_message) = transaction
                 .query_row(
                     concat!("SELECT CASE WHEN octet_length(meta_json) <= ?2 THEN meta_json END,
@@ -2846,7 +2812,7 @@ impl SessionStore for SqliteStore {
         self.ensure_catalog_validated(session_id).await?;
         let id = session_id.clone();
         self.with_reader(move |connection| {
-            let transaction = connection.transaction().map_err(sql_error)?;
+            let transaction = crate::read_snapshot(connection)?;
             reference_index::available(&transaction, &id)?;
             Ok(catalog_records::read_active_activation(&transaction, &id)?.map(Into::into))
         })
@@ -2915,9 +2881,7 @@ impl SessionStore for SqliteStore {
         }
         let after = after.cloned();
         self.with_reader(move |connection| {
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Deferred)
-                .map_err(sql_error)?;
+            let transaction = crate::read_snapshot(connection)?;
             let mut roots = Vec::with_capacity(limit + 1);
             {
                 let mut first = transaction
@@ -2975,7 +2939,7 @@ impl SessionStore for SqliteStore {
         let session_id = session_id.clone();
         let turn_id = turn_id.clone();
         self.with_reader(move |connection| {
-            let transaction = connection.transaction().map_err(sql_error)?;
+            let transaction = crate::read_snapshot(connection)?;
             let state = session_log::load_live_session_log_state(&transaction, &session_id)?;
             let tail = state.durable_seq;
             if after_seq >= tail {
@@ -3029,9 +2993,7 @@ impl SessionStore for SqliteStore {
         let session_id = session_id.clone();
         let owner = Arc::clone(&self.inner);
         self.with_reader(move |connection| {
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Deferred)
-                .map_err(sql_error)?;
+            let transaction = crate::read_snapshot(connection)?;
             let (meta_raw, header_json) = transaction
                 .prepare_cached(
                     "SELECT CASE WHEN octet_length(meta_json) <= ?2 THEN meta_json END,
@@ -3130,9 +3092,7 @@ impl SessionStore for SqliteStore {
         let (pending_reclaim, promoted_any) = self
             .with_writer(move |connection| {
                 let mut sync = filesystem::SynchronousFullGuard::enter(connection)?;
-                let transaction = sync
-                    .transaction_with_behavior(TransactionBehavior::Immediate)
-                    .map_err(sql_error)?;
+                let transaction = crate::begin_write(&mut sync)?;
                 let promoted = owner.blanks.promote(&transaction, [&write.session_id])?;
                 let (meta_raw, header_json) = transaction
                     .query_row(

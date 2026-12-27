@@ -10,9 +10,9 @@ use super::session_index_pages::visit_fact_metas_forward;
 use super::session_log;
 use super::{
     BTreeSet, Connection, Digest, MAXIMUM_STORE_CONTROL_PAGE_BYTES, OptionalExtension, Path,
-    Result, SessionId, Sha256, SqliteStore, StoreError, Transaction, TransactionBehavior,
-    async_trait, bounded_text, decode_u64, filesystem, optional_text, params,
-    read_session_header_row, reference_index, sql_error,
+    Result, SessionId, Sha256, SqliteStore, StoreError, Transaction, async_trait, bounded_text,
+    decode_u64, filesystem, optional_text, params, read_session_header_row, reference_index,
+    sql_error,
 };
 use rsi_agent_session_protocol::ExecutionLocation;
 use rsi_agent_store_protocol::{
@@ -338,7 +338,7 @@ impl StoreMaintenance for SqliteStore {
         let request = request.clone();
         let owner = Arc::clone(&self.inner);
         self.with_reader(move |connection| {
-            let transaction = connection.transaction().map_err(sql_error)?;
+            let transaction = crate::read_snapshot(connection)?;
             preview(&transaction, Some(&owner.blanks), &request).map(|(preview, _)| preview)
         })
         .await
@@ -377,9 +377,7 @@ impl StoreMaintenance for SqliteStore {
             .with_writer(move |connection| {
                 let audit = owner.track_references(connection)?;
                 let mut journal = session_log::LogRollbackJournal::new(&owner.root);
-                let transaction = connection
-                    .transaction_with_behavior(TransactionBehavior::Immediate)
-                    .map_err(sql_error)?;
+                let transaction = crate::begin_write(connection)?;
                 if let Some(previous) =
                     operation_request(&transaction, request.operation_id.as_str())?
                 {
@@ -536,9 +534,7 @@ impl StoreMaintenance for SqliteStore {
         let phase1 = self
             .with_writer(move |connection| {
                 let mut sync = filesystem::SynchronousFullGuard::enter(connection)?;
-                let transaction = sync
-                    .transaction_with_behavior(TransactionBehavior::Immediate)
-                    .map_err(sql_error)?;
+                let transaction = crate::begin_write(&mut sync)?;
                 let mut op_record = read_purge_operation(&transaction, &phase1_op)?
                     .ok_or_else(|| StoreError::NotFound(phase1_op.clone()))?;
                 reference_index::validate_retirement_bindings(&transaction, Some(&phase1_op))?;
@@ -628,9 +624,7 @@ impl StoreMaintenance for SqliteStore {
 
             let phase3_op = operation.clone();
             self.with_writer(move |connection| {
-                let transaction = connection
-                    .transaction_with_behavior(TransactionBehavior::Immediate)
-                    .map_err(sql_error)?;
+                let transaction = crate::begin_write(connection)?;
                 {
                     let mut acknowledge = transaction
                         .prepare_cached(

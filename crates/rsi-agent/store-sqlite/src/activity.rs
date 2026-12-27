@@ -1,8 +1,8 @@
 use super::catalog_records::{ActivityMeta, MAXIMUM_SESSION_META_BYTES};
 use super::text::{borrowed_text, optional_borrowed_bytes};
 use super::{
-    Connection, Result, SessionId, SqliteStore, StoreError, TransactionBehavior, decode_json,
-    decode_u64, encode_json, sql_error, sqlite_u64,
+    Connection, Result, SessionId, SqliteStore, StoreError, decode_json, decode_u64, encode_json,
+    sql_error, sqlite_u64,
 };
 use rsi_agent_session_protocol::{ExecutionCoordinates, ExecutionLocation, ExecutionTargetId};
 use rsi_agent_store_protocol::{
@@ -131,9 +131,7 @@ impl SqliteStore {
         }
         let owner = std::sync::Arc::clone(&self.inner);
         #[cfg(test)]
-        let pause = self.inner.activity_cut_pause.lock()
-            .unwrap()
-            .take();
+        let pause = self.inner.activity_cut_pause.lock().unwrap().take();
         self.with_reader_named(super::StoreOperation::ActivityCuts, move |connection| {
             #[cfg(test)]
             if let Some((entered, release)) = pause {
@@ -260,9 +258,7 @@ impl SqliteStore {
         let after = after.cloned();
         let owner = std::sync::Arc::clone(&self.inner);
         self.with_reader(move |connection| {
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Deferred)
-                .map_err(sql_error)?;
+            let transaction = crate::read_snapshot(connection)?;
             let key = coordinates.as_ref().map(coordinates_key).transpose()?;
             let workspace = coordinates.as_ref().zip(key.as_deref());
             let view = owner.blanks.view();

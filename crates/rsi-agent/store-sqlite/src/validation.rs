@@ -35,9 +35,7 @@ pub(super) fn initialize_or_validate_schema(
     if !may_initialize || version != 0 {
         return Err(mismatch);
     }
-    let transaction = connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(sql_error)?;
+    let transaction = crate::begin_write(connection)?;
     let occupied: bool = transaction
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema)",
@@ -332,8 +330,8 @@ pub(super) fn read_selected_header(
 }
 
 type CachedHeaderMap = hashlink::LruCache<Box<[u8]>, SessionHeader>;
-static HEADER_CACHE: std::sync::LazyLock<std::sync::Mutex<CachedHeaderMap>> =
-    std::sync::LazyLock::new(|| std::sync::Mutex::new(hashlink::LruCache::new(2048)));
+static HEADER_CACHE: std::sync::LazyLock<rsi_counters::Mutex<CachedHeaderMap>> =
+    std::sync::LazyLock::new(|| rsi_counters::Mutex::new(hashlink::LruCache::new(2048)));
 
 pub(super) fn decode_cached_session_header(header_json: Option<&[u8]>) -> Result<SessionHeader> {
     super::cold_validation::check()?;

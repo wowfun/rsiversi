@@ -43,7 +43,10 @@ proof cache. The projection advances
 over syntax-checked non-reference Facts and materializes the bodies used by history.
 The durable index and frame readers check coordinate coverage and record lengths before
 delivering either a projection or a canonical window.
-Header reads and recent-session lists use the stored watermarks. Turn ordinals
+Header reads and recent-session lists use the stored watermarks.
+The recent-session page has a single SQLite statement snapshot. It captures
+the compact blank view at the statement's first step. Explicit transactions
+are reserved for operations spanning multiple statements or staged writes. Turn ordinals
 follow acceptance order, independently of terminal order. Session validation
 checks the open Turn rows in that order, walks Fact metadata for acceptance,
 terminal and command coverage, and matches each terminal control through its

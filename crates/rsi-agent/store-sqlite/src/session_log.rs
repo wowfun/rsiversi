@@ -604,21 +604,21 @@ const MAX_POOLED_DECOMPRESSORS: usize = 2;
 
 static HAS_IDLE_CACHES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-static PLAIN_COMPRESSORS: std::sync::Mutex<Vec<zstd::bulk::Compressor<'static>>> =
-    std::sync::Mutex::new(Vec::new());
-static DICT_COMPRESSORS: std::sync::Mutex<Vec<zstd::bulk::Compressor<'static>>> =
-    std::sync::Mutex::new(Vec::new());
-static SEALED_DICT_COMPRESSORS: std::sync::Mutex<Vec<zstd::bulk::Compressor<'static>>> =
-    std::sync::Mutex::new(Vec::new());
-static PLAIN_DECOMPRESSORS: std::sync::Mutex<Vec<zstd::bulk::Decompressor<'static>>> =
-    std::sync::Mutex::new(Vec::new());
-static DICT_DECOMPRESSORS: std::sync::Mutex<Vec<zstd::bulk::Decompressor<'static>>> =
-    std::sync::Mutex::new(Vec::new());
+static PLAIN_COMPRESSORS: rsi_counters::Mutex<Vec<zstd::bulk::Compressor<'static>>> =
+    rsi_counters::Mutex::new(Vec::new());
+static DICT_COMPRESSORS: rsi_counters::Mutex<Vec<zstd::bulk::Compressor<'static>>> =
+    rsi_counters::Mutex::new(Vec::new());
+static SEALED_DICT_COMPRESSORS: rsi_counters::Mutex<Vec<zstd::bulk::Compressor<'static>>> =
+    rsi_counters::Mutex::new(Vec::new());
+static PLAIN_DECOMPRESSORS: rsi_counters::Mutex<Vec<zstd::bulk::Decompressor<'static>>> =
+    rsi_counters::Mutex::new(Vec::new());
+static DICT_DECOMPRESSORS: rsi_counters::Mutex<Vec<zstd::bulk::Decompressor<'static>>> =
+    rsi_counters::Mutex::new(Vec::new());
 static INDEX_CACHE: std::sync::OnceLock<
-    std::sync::Mutex<hashlink::LruCache<Box<[u8]>, SessionIndex>>,
+    rsi_counters::Mutex<hashlink::LruCache<Box<[u8]>, SessionIndex>>,
 > = std::sync::OnceLock::new();
 static SEGMENT_CACHE: std::sync::OnceLock<
-    std::sync::Mutex<hashlink::LruCache<(PathBuf, u64, u32), std::sync::Arc<[u8]>>>,
+    rsi_counters::Mutex<hashlink::LruCache<(PathBuf, u64, u32), std::sync::Arc<[u8]>>>,
 > = std::sync::OnceLock::new();
 
 /// Releases pooled Zstandard contexts and decoded session-log caches so an idle
@@ -845,7 +845,7 @@ pub(super) fn decode_session_index(blob: &[u8]) -> Result<SessionIndex> {
             "session_index blob size out of bounds".into(),
         ));
     }
-    let cache = INDEX_CACHE.get_or_init(|| std::sync::Mutex::new(hashlink::LruCache::new(16)));
+    let cache = INDEX_CACHE.get_or_init(|| rsi_counters::Mutex::new(hashlink::LruCache::new(16)));
     if blob.len() <= 64 * 1024
         && let Ok(mut guard) = cache.lock()
         && let Some(hit) = guard.get(blob)
@@ -877,9 +877,9 @@ pub(super) fn decode_session_index(blob: &[u8]) -> Result<SessionIndex> {
 }
 
 pub(super) fn session_digest_hex(session_id: &SessionId) -> String {
-    static CACHE: std::sync::OnceLock<std::sync::Mutex<hashlink::LruCache<SessionId, String>>> =
+    static CACHE: std::sync::OnceLock<rsi_counters::Mutex<hashlink::LruCache<SessionId, String>>> =
         std::sync::OnceLock::new();
-    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(hashlink::LruCache::new(256)));
+    let cache = CACHE.get_or_init(|| rsi_counters::Mutex::new(hashlink::LruCache::new(256)));
     if let Ok(mut guard) = cache.lock()
         && let Some(cached) = guard.get(session_id)
     {
@@ -2186,9 +2186,7 @@ pub(super) fn seal_all_open_tails_with_limit(
             .as_str()
             .to_owned();
         let mut journal = LogRollbackJournal::new(root);
-        let tx = connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(sql_error)?;
+        let tx = crate::begin_write(connection)?;
         let mut pending_writes = Vec::with_capacity(batch_ids.len());
         let mut batch_sealed = 0_usize;
         for session_id in &batch_ids {
@@ -2273,7 +2271,8 @@ fn read_sealed_segment_bytes(
             "segment byte range exceeds committed log_bytes watermark".into(),
         ));
     }
-    let seg_cache = SEGMENT_CACHE.get_or_init(|| std::sync::Mutex::new(hashlink::LruCache::new(8)));
+    let seg_cache =
+        SEGMENT_CACHE.get_or_init(|| rsi_counters::Mutex::new(hashlink::LruCache::new(8)));
     let cache_key = (seg.raw_len as usize <= 256 * 1024).then(|| {
         (
             session_log_path(root, session_id),

@@ -3,9 +3,8 @@ use super::catalog_records::{
     self, CasDeletionRecord, MAXIMUM_RECORD_PAYLOAD_BYTES, cd_key, ref_target_cas,
 };
 use super::{
-    CasObjectRef, Connection, OptionalExtension, Result, SqliteStore, StoreError,
-    TransactionBehavior, bounded_text, cas, cas_ownership, decode_u64, optional_text, params,
-    sql_error, sqlite_u64,
+    CasObjectRef, Connection, OptionalExtension, Result, SqliteStore, StoreError, bounded_text,
+    cas, cas_ownership, decode_u64, optional_text, params, sql_error, sqlite_u64,
 };
 use rsi_agent_store_protocol::{CasGcReceipt, CasGcTarget, MaintenanceOperationId};
 fn status(connection: &Connection, operation: &str) -> Result<Option<CasGcReceipt>> {
@@ -108,9 +107,7 @@ impl SqliteStore {
         let owner = self.inner.clone();
         self.with_writer(move |connection| {
             let audit = owner.track_references(connection)?;
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(sql_error)?;
+            let transaction = crate::begin_write(connection)?;
             if let Some(receipt) = status(&transaction, &id)? {
                 if receipt.target != selected {
                     return Err(StoreError::Invalid("CAS collection identity reused".into()));
@@ -169,9 +166,7 @@ impl SqliteStore {
         })
         .await?;
         self.with_writer(move |connection| {
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(sql_error)?;
+            let transaction = crate::begin_write(connection)?;
             let deleted = transaction
                 .execute(
                     "DELETE FROM cas_objects WHERE sha256=?1 AND byte_len=?2 AND generation=?3",

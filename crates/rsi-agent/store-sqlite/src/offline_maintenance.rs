@@ -1,9 +1,8 @@
 //! Explicit offline operations retain the namespace and exclusive writer lease.
 
 use super::{
-    Connection, OpenFlags, Path, Result, Serialize, SqliteStore, StoreError, TransactionBehavior,
-    filesystem, fs, io_error, reference_index, session_log, sql_error, validate_database,
-    validate_schema_shape,
+    Connection, OpenFlags, Path, Result, Serialize, SqliteStore, StoreError, filesystem, fs,
+    io_error, reference_index, session_log, sql_error, validate_database, validate_schema_shape,
 };
 
 /// Physical database size before and after an explicit exclusive compact.
@@ -59,9 +58,7 @@ impl SqliteStore {
             return Ok(0);
         };
         let mut connection = writable(&mut offline)?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(sql_error)?;
+        let transaction = crate::begin_write(&mut connection)?;
         let count = reference_index::rebuild(&offline.root, &transaction)?;
         transaction.commit().map_err(sql_error)?;
         connection

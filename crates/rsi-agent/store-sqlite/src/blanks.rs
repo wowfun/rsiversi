@@ -8,6 +8,7 @@ use rsi_agent_store_protocol::{
     ExecutionLocations, MAXIMUM_ORDER_MEMBERS, StoreActivityCursor, StoreActivityRow,
     StoreOrderSeed, StoreRecentSessionCursor,
 };
+use rsi_counters::RwLock;
 use rsi_storage::{
     Address, EncodedValue, KvUnit, Layout, Mutation, OpenedUnit, RecordPolicy, StorageError,
     UnitDescriptor,
@@ -17,7 +18,7 @@ use sha2::{Digest, Sha256};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::ops::Bound::{Excluded, Unbounded};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 pub(super) const BLANK_UNIT_NAME: &str = "rsi.agent.blanks";
 const BLANK_UNIT_VERSION: u32 = 1;

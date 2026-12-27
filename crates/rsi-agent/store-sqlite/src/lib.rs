@@ -54,6 +54,7 @@ use rsi_agent_store_protocol::{
     StoreTurnFactPage, StoreWaitingActivationPage, StoredContextCheckpoint, WriteContextCheckpoint,
     validate_message_claim_fact, validate_read_limit, validate_session_read_limit,
 };
+use rsi_counters::Mutex;
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
@@ -66,7 +67,7 @@ use std::fs::{self, File};
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar};
 use std::time::Duration;
 use tokio::sync::Semaphore;
 
@@ -608,6 +609,20 @@ fn open_reader(path: &Path) -> Result<Connection> {
     Ok(reader)
 }
 
+fn read_snapshot(connection: &mut Connection) -> Result<Transaction<'_>> {
+    rsi_counters::observe!(Locking);
+    connection
+        .transaction_with_behavior(TransactionBehavior::Deferred)
+        .map_err(sql_error)
+}
+
+fn begin_write(connection: &mut Connection) -> Result<Transaction<'_>> {
+    rsi_counters::observe!(Locking);
+    connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(sql_error)
+}
+
 fn run_connection<T>(
     slot: &mut Option<Connection>,
     admission: &Semaphore,
@@ -980,9 +995,7 @@ impl SqliteStore {
         let owner = Arc::clone(&self.inner);
         let attempt = self
             .with_reader(move |connection| {
-                let transaction = connection
-                    .transaction_with_behavior(TransactionBehavior::Deferred)
-                    .map_err(sql_error)?;
+                let transaction = crate::read_snapshot(connection)?;
                 let snapshot = session_store::read_agent_subtree(&transaction, &candidate)?;
                 if !owner.validated_sessions.lock().is_ok_and(|mut cache| {
                     session_store::subtree_session_ids(&snapshot).all(|id| cache.has_proof(id))

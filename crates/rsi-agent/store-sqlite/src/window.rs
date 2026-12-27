@@ -1,8 +1,7 @@
 use super::session_index_pages::{PagedIndexCache, visit_fact_metas_forward};
 use super::session_log;
 use super::{
-    Connection, MAXIMUM_SESSION_FACT_BYTES, Result, SessionId, SqliteStore, StoreError,
-    TransactionBehavior, sql_error,
+    Connection, MAXIMUM_SESSION_FACT_BYTES, Result, SessionId, SqliteStore, StoreError, sql_error,
 };
 use rsi_agent_store_protocol::{
     StoreFactOmission, StoreFactWindow, StoreHistoryWindow, validate_history_window_limits,
@@ -73,9 +72,7 @@ fn fact_window_in_tx(
             durable_seq.min(after_seq.saturating_add(request.facts as u64)),
             |seq, meta| {
                 let length = meta.logical_bytes();
-                if length == 0
-                    || length > MAXIMUM_SESSION_FACT_BYTES
-                {
+                if length == 0 || length > MAXIMUM_SESSION_FACT_BYTES {
                     return Err(StoreError::Corrupt(
                         "Fact exceeds durable byte bound".into(),
                     ));
@@ -131,9 +128,7 @@ impl SqliteStore {
         #[cfg(any(test, feature = "test-support"))]
         let materializations = self.inner.fact_materializations.clone();
         self.with_reader(move |connection| {
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Deferred)
-                .map_err(sql_error)?;
+            let transaction = crate::read_snapshot(connection)?;
             let window = fact_window_in_tx(
                 &root,
                 &transaction,
@@ -186,9 +181,7 @@ impl SqliteStore {
         }
         let owner = Arc::clone(&self.inner);
         self.with_reader(move |connection| {
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Deferred)
-                .map_err(sql_error)?;
+            let transaction = crate::read_snapshot(connection)?;
             let mut results = Vec::with_capacity(requests.len());
             let mut remaining = maximum_bytes;
             // A deferred transaction gets its snapshot on the first catalog read.

@@ -254,7 +254,7 @@ pub(super) fn read_states_cached(
     domain: Option<&str>,
     control_cache: Option<(
         u64,
-        &std::sync::Mutex<hashlink::LruCache<(u64, SessionId, u64), AgentControlRecord>>,
+        &rsi_counters::Mutex<hashlink::LruCache<(u64, SessionId, u64), AgentControlRecord>>,
     )>,
 ) -> Result<StoreDomainStatePage> {
     let state = session_log::load_live_session_log_state(connection, session)?;

@@ -39,7 +39,6 @@ impl ReferenceAudit {
     }
 
     pub(super) fn check_cached(&self, connection: &Connection) -> Result<bool> {
-        
         let mut proof = self.cached.lock().expect("reference proof");
         if let Some(current) = *proof {
             if current == self.stamp(connection)? {
@@ -69,8 +68,7 @@ impl ReferenceAudit {
         #[cfg(test)]
         owner.reference_audits.fetch_add(1, Ordering::Relaxed);
         reference_index::validate_all(&owner.root, transaction)?;
-        *(self.cached.lock()).expect("reference proof") =
-            Some(self.stamp(transaction)?);
+        *(self.cached.lock()).expect("reference proof") = Some(self.stamp(transaction)?);
         Ok(())
     }
 }
@@ -90,9 +88,7 @@ impl SqliteStore {
         let owner = self.inner.clone();
         self.with_writer(move |connection| {
             let audit = owner.track_references(connection)?;
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(sql_error)?;
+            let transaction = crate::begin_write(connection)?;
             audit.ensure(&owner, &transaction)?;
             drop(transaction);
             Ok(())
