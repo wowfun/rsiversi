@@ -230,7 +230,8 @@ session paths in the [paired visual and operation checks](../parity-bench/README
   mounted composer. It waits for the saved default model and checks that live
   model observation delivers packed conversation records in JSON, including
   text deltas and the first page's accepted Fact head, without a binary
-  attachment. It reports aggregate counts only. It follows the subscription's mux
+  attachment. It reports aggregate counts only. It checks that the generated Session title replaces the prompt label in the
+  sidebar, heading and the authorized Navigation result. It follows the subscription's mux
   ID so unrelated traffic cannot satisfy the check. Socket probes read
   [server envelopes](../../../crates/rsi-api/protocol/README.md) from Text
   frames. Binary server messages carry attachment chunks only.

@@ -120,6 +120,22 @@ impl<'a> StageRun<'a> {
     }
 }
 
+fn human_text(fact: &SessionFact) -> Option<&str> {
+    use rsi_agent_session_protocol::{AgentMessageContent, InputMessageSource};
+    match fact.body() {
+        SessionFactBody::TurnAccepted { text, .. } => Some(text),
+        SessionFactBody::InputMessageClaimed {
+            source: InputMessageSource::Human { .. },
+            content,
+            ..
+        } => content.iter().find_map(|part| match part {
+            AgentMessageContent::Text { text } if !text.trim().is_empty() => Some(text.as_str()),
+            _ => None,
+        }),
+        _ => None,
+    }
+}
+
 async fn prepare_final_inputs(
     composition: &AgentCompositionPin,
     context: &rsi_agent_composition_protocol::RequestInputContext<'_>,
@@ -616,6 +632,19 @@ impl Driver {
             };
             reject_input = decision.messages().is_none();
             empty = decision.messages().is_some_and(<[_]>::is_empty);
+            if !empty
+                && !reject_input
+                && claim.accepted_seq() == 1
+                && claim.header().fork_origin().is_none()
+                && claim.header().history_origin().is_none()
+                && let Some(primary) = selection
+                && let Some(text) = claims.iter().find_map(human_text)
+                && let Some(service) = self
+                    .scope
+                    .lookup_local::<rsi_agent_turn_protocol::ModelSupportContract>()
+            {
+                service.first_prompt(claim.header(), claim.turn_id(), &primary.model, text);
+            }
             Some(decision)
         } else {
             None

@@ -1035,3 +1035,96 @@ async fn consolidated_base_store_and_deferred_blanks_preserve_storage_budgets_an
     assert!(restarted.shutdown().await.is_clean());
     provider.abort();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn automatic_title_uses_the_first_human_text_once_across_restart() {
+    let (endpoint, requests, server) = capturing_provider().await;
+    let fixture = fixture(&endpoint);
+    let path = fixture.paths.config().join("settings.json");
+    let mut settings: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    settings
+        .as_object_mut()
+        .unwrap()
+        .remove("rsi.auxiliary-models");
+    std::fs::write(path, serde_json::to_vec(&settings).unwrap()).unwrap();
+    let running = fixture.boot().await;
+    let handle = create_standard_session(&running, &fixture, "once-only").await;
+    let session = handle.header().await.unwrap().session_id().clone();
+    run_message_with_text_to_terminal(&handle, "first", "Read this file").await;
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            if query(&running, CallOrigin::Local, false)
+                .await
+                .entries
+                .iter()
+                .any(|row| row.session == session && row.metadata.title.as_deref() == Some("hello"))
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the title must be published to navigation");
+    drop(handle);
+    assert!(running.shutdown().await.is_clean());
+    let running = fixture.boot().await;
+    let handle = running
+        .session_service()
+        .unwrap()
+        .attach(&session)
+        .await
+        .unwrap();
+    run_message_with_text_to_terminal(&handle, "second", "Next task").await;
+    drop(handle);
+    assert!(running.shutdown().await.is_clean());
+    let captured = requests.lock().unwrap();
+    assert_eq!(
+        captured.len(),
+        3,
+        "two primary requests and a single auxiliary request"
+    );
+    let title = captured
+        .iter()
+        .find(|request| {
+            request["messages"][0]["content"]
+                .to_string()
+                .contains("concise session title")
+        })
+        .unwrap();
+    assert!(title.get("tools").is_none());
+    assert_eq!(title["messages"].as_array().unwrap().len(), 2);
+    assert!(
+        title["messages"][1]["content"]
+            .to_string()
+            .contains("Read this file")
+    );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn navigation_rejects_version_three_before_modifying_base_storage() {
+    let (endpoint, server) = provider().await;
+    let fixture = fixture(&endpoint);
+    let running = fixture.boot().await;
+    let handle = create_standard_session(&running, &fixture, "previous-format").await;
+    run_message_to_terminal(&handle, "first").await;
+    drop(handle);
+    assert!(running.shutdown().await.is_clean());
+    let path = fixture.base_document("rsi.navigation");
+    let mut stored: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let version = &mut stored["units"]["rsi.navigation"]["version"];
+    assert_eq!(*version, json!(4));
+    *version = json!(3);
+    let previous = serde_json::to_vec(&stored).unwrap();
+    std::fs::write(&path, &previous).unwrap();
+    let outcome =
+        RunningRsi::boot_host_profile(composition(fixture.paths.clone()), &host_profile(&fixture))
+            .await;
+    let Err(error) = outcome else {
+        panic!("prior navigation version was accepted")
+    };
+    assert!(!error.to_string().contains("timed out"), "{error}");
+    assert_eq!(std::fs::read(path).unwrap(), previous);
+    server.abort();
+}

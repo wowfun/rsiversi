@@ -95,7 +95,8 @@ policy requirements into one review and never grants a persistent permission.
 When a prepared Tool needs approval, the [Session policy](../permission/README.md)
 can deny, match an exact remembered scope, request human approval or require
 automatic review. The last option makes an isolated, tool-free request on
-the Turn's selected language route with the proposed action as untrusted
+the Host-selected reviewer route (by default the producing Step's language
+route) with the proposed action as untrusted
 data. Only an explicit low-risk allow in a complete response within 30
 seconds permits the prepared call. All other outcomes deny it. Tool policy
 and the Turn's actual sandbox ceiling apply before any automated permit.
@@ -103,6 +104,11 @@ Before starting the reviewer, the Executor flushes the atomic intent and
 start (`ToolReviewStarted`) for that prepared call and exact Tool identity.
 The ordinary approval evidence identifies the resolver. No reviewer prompt,
 reasoning or output becomes a conversation message or a reusable decision.
+
+The [Host model policy](../turn-protocol/README.md) receives the first admitted
+human input for asynchronous titling. A failed or absent title never affects
+the Turn. Automatic review keeps its existing durability and denial rules
+when the policy selects a different reviewer.
 
 A policy denial or declined approval settles only that Tool call. Executor
 stages its exact `ToolRejected` Fact without Tool intent, start or body, then

@@ -291,6 +291,7 @@ pub const STARTUP_OWNERS: &[&str] = &[
     "rsi.history.api",
     "rsi.attention",
     "rsi.navigation",
+    "rsi.auxiliary-models",
     "rsi.workspace-default",
     "rsi-mcp-api",
     "rsi-workspace-review",

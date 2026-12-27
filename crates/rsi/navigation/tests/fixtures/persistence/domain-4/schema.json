@@ -1,0 +1,130 @@
+{
+  "": {
+    "root": {
+      "type": "object",
+      "properties": {
+        "revision": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "revision"
+      ]
+    },
+    "definitions": []
+  },
+  "metadata": {
+    "root": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "archived": {
+          "type": "boolean"
+        },
+        "pinned": {
+          "type": "boolean",
+          "default": false
+        },
+        "rank": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "title_attempt": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/0"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "title",
+        "archived",
+        "pinned"
+      ]
+    },
+    "definitions": [
+      {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "turn_id": {
+                "$ref": "#/definitions/1"
+              },
+              "state": {
+                "type": "string",
+                "const": "claimed"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "state",
+              "turn_id"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "state": {
+                "type": "string",
+                "const": "settled"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      {
+        "type": "string"
+      }
+    ]
+  },
+  "orders": {
+    "root": {
+      "type": "object",
+      "properties": {
+        "updated_at_ms": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "members": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/0"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "updated_at_ms",
+        "members"
+      ]
+    },
+    "definitions": [
+      {
+        "type": "string"
+      }
+    ]
+  }
+}

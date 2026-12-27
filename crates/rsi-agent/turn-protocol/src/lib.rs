@@ -28,6 +28,34 @@ pub use execution_observer::{
     ExecutionInterval, ExecutionObservationEnd, ExecutionObservationStart, ExecutionObserver,
     ExecutionObserverContract,
 };
+/// Product choices for a prepared human prompt and an isolated automatic review.
+/// The hook receives no Turn authority and must not block the executor.
+pub trait ModelSupport: fmt::Debug + Send + Sync + 'static {
+    /// Offers the original human text after input preparation selects its primary route.
+    fn first_prompt(
+        &self,
+        header: &SessionHeader,
+        turn_id: &TurnId,
+        primary: &rsi_ai_protocol::ModelRef,
+        text: &str,
+    );
+
+    /// Selects the reviewer or denies automatic review when the route is unavailable.
+    fn reviewer(
+        &self,
+        header: &SessionHeader,
+        primary: rsi_ai_protocol::ModelRef,
+    ) -> Option<rsi_agent_session_protocol::ModelSelection>;
+}
+
+/// Optional Host-owned language policy.
+#[derive(Debug)]
+pub struct ModelSupportContract;
+impl LocalContract for ModelSupportContract {
+    const KEY: &'static str = "rsi.agent.model-support";
+    type Service = dyn ModelSupport;
+}
+
 mod initial_input;
 pub use initial_input::{InitialTurnInput, initial_turn_input};
 mod job_preview;

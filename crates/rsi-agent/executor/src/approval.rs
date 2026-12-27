@@ -133,10 +133,24 @@ pub(super) async fn review(
     let provider = stop.child_token();
     let _cancel = provider.clone().drop_guard();
     let evaluate = async {
+        let (model, effort) = match driver
+            .scope
+            .lookup_local::<rsi_agent_turn_protocol::ModelSupportContract>()
+        {
+            Some(policy) => {
+                let route = policy.reviewer(claim.header(), model)?;
+                (route.model, route.reasoning_effort)
+            }
+            None => (model, None),
+        };
         let input = LanguageRequest::new(vec![
             Message::system_text(INSTRUCTIONS).ok()?,
             Message::user_text(serde_json::to_string(request).ok()?).ok()?,
         ])
+        .ok()?
+        .with_settings(
+            rsi_ai_protocol::LanguageSettings::default().with_optional_reasoning_effort(effort),
+        )
         .ok()?;
         let prepared = driver
             .language

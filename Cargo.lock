@@ -4637,6 +4637,7 @@ dependencies = [
  "rsi-apply-patch",
  "rsi-approval",
  "rsi-approval-protocol",
+ "rsi-auxiliary-models",
  "rsi-browser",
  "rsi-client",
  "rsi-client-composition",
@@ -6199,6 +6200,24 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.20",
+ "tokio-util",
+]
+
+[[package]]
+name = "rsi-auxiliary-models"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "futures-util",
+ "rsi-agent-session-protocol",
+ "rsi-agent-turn-protocol",
+ "rsi-ai-protocol",
+ "rsi-meta",
+ "rsi-navigation",
+ "rsi-settings-protocol",
+ "serde",
+ "serde_json",
+ "tokio",
  "tokio-util",
 ]
 

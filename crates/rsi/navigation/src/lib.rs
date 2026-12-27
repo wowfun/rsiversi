@@ -35,14 +35,16 @@ use admission::Admission;
 mod endpoint;
 mod order;
 mod persistence;
+mod title;
 mod workspace_account;
 pub use attention::AttentionFactory;
 use persistence::{DocumentChange, Revision, domain_schema, domain_spec, load_document};
 pub use rsi_navigation_api::PinOutcome;
+use title::TitleAttempt;
 pub use workspace_account::WorkspaceMoveOutcome;
 
 /// Durable navigation payload version; retained corpora gate encoding changes.
-pub const NAVIGATION_STORAGE_VERSION: u32 = 3;
+pub const NAVIGATION_STORAGE_VERSION: u32 = 4;
 
 #[derive(Clone, Debug, Default)]
 #[cfg_attr(test, derive(Serialize, Deserialize), serde(deny_unknown_fields))]
@@ -67,13 +69,10 @@ struct WorkspaceAccount {
 struct StoredMetadata {
     #[serde(flatten)]
     metadata: SessionMetadata,
-    #[serde(
-        default,
-        rename = "rank",
-        alias = "pin_revision",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, rename = "rank", skip_serializing_if = "Option::is_none")]
     partition_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    title_attempt: Option<TitleAttempt>,
 }
 impl std::ops::Deref for StoredMetadata {
     type Target = SessionMetadata;
@@ -122,7 +121,6 @@ impl Document {
         pins
     }
     fn validate(&mut self) -> Result<()> {
-        
         if self.records.len() > 8192 {
             return Err(ApiError::Invalid("at most 8192 navigation records".into()));
         }
@@ -155,13 +153,32 @@ impl Document {
         session: &SessionId,
         metadata: &SessionMetadata,
     ) -> Result<DocumentChange> {
+        let previous = self.records.get(session);
+        let attempt = previous
+            .and_then(|row| row.title_attempt.as_ref())
+            .map(|attempt| {
+                if metadata.title.is_some() {
+                    TitleAttempt::Settled
+                } else {
+                    attempt.clone()
+                }
+            });
+        self.project_record(session, metadata, attempt)
+    }
+
+    fn project_record(
+        &self,
+        session: &SessionId,
+        metadata: &SessionMetadata,
+        title_attempt: Option<TitleAttempt>,
+    ) -> Result<DocumentChange> {
         let mut counts = self.counts;
         let previous = self.records.get(session);
         let revision = self
             .revision
             .checked_add(1)
             .ok_or_else(|| ApiError::Invalid("navigation revision exhausted".into()))?;
-        let remove = *metadata == SessionMetadata::default();
+        let remove = title_attempt.is_none() && *metadata == SessionMetadata::default();
         if !remove && previous.is_none() && self.records.len() == 8192 {
             return Err(ApiError::Invalid("at most 8192 navigation records".into()));
         }
@@ -173,6 +190,7 @@ impl Document {
             ));
         }
         let stored = (!remove).then(|| StoredMetadata {
+            title_attempt,
             partition_revision: if metadata.pinned || metadata.archived {
                 previous
                     .filter(|row| {
@@ -225,6 +243,7 @@ impl Document {
                 session.clone(),
                 Some(StoredMetadata {
                     partition_revision: Some(revision),
+                    title_attempt: previous.and_then(|row| row.title_attempt.clone()),
                     metadata,
                 }),
             ));
@@ -840,7 +859,11 @@ impl Navigation {
                     let current = previous
                         .and_then(|m| m.title.as_deref())
                         .or(summary.prompt_title.as_deref());
-                    if current == Some(request.title.as_str()) {
+                    if current == Some(request.title.as_str())
+                        && !previous.is_some_and(|row| {
+                            matches!(row.title_attempt, Some(TitleAttempt::Claimed { .. }))
+                        })
+                    {
                         return Ok(RenameOutcome::Applied);
                     }
                     if current != request.expected_title.as_deref() {

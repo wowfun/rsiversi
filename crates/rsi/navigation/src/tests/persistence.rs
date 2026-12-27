@@ -59,6 +59,22 @@ async fn capture_current_writer() {
         std::fs::write(root.join(file), bytes).unwrap();
         drop(published);
     }
+    owner
+        .generate_title(
+            &SessionId::new("row-001").unwrap(),
+            &TurnId::new("turn").unwrap(),
+            async {
+                let bytes = snapshot_bytes(&domain);
+                files.insert("claimed.json".into(), hex::encode(Sha256::digest(&bytes)));
+                std::fs::write(root.join("claimed.json"), bytes).unwrap();
+                Some("首个标题".to_owned())
+            },
+        )
+        .await
+        .unwrap();
+    let bytes = snapshot_bytes(&domain);
+    files.insert("settled.json".into(), hex::encode(Sha256::digest(&bytes)));
+    std::fs::write(root.join("settled.json"), bytes).unwrap();
     let change = owner
         .document()
         .project_orders(vec![(

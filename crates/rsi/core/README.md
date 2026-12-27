@@ -1,5 +1,8 @@
 # rsi
 
+The standard profile links [auxiliary models](../auxiliary-models/README.md)
+to Settings, Navigation and the language router in both editions.
+
 The CLI and [Discover](../configuration-api/README.md#package-selection)
 share repository transport. A source uses HTTPS or loopback HTTP, without
 redirects, credentials, query or fragment. The default comes from the

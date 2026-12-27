@@ -4,6 +4,10 @@ Tool approval resolution is claim-bound. The Kernel returns the
 [Session's current policy](../permission/README.md) and, for automatic
 review, the exact language route of the producing Step or parent program.
 An unavailable route cannot be replaced by the Host default.
+An optional Host model policy may select the automatic reviewer from that
+primary route and the immutable Session protection scope. It also receives
+the first accepted human text and selected route of an unseeded root, without
+claim authority. The policy must return immediately and may decline the input.
 
 Regional compaction binds the plugin's selection to the observed native Fact
 cut and open Turn. Only the driver retaining that Turn's live claim may

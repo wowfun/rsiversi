@@ -34,6 +34,16 @@ operation.
 Unattached identities remain available through authorized global and exact reads.
 A single coordinate can therefore contribute both registered and unattached rows.
 
+The navigation writer owns the [automatic title](../auxiliary-models/README.md)
+attempt. An absent `title_attempt` is unclaimed. A claim stores the first
+Turn ID only if the stored title and attempt are both absent. A prompt-derived
+label is a display fallback and does not count as a stored title. The same
+writer changes a matching claim to settled, retaining any intervening user
+title. A manual edit settles an outstanding claim even if it later clears the
+title. Pin, archive and membership edits preserve attempts. Purge removes
+them. A claim left by a crash is never replayed. Older domain versions are
+rejected before decoding any row.
+
 The Navigation writer commits membership and order changes before publication.
 It retains at most 8,192 workspace Session references.
 A newly registered Workspace has no account row until its first member is
@@ -77,7 +87,7 @@ Unknown commit outcomes close query and mutation admission until Host restart
 reloads durable truth; a known pre-commit failure leaves admission available.
 
 This ordinary Host plugin joins durable Session summaries with navigation
-metadata. Domain schema 3 stores a global revision, a `metadata` table and an
+metadata. Domain schema 4 stores a global revision, a `metadata` table and an
 `orders` table. It requires atomic batches (SQLite or single JSON); per-record
 JSON is refused before activation. The Domain enforces the 8,519,808-byte
 limit on its stored records. Navigation admits at most 8,192 metadata records,

@@ -83,6 +83,7 @@ rsi-workspace-review-api = { path = "../workspace-review-api" }
 rsi-history = { path = "../history" }
 rsi-history-api = { path = "../history-api" }
 rsi-navigation = { path = "../navigation" }
+rsi-auxiliary-models = { path = "../auxiliary-models" }
 rsi-navigation-api = { path = "../navigation-api" }
 rsi-configuration-access = { path = "../configuration-access" }
 rsi-managed-providers = { path = "../managed-providers" }

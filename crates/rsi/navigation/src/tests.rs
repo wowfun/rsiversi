@@ -1640,10 +1640,16 @@ async fn pin_intents_keep_pin_order_and_skip_redundant_writes() {
     owner.close().await;
 }
 #[test]
+fn retired_pin_revision_is_not_a_v4_rank() {
+    let old = serde_json::json!({"pinned":true, "archived":false, "title":null, "pin_revision":3});
+    assert!(serde_json::from_value::<StoredMetadata>(old).is_err());
+}
+
+#[test]
 fn existing_pin_ranks_and_unranked_archives_survive_a_title_edit() {
     let mut stored: Document = serde_json::from_value(serde_json::json!({
         "workspace_orders": {}, "revision": 4, "records": {
-            "pin": {"pinned": true, "archived": false, "title": null, "pin_revision": 3},
+            "pin": {"pinned": true, "archived": false, "title": null, "rank": 3},
             "archive": {"pinned": false, "archived": true, "title": null}
         }
     }))
@@ -2687,6 +2693,7 @@ impl From<SessionMetadata> for StoredMetadata {
         Self {
             metadata,
             partition_revision: None,
+            title_attempt: None,
         }
     }
 }
@@ -2704,4 +2711,125 @@ fn workspace_record(
 fn fixture_workspace_id(coordinates: &ExecutionCoordinates) -> WorkspaceId {
     WorkspaceId::parse(rsi_workspace_protocol::WorkspaceKey::from_coordinates(coordinates).as_str())
         .unwrap()
+}
+
+#[tokio::test]
+async fn lost_title_result_survives_reopen_without_a_second_dispatch() {
+    let owner = owner().await;
+    let session = SessionId::new("row-001").unwrap();
+    let turn = TurnId::new("turn").unwrap();
+    let domain = owner.domain.spec().clone();
+    let backend = owner._storage.backend.clone();
+    {
+        let (start, mut started) = tokio::sync::oneshot::channel();
+        let work = owner.generate_title(&session, &turn, async {
+            start.send(()).unwrap();
+            std::future::pending().await
+        });
+        tokio::select! {
+            _ = work => panic!("title settled prematurely"),
+            result = &mut started => result.unwrap(),
+        }
+        assert_eq!(owner._storage.writes(), 1, "claim must precede dispatch");
+    }
+    owner.close().await;
+    let storage = TestDomain::open(domain, backend).await.unwrap();
+    let mut second = self::owner().await;
+    Arc::get_mut(&mut second).unwrap().domain = storage.domain.clone();
+    let restored = load_document(&storage.domain).unwrap();
+    assert_eq!(
+        restored.records[&session].title_attempt,
+        Some(TitleAttempt::Claimed {
+            turn_id: turn.clone()
+        })
+    );
+    second.state.lock().unwrap().document = Arc::new(restored);
+    let before = storage.writes();
+    assert!(
+        !second
+            .generate_title(&session, &turn, async { panic!("second dispatch") })
+            .await
+            .unwrap()
+    );
+    assert_eq!(storage.writes(), before);
+    second.close().await;
+}
+
+#[tokio::test]
+async fn title_settlement_preserves_pin_manual_edit_and_failure() {
+    use rsi_navigation_api::{RenameOutcome, RenameRequest};
+    let owner = owner().await;
+    let turn = TurnId::new("turn").unwrap();
+    let session = SessionId::new("row-001").unwrap();
+    assert!(
+        owner
+            .generate_title(&session, &turn, async {
+                owner
+                    .set_pin(CallOrigin::Local, session.clone(), true)
+                    .unwrap()
+                    .await
+                    .unwrap();
+                Some("Short title".into())
+            })
+            .await
+            .unwrap()
+    );
+    let saved = load_document(&owner.domain).unwrap();
+    assert!(saved.records[&session].pinned);
+    assert_eq!(
+        saved.records[&session].title.as_deref(),
+        Some("Short title")
+    );
+    assert_eq!(
+        saved.records[&session].title_attempt,
+        Some(TitleAttempt::Settled)
+    );
+    let renamed = SessionId::new("row-002").unwrap();
+    assert!(
+        !owner
+            .generate_title(&renamed, &turn, async {
+                assert_eq!(
+                    owner
+                        .rename(
+                            CallOrigin::Local,
+                            RenameRequest {
+                                session: renamed.clone(),
+                                expected_title: Some("input".into()),
+                                title: "My title".into(),
+                            }
+                        )
+                        .unwrap()
+                        .await
+                        .unwrap(),
+                    RenameOutcome::Applied
+                );
+                Some("Late result".into())
+            })
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        owner.document().records[&renamed].title.as_deref(),
+        Some("My title")
+    );
+    let failed = SessionId::new("row-003").unwrap();
+    assert!(
+        !owner
+            .generate_title(&failed, &turn, async { None })
+            .await
+            .unwrap()
+    );
+    let saved = load_document(&owner.domain).unwrap();
+    assert!(saved.records[&failed].title.is_none());
+    assert_eq!(
+        saved.records[&failed].title_attempt,
+        Some(TitleAttempt::Settled)
+    );
+    assert!(
+        !owner
+            .generate_title(&failed, &turn, async { panic!("retried") })
+            .await
+            .unwrap()
+    );
+    owner.close().await;
 }

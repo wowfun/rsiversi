@@ -19,6 +19,7 @@ pub(crate) fn register(
     };
     builder.register_local_contract::<rsi_configuration_access::ConfigurationAccessContract>()?;
     builder.register_local_contract::<rsi_navigation::NavigationContract>()?;
+    builder.register_local_contract::<rsi_agent_turn_protocol::ModelSupportContract>()?;
     builder.register_local_contract::<rsi_managed_providers::ManagedProvidersContract>()?;
     builder.register_local_contract::<rsi_settings_api::SettingsMutationPolicyContract>()?;
     builder.register_local_contract::<ApiDispatchContract>()?;
@@ -157,6 +158,10 @@ fn factories() -> Vec<(&'static str, Arc<dyn rsi_meta::PluginFactory>)> {
         ),
         ("rsi.history.api", Arc::new(rsi_history::HistoryApiFactory)),
         ("rsi.attention", Arc::new(rsi_navigation::AttentionFactory)),
+        (
+            "rsi.auxiliary-models",
+            Arc::new(rsi_auxiliary_models::AuxiliaryModelsFactory),
+        ),
         ("rsi.api", Arc::new(rsi_api::ApiFactory)),
         ("rsi.acp.api", Arc::new(rsi_acp_api::EndpointFactory)),
         ("rsi.service.ui", Arc::new(rsi_ui::UiFactory)),

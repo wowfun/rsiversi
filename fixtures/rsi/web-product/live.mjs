@@ -152,8 +152,11 @@ try {
   assert.equal(completedReference, 'Review @' + referencePath + ' ');
   await input.fill('');
   await page.waitForFunction(()=>document.querySelectorAll('.rsi-session-item').length===1);
-  const promptTitle = 'This is an isolated GUI';
-  await page.locator('.rsi-session-item').getByText(promptTitle, {exact:true}).waitFor({timeout:10000});
+  const promptTitle = await (await page.waitForFunction(() => {
+    const title = document.querySelector('.rsi-session-item.is-active .rsi-session-title')?.textContent?.trim();
+    return title && !title.startsWith("This is an isolated GUI") && title !== "New Session" && title;
+  },null,{timeout:65000})).jsonValue();
+  assert(promptTitle.length <= 256 && !promptTitle.includes("\n"));
   await page.getByRole('heading', {level:1,name:promptTitle,exact:true}).waitFor();
   const answer = page.locator('.rsi-entry-assistant').filter({hasText:'LIVE_GUI_VERIFIED'}).last();
   const sessionId = await page.locator('.rsi-session-item').getAttribute('data-session-id');
@@ -245,7 +248,7 @@ try {
   await chooseConversationAction(page, '[data-dock-tab="files"]');
   const fileButton = page.getByRole('button', {name:'milestone.txt',exact:true});
   await fileButton.click({timeout:10000});
-  const preview = page.locator('.rsi-file-preview');
+  const preview = page.locator('.rsi-dock-host:not([hidden]) .rsi-file-preview');
   const filePreview = await preview.locator('.rsi-inline-preview pre').textContent({timeout:10000});
   assert.equal(filePreview, bytes.toString());
   const divider = page.getByRole('separator', {name:'Resize inspector'});
@@ -402,7 +405,7 @@ try {
   await page.screenshot({path:join(report,'live-sidebar-pin.png')});
   await page.locator('[data-action="footer-menu"]').click();
   await page.locator('[data-action="logout"]').click();await page.locator('#receipt').waitFor({state:'visible'});assert.deepEqual(errors,[]);
-  await writeFile(join(report,'result.json'),JSON.stringify({ok:true,browser:browserName,version:browser.version(),model:process.env.RSI_LIVE_MODEL,limits,protocol:'chat-completions',elapsed_ms:Date.now()-started,approvals,tools,model_stream:modelStream,saved_conversation_search:true,sidebar_pin:pinnedTitle,history_matches:historyMatches,file_reference:completedReference,file_bytes:bytes.length,file_text:bytes.toString(),file_preview:filePreview,spreadsheet_cell:spreadsheetCell,mock_requests:0,clean_sign_out:true},null,2));
+  await writeFile(join(report,'result.json'),JSON.stringify({ok:true,browser:browserName,version:browser.version(),model:process.env.RSI_LIVE_MODEL,limits,protocol:'chat-completions',elapsed_ms:Date.now()-started,approvals,tools,model_stream:modelStream,generated_title:promptTitle,saved_conversation_search:true,sidebar_pin:pinnedTitle,history_matches:historyMatches,file_reference:completedReference,file_bytes:bytes.length,file_text:bytes.toString(),file_preview:filePreview,spreadsheet_cell:spreadsheetCell,mock_requests:0,clean_sign_out:true},null,2));
 } catch(error) {
   if(page) {await page.screenshot({path:join(report,'failure.png'),fullPage:true}).catch(()=>{});await writeFile(join(report,'failure.txt'),String(error).replaceAll(key,'[REDACTED]'));await writeFile(join(report,'failure-network.json'),JSON.stringify({errors,networkFailures,omittedNetworkFailures},null,2).replaceAll(key,'[REDACTED]'));}
   throw new Error(String(error).replaceAll(key,'[REDACTED]'));
