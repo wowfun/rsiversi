@@ -349,3 +349,70 @@ fn exact_schema_rejects_missing_or_changed_waiting_predicate() {
         ));
     }
 }
+
+#[tokio::test]
+async fn format_55_program_log_is_refused_without_altering_catalog_log_or_cas() {
+    use std::collections::BTreeMap;
+    use std::fs;
+    use std::path::PathBuf;
+
+    fn snapshot(directory: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+        let mut bytes = BTreeMap::new();
+        for entry in fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                bytes.extend(snapshot(&path));
+            } else {
+                bytes.insert(path.clone(), fs::read(path).unwrap());
+            }
+        }
+        bytes
+    }
+
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let id = ready_fixture(&store).await;
+    drop(
+        store
+            .put_cas(Arc::from(&b"original payload"[..]))
+            .await
+            .unwrap(),
+    );
+    drop(store);
+
+    let db = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
+    let (facts, mut controls) = load_raw_records(root.path(), &db, &id);
+    // Compact control from the last format-55 contract fixture. Preserve a real
+    // compressed record in addition to the catalog's old version markers.
+    let control = &mut controls[1];
+    control.json = r#"{"seq":2,"timestamp_ms":42,"type":"program_run","run_id":"run","event":{"event":"started"}}"#.into();
+    control.encoded_bytes = u32::try_from(control.json.len()).unwrap();
+    db.execute(
+        "UPDATE sessions SET header_json=json_set(header_json, '$.format_version', 55)",
+        [],
+    )
+    .unwrap();
+    rewrite_raw_records(root.path(), &db, &id, true, facts, controls);
+    let (_, controls) = load_raw_records(root.path(), &db, &id);
+    assert!(controls[1].json.contains("program_run"));
+    db.execute_batch("PRAGMA user_version=78; PRAGMA wal_checkpoint(TRUNCATE)")
+        .unwrap();
+    drop(db);
+
+    let original = snapshot(root.path());
+    let refused = |result: Result<()>| {
+        assert!(
+            matches!(
+                result,
+                Err(StoreError::SchemaMismatch {
+                    expected: AGENT_STORE_SCHEMA_VERSION,
+                    actual: 78
+                })
+            ),
+            "{result:?}"
+        );
+        assert!(snapshot(root.path()) == original, "store files changed");
+    };
+    refused(SqliteStore::open(root.path()).map(drop));
+    refused(SqliteStore::verify(root.path()));
+}
