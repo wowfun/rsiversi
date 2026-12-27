@@ -1939,6 +1939,7 @@ Object.assign(window.__E2E__, {
       await touchPage.locator('textarea[name=prompt]').fill('Keep this draft.');
       await touchPage.locator('[data-action=toggle-navigation]:visible').tap();
       const nav = touchPage.locator('#rsi-navigation');
+      await nav.evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)));
       const touchTargets = async (locator, expected, height = 44) => {
         const hits = await locator.evaluateAll((elements, dy) => elements.map(el => {
           const box = el.getBoundingClientRect();
@@ -2001,7 +2002,9 @@ Object.assign(window.__E2E__, {
       await dialog.waitFor({state:'detached'});
       await touchPage.locator('[data-action=toggle-navigation]:visible').tap();
       await nav.locator('[data-action=open-settings]').tap();
-      await touchTargets(touchPage.locator('#rsi-setting-lang'), 1);
+      const language = touchPage.locator('#rsi-setting-lang');
+      await language.waitFor();
+      await touchTargets(language, 1);
       const timing = touchPage.locator('#rsi-setting-display-collapse_timing');
       await timing.scrollIntoViewIfNeeded();
       assert(await timing.evaluate(el => {
@@ -2162,13 +2165,19 @@ Object.assign(window.__E2E__, {
       assert.equal(await toggle.getAttribute('aria-controls'),await disclosure.getAttribute('id'));
       const summary = await disclosure.boundingBox();
       assert.ok(summary.height <= 80 && summary.width === 280,'collapsed overlay keeps the first reply visible');
+      const environment = disclosure.locator('[data-section-collapse="environment"]');
+      assert.equal(await environment.getAttribute('aria-expanded'), 'true');
+      await touchTargets(disclosure.locator('button:visible'), 3);
+      await environment.tap();
+      assert(await folder.isHidden());
+      await environment.tap();
       await folder.tap();
       const controls = disclosure.locator('button:is([data-action], [data-fold-mode])');
       const targets = await controls.evaluateAll(buttons => buttons.map(el => {
         const {width, height} = el.getBoundingClientRect();
         return width >= 44 && height >= 44;
       }));
-      assert.deepEqual(targets, Array(5).fill(true));
+      assert.deepEqual(targets, Array(6).fill(true));
       if (process.env.RSI_WEB_REPORT) await touchPage.screenshot({path:join(process.env.RSI_WEB_REPORT,'session-details-touch-'+locale+'.png')});
       await folder.press('Escape');
       await disclosure.waitFor({state:'hidden'});
@@ -2216,14 +2225,14 @@ Object.assign(window.__E2E__, {
       await checkPlugins(touchPage, locale, true);
       await touchPage.evaluate(() => window.__E2E__.controller.selectWorkspace(window.__E2E__.wsA, 'blank'));
       const workspace = touchPage.getByRole('button', {name:locale === 'en' ? /^Choose workspace · / : /^选择工作区 · /});
-      assert((await workspace.boundingBox()).height >= 44);
+      await touchTargets(workspace, 1);
       const workspaces = await touchPage.evaluate(() => {
         const { store } = window.__E2E__.controller;
         const saved = store.getSnapshot().workspaces;
         store.setState(s => ({...s, workspaces: []}));
         return saved;
       });
-      assert((await touchPage.locator('[data-action="choose-workspace"]').boundingBox()).height >= 44);
+      await touchTargets(touchPage.locator('[data-action="choose-workspace"]'), 1);
       await touchPage.evaluate(() => window.__E2E__.controller.store.setState(s => ({
         ...s, lastError: 'workspace/'.repeat(8),
       })));
@@ -5547,7 +5556,7 @@ async function checkPreviewLifetime(page) {
   const selected = page.locator('.rsi-session-item[data-session-id="browse-2"]');
   const nav = page.locator('[data-action="toggle-navigation"]:visible');
   await page.setViewportSize({width:390, height:700});
-  await nav.click();
+  await page.locator('main [data-action="toggle-navigation"]:visible').click();
   await page.evaluate(() => {
     const {slots} = window.__E2E__.app;
     slots.forGeneration("details@2","details").register({
