@@ -32,6 +32,7 @@ pub(crate) fn register(
     builder.register_local_contract::<LocalBrowserAdministrationContract>()?;
     builder.register_local_contract::<rsi_api_http::BrowserOwnerContract>()?;
     builder.register_local_contract::<rsi_api_protocol::StreamingUploadContract>()?;
+    builder.register_local_contract::<rsi_api_protocol::StreamingDownloadContract>()?;
     builder.register_local_contract::<rsi_ui::UiContract>()?;
     builder.register_local_contract::<rsi_ui_api::UiTargetBinderContract>()?;
     builder.register_linked(
@@ -136,6 +137,7 @@ fn route_update_mode(id: &str) -> UpdateMode {
     match id {
         "rsi.workspace-review.api"
         | "rsi.history.api"
+        | "rsi.schedule.api"
         | "rsi.acp.api"
         | "rsi.api.devices.operations"
         | "rsi.workspace.api"
@@ -157,6 +159,10 @@ fn factories() -> Vec<(&'static str, Arc<dyn rsi_meta::PluginFactory>)> {
             Arc::new(rsi_workspace_review::WorkspaceReviewApiFactory),
         ),
         ("rsi.history.api", Arc::new(rsi_history::HistoryApiFactory)),
+        (
+            "rsi.schedule.api",
+            Arc::new(rsi_schedule::ScheduleApiFactory),
+        ),
         ("rsi.attention", Arc::new(rsi_navigation::AttentionFactory)),
         (
             "rsi.auxiliary-models",

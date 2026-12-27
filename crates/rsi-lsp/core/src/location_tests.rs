@@ -50,6 +50,7 @@ impl ExecutionBackend for Target {
         &self,
         request: ProcessRequest,
         environment: Vec<(OsString, OsString)>,
+        _: Vec<std::path::PathBuf>,
     ) -> rsi_process::Result<BackendPlan> {
         assert_eq!(request.program, std::path::Path::new("/usr/bin/python3"));
         let plan = TestSandbox.confine(request).await.unwrap();

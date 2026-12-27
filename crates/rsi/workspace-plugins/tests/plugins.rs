@@ -164,10 +164,18 @@ impl WorkspaceRegistry for StubWorkspaceRegistry {
         Ok(WorkspaceStatus::Ok)
     }
 
-    async fn rename(
+    async fn check_folders(
+        &self,
+        _: &rsi_workspace_protocol::WorkspaceId,
+        _: Vec<String>,
+    ) -> rsi_workspace_protocol::Result<Vec<rsi_workspace_protocol::WorkspaceStatus>> {
+        unreachable!("folder checks are not used by this fixture")
+    }
+    async fn update(
         &self,
         _id: &WorkspaceId,
-        _name: rsi_workspace_protocol::WorkspaceName,
+        _name: Option<rsi_workspace_protocol::WorkspaceName>,
+        _: Option<Vec<String>>,
     ) -> rsi_workspace_protocol::Result<WorkspaceRecord> {
         Err(WorkspaceError::Capacity)
     }
@@ -217,15 +225,6 @@ impl WorkspaceIngress for StubWorkspaceIngress {
             .register_at(&ExecutionLocation::Local, path)
             .await?;
         Ok((rec, true))
-    }
-
-    async fn rename_distinct(
-        &self,
-        _origin: CallOrigin,
-        _id: &WorkspaceId,
-        _name: rsi_workspace_protocol::WorkspaceName,
-    ) -> rsi_workspace_protocol::Result<WorkspaceRecord> {
-        Err(WorkspaceError::Capacity)
     }
 }
 

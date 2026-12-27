@@ -115,6 +115,7 @@ impl ExecutionBackend for NoIo {
         &self,
         _: ProcessRequest,
         _: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+        _: Vec<std::path::PathBuf>,
     ) -> rsi_process::Result<BackendPlan> {
         unreachable!("metadata prepared a process")
     }

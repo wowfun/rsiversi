@@ -78,7 +78,7 @@ async fn directory_retry_concurrent_initialization_and_deliberate_removal() {
     assert_eq!(registry.list(None, 2).await.unwrap().records.len(), 1);
 
     let renamed = registry
-        .rename(&one.id, WorkspaceName::parse("Kept").unwrap())
+        .update(&one.id, Some(WorkspaceName::parse("Kept").unwrap()), None)
         .await
         .unwrap();
     std::fs::remove_dir(&directory).unwrap();

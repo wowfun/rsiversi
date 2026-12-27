@@ -27,6 +27,7 @@ impl ExecutionBackend for Backend {
         &self,
         request: ProcessRequest,
         _environment: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+        _: Vec<std::path::PathBuf>,
     ) -> rsi_process::Result<BackendPlan> {
         assert_eq!(request.stdio, rsi_sandbox::ProcessStdio::Pty);
         Ok(BackendPlan::new((), spawn_spec().process.plan.stamp))
