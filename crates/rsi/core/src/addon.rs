@@ -239,7 +239,7 @@ impl StandardAddonBuilder {
             .map_err(|error| profile_error(&error))?;
         if !self.addon.portable_isolations.contains(&key)
             && self.addon.portable_isolations.len()
-                    >= rsi_agent_composition::MAXIMUM_CATALOG_MARKERS
+                >= rsi_agent_composition::MAXIMUM_CATALOG_MARKERS
         {
             return Err(capacity(
                 "Agent Portable isolation keys",
@@ -625,10 +625,20 @@ impl StandardAddonSet {
     }
 
     pub(crate) fn digest(&self) -> rsi_host::Result<String> {
+        Self::declaration_digest(self.addons.iter())
+    }
+
+    pub(crate) fn digest_with(&self, service: &StandardAddon) -> rsi_host::Result<String> {
+        Self::declaration_digest(std::iter::once(service).chain(self.addons.iter()))
+    }
+
+    fn declaration_digest<'a>(
+        addons: impl Iterator<Item = &'a StandardAddon>,
+    ) -> rsi_host::Result<String> {
         rsi_counters::observe!(Hashing);
         let mut digest = Sha256::new();
         digest.update(b"rsi.standard.addons.v2");
-        for addon in self.addons.iter() {
+        for addon in addons {
             component(&mut digest, b"addon-id");
             component(&mut digest, addon.id.as_bytes());
             component(&mut digest, b"platforms");
@@ -752,7 +762,10 @@ fn validate_schema_depth(schema: &Value) -> rsi_host::Result<()> {
     walk(schema, 0, &mut nodes)
 }
 
-pub(crate) fn measure_compact_json(value: &impl Serialize, maximum: usize) -> std::result::Result<usize, ()> {
+pub(crate) fn measure_compact_json(
+    value: &impl Serialize,
+    maximum: usize,
+) -> std::result::Result<usize, ()> {
     struct CountingSink {
         len: usize,
         maximum: usize,
@@ -788,9 +801,12 @@ fn measure_description(value: &impl Serialize) -> rsi_host::Result<usize> {
 
 fn bounded_json(value: &impl Serialize) -> rsi_host::Result<Vec<u8>> {
     rsi_counters::observe!(Serialization);
-    let bytes = serde_json::to_vec(value).map_err(|error| HostError::Bootstrap(error.to_string()))?;
+    let bytes =
+        serde_json::to_vec(value).map_err(|error| HostError::Bootstrap(error.to_string()))?;
     if bytes.len() > MAXIMUM_FACTORY_DESCRIPTION_BYTES {
-        return Err(HostError::Bootstrap("factory description exceeds its byte limit".into()));
+        return Err(HostError::Bootstrap(
+            "factory description exceeds its byte limit".into(),
+        ));
     }
     Ok(bytes)
 }
@@ -807,6 +823,20 @@ mod tests {
     impl LocalContract for FixtureLocal {
         const KEY: &'static str = "fixture.local";
         type Service = ();
+    }
+
+    #[test]
+    fn service_identity_keeps_the_exact_order_of_the_linked_catalog() {
+        let linked = StandardAddonSet::new([
+            StandardAddonBuilder::new("linked.first").build().unwrap(),
+            StandardAddonBuilder::new("linked.second").build().unwrap(),
+        ])
+        .unwrap();
+        let service = StandardAddonBuilder::new("fixture.service")
+            .build()
+            .unwrap();
+        let identity = linked.digest_with(&service).unwrap();
+        assert_eq!(identity, linked.merged(service).unwrap().digest().unwrap());
     }
 
     #[test]

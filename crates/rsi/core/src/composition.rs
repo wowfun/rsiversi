@@ -59,7 +59,7 @@ use std::io::Read as _;
 use std::io::Write as _;
 use std::path::Path;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 const STORAGE_FACTORY: &str = "rsi.storage";
 const STORAGE_SQLITE_FACTORY: &str = "rsi.storage.sqlite";
@@ -132,6 +132,7 @@ pub struct StandardComposition {
     agent_presets: Option<(AgentPresetCatalog, String)>,
     service_owner: Option<rsi_service_host::ServiceOwnerFactory>,
     addons: StandardAddonSet,
+    linked_agent: Arc<OnceLock<StandardAddonSet>>,
     #[cfg(unix)]
     native_staging: Option<crate::native_addons::NativeStaging>,
     #[cfg(unix)]
@@ -814,8 +815,8 @@ impl StandardComposition {
             linux_tools: self.coding_tools.is_some(),
             // Bootstrap carries preset metadata only; a Service supplies its own
             // Settings-backed presets when selecting an Agent.
-            presets: self.preset_catalog(&base)?,
-            base,
+            presets: self.preset_catalog(base)?,
+            base: base.clone(),
             application_cache: !require_service_owner,
             require_service_owner,
             capture_service_inputs: false,
@@ -938,14 +939,14 @@ impl StandardComposition {
     ) -> crate::Result<Arc<crate::NativeAddonManager>> {
         let boot = |error: rsi_host::HostError| crate::RsiError::Boot(error.to_string());
         let addons = self.agent_addons().map_err(boot)?;
-        let presets = self.preset_catalog(&addons).map_err(boot)?;
+        let presets = self.preset_catalog(addons).map_err(boot)?;
         crate::NativeAddonManager::new(
             store,
             catalog,
             self.paths.clone(),
             self.coding_tools.is_some(),
             presets,
-            addons,
+            addons.clone(),
             self.native_linked_plugins().map_err(boot)?,
         )
         .map(Arc::new)
@@ -978,6 +979,7 @@ impl StandardComposition {
             agent_presets: None,
             service_owner: None,
             addons: StandardAddonSet::default(),
+            linked_agent: Arc::default(),
             #[cfg(unix)]
             native_staging: None,
             #[cfg(unix)]
@@ -1064,6 +1066,7 @@ impl StandardComposition {
     #[must_use]
     pub fn with_addons(mut self, addons: StandardAddonSet) -> Self {
         self.addons = addons;
+        self.linked_agent = Arc::default();
         self
     }
 
@@ -1076,20 +1079,28 @@ impl StandardComposition {
         &self.addons
     }
 
-    pub(crate) fn agent_addons(&self) -> rsi_host::Result<StandardAddonSet> {
+    fn agent_addons(&self) -> rsi_host::Result<&StandardAddonSet> {
         #[cfg(unix)]
         if let Some(catalog) = &self.native_catalog {
-            return Ok(catalog.clone());
+            return Ok(catalog);
+        }
+        self.linked_agent_addons()
+    }
+
+    fn linked_agent_addons(&self) -> rsi_host::Result<&StandardAddonSet> {
+        if let Some(linked) = self.linked_agent.get() {
+            return Ok(linked);
         }
         self.addons.validate_platform(&format!(
             "{}-{}",
             std::env::consts::OS,
             std::env::consts::ARCH
         ))?;
-        self.addons.merged(standard_agent_addon(
+        let linked = self.addons.merged(standard_agent_addon(
             self.coding_tools.as_ref(),
             &self.paths.data().join("packages"),
-        )?)
+        )?)?;
+        Ok(self.linked_agent.get_or_init(|| linked))
     }
 
     pub(crate) fn agent_compiler_identity(&self) -> crate::Result<String> {
@@ -1099,7 +1110,7 @@ impl StandardComposition {
         crate::agent_preset::standard_agent_compiler_identity(
             &self.paths,
             self.coding_tools.is_some(),
-            &addons,
+            addons,
         )
     }
 
@@ -1110,7 +1121,7 @@ impl StandardComposition {
         let addons = self
             .agent_addons()
             .map_err(|error| crate::RsiError::Boot(error.to_string()))?;
-        standard_agent_profile_compiler(&self.paths, self.coding_tools.is_some(), &addons)
+        standard_agent_profile_compiler(&self.paths, self.coding_tools.is_some(), addons)
     }
 
     pub(crate) fn agent_authoring_compiler(
@@ -1128,12 +1139,12 @@ impl StandardComposition {
                 .map_err(|error| boot(&error))?
                 .map_or_else(Vec::new, |snapshot| snapshot.enabled);
             let base = self.agent_addons().map_err(|error| boot(&error))?;
-            crate::native_addons::validate_selection(&base, &selected)
+            crate::native_addons::validate_selection(base, &selected)
                 .map_err(|error| boot(&error))?;
             crate::agent_preset::native_agent_profile_compiler(
                 &self.paths,
                 self.coding_tools.is_some(),
-                &base,
+                base,
                 &selected,
             )
         }
@@ -1393,7 +1404,7 @@ impl StandardComposition {
             paths.config().join("settings.json"),
         );
         let presets = self
-            .preset_catalog(&agent_addons)?
+            .preset_catalog(agent_addons)?
             .with_selection_store(preset_settings.selection_store());
         let preset_identity = presets.launch_identity();
         let scopes = ScopeRoot::new(ScopeRoot::MAXIMUM_ANCESTRY_DEPTH)
@@ -1445,7 +1456,7 @@ impl StandardComposition {
             ),
         )?;
         #[cfg(unix)]
-        self.register_native_source(&mut builder, presets, &agent_addons, reserved.clone())?;
+        self.register_native_source(&mut builder, presets, agent_addons, reserved.clone())?;
         register_factories(
             &mut builder,
             Arc::clone(&self.credential_store),
@@ -1683,14 +1694,7 @@ impl StandardComposition {
             ))?;
         }
         let service_addon = builder.build()?;
-        let frozen_digest = self
-            .addons
-            .merged(standard_agent_addon(
-                self.coding_tools.as_ref(),
-                &self.paths.data().join("packages"),
-            )?)?
-            .merged(service_addon.clone())?
-            .digest()?;
+        let frozen_digest = self.linked_agent_addons()?.digest_with(&service_addon)?;
         let addons = agent_addons.merged(service_addon)?;
         let factories: Vec<_> = addons.descriptions().cloned().collect();
         #[cfg(unix)]
@@ -2740,6 +2744,28 @@ mod tests {
     use std::sync::{Arc, Barrier};
 
     #[test]
+    #[cfg(unix)]
+    fn clones_share_the_linked_agent_catalog_until_declarations_change() {
+        let paths = HostPaths::new("/cfg", "/data", "/state", "/cache", "/tmp").unwrap();
+        let original = StandardComposition::new(
+            paths,
+            BTreeMap::new(),
+            None,
+            crate::ApplicationCatalogMetadata::default(),
+        );
+        let copy = original.clone();
+        let linked = original.agent_addons().unwrap();
+        assert!(linked.same_generation(copy.agent_addons().unwrap()));
+        let addon = StandardAddonBuilder::new("fixture.extra").build().unwrap();
+        let extended = copy.with_addons(StandardAddonSet::new([addon]).unwrap());
+        assert_ne!(
+            linked.digest().unwrap(),
+            extended.agent_addons().unwrap().digest().unwrap()
+        );
+        assert!(linked.same_generation(original.agent_addons().unwrap()));
+    }
+
+    #[test]
     fn default_skill_roots_use_only_explicit_home_and_rsi_wins_user_collisions() {
         let temporary = tempfile::tempdir().unwrap();
         let paths = HostPaths::new(
@@ -2911,7 +2937,7 @@ mod tests {
             crate::ApplicationCatalogMetadata::default(),
         );
         let addons = composition.agent_addons().unwrap();
-        let public = composition.preset_catalog(&addons).unwrap();
+        let public = composition.preset_catalog(addons).unwrap();
         let id = rsi_agent_presets::AgentPresetId::new("acp-internal").unwrap();
         assert!(public.compile(&id).is_err());
         let root = standard_agent_preset_root_candidate(&paths);
