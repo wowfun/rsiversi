@@ -88,13 +88,17 @@ short labels into the close area. A replacement for the whole inspector keeps Co
 that presentation restores the selected view. The built-in inspector's
 scrollable WAI-ARIA `tablist` shows open tab chips with leading icons and
 overlaid close controls with a reserved inset so short labels remain whole.
-Only overflowing labels show an ellipsis. The New tab (`+`) control appears while the pane
+A ten-pixel gap separates adjacent tabs, with a hairline only between
+two inactive tabs. A hidden close button cannot intercept selection.
+Hovering or moving keyboard focus onto the tab reveals an actionable
+close button. Only overflowing labels show an ellipsis. The New tab (`+`) control appears while the pane
 holds no Start tab, beside Split, Fullscreen and Collapse. When Start is the sole
 docked tab, it sits quiet with no close control. Closing the sole non-Start
 tab closes it and collapses the dock so the next expansion opens freshly on
 Start. Left, Right, Home and End move focus between tabs. Enter or Space
 selects the focused tab so browsing the strip cannot start a terminal or load
-a comparison. Opening a tab menu also leaves selection unchanged. Browser
+a comparison. Tab leaves the strip. Returning by keyboard lands on the
+selected tab even after exploring another tab or its menu. Opening a tab menu also leaves selection unchanged. Browser
 availability controls creation and restoration. Disabling it clears those tabs.
 On Desktop the Browser tab positions a separate native guest over its
 viewport. It withdraws the guest while a workbench dialog is covering the
@@ -111,7 +115,8 @@ owns its full hit area and focus ring. Browser and More tools share the
 final row when both fit. Choosing
 a card replaces Start unless the user has pinned it. The tab context menu
 offers Close, Close Other Tabs and Close Tabs to the Right alongside plugin
-menu items. Escape returns focus to the originating tab.
+menu items. Context menu actions, including plugin actions, have a minimum
+touch target of 44 by 44 pixels. Escape returns focus to the originating tab.
 Closable tabs support close buttons and middle-click actions.
 Switching the primary tab retains the header and any unchanged secondary
 pane, including its input, scroll position, active viewer and directory
@@ -161,7 +166,8 @@ A drag beyond an edge meets increasing resistance. Release records only
 the final in-bounds position and springs back to it. A new drag during the
 return starts at the panel's visible position. Reduced motion
 returns immediately. Cancelling a drag restores the starting position.
-Drag a tab along the strip to reorder it, into the trailing zone to split
+Drag a tab along the strip to reorder it. Dropping between two tabs
+inserts it at the marked gap. Drop into the trailing pane zone to split
 or outside the inspector to float just that tab. Each floating tab can
 move or return independently. Compact drawers collect the floating tabs.
 Dragging a local Session row reveals a drop zone at the right edge even

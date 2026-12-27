@@ -4795,6 +4795,22 @@ export function mountWorkbenchApp(
     let over: HTMLElement | undefined;
     let dragging = false;
 
+    function stripTarget(x: number, y: number) {
+      const hit = doc.elementFromPoint(x, y);
+      if (!hit || hit !== chip.parentElement) return hit?.closest<HTMLElement>("[data-dock-strip-tab]");
+
+      // In a gap, move past the last tab whose midpoint the pointer crossed.
+      const forward = x > chip.getBoundingClientRect().right;
+      const step = forward ? "nextElementSibling" : "previousElementSibling";
+      let target = chip;
+      for (let tab = chip[step]; tab instanceof HTMLElement; tab = tab[step]) {
+        const box = tab.getBoundingClientRect();
+        const middle = box.left + box.width / 2;
+        if (forward ? x < middle : x > middle) break;
+        target = tab;
+      }
+      return target;
+    }
     function end() {
       listeners.abort();
       if (chip.hasPointerCapture(pointerId)) chip.releasePointerCapture(pointerId);
@@ -4810,11 +4826,13 @@ export function mountWorkbenchApp(
         chip.setPointerCapture(pointerId);
         chip.dataset.dragging = "";
       }
-      const hit = doc.elementFromPoint(e.clientX,e.clientY)?.closest<HTMLElement>("[data-dock-strip-tab]");
+      const hit = stripTarget(e.clientX,e.clientY);
       if (over !== hit) {
         over?.removeAttribute("data-drag-over");
         over = hit ?? undefined;
-        if (over) over.dataset.dragOver = "";
+        if (over && over !== chip) {
+          over.dataset.dragOver = chip.compareDocumentPosition(over) & Node.DOCUMENT_POSITION_FOLLOWING ? "after" : "before";
+        }
         destination = over ? state.openTabs.find(item => rightDockTabDatasetValue(item) === over!.dataset.dockStripTab) : undefined;
       }
       const outside = e.clientX < bounds.left || e.clientX >= bounds.right || e.clientY < bounds.top || e.clientY > bounds.bottom;

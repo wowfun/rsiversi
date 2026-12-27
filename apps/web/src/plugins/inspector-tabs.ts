@@ -85,7 +85,6 @@ export function renameTerminalTitle(label: HTMLElement, title: string, save: (ti
 type TabRow = {
   tab: RightDockTab;
   chip: HTMLDivElement;
-  divider: HTMLDivElement;
   titleEl: HTMLSpanElement;
   close?: HTMLButtonElement;
   current?: boolean;
@@ -366,6 +365,19 @@ export function createInspectorTabs(
   strip.dataset.dockTablist = "true";
 
   const selectedEl = () => strip.querySelector<HTMLElement>('[aria-selected="true"]');
+  function setTabStop(tab: HTMLElement | null) {
+    if (!tab || tab.tabIndex === 0) return;
+    const old = strip.querySelector<HTMLElement>('[role="tab"][tabindex="0"]');
+    if (old) old.tabIndex = -1;
+    tab.tabIndex = 0;
+  }
+  strip.addEventListener("focusin", event => {
+    const target = event.target as HTMLElement;
+    if (target.dataset.dockStripTab) setTabStop(target);
+  });
+  strip.addEventListener("focusout", event => {
+    if (!strip.contains(event.relatedTarget as Node | null)) setTabStop(selectedEl());
+  });
   const rows = new Map<string, TabRow>();
   const titles = handles["sidebar.right.pane.tab.title"];
   let menu: ReturnType<typeof createContextMenu> | undefined;
@@ -464,11 +476,7 @@ export function createInspectorTabs(
     titleEl.className = "rsi-dock-tab-title";
     chip.append(titleEl);
 
-    const divider = doc.createElement("div");
-    divider.className = "rsi-dock-slot";
-    divider.setAttribute("aria-hidden", "true");
-
-    const row: TabRow = { tab, chip, divider, titleEl };
+    const row: TabRow = { tab, chip, titleEl };
 
     const activate = (keyboard: boolean) => {
       if (row.current) {
@@ -585,12 +593,10 @@ export function createInspectorTabs(
   function update(state: DockLayoutState) {
     lastState = state;
     const focused = strip.contains(doc.activeElement) ? (doc.activeElement as HTMLElement) : null;
-    const activeIds = new Set<string>();
-    const nextNodes: HTMLElement[] = [];
+    const chips = new Set<HTMLDivElement>();
 
-    for (const [index, tab] of state.openTabs.entries()) {
+    for (const tab of state.openTabs) {
       const tabId = rightDockTabDatasetValue(tab);
-      activeIds.add(tabId);
       const row = rows.get(tabId) ?? createRow(tab, tabId);
       row.tab = tab;
       const terminal = tab.kind === "terminal" ? actions.terminal(tab.id) : undefined;
@@ -612,12 +618,13 @@ export function createInspectorTabs(
         row.quiet = quiet;
         if (currentChanged) {
           row.chip.setAttribute("aria-selected", String(current));
-          row.chip.tabIndex = current ? 0 : -1;
           row.chip.classList.toggle("is-active", current);
           if (current) {
+            setTabStop(row.chip);
             row.chip.id = actions.secondary ? "rsi-inspector-secondary-selected" : "rsi-inspector-selected";
             row.chip.setAttribute("aria-controls", actions.secondary ? "rsi-inspector-secondary" : "rsi-inspector-content");
           } else {
+            row.chip.tabIndex = -1;
             row.chip.removeAttribute("id");
             row.chip.removeAttribute("aria-controls");
           }
@@ -634,12 +641,11 @@ export function createInspectorTabs(
         ensureCloseButton(row, title, closable);
       }
 
-      if (index > 0) nextNodes.push(row.divider);
-      nextNodes.push(row.chip);
+      chips.add(row.chip);
     }
 
     for (const [key, row] of rows) {
-      if (activeIds.has(key)) continue;
+      if (chips.has(row.chip)) continue;
       if (menu?.opener === row.chip) {
         menu.close();
         selectedEl()?.focus();
@@ -650,20 +656,14 @@ export function createInspectorTabs(
     }
 
     let cursor = strip.firstChild;
-    for (const node of nextNodes) {
+    for (const node of chips) {
       if (node === cursor) cursor = cursor.nextSibling;
+      else if (strip.moveBefore && node.parentNode === strip) strip.moveBefore(node, cursor);
       else strip.insertBefore(node, cursor);
-    }
-    while (cursor) {
-      const stale = cursor;
-      cursor = stale.nextSibling;
-      stale.remove();
     }
 
     if (focused && doc.activeElement !== focused) {
-      const next = strip.contains(focused) ? focused : selectedEl();
-      if (next?.dataset.dockStripTab) next.tabIndex = 0;
-      next?.focus();
+      (strip.contains(focused) ? focused : selectedEl())?.focus();
     }
   }
 

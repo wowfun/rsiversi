@@ -2408,6 +2408,7 @@ Object.assign(window.__E2E__, {
     await checkFailedContributions(context, serverOrigin);
     const touch = await browser.newContext({ locale, hasTouch: true, viewport: { width: 390, height: 844 } });
     try {
+      await checkTabMenu(touch, serverOrigin, locale);
       await checkSidebarPanels(touch, serverOrigin, locale, true);
       await checkComposerControls(touch, serverOrigin, locale);
       await checkUsageControls(touch, serverOrigin, locale);
@@ -10196,6 +10197,26 @@ async function checkTabMenu(context, origin, locale) {
     const browser=page.locator('[data-dock-strip-tab^="browser:"]');
     const calls=()=>page.evaluate(()=>window.__E2E__.rpcLog.filter(c=>/terminal|\/workspace_review\//.test(c.path)).length);
     const initial=await calls();
+    const gaps = await page.locator(".rsi-dock-tab").evaluateAll(tabs =>
+      tabs.slice(1).map((tab,index) => Math.round(tab.getBoundingClientRect().left - tabs[index].getBoundingClientRect().right)));
+    assert(gaps.length >= 3 && gaps.every(gap => gap === 10), JSON.stringify(gaps));
+    await terminal.scrollIntoViewIfNeeded();
+    const closeHit = () => terminal.locator("[data-action=close-terminal]").evaluate(button => {
+      const rect = button.getBoundingClientRect();
+      return button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+    });
+    const touch = await page.evaluate(() => matchMedia("(pointer: coarse)").matches);
+    if (touch) {
+      assert(await closeHit());
+    } else {
+      assert(!await closeHit(), "an inactive tab can be selected at its trailing edge");
+      await terminal.hover();
+      assert(await closeHit(), "hover reveals a working close control");
+      await page.mouse.move(5, 180);
+      assert(!await closeHit());
+      await terminal.focus();
+      assert(await closeHit(), "keyboard focus reveals a working close control");
+    }
     await terminal.press("Shift+F10");
     await menu.waitFor();
     const title=await terminal.getAttribute("title");
@@ -10203,8 +10224,10 @@ async function checkTabMenu(context, origin, locale) {
     await page.keyboard.press("End");
     assert(await action.evaluate(el=>el===document.activeElement));
     const height=(await action.boundingBox()).height;
-    if(await page.evaluate(()=>matchMedia("(pointer:coarse)").matches)) assert(height>=44);
-    if(process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"tab-menu-"+locale+".png")});
+    if(touch) {
+      assert(await menu.getByRole("menuitem").evaluateAll(items=>items.every(item=>item.offsetWidth>=44 && item.offsetHeight>=44)));
+    }
+    if(process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,(touch?"tab-menu-touch-":"tab-menu-")+locale+".png")});
     await page.keyboard.press("Enter");
     await menu.waitFor({state:"hidden"});
     assert(await terminal.evaluate(el=>el===document.activeElement));
@@ -10215,6 +10238,31 @@ async function checkTabMenu(context, origin, locale) {
     assert(await menu.isVisible());
     await page.keyboard.press("Escape");
     assert(await review.evaluate(el=>el===document.activeElement));
+    const tasks=page.locator('[data-dock-strip-tab="tasks"]');
+    const stops = () => page.locator(".rsi-dock-tab[tabindex='0']").evaluateAll(tabs=>tabs.map(tab=>tab.dataset.dockStripTab));
+    await page.keyboard.press("ArrowRight");
+    assert(await tasks.evaluate(el=>el===document.activeElement));
+    assert.deepEqual(await stops(), ["tasks"]);
+    await page.keyboard.press("Tab");
+    assert.deepEqual(await stops(), ["plugin:ext.notes:scratchpad"]);
+    await page.keyboard.press("Shift+Tab");
+    assert(await page.locator("#rsi-inspector-selected").evaluate(el=>el===document.activeElement));
+
+    await page.setViewportSize({width:1600,height:900});
+    await terminal.scrollIntoViewIfNeeded();
+    const intoGap = async (source, left, right, expected) => {
+      const [box, before, after] = await Promise.all([source,left,right].map(tab=>tab.boundingBox()));
+      const x = (before.x + before.width + after.x) / 2, y = box.y + box.height / 2;
+      await page.mouse.move(box.x + box.width / 2, y);
+      await page.mouse.down();
+      await page.mouse.move(x, y, {steps:6});
+      await page.mouse.up();
+      const order = await page.locator(".rsi-dock-tab").evaluateAll(tabs=>tabs.slice(0,3).map(tab=>tab.dataset.dockStripTab));
+      assert.deepEqual(order, expected);
+      assert.equal(await page.locator(".rsi-dock-split-divider").count(), 0);
+    };
+    await intoGap(terminal, review, tasks, ["review","terminal:saved","tasks"]);
+    await intoGap(tasks, review, terminal, ["review","tasks","terminal:saved"]);
     const started=(await calls())-initial;
     assert.equal(started,0);
     assert.equal(await page.locator("#rsi-inspector-selected").getAttribute("data-dock-strip-tab"),"plugin:ext.notes:scratchpad");
@@ -10233,7 +10281,6 @@ async function checkTabMenu(context, origin, locale) {
     await browser.press("Shift+F10");
     await menu.locator('[data-menu-action="close"]').click();
     assert.equal(await browser.count(),0);
-    const tasks=page.locator('[data-dock-strip-tab="tasks"]');
     await tasks.press("Shift+F10");
     await menu.locator('[data-menu-action="close"]').click();
     await tasks.waitFor({state:"hidden"});
