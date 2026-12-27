@@ -58,7 +58,10 @@ dormant cleanup completes without attempting reconciliation.
 The universal call value is `Message { bytes, capabilities }`. One queue
 transaction admits the destination channel position, byte weight, and
 capability references together; all three remain owned while queued and are
-released when the Message is consumed or dropped. A sender that cannot yet
+released when the Message is consumed or dropped. The scheduler accepts
+positive `usize` byte limits and requires the aggregate limit to cover a
+single message. Only the channel capacity must fit Tokio's permit range.
+A sender that cannot yet
 enter that transaction consumes one independently bounded pending-send
 reservation and holds none of the three queue resources. Pending senders are
 keyed for logarithmic removal. Each channel exposes a constant 65-entry
@@ -90,6 +93,10 @@ This breaks structural adapter ownership cycles without freeing stale capacity,
 forging a tombstone, or weakening generation fences.
 
 `Capability::open` returns one deadline-bound bidirectional call.
+One nonblocking Runtime reservation enforces the live-call limit and supplies
+the service-call statistics. Its limit is any positive `usize`. There is no
+queue of callers waiting for a slot. The reservation remains with the call
+until the driver and the caller inbox both release it.
 `Capability::invoke` is an exact unary adapter: one request, request-side
 close, exactly one response, then clean terminal. Zero responses, a second
 response, provider error, panic, timeout, cancellation, or an absent terminal

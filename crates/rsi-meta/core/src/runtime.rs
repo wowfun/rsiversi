@@ -148,7 +148,6 @@ struct RuntimeInner {
     paused_reconciliations: AtomicUsize,
     preparation_admission: Arc<Semaphore>,
     reconciliation_admission: Arc<Semaphore>,
-    service_call_admission: Arc<Semaphore>,
     message_admission: Arc<BufferedMessageAdmission>,
     next_fiber: AtomicU64,
     next_generation: AtomicU64,
@@ -498,9 +497,6 @@ impl Runtime {
         let reconciliation_admission = Arc::new(Semaphore::new(
             limits.execution.maximum_concurrent_reconciliations,
         ));
-        let service_call_admission = Arc::new(Semaphore::new(
-            limits.execution.maximum_concurrent_service_calls,
-        ));
         let message_admission = Arc::new(BufferedMessageAdmission::new(
             limits.payloads.maximum_buffered_message_bytes,
             limits.topology.maximum_queued_capability_references,
@@ -540,7 +536,6 @@ impl Runtime {
                 paused_reconciliations: AtomicUsize::new(0),
                 preparation_admission,
                 reconciliation_admission,
-                service_call_admission,
                 message_admission,
                 next_fiber: AtomicU64::new(0),
                 next_generation: AtomicU64::new(0),

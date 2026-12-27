@@ -307,7 +307,6 @@ fn validate_relationships(limits: &RuntimeLimits) -> Result<usize> {
 }
 
 fn validate_tokio_bounds(limits: &RuntimeLimits) -> Result<()> {
-    let payloads = &limits.payloads;
     let execution = &limits.execution;
     let response_capacity = execution.channel_capacity.checked_add(1).ok_or_else(|| {
         MetaError::InvalidInput("service response channel capacity overflow".to_owned())
@@ -315,9 +314,6 @@ fn validate_tokio_bounds(limits: &RuntimeLimits) -> Result<()> {
     if response_capacity > Semaphore::MAX_PERMITS
         || execution.maximum_concurrent_preparations > Semaphore::MAX_PERMITS
         || execution.maximum_concurrent_reconciliations > Semaphore::MAX_PERMITS
-        || execution.maximum_concurrent_service_calls > Semaphore::MAX_PERMITS
-        || payloads.maximum_buffered_message_bytes > Semaphore::MAX_PERMITS
-        || payloads.maximum_message_bytes > u32::MAX as usize
     {
         return Err(MetaError::InvalidInput(
             "runtime limit exceeds a Tokio primitive maximum".to_owned(),
@@ -542,7 +538,9 @@ impl ResourceLedger {
                 Ordering::Acquire,
             ) {
                 Ok(_) => {
-                    self.high_watermark.fetch_max(next, Ordering::AcqRel);
+                    if next > self.high_watermark.load(Ordering::Relaxed) {
+                        self.high_watermark.fetch_max(next, Ordering::AcqRel);
+                    }
                     return Some(ResourceReservation {
                         ledger: Arc::clone(self),
                         amount,
@@ -562,6 +560,9 @@ impl ResourceLedger {
     }
 
     fn release(&self, amount: usize) {
+        if amount == 0 {
+            return;
+        }
         let previous = self.current.fetch_sub(amount, Ordering::AcqRel);
         debug_assert!(previous >= amount, "resource reservation underflow");
         if previous == amount {

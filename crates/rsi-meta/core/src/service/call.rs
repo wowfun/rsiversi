@@ -10,12 +10,11 @@ use crate::{
 };
 use std::fmt;
 use std::sync::Arc;
-use tokio::sync::{OwnedSemaphorePermit, mpsc};
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 pub(crate) struct CallLease {
     _resource: ResourceReservation,
-    _admission: OwnedSemaphorePermit,
     _runtime: LeaseGuard,
     _caller: LeaseGuard,
 }
@@ -24,12 +23,10 @@ impl CallLease {
     pub(crate) fn new(
         runtime: LeaseGuard,
         caller: LeaseGuard,
-        admission: OwnedSemaphorePermit,
         resource: ResourceReservation,
     ) -> Self {
         Self {
             _resource: resource,
-            _admission: admission,
             _runtime: runtime,
             _caller: caller,
         }

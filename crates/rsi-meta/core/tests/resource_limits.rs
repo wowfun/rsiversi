@@ -159,14 +159,14 @@ fn every_accepted_boundary_policy_constructs_without_panicking() {
         RuntimeLimits::default(),
         RuntimeLimits {
             payloads: PayloadLimits {
-                maximum_message_bytes: (u32::MAX as usize).min(tokio_maximum),
-                maximum_buffered_message_bytes: tokio_maximum,
+                maximum_message_bytes: usize::MAX,
+                maximum_buffered_message_bytes: usize::MAX,
                 ..PayloadLimits::default()
             },
             execution: ExecutionLimits {
                 maximum_concurrent_preparations: tokio_maximum,
                 maximum_concurrent_reconciliations: tokio_maximum,
-                maximum_concurrent_service_calls: tokio_maximum,
+                maximum_concurrent_service_calls: usize::MAX,
                 channel_capacity: tokio_maximum - 1,
                 maximum_pending_message_sends: usize::MAX,
             },

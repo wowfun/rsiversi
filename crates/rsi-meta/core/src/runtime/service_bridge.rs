@@ -52,20 +52,11 @@ impl Runtime {
         let caller_lease = caller_admission
             .acquire()
             .ok_or(MetaError::StaleCapability)?;
-        Self::validate_capability_holder(handle, caller_owner, &caller_fiber)?;
         let runtime_admission = self.begin_admission()?;
         let deadline = self
             .inner
             .execution
             .deadline_after(self.inner.limits.deadlines.service_call);
-        let admission = Arc::clone(&self.inner.service_call_admission)
-            .try_acquire_owned()
-            .map_err(|_| {
-                self.inner.resources.service_calls.record_rejection();
-                MetaError::CapacityExhausted {
-                    resource: "service calls",
-                }
-            })?;
         let call_resource = self.inner.resources.service_calls.try_reserve(1).ok_or(
             MetaError::CapacityExhausted {
                 resource: "service calls",
@@ -141,7 +132,6 @@ impl Runtime {
         let call_lease = Arc::new(CallLease::new(
             runtime_admission,
             caller_lease,
-            admission,
             call_resource,
         ));
         let driver = CallDriver {
