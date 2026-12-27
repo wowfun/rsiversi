@@ -4,10 +4,36 @@ import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 import { singleRootSlot } from "./single-root-slot.ts";
 import { slotList } from "./slot-list.ts";
 import { localeStore, t, type LocaleCode } from "../kernel/i18n.ts";
-import { createSlotRefresh, type RegisteredSlotContribution, type SlotOutletController, type SlotRegistry } from "../kernel/slots.ts";
+import { createSlotRefresh, type RegisteredSlotContribution, type SlotOutletController, type SlotRegistry, type SlotRenderContext, type SlotRenderer } from "../kernel/slots.ts";
 import type { LocalLauncher } from "../features/open-in-app/open-in-app.ts";
 import type { ModelsSettingsController } from "./models-settings.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
+
+export function lazySection<T>(
+  load: () => Promise<T>,
+  mount: (module: T, host: HTMLElement, ctx: SlotRenderContext) => void | (() => void),
+): SlotRenderer {
+  return (host, ctx) => {
+    let release: void | (() => void);
+    const status = host.ownerDocument.createElement("p");
+    status.setAttribute("role", "status");
+    status.textContent = t("workspace.loading");
+    host.ariaBusy = "true";
+    host.append(status);
+    void load().then(module => {
+      if (!ctx.isActionValid()) return;
+      status.remove();
+      host.ariaBusy = null;
+      release = mount(module, host, ctx);
+    }).catch(() => {
+      if (!ctx.isActionValid()) return;
+      status.textContent = t("pluginSettings.failed");
+      host.replaceChildren(status);
+      host.ariaBusy = null;
+    });
+    return () => release?.();
+  };
+}
 
 function documentAction(host: HTMLElement, launcher: LocalLauncher) {
   const doc = host.ownerDocument;
@@ -82,49 +108,40 @@ export function createSettingsDialogController(
   });
   const removeModels = builtins.register({
     slot:"settings.section", id:"models", titleKey:"settings.tab.models", order:10, icon:"models",
-    render(host, ctx) {
+    render:lazySection(() => {
       if (!readModels) {
         readModels = true;
         void controller.setup.refreshProviderSettings();
       }
+      return import("./models-settings.ts");
+    }, ({createModelsSettingsController}, host) => {
+      models ??= createModelsSettingsController(doc, controller, slots, handles, {
+        rerender: () => { if (updateModels) rerender(); },
+        focusSelectedTab,
+        dialogHost: () => view?.dialogEl ?? shell,
+      });
+      const editor = models;
       host.className = "rsi-settings-content";
       const content = doc.createElement("div");
       content.className = "rsi-model-settings";
       const footer = doc.createElement("div");
       const auxiliary = doc.createElement("div");
       host.append(content, auxiliary, footer);
-      let release: ReturnType<ModelsSettingsController["render"]> | undefined;
-      let selection: ReturnType<ModelsSettingsController["mountAuxiliary"]> | undefined;
-      function mount(editor:ModelsSettingsController) {
-        release = editor.render(content);
-        selection = editor.mountAuxiliary(auxiliary);
-      }
-      if (models) mount(models);
-      else {
-        void import("./models-settings.ts").then(({createModelsSettingsController}) => {
-          if (!ctx.isActionValid()) return;
-          models = createModelsSettingsController(doc, controller, slots, handles, {
-            rerender: () => { if (updateModels) rerender(); },
-            focusSelectedTab,
-            dialogHost: () => view?.dialogEl ?? shell,
-          });
-          mount(models);
-        });
-      }
+      let release = editor.render(content);
+      const selection = editor.mountAuxiliary(auxiliary);
       const tail = handles["settings.models.footer"]?.mountOutlet(footer, {focusOnRemoval:focusSelectedTab});
       updateModels = () => {
-        if (!models) return;
-        release?.(false);
+        release(false);
         content.replaceChildren();
-        release = models.render(content);
+        release = editor.render(content);
       };
       return () => {
         updateModels = undefined;
-        release?.(true);
-        selection?.dispose();
+        release(true);
+        selection.dispose();
         tail?.dispose();
       };
-    },
+    }),
   });
 
   const close = () => {

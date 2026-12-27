@@ -114,7 +114,7 @@ import {
 import { deviceLocale, localeStore, setLocale, t, type LocaleCode } from "../kernel/i18n.ts";
 import { ShortcutRegistry } from "../kernel/shortcuts.ts";
 import type { SandboxFramePool } from "../kernel/plugin-sandbox-host.ts";
-import { SlotRegistry, type RegisteredSlotContribution, type SlotName, type SlotOutletController, type SlotRenderer, type SlotRenderContext } from "../kernel/slots.ts";
+import { SlotRegistry, type RegisteredSlotContribution, type SlotName, type SlotOutletController } from "../kernel/slots.ts";
 import { openWorkspacePicker } from "./workspace-picker.ts";
 
 let pluginWorkspaceModulePromise: Promise<typeof import("./plugin-workspace.ts")> | undefined;
@@ -142,16 +142,6 @@ function loadSidebarBrowserModule() {
 let terminalPaneModulePromise: Promise<typeof import("../features/terminal/terminal-pane.ts")> | undefined;
 function loadTerminalPaneModule() {
   return (terminalPaneModulePromise ??= import("../features/terminal/terminal-pane.ts"));
-}
-
-function lazySection<T>(load: () => Promise<T>, mount: (module: T, host: HTMLElement, ctx: SlotRenderContext) => void | (() => void)): SlotRenderer {
-  return (host, ctx) => {
-    let release: void | (() => void);
-    void load().then(module => {
-      if (ctx.isActionValid()) release = mount(module, host, ctx);
-    });
-    return () => release?.();
-  };
 }
 
 let toolOutputModCache: typeof import("../features/conversation/tool-output.ts") | undefined;
@@ -238,7 +228,7 @@ import { messageFeedbackActions, openFeedback } from "./message-feedback.ts";
 import { transcriptClocks } from "./message-clock.ts";
 import type { createSessionSurfacesCoordinator } from "./session-surfaces-view.ts";
 import { serviceIndicators } from "./service-status.ts";
-import { createSettingsDialogController } from "./settings-view.ts";
+import { createSettingsDialogController, lazySection } from "./settings-view.ts";
 import { installWorkbenchComposition } from "./core-factories.ts";
 
 type PanelContent = {dispose(): void; navigate?(target: PluginDestination, signal?: AbortSignal): void};

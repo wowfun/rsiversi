@@ -2707,7 +2707,9 @@ register at orders 0 and 10. The owner-only preset editor uses 20 and
 Remote connections uses 30. Other sections participate in the same order.
 The dialog, tab selection and focus are available as soon as the launcher
 reports expanded. Escape during a section load dismisses the dialog and
-cancels placement. Only the selected section loads its editor.
+cancels placement. Only the selected section loads its editor. While a
+built-in editor loads, its host announces progress. If loading fails, the
+section explains how to recover and the other tabs remain available.
 A section owns its visible panel and receives a close action for that mount.
 Background updates and changes to other sections preserve its form and focus.
 Finishing a provider save refreshes the model editor only while Models is

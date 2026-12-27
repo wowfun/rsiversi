@@ -2422,6 +2422,7 @@ Object.assign(window.__E2E__, {
     await checkSettingsNotice(context, serverOrigin, locale);
     await checkGeneralChoices(context, serverOrigin, locale);
     await checkDesktopUpdates(context, serverOrigin, locale);
+    await checkSettingsLoading(context, serverOrigin, locale);
     await checkSettingsLauncher(context, serverOrigin, locale);
     await checkRemoteSections(context, serverOrigin, locale);
     await checkSectionFactory(context, serverOrigin, locale);
@@ -9317,6 +9318,39 @@ async function checkGeneralChoices(context, origin, locale) {
     await capture("sign-in-required");
     assert.deepEqual(problems,[]);
   } finally { await page.close(); }
+}
+
+async function checkSettingsLoading(context, origin, locale) {
+  const page = await context.newPage();
+  const loading = Promise.withResolvers();
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  try {
+    await page.setViewportSize({width: 1100, height: 800});
+    await openWorkbench(page, origin);
+    const general = "**/plugins/general-settings.js";
+    await page.route(general, async route => {
+      await loading.promise;
+      await route.abort();
+    });
+    await Promise.all([page.waitForRequest(general), openSettingsPage(page)]);
+    const panel = page.locator("#rsi-settings-panel");
+    const status = panel.getByRole("status");
+    assert.equal(await panel.locator('[aria-busy="true"]').count(), 1);
+    assert.equal(await status.innerText(), locale === "en" ? "Loading…" : "加载中…");
+    loading.resolve();
+    await status.filter({hasText:locale === "en" ? /reload/ : /重新加载/}).waitFor();
+    assert.equal(await panel.locator('[aria-busy="true"]').count(), 0);
+    const tab = page.locator('[data-settings-tab="models"]');
+    await tab.click();
+    await panel.locator('[data-action="add-provider"]').first().waitFor();
+    await page.keyboard.press("Escape");
+    await panel.waitFor({state:"hidden"});
+    assert.deepEqual(errors, []);
+  } finally {
+    loading.resolve();
+    await page.close();
+  }
 }
 
 async function checkSettingsLauncher(context,origin,locale) {
