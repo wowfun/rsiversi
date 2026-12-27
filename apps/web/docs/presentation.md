@@ -944,7 +944,11 @@ attempt timing from adjacent conversation rows.
 The Trajectory tab owns its virtualized table, toolbar and disclosures. Mount
 the toolbar and timeline only in the selected native view. Preserve the current
 Session’s choices when switching to Chat and back. The toolbar clears the
-selected-tab indicator by one CSS pixel. The timeline sits
+selected-tab indicator by one CSS pixel. Keep the inspector action in its own
+column so it never obscures a preview or elapsed time. Reveal it on focus or
+hover and leave it visible on touch. On coarse pointers, toolbar controls,
+record disclosures and inspector buttons have independent 44 px targets.
+The timeline sits
 immediately above the scrollport, with bottom clearance for the composer. Share the
 scrollport and row anchors with Chat. A tab switch never repurposes or
 prepares a Chat article as a table row. Conceal detached credentials and

@@ -2488,6 +2488,7 @@ Object.assign(window.__E2E__, {
       await touchPage.keyboard.press('Escape');
       assert(await options.evaluate(b => b === document.activeElement));
       await schedules.locator('[data-action=close-schedules]').tap();
+      await checkTouchTrajectory(touch, serverOrigin, locale, touchTargets);
       await checkDraftLabels(touchPage, locale);
       await checkLiveReasoning(touchPage, locale, true);
       await checkCompactGoal(touchPage, locale, touchTargets);
@@ -19599,6 +19600,54 @@ async function checkTrajectoryRequests(context, origin, locale) {
     assert.equal(await page.evaluate(()=>window.turnLookups),0,"no re-reading settled turns on each delta");
     assert(await handle.evaluate(el=>el.isConnected && document.activeElement===el));
     assert.equal(await typing.locator(".rsi-entry-body").innerText(),"first word 30");
+  } finally { await page.close(); }
+}
+
+async function checkTouchTrajectory(context, origin, locale, touchTargets) {
+  const page = await context.newPage();
+  try {
+    await openWorkbench(page, origin);
+    await page.evaluate(() => window.__E2E__.controller.store.setState(state => ({
+      ...state, viewMode: "trajectory", entries: [
+        {id:"prompt", role:"user", turnId:"t", timestampMs:2, text:"Calculate the result."},
+        {id:"call", role:"tool", turnId:"t", timestampMs:129, text:"", effectId:"program",
+          toolName:"run_code", intentSeq:12, toolResult:{value:{result:42}}},
+        {id:"answer", role:"assistant", turnId:"t", timestampMs:358, text:"The answer is forty-two."},
+      ],
+    })));
+    const toolbar = page.locator('.rsi-trajectory-toolbar');
+    const details = page.locator('[data-entry-id=call] .rsi-record-inspector > button');
+    const preview = page.locator('[data-entry-id=answer] .rsi-record-toggle');
+    const search = toolbar.getByRole('searchbox');
+    await details.waitFor();
+    for (const width of [390, 320]) {
+      await page.setViewportSize({width, height: 700});
+      await touchTargets(toolbar.locator('button:visible, .rsi-trajectory-search'), 5);
+      await toolbar.locator('[data-trajectory=duration]').tap();
+      await touchTargets(details, 1);
+      await touchTargets(preview, 1);
+      assert.equal(await details.evaluate(el => getComputedStyle(el).opacity), '1');
+      await search.tap();
+      assert(await search.evaluate(el => el === document.activeElement));
+      await search.fill('run_code');
+      await details.tap();
+      const code = page.locator('.rsi-record-program');
+      await code.waitFor();
+      await touchTargets(code.getByRole('button'), 1);
+      await touchTargets(toolbar.locator('button:visible, .rsi-trajectory-search'), 6);
+      assert(await page.locator('.rsi-scroll-body').evaluate(el => {
+        el.scrollTop = el.scrollHeight;
+        return el.querySelector('.rsi-surface-strip').getBoundingClientRect().bottom <=
+          el.querySelector('.rsi-composer-seat').getBoundingClientRect().top + 1;
+      }), 'the final transcript card can scroll clear of the composer');
+      if (process.env.RSI_WEB_REPORT) await page.screenshot({
+        path:join(process.env.RSI_WEB_REPORT, 'trajectory-touch-'+width+'-'+locale+'.png'),
+      });
+      await details.tap();
+      await code.waitFor({state:'detached'});
+      await search.fill('');
+      await preview.waitFor();
+    }
   } finally { await page.close(); }
 }
 

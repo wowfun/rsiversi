@@ -3798,8 +3798,7 @@ html[data-input-modality="keyboard"] .rsi-child-composer-card:has(textarea:focus
   align-items: center;
   justify-content: center;
   gap: 4px;
-  min-height: 20px;
-  height: 20px;
+  min-height: 24px;
   padding: 0 7px;
   border: 0;
   border-radius: var(--rsi-radius-sm);
@@ -3996,11 +3995,14 @@ html[data-input-modality="keyboard"] .rsi-child-composer-card:has(textarea:focus
   align-self: start;
   padding: 0;
   white-space: nowrap;
+  width: var(--record-height);
   height: var(--record-height);
   font: 12px monospace;
 }
-.rsi-entry:not(:hover, :focus-within) .rsi-record-inspector > button:not([aria-expanded="true"]) {
-  opacity: 0;
+@media (hover: hover) and (pointer: fine) {
+  .rsi-entry:not(:hover, :focus-within) .rsi-record-inspector > button:not([aria-expanded="true"]) {
+    opacity: 0;
+  }
 }
 .rsi-record-inspector > div {
   grid-column: 1 / -1;
@@ -4057,13 +4059,7 @@ html[data-input-modality="keyboard"] .rsi-child-composer-card:has(textarea:focus
     --role-width: 19px;
     --role-gap: 7px;
     & .rsi-entry {
-      grid-template-columns: var(--turn-width) minmax(0, 1fr) var(--time-width) 8px;
-    }
-    & .rsi-record-inspector > button:not([aria-expanded="true"]) {
-      position: absolute;
-      top: 0;
-      inset-inline-end: 0;
-      width: var(--record-height);
+      grid-template-columns: var(--turn-width) minmax(0, 1fr) var(--time-width) minmax(8px, max-content);
     }
     & .rsi-record-turn:not(:empty) { font-size: 0; line-height: 10px; }
     & .rsi-record-turn:not(:empty)::after { content: attr(data-number); font: 8px/10px var(--rsi-code-font); }
@@ -4083,14 +4079,15 @@ html[data-input-modality="keyboard"] .rsi-child-composer-card:has(textarea:focus
   }
 }
 @media (pointer:coarse) {
-  .rsi-trajectory-toolbar :is(input,button), .rsi-record-inspector :is(button,summary) {
-    position: relative;
+  .rsi-transcript[aria-labelledby="rsi-tab-trajectory"] { --record-height: 44px; }
+  .rsi-trajectory-toolbar { padding-block: 6px; }
+  .rsi-trajectory-toolbar button, .rsi-record-inspector :is(button, summary) {
+    min-width: 44px;
+    min-height: 44px;
   }
-  .rsi-trajectory-toolbar :is(input,button)::before, .rsi-record-inspector :is(button,summary)::before {
-    content: "";
-    position: absolute;
-    inset: -8px 0;
-  }
+  .rsi-trajectory-search { flex: 1 1 96px; height: 44px; }
+  .rsi-trajectory-toolbar input { height: 100%; font-size: 16px; }
+  .rsi-record-resize { height: 44px; }
 }
 @media (height < 440px) {
   .rsi-trajectory-filter { max-height: 28dvh; overflow-y: auto; }
