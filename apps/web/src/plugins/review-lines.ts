@@ -167,25 +167,25 @@ export function renderReviewLines(
   toolbar.className = "rsi-diff-toolbar";
   toolbar.setAttribute("role", "group");
   toolbar.setAttribute("aria-label", t("review.viewMode"));
-  const unifiedBtn = doc.createElement("button");
   const splitBtn = doc.createElement("button");
   const wrapBtn = doc.createElement("button");
-  unifiedBtn.type = splitBtn.type = wrapBtn.type = "button";
-  unifiedBtn.dataset.diffMode = "unified";
-  splitBtn.dataset.diffMode = "split";
+  splitBtn.type = wrapBtn.type = "button";
+  splitBtn.className = wrapBtn.className = "rsi-diff-tool";
   splitBtn.dataset.reviewTool = "split";
   wrapBtn.dataset.reviewTool = "wrap";
-  unifiedBtn.title = t("review.unified");
-  unifiedBtn.setAttribute("aria-label", unifiedBtn.title);
-  unifiedBtn.append(icon(doc, "code-outline"));
-  splitBtn.title = t("review.split");
-  splitBtn.setAttribute("aria-label", splitBtn.title);
+  splitBtn.setAttribute("aria-label", t("review.split"));
   splitBtn.append(icon(doc, "split"));
-  wrapBtn.title = t("review.wrap");
-  wrapBtn.setAttribute("aria-label", wrapBtn.title);
+  wrapBtn.setAttribute("aria-label", t("review.wrap"));
   wrapBtn.append(icon(doc, "wrap"));
-  toolbar.append(unifiedBtn, splitBtn, wrapBtn);
+  toolbar.append(splitBtn, wrapBtn);
   tools.append(toolbar);
+
+  function syncWrap() {
+    const wrap = Boolean(view.wrap);
+    wrapBtn.title = t(wrap ? "review.nowrap" : "review.wrap");
+    wrapBtn.setAttribute("aria-pressed", String(wrap));
+    body.classList.toggle("is-wrapped", wrap);
+  }
 
   function syncMode() {
     split = view.mode === "split";
@@ -193,14 +193,9 @@ export function renderReviewLines(
     pages = layout.length;
     view.page = Math.min(view.page, pages);
     updatePager?.();
-    unifiedBtn.className = view.mode === "unified" ? "rsi-diff-tool is-active" : "rsi-diff-tool";
-    splitBtn.className = view.mode === "split" ? "rsi-diff-tool is-active" : "rsi-diff-tool";
-    wrapBtn.className = view.wrap ? "rsi-diff-tool is-active" : "rsi-diff-tool";
-    unifiedBtn.setAttribute("aria-pressed", String(view.mode === "unified"));
-    splitBtn.setAttribute("aria-pressed", String(view.mode === "split"));
-    wrapBtn.setAttribute("aria-pressed", String(Boolean(view.wrap)));
+    splitBtn.title = t(split ? "review.unified" : "review.split");
+    splitBtn.setAttribute("aria-pressed", String(split));
     body.dataset.diffView = view.mode;
-    body.classList.toggle("is-wrapped", Boolean(view.wrap));
     if (split) {
       body.removeAttribute("tabindex");
       body.removeAttribute("role");
@@ -317,17 +312,14 @@ export function renderReviewLines(
     clearHighlights = applyCssHighlights(highlightTargets, lang);
   }
 
-  function choose(mode: ReviewView["mode"]) {
-    if (mode === view.mode) return;
-    view.mode = mode;
+  splitBtn.onclick = () => {
+    view.mode = split ? "unified" : "split";
     syncMode();
     paint(view.page);
-  }
-  unifiedBtn.onclick = () => choose("unified");
-  splitBtn.onclick = () => choose("split");
+  };
   wrapBtn.onclick = () => {
     view.wrap = !view.wrap;
-    syncMode();
+    syncWrap();
   };
 
   if (index.unified.length > 1) {
@@ -381,6 +373,7 @@ export function renderReviewLines(
     tools.append(pager);
   }
   syncMode();
+  syncWrap();
   paint(view.page);
   container.append(tools, body);
   return () => clearHighlights?.();

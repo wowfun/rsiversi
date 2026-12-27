@@ -1263,8 +1263,7 @@ async function runNative(page) {
     // 1b. Split Diff (set user's remembered mode to split once untimed, then 1-click open matching Reference)
     await revealReviewButton();
     await reviewTabBtn.click();
-    await inspector.locator('button[data-diff-mode="split"]').waitFor({ state: 'visible' });
-    await inspector.locator('button[data-diff-mode="split"]').click();
+    await inspector.locator('button[data-review-tool="split"][aria-pressed="false"]').click();
     await inspector.locator('[data-diff-view="split"] [data-diff-side]').first().waitFor({ state: 'visible' });
     await closeReviewInspector();
 

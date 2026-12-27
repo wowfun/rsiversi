@@ -5093,6 +5093,7 @@ export function mountWorkbenchApp(
           fileSelect.add(new Option(state.reviewFile, state.reviewFile, true, true));
         }
       }
+      fileSelect.title = fileSelect.value;
       fileSelect.addEventListener("change", () => {
         if (fileSelect.value) {
           void controller.loadDiffReview({kind: "select", path: fileSelect.value});
@@ -5106,9 +5107,11 @@ export function mountWorkbenchApp(
         more.type = "button";
         more.dataset.reviewControl = direction;
         more.className = "rsi-btn";
-        more.textContent = t(direction === "previous" ? "review.previousFiles" : "review.nextFiles");
+        more.setAttribute("aria-label", more.title = t(direction === "previous" ? "review.previousFiles" : "review.nextFiles"));
+        more.textContent = direction === "previous" ? "‹" : "›";
         more.onclick = () => void controller.loadDiffReview({kind: "page", direction});
-        controls.append(more);
+        if (direction === "previous") controls.prepend(more);
+        else controls.append(more);
       }
       fileControls = controls;
     }

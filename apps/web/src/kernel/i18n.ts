@@ -478,6 +478,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "changes.singleWritten": "Written {name}",
     "changes.singleDeleted": "Deleted {name}",
     "review.wrap": "Wrap lines",
+    "review.nowrap": "Turn off wrapping",
     "review.openFile": "Open file",
     "team.badge": "Team",
     "team.enabled": "Teamwork enabled",

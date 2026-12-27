@@ -214,10 +214,14 @@ Sandboxed HTML (`Preview | Static Safe | Source` inside `/preview-local.html`), 
 pane). Code and diff use nine syntax categories with GitHub light and dark
 palettes. Find offers case, whole-word and regular-expression matches and
 reports 10,000+ for larger sets. Both axes of a split diff scroll together.
-Show changed spans within a line. In Split mode, the file picker, notices and review toolbar
-above the two columns keep their height. The columns share the remaining
-space and retain at least six lines. Toolbar controls use separate
-44-pixel touch targets within the toolbar.
+Show changed spans within a line. A Split toggle switches between unified
+and side-by-side views and retains focus. Wrap is independent of layout.
+Both controls announce their state. File-page controls flank the file
+selector and expose their full action names. Keep them distinct from the
+current file's diff page controls. In Split mode, the file picker, notices
+and review toolbar above the two columns keep their height. The columns
+share the remaining space and retain at least six lines. Toolbar controls
+use separate 44-pixel touch targets within the toolbar.
 
 PDF, images and office pages share floating zoom controls. Fit may go
 below 10% for wide pages and never enlarges a page. Sideways PDF rotation

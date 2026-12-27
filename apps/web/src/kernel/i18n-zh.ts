@@ -473,6 +473,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "changes.singleWritten": "写入了 {name}",
     "changes.singleDeleted": "删除了 {name}",
     "review.wrap": "自动换行",
+    "review.nowrap": "取消自动换行",
     "review.openFile": "打开文件",
     "team.badge": "团队",
     "team.enabled": "已开启团队协作",

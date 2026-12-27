@@ -6791,9 +6791,8 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
 
 .rsi-review-files {
   display: inline-flex;
-  flex-wrap: nowrap;
   align-items: center;
-  gap: 6px;
+  gap: 2px;
   min-inline-size: 0;
   flex: 1 1 auto;
 }
@@ -6859,16 +6858,17 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
     color: var(--rsi-text);
   }
 }
-.rsi-diff-tool.is-active {
+.rsi-diff-tool[aria-pressed="true"] {
   background: var(--rsi-hover-bg);
   color: var(--rsi-text);
 }
-.rsi-diff-tool.is-active[data-diff-mode="unified"]:not(:hover) {
-  background: transparent;
-  color: var(--rsi-text-muted);
-}
 .rsi-diff-pager input { inline-size: 9ch; padding: 4px 6px; }
-.rsi-diff-pager button { min-inline-size: 32px; font-size: 18px; padding: 2px 6px; }
+.rsi-review-files button, .rsi-diff-pager button {
+  flex: none;
+  min-inline-size: 32px;
+  font-size: 18px;
+  padding: 2px 6px;
+}
 .rsi-diff-pager button:disabled { opacity: .45; cursor: default; }
 @media (pointer: coarse) {
   .rsi-diff-tools { min-block-size: 45px; }

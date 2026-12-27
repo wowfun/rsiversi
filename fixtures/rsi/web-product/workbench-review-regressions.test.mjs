@@ -390,7 +390,7 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
     assert.equal(await left.locator("tbody del").textContent(),"fixed");
     assert.equal(await left.locator(".md-body em").count(),0);
     assert.equal(await right.evaluate(()=>CSS.highlights.get("rsi-diff-old").size>0),true);
-    await right.locator('[data-diff-mode="split"]').click();
+    await right.locator('[data-review-tool="split"][aria-pressed="false"]').click();
     await right.locator('[data-diff-side="left"]').evaluate(el=>{ el.scrollLeft=100; el.scrollTop=380; });
     await page.waitForFunction(()=>{
       const pane=document.querySelector('#source-1 [data-diff-side="right"]');
@@ -1447,9 +1447,12 @@ const mockMux = {
         phase:window.__E2E__.reviewPending ? "pending" : "complete",changed_files:3,omissions:[],
         ...window.__E2E__.reviewSummary}],next:null};
       if (window.__E2E__.reviewExpired && req.operation === "files") return {kind:"expired", id:req.id};
-      if (req.operation === "files") return {kind:"files", offset:req.offset,
-        files:(req.offset ? ["three.txt"] : ["one.txt","two.txt"]).map(path =>
-          path === "two.txt" && window.__E2E__.largeReview ? {path,...window.__E2E__.largeReview.counts} : {path,added:1,removed:1}), has_more:!req.offset};
+      if (req.operation === "files") {
+        const names = window.__E2E__.reviewNames ?? ["one.txt","two.txt","three.txt"];
+        const files = names.slice(req.offset, req.offset + 2).map(path =>
+          path === "two.txt" && window.__E2E__.largeReview ? {path,...window.__E2E__.largeReview.counts} : {path,added:1,removed:1});
+        return {kind:"files",offset:req.offset,files,has_more:req.offset+files.length < names.length};
+      }
       if (req.operation === "diff") {
         const large = window.__E2E__.largeReview?.text;
         if (large && req.path === "two.txt") {
@@ -2268,6 +2271,7 @@ Object.assign(window.__E2E__, {
       await checkReadingArea(touch, serverOrigin, locale);
       await checkHeaderSelection(touch, serverOrigin, locale);
       await checkDecisionControls(touch, serverOrigin, locale);
+      await checkReviewRows(touch, serverOrigin, locale);
       await checkComposerReplacement(touch, serverOrigin, locale);
       await checkInputHint(touch, serverOrigin, locale);
       await checkInputActivity(touch, serverOrigin, locale);
@@ -4115,7 +4119,8 @@ Object.assign(window.__E2E__, {
     await diffRow.filter({hasText:/\n\+line 10000$/}).waitFor();
     assert(await linePage.evaluate(el=>el===document.activeElement));
     for (const mode of ["split","unified"]) {
-      await page.locator(`[data-diff-mode="${mode}"]`).click();
+      await page.locator('[data-review-tool="split"]').click();
+      assert(await page.locator(`[data-diff-view="${mode}"]`).isVisible());
       assert.equal(await diffRow.last().evaluate(el => (el.dataset.lnNew?.trim() ? el.dataset.lnNew : el.dataset.ln).split("\n").at(-1)),"10000");
     }
     const repeatReads = await reviewRequests();
@@ -4209,8 +4214,7 @@ Object.assign(window.__E2E__, {
         await window.__E2E__.controller.loadDiffReview({kind:"open",path:"two.txt"});
       }, count);
     }
-    const split = page.locator('[data-diff-mode="split"]');
-    const unified = page.locator('[data-diff-mode="unified"]');
+    const split = page.locator('[data-review-tool="split"]');
     await openDiffReplacement(5015);
     assert.equal(await linePage.getAttribute("max"), "3");
     await linePage.fill("3");
@@ -4230,10 +4234,11 @@ Object.assign(window.__E2E__, {
     await openDiffReplacement(2501);
     assert.deepEqual(await sides.evaluateAll(cells => cells.map(cell => cell.textContent.split("\n").length)), [2501,2501]);
     assert.equal(await linePage.isVisible(), false, "a comparison with one split page needs no pager");
-    await unified.click();
+    await split.click();
     assert.equal(await linePage.getAttribute("max"), "2");
     assert.equal(await linePage.inputValue(), "1");
-    assert.equal(await unified.evaluate(button => button === document.activeElement), true);
+    assert.equal(await split.getAttribute("aria-pressed"),"false");
+    assert.equal(await split.evaluate(button => button === document.activeElement), true);
 
     await page.evaluate(async () => {
       window.__E2E__.reviewSummary = {id:"wide-patch"};
@@ -4289,7 +4294,7 @@ Object.assign(window.__E2E__, {
     if (process.env.RSI_WEB_REPORT) {
       await comparison.screenshot({path:join(process.env.RSI_WEB_REPORT, `review-scroll-${locale}.png`)});
     }
-    await unified.click();
+    await split.click();
     const longReview = await page.evaluate(() => {
       const supported = !!CSS.highlights && typeof Highlight === "function";
       if (supported) CSS.highlights.set("other-panel", new Highlight());
@@ -7172,7 +7177,8 @@ async function checkReviewRows(context, origin, locale) {
     await page.evaluate(()=>{
       const env=window.__E2E__;
       env.app.dock.selectRightTab({kind:"builtin",tab:"review"});
-      env.reviewSummary={id:"short-fragments"};
+      env.reviewNames=["one.txt","two.txt","three.txt","four.txt","five.txt"];
+      env.reviewSummary={id:"short-fragments",changed_files:env.reviewNames.length};
       env.largeReview={counts:{added:180,removed:0},text:Array.from({length:180},(_,i)=>
         "@@ -0,0 +"+(i+1)+" @@\n+fragment "+(i+1)+(i===1?" sample".repeat(32):"")+"\n").join("")};
       return env.controller.loadDiffReview({kind:"open",path:"two.txt"});
@@ -7198,10 +7204,12 @@ async function checkReviewRows(context, origin, locale) {
     console.info("review rows",JSON.stringify(metrics));
     assert(metrics.full && metrics.scroll===96 && metrics.top===128);
     assert.equal(metrics.text,"+fragment 1");
+    const touch = await page.evaluate(()=>matchMedia("(pointer:coarse)").matches);
+    const profile = touch ? locale+"-touch" : locale;
     const touchTargets=await page.locator(".rsi-diff-toolbar button,.rsi-review-files button,.rsi-review-files select").evaluateAll(nodes=>
       nodes.map(el=>el.getBoundingClientRect().height));
     console.info("review targets",JSON.stringify(touchTargets));
-    if(await page.evaluate(()=>matchMedia("(pointer:coarse)").matches)) {
+    if(touch) {
       assert(touchTargets.every(h=>h>=44));
       assert(await page.locator(".rsi-diff-tools").evaluate(toolbar => {
         const bar = toolbar.getBoundingClientRect();
@@ -7215,7 +7223,10 @@ async function checkReviewRows(context, origin, locale) {
     assert(await pageBody.evaluate(el=>el.scrollLeft===0 && el.scrollTop===0 &&
       Math.abs(el.getBoundingClientRect().bottom-el.parentElement.getBoundingClientRect().bottom)<2));
     await pager.locator("button").first().click();
-    await page.locator('[data-diff-mode="split"]').click();
+    const toggle = page.locator('[data-review-tool="split"]');
+    assert.equal(await toggle.getAttribute("aria-pressed"),"false");
+    await toggle.press("Space");
+    assert.equal(await toggle.getAttribute("aria-pressed"),"true");
     const split=page.locator('[data-diff-view="split"]');
     assert.equal(await split.locator(".rsi-diff-empty").count(),48);
     const first=split.locator(".rsi-diff-add").first();
@@ -7223,9 +7234,34 @@ async function checkReviewRows(context, origin, locale) {
     const [left,right]=await Promise.all([blank.boundingBox(),first.boundingBox()]);
     assert.equal(left.y,right.y);
     assert.equal(left.height,right.height);
-    if(process.env.RSI_WEB_REPORT) await split.screenshot({path:join(process.env.RSI_WEB_REPORT,"review-grid-"+locale+".png")});
-    await page.locator('[data-diff-mode="unified"]').click();
-    if(process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"review-one-"+locale+".png")});
+    if(process.env.RSI_WEB_REPORT) await split.screenshot({path:join(process.env.RSI_WEB_REPORT,"review-grid-"+profile+".png")});
+    await toggle.press("Enter");
+    assert.equal(await toggle.getAttribute("aria-pressed"),"false");
+    assert(await toggle.evaluate(el=>el === document.activeElement));
+    if(process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"review-one-"+profile+".png")});
+    await page.setViewportSize({width:320,height:260});
+    const previousFile = page.locator('[data-review-control="previous"]');
+    const nextFile = page.locator('[data-review-control="next"]');
+    await nextFile.click();
+    await previousFile.waitFor();
+    assert.equal(await previousFile.getAttribute("aria-label"),locale === "en" ? "Previous files" : "上一页文件");
+    assert.equal(await nextFile.getAttribute("aria-label"),locale === "en" ? "Next files" : "下一页文件");
+    const toolbar = page.locator(".rsi-diff-tools");
+    assert(await toolbar.evaluate(bar => {
+      const {left,right,top,bottom} = bar.getBoundingClientRect();
+      const controls = [...bar.querySelectorAll("select,button")];
+      return controls.every(node => {
+        const r = node.getBoundingClientRect();
+        return r.top >= top && r.bottom <= bottom && r.left >= left && r.right <= right &&
+          (!matchMedia("(pointer:coarse)").matches || (r.width >= 44 && r.height >= 44)) &&
+          node.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+      });
+    }),"File paging controls must fit the toolbar and leave the evidence visible");
+    if(process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"review-files-"+profile+".png")});
+    await nextFile.click();
+    await page.locator(".rsi-diff-add").filter({hasText:"five.txt"}).waitFor();
+    await previousFile.click();
+    await page.locator(".rsi-diff-add").filter({hasText:"three.txt"}).waitFor();
   } finally { await page.close(); }
 }
 
