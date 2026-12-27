@@ -51,7 +51,7 @@ mod api_composition;
 mod client_composition;
 mod default_workspace;
 #[cfg(any(target_os = "linux", windows))]
-pub use client_composition::{probe_service_host, workflow_restart_impact};
+pub use client_composition::probe_service_host;
 #[cfg(any(target_os = "linux", windows))]
 mod acp_configuration;
 #[cfg(any(target_os = "linux", windows))]
@@ -101,7 +101,7 @@ pub use local_control::parity_counters_snapshot;
 #[cfg(any(target_os = "linux", windows))]
 pub use local_control::{
     ConfigurationWatch, SourceBuildError, SourceBuildLease, acquire_configuration_watch,
-    acquire_source_build, reload_service_host,
+    acquire_source_build, active_work_summary, reload_service_host,
 };
 pub use maintenance::{ResetReceipt, ResetSelection, maintain_product_homes};
 #[cfg(feature = "parity-counters")]
@@ -116,7 +116,6 @@ mod mcp_ssh;
 #[cfg(unix)]
 mod native_addons;
 mod retrieval_api;
-mod workflow;
 #[cfg(unix)]
 pub use native_addons::{
     MAXIMUM_NATIVE_ADDON_REFRESH_REQUESTS, NativeAddonControl, NativeAddonControlContract,
@@ -436,12 +435,12 @@ impl RunningRsi {
                             Some(rsi_host::ProfileInstanceState::Active) => {}
                             Some(
                                 rsi_host::ProfileInstanceState::Failed
-                                | rsi_host::ProfileInstanceState::Disposed
-                                | rsi_host::ProfileInstanceState::Unloading,
+                                | rsi_host::ProfileInstanceState::Disposed,
                             ) => return Err("required product owner failed during startup"),
                             Some(
                                 rsi_host::ProfileInstanceState::Pending(_)
-                                | rsi_host::ProfileInstanceState::Loading,
+                                | rsi_host::ProfileInstanceState::Loading
+                                | rsi_host::ProfileInstanceState::Unloading,
                             ) => pending = true,
                         }
                     }
