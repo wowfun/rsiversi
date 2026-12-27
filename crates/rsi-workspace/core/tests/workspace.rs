@@ -55,6 +55,37 @@ async fn workspace_runtime(state: &std::path::Path) -> Runtime {
 }
 
 #[tokio::test]
+async fn local_folder_check_preserves_unavailable_positions_in_a_full_batch() {
+    use rsi_workspace_protocol::MAXIMUM_WORKSPACE_FOLDERS;
+
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    rsi_files_native_fs::create_absolute_directory_no_follow(&state).unwrap();
+    let runtime = workspace_runtime(&state).await;
+    let registry = runtime
+        .root()
+        .lookup_local::<WorkspaceRegistryContract>()
+        .unwrap();
+    let record = registry.get_or_create(temp.path()).await.unwrap();
+    let original = record.coordinates.path();
+    let mut folders = vec![original.to_owned(); MAXIMUM_WORKSPACE_FOLDERS];
+    let file = temp.path().join("file");
+    fs::write(&file, b"regular file").unwrap();
+    folders[1] = file.to_str().unwrap().to_owned();
+    folders[4] = String::from(".");
+    folders[10] = temp.path().join("missing").to_str().unwrap().to_owned();
+    let mut expected = vec![WorkspaceStatus::Ok; MAXIMUM_WORKSPACE_FOLDERS];
+    for slot in [1, 4, 10] {
+        expected[slot] = WorkspaceStatus::MissingDirectory;
+    }
+    assert_eq!(
+        registry.check_folders(&record.id, folders).await.unwrap(),
+        expected
+    );
+    assert!(runtime.shutdown().await.is_clean());
+}
+
+#[tokio::test]
 async fn workspace_edits_publish_atomic_folder_membership_and_permit_duplicate_titles() {
     use rsi_api_protocol::CallOrigin;
     use rsi_workspace_protocol::{WorkspaceError, WorkspaceIngressContract, WorkspaceName};

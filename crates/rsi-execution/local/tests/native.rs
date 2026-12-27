@@ -162,6 +162,31 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn local_directory_set_resolves_only_absolute_physical_directories() {
+    let fixture = Fixture::new(false).await;
+    let root = fixture.root.path();
+    let folder = root.join("folder");
+    let alias = root.join("link");
+    std::fs::create_dir(&folder).unwrap();
+    std::os::unix::fs::symlink(&folder, &alias).unwrap();
+    let entries = [alias.to_str().unwrap(), ".", root.to_str().unwrap()].map(String::from);
+    let results = fixture
+        .lease
+        .canonicalize_directories(entries.into())
+        .await
+        .unwrap();
+    let canonical = fixture
+        .lease
+        .canonicalize(folder.to_str().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(results[0].as_ref(), Some(&canonical));
+    assert!(results[1].is_none());
+    assert_eq!(results[2].as_ref().unwrap().path(), root.to_str().unwrap());
+    fixture.close().await;
+}
+
+#[tokio::test]
 #[ignore = "requires native Linux Bubblewrap"]
 async fn source_reader_lease_keeps_tmp_ancestors_visible_and_read_only() {
     let fixture = Fixture::new(true).await;

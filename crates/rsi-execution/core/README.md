@@ -15,6 +15,11 @@ Local and SSH use the same lease interface. Missing providers reject without
 falling back to the Service filesystem. Resolver publication does not select
 programs or transfer the Service environment to another machine.
 
+An ordered directory lookup holds one admission and the original provider
+pin until the bounded result settles. Each slot returns canonical coordinates
+or no directory. A transport or admission failure rejects the entire lookup.
+The provider never changes location between candidates.
+
 An `ExecutionProvider` freezes one location, target revision, connection epoch and
 backend generation. Composition supplies its current Host epoch, which is retained
 in every provider, lease and plan identity. Process-local counters alone cannot

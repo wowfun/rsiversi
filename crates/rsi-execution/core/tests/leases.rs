@@ -262,7 +262,11 @@ fn stamp() -> EnforcementStamp {
 #[async_trait]
 impl ExecutionBackend for Backend {
     async fn canonicalize(&self, path: &str) -> PResult<String> {
-        Ok(path.into())
+        match path {
+            "/missing" => Err(ProcessError::Io("no directory".into())),
+            "/file" => Err(ProcessError::InvalidInput("not a directory".into())),
+            _ => Ok(path.into()),
+        }
     }
     async fn resolve_program(&self, _: &str) -> PResult<ResolvedProgram> {
         Ok(ResolvedProgram {
@@ -1053,6 +1057,45 @@ async fn idle_stream_read_does_not_hold_revocation_open_or_publish_after_revocat
     assert_eq!(gate.active.load(Ordering::SeqCst), 0);
     process.terminate();
     process.wait_settlement().await.unwrap();
+}
+
+#[tokio::test]
+async fn directory_candidates_share_one_admission_and_keep_their_positions() {
+    let events = Arc::new(Events::default());
+    let gate = Arc::new(Gate::default());
+    let lease = provider(&events, Some('a'), 1, 1)
+        .lease(gate.clone())
+        .unwrap();
+    let before = gate.admits.load(Ordering::SeqCst);
+    for invalid in [
+        vec![],
+        vec!["/ok".into(), "bad\0path".into()],
+        vec!["/dir".into(); MAXIMUM_DIRECTORY_CANDIDATES + 1],
+    ] {
+        assert!(matches!(
+            lease.canonicalize_directories(invalid).await,
+            Err(ProcessError::InvalidInput(_))
+        ));
+    }
+    let candidates = ["/one", "/missing", "/file", "/two"].map(String::from);
+    let rows = lease
+        .canonicalize_directories(candidates.into())
+        .await
+        .unwrap();
+    assert_eq!(gate.admits.load(Ordering::SeqCst), before + 1);
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0].as_ref().unwrap().path(), "/one");
+    assert_eq!(&rows[1..3], &[None, None]);
+    assert_eq!(rows[3].as_ref().unwrap().path(), "/two");
+    assert_eq!(
+        rows[3].as_ref().unwrap().location(),
+        lease.binding().location()
+    );
+    gate.revoked.store(true, Ordering::SeqCst);
+    assert!(matches!(
+        lease.canonicalize_directories(vec!["/one".into()]).await,
+        Err(ProcessError::ShuttingDown)
+    ));
 }
 
 #[tokio::test]

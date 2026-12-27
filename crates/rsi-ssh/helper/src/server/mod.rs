@@ -251,7 +251,7 @@ impl Server {
                 offset,
                 maximum,
             } => Ok(self.files_list(handle, offset, maximum).await),
-            Request::Canonicalize { path } => Self::canonicalize(&path).await,
+            Request::Canonicalize { paths } => Self::canonicalize(paths).await,
             Request::Resolve { selector } => {
                 rsi_ssh_protocol::execution::validate_selector(&selector)
                     .map_err(|_| Failure::Invalid)?;
@@ -300,24 +300,13 @@ impl Server {
             }
         }
     }
-    async fn canonicalize(path: &str) -> Result<Reply> {
-        rsi_ssh_protocol::execution::validate_path(path).map_err(|_| Failure::Invalid)?;
-        let path = tokio::fs::canonicalize(path)
+    async fn canonicalize(paths: Vec<String>) -> Result<Reply> {
+        rsi_ssh_protocol::execution::validate_directory_candidates(&paths)
+            .map_err(|_| Failure::Invalid)?;
+        let paths = rsi_execution_local::canonicalize_directories(paths)
             .await
             .map_err(|_| Failure::Io)?;
-        if !tokio::fs::metadata(&path)
-            .await
-            .map_err(|_| Failure::Io)?
-            .is_dir()
-        {
-            return Err(Failure::Invalid);
-        }
-        let path = path
-            .into_os_string()
-            .into_string()
-            .map_err(|_| Failure::Invalid)?;
-        rsi_ssh_protocol::execution::validate_path(&path).map_err(|_| Failure::Invalid)?;
-        Ok(Reply::Path { path })
+        Ok(Reply::Directories { paths })
     }
     fn entry(&self, handle: u64) -> Result<Arc<Entry>> {
         lock(&self.registry)

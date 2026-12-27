@@ -98,31 +98,50 @@ fn sandbox_error(error: SandboxError) -> ProcessError {
     }
 }
 
+fn canonical_directory(path: &str) -> Result<String> {
+    if !std::path::Path::new(path).is_absolute() {
+        return Err(ProcessError::InvalidInput(
+            "native execution path must be absolute".into(),
+        ));
+    }
+    let unavailable = |_| ProcessError::Io("execution directory is unavailable".into());
+    let canonical = std::fs::canonicalize(path).map_err(unavailable)?;
+    if !std::fs::symlink_metadata(&canonical)
+        .map_err(unavailable)?
+        .is_dir()
+    {
+        return Err(ProcessError::InvalidInput(
+            "execution path is not a directory".into(),
+        ));
+    }
+    rsi_workspace_path::canonical_native_path(canonical)
+        .into_os_string()
+        .into_string()
+        .map_err(|_| ProcessError::InvalidInput("execution path is not UTF-8".into()))
+}
+
+/// Resolve admitted directory candidates on this machine in one blocking operation.
+pub async fn canonicalize_directories(paths: Vec<String>) -> Result<Vec<Option<String>>> {
+    tokio::task::spawn_blocking(move || {
+        paths
+            .into_iter()
+            .map(|path| canonical_directory(&path).ok())
+            .collect()
+    })
+    .await
+    .map_err(|_| ProcessError::OutcomeUnknown)
+}
+
 #[async_trait]
 impl ExecutionBackend for NativeBackend {
     async fn canonicalize(&self, path: &str) -> Result<String> {
-        // Reject relative paths rather than letting Service cwd choose their meaning.
-        if !std::path::Path::new(path).is_absolute() {
-            return Err(ProcessError::InvalidInput(
-                "native execution path must be absolute".into(),
-            ));
-        }
-        let canonical = tokio::fs::canonicalize(path)
+        let path = path.to_owned();
+        tokio::task::spawn_blocking(move || canonical_directory(&path))
             .await
-            .map_err(|_| ProcessError::Io("execution directory is unavailable".into()))?;
-        if !tokio::fs::metadata(&canonical)
-            .await
-            .map_err(|_| ProcessError::Io("execution directory is unavailable".into()))?
-            .is_dir()
-        {
-            return Err(ProcessError::InvalidInput(
-                "execution path is not a directory".into(),
-            ));
-        }
-        rsi_workspace_path::canonical_native_path(canonical)
-            .into_os_string()
-            .into_string()
-            .map_err(|_| ProcessError::InvalidInput("execution path is not UTF-8".into()))
+            .map_err(|_| ProcessError::OutcomeUnknown)?
+    }
+    async fn canonicalize_directories(&self, paths: Vec<String>) -> Result<Vec<Option<String>>> {
+        canonicalize_directories(paths).await
     }
     async fn resolve_program(&self, selector: &str) -> Result<ResolvedProgram> {
         self.programs

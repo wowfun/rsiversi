@@ -52,7 +52,7 @@ impl Preparation {
         if self.source_reader && (self.mode != SandboxMode::ReadOnly || self.pty) {
             return Err(FrameError::Invalid);
         }
-        if self.extra_workspaces.len() > 16
+        if self.extra_workspaces.len() > rsi_execution::MAXIMUM_DIRECTORY_CANDIDATES
             || !self.extra_workspaces.is_empty()
                 && (self.source_reader || self.mode == SandboxMode::DangerFullAccess)
         {
@@ -271,6 +271,13 @@ pub fn validate_path(path: &str) -> Result<()> {
     }
     Ok(())
 }
+/// Bounds an ordered directory request before target filesystem work.
+pub fn validate_directory_candidates(paths: &[String]) -> Result<()> {
+    if !(1..=rsi_execution::MAXIMUM_DIRECTORY_CANDIDATES).contains(&paths.len()) {
+        return Err(FrameError::Invalid);
+    }
+    paths.iter().try_for_each(|path| validate_path(path))
+}
 /// Validates finite selectors; they are catalog data rather than shell expressions.
 pub fn validate_selector(selector: &str) -> Result<()> {
     if selector.is_empty() || selector.len() > 128 || selector.chars().any(char::is_control) {
@@ -327,6 +334,17 @@ mod tests {
             request.mode = mode;
             assert!(request.validate().is_err());
         }
+    }
+    #[test]
+    fn canonicalization_bounds_the_entire_request_before_lookup() {
+        let mut paths = vec![String::from("/root"); rsi_execution::MAXIMUM_DIRECTORY_CANDIDATES];
+        validate_directory_candidates(&paths).unwrap();
+        assert!(validate_directory_candidates(&[]).is_err());
+        paths.push("/last".into());
+        assert!(validate_directory_candidates(&paths).is_err());
+        paths.pop();
+        paths[1] = "/root/../escape".into();
+        assert!(validate_directory_candidates(&paths).is_err());
     }
     #[test]
     fn process_preparation_rejects_foreign_paths_invalid_environment_and_lifecycle_exports() {

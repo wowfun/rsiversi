@@ -13,7 +13,7 @@ rsi-files-protocol = { path = "../../rsi-files/protocol" }
 rsi-process = { path = "../../rsi-process/core" }
 rsi-sandbox = { path = "../../rsi-sandbox/core" }
 rsi-workspace-path = { path = "../../rsi-workspace/path" }
-tokio = { workspace = true, features = ["fs"] }
+tokio = { workspace = true, features = ["rt"] }
 
 [dev-dependencies]
 rsi-files = { path = "../../rsi-files/core" }

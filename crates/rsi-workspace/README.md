@@ -55,10 +55,13 @@ reading their caller-scoped view. Multiple committed changes can coalesce.
 Failed and idempotent operations leave the observed revision unchanged.
 
 Registration takes an explicit location and an absolute target path. SSH
-canonicalization and status use a single caller-bound Execution lease; no remote
-path reaches the Service filesystem. Failure to contact the target is unavailable,
-never evidence that a directory is missing. Native canonicalization stays with
-Workspace's native filesystem boundary. Registrations contain no reusable grant.
+canonicalization and status use a single caller-bound Execution lease.
+An SSH folder check or edit resolves the whole ordered list in one helper
+request. No remote path reaches the Service filesystem. Failure to contact the target is unavailable,
+never evidence that a directory is missing. Workspace resolves each bounded local
+list in one blocking operation at its native filesystem boundary. An unavailable
+folder retains its position in the result and prevents the entire edit.
+Registrations contain no reusable grant.
 
 Trusted application ingress can resolve a local directory under the same
 caller admission and filesystem checks without writing a registration.

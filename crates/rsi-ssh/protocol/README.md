@@ -82,7 +82,14 @@ diagnostic does not enter the helper wire.
 cache-writer admission. Clients classify it only after the child is reaped;
 other startup failures do not imply contention or authorize replay.
 
-Helper version 6 includes ordered `extra_workspaces` in ordinary process
+Helper version 7 resolves a [bounded directory list](../../rsi-execution/protocol/README.md)
+in one `canonicalize` request. Both `paths` arrays have equal, nonzero
+length. The `directories` reply preserves candidate order. A slot holds a
+canonical target path or null when that directory is absent, inaccessible
+or not a directory. A malformed path or mismatched count invalidates the
+message. Transport failures remain errors for the whole request.
+
+The helper carries ordered `extra_workspaces` in ordinary process
 preparations and enforcement evidence. Each path obeys the target absolute
 path grammar and counts toward the preparation limit. At most 16 additional
 paths can arise when an existing Session's creation folder was removed.

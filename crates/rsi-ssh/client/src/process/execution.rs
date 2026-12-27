@@ -88,6 +88,9 @@ impl ExecutionBackend for RemoteBackend {
     async fn canonicalize(&self, path: &str) -> Result<String> {
         self.client.canonicalize(path).await
     }
+    async fn canonicalize_directories(&self, paths: Vec<String>) -> Result<Vec<Option<String>>> {
+        self.client.canonicalize_directories(paths).await
+    }
     async fn resolve_program(&self, selector: &str) -> Result<ResolvedProgram> {
         let program = self.client.resolve(selector).await?;
         Ok(ResolvedProgram {

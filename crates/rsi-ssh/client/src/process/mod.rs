@@ -123,13 +123,25 @@ impl ProcessConnection {
     }
     /// Resolves only on the target.
     pub async fn canonicalize(&self, path: &str) -> Result<String> {
-        rsi_ssh_protocol::execution::validate_path(path).map_err(|_| invalid())?;
-        match self
-            .call(Request::Canonicalize { path: path.into() })
+        self.canonicalize_directories(vec![path.into()])
             .await?
-        {
-            Reply::Path { path } if rsi_ssh_protocol::execution::validate_path(&path).is_ok() => {
-                Ok(path)
+            .pop()
+            .flatten()
+            .ok_or_else(invalid)
+    }
+    async fn canonicalize_directories(&self, paths: Vec<String>) -> Result<Vec<Option<String>>> {
+        use rsi_ssh_protocol::execution::{validate_directory_candidates, validate_path};
+        validate_directory_candidates(&paths).map_err(|_| invalid())?;
+        let count = paths.len();
+        match self.call(Request::Canonicalize { paths }).await? {
+            Reply::Directories { paths }
+                if paths.len() == count
+                    && paths
+                        .iter()
+                        .flatten()
+                        .all(|path| validate_path(path).is_ok()) =>
+            {
+                Ok(paths)
             }
             _ => Err(self.malformed()),
         }

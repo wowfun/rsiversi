@@ -208,7 +208,7 @@ pub struct WorkspacePage {
 pub const MAXIMUM_WORKSPACE_TIMESTAMP_MS: u64 = 8_640_000_000_000_000;
 
 /// Maximum number of folders in one environment, including the main directory.
-pub const MAXIMUM_WORKSPACE_FOLDERS: usize = 16;
+pub const MAXIMUM_WORKSPACE_FOLDERS: usize = rsi_execution_protocol::MAXIMUM_DIRECTORY_CANDIDATES;
 
 /// Durable workspace registration.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

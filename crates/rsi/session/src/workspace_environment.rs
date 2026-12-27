@@ -2,7 +2,6 @@
 
 use crate::LocalSessionService;
 use async_trait::async_trait;
-use futures_util::{StreamExt, stream};
 use rsi_agent_session_protocol::{SessionHeader, WorkspaceId};
 use rsi_agent_turn_protocol::{Result, TurnError, WorkspaceEnvironment};
 use rsi_execution::ExecutionLease;
@@ -36,30 +35,32 @@ async fn directories(
     {
         return Err(TurnError::ExecutionUnavailable);
     }
-    if record.extra_paths.is_empty() && record.coordinates == *header.creation_coordinates() {
-        return Ok(Vec::new());
-    }
     let creation = Path::new(header.creation_cwd());
-    let main = (record.coordinates != *header.creation_coordinates())
-        .then(|| record.coordinates.path().to_owned());
-    let candidates = main.into_iter().chain(record.extra_paths).filter(|folder| {
+    let mut candidates = record.extra_paths;
+    if record.coordinates != *header.creation_coordinates() {
+        candidates.insert(0, record.coordinates.path().to_owned());
+    }
+    candidates.retain(|folder| {
         let path = Path::new(folder);
         !path.starts_with(creation) && path.parent().is_some() && path != Path::new("/tmp")
     });
-    let mut checked = stream::iter(candidates)
-        .map(|folder| async move {
-            let canonical = execution.canonicalize(&folder).await.ok()?;
-            (canonical.path() == folder).then(|| PathBuf::from(folder))
-        })
-        .buffered(4);
+    if candidates.is_empty() {
+        return Ok(Vec::new());
+    }
+    let Ok(checked) = execution.canonicalize_directories(candidates.clone()).await else {
+        return Ok(Vec::new());
+    };
     let mut admitted: Vec<PathBuf> = Vec::new();
-    while let Some(candidate) = checked.next().await {
-        if let Some(root) = candidate
-            && !admitted.iter().any(|parent| root.starts_with(parent))
-        {
-            admitted.retain(|path| !path.starts_with(&root));
-            admitted.push(root);
+    for (folder, current) in candidates.into_iter().zip(checked) {
+        if current.is_none_or(|directory| directory.path() != folder) {
+            continue;
         }
+        let root = PathBuf::from(folder);
+        if admitted.iter().any(|parent| root.starts_with(parent)) {
+            continue;
+        }
+        admitted.retain(|path| !path.starts_with(&root));
+        admitted.push(root);
     }
     Ok(admitted)
 }

@@ -300,7 +300,10 @@ its baseline digest, under the same admission.
 A registered draft binds its Workspace identity at creation. Session resolves
 that identity on the pinned execution location when each Turn starts. It admits
 only currently available, canonical directories outside the creation root and
-collapses contained roots. Folder edits affect subsequent Turns. Selecting a
+collapses contained roots. One ordered lookup checks the candidate set
+against the pinned provider. A changed physical spelling excludes that
+entry. An unavailable lookup admits no additional roots. Folder edits
+affect subsequent Turns. Selecting a
 new main directory leaves existing Sessions' creation directories unchanged.
 A deleted registration supplies no further roots, even after another workspace
 registers the same path.

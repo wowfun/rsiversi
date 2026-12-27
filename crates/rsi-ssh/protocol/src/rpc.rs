@@ -23,10 +23,10 @@ pub enum Request {
         /// Bounded target program selectors and explicit extra values.
         configuration: crate::initialization::Initialization,
     },
-    /// Resolve a target directory.
+    /// Resolve one ordered set of target directories.
     Canonicalize {
-        /// Absolute target directory candidate.
-        path: String,
+        /// Absolute target directory candidates.
+        paths: Vec<String>,
     },
     /// Resolve an exact configured program selector.
     Resolve {
@@ -253,10 +253,10 @@ pub enum Reply {
         /// Verified native request rejection or version/read failure.
         failure: rsi_files_protocol::FilesError,
     },
-    /// Canonical target directory, without local path resolution.
-    Path {
-        /// Normalized POSIX target directory.
-        path: String,
+    /// Canonical target directories, without local path resolution.
+    Directories {
+        /// One normalized POSIX path or unavailable slot per requested directory.
+        paths: Vec<Option<String>>,
     },
     /// Target-selected executable and environment.
     Program {

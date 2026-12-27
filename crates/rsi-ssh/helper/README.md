@@ -5,6 +5,10 @@ mutex and rechecks catalog deduplication and budgets before publication. The
 validated target account is shared for the helper process lifetime; distinct
 policies do not repeatedly launch account lookup.
 
+The helper admits ordered directory candidates against the
+[wire bounds](../protocol/README.md) before using the target's
+[native directory lookup](../../rsi-execution/local/README.md).
+
 Captured output drains each bounded native tail snapshot once into transport
 fragments, preserving whole-stream offsets and reported gaps. A quiet pump
 waits for a capture change, native settlement or cancellation. It never rereads

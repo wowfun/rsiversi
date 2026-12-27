@@ -12,6 +12,9 @@ use std::fmt;
 /// Maximum explicit metadata locations: Local plus 256 target grant selections.
 pub const MAXIMUM_EXPLICIT_LOCATIONS: usize = 257;
 
+/// One complete set of directory candidates on a pinned target.
+pub const MAXIMUM_DIRECTORY_CANDIDATES: usize = 16;
+
 /// Bounded mechanical location filter, never execution or metadata access authority.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExecutionLocations(Option<std::collections::BTreeSet<ExecutionLocation>>);

@@ -17,6 +17,9 @@ checks both members together and rejects unknown fields. It never probes the
 reader's filesystem or establishes that the directory still exists. The target
 filesystem owner must canonicalize a path before issuing these coordinates.
 
+A directory lookup can carry up to 16 candidates for one location. This
+bound accommodates a complete Workspace environment in one operation.
+
 Connection epochs, target configuration revisions, provider generations and
 live grants belong to execution leases, not durable location identity. Workspace
 owns derivation of a workspace identity from the complete coordinates. Two target

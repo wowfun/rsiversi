@@ -659,6 +659,46 @@ async fn target_files_keep_the_opened_root_when_its_path_is_replaced_and_reject_
 }
 
 #[tokio::test]
+async fn ssh_directory_lookup_keeps_aliases_and_missing_slots_in_order() {
+    let fixture = Fixture::new(false).await;
+    let root = fixture.root.path();
+    let directory = root.join("directory");
+    let file = root.join("regular");
+    let alias = root.join("alias");
+    let missing = root.join("missing");
+    std::fs::create_dir(&directory).unwrap();
+    std::fs::write(&file, []).unwrap();
+    std::os::unix::fs::symlink(&directory, &alias).unwrap();
+    let target = rsi_execution::ExecutionTargetId::parse("e".repeat(32)).unwrap();
+    let provider = rsi_ssh_client::execution_provider(
+        rsi_execution::HostEpoch::from_bytes([17; 16]),
+        fixture.client.clone(),
+        target,
+        7,
+    )
+    .unwrap();
+    let lease = provider.lease(Arc::new(RevocableGate::default())).unwrap();
+    let inputs =
+        [root, &directory, &file, &missing, &alias].map(|path| path.to_str().unwrap().to_owned());
+    let results = lease.canonicalize_directories(inputs.into()).await.unwrap();
+    assert_eq!(results.len(), 5);
+    assert_eq!(results[0].as_ref().unwrap().path(), root.to_str().unwrap());
+    assert_eq!(
+        results[1].as_ref().unwrap().path(),
+        directory.to_str().unwrap()
+    );
+    assert_eq!(&results[2..4], &[None, None]);
+    assert_eq!(results[4], results[1]);
+    assert!(matches!(
+        lease.canonicalize(missing.to_str().unwrap()).await,
+        Err(ProcessError::InvalidInput(_))
+    ));
+    drop(lease);
+    drop(provider);
+    fixture.close().await;
+}
+
+#[tokio::test]
 #[allow(clippy::too_many_lines)] // One end-to-end lease/revocation/cleanup scenario.
 async fn ssh_execution_lease_pins_all_capabilities_and_rechecks_revocation_without_losing_cleanup()
 {

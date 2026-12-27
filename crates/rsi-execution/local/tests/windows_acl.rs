@@ -180,6 +180,23 @@ fn temporary(plan: &rsi_execution::PreparedProcess) -> PathBuf {
 }
 
 #[tokio::test]
+async fn directory_lookup_keeps_windows_drive_coordinates_consistent() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("file");
+    std::fs::write(&file, b"file").unwrap();
+    let verbatim = root.path().canonicalize().unwrap();
+    let paths = [verbatim.as_path(), file.as_path(), root.path()]
+        .map(|path| path.to_str().unwrap().to_owned());
+    let actual = rsi_execution_local::canonicalize_directories(paths.into())
+        .await
+        .unwrap();
+    let native = rsi_workspace_path::canonical_native_path(verbatim);
+    assert_eq!(actual[0].as_deref(), native.to_str());
+    assert_eq!(actual[1], None);
+    assert_eq!(actual[2], actual[0]);
+}
+
+#[tokio::test]
 #[ignore = "native Windows token and ACL integration; mutates only new owned fixture directories"]
 async fn workspace_token_scratch_and_execution_pin_stay_together() {
     let fixture = Fixture::new().await;

@@ -19,6 +19,7 @@ pub use rsi_api_protocol::HostEpoch;
 pub use rsi_execution_protocol::{ExecutionBinding, ExecutionPlanIdentity, ExecutionReview};
 pub use rsi_execution_protocol::{
     ExecutionCoordinates, ExecutionLocation, ExecutionLocations, ExecutionTargetId,
+    MAXIMUM_DIRECTORY_CANDIDATES,
 };
 use rsi_files_protocol::Files;
 use rsi_process::{
@@ -205,6 +206,18 @@ impl BackendPlan {
 pub trait ExecutionBackend: fmt::Debug + Send + Sync + 'static {
     /// Resolves an explicit target path; never consults a different machine.
     async fn canonicalize(&self, path: &str) -> Result<String>;
+    /// Resolve a directory set in order. Remote backends send the set in one request.
+    async fn canonicalize_directories(&self, paths: Vec<String>) -> Result<Vec<Option<String>>> {
+        let mut directories = Vec::with_capacity(paths.len());
+        for path in paths {
+            directories.push(match self.canonicalize(&path).await {
+                Ok(path) => Some(path),
+                Err(ProcessError::InvalidInput(_) | ProcessError::Io(_)) => None,
+                Err(error) => return Err(error),
+            });
+        }
+        Ok(directories)
+    }
     /// Resolves an exact configured program selector with its complete target environment.
     async fn resolve_program(&self, selector: &str) -> Result<ResolvedProgram>;
     /// Resolves a trusted contribution's explicit Local configuration through this backend.
@@ -440,22 +453,50 @@ impl ExecutionLease {
     pub fn binding(&self) -> &ExecutionBinding {
         &self.0.binding
     }
-    /// Resolves coordinates only through the pinned target's filesystem owner.
-    pub async fn canonicalize(&self, path: &str) -> Result<ExecutionCoordinates> {
+    fn check_path(path: &str) -> Result<()> {
         if path.is_empty() || path.len() > 16 * 1024 || path.contains('\0') {
             return Err(ProcessError::InvalidInput(
                 "execution path exceeds its bound".into(),
             ));
         }
+        Ok(())
+    }
+    fn coordinates(&self, path: String) -> Result<ExecutionCoordinates> {
+        ExecutionCoordinates::new(self.binding().location().clone(), path).map_err(|_| {
+            ProcessError::InvalidInput("execution provider returned invalid coordinates".into())
+        })
+    }
+    /// Resolves coordinates only through the pinned target's filesystem owner.
+    pub async fn canonicalize(&self, path: &str) -> Result<ExecutionCoordinates> {
+        Self::check_path(path)?;
         let permit = self.0.admission.admit(ExecutionAdmissionKind::Operation)?;
         let (backend, path) = (self.0.provider.backend.clone(), path.to_owned());
         let path = retained::operation(ExecutionPin(self.clone()), permit, async move {
             backend.canonicalize(&path).await
         })
         .await?;
-        ExecutionCoordinates::new(self.binding().location().clone(), path).map_err(|_| {
-            ProcessError::InvalidInput("execution provider returned invalid coordinates".into())
+        self.coordinates(path)
+    }
+    /// Resolve one bounded directory list on this lease, preserving unavailable slots.
+    pub async fn canonicalize_directories(
+        &self,
+        paths: Vec<String>,
+    ) -> Result<Vec<Option<ExecutionCoordinates>>> {
+        if !(1..=MAXIMUM_DIRECTORY_CANDIDATES).contains(&paths.len()) {
+            return Err(ProcessError::InvalidInput("invalid directory count".into()));
+        }
+        for path in &paths {
+            Self::check_path(path)?;
+        }
+        let permit = self.0.admission.admit(ExecutionAdmissionKind::Operation)?;
+        let backend = self.0.provider.backend.clone();
+        retained::operation(ExecutionPin(self.clone()), permit, async move {
+            backend.canonicalize_directories(paths).await
         })
+        .await?
+        .into_iter()
+        .map(|path| path.map(|value| self.coordinates(value)).transpose())
+        .collect()
     }
     /// Resolves a program and environment only through this target's policy.
     pub async fn resolve_program(&self, selector: &str) -> Result<ExecutionProgram> {

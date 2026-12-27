@@ -20,7 +20,10 @@ is preserved as `ProcessError::Capacity`; other preparation failures retain
 their typed Sandbox cause under the [Process error contract](../../rsi-process/core/README.md).
 No preparation failure opens a process.
 
-Workspace coordinate canonicalization uses this machine only. Canonical Windows drive paths use
+Workspace coordinate canonicalization uses this machine only. Each admitted
+lookup runs the physical path and final directory checks together on one
+blocking worker, including a complete [directory list](../protocol/README.md).
+The final check rejects a newly observed symlink. Canonical Windows drive paths use
 the shared native path representation from `rsi-workspace-path`, so Execution
 coordinates and durable workspace coordinates name the same canonical directory.
 Only an already canonical filesystem path is normalized; this does not admit
@@ -33,5 +36,7 @@ publication; a running terminal cannot hold a completed start grant open. Existi
 can still reject a pinned operation; the adapter never substitutes a new provider.
 
 Tests exercise the public Execution lease with the real Linux native providers,
-explicit temporary workspaces and isolated child environments. Scripted core tests
+explicit temporary workspaces and isolated child environments. The Windows
+directory test includes the verbatim canonical drive spelling returned by the OS.
+Scripted core tests
 cover lost replies and admission revocation separately from native process evidence.

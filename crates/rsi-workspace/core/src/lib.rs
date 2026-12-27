@@ -21,7 +21,7 @@ use rsi_workspace_protocol::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -276,7 +276,7 @@ impl WorkspaceRegistry for Service {
     ) -> Result<WorkspaceRecord> {
         // Slow target I/O must not hold the registry's global mutation slot.
         let environment = if let Some(folders) = folders {
-            let mut resolved = self.resolve_folders(id, &folders).await?.into_iter();
+            let mut resolved = self.resolve_folders(id, folders).await?.into_iter();
             let main = resolved.next().flatten().ok_or_else(invalid_folder)?;
             let mut extras = Vec::with_capacity(resolved.len());
             for folder in resolved {
@@ -299,7 +299,7 @@ impl WorkspaceRegistry for Service {
         folders: Vec<String>,
     ) -> Result<Vec<WorkspaceStatus>> {
         Ok(self
-            .resolve_folders(id, &folders)
+            .resolve_folders(id, folders)
             .await?
             .into_iter()
             .map(|folder| {
@@ -321,13 +321,14 @@ impl WorkspaceRegistry for Service {
                 .lease(self.origin.clone(), record.coordinates.location())
                 .map_err(WorkspaceError::Api)?
                 .canonicalize(record.coordinates.path())
-                .await
-                .map_err(execution_error)?;
-            return Ok(if actual == record.coordinates {
-                WorkspaceStatus::Ok
-            } else {
-                WorkspaceStatus::MissingDirectory
-            });
+                .await;
+            return match actual {
+                Ok(current) if current == record.coordinates => Ok(WorkspaceStatus::Ok),
+                Ok(_) | Err(rsi_process::ProcessError::InvalidInput(_)) => {
+                    Ok(WorkspaceStatus::MissingDirectory)
+                }
+                Err(error) => Err(execution_error(error)),
+            };
         }
         Ok(
             match tokio::fs::symlink_metadata(record.coordinates.path()).await {
@@ -486,27 +487,27 @@ async fn forget_registration(context: &rsi_meta::Context, id: &WorkspaceId) -> R
     Ok(())
 }
 
-async fn canonical_directory(path: &Path) -> Result<PathBuf> {
-    rsi_workspace_protocol::validate_workspace_path(path)?;
+fn canonical_directory(path: &Path) -> Result<ExecutionCoordinates> {
     if !path.is_absolute() {
         return Err(WorkspaceError::InvalidInput(
             "workspace path must be absolute".into(),
         ));
     }
-    let canonical = tokio::fs::canonicalize(path)
-        .await
+    let canonical = std::fs::canonicalize(path)
         .map_err(|error| WorkspaceError::InvalidInput(error.to_string()))?;
-    let metadata = tokio::fs::symlink_metadata(&canonical)
-        .await
+    let metadata = std::fs::symlink_metadata(&canonical)
         .map_err(|error| WorkspaceError::InvalidInput(error.to_string()))?;
     if !metadata.is_dir() {
         return Err(WorkspaceError::InvalidInput(
             "workspace path must name a directory".into(),
         ));
     }
-    let canonical = rsi_workspace_protocol::canonical_native_path(canonical);
-    rsi_workspace_protocol::validate_workspace_path(&canonical)?;
-    Ok(canonical)
+    let canonical = rsi_workspace_protocol::canonical_native_path(canonical)
+        .into_os_string()
+        .into_string()
+        .map_err(|_| WorkspaceError::InvalidInput("workspace path is not UTF-8".into()))?;
+    ExecutionCoordinates::new(ExecutionLocation::Local, canonical)
+        .map_err(|error| WorkspaceError::InvalidInput(error.to_string()))
 }
 
 fn load_registry(domain: &Domain) -> Result<RegistryData> {
@@ -626,7 +627,7 @@ impl Service {
     async fn resolve_folders(
         &self,
         id: &WorkspaceId,
-        folders: &[String],
+        folders: Vec<String>,
     ) -> Result<Vec<Option<ExecutionCoordinates>>> {
         if !(1..=MAXIMUM_WORKSPACE_FOLDERS).contains(&folders.len()) {
             return Err(WorkspaceError::InvalidInput(
@@ -642,30 +643,31 @@ impl Service {
             record.coordinates.location().clone()
         };
         let _permit = self.admit(&location)?;
-        let remote = match &location {
-            ExecutionLocation::Local => None,
-            ExecutionLocation::Ssh { .. } => Some(
-                self.resolver
-                    .lease(self.origin.clone(), &location)
-                    .map_err(WorkspaceError::Api)?,
-            ),
-        };
-        let mut resolved = Vec::with_capacity(folders.len());
-        for path in folders {
-            let directory = if let Some(remote) = &remote {
+        if matches!(location, ExecutionLocation::Ssh { .. }) {
+            for path in &folders {
                 rsi_workspace_protocol::validate_registration_path(&location, Path::new(path))?;
-                remote.canonicalize(path).await.map_err(execution_error)
-            } else {
-                self.registration_coordinates(&location, Path::new(path))
-                    .await
-            };
-            resolved.push(match directory {
-                Ok(coordinates) => Some(coordinates),
-                Err(WorkspaceError::InvalidInput(_)) => None,
-                Err(error) => return Err(error),
-            });
+            }
+            return self
+                .resolver
+                .lease(self.origin.clone(), &location)
+                .map_err(WorkspaceError::Api)?
+                .canonicalize_directories(folders)
+                .await
+                .map_err(execution_error);
         }
-        Ok(resolved)
+        tokio::task::spawn_blocking(move || {
+            folders
+                .into_iter()
+                .map(|folder| {
+                    let path = Path::new(&folder);
+                    rsi_workspace_protocol::validate_registration_path(&location, path)
+                        .and_then(|_| canonical_directory(path))
+                        .ok()
+                })
+                .collect()
+        })
+        .await
+        .map_err(|_| WorkspaceError::Api(ApiError::Unavailable))
     }
 
     async fn commit_update(
@@ -752,12 +754,10 @@ impl Service {
         let text = rsi_workspace_protocol::validate_registration_path(location, path)?;
         match location {
             ExecutionLocation::Local => {
-                let canonical = canonical_directory(path).await?;
-                ExecutionCoordinates::new(
-                    location.clone(),
-                    canonical.to_str().expect("validated UTF-8 path"),
-                )
-                .map_err(|error| WorkspaceError::InvalidInput(error.to_string()))
+                let path = path.to_owned();
+                tokio::task::spawn_blocking(move || canonical_directory(&path))
+                    .await
+                    .map_err(|_| WorkspaceError::Api(ApiError::Unavailable))?
             }
             ExecutionLocation::Ssh { .. } => self
                 .resolver

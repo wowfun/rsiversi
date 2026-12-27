@@ -96,6 +96,41 @@ async fn remote_presence_rejects_an_incomplete_reply() {
 }
 
 #[tokio::test]
+async fn all_candidate_directories_use_one_rpc_and_incomplete_or_foreign_replies_close_it() {
+    let expected: Vec<_> = (0..rsi_execution::MAXIMUM_DIRECTORY_CANDIDATES)
+        .map(|i| format!("/folder/{i}"))
+        .collect();
+    let valid: Vec<_> = expected.iter().cloned().map(Some).collect();
+    let mut foreign = valid.clone();
+    foreign[1] = Some(r"C:\foreign".into());
+    for paths in [vec![], foreign, valid.clone()] {
+        let (client, helper, mut incoming) = pair();
+        let accepted = paths == valid;
+        let sending = async {
+            let request = incoming.next().await.unwrap();
+            let Request::Canonicalize { paths: candidates } =
+                serde_json::from_slice(request.payload()).unwrap()
+            else {
+                panic!("expected one directory lookup")
+            };
+            assert_eq!(candidates, expected);
+            request
+                .reply(serde_json::to_vec(&Reply::Directories { paths }).unwrap())
+                .unwrap();
+        };
+        let (response, ()) =
+            tokio::join!(client.canonicalize_directories(expected.clone()), sending);
+        if accepted {
+            assert_eq!(response.unwrap(), valid);
+        } else {
+            assert!(matches!(response, Err(ProcessError::OutcomeUnknown)));
+        }
+        assert_eq!(client.transport.is_closed(), !accepted);
+        helper.close();
+    }
+}
+
+#[tokio::test]
 async fn finite_file_read_uses_one_rpc_without_open_or_release_and_rejects_bad_replies() {
     use rsi_files_protocol::{
         FileKind, FilePage, Files, FilesError, PathPage, PathRead, ReadPage, ReadPath,

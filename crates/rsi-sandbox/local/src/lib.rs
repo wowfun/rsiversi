@@ -459,7 +459,9 @@ impl Service {
         let target_program = program.into_os_string();
         let target_cwd = cwd.clone().into_os_string();
         let target_workspace = workspace.clone().into_os_string();
-        let (bind_source, mut owner) = workspace_source(&request, &cwd, &workspace)?;
+        let (bind_source, owner) = workspace_source(&request, &cwd, &workspace)?;
+        #[cfg(target_os = "linux")]
+        let mut owner = owner;
         let arguments = match backend.kind {
             BackendKind::Bubblewrap => {
                 let mut arguments = bubblewrap_prefix(source_reader);
