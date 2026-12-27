@@ -123,10 +123,12 @@ impl DomainStateValue {
 
     /// Returns the canonical byte length of a parsed value within the Domain structure and size limits.
     pub fn validated_len(value: &serde_json::Value) -> Result<usize> {
+        rsi_counters::observe!(Verification);
+        rsi_counters::observe!(Budgets);
         rsi_ai_protocol::validate_json_structure(value)
             .map_err(|error| SessionError::Invalid(error.to_string()))?;
         let encoded_len = compact_json_len(value)?;
-        if encoded_len > MAXIMUM_DOMAIN_STATE_BYTES {
+        if rsi_counters::observe!(Budgets, encoded_len > MAXIMUM_DOMAIN_STATE_BYTES) {
             return Err(SessionError::TooLarge {
                 kind: "domain state",
                 maximum: MAXIMUM_DOMAIN_STATE_BYTES,
@@ -139,6 +141,8 @@ impl DomainStateValue {
     /// Serializes typed linked state with a bounded output writer before allocating JSON.
     pub fn encode<T: Serialize + ?Sized>(value: &T) -> Result<Self> {
         let mut bytes = Vec::new();
+        rsi_counters::observe!(Serialization);
+        rsi_counters::observe!(Budgets);
         crate::write_bounded_compact_json(&mut bytes, value, MAXIMUM_DOMAIN_STATE_BYTES)
             .map_err(|error| SessionError::Encoding(error.to_string()))?;
         rsi_counters::observe!(Serialization);

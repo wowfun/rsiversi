@@ -65,7 +65,10 @@ impl ProjectionValue {
         Self::checked(DomainStateValue::encode(value)?)
     }
     fn checked(value: DomainStateValue) -> Result<Self> {
-        if value.encoded_len() > MAXIMUM_PROJECTION_VALUE_BYTES {
+        if rsi_counters::observe!(
+            Budgets,
+            value.encoded_len() > MAXIMUM_PROJECTION_VALUE_BYTES
+        ) {
             return Err(SessionError::TooLarge {
                 kind: "projection value",
                 maximum: MAXIMUM_PROJECTION_VALUE_BYTES,
@@ -222,6 +225,7 @@ impl SessionProjectionSnapshot {
         cursor: ProjectionCursor,
         entries: Vec<ProjectionEntry>,
     ) -> Result<Self> {
+        rsi_counters::observe!(Verification);
         if preset_selectable
             && (selected_preset.is_none()
                 || !matches!(cursor, ProjectionCursor::Durable { fact_seq: 0, .. }))
@@ -234,7 +238,7 @@ impl SessionProjectionSnapshot {
         let generation_sha256 = generation_sha256.into();
         crate::validate_sha256("projection Header", &header_sha256)?;
         crate::validate_sha256("projection generation", &generation_sha256)?;
-        if entries.len() > MAXIMUM_SESSION_PROJECTIONS {
+        if rsi_counters::observe!(Budgets, entries.len() > MAXIMUM_SESSION_PROJECTIONS) {
             return Err(SessionError::Invalid(
                 "too many projection producers".into(),
             ));
@@ -262,7 +266,7 @@ impl SessionProjectionSnapshot {
             initial_bytes: 0,
         };
         let bytes = crate::compact_json_len(&snapshot)? + content_bytes;
-        if bytes > MAXIMUM_SESSION_PROJECTION_BYTES {
+        if rsi_counters::observe!(Budgets, bytes > MAXIMUM_SESSION_PROJECTION_BYTES) {
             return Err(SessionError::TooLarge {
                 kind: "projection snapshot",
                 maximum: MAXIMUM_SESSION_PROJECTION_BYTES,
@@ -311,7 +315,7 @@ impl SessionProjectionSnapshot {
         }
         self.generation_rejection = rejection;
         let bytes = self.encoded_len()?;
-        if bytes > MAXIMUM_SESSION_PROJECTION_BYTES {
+        if rsi_counters::observe!(Budgets, bytes > MAXIMUM_SESSION_PROJECTION_BYTES) {
             return Err(SessionError::TooLarge {
                 kind: "projection snapshot",
                 maximum: MAXIMUM_SESSION_PROJECTION_BYTES,
