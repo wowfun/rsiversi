@@ -18235,12 +18235,23 @@ async function checkComposerReplacement(context, origin, locale) {
 async function checkInputHint(context, origin, locale) {
   const page = await context.newPage();
   try {
-    await page.setViewportSize({width:390,height:700});
+    await page.setViewportSize({width:320,height:700});
     await openWorkbench(page, origin);
     const prompt = page.locator('[data-composer-input]');
     await prompt.focus();
     const guide = locale === "en" ? "Describe the bug" : "描述遇到的问题";
     const normal = await prompt.getAttribute("placeholder");
+    assert.match(normal,locale === "en" ? /\/.*command.*@.*file.*session/ : /\/.*命令.*@.*文件.*对话/);
+    const hint = await prompt.evaluate(el => {
+      const style = getComputedStyle(el,"::after");
+      const ctx = document.createElement("canvas").getContext("2d");
+      ctx.font = style.font;
+      return {
+        width:ctx.measureText(el.getAttribute("placeholder")).width,
+        available:el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
+      };
+    });
+    assert(hint.width <= hint.available,JSON.stringify(hint));
     const label = await prompt.getAttribute("aria-label");
     await page.evaluate(guide => {
       const env = window.__E2E__;

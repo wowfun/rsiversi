@@ -52,7 +52,10 @@ Settings uses a 54 pixel title area, 40 pixel desktop navigation rows
 and a separate selection fill. The plugin directory groups settings
 and contributions with one heading per group and clear current state. Disabled action buttons appear muted.
 Placeholder text uses #64686f or #adb2b8 at full opacity. Composer hints
-use #646c77 or #a2a7ae against the composer surface.
+use #646c77 or #a2a7ae against the composer surface. At the default text
+size, keep both built-in shortcuts visible on a 320px phone. Name the `/`
+commands and the `@` file and Session picker. A Session contribution can
+replace the hint while the editor is empty.
 Use #64686f or #b1b6bc for tertiary text on ordinary and selected surfaces.
 Keep the paler caption color for decorative marks.
 The workspace section heading uses the muted text color with at least 4.5 to 1
