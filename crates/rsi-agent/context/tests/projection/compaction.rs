@@ -3039,13 +3039,16 @@ fn final_catalog_overhead_triggers_pressure_and_summary_replay_is_catalog_indepe
         vec![],
     )
     .unwrap();
-    let mut state = ModelContextState::open(
-        Arc::new(DefaultContextBuilder::default()),
-        header("system"),
-        ContextLimits::new(512, 32 * 1024 * 1024).unwrap(),
-        rsi_agent_context::ContextBudget::default(),
-    )
-    .unwrap();
+    let open = || {
+        ModelContextState::open(
+            Arc::new(DefaultContextBuilder::default()),
+            header("system"),
+            ContextLimits::new(512, 32 * 1024 * 1024).unwrap(),
+            rsi_agent_context::ContextBudget::default(),
+        )
+        .unwrap()
+    };
+    let mut state = open();
     let mut history = Vec::new();
     for index in 0..20 {
         let id = format!("catalog-{index}");
@@ -3060,15 +3063,10 @@ fn final_catalog_overhead_triggers_pressure_and_summary_replay_is_catalog_indepe
         append(&mut state, &mut history, bodies);
     }
     let model = ModelRef::new("deployment", "model").unwrap();
+    let plain = LanguageRequestOptions::default();
     assert!(
         state
-            .plan_compaction(
-                &LanguageRequestOptions::default(),
-                &model,
-                &wide,
-                None,
-                false
-            )
+            .plan_compaction(&plain, &model, &wide, None, false)
             .unwrap()
             .is_none()
     );
@@ -3122,19 +3120,11 @@ fn final_catalog_overhead_triggers_pressure_and_summary_replay_is_catalog_indepe
         ),
     );
     assert!(state.summary_installed(&EffectId::new("catalog-summary").unwrap()));
-    let built = state.build(options.clone(), &model, &wide).unwrap();
+    let built = state.build(options, &model, &wide).unwrap();
     assert!(built.canonical_bytes().unwrap().len() <= rsi_ai_protocol::MAX_REQUEST_BYTES);
-    let mut replay = ModelContextState::open(
-        Arc::new(DefaultContextBuilder::default()),
-        header("system"),
-        ContextLimits::new(512, 32 * 1024 * 1024).unwrap(),
-        rsi_agent_context::ContextBudget::default(),
-    )
-    .unwrap();
+    let mut replay = open();
     replay.ingest(ContextPage::Canonical(&history)).unwrap();
-    let rebuilt = replay
-        .build(LanguageRequestOptions::default(), &model, &wide)
-        .unwrap();
+    let rebuilt = replay.build(plain, &model, &wide).unwrap();
     assert_eq!(rebuilt.messages(), built.messages());
 }
 

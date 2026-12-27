@@ -409,18 +409,18 @@ impl SemanticState {
 }
 
 /// Shrink is checked separately against the exact ordinary view including framing.
-fn summary_text(output: &LanguageOutput, limit: usize) -> Option<String> {
+fn summary_text(output: &LanguageOutput, limit: usize) -> Option<Cow<'_, str>> {
     if output.finish_reason != FinishReason::Stop {
         return None;
     }
-    let mut text = String::new();
+    let mut text = Cow::Borrowed("");
     for block in &output.content {
         match block {
             ContentBlock::Text { text: part } => {
                 if part.len() > limit - text.len() {
                     return None;
                 }
-                text.push_str(part);
+                text += part.as_str();
             }
             ContentBlock::ToolCall(_) => return None,
             ContentBlock::Reasoning { .. } => {}
@@ -1345,11 +1345,6 @@ impl ContextFold {
         projected: &crate::pruning::ProjectedTurns<'_>,
         units: &[InteractionUnit<'_>],
     ) -> Result<Vec<CompactionSelection>> {
-        let state = self.semantic();
-        let mut selected = Vec::new();
-        let mut last_turn = None;
-        let mut source_count = 0;
-        let mut encoded_bytes = 0;
         static SUMMARY_ENVELOPE: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
             let effort = rsi_ai_protocol::ReasoningEffortId::new(
                 "x".repeat(rsi_ai_protocol::MAX_REASONING_EFFORT_BYTES),
@@ -1359,6 +1354,11 @@ impl ContextFold {
                 .expect("fixed summary envelope")
                 .encoded_weight()
         });
+        let state = self.semantic();
+        let mut selected = Vec::new();
+        let mut last_turn = None;
+        let mut source_count = 0;
+        let mut encoded_bytes = 0;
         let mut request_bytes = *SUMMARY_ENVELOPE;
         if let Some(summary) = &state.summary {
             request_bytes += quoted_bytes(&summary.message)? + 1;
@@ -1574,7 +1574,7 @@ impl ContextFold {
         let Some(text) = summary_text(output, plan.maximum_text_bytes as usize) else {
             return Ok(());
         };
-        self.install_summary(effect, plan, active.summary_view, seq, text)
+        self.install_summary(effect, plan, active.summary_view, seq, &text)
     }
 
     // Only selected prose is quoted. Actual trailing Tool batches keep their own roles.
@@ -1635,7 +1635,7 @@ impl ContextFold {
         plan: &ContextCompactionPlan,
         view: SummaryView,
         seq: u64,
-        text: String,
+        text: &str,
     ) -> Result<()> {
         let region = matches!(plan.trigger, CompactionTrigger::Region { .. });
         if matches!(view, SummaryView::Recheck) {
@@ -1646,7 +1646,7 @@ impl ContextFold {
             }
         }
         let in_turn = region && plan.prior.is_none();
-        let message = summary_message(&text, &self.recent_dialogue(plan, text.len()))?;
+        let message = summary_message(text, &self.recent_dialogue(plan, text.len()))?;
         let (checkpoint, replacement) = if in_turn {
             (Some(message), None)
         } else {
@@ -1894,6 +1894,11 @@ mod view_tests {
             .push(ContentBlock::Text { text: "字".into() });
         assert_eq!(summary_text(&output, 3), None);
         assert_eq!(summary_text(&output, 4).as_deref(), Some(" 字"));
+        output.content.remove(0);
+        assert!(matches!(
+            summary_text(&output, 3),
+            Some(Cow::Borrowed("字"))
+        ));
         output.finish_reason = FinishReason::MaxTokens;
         assert_eq!(summary_text(&output, 4), None);
     }
@@ -2144,11 +2149,11 @@ mod view_tests {
             maximum_output_tokens: 8192,
         };
         let effect = EffectId::new("summary").unwrap();
-        fold.install_summary(&effect, &plan, SummaryView::Recheck, 2, "brief".into())
+        fold.install_summary(&effect, &plan, SummaryView::Recheck, 2, "brief")
             .unwrap();
         assert_eq!(fold.turns.len(), 2, "digest rejection is inert");
         plan.view_sha256 = digest;
-        fold.install_summary(&effect, &plan, SummaryView::Recheck, 2, "brief".into())
+        fold.install_summary(&effect, &plan, SummaryView::Recheck, 2, "brief")
             .unwrap();
         assert_eq!(fold.turns.len(), 2);
         assert_eq!(fold.turns[1].messages.as_ptr(), pointer);
