@@ -2363,6 +2363,7 @@ Object.assign(window.__E2E__, {
     await checkWorkspaceMenu(context, serverOrigin, locale);
     await checkDirectoryFlows(context, serverOrigin, locale);
     await checkRemoteEnvironment(context, serverOrigin, locale);
+    await checkMaskedSessionTitle(context, serverOrigin, locale);
     await checkAuxiliaryMasks(context, serverOrigin);
     await checkReviewRows(context, serverOrigin, locale);
     await checkNativePicker(context, serverOrigin, locale);
@@ -7334,6 +7335,71 @@ async function checkConnectorTabs(context, origin, locale) {
   } finally {
     await page.close();
   }
+}
+
+async function checkMaskedSessionTitle(context, origin, locale) {
+  const page = await context.newPage();
+  const title = "History gh" + "p_" + "q".repeat(36) + " details";
+  const masked = "History " + title.slice(8,16) + "*".repeat(32) + " details";
+  try {
+    await page.setViewportSize({width:1440,height:900});
+    await openWorkbench(page, origin);
+    await page.evaluate(title => {
+      const { controller } = window.__E2E__;
+      controller.store.setState(s => ({...s, sessions: s.sessions.map(item =>
+        item.sessionId === s.activeSessionId ? {...item, title} : item)}));
+      const subscribe = controller.mux.subscribe.bind(controller.mux);
+      controller.mux.subscribe = (path, body, handlers) => {
+        if (!path.includes("/history/search-stream/")) return subscribe(path, body, handlers);
+        handlers.onItem({type:"matches",labels:{sess_a:{title,archived:false}},matches:[{
+          scope:{conversation:{kind:"native",id:"sess_a"}},
+          hit:{preview:"History excerpt"},highlights:[],label:"/repo/a",
+        }]});
+        handlers.onItem({type:"done",progress:{discovery_complete:true,pending_sources:0}});
+        return () => {};
+      };
+    }, title);
+    const row = page.locator('.rsi-session-item[data-session-id="sess_a"]');
+    const heading = page.locator("#rsi-conversation-heading");
+    await row.getByText("History", {exact:false}).first().waitFor({timeout:3000});
+    const exposed = () => page.evaluate(text => {
+      const visible = [];
+      if (document.title.includes(text)) visible.push("browser title");
+      if (document.body.innerText.includes(text)) visible.push("visible text");
+      for (const el of document.querySelectorAll("[title],[aria-label],[aria-description]")) {
+        for (const name of ["title","aria-label","aria-description"]) {
+          if (el.getAttribute(name)?.includes(text)) visible.push((el.id || el.className || el.tagName)+" "+name);
+        }
+      }
+      return visible;
+    }, title);
+    assert.deepEqual(await exposed(), []);
+    assert.equal(await row.getAttribute("title"), masked);
+    assert.equal(await heading.getAttribute("title"), masked);
+    assert.ok((await page.title()).startsWith(masked));
+    await row.hover();
+    await page.locator("#rsi-session-preview").waitFor({timeout:3000});
+    assert.deepEqual(await exposed(), []);
+    await page.mouse.move(900, 350);
+    await page.locator("#rsi-session-preview").waitFor({state:"detached",timeout:3000});
+    assert.equal(await row.getAttribute("title"), masked);
+    await row.locator(".rsi-session-title").dblclick();
+    const edit = page.locator(".rsi-title-editor");
+    assert.ok(await edit.evaluate((el, original) => el.value === original, title));
+    await edit.press("Escape");
+    assert.deepEqual(await exposed(), []);
+    await page.locator('[data-action="search-history"]:visible').first().click();
+    const search = page.locator("search.rsi-history-search");
+    const recent = search.locator('[data-history=recent] [data-session-id="sess_a"]');
+    assert.ok((await recent.innerText()).includes(masked));
+    await search.getByRole("searchbox").fill("History");
+    const result = search.locator('[data-history=messages] [data-session-id="sess_a"]');
+    await result.waitFor({timeout:3000});
+    assert.equal(await result.innerText(), masked);
+    assert.equal(await result.locator("button").count(), 0);
+    assert.deepEqual(await exposed(), []);
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"masked-search-"+locale+".png")});
+  } finally { await page.close(); }
 }
 
 async function checkAuxiliaryMasks(context, origin) {

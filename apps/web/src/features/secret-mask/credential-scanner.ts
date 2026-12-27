@@ -124,6 +124,18 @@ export class CredentialScanner {
     return undefined
   }
 
+  /** Mask a passive label without retaining it in the short-message cache. */
+  maskLabel(text: string): string {
+    let result = ''
+    let offset = 0
+    for (let hit = this.matchUncached(text, 0); hit; hit = this.matchUncached(text, offset)) {
+      result += text.slice(offset, hit.start) + hit.masked
+      offset = hit.end
+    }
+    this.text = ''
+    return offset ? result + text.slice(offset) : text
+  }
+
   private scanChain(text: string): CachedCoverage {
     const first = this.matchUncached(text, 0)
     if (first === undefined) return null

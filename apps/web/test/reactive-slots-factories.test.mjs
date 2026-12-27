@@ -1596,6 +1596,25 @@ test("User text factories share the mask control and retire its disclosure with 
   comp.dispose();
 });
 
+test("Passive labels mask every complete credential without caching raw titles", () => {
+  let scans = 0;
+  class Probe extends CredentialScanner {
+    matchUncached(text, from) {
+      scans++;
+      return super.matchUncached(text, from);
+    }
+  }
+  const scanner = new Probe(formatTables());
+  const token = "ghp_" + "a".repeat(36);
+  const masked = token.slice(0,8) + "*".repeat(32);
+  const input = `🔑 ${token} / ${token}`;
+  assert.equal(scanner.maskLabel(input), `🔑 ${masked} / ${masked}`);
+  assert.equal(scanner.maskLabel("Ordinary title"), "Ordinary title");
+  scans = 0;
+  assert.equal(scanner.match(input, 0).masked, masked);
+  assert.ok(scans > 0, "the passive label should not enter the message cache");
+});
+
 test("A long message scans only through the next credential on demand", () => {
   let calls = 0;
   class Probe extends CredentialScanner {

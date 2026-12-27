@@ -397,6 +397,7 @@ export function mountWorkbenchApp(
 
   function activeSummary() {
     const state = controller.store.getSnapshot();
+    if (!state.activeSessionId) return;
     return state.sessions.find(item => item.sessionId === state.activeSessionId) ??
       (state.activeSummary?.sessionId === state.activeSessionId ? state.activeSummary : undefined);
   }
@@ -416,17 +417,17 @@ export function mountWorkbenchApp(
     void controller.selectSession(agent.sessionId);
   }
 
-  function syncDocumentTitle() {
+  function syncDocumentTitle(summary = panelArea.hidden ? activeSummary() : undefined, label?: string) {
     const name = t("app.title");
-    const summary = panelArea.hidden && controller.store.getSnapshot().activeSessionId ? activeSummary() : undefined;
-    const title = summary?.title && !summary.draftKind ? summary.title + " — " + name : name;
+    const title = panelArea.hidden && summary?.title && !summary.draftKind
+      ? (label ?? conversationTitle(summary.title)) + " — " + name : name;
     if (doc.title !== title) doc.title = title;
   }
 
   function renderConversationTitle() {
-    syncDocumentTitle();
     const summary = activeSummary();
     const title = conversationTitle(summary?.title ?? null, summary?.draftKind);
+    syncDocumentTitle(summary, title);
     if (agentLocation) {
       const {agent,root,tree} = agentLocation;
       if (!conversationHeading.firstElementChild?.classList.contains("rsi-agent-path")) {
@@ -1572,7 +1573,7 @@ export function mountWorkbenchApp(
       return;
     }
     if (item.sessionId !== activeSessionId) {
-      fileTransfers.beginDrag(row,event.dataTransfer,{sourceSessionId:item.sessionId,label:item.title ?? item.sessionId});
+      fileTransfers.beginDrag(row,event.dataTransfer,{sourceSessionId:item.sessionId,label:item.title ? conversationTitle(item.title) : item.sessionId});
     }
     if (item.workspaceId && !item.archived) {
       event.dataTransfer.setData(REORDER_MIME,JSON.stringify({workspaceId:item.workspaceId,sessionId:item.sessionId}));

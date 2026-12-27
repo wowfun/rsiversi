@@ -57,6 +57,7 @@ export function sessionPreview(root: HTMLElement, slots: SlotRegistry,
     summary: (row: HTMLButtonElement) => SessionSummaryItem, attention?: AttentionStore) {
   const doc = root.ownerDocument;
   let active: HTMLButtonElement | undefined;
+  let previousTitle = "";
   let timer: ReturnType<typeof setTimeout> | undefined;
   let leaveTimer: ReturnType<typeof setTimeout> | undefined;
   let card: HTMLElement | undefined;
@@ -72,7 +73,7 @@ export function sessionPreview(root: HTMLElement, slots: SlotRegistry,
     else warmUntil = 0;
     clearTimeout(timer);
     timer = undefined;
-    active.title = summary(active).title ?? active.dataset.sessionId!;
+    active.title = previousTitle;
     active.removeAttribute("aria-describedby");
     active = undefined;
     hadSlotContributions = false;
@@ -240,6 +241,7 @@ export function sessionPreview(root: HTMLElement, slots: SlotRegistry,
     const warm = pointer && Date.now() < warmUntil;
     close();
     active = row;
+    previousTitle = row.title;
     row.removeAttribute("title");
     doc.addEventListener("keydown", escape);
     doc.addEventListener("focusin", onFocusIn);

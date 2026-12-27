@@ -1,4 +1,6 @@
 import type { ScheduleMark } from "./schedule.ts";
+import { CredentialScanner } from "../features/secret-mask/credential-scanner.ts";
+import { formatTables } from "../features/secret-mask/format-tables.ts";
 import { t } from "../kernel/i18n.ts";
 import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
 import { NAVIGATION_API } from "../kernel/wire-contracts.ts";
@@ -145,8 +147,10 @@ export function observeNavigation(
   });
 }
 
+let titleScanner: CredentialScanner | undefined;
 export function conversationTitle(title: string | null, draftKind?: DraftKind): string {
-  return title ?? t(draftKind ? "nav.newSession" : "nav.untitled");
+  if (title == null) return t(draftKind ? "nav.newSession" : "nav.untitled");
+  return (titleScanner ??= new CredentialScanner(formatTables())).maskLabel(title);
 }
 
 /** Pins have their own order and are omitted from the Host's ordinary pages. */

@@ -30,7 +30,7 @@ export function sessionMenu(root: HTMLElement, slots: SlotRegistry, handles: Ins
 
   function open({row, item, pin, archive}: MenuRow, trigger: HTMLElement, point?: MouseEvent) {
     const {sessionId} = item;
-    const target = {kind:"session", value:{sessionId, displayTitle:item.title ?? ""}};
+    const target = {kind:"session", value:{sessionId, displayTitle:item.title ? conversationTitle(item.title) : ""}};
     const actions: ContextAction[] = [];
     if (pin) actions.push({id:item.pinned ? "unpin" : "pin", label:pin.title, onSelect:() => pin.click()});
     actions.push({id:"rename", label:t("rename.title"), onSelect:() => rename(sessionId)});
@@ -137,7 +137,7 @@ export function sessionMenu(root: HTMLElement, slots: SlotRegistry, handles: Ins
       render(host, ctx) {
         const value = ctx.props as SessionValue;
         const release = slots.mountFactory("contextMenu.button", host, valid => {
-          const name = conversationTitle(value.displayTitle || null);
+          const name = value.displayTitle || conversationTitle(null);
           return {
             target:{kind:"session", value}, label:t("nav.sessionActions", {name}), size:"row",
             toggle(button: HTMLButtonElement) {

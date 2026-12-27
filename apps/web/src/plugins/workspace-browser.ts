@@ -238,7 +238,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       const host = doc.createElement("span");
       const {sessionId} = item;
       const props: {sessionId: string; displayTitle?: string} =
-        key === "action" ? {sessionId, displayTitle:item.title ?? ""} : {sessionId};
+        key === "action" ? {sessionId, displayTitle:item.title ? binding.titleText : ""} : {sessionId};
       host.dataset.slot = name;
       const display = createSlotListRenderer<true>(host, "span", (entry, child) =>
         slots.mountContribution(entry, child, `row:${sessionId}:${entry.pluginId}:${entry.id}`, props, "root"));
@@ -272,14 +272,14 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
             btn = cachedMenuBtn = host.querySelector<HTMLButtonElement>('button[data-factory="contextMenu.button"]');
           }
           if (!btn || btn.getAttribute("aria-expanded") !== "false") return false;
-          const nextTitle = nextItem.title ?? "";
+          const nextTitle = nextItem.title ? nextTitleText ?? conversationTitle(nextItem.title) : "";
           const titleChanged = props.displayTitle !== nextTitle;
           props.sessionId = nextItem.sessionId;
           props.displayTitle = nextTitle;
           if (titleChanged) {
             const loc = localeStore.getSnapshot();
             if (loc !== cachedRowLocale) updateCachedRowLabels(loc);
-            const nameText = nextTitleText ?? conversationTitle(nextTitle || null);
+            const nameText = nextTitle || conversationTitle(null);
             btn.setAttribute("aria-label", cachedActionsPrefix + nameText + cachedActionsSuffix);
           }
           return true;
@@ -810,7 +810,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     const renamed = changed || previous.title !== item.title;
     if (preview.active && (renamed || previous?.cwd !== item.cwd || previous?.draftKind !== item.draftKind || previous?.schedule !== item.schedule)) preview.retire(row);
     if (renamed) {
-      row.title = item.title ?? item.sessionId;
+      row.title = item.title === null ? item.sessionId : cachedTitleEntry.text;
       if (item.title === null) row.setAttribute("aria-description", item.sessionId);
       else if (previous?.title === null) row.removeAttribute("aria-description");
     }
