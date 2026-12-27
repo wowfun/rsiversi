@@ -1516,21 +1516,8 @@ async fn new_session_delivery_recovers_one_attempt_across_three_process_exits() 
     provider.abort();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn manual_fresh_delivery_keeps_permissions_and_history_until_confirmed_cleanup() {
+async fn configure_read_only_fresh_task(handle: &Arc<dyn SessionHandle>) -> DomainRequestId {
     use rsi_agent_session_protocol::SessionPermission;
-    let app = Router::new().route(
-        "/v1/chat/completions",
-        post(|Json(body): Json<serde_json::Value>| async move {
-            assert!(body["messages"].to_string().contains("Check deployment"));
-            response(None)
-        }),
-    );
-    let (fixture, provider, clock) = clock_fixture(app).await;
-    let running = boot_with_clock(&fixture, clock.clone()).await;
-    let service = running.session_service().unwrap();
-    let session = SessionId::new("independent").unwrap();
-    let handle = create(&running, &fixture, session.as_str()).await;
     let revision = handle.prepare_application_commands(Some(0)).await.unwrap();
     let selected = handle
         .execute_command(SessionCommandInvocation {
@@ -1551,7 +1538,7 @@ async fn manual_fresh_delivery_keeps_permissions_and_history_until_confirmed_cle
         ))
         .await
         .unwrap();
-    let rule = state(&handle).await.reminders.remove(0);
+    let rule = state(handle).await.reminders.remove(0);
     let edit = handle
         .execute_command(command(
             "new-destination",
@@ -1562,7 +1549,7 @@ async fn manual_fresh_delivery_keeps_permissions_and_history_until_confirmed_cle
         ))
         .await
         .unwrap();
-    let independent = state(&handle).await.reminders.remove(0);
+    let independent = state(handle).await.reminders.remove(0);
     assert_eq!(independent.due_ms, rule.due_ms);
     let restored = handle
         .execute_command(command(
@@ -1574,7 +1561,7 @@ async fn manual_fresh_delivery_keeps_permissions_and_history_until_confirmed_cle
         ))
         .await
         .unwrap();
-    assert_eq!(state(&handle).await.reminders[0], rule);
+    assert_eq!(state(handle).await.reminders[0], rule);
     handle
         .execute_command(command(
             "fresh-again",
@@ -1585,14 +1572,31 @@ async fn manual_fresh_delivery_keeps_permissions_and_history_until_confirmed_cle
         ))
         .await
         .unwrap();
+    rule.id
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn manual_fresh_delivery_keeps_permissions_and_history_until_confirmed_cleanup() {
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(|Json(body): Json<serde_json::Value>| async move {
+            assert!(body["messages"].to_string().contains("Check deployment"));
+            response(None)
+        }),
+    );
+    let (fixture, provider, clock) = clock_fixture(app).await;
+    let running = boot_with_clock(&fixture, clock.clone()).await;
+    let service = running.session_service().unwrap();
+    let session = SessionId::new("independent").unwrap();
+    let handle = create(&running, &fixture, session.as_str()).await;
     let task = rsi_session_protocol::ScheduledTaskId {
-        session_id: session.clone(),
-        id: rule.id.clone(),
+        session_id: session,
+        id: configure_read_only_fresh_task(&handle).await,
     };
     let clear = || {
         vec![rsi_session_protocol::InactiveSchedules {
-            session_id: session.clone(),
-            ids: vec![rule.id.clone()],
+            session_id: task.session_id.clone(),
+            ids: vec![task.id.clone()],
         }]
     };
     assert!(service.delete_inactive_schedules(clear()).await.is_err());
@@ -1962,49 +1966,17 @@ async fn a_deleted_workspace_suspends_its_schedule_without_creating_a_destinatio
     provider.abort();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn workspace_reuses_only_its_own_destination_and_records_manual_runs() {
-    let app = Router::new().route(
-        "/v1/chat/completions",
-        post(|_: Bytes| async { response(None) }),
-    );
-    let (fixture, provider, clock) = clock_fixture(app).await;
-    let running = boot_with_clock(&fixture, clock.clone()).await;
-    let (_, id) = create_workspace_task(&running, &fixture, "new_once").await;
-    let mut stream = workspace_stream(&running).await;
-    let edit = json!({"action":"edit","id":id,"revision":1,"patch":{
-        "rule":{"kind":"every","interval_ms":60_000}
-    }});
-    workspace_change(&running, edit.clone()).await;
-    assert!(
-        wire_at(
-            &running,
-            CallOrigin::Local,
-            WorkspaceScheduleOperation::Change.spec(),
-            edit
-        )
-        .await
-        .is_err()
-    );
-    clock.advance(60_000);
-    let delivered = |row: &Value| {
-        row[0]["last_delivery"].is_object()
-            && row[0]["pending"] == false
-            && row[0]["running"] == false
-    };
-    let first = workspace_update(&mut stream, delivered).await;
-    let session = first[0]["reused_session_id"].as_str().unwrap();
-    assert_eq!(first[0]["last_delivery"]["target_session_id"], session);
+async fn assert_workspace_schedule_visibility(running: &RunningRsi, id: &Value, session: &str) {
     let summary = |origin| {
         wire_at(
-            &running,
+            running,
             origin,
             rsi_navigation_api::NavigationOperation::Summaries.spec(),
             json!({"sessions":[session]}),
         )
     };
     let local = summary(CallOrigin::Local).await.unwrap();
-    assert_eq!(local["entries"][0]["schedule"]["id"], id);
+    assert_eq!(local["entries"][0]["schedule"]["id"], *id);
     assert_eq!(local["entries"][0]["schedule"]["workspace"], true);
     let device = running
         .device_administration()
@@ -2022,7 +1994,7 @@ async fn workspace_reuses_only_its_own_destination_and_records_manual_runs() {
     assert!(summary(origin.clone()).await.unwrap()["entries"][0]["schedule"].is_null());
     assert!(matches!(
         wire_at(
-            &running,
+            running,
             origin,
             WorkspaceScheduleOperation::History.spec(),
             json!({"id":id})
@@ -2030,16 +2002,43 @@ async fn workspace_reuses_only_its_own_destination_and_records_manual_runs() {
         .await,
         Err(rsi_api_protocol::ApiError::Unauthorized)
     ));
-    assert!(
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn workspace_reuses_only_its_own_destination_and_records_manual_runs() {
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(|_: Bytes| async { response(None) }),
+    );
+    let (fixture, provider, clock) = clock_fixture(app).await;
+    let running = boot_with_clock(&fixture, clock.clone()).await;
+    let (_, id) = create_workspace_task(&running, &fixture, "new_once").await;
+    let mut stream = workspace_stream(&running).await;
+    let edit = json!({"action":"edit","id":id,"revision":1,"patch":{
+        "rule":{"kind":"every","interval_ms":60_000}
+    }});
+    let change = |request| {
         wire_at(
             &running,
             CallOrigin::Local,
             WorkspaceScheduleOperation::Change.spec(),
-            json!({"action":"run","id":id,"revision":first[0]["revision"]})
+            request,
         )
-        .await
-        .is_err()
-    );
+    };
+    workspace_change(&running, edit.clone()).await;
+    assert!(change(edit).await.is_err());
+    clock.advance(60_000);
+    let delivered = |row: &Value| {
+        row[0]["last_delivery"].is_object()
+            && row[0]["pending"] == false
+            && row[0]["running"] == false
+    };
+    let first = workspace_update(&mut stream, delivered).await;
+    let session = first[0]["reused_session_id"].as_str().unwrap();
+    assert_eq!(first[0]["last_delivery"]["target_session_id"], session);
+    assert_workspace_schedule_visibility(&running, &id, session).await;
+    let premature = json!({"action":"run","id":id,"revision":first[0]["revision"]});
+    assert!(change(premature).await.is_err());
     set_archived(&running, session, true).await;
     clock.advance(180_000);
     set_archived(&running, session, false).await;

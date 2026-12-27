@@ -1,4 +1,4 @@
-//! Acceptance and regression tests for `enhancements/catalog/1` (`rsi-configuration-api` v16):
+//! Acceptance and regression tests for `enhancements/catalog/1`.
 //! - `Ready => profile-leaves/preview/4 succeeds` invariant
 //! - Scenario 1: built-in read-only `standard` Host Profile
 //! - Scenario 2: under-authorized / non-owner device (`PackageMarket` fence + missing leaf grant)
@@ -30,7 +30,8 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
 
 fn canonical_temp_paths(temp: &tempfile::TempDir) -> HostPaths {
     let root = temp.path().canonicalize().unwrap();
@@ -42,6 +43,24 @@ fn canonical_temp_paths(temp: &tempfile::TempDir) -> HostPaths {
         root.join("tmp"),
     )
     .unwrap()
+}
+
+fn copy_standard(paths: &HostPaths, name: &str) -> PathBuf {
+    ProfileCatalog::new(paths.clone(), ApplicationCatalogMetadata::default())
+        .copy_host(
+            &HostProfileId::new("standard").unwrap(),
+            &HostProfileId::new(name).unwrap(),
+        )
+        .unwrap()
+}
+
+fn append_steps(path: &Path, steps: std::fmt::Arguments<'_>) {
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(path)
+        .unwrap()
+        .write_fmt(steps)
+        .unwrap();
 }
 
 fn minimal_composition(paths: HostPaths) -> StandardComposition {
@@ -285,31 +304,7 @@ async fn scenario_1_builtin_readonly_standard_never_claims_ready_and_leaves_empt
     assert!(running.shutdown().await.is_clean());
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn scenario_2_and_4_owner_fence_lock_contention_matrix_and_honest_package_leases() {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = canonical_temp_paths(&temp);
-    let canonical_root = temp.path().canonicalize().unwrap();
-
-    let catalog_store = ProfileCatalog::new(paths.clone(), ApplicationCatalogMetadata::default());
-    let profile_id = HostProfileId::new("writable-test").unwrap();
-    let profile_path = catalog_store
-        .copy_host(&HostProfileId::new("standard").unwrap(), &profile_id)
-        .unwrap();
-
-    // Install local `web` v1, pin a live PackageLease on v1, then install local `web` v2.
-    let packages_dir = paths.data().join("packages");
-    let store = PackageStore::open(&packages_dir).unwrap();
-    let v1_digest = install_local_web_package(&store, &canonical_root, "1.0.0-local");
-    let v1_lease = store.acquire_exact("web", &v1_digest).unwrap();
-    let v2_digest = install_local_web_package(&store, &canonical_root, "2.0.0-local");
-    assert_ne!(v1_digest, v2_digest);
-
-    let running = RunningRsi::boot(minimal_composition(paths.clone()), &profile_path)
-        .await
-        .unwrap();
-
-    // Register a non-owner device.
+async fn assert_device_catalog_access(running: &RunningRsi) {
     let admin = running.device_administration().unwrap();
     let registered = admin.register("ordinary-device").await.unwrap();
     let auth = running.device_authentication().unwrap();
@@ -317,13 +312,13 @@ async fn scenario_2_and_4_owner_fence_lock_contention_matrix_and_honest_package_
 
     // 2a. Without configuration grant, device is explicitly refused (Unauthorized).
     assert!(matches!(
-        read_enhancements_catalog(&running, device_origin.clone()).await,
+        read_enhancements_catalog(running, device_origin.clone()).await,
         Err(ApiError::Unauthorized)
     ));
 
     // 2b. Grant ordinary configuration authority (NOT PackageMarket owner, NO leaf grant).
-    grant_configuration(&running, &registered.record.id).await;
-    let device_catalog = read_enhancements_catalog(&running, device_origin.clone())
+    grant_configuration(running, &registered.record.id).await;
+    let device_catalog = read_enhancements_catalog(running, device_origin)
         .await
         .unwrap();
     assert_eq!(
@@ -378,6 +373,53 @@ async fn scenario_2_and_4_owner_fence_lock_contention_matrix_and_honest_package_
         device_node.configuration.next_action,
         NextAction::RequestGrant
     );
+}
+
+async fn assert_busy_catalog(running: &RunningRsi, packages_dir: &Path) {
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(packages_dir.join("writer.lock"))
+        .unwrap();
+    for acquire in [std::fs::File::lock_shared, std::fs::File::lock] {
+        acquire(&lock).unwrap();
+        let busy = read_enhancements_catalog(running, CallOrigin::Local)
+            .await
+            .unwrap();
+        lock.unlock().unwrap();
+        assert_eq!(busy.package_authority, PackageAuthorityAccess::Unavailable);
+        assert_eq!(
+            busy.package_unavailable_reason.as_deref(),
+            Some("package_store.busy")
+        );
+        let web = busy.items.iter().find(|i| i.id == "web").unwrap();
+        assert!(web.package.is_none());
+        assert_eq!(web.runtime.observed_state, ObservedState::Unknown);
+        assert!(busy.profile_writable);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scenario_2_and_4_owner_fence_lock_contention_matrix_and_honest_package_leases() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = canonical_temp_paths(&temp);
+    let canonical_root = temp.path().canonicalize().unwrap();
+
+    let profile_path = copy_standard(&paths, "writable-test");
+
+    // Install local `web` v1, pin a live PackageLease on v1, then install local `web` v2.
+    let packages_dir = paths.data().join("packages");
+    let store = PackageStore::open(&packages_dir).unwrap();
+    let v1_digest = install_local_web_package(&store, &canonical_root, "1.0.0-local");
+    let v1_lease = store.acquire_exact("web", &v1_digest).unwrap();
+    let v2_digest = install_local_web_package(&store, &canonical_root, "2.0.0-local");
+    assert_ne!(v1_digest, v2_digest);
+
+    let running = RunningRsi::boot(minimal_composition(paths), &profile_path)
+        .await
+        .unwrap();
+
+    assert_device_catalog_access(&running).await;
 
     // 4a. Local owner sees selected v2 (Provenance::Local) + leased v1 (`stale_lease_present = true`)
     // without fabricating runtime `Active` or Host `restart_required` from a disk lease alone.
@@ -399,56 +441,13 @@ async fn scenario_2_and_4_owner_fence_lock_contention_matrix_and_honest_package_
         .expect("owner sees web package state");
     assert_eq!(pkg.selected_digest.as_deref(), Some(v2_digest.as_str()));
     assert_eq!(pkg.provenance, Some(PackageProvenance::Local));
-    assert_eq!(pkg.leased_digests, vec![v1_digest.clone()]);
+    assert_eq!(pkg.leased_digests, std::slice::from_ref(&v1_digest));
     assert!(!pkg.leased_digests_truncated);
     assert!(pkg.stale_lease_present);
     assert_eq!(owner_web.runtime.observed_state, ObservedState::Unknown);
     assert!(!owner_web.runtime.restart_required);
 
-    // 4b. Lock contention matrix: holding SHARED or EXCLUSIVE `writer.lock` must surface
-    // `PackageAuthorityAccess::Unavailable` (`package_store.busy`) rather than fabricating empty state,
-    // while leaving independently readable Host Profile rows usable.
-    {
-        let writer_lock = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(packages_dir.join("writer.lock"))
-            .unwrap();
-        writer_lock.lock_shared().unwrap();
-        let busy_shared = read_enhancements_catalog(&running, CallOrigin::Local)
-            .await
-            .unwrap();
-        assert_eq!(
-            busy_shared.package_authority,
-            PackageAuthorityAccess::Unavailable
-        );
-        assert_eq!(
-            busy_shared.package_unavailable_reason.as_deref(),
-            Some("package_store.busy")
-        );
-        let web_shared = busy_shared.items.iter().find(|i| i.id == "web").unwrap();
-        assert!(web_shared.package.is_none());
-        assert_eq!(web_shared.runtime.observed_state, ObservedState::Unknown);
-        assert!(busy_shared.profile_writable);
-        writer_lock.unlock().unwrap();
-
-        writer_lock.lock().unwrap();
-        let busy_excl = read_enhancements_catalog(&running, CallOrigin::Local)
-            .await
-            .unwrap();
-        assert_eq!(
-            busy_excl.package_authority,
-            PackageAuthorityAccess::Unavailable
-        );
-        assert_eq!(
-            busy_excl.package_unavailable_reason.as_deref(),
-            Some("package_store.busy")
-        );
-        let web_excl = busy_excl.items.iter().find(|i| i.id == "web").unwrap();
-        assert!(web_excl.package.is_none());
-        assert_eq!(web_excl.runtime.observed_state, ObservedState::Unknown);
-        writer_lock.unlock().unwrap();
-    }
+    assert_busy_catalog(&running, &packages_dir).await;
 
     // 4c. Corrupt leased object manifest must surface `Unavailable` (`package_store.unreadable`),
     // never silently dropping the held lease.
@@ -580,13 +579,9 @@ async fn scenario_5_corrupt_selected_profile_never_advertises_profile_writable()
     let temp = tempfile::tempdir().unwrap();
     let paths = canonical_temp_paths(&temp);
 
-    let catalog_store = ProfileCatalog::new(paths.clone(), ApplicationCatalogMetadata::default());
-    let profile_id = HostProfileId::new("corrupt-after-boot").unwrap();
-    let profile_path = catalog_store
-        .copy_host(&HostProfileId::new("standard").unwrap(), &profile_id)
-        .unwrap();
+    let profile_path = copy_standard(&paths, "corrupt-after-boot");
 
-    let running = RunningRsi::boot(minimal_composition(paths.clone()), &profile_path)
+    let running = RunningRsi::boot(minimal_composition(paths), &profile_path)
         .await
         .unwrap();
 
@@ -626,30 +621,8 @@ async fn scenario_5_corrupt_selected_profile_never_advertises_profile_writable()
     assert!(running.shutdown().await.is_clean());
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn invariant_ready_implies_preview_succeeds_scenario_3_conflict_and_cancelled_reads() {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = canonical_temp_paths(&temp);
-    let canonical_root = temp.path().canonicalize().unwrap();
-    let fake_node = write_fake_node_binary(&canonical_root);
-
-    let catalog_store = ProfileCatalog::new(paths.clone(), ApplicationCatalogMetadata::default());
-    let profile_id = HostProfileId::new("ready-invariant").unwrap();
-    let profile_path = catalog_store
-        .copy_host(&HostProfileId::new("standard").unwrap(), &profile_id)
-        .unwrap();
-    let mut source = std::fs::read_to_string(&profile_path).unwrap();
-    let escaped_node = fake_node.to_string_lossy().replace('\\', "\\\\");
-    source.push_str(&format!(
-        "\n[[steps]]\nkind = \"patch\"\ntarget = \"node-runtime\"\nconfig = {{ node = \"{escaped_node}\" }}\n"
-    ));
-    std::fs::write(&profile_path, &source).unwrap();
-
-    let running = RunningRsi::boot(minimal_composition(paths.clone()), &profile_path)
-        .await
-        .unwrap();
-
-    let before_grants = read_enhancements_catalog(&running, CallOrigin::Local)
+async fn grant_and_preview_ready_profiles(running: &RunningRsi) -> Preview {
+    let before_grants = read_enhancements_catalog(running, CallOrigin::Local)
         .await
         .unwrap();
     assert!(before_grants.profile_writable);
@@ -665,18 +638,18 @@ async fn invariant_ready_implies_preview_succeeds_scenario_3_conflict_and_cancel
         .unwrap();
     assert!(!node_before.availability.missing_runtime_config);
 
-    for item in &before_grants.items {
+    for item in before_grants.items {
         if item.configuration.editable_leaf_mode == EditableLeafMode::SingleLeaf
             && item.availability.compiled
             && item.availability.platform_supported
         {
             assert_eq!(item.configuration.status, ConfigurationStatus::Blocked);
             if let (Some(target), Some(proposed)) = (
-                item.configuration.target.clone(),
+                item.configuration.target,
                 item.configuration.proposed_enabled,
             ) {
                 set_leaf_grant(
-                    &running,
+                    running,
                     Grant {
                         principal: Principal::Local,
                         scope: GrantScope::Profile {
@@ -695,24 +668,23 @@ async fn invariant_ready_implies_preview_succeeds_scenario_3_conflict_and_cancel
         }
     }
 
-    let after_grants = read_enhancements_catalog(&running, CallOrigin::Local)
+    let after_grants = read_enhancements_catalog(running, CallOrigin::Local)
         .await
         .unwrap();
 
     // INVARIANT: EVERY item reporting Ready + SingleLeaf MUST succeed on `profile-leaves/preview/4`.
-    let mut verified_ready = 0usize;
     let mut node_preview: Option<Preview> = None;
-    for item in &after_grants.items {
+    for item in after_grants.items {
         if item.configuration.status == ConfigurationStatus::Ready {
             assert_eq!(
                 item.configuration.editable_leaf_mode,
                 EditableLeafMode::SingleLeaf
             );
             assert!(item.configuration.blocking_reasons.is_empty());
-            let target = item.configuration.target.clone().unwrap();
+            let target = item.configuration.target.unwrap();
             let proposed = item.configuration.proposed_enabled.unwrap();
             let preview: Preview = call_leaf(
-                &running,
+                running,
                 CallOrigin::Local,
                 LeafOp::Preview,
                 &PreviewRequest {
@@ -727,22 +699,45 @@ async fn invariant_ready_implies_preview_succeeds_scenario_3_conflict_and_cancel
             if item.id == "node-runtime" {
                 node_preview = Some(preview);
             }
-            verified_ready += 1;
         }
     }
-    assert!(verified_ready >= 1);
-    let preview = node_preview.expect("node-runtime must have produced a Ready preview");
+    node_preview.expect("node-runtime must have produced a Ready preview")
+}
 
-    // Scenario 7: cancelling two in-flight catalog reads must not occupy edit slots or block preview!
-    {
-        let f1 = read_enhancements_catalog(&running, CallOrigin::Local);
-        let f2 = read_enhancements_catalog(&running, CallOrigin::Local);
-        tokio::pin!(f1);
-        tokio::pin!(f2);
-        // Poll once to admit both reads, then immediately drop them.
-        let _ = tokio::time::timeout(std::time::Duration::from_millis(1), &mut f1).await;
-        let _ = tokio::time::timeout(std::time::Duration::from_millis(1), &mut f2).await;
-    }
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn invariant_ready_implies_preview_succeeds_scenario_3_conflict_and_cancelled_reads() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = canonical_temp_paths(&temp);
+    let canonical_root = temp.path().canonicalize().unwrap();
+    let fake_node = write_fake_node_binary(&canonical_root);
+
+    let profile_path = copy_standard(&paths, "ready-invariant");
+    let escaped_node = fake_node.to_string_lossy().replace('\\', "\\\\");
+    append_steps(
+        &profile_path,
+        format_args!(
+            "\n[[steps]]\nkind = \"patch\"\ntarget = \"node-runtime\"\nconfig = {{ node = \"{escaped_node}\" }}\n"
+        ),
+    );
+
+    let running = RunningRsi::boot(minimal_composition(paths), &profile_path)
+        .await
+        .unwrap();
+
+    let preview = grant_and_preview_ready_profiles(&running).await;
+
+    // Invocation starts the owned read before returning its waiter.
+    let start_read = || {
+        let call = EnhancementsOp::Catalog.spec().call();
+        let read = running
+            .api_dispatch()
+            .unwrap()
+            .admit(&call, CallOrigin::Local)
+            .unwrap();
+        let input = read.input_budget().copy(b"{}").unwrap();
+        read.invoke(input)
+    };
+    drop([start_read(), start_read()]);
     let after_cancel: Preview = call_leaf(
         &running,
         CallOrigin::Local,
@@ -769,12 +764,12 @@ async fn invariant_ready_implies_preview_succeeds_scenario_3_conflict_and_cancel
         CallOrigin::Local,
         LeafOp::Commit,
         &Commit {
-            host_epoch: preview.host_epoch.clone(),
+            host_epoch: preview.host_epoch,
             target: preview.target.clone(),
             change: Change::Enabled {
                 enabled: preview.enabled,
             },
-            digest: preview.digest.clone(),
+            digest: preview.digest,
         },
     )
     .await
@@ -797,19 +792,16 @@ async fn scenario_6_full_linux_browser_pool_exclusion_and_direct_program_diagnos
     // 6a. Default Full copy of `standard`: `rsi-browser-runtime-pool` is Active,
     // `session-browser` and `session-browser-ui` are disabled, LSP is absent,
     // `program-runtime` is direct-configured and active while shared `node-runtime` stays disabled!
-    let catalog_store = ProfileCatalog::new(paths.clone(), ApplicationCatalogMetadata::default());
-    let profile_id = HostProfileId::new("full-runtime-check").unwrap();
-    let profile_path = catalog_store
-        .copy_host(&HostProfileId::new("standard").unwrap(), &profile_id)
-        .unwrap();
-    let mut source = std::fs::read_to_string(&profile_path).unwrap();
-    source.push_str(&format!(
-        "\n[[steps]]\nkind = \"patch\"\ntarget = \"program-runtime\"\nconfig = {{ node = \"{escaped_node}\" }}\n\
+    let profile_path = copy_standard(&paths, "full-runtime-check");
+    append_steps(
+        &profile_path,
+        format_args!(
+            "\n[[steps]]\nkind = \"patch\"\ntarget = \"program-runtime\"\nconfig = {{ node = \"{escaped_node}\" }}\n\
          \n[[steps]]\nkind = \"patch\"\ntarget = \"program-runtime\"\nenabled = true\n"
-    ));
-    std::fs::write(&profile_path, &source).unwrap();
+        ),
+    );
 
-    let running = RunningRsi::boot(minimal_composition(paths.clone()), &profile_path)
+    let running = RunningRsi::boot(minimal_composition(paths), &profile_path)
         .await
         .unwrap();
 
@@ -865,22 +857,19 @@ async fn scenario_6b_full_linux_partial_browser_custom_lsp_and_shared_program_mo
     let fake_node = write_fake_node_binary(&canonical_root);
     let escaped_node = fake_node.to_string_lossy().replace('\\', "\\\\");
 
-    let catalog_store = ProfileCatalog::new(paths.clone(), ApplicationCatalogMetadata::default());
-    let profile_id = HostProfileId::new("full-modes-check").unwrap();
-    let profile_path = catalog_store
-        .copy_host(&HostProfileId::new("standard").unwrap(), &profile_id)
-        .unwrap();
-    let mut source = std::fs::read_to_string(&profile_path).unwrap();
-    source.push_str(&format!(
-        "\n[[steps]]\nkind = \"patch\"\ntarget = \"node-runtime\"\nconfig = {{ node = \"{escaped_node}\" }}\n\
+    let profile_path = copy_standard(&paths, "full-modes-check");
+    append_steps(
+        &profile_path,
+        format_args!(
+            "\n[[steps]]\nkind = \"patch\"\ntarget = \"node-runtime\"\nconfig = {{ node = \"{escaped_node}\" }}\n\
          \n[[steps]]\nkind = \"patch\"\ntarget = \"program-runtime\"\nconfig = {{ shared_node_runtime = true }}\n\
          \n[[steps]]\nkind = \"patch\"\ntarget = \"session-browser\"\nenabled = true\n\
          \n[[steps]]\nkind = \"plugin\"\nid = \"my-custom-lsp\"\nplugin = \"rsi.lsp\"\n\
          \n[steps.config]\nprogram = \"/bin/true\"\narguments = []\nenvironment = {{}}\nlanguages = {{ \".rs\" = \"rust\" }}\ninitialization_options = {{}}\nconfiguration = {{}}\n"
-    ));
-    std::fs::write(&profile_path, &source).unwrap();
+        ),
+    );
 
-    let running = RunningRsi::boot(minimal_composition(paths.clone()), &profile_path)
+    let running = RunningRsi::boot(minimal_composition(paths), &profile_path)
         .await
         .unwrap();
 

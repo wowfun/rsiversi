@@ -118,6 +118,9 @@ async fn managed_stdio_requires_explicit_confirmation_and_a_pairing_grant_cannot
 
 #[tokio::test]
 async fn staged_http_token_is_immediately_probeable_and_never_rebound_to_a_different_url() {
+    use rsi_credentials_protocol::{
+        CredentialAvailability, CredentialRef, CredentialsStatusContract,
+    };
     let fixture = HttpFixture::start(Mode::default()).await;
     let temporary = tempfile::tempdir().unwrap();
     let host = composition(temporary.path())
@@ -163,9 +166,6 @@ async fn staged_http_token_is_immediately_probeable_and_never_rebound_to_a_diffe
         .await,
         Err(ApiError::Unauthorized)
     );
-    use rsi_credentials_protocol::{
-        CredentialAvailability, CredentialRef, CredentialsStatusContract,
-    };
     let status = host.lookup_local::<CredentialsStatusContract>().unwrap();
     let reference: CredentialRef =
         serde_json::from_value(server["transport"]["credential"].clone()).unwrap();

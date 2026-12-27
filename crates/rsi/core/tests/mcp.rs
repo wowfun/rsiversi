@@ -190,6 +190,10 @@ async fn template_only_catalog_registers_the_final_reader_and_restores_offline()
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "The same live manifest must survive refresh, drift and offline restoration across both Hosts"
+)]
 async fn real_standard_composition_freezes_manifest_reports_drift_as_tool_result_and_restores_offline()
  {
     let fixture = HttpFixture::start(Mode::default()).await;
