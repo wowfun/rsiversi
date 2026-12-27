@@ -9,12 +9,27 @@ use rsi_agent_turn_protocol::{
 };
 use rsi_meta::{ResolvedFactory, Runtime, UpdateMode};
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 #[derive(Default, Debug)]
 struct Markers(Mutex<Vec<(SessionId, TurnId)>>);
 #[async_trait]
 impl TurnService for Markers {
-    async fn record_workspace_changes(&self, session: &SessionId, turn: &TurnId) -> TurnResult<()> {
+    async fn record_workspace_changes(
+        &self,
+        session: &SessionId,
+        turn: &TurnId,
+        _: rsi_agent_session_protocol::DomainRequestId,
+        summary: rsi_agent_session_protocol::DomainStateValue,
+        bytes: Arc<[u8]>,
+    ) -> TurnResult<()> {
+        assert!(
+            !bytes.is_empty() && bytes.len() <= rsi_agent_session_protocol::MAXIMUM_REVIEW_BYTES
+        );
+        assert_eq!(
+            &summary.value()["turn"],
+            &serde_json::to_value(turn).unwrap()
+        );
         self.0.lock().unwrap().push((session.clone(), turn.clone()));
         Ok(())
     }
@@ -112,7 +127,7 @@ fn session_start(
     }
 }
 #[tokio::test]
-async fn independent_sessions_retain_their_diffs_until_scratch_is_needed() {
+async fn independent_sessions_release_scratch_and_retain_ready_diffs() {
     let temporary = tempfile::tempdir().unwrap();
     let runtime = Runtime::default();
     let process = install_process(&runtime).await;
@@ -168,43 +183,19 @@ async fn independent_sessions_retain_their_diffs_until_scratch_is_needed() {
             matches!(reply, Reply::Diff { text, .. } if text.contains("-before\n") && text.contains(&format!("+after{i}\n")))
         );
     }
-    // A live reader of the oldest comparison keeps its files even under pressure.
+    // Every comparison is detached from scratch before any reader needs it.
     let reader = owner.state.lock().unwrap().entries[&intervals[0].id]
         .runtime
         .clone()
         .unwrap();
-    let quota = &owner.git.quota;
-    let held = quota
-        .clone()
-        .try_acquire_many_owned(u32::try_from(quota.available_permits()).unwrap())
-        .unwrap();
-    let next = owner
-        .admit(session_start(&intervals[0].workspace, false, "next"))
-        .unwrap();
-    next.begin(stop.clone()).await;
-    assert!(
-        next.state
-            .lock()
-            .await
-            .before
-            .as_ref()
-            .unwrap()
-            .0
-            .directory
-            .is_some()
-    );
-    {
-        let state = owner.state.lock().unwrap();
-        assert!(state.entries[&intervals[0].id].runtime.is_some());
-        assert!(!state.entries.contains_key(&intervals[1].id));
-        assert!(
-            intervals[2..]
-                .iter()
-                .all(|interval| state.entries[&interval.id].runtime.is_some())
-        );
-    }
-    next.end(end, stop).await;
-    drop(held);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !owner.tasks.is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(owner.git.quota.available_permits(), 1024 * 1024 * 1024);
     let summary = owner.state.lock().unwrap().entries[&intervals[0].id]
         .summary
         .clone();
@@ -392,10 +383,10 @@ async fn check_concurrent_diff_shutdown(
     let request = Request::Diff {
         id: summary.id.clone(),
         scope: summary.scope.clone(),
-        path: changes.comparison.files[0].path.clone(),
+        path: changes.files[0].path.clone(),
         offset: 0,
     };
-    let held = changes.patch.lock().await;
+
     let diff = || {
         owner.read(
             request.clone(),
@@ -403,9 +394,9 @@ async fn check_concurrent_diff_shutdown(
             CancellationToken::new(),
         )
     };
-    let mut diffs = [Box::pin(diff()), Box::pin(diff()), Box::pin(diff())];
-    for read in &mut diffs {
-        assert!(futures_util::poll!(read.as_mut()).is_pending());
+    let (first, second, third) = tokio::join!(diff(), diff(), diff());
+    for reply in [first, second, third] {
+        assert!(matches!(reply.unwrap(), Reply::Diff { .. }));
     }
     let files = owner
         .read(
@@ -419,16 +410,9 @@ async fn check_concurrent_diff_shutdown(
         )
         .await
         .unwrap();
-    assert!(matches!(files, Reply::Files { files, .. } if files == changes.comparison.files));
-    let mut closing = Box::pin(owner.close());
-    assert!(futures_util::poll!(closing.as_mut()).is_pending());
-    drop(held);
-    drop(changes);
-    closing.await;
+    assert!(matches!(files, Reply::Files { files, .. } if files == changes.files));
+    owner.close().await;
     assert!(owner.tasks.is_empty());
-    for read in diffs {
-        assert!(matches!(read.await, Err(ApiError::ShuttingDown)));
-    }
     assert!(matches!(diff().await, Err(ApiError::ShuttingDown)));
 }
 
@@ -539,9 +523,6 @@ async fn admitted_baseline_waits_for_workers_and_diff_pages_reuse_captured_patch
         panic!("diff")
     };
     assert!(has_more);
-    let private = ready.scratch.path().join("repository");
-    let hidden = ready.scratch.path().join("repository-hidden");
-    std::fs::rename(&private, &hidden).unwrap();
     let mut cached = Box::pin(owner.read(
         request(next_offset),
         ExecutionOperation::new(()),
@@ -551,7 +532,7 @@ async fn admitted_baseline_waits_for_workers_and_diff_pages_reuse_captured_patch
         panic!("a cached page must not need a worker task")
     };
     drop(cached);
-    std::fs::rename(hidden, private).unwrap();
+
     let Reply::Diff { offset, text, .. } = next.unwrap() else {
         panic!("cached diff")
     };

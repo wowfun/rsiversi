@@ -8,9 +8,6 @@ initial acceptance cannot reconstruct the original Turn baseline and is marked
 partial. Unconfirmed controlled-work settlement is never labeled complete;
 unmanaged or external-peer background writers are outside that proof.
 
-Comparison paths are sorted once at capture. Exact Diff lookup uses that ordering
-before the one-entry patch cache, without rescanning the whole comparison.
-
 Captures enumerate tracked and nonignored untracked paths below the selected Git
 workspace through the original claim execution lease. Local captures probe the
 workspace and its ancestors for a `.git` entry before spawning `git`, so non-Git
@@ -50,74 +47,41 @@ active again or acquire new scratch.
 One capture admits at most 10,000 paths, 1 MiB of path names, 4 MiB per file and
 128 MiB of original bytes. Concurrent sessions keep independent baselines and
 share two capture workers. They wait for a worker within their capture deadline.
-Summary and file listings read the live comparison directly. Concurrent diff requests for
-one comparison share its patch cache. Each interval can reserve up to 512 MiB
-of private scratch within a shared 1 GiB budget. When a reservation needs space,
-the oldest completed comparison with no readers releases its scratch first.
-Current baselines and in-flight reads retain their files. If the available
-scratch cannot cover a capture, its review reports the omission and execution
-continues. Starting a chat consumes no completed comparison by itself.
-Capture stages expire after 30 seconds and preserve omission reasons. One
-missing baseline counts once, including when the start never completed.
-Line totals accumulate while decoding the Git changes, before publication. Drops and
-retirement cancel subsequent steps and drain admitted Process and Files operations.
+Each active capture retains at most 512 MiB of private scratch under the
+shared 1 GiB ceiling. Completion releases scratch, including when no file
+changed. A single Git comparison yields both line statistics and patches.
+If that output exceeds the process channel, the same private trees are
+compared once more with files at least as large as the bundle limit treated
+as opaque. The summary counts these omissions and preserves smaller neighbors.
+No scratch index, user file or new Git command is needed for a Diff read.
 
-An interval keeps its turn-start baseline private until the first Tool start,
-rejection, or recovery of an outstanding Tool. That transition makes the
-pending review visible in the running Host. A comparison with changed files
-publishes a marker to history. When a tool ran and no changed files were
-captured, the Host releases scratch immediately and keeps the summary of the
-outcome in memory. The most recent 32 such outcomes share one Host-wide
-retention window. An interval without a tool releases its baseline and list
-entry. Only a complete, settled comparison with an empty file list confirms
-zero changes in the declared text-file scope.
+## Durable changed Turns
 
-A failed baseline listing with no captured files has no comparable paths and
-requires no ending capture. A complete empty listing still detects additions.
+After durable Tool admission and before file mutation, the observer captures
+the first original for each write, edit and [structured patch](../../rsi-apply-patch/README.md)
+target outside the Git inventory. Moves include both ends. Reads stay relative
+to the pinned workspace and reject links. Capture compares the net result at
+Turn end, including changes after the first file Tool. Shell-only edits in
+non-Git or ignored paths have no observable baseline and are outside coverage.
+A Turn consisting only of direct writes, edits, structured patches and
+read-only file Tools can establish its full baseline from those targets.
+An unknown mutator, interrupted capture or rejected path precludes this.
+The summary reports incomplete coverage and omissions explicitly.
 
-A completed native comparison records its Turn ID in the Session's control
-history. The running Host owns its counts, coverage, file list and patches.
-Evicting the comparison releases its listing and scratch together. After a
-restart the review panel starts empty. The marker follows the Session through
-retirement and purge. The [API](../workspace-review-api/README.md) owns bounded
-reads and source authorization.
+A changed Turn publishes a single `rsi.workspace-review` v1 domain update.
+The head stores only the summary and canonical CAS reference. The retained
+UTF-8 diff bundle contains up to 64 files and 2 MiB of encoded bytes. Existing
+Session control history owns older versions, so newer commits copy no earlier
+patch or index. Missing changes produce no update. Prepared bytes survive
+through the atomic domain append. Reference edges follow Session purge and
+the Store's ordinary CAS maintenance. Forked Sessions reset review state.
 
-Comparison uses the captured object ID and file mode for each path known at
-both ends. Partial comparisons include their known omissions even when no file
-could be compared.
+[Review reads](../workspace-review-api/README.md) use the current Session
+read lease and execution location. The source can remain offline. Pending
+and unchanged intervals are runtime observations only. After restart,
+completed changed Turns resolve through the domain history. A read never
+reconstructs evidence from the current file.
 
-Each private import holds at most 64 validated files and fits the
-[Process stdin limit](../../rsi-process/core/README.md) including Git commands.
-A single file goes to `git hash-object -w --stdin` directly, so even a file
-at the 4 MiB limit fits. Multiple files share one `fast-import` command,
-keeping the resulting pack and index in private scratch. Capture closes
-the batch before the next file would exceed either limit.
-While Git runs, the capture keeps the path and mode
-needed to associate each returned object ID with its file. A failed batch counts
-every excluded file under its omission reason. Private blob marks never name
-worktree paths or refs; no user filters or index writes are involved. Repository
-ignore files apply to listing; ambient global Git configuration is intentionally
-excluded from the fixed execution environment.
-
-The comparison selects a path from one capture when the other side has a
-different blob or mode, or confirms absence. An excluded or unlisted path in
-a partial inventory does not establish absence. With no changes there is no
-tree work. Otherwise each side writes a single fast-import stream of quoted
-names, modes and object IDs. It reads the root tree ID and resets its private
-branch in that stream. No working index, checkout or branch survives. The
-short-lived store contains Git's tree and commit objects until scratch removal.
-On Windows only this bare tree import accepts names outside NTFS checkout
-rules so that e.g. a Linux SSH filename containing quotes is preserved. No
-source command, checkout policy or filesystem open uses this setting. A
-failed tree import is a Git omission, never proof of a clean workspace.
-
-Each retained comparison keeps the last patch returned by Git (at most
-4 MiB), keyed by the file's position in the immutable comparison. Authorized
-reads of an available patch copy just the requested page, up to 64 KiB,
-without scheduling new work. Concurrent misses still share one generation
-under the comparison lock. Switching files replaces the patch. Eviction or
-retirement releases it with the private scratch.
-
-The scratch writer lease explicitly unlocks on release, including failed recovery
-after lock acquisition. Its persistent lock file is never unlinked; duplicate
-descriptors cannot extend the owner lifetime. Only lock contention is capacity.
+The service installs the review codec as a base domain across all native
+presets. Source authority still belongs to the Session lease. Only the product
+review owner decodes summaries and patches.

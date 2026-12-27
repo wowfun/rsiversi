@@ -126,7 +126,7 @@ impl Summary {
         if matches!(&self.scope.conversation, ConversationIdentity::Native(_))
             != self.turn.is_some()
             || self.execution == "0"
-            || self.changed_files > 20_000
+            || self.changed_files > 64
             || self.omissions.len() > 10
             || self.omissions.iter().any(|o| o.count == 0)
             || self
@@ -363,7 +363,8 @@ pub fn path(value: &str) -> Result<()> {
 fn spec(name: &str) -> OperationSpec {
     OperationSpec {
         protocol: rsi_api_protocol::wire_contract!(),
-        id: OperationId::new("workspace_review", name, 1).expect("static review operation"),
+        id: OperationId::new("workspace_review", name, if name == "list" { 2 } else { 1 })
+            .expect("static review operation"),
         access: OperationAccess::Authenticated,
         class: OperationClass::Data,
         effect: OperationEffect::Read,
@@ -410,7 +411,7 @@ pub fn validate_reply(request: &Request, reply: &Reply) -> Result<()> {
             if items.len() > 32 {
                 return Err(invalid("too many interval summaries"));
             }
-            let mut previous = if let Request::List { after, .. } = request {
+            let after = if let Request::List { after, .. } = request {
                 after.as_deref()
             } else {
                 if items.len() > 1 || next.is_some() {
@@ -418,6 +419,7 @@ pub fn validate_reply(request: &Request, reply: &Reply) -> Result<()> {
                 }
                 None
             };
+            let mut seen = std::collections::BTreeSet::new();
             for item in items {
                 item.validate()?;
                 if let Request::Latest {
@@ -427,10 +429,10 @@ pub fn validate_reply(request: &Request, reply: &Reply) -> Result<()> {
                 {
                     return Err(invalid("comparison turn mismatch"));
                 }
-                if &item.scope != scope || previous.is_some_and(|p| p >= item.id.as_str()) {
+                if &item.scope != scope || after == Some(item.id.as_str()) || !seen.insert(&item.id)
+                {
                     return Err(invalid("interval scope or order mismatch"));
                 }
-                previous = Some(&item.id);
             }
             if next
                 .as_deref()
@@ -535,7 +537,7 @@ mod tests {
             started_ms: max.clone(),
             finished_ms: Some(max),
             phase: Phase::Partial,
-            changed_files: 20_000,
+            changed_files: 64,
             added_lines: u64::MAX,
             removed_lines: u64::MAX,
             omissions: [

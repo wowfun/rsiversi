@@ -48,6 +48,7 @@ impl DomainStage {
     pub(super) fn seal(
         &self,
         seed: &[rsi_agent_session_protocol::DomainSnapshot],
+        base: &[DomainRegistration],
     ) -> Result<DomainCatalog, DomainError> {
         let mut state = self.registrar.state.lock().expect("domain stage poisoned");
         let mut builder = state.builder.take().ok_or(DomainError::Closed)?;
@@ -57,6 +58,9 @@ impl DomainStage {
             }
         }
         drop(state);
+        for definition in base {
+            builder.register(definition.clone())?;
+        }
         builder.retain_permission(seed)?;
         builder.retain_plugin_records(seed)?;
         builder.finish()

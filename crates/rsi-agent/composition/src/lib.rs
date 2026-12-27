@@ -61,6 +61,7 @@ const REGISTRAR_FACTORY_ID: &str = "rsi.agent.composition.registrars";
 #[derive(Clone)]
 pub struct AgentCompositionFactory {
     source: Option<Arc<dyn AgentCompositionSource>>,
+    base_domains: Arc<[rsi_agent_composition_protocol::DomainRegistration]>,
     scopes: ScopeRoot,
 }
 
@@ -81,14 +82,26 @@ impl AgentCompositionFactory {
     pub fn with_source(source: Arc<dyn AgentCompositionSource>, scopes: ScopeRoot) -> Self {
         Self {
             source: Some(source),
+            base_domains: Arc::default(),
             scopes,
         }
+    }
+
+    /// Include service-owned typed domains across all selected presets.
+    #[must_use]
+    pub fn with_base_domains(
+        mut self,
+        domains: impl Into<Arc<[rsi_agent_composition_protocol::DomainRegistration]>>,
+    ) -> Self {
+        self.base_domains = domains.into();
+        self
     }
 
     /// Requires an ordinary Local staged-source provider before activation.
     pub fn from_source_contract(scopes: ScopeRoot) -> Self {
         Self {
             source: None,
+            base_domains: Arc::default(),
             scopes,
         }
     }
@@ -130,6 +143,7 @@ impl PluginFactory for AgentCompositionFactory {
         let state = Arc::new(CompositionState {
             source,
             scopes: self.scopes.clone(),
+            base_domains: self.base_domains.clone(),
             // Preserve the containing service's isolation while pins can outlive
             // this provider's admission and delay its deferred cleanup.
             parent: plan
@@ -254,6 +268,7 @@ impl AgentComposition for CompositionService {
 }
 
 struct CompositionState {
+    base_domains: Arc<[rsi_agent_composition_protocol::DomainRegistration]>,
     source: Arc<dyn AgentCompositionSource>,
     scopes: ScopeRoot,
     parent: Context,
@@ -531,6 +546,7 @@ impl UnpublishedGeneration {
         &mut self,
         context: &Context,
         preset_id: &AgentPresetId,
+        base_domains: &[rsi_agent_composition_protocol::DomainRegistration],
     ) -> rsi_agent_composition_protocol::Result<()> {
         let builder = context
             .lookup_local::<ModelContextBuilderContract>()
@@ -571,7 +587,7 @@ impl UnpublishedGeneration {
         };
         let domains = self
             .domain_stage
-            .seal(inputs.seed.states())
+            .seal(inputs.seed.states(), base_domains)
             .map_err(|_| unavailable(preset_id, "Agent domain catalog sealing failed"))?;
         if output_lease.is_none() && domains.contains(output_id.id()) {
             return Err(rsi_agent_composition_protocol::DomainError::Duplicate(
@@ -1094,10 +1110,10 @@ impl CompositionState {
             return Err(self.cancelled_build_error(preset_id));
         }
 
-        if let Err(error) = inputs
-            .seed_codec_error()
-            .map_or_else(|| unpublished.seal(&generation_context, preset_id), Err)
-        {
+        if let Err(error) = inputs.seed_codec_error().map_or_else(
+            || unpublished.seal(&generation_context, preset_id, &self.base_domains),
+            Err,
+        ) {
             let _clean = unpublished.rollback().await;
             return Err(error);
         }

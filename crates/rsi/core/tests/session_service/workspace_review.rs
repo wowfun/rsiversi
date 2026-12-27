@@ -26,7 +26,7 @@ async fn workspace_review_api_waits_for_real_shell_work_and_retains_only_the_cha
     );
     let count = Arc::new(AtomicUsize::new(0));
     let requests = count.clone();
-    let app=Router::new().route("/v1/chat/completions",post(move |_: Bytes| {let count=count.clone();let command=command.clone();async move{let first=count.fetch_add(1,Ordering::SeqCst)==0;let delta=if first{serde_json::json!({"choices":[{"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"review-bash","type":"function","function":{"name":"bash","arguments":serde_json::json!({"command":command,"timeout_ms":15000}).to_string()}}]},"finish_reason":null}]})}else{serde_json::json!({"choices":[{"delta":{"role":"assistant","content":"review complete"},"finish_reason":null}]})};let finish=serde_json::json!({"choices":[{"delta":{},"finish_reason":if first{"tool_calls"}else{"stop"}}]});Response::builder().header("content-type","text/event-stream").body(Body::from(format!("data: {delta}\n\ndata: {finish}\n\ndata: [DONE]\n\n"))).unwrap()}}));
+    let app=Router::new().route("/v1/chat/completions",post(move |_: Bytes| {let count=count.clone();let command=command.clone();async move{let first=count.fetch_add(1,Ordering::SeqCst)==0;let delta=if first{serde_json::json!({"choices":[{"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"review-bash","type":"function","function":{"name":"bash","arguments":serde_json::json!({"command":command,"hard_execution_limit_ms":15000}).to_string()}}]},"finish_reason":null}]})}else{serde_json::json!({"choices":[{"delta":{"role":"assistant","content":"review complete"},"finish_reason":null}]})};let finish=serde_json::json!({"choices":[{"delta":{},"finish_reason":if first{"tool_calls"}else{"stop"}}]});Response::builder().header("content-type","text/event-stream").body(Body::from(format!("data: {delta}\n\ndata: {finish}\n\ndata: [DONE]\n\n"))).unwrap()}}));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let fixture = fixture(&format!("http://{}", listener.local_addr().unwrap()));
     let server = tokio::spawn(async move {
@@ -261,10 +261,11 @@ async fn workspace_review_api_waits_for_real_shell_work_and_retains_only_the_cha
     else {
         panic!("summaries")
     };
-    assert!(items.is_empty());
-    assert!(
-        matches!(client.call(diff_request).await.unwrap(),Reply::Expired{id:expired} if expired==id)
-    );
+    assert_eq!(items, vec![summary.clone()]);
+    let Reply::Diff { text, .. } = client.call(diff_request).await.unwrap() else {
+        panic!("cold diff");
+    };
+    assert!(text.contains("-dirty-before") && text.contains("+after"));
     let handle = daemon
         .connection
         .session_service()
@@ -275,14 +276,125 @@ async fn workspace_review_api_waits_for_real_shell_work_and_retains_only_the_cha
     let changed_turn = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while let Some(update) = history.next().await {
             if let SessionObservation::Control { record, .. } = update.unwrap()
-                && let rsi_agent_session_protocol::AgentControlRecordBody::WorkspaceChangesRecorded { turn_id } = record.body() {
+                && let rsi_agent_session_protocol::AgentControlRecordBody::DomainStateCommitted {
+                    commit,
+                } = record.body()
+                && let rsi_agent_session_protocol::DomainMutationSource::WorkspaceChangesRecorded {
+                    turn_id,
+                } = commit.source()
+            {
                 return turn_id.clone();
             }
         }
         panic!("session history ended without the workspace marker")
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
     assert_eq!(Some(changed_turn), summary.turn);
     drop((history, handle));
+    drop(client);
+    daemon.shutdown().await;
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn direct_write_outside_git_has_a_durable_immutable_diff() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move |_: Bytes| {
+            let index = calls.fetch_add(1, Ordering::SeqCst);
+            async move {
+                if index == 0 {
+                    tool_response(
+                        "review-write",
+                        "write",
+                        &serde_json::json!({"file_path":"new.txt","content":"saved\n"}),
+                    )
+                } else {
+                    chat()
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let fixture = fixture(&format!("http://{}", listener.local_addr().unwrap()));
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let daemon = DaemonFixture::new(&fixture).await;
+    let settings = daemon.running.settings_access().unwrap();
+    let current = settings.read("rsi.agent").await.unwrap();
+    let mut value = (*current.value).clone();
+    value["sandbox"] = "workspace-write".into();
+    value["require_approval"] = false.into();
+    settings
+        .replace("rsi.agent", &current.version(), value)
+        .await
+        .unwrap();
+    drop(settings);
+    let workspace = daemon
+        .connection
+        .workspace_registry()
+        .get_or_create(&fixture.workspace)
+        .await
+        .unwrap();
+    let session = SessionId::new("review-no-git").unwrap();
+    let scope = Scope {
+        workspace: rsi_workspace_protocol::WorkspaceKey::from_coordinates(&workspace.coordinates),
+        conversation: ConversationIdentity::Native(session.clone()),
+    };
+    let handle = create_in_workspace(&daemon.running, workspace.id, session).await;
+    run_message_to_terminal(&handle, "no-git-write").await;
+    assert_eq!(
+        std::fs::read_to_string(fixture.workspace.join("new.txt")).unwrap(),
+        "saved\n"
+    );
+    let mut history = handle.observe(ObservationCursor::default()).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5),async{
+        while let Some(update)=history.next().await {
+            if let SessionObservation::Control { record, .. } = update.unwrap()
+                && let rsi_agent_session_protocol::AgentControlRecordBody::DomainStateCommitted {commit} = record.body()
+                && matches!(commit.source(),rsi_agent_session_protocol::DomainMutationSource::WorkspaceChangesRecorded{..}){
+                return;
+            }
+        }
+        panic!("expected persisted direct write evidence");
+    }).await.unwrap();
+    drop((history, handle));
+    daemon.shutdown().await;
+    std::fs::write(fixture.workspace.join("new.txt"), "unrelated replacement\n").unwrap();
+    let daemon = DaemonFixture::new(&fixture).await;
+    let client = Client::new(daemon.connection.api_client());
+    let Reply::Summaries { items, .. } = client
+        .call(Request::Latest {
+            scope: scope.clone(),
+            turn: None,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected summary")
+    };
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].phase, Phase::Complete);
+    assert!(items[0].omissions.is_empty());
+    let Reply::Diff { text, .. } = client
+        .call(Request::Diff {
+            scope,
+            id: items[0].id.clone(),
+            path: "new.txt".into(),
+            offset: 0,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected patch")
+    };
+    assert!(
+        text.contains("+saved\n") && !text.contains("unrelated replacement"),
+        "{text}"
+    );
     drop(client);
     daemon.shutdown().await;
     server.abort();

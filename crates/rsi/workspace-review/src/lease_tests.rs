@@ -98,6 +98,7 @@ impl ExecutionBackend for Backend {
         &self,
         _: ProcessRequest,
         _: Vec<(OsString, OsString)>,
+        _: Vec<std::path::PathBuf>,
     ) -> rsi_process::Result<BackendPlan> {
         panic!("inventory requires source-reader capability");
     }
@@ -234,7 +235,6 @@ async fn target_inventory_bytes_and_modes_use_original_lease_and_failures_are_no
             &mut scratch,
             &stop,
             Some(&execution),
-            &|| None,
         )
         .await
         .unwrap();
@@ -250,7 +250,6 @@ async fn target_inventory_bytes_and_modes_use_original_lease_and_failures_are_no
             &mut scratch,
             &stop,
             Some(&execution),
-            &|| None,
         )
         .await
         .unwrap();
@@ -266,7 +265,6 @@ async fn target_inventory_bytes_and_modes_use_original_lease_and_failures_are_no
             &mut scratch,
             &stop,
             Some(&execution),
-            &|| None,
         )
         .await
         .unwrap();
@@ -276,10 +274,7 @@ async fn target_inventory_bytes_and_modes_use_original_lease_and_failures_are_no
         .await
         .unwrap()
         .unwrap();
-    let diff = git
-        .diff(&scratch, &comparison, &comparison.files[0], &stop)
-        .await
-        .unwrap();
+    let diff = &comparison.patches[0];
     assert!(diff.contains("-before") && diff.contains("+after"));
     assert!(diff.contains("old mode 100644") && diff.contains("new mode 100755"));
     files.unavailable.store(true, Ordering::SeqCst);
@@ -290,7 +285,6 @@ async fn target_inventory_bytes_and_modes_use_original_lease_and_failures_are_no
             &mut scratch,
             &stop,
             Some(&execution),
-            &|| None,
         )
         .await
         .unwrap();
@@ -315,7 +309,6 @@ async fn target_inventory_bytes_and_modes_use_original_lease_and_failures_are_no
             &mut scratch,
             &stop,
             Some(&execution),
-            &|| None,
         )
         .await
         .unwrap();

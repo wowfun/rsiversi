@@ -87,3 +87,7 @@ these tests need no filesystem effects. The opt-in `test-support` feature expose
 parser-only admission with the production byte, UTF-8 and control-character
 checks before grammar parsing, returning the production rejection code. Corpus
 tests assert acceptance and rejection reasons; the seam never mutates files.
+
+A read-only review projection extracts affected paths through the same parser,
+including move destinations. The linear bounded unified diff formatter is
+shared by patch evidence and file Tool review outside Git coverage.

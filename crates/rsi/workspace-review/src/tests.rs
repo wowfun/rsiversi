@@ -78,6 +78,7 @@ impl rsi_sandbox::Sandbox for TestSandbox {
             cwd: request.cwd,
             stdio: request.stdio,
             stamp: rsi_sandbox::EnforcementStamp {
+                extra_workspaces: vec![],
                 requested: request.mode,
                 backend: rsi_sandbox::SandboxBackend::Unconfined,
                 filesystem: rsi_sandbox::SandboxFileSystem::Unconfined,
@@ -209,13 +210,13 @@ async fn scenario(native: bool) {
         .await
         .unwrap();
     let stop = CancellationToken::new();
-    let mut scratch = git.initialize(&root.path, &stop, &|| None).await.unwrap();
+    let mut scratch = git.initialize(&root.path, &stop).await.unwrap();
     let held = quota
         .clone()
         .try_acquire_many_owned(u32::try_from(quota.available_permits()).unwrap())
         .unwrap();
     assert!(matches!(
-        git.initialize(&root.path, &stop, &|| None).await,
+        git.initialize(&root.path, &stop).await,
         Err(OmissionKind::Capacity)
     ));
     assert_eq!(
@@ -226,7 +227,7 @@ async fn scenario(native: bool) {
     drop(held);
     let before_calls = process_calls.load(std::sync::atomic::Ordering::Relaxed);
     let before = git
-        .capture(&workspace, &root.path, &mut scratch, &stop, None, &|| None)
+        .capture(&workspace, &root.path, &mut scratch, &stop, None)
         .await
         .unwrap();
     assert_eq!(
@@ -262,7 +263,7 @@ async fn scenario(native: bool) {
     std::fs::remove_file(workspace.join("deleted.txt")).unwrap();
     std::fs::write(workspace.join(":(glob)literal.txt"), "independent writer\n").unwrap();
     let after = git
-        .capture(&workspace, &root.path, &mut scratch, &stop, None, &|| None)
+        .capture(&workspace, &root.path, &mut scratch, &stop, None)
         .await
         .unwrap();
     assert!(after.omissions.is_empty(), "{:?}", after.omissions);
@@ -288,9 +289,9 @@ async fn scenario(native: bool) {
     let file = comparison
         .files
         .iter()
-        .find(|f| f.path == "tracked.txt")
+        .position(|f| f.path == "tracked.txt")
         .unwrap();
-    let diff = git.diff(&scratch, &comparison, file, &stop).await.unwrap();
+    let diff = &comparison.patches[file];
     assert!(diff.contains("-dirty-before\n"));
     assert!(diff.contains("+after 中文🦀\n"));
     assert!(!diff.contains("committed"));
@@ -303,14 +304,9 @@ async fn scenario(native: bool) {
     let file = comparison
         .files
         .iter()
-        .find(|f| f.path == ":(glob)literal.txt")
+        .position(|f| f.path == ":(glob)literal.txt")
         .unwrap();
-    assert!(
-        git.diff(&scratch, &comparison, file, &stop)
-            .await
-            .unwrap()
-            .contains("independent writer")
-    );
+    assert!(comparison.patches[file].contains("independent writer"));
     assert_eq!(
         metadata(&workspace.join(".git")),
         original,
@@ -318,7 +314,7 @@ async fn scenario(native: bool) {
     );
     std::fs::write(workspace.join("tracked.txt"), [0, 1, 2]).unwrap();
     let binary = git
-        .capture(&workspace, &root.path, &mut scratch, &stop, None, &|| None)
+        .capture(&workspace, &root.path, &mut scratch, &stop, None)
         .await
         .unwrap();
     assert!(
@@ -338,7 +334,7 @@ async fn scenario(native: bool) {
     std::fs::write(workspace.join("large.txt"), vec![b'x'; 4 * 1024 * 1024 + 1]).unwrap();
     std::os::unix::fs::symlink("/etc/passwd", workspace.join("linked.txt")).unwrap();
     let limited = git
-        .capture(&workspace, &root.path, &mut scratch, &stop, None, &|| None)
+        .capture(&workspace, &root.path, &mut scratch, &stop, None)
         .await
         .unwrap();
     assert!(
@@ -371,7 +367,7 @@ async fn scenario(native: bool) {
     }
     std::fs::write(workspace.join("z3"), b"small").unwrap();
     let boundary = git
-        .capture(&workspace, &root.path, &mut scratch, &stop, None, &|| None)
+        .capture(&workspace, &root.path, &mut scratch, &stop, None)
         .await
         .unwrap();
     assert!(
@@ -393,7 +389,12 @@ async fn scenario(native: bool) {
             .iter()
             .map(|f| f.path.as_str())
             .collect::<Vec<_>>(),
-        ["large.txt", "z1", "z2", "z3"]
+        ["z3"]
+    );
+    assert!(changes.patches[0].contains("+small"));
+    assert_eq!(
+        changes.omitted, 3,
+        "the larger inputs cannot fit a 2 MiB journal entry"
     );
     // A filename cannot start another fast-import command.
     let nested = workspace.join("目录");
@@ -401,7 +402,7 @@ async fn scenario(native: bool) {
     let hostile = " \"q\"\r\n\ndeleteall\ndone\n";
     std::fs::write(nested.join(hostile), "new\n").unwrap();
     let unusual = git
-        .capture(&workspace, &root.path, &mut scratch, &stop, None, &|| None)
+        .capture(&workspace, &root.path, &mut scratch, &stop, None)
         .await
         .unwrap();
     let current = git
@@ -411,28 +412,16 @@ async fn scenario(native: bool) {
         .unwrap();
     assert_eq!(current.files.len(), 1);
     assert_eq!(current.files[0].path, format!("目录/{hostile}"));
-    assert!(
-        git.diff(&scratch, &current, &current.files[0], &stop)
-            .await
-            .unwrap()
-            .contains("+new\n")
-    );
+    assert!(current.patches[0].contains("+new\n"));
     let cancelled = CancellationToken::new();
     cancelled.cancel();
     assert!(
-        git.capture(
-            &workspace,
-            &root.path,
-            &mut scratch,
-            &cancelled,
-            None,
-            &|| None
-        )
-        .await
-        .unwrap()
-        .omissions
-        .iter()
-        .any(|r| r.kind == OmissionKind::Deadline)
+        git.capture(&workspace, &root.path, &mut scratch, &cancelled, None,)
+            .await
+            .unwrap()
+            .omissions
+            .iter()
+            .any(|r| r.kind == OmissionKind::Deadline)
     );
     assert_eq!(metadata(&workspace.join(".git")), original);
     drop((comparison, partial, before, after, binary, scratch, git));
@@ -525,7 +514,7 @@ async fn local_non_git_workspace_omits_without_spawning_git() {
     let mut scratch = git.scratch();
     for _ in 0..45 {
         let capture = git
-            .capture(&workspace, &root.path, &mut scratch, &stop, None, &|| None)
+            .capture(&workspace, &root.path, &mut scratch, &stop, None)
             .await
             .unwrap();
         assert_eq!(

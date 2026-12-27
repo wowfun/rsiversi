@@ -199,3 +199,8 @@ still use its supplied saved seed with that executable catalog; unavailable code
 compiler or native admission continues to reject both modes. This distinction
 allows an offline integration to restore saved definitions without treating a
 failed live discovery as an empty catalog.
+
+A service can install typed base domain definitions when constructing
+`AgentCompositionFactory`. Every sealed generation in that service includes
+them independently of the selected preset. They obey the usual domain capacity,
+fork policy and uniqueness rules. A preset cannot replace a service-owned codec.

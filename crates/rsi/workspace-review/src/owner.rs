@@ -1,6 +1,8 @@
 use crate::{
     git::{Capture, Comparison, Git, Scratch, record_omission},
+    journal::Changes,
     scratch_root::Root,
+    targets::Targets,
 };
 use async_trait::async_trait;
 use rsi_agent_turn_protocol::{
@@ -17,7 +19,7 @@ use std::{
     collections::{BTreeMap, VecDeque},
     path::PathBuf,
     sync::{Arc, Mutex},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::Semaphore;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
@@ -42,12 +44,6 @@ fn decimal_order(value: &str) -> (usize, &str) {
     (value.len(), value)
 }
 #[derive(Debug)]
-struct Changes {
-    scratch: Scratch,
-    comparison: Comparison,
-    patch: tokio::sync::Mutex<Option<(usize, String)>>,
-}
-#[derive(Debug)]
 struct Entry {
     summary: Summary,
     status: EntryStatus,
@@ -63,7 +59,7 @@ enum EntryStatus {
 struct State {
     closed: bool,
     entries: BTreeMap<String, Entry>,
-    summary_only: VecDeque<String>,
+    finished: VecDeque<String>,
 }
 /// Ordinary product owner for non-authoritative interval evidence.
 #[derive(Debug)]
@@ -82,6 +78,7 @@ struct IntervalState {
     admission: Option<ExecutionOperation>,
     finished: bool,
     before: Option<(Scratch, Capture)>,
+    targets: Targets,
     omissions: Vec<Omission>,
 }
 #[derive(Clone, Debug)]
@@ -129,7 +126,7 @@ impl WorkspaceReview {
             state: Mutex::new(State {
                 closed: false,
                 entries: BTreeMap::new(),
-                summary_only: VecDeque::new(),
+                finished: VecDeque::new(),
             }),
             workers: Arc::new(Semaphore::new(2)),
             stop: CancellationToken::new(),
@@ -200,22 +197,6 @@ impl WorkspaceReview {
             })),
         })
     }
-    fn take_oldest_scratch(&self) -> Option<Scratch> {
-        let mut state = self.state.lock().expect("review scratch eviction");
-        let id = state
-            .entries
-            .iter()
-            .filter(|(_, entry)| {
-                entry
-                    .runtime
-                    .as_ref()
-                    .is_some_and(|changes| Arc::strong_count(changes) == 1)
-            })
-            .min_by_key(|(_, entry)| decimal_order(&entry.summary.started_ms))
-            .map(|(id, _)| id.clone())?;
-        let entry = state.entries.remove(&id)?;
-        Arc::into_inner(entry.runtime?).map(|changes| changes.scratch)
-    }
     /// Returns finite evidence after the product adapter has authorized the exact scope.
     ///
     /// # Panics
@@ -226,62 +207,34 @@ impl WorkspaceReview {
         admission: ExecutionOperation,
         cancellation: CancellationToken,
     ) -> Result<Reply> {
+        let _admission = admission;
+        self.current(&request, &cancellation)
+    }
+    pub(super) fn current(
+        &self,
+        request: &Request,
+        cancellation: &CancellationToken,
+    ) -> Result<Reply> {
         request.validate()?;
-        let (task, stop) = {
-            let state = self.state.lock().expect("review read admission");
-            if state.closed || cancellation.is_cancelled() {
-                return Err(ApiError::ShuttingDown);
+        let state = self.state.lock().expect("review read admission");
+        if state.closed || cancellation.is_cancelled() {
+            return Err(ApiError::ShuttingDown);
+        }
+        match request {
+            Request::Latest { scope, turn } => Ok(state.latest(scope, turn.as_ref())),
+            Request::List { scope, after } => Ok(state.summaries(scope, after.as_deref())),
+            Request::Files { id, scope, .. } | Request::Diff { id, scope, .. } => {
+                let Some(entry) = state.finished(scope, id)? else {
+                    return Ok(Reply::Expired { id: id.clone() });
+                };
+                if let Some(changes) = &entry.runtime {
+                    return changes.reply(request.clone());
+                }
+                if let Request::Files { id, offset, .. } = request {
+                    return changed_files_reply(&[], id.clone(), *offset);
+                }
+                Err(ApiError::Unavailable)
             }
-            match request {
-                Request::Latest { scope, turn } => return Ok(state.latest(&scope, turn.as_ref())),
-                Request::List { scope, after } => {
-                    return Ok(state.summaries(&scope, after.as_deref()));
-                }
-                Request::Files { id, scope, offset } => {
-                    let Some(entry) = state.finished(&scope, &id)? else {
-                        return Ok(Reply::Expired { id });
-                    };
-                    let files = entry
-                        .runtime
-                        .as_ref()
-                        .map_or(&[][..], |changes| changes.comparison.files.as_slice());
-                    return changed_files_reply(files, id, offset);
-                }
-                Request::Diff {
-                    id,
-                    scope,
-                    path,
-                    offset,
-                } => {
-                    let Some(entry) = state.finished(&scope, &id)? else {
-                        return Ok(Reply::Expired { id });
-                    };
-                    let changes = entry.runtime.as_ref().ok_or(ApiError::Unavailable)?;
-                    if let Ok(cache) = changes.patch.try_lock()
-                        && let Some((index, text)) = &*cache
-                        && changes.comparison.files[*index].path == path
-                    {
-                        return diff_page(id, path, offset, text);
-                    }
-                    let changes = changes.clone();
-                    let owner = self.clone();
-                    let stop = self.stop.child_token();
-                    let token = stop.clone();
-                    let task = self.execution.spawn(self.tasks.track_future(async move {
-                        let _admission = admission;
-                        changes.diff(&owner.git, id, path, offset, &token).await
-                    }));
-                    (task, stop)
-                }
-            }
-        };
-        let _guard = stop.drop_guard();
-        tokio::select! {
-            biased;
-            () = cancellation.cancelled() => Err(ApiError::ShuttingDown),
-            () = self.stop.cancelled() => Err(ApiError::ShuttingDown),
-            result = tokio::time::timeout(Duration::from_secs(30), task) =>
-                result.map_err(|_| ApiError::Unavailable)?.map_err(|_| ApiError::Unavailable)?,
         }
     }
     /// Cancels and drains actual work before releasing scratch and its quota.
@@ -356,7 +309,7 @@ impl State {
     }
 }
 
-fn changed_files_reply(
+pub(super) fn changed_files_reply(
     changed: &[rsi_workspace_review_api::FileChange],
     id: String,
     offset: usize,
@@ -372,37 +325,7 @@ fn changed_files_reply(
         files: files.to_vec(),
     })
 }
-impl Changes {
-    async fn diff(
-        &self,
-        git: &Git,
-        id: String,
-        path: String,
-        offset: usize,
-        stop: &CancellationToken,
-    ) -> Result<Reply> {
-        let index = self
-            .comparison
-            .files
-            .binary_search_by(|file| file.path.cmp(&path))
-            .map_err(|_| ApiError::Unavailable)?;
-        let mut cache = self.patch.lock().await;
-        if let Some((cached_index, text)) = &*cache
-            && *cached_index == index
-        {
-            return diff_page(id, path, offset, text);
-        }
-        let file = &self.comparison.files[index];
-        let text = git
-            .diff(&self.scratch, &self.comparison, file, stop)
-            .await
-            .map_err(|_| ApiError::Unavailable)?;
-        let (_, text) = cache.insert((index, text));
-        diff_page(id, path, offset, text)
-    }
-}
-
-fn diff_page(id: String, path: String, offset: usize, text: &str) -> Result<Reply> {
+pub(super) fn diff_page(id: String, path: String, offset: usize, text: &str) -> Result<Reply> {
     if offset > text.len() {
         return Err(invalid("diff cursor exceeds captured text"));
     }
@@ -463,7 +386,6 @@ impl Interval {
                 scratch,
                 stop,
                 self.execution.as_ref(),
-                &|| self.owner.take_oldest_scratch(),
             )
             .await
     }
@@ -505,9 +427,12 @@ impl Interval {
         if evidence.controlled_work != ControlledWorkStatus::Settled {
             record_omission(&mut inner.omissions, OmissionKind::Unsettled, 1);
         }
-        let mut ready = None;
+        let mut rows = BTreeMap::new();
         if let Some((mut scratch, before)) = inner.before.take() {
             for row in &before.omissions {
+                if row.kind == OmissionKind::NonGit && inner.targets.complete_baseline() {
+                    continue;
+                }
                 record_omission(&mut inner.omissions, row.kind, row.count);
             }
             if evidence.begin_completed && before.can_compare() {
@@ -516,19 +441,41 @@ impl Interval {
                     .await
                 {
                     Ok(Some(comparison)) => {
-                        ready = Some(Arc::new(Changes {
-                            scratch,
-                            comparison,
-                            patch: tokio::sync::Mutex::new(None),
-                        }));
+                        if comparison.omitted != 0 {
+                            record_omission(
+                                &mut inner.omissions,
+                                OmissionKind::Limit,
+                                comparison.omitted,
+                            );
+                        }
+                        for (file, patch) in comparison.files.into_iter().zip(comparison.patches) {
+                            rows.insert(file.path.clone(), (file, patch));
+                        }
                     }
                     Ok(None) => {}
                     Err(reason) => record_omission(&mut inner.omissions, reason, 1),
                 }
             }
         }
-        let (session, turn) = {
+        std::mem::take(&mut inner.targets)
+            .finish(
+                &self.owner.git,
+                self.execution.as_ref(),
+                &self.workspace,
+                &mut rows,
+                &mut inner.omissions,
+                stop,
+            )
+            .await;
+        let ready = Changes::pack(rows, &mut inner.omissions);
+        let (summary, bundle) = {
             let mut state = self.owner.state.lock().expect("review publication");
+            if state.finished.len() == 32
+                && let Some(oldest) = state.finished.pop_front()
+            {
+                state.entries.remove(&oldest);
+            }
+            state.finished.push_back(self.id.clone());
             let entry = state.entries.get_mut(&self.id).expect("admitted review");
             let summary = &mut entry.summary;
             summary.finished_ms = Some(now());
@@ -539,31 +486,30 @@ impl Interval {
                 Phase::Partial
             };
             entry.status = EntryStatus::Finished;
-            let Some(changes) = ready else {
-                if state.summary_only.len() == 32
-                    && let Some(oldest) = state.summary_only.pop_front()
-                {
-                    state.entries.remove(&oldest);
-                }
-                state.summary_only.push_back(self.id.clone());
+            let Some((changes, bundle)) = ready else {
                 return;
             };
             summary.changed_files =
-                u32::try_from(changes.comparison.files.len()).expect("bounded changed files");
-            summary.added_lines = changes.comparison.added_lines;
-            summary.removed_lines = changes.comparison.removed_lines;
-            entry.runtime = Some(changes);
-            let (ConversationIdentity::Native(session), Some(turn)) =
-                (&summary.scope.conversation, &summary.turn)
-            else {
-                unreachable!("execution intervals belong to a native turn")
-            };
-            (session.clone(), turn.clone())
+                u32::try_from(changes.files.len()).expect("bounded changed files");
+            summary.added_lines = changes.files.iter().map(|file| file.added).sum();
+            summary.removed_lines = changes.files.iter().map(|file| file.removed).sum();
+            entry.runtime = Some(Arc::new(changes));
+            (summary.clone(), bundle)
         };
+        drop(inner);
+        let (ConversationIdentity::Native(session), Some(turn)) =
+            (&summary.scope.conversation, &summary.turn)
+        else {
+            unreachable!("execution intervals belong to a native turn")
+        };
+        let state = rsi_agent_session_protocol::DomainStateValue::new(
+            serde_json::to_value(&summary).expect("review summary is JSON"),
+        )
+        .expect("bounded review summary");
         if let Err(error) = self
             .owner
             .turns
-            .record_workspace_changes(&session, &turn)
+            .record_workspace_changes(session, turn, crate::journal::key(&self.id), state, bundle)
             .await
         {
             eprintln!("Could not record workspace changes for {session}/{turn}: {error}");
@@ -604,6 +550,29 @@ impl ExecutionInterval for Interval {
         {
             entry.status = EntryStatus::Recording;
         }
+    }
+    async fn tool_intents(
+        &self,
+        facts: &[Arc<rsi_agent_session_protocol::SessionFact>],
+        stop: CancellationToken,
+    ) {
+        let mut state = self.state.lock().await;
+        if state.finished {
+            return;
+        }
+        let IntervalState {
+            targets, before, ..
+        } = &mut *state;
+        targets
+            .capture(
+                &self.owner.git,
+                self.execution.as_ref(),
+                &self.workspace,
+                before.as_ref().map(|(_, capture)| capture),
+                facts,
+                &stop,
+            )
+            .await;
     }
     async fn end(&self, evidence: ExecutionObservationEnd, cancellation: CancellationToken) {
         self.retained(Stage::End(evidence), cancellation).await;
@@ -666,7 +635,7 @@ fn latest_uses_source_order_within_the_visible_scope() {
     let reply = State {
         closed: false,
         entries,
-        summary_only: VecDeque::new(),
+        finished: VecDeque::new(),
     }
     .latest(&scope, None);
     rsi_workspace_review_api::validate_reply(&Request::Latest { scope, turn: None }, &reply)

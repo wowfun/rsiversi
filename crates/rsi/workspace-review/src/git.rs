@@ -60,13 +60,7 @@ impl Scratch {
     pub fn path(&self) -> &Path {
         self.directory.as_ref().expect("live scratch").path()
     }
-    async fn reserve(
-        &mut self,
-        quota: &Arc<Semaphore>,
-        bytes: usize,
-        reclaim: &(dyn Fn() -> Option<Scratch> + Sync),
-        stop: &CancellationToken,
-    ) -> Result<()> {
+    fn reserve(&mut self, quota: &Arc<Semaphore>, bytes: usize) -> Result<()> {
         // Git loose-object overhead, index/tree names and compression expansion are
         // charged conservatively, before feeding any original bytes to Git.
         let charged = self
@@ -77,21 +71,10 @@ impl Scratch {
             return Err(OmissionKind::Capacity);
         }
         let count = u32::try_from(bytes).expect("bounded interval reservation");
-        let permit = loop {
-            if let Ok(permit) = quota.clone().try_acquire_many_owned(count) {
-                break permit;
-            }
-            if stop.is_cancelled() {
-                return Err(OmissionKind::Deadline);
-            }
-            let mut expired = reclaim().ok_or(OmissionKind::Capacity)?;
-            if let Some(deletion) = expired.remove_directory() {
-                tokio::select! {
-                    () = stop.cancelled() => return Err(OmissionKind::Deadline),
-                    result = deletion => result.map_err(|_| OmissionKind::Unreadable)?,
-                }
-            }
-        };
+        let permit = quota
+            .clone()
+            .try_acquire_many_owned(count)
+            .map_err(|_| OmissionKind::Capacity)?;
         if let Some(existing) = &mut self.permit {
             existing.merge(permit);
         } else {
@@ -124,6 +107,9 @@ pub(super) fn record_omission(rows: &mut Vec<Omission>, kind: OmissionKind, coun
 }
 
 impl Capture {
+    pub(super) fn tracks(&self, path: &str) -> bool {
+        self.files.contains_key(path) || self.excluded.contains(path)
+    }
     pub(super) fn can_compare(&self) -> bool {
         self.listed_complete || !self.files.is_empty()
     }
@@ -194,6 +180,40 @@ impl Drop for Terminate {
     }
 }
 impl Git {
+    pub(super) async fn reader(
+        &self,
+        workspace: &Path,
+        execution: Option<&ExecutionLease>,
+    ) -> Option<Arc<dyn Files>> {
+        let request = WorkspaceReadRequest {
+            mode: SandboxMode::ReadOnly,
+            cwd: workspace.to_owned(),
+            workspace: workspace.to_owned(),
+        };
+        match execution {
+            Some(execution) => execution
+                .workspace_read(request)
+                .await
+                .and_then(|_| execution.files())
+                .ok(),
+            None => self
+                .sandbox
+                .workspace_read(request)
+                .await
+                .ok()
+                .map(|_| self.files.clone()),
+        }
+    }
+    pub(super) fn binding(workspace: &Path) -> FilesBinding {
+        FilesBinding::new(
+            FilesCaller::default(),
+            "workspace-review",
+            "1",
+            workspace.to_owned(),
+        )
+        .expect("trusted canonical workspace")
+    }
+
     async fn run(
         &self,
         cwd: &Path,
@@ -339,16 +359,9 @@ impl Git {
             permit: None,
         }
     }
-    pub async fn initialize(
-        &self,
-        base: &Path,
-        stop: &CancellationToken,
-        reclaim: &(dyn Fn() -> Option<Scratch> + Sync),
-    ) -> Result<Scratch> {
+    pub async fn initialize(&self, base: &Path, stop: &CancellationToken) -> Result<Scratch> {
         let mut scratch = self.scratch();
-        scratch
-            .reserve(&self.quota, 4 * 1024 * 1024, reclaim, stop)
-            .await?;
+        scratch.reserve(&self.quota, 4 * 1024 * 1024)?;
         scratch.directory = Some(
             crate::scratch_root::interval_directory(base).map_err(|_| OmissionKind::Capacity)?,
         );
@@ -374,7 +387,6 @@ impl Git {
         scratch: &mut Scratch,
         stop: &CancellationToken,
         execution: Option<&ExecutionLease>,
-        reclaim: &(dyn Fn() -> Option<Scratch> + Sync),
     ) -> Result<Capture> {
         let mut capture = Capture::default();
         let listing = match self.source_listing(workspace, execution, stop).await {
@@ -410,39 +422,16 @@ impl Git {
         if names.is_empty() {
             return Ok(capture);
         }
-        let request = WorkspaceReadRequest {
-            mode: SandboxMode::ReadOnly,
-            cwd: workspace.to_owned(),
-            workspace: workspace.to_owned(),
-        };
-        let files = match execution {
-            Some(execution) => execution
-                .workspace_read(request)
-                .await
-                .and_then(|_| execution.files())
-                .ok(),
-            None => self
-                .sandbox
-                .workspace_read(request)
-                .await
-                .ok()
-                .map(|_| self.files.clone()),
-        };
+        let files = self.reader(workspace, execution).await;
         let Some(files) = files else {
             capture.omit(OmissionKind::Unreadable);
             capture.listed_complete = false;
             return Ok(capture);
         };
         if scratch.directory.is_none() {
-            *scratch = self.initialize(base, stop, reclaim).await?;
+            *scratch = self.initialize(base, stop).await?;
         }
-        let binding = FilesBinding::new(
-            FilesCaller::default(),
-            "workspace-review",
-            "1",
-            workspace.to_owned(),
-        )
-        .expect("trusted canonical workspace");
+        let binding = Self::binding(workspace);
         let mut bytes = 0;
         let mut batch = ImportBatch::default();
         for path in names {
@@ -477,14 +466,8 @@ impl Git {
                 capture.exclude(path, OmissionKind::Binary);
                 continue;
             }
-            if let Err(reason) = scratch
-                .reserve(
-                    &self.quota,
-                    file.bytes.len() * 2 + 4096 + path.len() * 128,
-                    reclaim,
-                    stop,
-                )
-                .await
+            if let Err(reason) =
+                scratch.reserve(&self.quota, file.bytes.len() * 2 + 4096 + path.len() * 128)
             {
                 capture.exclude(path, reason);
                 continue;
@@ -607,67 +590,46 @@ impl Git {
         }
         let old = self.tree(scratch, old, stop).await?;
         let new = self.tree(scratch, new, stop).await?;
-        let bytes = self
-            .run(
-                scratch.path(),
-                Some(scratch.path()),
-                &[
-                    "diff-tree",
-                    "--no-commit-id",
-                    "--numstat",
-                    "-z",
-                    "-r",
-                    "-M",
-                    "--no-ext-diff",
-                    "--no-textconv",
-                    &old,
-                    &new,
-                ],
-                vec![],
-                stop,
-            )
-            .await?;
-        numstat(old, new, &bytes)
-    }
-    pub async fn diff(
-        &self,
-        scratch: &Scratch,
-        comparison: &Comparison,
-        file: &FileChange,
-        stop: &CancellationToken,
-    ) -> Result<String> {
-        let mut args = vec![
+        let args = [
             "diff-tree",
             "--no-commit-id",
+            "--numstat",
             "-p",
+            "--no-color",
+            "-z",
             "-r",
             "-M",
-            "--no-color",
             "--no-ext-diff",
             "--no-textconv",
-            &comparison.before,
-            &comparison.after,
-            "--",
-            &file.path,
+            &old,
+            &new,
         ];
-        if let Some(previous) = &file.previous_path {
-            args.push(previous);
-        }
-        String::from_utf8(
-            self.run(scratch.path(), Some(scratch.path()), &args, vec![], stop)
-                .await?,
-        )
-        .map_err(|_| OmissionKind::Binary)
+        let bytes = match self
+            .run(scratch.path(), Some(scratch.path()), &args, vec![], stop)
+            .await
+        {
+            Err(OmissionKind::Limit) => {
+                let threshold = format!(
+                    "core.bigFileThreshold={}",
+                    rsi_agent_session_protocol::MAXIMUM_REVIEW_BYTES - 1
+                );
+                let mut bounded = vec!["-c", &threshold];
+                bounded.extend_from_slice(&args);
+                self.run(scratch.path(), Some(scratch.path()), &bounded, vec![], stop)
+                    .await?
+            }
+            other => other?,
+        };
+        comparison(&bytes)
     }
 }
 #[derive(Debug)]
 pub(super) struct Comparison {
-    pub before: String,
-    pub after: String,
     pub files: Vec<FileChange>,
-    pub added_lines: u64,
-    pub removed_lines: u64,
+    pub patches: Vec<String>,
+    pub omitted: u32,
 }
+
 fn object_id(bytes: &[u8]) -> Result<String> {
     let value = std::str::from_utf8(bytes)
         .map_err(|_| OmissionKind::Git)?
@@ -681,27 +643,33 @@ fn object_id(bytes: &[u8]) -> Result<String> {
     }
     Ok(value.into())
 }
-fn numstat(before: String, after: String, bytes: &[u8]) -> Result<Option<Comparison>> {
-    let mut added_lines = 0u64;
-    let mut removed_lines = 0u64;
-    let mut parts = bytes.split(|b| *b == 0);
+fn comparison(bytes: &[u8]) -> Result<Option<Comparison>> {
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    let separator = bytes
+        .windows(2)
+        .position(|pair| pair == [0, 0])
+        .ok_or(OmissionKind::Git)?;
+    let mut parts = bytes[..separator].split(|b| *b == 0);
     let mut files = Vec::new();
+    let mut omitted = 0;
+    let mut patches = Vec::new();
+    // With -z --numstat -p, the empty field separates ordered statistics from patches.
+    let text = std::str::from_utf8(&bytes[separator + 2..]).map_err(|_| OmissionKind::Binary)?;
+    let mut ends = text
+        .match_indices("\ndiff --git ")
+        .map(|(at, _)| at + 1)
+        .chain([text.len()]);
+    let mut start = 0;
     while let Some(line) = parts.next() {
         if line.is_empty() {
             continue;
         }
         let value = std::str::from_utf8(line).map_err(|_| OmissionKind::Git)?;
         let mut fields = value.splitn(3, '\t');
-        let added = fields
-            .next()
-            .ok_or(OmissionKind::Git)?
-            .parse()
-            .map_err(|_| OmissionKind::Binary)?;
-        let removed = fields
-            .next()
-            .ok_or(OmissionKind::Git)?
-            .parse()
-            .map_err(|_| OmissionKind::Binary)?;
+        let added = fields.next().ok_or(OmissionKind::Git)?;
+        let removed = fields.next().ok_or(OmissionKind::Git)?;
         let name = fields.next().ok_or(OmissionKind::Git)?;
         let (path, previous_path) = if name.is_empty() {
             let old = std::str::from_utf8(parts.next().ok_or(OmissionKind::Git)?)
@@ -712,30 +680,30 @@ fn numstat(before: String, after: String, bytes: &[u8]) -> Result<Option<Compari
         } else {
             (name.to_owned(), None)
         };
+        let end = ends.next().ok_or(OmissionKind::Git)?;
+        let patch = &text[start..end];
+        start = end;
+        if added == "-" && removed == "-" {
+            omitted += 1;
+            continue;
+        }
         let file = FileChange {
             path,
             previous_path,
-            added,
-            removed,
+            added: added.parse().map_err(|_| OmissionKind::Git)?,
+            removed: removed.parse().map_err(|_| OmissionKind::Git)?,
         };
         file.validate().map_err(|_| OmissionKind::Git)?;
-        if files.len() >= 20_000 {
-            return Err(OmissionKind::Limit);
-        }
-        added_lines = added_lines.saturating_add(file.added);
-        removed_lines = removed_lines.saturating_add(file.removed);
         files.push(file);
+        patches.push(patch.to_owned());
     }
-    if files.is_empty() {
-        return Ok(None);
+    if ends.next().is_some() {
+        return Err(OmissionKind::Git);
     }
-    files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
     Ok(Some(Comparison {
-        before,
-        after,
         files,
-        added_lines,
-        removed_lines,
+        patches,
+        omitted,
     }))
 }
 
@@ -979,6 +947,7 @@ mod windows_tests {
             &self,
             request: ProcessRequest,
             _environment: Vec<(OsString, OsString)>,
+            _: Vec<std::path::PathBuf>,
         ) -> rsi_process::Result<BackendPlan> {
             assert_eq!(request.mode, SandboxMode::ReadOnly);
             assert_eq!(request.stdio, ProcessStdio::Pipes);
@@ -1048,16 +1017,14 @@ mod windows_tests {
         ) -> rsi_sandbox::Result<WorkspaceReadScope> {
             WorkspaceReadScope::new(request, SandboxGeneration::default())
         }
-        async fn confine(
-            &self,
-            request: ProcessRequest,
-        ) -> rsi_sandbox::Result<ConfinedProcess> {
+        async fn confine(&self, request: ProcessRequest) -> rsi_sandbox::Result<ConfinedProcess> {
             Ok(ConfinedProcess {
                 program: request.program,
                 arguments: request.arguments.into_iter().map(Into::into).collect(),
                 cwd: request.cwd,
                 stdio: request.stdio,
                 stamp: EnforcementStamp {
+                    extra_workspaces: vec![],
                     requested: request.mode,
                     backend: SandboxBackend::Unconfined,
                     filesystem: SandboxFileSystem::Unconfined,
@@ -1278,7 +1245,9 @@ mod windows_tests {
             tasks: tasks.clone(),
         };
         let scratch_base = strip_windows_verbatim_prefix(
-            std::fs::canonicalize(temporary.path()).unwrap().join("scratch"),
+            std::fs::canonicalize(temporary.path())
+                .unwrap()
+                .join("scratch"),
         );
         let root = crate::scratch_root::Root::open(scratch_base).await.unwrap();
         let stop = CancellationToken::new();
@@ -1286,7 +1255,7 @@ mod windows_tests {
 
         std::fs::write(workspace.join("max.txt"), vec![b'x'; FILE_BYTES]).unwrap();
         let before = git
-            .capture(&workspace, &root.path, &mut scratch, &stop, None, &|| None)
+            .capture(&workspace, &root.path, &mut scratch, &stop, None)
             .await
             .unwrap();
         assert!(
@@ -1301,7 +1270,7 @@ mod windows_tests {
         std::fs::write(workspace.join("hello.txt"), "after\n").unwrap();
         std::fs::write(workspace.join("added.txt"), "brand new\n").unwrap();
         let after = git
-            .capture(&workspace, &root.path, &mut scratch, &stop, None, &|| None)
+            .capture(&workspace, &root.path, &mut scratch, &stop, None)
             .await
             .unwrap();
         assert!(
@@ -1320,10 +1289,10 @@ mod windows_tests {
         let hello = comparison
             .files
             .iter()
-            .find(|item| item.path == "hello.txt")
+            .position(|item| item.path == "hello.txt")
             .expect("hello.txt change");
         assert!(comparison.files.iter().any(|item| item.path == "added.txt"));
-        let patch = git.diff(&scratch, &comparison, hello, &stop).await.unwrap();
+        let patch = &comparison.patches[hello];
         assert!(patch.contains("-before"), "unexpected patch:\n{patch}");
         assert!(patch.contains("+after"), "unexpected patch:\n{patch}");
 
@@ -1346,12 +1315,7 @@ mod windows_tests {
             .unwrap()
             .expect("compare remote filename");
         assert_eq!(foreign.files[0].path, name);
-        assert!(
-            git.diff(&scratch, &foreign, &foreign.files[0], &stop)
-                .await
-                .unwrap()
-                .contains("+before")
-        );
+        assert!(foreign.patches[0].contains("+before"));
         drop((comparison, before, after, scratch, git));
         tasks.close();
         tasks.wait().await;

@@ -6,6 +6,15 @@
 
 #[cfg(target_os = "linux")]
 mod patch_engine;
+mod unified;
+pub use unified::unified_diff;
+
+/// Inspect the bounded parser's source and move paths without opening the filesystem.
+/// An invalid patch has no candidates for review.
+#[cfg(target_os = "linux")]
+pub fn review_paths(patch: &str) -> Vec<String> {
+    patch_engine::review_paths(patch).unwrap_or_default()
+}
 
 /// Bounded parser-only entry for isolated fuzzing; never mutates files.
 #[cfg(all(target_os = "linux", feature = "test-support"))]

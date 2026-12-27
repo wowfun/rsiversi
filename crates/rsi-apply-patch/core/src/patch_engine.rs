@@ -15,6 +15,27 @@ mod preflight;
 use parser::{ParsedOperation, parse_patch};
 use preflight::preflight;
 
+pub(super) fn review_paths(patch: &str) -> Option<Vec<String>> {
+    validate_patch_text(patch).ok()?;
+    let mut paths = Vec::new();
+    for op in parse_patch(patch).ok()? {
+        match op {
+            ParsedOperation::Add { path, .. } | ParsedOperation::Delete { path } => {
+                paths.push(path.text)
+            }
+            ParsedOperation::Update {
+                path, move_path, ..
+            } => {
+                paths.push(path.text);
+                if let Some(destination) = move_path {
+                    paths.push(destination.text);
+                }
+            }
+        }
+    }
+    Some(paths)
+}
+
 #[cfg(feature = "test-support")]
 pub(crate) fn exercise_parser(document: &str) -> Result<(), String> {
     validate_patch_text(document)
