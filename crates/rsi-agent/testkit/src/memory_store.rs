@@ -9,10 +9,10 @@ use super::{
     StoreAgentSessionStatus, StoreAgentSubtreeSnapshot, StoreBackwardFactPage, StoreControlPage,
     StoreError, StoreFactPage, StoreFactTurnRole, StoreForkBoundary, StoreOpenTurn,
     StoreOpenTurnPage, StoreReadyMessage, StoreReadyMessageCursor, StoreReadyMessagePage,
-    StoreReadyRootPage, StoreRecentSession, StoreRecentSessionCursor, StoreRecentSessionPage,
-    StoreSessionPage, StoreSessionWatermarks, StoreTurnBoundary, StoreTurnFactPage,
-    StoreWaitingActivationPage, StoredContextCheckpoint, TurnId, WriteContextCheckpoint,
-    async_trait, validate_message_claim_fact, validate_read_limit, validate_session_read_limit,
+    StoreRecentSession, StoreRecentSessionCursor, StoreRecentSessionPage, StoreSessionPage,
+    StoreSessionWatermarks, StoreTurnBoundary, StoreTurnFactPage, StoredContextCheckpoint, TurnId,
+    WriteContextCheckpoint, async_trait, validate_message_claim_fact, validate_read_limit,
+    validate_session_read_limit,
 };
 use rsi_agent_session_protocol::AgentMessageSource;
 use rsi_agent_session_protocol::SessionFactBody;
@@ -1507,22 +1507,14 @@ impl SessionStore for MemoryStore {
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut sessions = state
+        let sessions = state
             .sessions
             .keys()
             .filter(|session| after.is_none_or(|after| *session > after))
             .take(limit + 1)
             .cloned()
             .collect::<Vec<_>>();
-        let has_more = sessions.len() > limit;
-        sessions.truncate(limit);
-        let page = StoreSessionPage {
-            after: after.cloned(),
-            sessions,
-            has_more,
-        };
-        page.validate()?;
-        Ok(page)
+        Ok(StoreSessionPage::from_lookahead(sessions, limit))
     }
 
     async fn list_recent_sessions(
@@ -1601,7 +1593,7 @@ impl SessionStore for MemoryStore {
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut sessions = state
+        let sessions = state
             .sessions
             .iter()
             .filter(|(session_id, session)| {
@@ -1614,15 +1606,7 @@ impl SessionStore for MemoryStore {
             .map(|(session_id, _)| session_id.clone())
             .take(limit + 1)
             .collect::<Vec<_>>();
-        let has_more = sessions.len() > limit;
-        sessions.truncate(limit);
-        let page = StoreSessionPage {
-            after: after.cloned(),
-            sessions,
-            has_more,
-        };
-        page.validate()?;
-        Ok(page)
+        Ok(StoreSessionPage::from_lookahead(sessions, limit))
     }
 
     async fn list_ready_messages(
@@ -1944,13 +1928,7 @@ impl SessionStore for MemoryStore {
             .collect::<Vec<_>>();
         let has_more = children.len() > limit;
         children.truncate(limit);
-        let page = StoreAgentChildPage {
-            after: after.cloned(),
-            children,
-            has_more,
-        };
-        page.validate()?;
-        Ok(page)
+        Ok(StoreAgentChildPage { children, has_more })
     }
 
     async fn read_agent_subtree_snapshot(
@@ -1971,32 +1949,30 @@ impl SessionStore for MemoryStore {
         &self,
         after: Option<&SessionId>,
         limit: usize,
-    ) -> Result<StoreReadyRootPage> {
+    ) -> Result<StoreSessionPage> {
         validate_session_read_limit(limit)?;
         let state = self
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut roots = state
-            .ready_messages
-            .keys()
-            .filter(|(_, _, id, _)| !state.sessions[id].inbox_paused)
-            .map(|(root, _, _, _)| root)
-            .filter(|root| after.is_none_or(|after| *root > after))
-            .cloned()
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .take(limit + 1)
-            .collect::<Vec<_>>();
-        let has_more = roots.len() > limit;
-        roots.truncate(limit);
-        let page = StoreReadyRootPage {
-            after: after.cloned(),
-            roots,
+        let mut roots = Vec::new();
+        let mut has_more = false;
+        for (root, _, id, _) in state.ready_messages.keys() {
+            if roots.last().or(after).is_some_and(|cursor| root <= cursor)
+                || state.sessions[id].inbox_paused
+            {
+                continue;
+            }
+            if roots.len() == limit {
+                has_more = true;
+                break;
+            }
+            roots.push(root.clone());
+        }
+        Ok(StoreSessionPage {
+            sessions: roots,
             has_more,
-        };
-        page.validate()?;
-        Ok(page)
+        })
     }
 
     async fn active_activation(
@@ -2025,13 +2001,13 @@ impl SessionStore for MemoryStore {
         &self,
         after: Option<&SessionId>,
         limit: usize,
-    ) -> Result<StoreWaitingActivationPage> {
+    ) -> Result<StoreSessionPage> {
         validate_session_read_limit(limit)?;
         let state = self
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut sessions = state
+        let sessions = state
             .active_activations
             .iter()
             .filter(|(session_id, activation)| {
@@ -2041,15 +2017,7 @@ impl SessionStore for MemoryStore {
             .map(|(session_id, _)| session_id.clone())
             .take(limit + 1)
             .collect::<Vec<_>>();
-        let has_more = sessions.len() > limit;
-        sessions.truncate(limit);
-        let page = StoreWaitingActivationPage {
-            after: after.cloned(),
-            sessions,
-            has_more,
-        };
-        page.validate()?;
-        Ok(page)
+        Ok(StoreSessionPage::from_lookahead(sessions, limit))
     }
 
     async fn checkpoint_target(

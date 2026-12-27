@@ -9,20 +9,19 @@ impl AgentKernel {
                 .store
                 .list_waiting_activations(after.as_ref(), MAXIMUM_SESSIONS_PER_READ)
                 .await?;
-            page.validate()?;
-            let has_more = page.has_more;
-            let next = page.sessions.last().cloned();
+            rsi_counters::observe!(
+                Verification,
+                page.validate(after.as_ref(), MAXIMUM_SESSIONS_PER_READ)
+            )?;
+            after = page.sessions.last().filter(|_| page.has_more).cloned();
             for session_id in page.sessions {
                 self.settle_waiting_ancestors(session_id)
                     .await
                     .map_err(kernel_turn_error)?;
             }
-            if !has_more {
+            if after.is_none() {
                 return Ok(());
             }
-            after = Some(next.ok_or_else(|| {
-                KernelError::Invariant("waiting-activation enumeration made no progress".into())
-            })?);
         }
     }
 
@@ -624,6 +623,7 @@ impl AgentKernel {
 
 impl AgentKernel {
     pub(super) async fn settlement_loop(self) {
+        const PAGE_SIZE: usize = 16;
         let mut cursor = None;
         let mut scan_failed = false;
         let mut next = Instant::now() + WAITING_SETTLEMENT_FALLBACK_INTERVAL;
@@ -640,10 +640,13 @@ impl AgentKernel {
             let page = self
                 .inner
                 .store
-                .list_waiting_activations(cursor.as_ref(), 16)
+                .list_waiting_activations(cursor.as_ref(), PAGE_SIZE)
                 .await
                 .and_then(|page| {
-                    page.validate()?;
+                    rsi_counters::observe!(
+                        Verification,
+                        page.validate(cursor.as_ref(), PAGE_SIZE)
+                    )?;
                     Ok(page)
                 });
             let page = match page {
@@ -691,9 +694,9 @@ impl AgentKernel {
                         self.record_settlement_error(Some(session_id.clone()), &error.to_string());
                     }
                 }
-                cursor = Some(session_id.clone());
             }
             if page.has_more {
+                cursor = page.sessions.last().cloned();
                 next = Instant::now();
                 tokio::task::yield_now().await;
             } else {

@@ -1220,7 +1220,7 @@ async fn held_command_context_enters_an_automatic_turn_without_waking_or_authori
                 .list_ready_roots(None, 1)
                 .await
                 .unwrap()
-                .roots
+                .sessions
                 .is_empty()
         );
         let lease = arm(&fixture).await;

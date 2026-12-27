@@ -1000,15 +1000,16 @@ impl ScheduleService {
     }
 
     async fn restore(&self) -> Result<(), String> {
+        const PAGE_SIZE: usize = 64;
         let mut after = None;
         loop {
             let page = self
                 .inner
                 .store
-                .list_edited_domain_sessions(SCHEDULE_DOMAIN, after.as_ref(), 64)
+                .list_edited_domain_sessions(SCHEDULE_DOMAIN, after.as_ref(), PAGE_SIZE)
                 .await
                 .map_err(display)?;
-            page.validate().map_err(display)?;
+            page.validate(after.as_ref(), PAGE_SIZE).map_err(display)?;
             for session in page.sessions {
                 let selected =
                     retry_contention(|| self.inner.turns.domain_state(&session, SCHEDULE_DOMAIN))

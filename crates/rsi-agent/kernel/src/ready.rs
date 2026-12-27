@@ -37,44 +37,132 @@ pub(super) struct ReadySchedulerState {
     pub(super) health: rsi_agent_turn_protocol::ReadySchedulerHealth,
     error: Option<TurnError>,
     page: VecDeque<SessionId>,
-    fetching: Option<u64>,
+    fetching: bool,
     retry_after: Option<Instant>,
-    generation: u64,
     rescan_requested: bool,
-    preparing: BTreeMap<SessionId, u64>,
+    preparing: BTreeSet<SessionId>,
+}
+
+impl ReadySchedulerState {
+    fn record_failure(&mut self, error: &TurnError) {
+        self.health.failures = self.health.failures.saturating_add(1);
+        self.health.last_error = Some(bounded_diagnostic(&error.to_string()));
+    }
+}
+
+enum ReadySlot {
+    Page(Option<SessionId>),
+    Root(SessionId),
 }
 
 struct ReadyReservation {
-    inner: Weak<KernelInner>,
-    root: Option<SessionId>,
-    generation: u64,
+    kernel: AgentKernel,
+    slot: Option<ReadySlot>,
 }
 
-impl Drop for ReadyReservation {
-    fn drop(&mut self) {
-        let Some(inner) = self.inner.upgrade() else {
+impl ReadyReservation {
+    async fn run(mut self, cancellation: CancellationToken) {
+        if cancellation.is_cancelled() {
+            return;
+        }
+        match self.slot.as_ref().expect("new reservation owns its slot") {
+            ReadySlot::Root(root) => {
+                let result = self.kernel.activate_ready_root(root, &cancellation).await;
+                self.release(|scheduler| match result {
+                    Ok(activated) => {
+                        scheduler.rescan_requested |= !activated && cancellation.is_cancelled();
+                        activated
+                    }
+                    Err(error) => {
+                        scheduler.record_failure(&error);
+                        if matches!(error, TurnError::Invariant(_)) {
+                            scheduler.error = Some(error);
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                });
+            }
+            ReadySlot::Page(cursor) => {
+                // The scheduler owns admitted Store I/O even if its first waiter leaves.
+                let result = self
+                    .kernel
+                    .inner
+                    .store
+                    .list_ready_roots(cursor.as_ref(), MAXIMUM_ACTIVE_SESSIONS)
+                    .await
+                    .and_then(|page| {
+                        rsi_counters::observe!(
+                            Verification,
+                            page.validate(cursor.as_ref(), MAXIMUM_ACTIVE_SESSIONS)
+                        )?;
+                        Ok(page)
+                    });
+                self.release(|scheduler| match result {
+                    Ok(page) => {
+                        scheduler.retry_after = None;
+                        scheduler.cursor = if page.has_more {
+                            page.sessions.last().cloned()
+                        } else {
+                            None
+                        };
+                        scheduler.page = page.sessions.into();
+                        false
+                    }
+                    Err(error) => {
+                        scheduler.retry_after =
+                            Some(Instant::now() + READY_SCHEDULER_FALLBACK_INTERVAL);
+                        let transient = matches!(error, StoreError::Io(_));
+                        let error = turn_store_error(error);
+                        scheduler.record_failure(&error);
+                        if transient {
+                            false
+                        } else {
+                            scheduler.error = Some(error);
+                            true
+                        }
+                    }
+                });
+            }
+        }
+    }
+
+    fn release(&mut self, publish: impl FnOnce(&mut ReadySchedulerState) -> bool) {
+        let Some(slot) = self.slot.take() else {
             return;
         };
+        let inner = &self.kernel.inner;
         let mut scheduler = inner
             .ready_activation
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(root) = &self.root {
-            if scheduler.preparing.get(root) == Some(&self.generation) {
-                scheduler.preparing.remove(root);
+        match slot {
+            ReadySlot::Root(root) => {
+                scheduler.preparing.remove(&root);
             }
-        } else if scheduler.fetching == Some(self.generation) {
-            scheduler.fetching = None;
+            ReadySlot::Page(_) => scheduler.fetching = false,
         }
-        if !scheduler.page.is_empty()
+        let wake = publish(&mut scheduler)
+            || !scheduler.page.is_empty()
             || scheduler.rescan_requested
             || (scheduler.cursor.is_some()
                 && scheduler
                     .retry_after
-                    .is_none_or(|deadline| Instant::now() >= deadline))
-        {
+                    .is_none_or(|deadline| Instant::now() >= deadline));
+        drop(scheduler);
+        if wake {
             inner.claim_changed.notify_waiters();
         }
+    }
+}
+
+impl Drop for ReadyReservation {
+    fn drop(&mut self) {
+        self.release(|scheduler| {
+            scheduler.rescan_requested = true;
+            true
+        });
     }
 }
 
@@ -91,21 +179,19 @@ impl AgentKernel {
     }
 
     pub(super) fn record_ready_failure(&self, error: &TurnError) {
-        let mut scheduler = self
-            .inner
+        self.inner
             .ready_activation
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        scheduler.health.failures = scheduler.health.failures.saturating_add(1);
-        scheduler.health.last_error = Some(bounded_diagnostic(&error.to_string()));
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .record_failure(error);
     }
 
+    /// Caller holds the accepting Kernel state through task registration.
     pub(super) fn activate_one_ready_message(
         &self,
         cancellation: &CancellationToken,
     ) -> TurnResult<()> {
-        let state = lock_state(&self.inner);
-        if !state.accepting || cancellation.is_cancelled() {
+        if cancellation.is_cancelled() {
             return Ok(());
         }
         let mut scheduler = self
@@ -116,62 +202,16 @@ impl AgentKernel {
         if let Some(error) = scheduler.error.take() {
             return Err(error);
         }
-        while scheduler.preparing.len() < 4 {
+        while rsi_counters::observe!(Budgets, scheduler.preparing.len() < 4) {
             let Some(root) = scheduler.page.pop_front() else {
                 break;
             };
-            if scheduler.preparing.contains_key(&root) {
-                continue;
+            if scheduler.preparing.insert(root.clone()) {
+                self.spawn_ready(ReadySlot::Root(root), cancellation);
             }
-            scheduler.generation = scheduler
-                .generation
-                .checked_add(1)
-                .ok_or_else(|| TurnError::Invariant("ready generation exhausted".into()))?;
-            let generation = scheduler.generation;
-            scheduler.preparing.insert(root.clone(), generation);
-            let reservation = ReadyReservation {
-                inner: Arc::downgrade(&self.inner),
-                root: Some(root.clone()),
-                generation,
-            };
-            let kernel = self.clone();
-            let cancellation = cancellation.clone();
-            self.inner.tasks.spawn(async move {
-                let _reservation = reservation;
-                if cancellation.is_cancelled() {
-                    return;
-                }
-                let result = kernel.activate_ready_root(&root, &cancellation).await;
-                if let Err(error) = &result {
-                    kernel.record_ready_failure(error);
-                }
-                match result {
-                    Ok(true) => kernel.inner.claim_changed.notify_waiters(),
-                    Err(error @ TurnError::Invariant(_)) => {
-                        kernel
-                            .inner
-                            .ready_activation
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .error = Some(error);
-                        kernel.inner.claim_changed.notify_waiters();
-                    }
-                    Ok(false) | Err(_) => {}
-                }
-            });
         }
-        self.spawn_ready_page(&mut scheduler, cancellation)?;
-
-        Ok(())
-    }
-
-    fn spawn_ready_page(
-        &self,
-        scheduler: &mut ReadySchedulerState,
-        cancellation: &CancellationToken,
-    ) -> TurnResult<()> {
         if scheduler.page.is_empty()
-            && scheduler.fetching.is_none()
+            && !scheduler.fetching
             && scheduler
                 .retry_after
                 .is_none_or(|deadline| Instant::now() >= deadline)
@@ -179,67 +219,21 @@ impl AgentKernel {
                 || scheduler.cursor.is_some()
                 || scheduler.rescan_requested)
         {
-            scheduler.generation = scheduler
-                .generation
-                .checked_add(1)
-                .ok_or_else(|| TurnError::Invariant("ready generation exhausted".into()))?;
-            let generation = scheduler.generation;
-            let cursor = scheduler.cursor.clone();
             scheduler.rescan_requested = false;
-            scheduler.fetching = Some(generation);
-            let reservation = ReadyReservation {
-                inner: Arc::downgrade(&self.inner),
-                root: None,
-                generation,
-            };
-            let kernel = self.clone();
-            let cancellation = cancellation.clone();
-            self.inner.tasks.spawn(async move {
-                let _reservation = reservation;
-                let result = tokio::select! {
-                    biased;
-                    () = cancellation.cancelled() => return,
-                    result = kernel.read_ready_roots(cursor.as_ref()) => result,
-                };
-                if !matches!(&result, Ok(Some(_))) {
-                    kernel
-                        .inner
-                        .ready_activation
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .retry_after = Some(Instant::now() + Duration::from_secs(5));
-                }
-                if let Err(error) = result {
-                    kernel.record_ready_failure(&error);
-                    kernel
-                        .inner
-                        .ready_activation
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .error = Some(error);
-                    kernel.inner.claim_changed.notify_waiters();
-                } else if let Ok(Some(page)) = result {
-                    let mut scheduler = kernel
-                        .inner
-                        .ready_activation
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if scheduler.fetching == Some(generation) {
-                        scheduler.retry_after = None;
-                        scheduler.cursor = if page.has_more {
-                            page.roots.last().cloned()
-                        } else {
-                            None
-                        };
-                        scheduler.page = page.roots.into();
-                        if !scheduler.page.is_empty() {
-                            kernel.inner.claim_changed.notify_waiters();
-                        }
-                    }
-                }
-            });
+            scheduler.fetching = true;
+            self.spawn_ready(ReadySlot::Page(scheduler.cursor.clone()), cancellation);
         }
         Ok(())
+    }
+
+    fn spawn_ready(&self, slot: ReadySlot, cancellation: &CancellationToken) {
+        let reservation = ReadyReservation {
+            kernel: self.clone(),
+            slot: Some(slot),
+        };
+        self.inner
+            .tasks
+            .spawn(reservation.run(cancellation.clone()));
     }
 
     pub(super) fn reserve_tree_lane(&self, root: &SessionId) -> Option<Arc<TreeClaimLane>> {

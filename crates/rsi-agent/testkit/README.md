@@ -16,6 +16,8 @@ releasing the lock. Activity and recency indexes change only after acceptance.
 Unrelated sessions, read diagnostics and CAS allocations stay in place.
 Each session owns its mailbox, queue slots and ready positions. Cross-session
 reads use the ordered ready index and the direct children of each parent.
+Ready-root selection skips adjacent duplicates in index order and stops at
+the first visible root beyond the page.
 The child header owns its path and task name.
 
 The reusable mechanical conformance harness runs unchanged against Memory and

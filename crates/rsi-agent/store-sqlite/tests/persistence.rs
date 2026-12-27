@@ -441,6 +441,8 @@ async fn idle_plugin_child_reopens_in_its_parent_tree_and_rejects_stale_creation
         .unwrap();
     assert_eq!(tree.children.len(), 1);
     assert_eq!(&tree.children[0].session_id, child.session_id());
+    tree.validate(None, 16).unwrap();
+    assert!(tree.validate(Some(child.session_id()), 16).is_err());
     assert!(
         reopened
             .session_summary(parent.session_id())
@@ -805,7 +807,7 @@ async fn retained_writer_corpus() {
             let mut after = None;
             loop {
                 let page = store.list_sessions(after.as_ref(), 64).await.unwrap();
-                page.validate().unwrap();
+                page.validate(after.as_ref(), 64).unwrap();
                 for session in &page.sessions {
                     let _proof = store.prepare_session(session).await.unwrap();
                     let summary = store.session_summary(session).await.unwrap();
@@ -987,7 +989,7 @@ async fn inbox_pause_survives_reopen_and_rejects_projection_tampering() {
             .list_ready_roots(None, 10)
             .await
             .unwrap()
-            .roots
+            .sessions
             .is_empty()
     );
     drop(store);

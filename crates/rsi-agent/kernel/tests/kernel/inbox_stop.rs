@@ -291,7 +291,7 @@ async fn session_stop_atomically_cancels_execution_and_parks_or_clears_pending_i
                     .list_ready_roots(None, 16)
                     .await
                     .unwrap()
-                    .roots
+                    .sessions
                     .is_empty()
             );
             send(&kernel, "after-stop", MessageDelivery::Steer).await;

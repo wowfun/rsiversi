@@ -86,7 +86,7 @@ pub async fn assert_inbox_pause_store_contract(store: &dyn SessionStore, header:
         .unwrap()
         .pending;
     assert_eq!(
-        store.list_ready_roots(None, 10).await.unwrap().roots,
+        store.list_ready_roots(None, 10).await.unwrap().sessions,
         std::slice::from_ref(&id)
     );
     let ready = store
@@ -165,7 +165,7 @@ pub async fn assert_inbox_pause_store_contract(store: &dyn SessionStore, header:
             .list_ready_roots(None, 10)
             .await
             .unwrap()
-            .roots
+            .sessions
             .is_empty()
     );
     assert!(
@@ -245,7 +245,7 @@ pub async fn assert_inbox_pause_store_contract(store: &dyn SessionStore, header:
             .list_ready_roots(None, 10)
             .await
             .unwrap()
-            .roots
+            .sessions
             .is_empty(),
         "Store acceptance alone cannot substitute for Kernel wake policy"
     );

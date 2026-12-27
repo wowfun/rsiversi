@@ -528,8 +528,8 @@ impl TurnExecution for AgentKernel {
                 if !state.accepting {
                     return Ok(None);
                 }
+                self.activate_one_ready_message(&cancellation)?;
             }
-            self.activate_one_ready_message(&cancellation)?;
             tokio::select! {
                 () = claim_changed => {}
                 () = tokio::time::sleep(READY_SCHEDULER_FALLBACK_INTERVAL) => {}

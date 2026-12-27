@@ -19,7 +19,7 @@ use rsi_agent_session_protocol::{
 use rsi_agent_store_protocol::{
     AppendBatch, AppendCommit, CasObjectRef, MailboxRead, SessionStore, StoreActivationPhase,
     StoreError, StoreFactPage, StoreOpenTurnPage, StoreSessionPage, StoreTurnBoundary,
-    StoreTurnFactPage, StoreWaitingActivationPage, StoredContextCheckpoint, WriteContextCheckpoint,
+    StoreTurnFactPage, StoredContextCheckpoint, WriteContextCheckpoint,
 };
 use rsi_agent_testkit::{MemoryStore, MemoryStoreFactory};
 use rsi_agent_turn_protocol::{
@@ -178,6 +178,7 @@ struct FactReadRaceStore {
     corrupt_next_ready_target: AtomicBool,
     fail_ready_roots: AtomicBool,
     fail_later_ready_pages: AtomicBool,
+    repeat_ready_root: AtomicBool,
     later_ready_page_reads: AtomicUsize,
     ready_page_limit: AtomicUsize,
     fail_wait_resumes: AtomicUsize,
@@ -187,6 +188,7 @@ struct FactReadRaceStore {
     fail_wait_park_after_apply: AtomicBool,
     fail_waiting_pages: AtomicBool,
     waiting_page_reads: AtomicUsize,
+    hold_ready_page: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     hold_waiting_page: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     failed_subtree: Mutex<Option<SessionId>>,
     failed_validation: Mutex<Option<SessionId>>,
@@ -274,6 +276,7 @@ impl FactReadRaceStore {
             corrupt_next_ready_target: AtomicBool::new(false),
             fail_ready_roots: AtomicBool::new(false),
             fail_later_ready_pages: AtomicBool::new(false),
+            repeat_ready_root: AtomicBool::new(false),
             later_ready_page_reads: AtomicUsize::new(0),
             ready_page_limit: AtomicUsize::new(usize::MAX),
             fail_wait_resumes: AtomicUsize::new(0),
@@ -283,6 +286,7 @@ impl FactReadRaceStore {
             fail_wait_park_after_apply: AtomicBool::new(false),
             fail_waiting_pages: AtomicBool::new(false),
             waiting_page_reads: AtomicUsize::new(0),
+            hold_ready_page: Mutex::new(None),
             hold_waiting_page: Mutex::new(None),
             failed_subtree: Mutex::new(None),
             failed_validation: Mutex::new(None),
@@ -1213,9 +1217,19 @@ impl SessionStore for FactReadRaceStore {
         &self,
         after: Option<&SessionId>,
         limit: usize,
-    ) -> rsi_agent_store_protocol::Result<rsi_agent_store_protocol::StoreReadyRootPage> {
-        if after.is_some() {
+    ) -> rsi_agent_store_protocol::Result<StoreSessionPage> {
+        let held = self.hold_ready_page.lock().unwrap().take();
+        if let Some(held) = held {
+            held.await.unwrap();
+        }
+        if let Some(previous) = after {
             self.later_ready_page_reads.fetch_add(1, Ordering::AcqRel);
+            if self.repeat_ready_root.load(Ordering::Acquire) {
+                return Ok(StoreSessionPage {
+                    sessions: vec![previous.clone()],
+                    has_more: false,
+                });
+            }
             if self.fail_later_ready_pages.load(Ordering::Acquire) {
                 return Err(StoreError::Io("persistent later ready-page failure".into()));
             }
@@ -1318,7 +1332,7 @@ impl SessionStore for FactReadRaceStore {
         &self,
         after: Option<&SessionId>,
         limit: usize,
-    ) -> rsi_agent_store_protocol::Result<StoreWaitingActivationPage> {
+    ) -> rsi_agent_store_protocol::Result<StoreSessionPage> {
         self.waiting_page_reads.fetch_add(1, Ordering::AcqRel);
         let release = self.hold_waiting_page.lock().unwrap().take();
         if let Some(release) = release {

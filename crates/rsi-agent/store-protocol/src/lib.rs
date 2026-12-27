@@ -702,40 +702,6 @@ pub struct StoreActiveActivation {
     pub completion_reserved_bytes: Option<u64>,
 }
 
-/// One bounded lexical page of sessions waiting for descendant settlement.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct StoreWaitingActivationPage {
-    /// Exclusive session cursor supplied by the caller.
-    pub after: Option<SessionId>,
-    /// Waiting session identities in strict lexical order.
-    pub sessions: Vec<SessionId>,
-    /// Whether another waiting activation exists.
-    pub has_more: bool,
-}
-
-impl StoreWaitingActivationPage {
-    /// Revalidates bounded strict lexical ordering.
-    pub fn validate(&self) -> Result<()> {
-        if self.sessions.len() > MAXIMUM_SESSIONS_PER_READ
-            || (self.sessions.is_empty() && self.has_more)
-        {
-            return Err(StoreError::Corrupt(
-                "waiting-activation page has invalid bounds".into(),
-            ));
-        }
-        let mut previous = self.after.as_ref();
-        for session_id in &self.sessions {
-            if previous.is_some_and(|previous| previous >= session_id) {
-                return Err(StoreError::Corrupt(
-                    "waiting-activation page is not strictly ordered".into(),
-                ));
-            }
-            previous = Some(session_id);
-        }
-        Ok(())
-    }
-}
-
 /// Durable Fact/control watermarks for one touched session.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StoreSessionWatermarks {
@@ -1316,39 +1282,6 @@ impl StoreAgentMailbox {
     }
 }
 
-/// One bounded lexical page of Agent-tree roots with waking messages.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct StoreReadyRootPage {
-    /// Exclusive root cursor supplied by the caller.
-    pub after: Option<SessionId>,
-    /// Distinct roots with at least one waking message.
-    pub roots: Vec<SessionId>,
-    /// Whether another ready root exists.
-    pub has_more: bool,
-}
-
-impl StoreReadyRootPage {
-    /// Revalidates bounded strict lexical ordering.
-    pub fn validate(&self) -> Result<()> {
-        if self.roots.len() > MAXIMUM_SESSIONS_PER_READ || (self.roots.is_empty() && self.has_more)
-        {
-            return Err(StoreError::Corrupt(
-                "ready-root page has invalid bounds".into(),
-            ));
-        }
-        let mut previous = self.after.as_ref();
-        for root in &self.roots {
-            if previous.is_some_and(|previous| previous >= root) {
-                return Err(StoreError::Corrupt(
-                    "ready-root page is not strictly ordered".into(),
-                ));
-            }
-            previous = Some(root);
-        }
-        Ok(())
-    }
-}
-
 /// One durable direct-child descriptor from immutable Header lineage.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StoreAgentChild {
@@ -1363,8 +1296,6 @@ pub struct StoreAgentChild {
 /// One bounded lexical page of direct Agent children.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StoreAgentChildPage {
-    /// Exclusive child-session cursor supplied by the caller.
-    pub after: Option<SessionId>,
     /// Direct children ordered by session identity.
     pub children: Vec<StoreAgentChild>,
     /// Whether another direct child exists.
@@ -1372,16 +1303,16 @@ pub struct StoreAgentChildPage {
 }
 
 impl StoreAgentChildPage {
-    /// Revalidates page bounds, direct-child paths, and lexical ordering.
-    pub fn validate(&self) -> Result<()> {
-        if self.children.len() > MAXIMUM_SESSIONS_PER_READ
+    /// Checks child paths and lexical order against the requested page.
+    pub fn validate(&self, after: Option<&SessionId>, limit: usize) -> Result<()> {
+        if self.children.len() > limit.min(MAXIMUM_SESSIONS_PER_READ)
             || (self.children.is_empty() && self.has_more)
         {
             return Err(StoreError::Corrupt(
                 "Agent-child page has invalid bounds".into(),
             ));
         }
-        let mut previous = self.after.as_ref();
+        let mut previous = after;
         for child in &self.children {
             if previous.is_some_and(|previous| previous >= &child.session_id)
                 || child.path.depth() == 0
@@ -1973,11 +1904,9 @@ impl StoreHistorySourcePage {
     }
 }
 
-/// One bounded lexical page of durable session identities.
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// One bounded lexical page of durable Session identities.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct StoreSessionPage {
-    /// Exclusive lexical cursor supplied by the caller.
-    pub after: Option<SessionId>,
     /// Strictly increasing identities after the cursor.
     pub sessions: Vec<SessionId>,
     /// Whether at least one later identity existed at read time.
@@ -1985,16 +1914,24 @@ pub struct StoreSessionPage {
 }
 
 impl StoreSessionPage {
-    /// Revalidates ordering, cursor, and page bounds.
-    pub fn validate(&self) -> Result<()> {
-        if self.sessions.len() > MAXIMUM_SESSIONS_PER_READ
+    /// Drops the lookahead after reading ordered IDs with an admitted limit.
+    #[must_use]
+    pub fn from_lookahead(mut sessions: Vec<SessionId>, limit: usize) -> Self {
+        let has_more = sessions.len() > limit;
+        sessions.truncate(limit);
+        Self { sessions, has_more }
+    }
+
+    /// Checks result bounds and order against the caller's actual request.
+    pub fn validate(&self, after: Option<&SessionId>, limit: usize) -> Result<()> {
+        if self.sessions.len() > limit.min(MAXIMUM_SESSIONS_PER_READ)
             || (self.sessions.is_empty() && self.has_more)
         {
             return Err(StoreError::Corrupt(
                 "session enumeration page has invalid bounds".into(),
             ));
         }
-        let mut previous = self.after.as_ref();
+        let mut previous = after;
         for session in &self.sessions {
             if previous.is_some_and(|previous| session <= previous) {
                 return Err(StoreError::Corrupt(
@@ -2820,6 +2757,7 @@ pub trait SessionStore: fmt::Debug + Send + Sync + 'static {
     ) -> Result<StoreHistorySourcePage> {
         validate_session_read_limit(limit)?;
         let page = self.list_sessions(after, limit).await?;
+        page.validate(after, limit)?;
         let last_scanned = page.sessions.last().cloned();
         let mut entries = Vec::with_capacity(page.sessions.len());
         for session_id in page.sessions {
@@ -2878,7 +2816,7 @@ pub trait SessionStore: fmt::Debug + Send + Sync + 'static {
         let mut found = Vec::new();
         loop {
             let page = self.list_sessions(cursor.as_ref(), limit).await?;
-            page.validate()?;
+            page.validate(cursor.as_ref(), limit)?;
             for session in page.sessions {
                 let states = self
                     .read_domain_states(&session, None, Some(domain))
@@ -2890,7 +2828,6 @@ pub trait SessionStore: fmt::Debug + Send + Sync + 'static {
                 {
                     if found.len() == limit {
                         return Ok(StoreSessionPage {
-                            after: after.cloned(),
                             sessions: found,
                             has_more: true,
                         });
@@ -2901,7 +2838,6 @@ pub trait SessionStore: fmt::Debug + Send + Sync + 'static {
             }
             if !page.has_more {
                 return Ok(StoreSessionPage {
-                    after: after.cloned(),
                     sessions: found,
                     has_more: false,
                 });
@@ -3012,7 +2948,7 @@ pub trait SessionStore: fmt::Debug + Send + Sync + 'static {
         &self,
         after: Option<&SessionId>,
         limit: usize,
-    ) -> Result<StoreReadyRootPage> {
+    ) -> Result<StoreSessionPage> {
         let _ = after;
         validate_session_read_limit(limit)?;
         Err(StoreError::Invalid(
@@ -3066,7 +3002,7 @@ pub trait SessionStore: fmt::Debug + Send + Sync + 'static {
         &self,
         after: Option<&SessionId>,
         limit: usize,
-    ) -> Result<StoreWaitingActivationPage> {
+    ) -> Result<StoreSessionPage> {
         let _ = after;
         validate_session_read_limit(limit)?;
         Err(StoreError::Invalid(
@@ -3474,6 +3410,25 @@ mod tests {
         page.has_more = false;
         page.last_scanned = None;
         assert!(page.validate(Some(&a), 2).is_err());
+    }
+
+    #[test]
+    fn session_pages_bind_the_requested_cursor_and_count() {
+        use super::{SessionId, StoreSessionPage};
+        let [a, b, c] = ["a", "b", "c"].map(|id| SessionId::new(id).unwrap());
+        let mut page = StoreSessionPage::from_lookahead(vec![b.clone(), c.clone()], 1);
+        page.validate(Some(&a), 1).unwrap();
+        assert!(page.has_more);
+        assert!(page.validate(Some(&b), 1).is_err());
+        page.sessions.push(c);
+        assert!(page.validate(Some(&a), 1).is_err());
+        page.validate(Some(&a), 2).unwrap();
+        page.sessions.reverse();
+        assert!(page.validate(None, 2).is_err());
+        page.sessions.clear();
+        assert!(page.validate(None, 2).is_err());
+        page.has_more = false;
+        page.validate(Some(&b), 2).unwrap();
     }
 
     #[test]

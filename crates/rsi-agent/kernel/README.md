@@ -624,7 +624,8 @@ remains a durable waiting activation for the next recovery. Shutdown drains
 accepted commits, not every subsequently eligible ancestor transition.
 
 Durable waking-message selection rotates a cursor and caches at most 256 roots
-under a short scheduler lock. Page reads and preparation run outside that lock,
+under a short scheduler lock. Recovery, settlement, child enumeration and
+root selection all check progress against their requested cursor and count. Page reads and preparation run outside that lock,
 and ordinary candidates use source metadata without reading their mailbox.
 Continuation candidates retain pending-only cleanup under submission admission,
 even when their Session cannot be claimed. Cancellation stops new scan work;
@@ -632,7 +633,11 @@ an admitted discard keeps its existing commit ownership.
 Preparation has at most four jobs and one job per root. New durable input
 requests another root scan even while the previous final page still has a
 blocked preparation; retained preparations continue to count against the bound.
-A generation-bound reservation releases the exact root on completion. A candidate reserves one of
+One reservation exclusively owns the page read or the exact root. The
+scheduler installs its result and returns its slot under one lock. Cancellation
+releases the caller immediately. A page read already in progress remains
+shared with replacement waiters and joined by shutdown. An abandoned slot
+requests a new scan. A candidate reserves one of
 its tree's three lanes before composition preparation and transfers
 that lane through the resident Turn into the executor claim. Failure in one root's bounded Store scan is
 isolated from later roots and from the executor lease; an otherwise idle claim

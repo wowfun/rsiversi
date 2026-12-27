@@ -80,14 +80,48 @@ pub(super) const LIST_AGENT_CHILDREN_SQL: &str = concat!(
 pub(super) const LIST_READY_ROOTS_AFTER_SQL: &str = concat!(
     "SELECT json_extract(payload, '$.r')",
     visible_ready_messages!(),
-    " AND json_extract(payload, '$.r') > ?1 ORDER BY json_extract(payload, '$.r') LIMIT ?2"
+    " AND json_extract(payload, '$.r') > ?1 ORDER BY json_extract(payload, '$.r') LIMIT 1"
 );
 
 pub(super) const LIST_READY_ROOTS_FIRST_SQL: &str = concat!(
     "SELECT json_extract(payload, '$.r')",
     visible_ready_messages!(),
-    " ORDER BY json_extract(payload, '$.r') LIMIT ?2"
+    " ORDER BY json_extract(payload, '$.r') LIMIT 1"
 );
+
+fn query_ready_roots(
+    connection: &Connection,
+    after: Option<&SessionId>,
+    page: &mut StoreSessionPage,
+    limit: usize,
+) -> Result<()> {
+    if after.is_none() {
+        let mut first = connection
+            .prepare_cached(LIST_READY_ROOTS_FIRST_SQL)
+            .map_err(sql_error)?;
+        let mut rows = first.query([]).map_err(sql_error)?;
+        let Some(row) = rows.next().map_err(sql_error)? else {
+            return Ok(());
+        };
+        page.sessions.push(session_id_from_row(row)?);
+    }
+    let mut next = connection
+        .prepare_cached(LIST_READY_ROOTS_AFTER_SQL)
+        .map_err(sql_error)?;
+    while let Some(cursor) = page.sessions.last().or(after) {
+        let mut rows = next.query([cursor.as_str()]).map_err(sql_error)?;
+        let Some(row) = rows.next().map_err(sql_error)? else {
+            break;
+        };
+        let root = session_id_from_row(row)?;
+        if page.sessions.len() == limit {
+            page.has_more = true;
+            break;
+        }
+        page.sessions.push(root);
+    }
+    Ok(())
+}
 
 fn query_inbox_controls(connection: &Connection, id: &SessionId) -> Result<StoreInboxControlState> {
     use catalog_records::MAXIMUM_SESSION_META_BYTES;
@@ -1998,19 +2032,13 @@ impl SessionStore for SqliteStore {
         &self,
         after: Option<&SessionId>,
         limit: usize,
-    ) -> Result<rsi_agent_store_protocol::StoreSessionPage> {
-        rsi_agent_store_protocol::validate_session_read_limit(limit)?;
+    ) -> Result<StoreSessionPage> {
+        rsi_counters::observe!(Budgets, validate_session_read_limit(limit))?;
         if let Some(blanks) = self.compact_catalog() {
-            let mut sessions = blanks.matching_session_ids(after, limit + 1);
-            let has_more = sessions.len() > limit;
-            sessions.truncate(limit);
-            let page = rsi_agent_store_protocol::StoreSessionPage {
-                after: after.cloned(),
-                sessions,
-                has_more,
-            };
-            page.validate()?;
-            return Ok(page);
+            return Ok(StoreSessionPage::from_lookahead(
+                blanks.matching_session_ids(after, limit + 1),
+                limit,
+            ));
         }
         let after = after.cloned();
         let owner = Arc::clone(&self.inner);
@@ -2034,31 +2062,21 @@ impl SessionStore for SqliteStore {
             let view = owner.blanks.view();
             let mut row = rows.next().map_err(sql_error)?;
             let mut sessions = if view.is_empty() {
-                Vec::with_capacity(limit + 1)
+                Vec::new()
             } else {
                 view.matching_session_ids(after.as_ref(), limit + 1)
             };
             drop(view);
             let compact = sessions.len();
             while let Some(current) = row {
-                let value = bounded_text(current, 0, 256).map_err(sql_error)?;
-                sessions.push(
-                    SessionId::new(value)
-                        .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-                );
+                sessions.push(session_id_from_row(current)?);
                 row = rows.next().map_err(sql_error)?;
             }
             if compact > 0 && sessions.len() > compact {
                 sessions.sort_unstable();
             }
-            let has_more = sessions.len() > limit;
-            sessions.truncate(limit);
-            let page = rsi_agent_store_protocol::StoreSessionPage {
-                after,
-                sessions,
-                has_more,
-            };
-            page.validate()?;
+            let page = StoreSessionPage::from_lookahead(sessions, limit);
+            rsi_counters::observe!(Verification, page.validate(after.as_ref(), limit))?;
             Ok(page)
         })
         .await
@@ -2134,9 +2152,7 @@ impl SessionStore for SqliteStore {
                     has_more = true;
                     break;
                 }
-                let id_str = bounded_text(row, 0, 256).map_err(sql_error)?;
-                let session_id = SessionId::new(id_str)
-                    .map_err(|error| StoreError::Corrupt(error.to_string()))?;
+                let session_id = session_id_from_row(row)?;
                 last_scanned = Some(session_id.clone());
                 let projected = validation::read_header_projection(row, 1).map_err(sql_error)?;
                 match validation::decode_header_projection(&session_id, projected) {
@@ -2203,14 +2219,10 @@ impl SessionStore for SqliteStore {
         domain: &str,
         after: Option<&SessionId>,
         limit: usize,
-    ) -> Result<rsi_agent_store_protocol::StoreSessionPage> {
-        rsi_agent_store_protocol::validate_session_read_limit(limit)?;
+    ) -> Result<StoreSessionPage> {
+        rsi_counters::observe!(Budgets, validate_session_read_limit(limit))?;
         if self.inner.connections.get().is_none() {
-            return Ok(rsi_agent_store_protocol::StoreSessionPage {
-                after: after.cloned(),
-                sessions: Vec::new(),
-                has_more: false,
-            });
+            return Ok(StoreSessionPage::default());
         }
         let domain = domain.to_owned();
         let after = after.cloned();
@@ -2234,25 +2246,8 @@ impl SessionStore for SqliteStore {
                      ORDER BY record_key LIMIT ?3",
                 )
                 .map_err(sql_error)?;
-            let rows = stmt
-                .query_map(params![lower, domain, sqlite_limit], |row| {
-                    bounded_text(row, 0, 256)
-                })
-                .map_err(sql_error)?;
-            let mut sessions = Vec::with_capacity(limit + 1);
-            for row in rows {
-                sessions.push(
-                    SessionId::new(row.map_err(sql_error)?)
-                        .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-                );
-            }
-            let has_more = sessions.len() > limit;
-            sessions.truncate(limit);
-            Ok(rsi_agent_store_protocol::StoreSessionPage {
-                after,
-                sessions,
-                has_more,
-            })
+            let rows = stmt.query(params![lower, domain, sqlite_limit]).map_err(sql_error)?;
+            indexed_session_page(rows, limit)
         })
         .await
     }
@@ -2356,70 +2351,35 @@ impl SessionStore for SqliteStore {
         &self,
         after: Option<&SessionId>,
         limit: usize,
-    ) -> Result<rsi_agent_store_protocol::StoreSessionPage> {
-        rsi_agent_store_protocol::validate_session_read_limit(limit)?;
+    ) -> Result<StoreSessionPage> {
+        rsi_counters::observe!(Budgets, validate_session_read_limit(limit))?;
         if self.inner.connections.get().is_none() {
-            return Ok(rsi_agent_store_protocol::StoreSessionPage {
-                after: after.cloned(),
-                sessions: Vec::new(),
-                has_more: false,
-            });
+            return Ok(StoreSessionPage::default());
         }
         let after = after.cloned();
         self.with_reader(move |connection| {
             let sqlite_limit = with_lookahead(limit);
-            let mut sessions = Vec::with_capacity(limit + 1);
-            if let Some(after) = &after {
-                let mut statement = connection
-                    .prepare(
-                        "SELECT DISTINCT substr(record_key, 4, instr(substr(record_key, 4), char(1)) - 1)
+            let sql = if after.is_some() {
+                "SELECT DISTINCT substr(record_key, 4, instr(substr(record_key, 4), char(1)) - 1)
                          FROM store_records
                          WHERE substr(record_key, 1, 3) = 'ot:'
                            AND substr(record_key, 4, instr(substr(record_key, 4), char(1)) - 1) > ?1
                          ORDER BY substr(record_key, 4, instr(substr(record_key, 4), char(1)) - 1)
-                         LIMIT ?2",
-                    )
-                    .map_err(sql_error)?;
-                let rows = statement
-                    .query_map(params![after.as_str(), sqlite_limit], |row| {
-                        bounded_text(row, 0, 256)
-                    })
-                    .map_err(sql_error)?;
-                for row in rows {
-                    sessions.push(
-                        SessionId::new(row.map_err(sql_error)?)
-                            .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-                    );
-                }
+                         LIMIT ?2"
             } else {
-                let mut statement = connection
-                    .prepare(
-                        "SELECT DISTINCT substr(record_key, 4, instr(substr(record_key, 4), char(1)) - 1)
+                "SELECT DISTINCT substr(record_key, 4, instr(substr(record_key, 4), char(1)) - 1)
                          FROM store_records
                          WHERE substr(record_key, 1, 3) = 'ot:'
                          ORDER BY substr(record_key, 4, instr(substr(record_key, 4), char(1)) - 1)
-                         LIMIT ?1",
-                    )
-                    .map_err(sql_error)?;
-                let rows = statement
-                    .query_map([sqlite_limit], |row| bounded_text(row, 0, 256))
-                    .map_err(sql_error)?;
-                for row in rows {
-                    sessions.push(
-                        SessionId::new(row.map_err(sql_error)?)
-                            .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-                    );
-                }
-            }
-            let has_more = sessions.len() > limit;
-            sessions.truncate(limit);
-            let page = rsi_agent_store_protocol::StoreSessionPage {
-                after,
-                sessions,
-                has_more,
+                         LIMIT ?1"
             };
-            page.validate()?;
-            Ok(page)
+            let mut statement = connection.prepare(sql).map_err(sql_error)?;
+            let rows = match after.as_ref() {
+                Some(cursor) => statement.query(params![cursor.as_str(), sqlite_limit]),
+                None => statement.query([sqlite_limit]),
+            }
+            .map_err(sql_error)?;
+            indexed_session_page(rows, limit)
         })
         .await
     }
@@ -2785,10 +2745,9 @@ impl SessionStore for SqliteStore {
         after: Option<&SessionId>,
         limit: usize,
     ) -> Result<StoreAgentChildPage> {
-        validate_session_read_limit(limit)?;
+        rsi_counters::observe!(Budgets, validate_session_read_limit(limit))?;
         if !self.can_have_records(parent_session_id) {
             return Ok(StoreAgentChildPage {
-                after: after.cloned(),
                 children: Vec::new(),
                 has_more: false,
             });
@@ -2799,46 +2758,36 @@ impl SessionStore for SqliteStore {
             let mut statement = connection
                 .prepare_cached(LIST_AGENT_CHILDREN_SQL)
                 .map_err(sql_error)?;
-            let rows = statement
-                .query_map(
-                    params![
-                        parent_session_id.as_str(),
-                        after.as_ref().map_or("", SessionId::as_str),
-                        with_lookahead(limit),
-                    ],
-                    |row| {
-                        Ok((
-                            bounded_text(row, 0, 256)?,
-                            bounded_text(
-                                row,
-                                1,
-                                rsi_agent_session_protocol::AgentPath::MAXIMUM_JSON_BYTES,
-                            )?,
-                            bounded_text(row, 2, 256)?,
-                        ))
-                    },
-                )
+            let mut rows = statement
+                .query(params![
+                    parent_session_id.as_str(),
+                    after.as_ref().map_or("", SessionId::as_str),
+                    with_lookahead(limit)
+                ])
                 .map_err(sql_error)?;
-            let mut children = rows
-                .map(|row| {
-                    let (session_id, path, task_name) = row.map_err(sql_error)?;
-                    Ok(StoreAgentChild {
-                        session_id: SessionId::new(session_id)
-                            .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-                        path: decode_json("Agent path", &path)?,
-                        task_name,
-                    })
-                })
-                .collect::<Result<Vec<_>>>()?;
+            let mut children = Vec::new();
+            while let Some(row) = rows.next().map_err(sql_error)? {
+                let path: rsi_agent_session_protocol::AgentPath = decode_json(
+                    "Agent path",
+                    super::text::borrowed_text(
+                        row,
+                        1,
+                        rsi_agent_session_protocol::AgentPath::MAXIMUM_JSON_BYTES,
+                    )
+                    .map_err(sql_error)?,
+                )?;
+                if path.depth() == 0 {
+                    return Err(StoreError::Corrupt("Agent-child path names a root".into()));
+                }
+                children.push(StoreAgentChild {
+                    session_id: session_id_from_row(row)?,
+                    path,
+                    task_name: bounded_text(row, 2, 256).map_err(sql_error)?,
+                });
+            }
             let has_more = children.len() > limit;
             children.truncate(limit);
-            let page = StoreAgentChildPage {
-                after,
-                children,
-                has_more,
-            };
-            page.validate()?;
-            Ok(page)
+            Ok(StoreAgentChildPage { children, has_more })
         })
         .await
     }
@@ -2885,18 +2834,14 @@ impl SessionStore for SqliteStore {
         &self,
         after: Option<&SessionId>,
         limit: usize,
-    ) -> Result<StoreWaitingActivationPage> {
-        validate_session_read_limit(limit)?;
+    ) -> Result<StoreSessionPage> {
+        rsi_counters::observe!(Budgets, validate_session_read_limit(limit))?;
         if self.inner.connections.get().is_none() {
-            return Ok(StoreWaitingActivationPage {
-                after: after.cloned(),
-                sessions: Vec::new(),
-                has_more: false,
-            });
+            return Ok(StoreSessionPage::default());
         }
         let after = after.cloned();
         self.with_reader(move |connection| {
-            let mut sessions = catalog_records::pending_ids(
+            let sessions = catalog_records::pending_ids(
                 connection,
                 catalog_records::AA_PREFIX,
                 catalog_records::AA_END,
@@ -2904,15 +2849,7 @@ impl SessionStore for SqliteStore {
                 with_lookahead(limit),
                 |id| SessionId::new(id).map_err(|error| StoreError::Corrupt(error.to_string())),
             )?;
-            let has_more = sessions.len() > limit;
-            sessions.truncate(limit);
-            let page = StoreWaitingActivationPage {
-                after,
-                sessions,
-                has_more,
-            };
-            page.validate()?;
-            Ok(page)
+            Ok(StoreSessionPage::from_lookahead(sessions, limit))
         })
         .await
     }
@@ -2921,58 +2858,17 @@ impl SessionStore for SqliteStore {
         &self,
         after: Option<&SessionId>,
         limit: usize,
-    ) -> Result<StoreReadyRootPage> {
-        validate_session_read_limit(limit)?;
+    ) -> Result<StoreSessionPage> {
+        rsi_counters::observe!(Budgets, validate_session_read_limit(limit))?;
+        let mut page = StoreSessionPage::default();
         if self.inner.connections.get().is_none() {
-            return Ok(StoreReadyRootPage {
-                after: after.cloned(),
-                roots: Vec::new(),
-                has_more: false,
-            });
+            return Ok(page);
         }
         let after = after.cloned();
         self.with_reader(move |connection| {
             let transaction = crate::read_snapshot(connection)?;
-            let mut roots = Vec::with_capacity(limit + 1);
-            {
-                let mut first = transaction
-                    .prepare_cached(LIST_READY_ROOTS_FIRST_SQL)
-                    .map_err(sql_error)?;
-                let mut next = transaction
-                    .prepare_cached(LIST_READY_ROOTS_AFTER_SQL)
-                    .map_err(sql_error)?;
-                let mut cursor = after.clone();
-                for _ in 0..=limit {
-                    let statement = if cursor.is_some() {
-                        &mut next
-                    } else {
-                        &mut first
-                    };
-                    let root = statement
-                        .query_row(
-                            params![cursor.as_ref().map(SessionId::as_str), 1_i64],
-                            |row| bounded_text(row, 0, 256),
-                        )
-                        .optional()
-                        .map_err(sql_error)?;
-                    let Some(root) = root else {
-                        break;
-                    };
-                    let root = SessionId::new(root)
-                        .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-                    cursor = Some(root.clone());
-                    roots.push(root);
-                }
-            }
+            query_ready_roots(&transaction, after.as_ref(), &mut page, limit)?;
             transaction.commit().map_err(sql_error)?;
-            let has_more = roots.len() > limit;
-            roots.truncate(limit);
-            let page = StoreReadyRootPage {
-                after,
-                roots,
-                has_more,
-            };
-            page.validate()?;
             Ok(page)
         })
         .await
@@ -3511,7 +3407,20 @@ macro_rules! subtree_query {
     };
 }
 
-fn subtree_member_id(row: &rusqlite::Row<'_>) -> Result<SessionId> {
+fn indexed_session_page(mut rows: rusqlite::Rows<'_>, limit: usize) -> Result<StoreSessionPage> {
+    let mut page = StoreSessionPage::default();
+    while let Some(row) = rows.next().map_err(sql_error)? {
+        let id = session_id_from_row(row)?;
+        if page.sessions.len() == limit {
+            page.has_more = true;
+            break;
+        }
+        page.sessions.push(id);
+    }
+    Ok(page)
+}
+
+fn session_id_from_row(row: &rusqlite::Row<'_>) -> Result<SessionId> {
     let id = super::text::borrowed_text(
         row,
         0,
@@ -3547,7 +3456,7 @@ impl StoreInner {
                     "Agent subtree exceeds its node bound".into(),
                 ));
             }
-            members.push(subtree_member_id(row)?);
+            members.push(session_id_from_row(row)?);
         }
         let mut cache = self.validated_sessions.lock().ok();
         members
@@ -3613,7 +3522,7 @@ pub(super) fn read_agent_subtree(
                 "last settlement sequence",
                 row.get(9).map_err(sql_error)?,
             )?,
-            session_id: subtree_member_id(row)?,
+            session_id: session_id_from_row(row)?,
             durable_control_seq: decode_u64("Agent control tail", row.get(4).map_err(sql_error)?)?,
             has_open_turn: row.get(5).map_err(sql_error)?,
             has_active_activation: row.get(6).map_err(sql_error)?,

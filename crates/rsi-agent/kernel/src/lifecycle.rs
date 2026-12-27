@@ -176,18 +176,18 @@ impl AgentKernel {
             let page = store
                 .list_open_sessions(after.as_ref(), MAXIMUM_SESSIONS_PER_READ)
                 .await?;
-            let has_more = page.has_more;
-            let next_after = page.sessions.last().cloned();
+            rsi_counters::observe!(
+                Verification,
+                page.validate(after.as_ref(), MAXIMUM_SESSIONS_PER_READ)
+            )?;
+            after = page.sessions.last().filter(|_| page.has_more).cloned();
             for session_id in page.sessions {
                 repair_unfinished_session(&store, clock.as_ref(), &session_id, plugin_receipts)
                     .await?;
             }
-            if !has_more {
+            if after.is_none() {
                 break;
             }
-            after = Some(next_after.ok_or_else(|| {
-                KernelError::Invariant("session enumeration made no progress".into())
-            })?);
         }
         let kernel = Self {
             inner: Arc::new(KernelInner {
@@ -760,28 +760,6 @@ impl AgentKernel {
             return Ok(Err(conflict));
         }
         Ok(self.inner.commit_agent(commit).await)
-    }
-
-    pub(super) async fn read_ready_roots(
-        &self,
-        after: Option<&SessionId>,
-    ) -> TurnResult<Option<rsi_agent_store_protocol::StoreReadyRootPage>> {
-        match self
-            .inner
-            .store
-            .list_ready_roots(after, MAXIMUM_ACTIVE_SESSIONS)
-            .await
-        {
-            Ok(page) => {
-                page.validate().map_err(turn_store_error)?;
-                Ok(Some(page))
-            }
-            Err(error @ StoreError::Io(_)) => {
-                self.record_ready_failure(&turn_store_error(error));
-                Ok(None)
-            }
-            Err(error) => Err(turn_store_error(error)),
-        }
     }
 
     #[allow(clippy::too_many_lines)] // One root's eligibility scan and atomic claim form one scheduler decision.

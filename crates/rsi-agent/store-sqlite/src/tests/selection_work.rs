@@ -427,6 +427,7 @@ async fn waiting_selection_work_and_pagination_ignore_unrelated_activations() {
             VM.store(0, Ordering::Relaxed);
             let page = store.list_waiting_activations(after, 4).await.unwrap();
             samples.push(measured_work());
+            page.validate(after, 4).unwrap();
             assert_eq!(page.sessions, expected);
             assert_eq!(page.has_more, more);
         }
@@ -948,6 +949,24 @@ async fn admission_observes_released_slots_and_rolls_back_late_conflicts() {
 }
 
 #[tokio::test]
+async fn empty_ready_root_pages_do_not_allocate_slots_for_unseen_roots() {
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    store.test_catalog();
+    let id = SessionId::new("idle").unwrap();
+    for after in [None, Some(&id)] {
+        let page = store
+            .list_ready_roots(after, rsi_agent_store_protocol::MAXIMUM_SESSIONS_PER_READ)
+            .await
+            .unwrap();
+        page.validate(after, rsi_agent_store_protocol::MAXIMUM_SESSIONS_PER_READ)
+            .unwrap();
+        assert!(!page.has_more);
+        assert_eq!(page.sessions.capacity(), 0);
+    }
+}
+
+#[tokio::test]
 async fn ready_root_pages_seek_past_duplicates_with_and_without_statistics() {
     let _measurement = MEASUREMENT.lock().await;
     for statistics in [false, true] {
@@ -982,7 +1001,9 @@ async fn ready_root_pages_seek_past_duplicates_with_and_without_statistics() {
                 reader
                     .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
                     .unwrap()
-                    .query_map(params![after, 1_i64], |row| row.get::<_, String>(3))
+                    .query_map(rusqlite::params_from_iter(after), |row| {
+                        row.get::<_, String>(3)
+                    })
                     .unwrap()
                     .collect::<rusqlite::Result<Vec<_>>>()
                     .unwrap()
@@ -1002,15 +1023,18 @@ async fn ready_root_pages_seek_past_duplicates_with_and_without_statistics() {
             VM.store(0, Ordering::Relaxed);
             let first = store.list_ready_roots(None, 1).await.unwrap();
             work.push(measured_work());
-            assert_eq!(first.roots, ids[..1]);
+            first.validate(None, 1).unwrap();
+            assert_eq!(first.sessions, ids[..1]);
             assert!(first.has_more);
+            assert!(first.validate(Some(&ids[0]), 1).is_err());
             VM.store(0, Ordering::Relaxed);
             let rest = store.list_ready_roots(Some(&ids[0]), 2).await.unwrap();
             continuation_work.push(measured_work());
-            assert_eq!(rest.roots, ids[1..]);
+            rest.validate(Some(&ids[0]), 2).unwrap();
+            assert_eq!(rest.sessions, ids[1..]);
             assert!(!rest.has_more);
             let empty = store.list_ready_roots(Some(&ids[2]), 1).await.unwrap();
-            assert!(empty.roots.is_empty());
+            assert!(empty.sessions.is_empty());
             assert!(!empty.has_more);
             trace_readers(&store, TraceEventCodes::empty(), None);
         }
@@ -1080,14 +1104,14 @@ async fn ready_root_page_keeps_one_snapshot_while_wal_writer_commits() {
         .expect("writer must commit while the reader holds its snapshot")
         .unwrap();
     let page = reading.await.unwrap().unwrap();
-    assert_eq!(page.roots, [a.clone(), c.clone()]);
+    assert_eq!(page.sessions, [a.clone(), c.clone()]);
     assert!(
         !page.has_more,
         "later root must not enter the captured page"
     );
     trace_readers(&store, TraceEventCodes::empty(), None);
     assert_eq!(
-        store.list_ready_roots(None, 3).await.unwrap().roots,
+        store.list_ready_roots(None, 3).await.unwrap().sessions,
         [a, b, c]
     );
 }

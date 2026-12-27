@@ -20,11 +20,10 @@ use rsi_agent_store_protocol::{
     StoreAgentMessageState, StoreAgentSessionStatus, StoreAgentSubtreeSnapshot,
     StoreBackwardFactPage, StoreControlPage, StoreError, StoreFactPage, StoreFactTurnRole,
     StoreForkBoundary, StoreOpenTurn, StoreOpenTurnPage, StoreReadyMessage,
-    StoreReadyMessageCursor, StoreReadyMessagePage, StoreReadyRootPage, StoreRecentSession,
-    StoreRecentSessionCursor, StoreRecentSessionPage, StoreSessionPage, StoreSessionWatermarks,
-    StoreTurnBoundary, StoreTurnFactPage, StoreWaitingActivationPage, StoredContextCheckpoint,
-    WriteContextCheckpoint, validate_message_claim_fact, validate_read_limit,
-    validate_session_read_limit,
+    StoreReadyMessageCursor, StoreReadyMessagePage, StoreRecentSession, StoreRecentSessionCursor,
+    StoreRecentSessionPage, StoreSessionPage, StoreSessionWatermarks, StoreTurnBoundary,
+    StoreTurnFactPage, StoredContextCheckpoint, WriteContextCheckpoint,
+    validate_message_claim_fact, validate_read_limit, validate_session_read_limit,
 };
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use serde_json::Value;

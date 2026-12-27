@@ -1011,6 +1011,11 @@ cursor tuple in the index seek. Validating the Fact or Session page limit
 also bounds the single lookahead row and its SQLite integer representation.
 Ready-root pages seek one distinct root at a time inside one deferred reader
 transaction, reusing prepared statements for at most the page limit plus lookahead.
+The initial seek allocates no result slots and skips the continuation
+statement on an empty index. A supplied cursor skips the initial statement.
+A lookahead establishes whether more roots exist without growing the result.
+The reader decodes bounded borrowed IDs directly. The shared Session page
+drops the lookahead on ordinary, open, waiting and edited-domain reads.
 Each continuation seeks the partial `ready_by_root` index on
 `store_records` (`pm:` pending messages) with `root_session_id > cursor`. A next-Step row has no
 ready cursor. A next-Turn row stores the ready timestamp and control sequence.

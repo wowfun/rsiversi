@@ -190,7 +190,7 @@ async fn fresh_catalog_stays_absent_through_recovery_and_opens_once_for_concurre
         vec![None]
     );
     let page = store.list_sessions(Some(&cursor), 8).await.unwrap();
-    assert_eq!(page.after.as_ref(), Some(&cursor));
+    page.validate(Some(&cursor), 8).unwrap();
     assert!(page.sessions.is_empty() && !page.has_more);
     store.list_waiting_activations(None, 8).await.unwrap();
     store.list_ready_roots(None, 8).await.unwrap();
@@ -1218,7 +1218,7 @@ fn agent_cursor_queries_seek_their_complete_ordering_keys() {
     let ready_roots = connection
         .query_row(
             &format!("EXPLAIN QUERY PLAN {LIST_READY_ROOTS_AFTER_SQL}"),
-            params!["root", 8_i64],
+            ["root"],
             |row| row.get::<_, String>(3),
         )
         .unwrap();

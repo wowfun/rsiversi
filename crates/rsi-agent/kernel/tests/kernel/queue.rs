@@ -146,7 +146,7 @@ async fn resume_a_lost_reply_stop_b_restart_retry_a_never_reopens_the_queue() {
             .list_ready_roots(None, 10)
             .await
             .unwrap()
-            .roots
+            .sessions
             .is_empty()
     );
     let fresh = QueueResumeRequest {
@@ -161,7 +161,12 @@ async fn resume_a_lost_reply_stop_b_restart_retry_a_never_reopens_the_queue() {
             .resumed()
     );
     assert_eq!(
-        store.list_ready_roots(None, 10).await.unwrap().roots.len(),
+        store
+            .list_ready_roots(None, 10)
+            .await
+            .unwrap()
+            .sessions
+            .len(),
         1
     );
     kernel.shutdown(worker).await.unwrap();
@@ -380,7 +385,7 @@ async fn inbox_pause_rejects_claims_and_only_new_waking_input_resumes_atomically
                 .list_ready_roots(None, 10)
                 .await
                 .unwrap()
-                .roots
+                .sessions
                 .is_empty()
         );
         let rejected = kernel

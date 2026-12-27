@@ -371,7 +371,11 @@ pub(super) async fn list_direct_agent_children(
             .list_agent_children(parent_session_id, after.as_ref(), MAXIMUM_SESSIONS_PER_READ)
             .await
             .map_err(turn_store_error)?;
-        page.validate().map_err(turn_store_error)?;
+        rsi_counters::observe!(
+            Verification,
+            page.validate(after.as_ref(), MAXIMUM_SESSIONS_PER_READ)
+        )
+        .map_err(turn_store_error)?;
         children.extend(page.children);
         if children.len() > MAXIMUM_DURABLE_AGENT_TREE_NODES {
             return Err(TurnError::Invariant(
@@ -382,11 +386,6 @@ pub(super) async fn list_direct_agent_children(
             return Ok(children);
         }
         after = children.last().map(|child| child.session_id.clone());
-        if after.is_none() {
-            return Err(TurnError::Invariant(
-                "Agent-child enumeration made no progress".into(),
-            ));
-        }
     }
 }
 

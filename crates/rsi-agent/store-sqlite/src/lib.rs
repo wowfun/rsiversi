@@ -49,9 +49,9 @@ use rsi_agent_store_protocol::{
     StoreAgentMailboxSummary, StoreAgentMessage, StoreAgentMessageState, StoreAgentSessionStatus,
     StoreAgentSubtreeSnapshot, StoreBackwardFactPage, StoreControlPage, StoreError, StoreFactPage,
     StoreFactTurnRole, StoreForkBoundary, StoreOpenTurn, StoreOpenTurnPage, StoreReadyMessage,
-    StoreReadyMessageCursor, StoreReadyMessagePage, StoreReadyRootPage, StoreRecentSession,
-    StoreRecentSessionCursor, StoreRecentSessionPage, StoreSessionWatermarks, StoreTurnBoundary,
-    StoreTurnFactPage, StoreWaitingActivationPage, StoredContextCheckpoint, WriteContextCheckpoint,
+    StoreReadyMessageCursor, StoreReadyMessagePage, StoreRecentSession, StoreRecentSessionCursor,
+    StoreRecentSessionPage, StoreSessionPage, StoreSessionWatermarks, StoreTurnBoundary,
+    StoreTurnFactPage, StoredContextCheckpoint, WriteContextCheckpoint,
     validate_message_claim_fact, validate_read_limit, validate_session_read_limit,
 };
 use rsi_counters::Mutex;

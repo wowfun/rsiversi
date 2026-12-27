@@ -1954,10 +1954,99 @@ async fn a_direct_parent_turn_holds_step_messages_and_completion_wakes_its_next_
     kernel.shutdown(worker).await.unwrap();
 }
 
+async fn cancel_during_ready_page(
+    kernel: &AgentKernel,
+    store: &FactReadRaceStore,
+) -> tokio::sync::oneshot::Sender<()> {
+    let (release, hold) = tokio::sync::oneshot::channel();
+    *store.hold_ready_page.lock().unwrap() = Some(hold);
+    let cancellation = CancellationToken::new();
+    let pending = tokio::spawn({
+        let kernel = kernel.clone();
+        let cancellation = cancellation.clone();
+        async move { kernel.claim("ready-worker", cancellation).await }
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        while store.hold_ready_page.lock().unwrap().is_some() {
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .unwrap();
+    cancellation.cancel();
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(50), pending)
+            .await
+            .expect("claim cancellation must not wait for Store I/O")
+            .unwrap()
+            .unwrap()
+            .is_none()
+    );
+    release
+}
+
 #[tokio::test(start_paused = true)]
-async fn later_ready_page_failures_back_off_even_when_other_claims_wake_the_scheduler() {
-    let memory = Arc::new(MemoryStore::new());
-    let store = Arc::new(FactReadRaceStore::new(memory));
+async fn cancelled_claim_shares_its_ready_page_with_a_replacement_waiter() {
+    let store = Arc::new(FactReadRaceStore::new(Arc::new(MemoryStore::new())));
+    let kernel =
+        AgentKernel::recover_with_clock(store.clone(), composition(), Arc::new(FixedClock))
+            .await
+            .unwrap();
+    let workers = kernel.start_workers();
+    kernel
+        .submit_message(SubmitMessage {
+            session: fresh(header("ready-after-cancellation")),
+            message: mailbox_message("ready-after-cancellation"),
+            delivery: rsi_agent_session_protocol::MessageDelivery::NextTurn,
+        })
+        .await
+        .unwrap();
+    let _lease = kernel.register("ready-worker".into()).unwrap();
+    let release = cancel_during_ready_page(&kernel, &store).await;
+    let mut next = std::pin::pin!(kernel.claim("ready-worker", CancellationToken::new()));
+    tokio::select! {
+        result = &mut next => panic!("duplicated the admitted ready page: {result:?}"),
+        () = tokio::time::sleep(std::time::Duration::from_millis(1)) => {}
+    }
+    release.send(()).expect("shared page must still be owned");
+    let claim = tokio::time::timeout(std::time::Duration::from_secs(1), next)
+        .await
+        .expect("replacement should not need a fallback scan")
+        .unwrap()
+        .unwrap();
+    assert_eq!(claim.session_id().as_str(), "ready-after-cancellation");
+    kernel
+        .finish_turn(&claim, &TurnOutcome::Completed)
+        .await
+        .unwrap();
+    kernel.shutdown(workers).await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_joins_an_admitted_ready_page_after_claim_cancellation() {
+    let store = Arc::new(FactReadRaceStore::new(Arc::new(MemoryStore::new())));
+    let kernel =
+        AgentKernel::recover_with_clock(store.clone(), composition(), Arc::new(FixedClock))
+            .await
+            .unwrap();
+    let workers = kernel.start_workers();
+    let _lease = kernel.register("ready-worker".into()).unwrap();
+    let release = cancel_during_ready_page(&kernel, &store).await;
+    let mut drain = std::pin::pin!(kernel.shutdown(workers));
+    tokio::select! {
+        result = &mut drain => panic!("shutdown abandoned the ready page: {result:?}"),
+        () = tokio::time::sleep(std::time::Duration::from_millis(1)) => {}
+    }
+    release.send(()).expect("admitted page must finish");
+    drain.await.unwrap();
+}
+
+async fn ready_page_fixture() -> (
+    Arc<FactReadRaceStore>,
+    AgentKernel,
+    rsi_agent_kernel::KernelWorkers,
+) {
+    let store = Arc::new(FactReadRaceStore::new(Arc::new(MemoryStore::new())));
     let kernel =
         AgentKernel::recover_with_clock(store.clone(), composition(), Arc::new(FixedClock))
             .await
@@ -1974,6 +2063,38 @@ async fn later_ready_page_failures_back_off_even_when_other_claims_wake_the_sche
             .unwrap();
     }
     store.ready_page_limit.store(1, Ordering::Release);
+    (store, kernel, workers)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_ready_root_page_must_advance_beyond_the_requested_cursor() {
+    let (store, kernel, workers) = ready_page_fixture().await;
+    store.repeat_ready_root.store(true, Ordering::Release);
+    let _lease = kernel.register("ready-worker".into()).unwrap();
+    let rejected = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        // Preparation of the first valid root can race the continuation read.
+        loop {
+            match kernel.claim("ready-worker", CancellationToken::new()).await {
+                Ok(Some(claim)) => {
+                    kernel
+                        .finish_turn(&claim, &TurnOutcome::Completed)
+                        .await
+                        .unwrap();
+                }
+                Err(TurnError::Invariant(message)) => break message,
+                other => panic!("unexpected scheduler result: {other:?}"),
+            }
+        }
+    })
+    .await
+    .expect("scheduler accepted a repeated root from a continuation page");
+    assert!(rejected.contains("session enumeration"), "{rejected}");
+    kernel.shutdown(workers).await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn later_ready_page_failures_back_off_even_when_other_claims_wake_the_scheduler() {
+    let (store, kernel, workers) = ready_page_fixture().await;
     store.fail_later_ready_pages.store(true, Ordering::Release);
     let _lease = kernel.register("ready-worker".into()).unwrap();
     let first = kernel

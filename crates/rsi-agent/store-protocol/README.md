@@ -46,6 +46,12 @@ watermarks from one validated Store snapshot. It does not decode snapshot values
 or generation payloads. Mutation admission uses this metadata; consumers of
 values keep the separate domain-state read.
 
+Plain Session lists, open-work recovery, waiting-activation settlement,
+edited-domain scans and ready-root selection share one Session ID page.
+The consuming loop checks strict ordering against its own exclusive cursor,
+the actual requested row count and the global page bound. A continuation
+requires at least one result. Direct-child pages also validate their paths.
+
 Complete order membership includes immutable creation time and current activity
 from the same Store snapshot. Shared Workspace account order uses creation time;
 activity-based views retain the separate activity value. Neither requires loading
@@ -508,9 +514,10 @@ and Fact/control tails. Command admission uses these identities and counts even
 when the pending bodies span multiple payload pages. Payload inspection reads pending messages,
 optionally with one exact message status. Claim metadata selection separately
 reports whether any ordinary next-Turn input is pending, so continuation
-priority needs no unrelated message bodies. A ready page contains only waking
-next-Turn messages. The scheduler checks their ordering against the exclusive
-cursor it supplied. The page carries only the messages and continuation flag.
+priority needs no unrelated message bodies. Ready-root pages contain distinct
+Agent-tree IDs with waking input. Ready-message pages contain only waking
+next-Turn messages. The scheduler checks ordering against the exclusive cursor
+it supplied. Each page carries only the selected rows and continuation flag.
 Every read uses one Store snapshot:
 it never materializes the valid 64-message worst case at once, returns the Fact
 and control tails observed by that snapshot, and lets callers reserve its fixed
