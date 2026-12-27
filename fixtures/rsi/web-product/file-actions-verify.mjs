@@ -237,6 +237,25 @@ try {
   for (const name of ['A','B','A','C','A','B']) await show(name + '.txt', name);
   const largeReads = documentReads - reads;
   assert.equal(largeReads,3, 'each live document owns one watched read');
+  const activeNav = page.locator('.rsi-dock-host:not([hidden]) .rsi-file-navigator');
+  const navigatorToggle = page.getByRole("button", {name:"File navigator",exact:true});
+  await navigatorToggle.click();
+  const transfer = await activeNav.getByRole('button', {name:'B.txt',exact:true}).evaluate(el => {
+    const dataTransfer = new DataTransfer();
+    el.dispatchEvent(new DragEvent("dragstart", {bubbles:true,dataTransfer}));
+    const exported = dataTransfer.getData("DownloadURL");
+    const token = dataTransfer.getData("application/x-rsi-workspace-file");
+    el.dispatchEvent(new DragEvent("dragend", {bubbles:true,dataTransfer}));
+    return {temporary:exported.includes(":B.txt:blob:"),opaque:!!token && !token.includes("B.txt")};
+  });
+  assert.deepEqual(transfer,{temporary:true,opaque:true});
+  await navigatorToggle.click();
+  await writeFile(join(service.workspace,"A.txt"),"A changed while hidden");
+  await page.locator('.rsi-inline-preview[data-preview-name="A.txt"]').waitFor({state:"detached"});
+  assert.equal(documentReads - reads, 3, "a hidden change and a drag start no reads");
+  await page.locator('[data-dock-strip-tab^="document:file-"]').filter({hasText:"A.txt"}).click();
+  await inlineViewer.getByText("A changed while hidden",{exact:true}).waitFor();
+  assert.equal(documentReads - reads, 4);
   await show('empty.txt', '');
   await show('B.txt', 'B');
   assert.equal(await page.evaluate(() => window.previewMessages), 0);
@@ -309,7 +328,7 @@ try {
   assert.equal(await previous.evaluate(el => el.isConnected),false);
   await writeBrowserResult(join(report, 'result.json'), browser, {
     ok:true, emptyWorkbench, toolbar, original, renamed, created, downloaded:true, watchedPreview:true, pathCompletion:true,skillReads,
-    colors,cache:{dormantFrames,largeReads,empty:true,reopenReads:1},
+    colors,transfer,cache:{dormantFrames,largeReads,empty:true,reopenReads:1,hiddenRefreshReads:1},
     preview,searchWrites,relativeImage:true,linkedScriptSource:true,staticHtml:{bounds,modeSizes,style:true,dataImage:true,source:true,frameReset:true},sha256:await paired.sha256(),
   });
 } catch (error) {

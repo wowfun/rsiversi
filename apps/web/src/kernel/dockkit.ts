@@ -615,8 +615,6 @@ export function createDockStore(initialViewportWidth = 1440, windowMenu = false)
   };
 }
 
-export const MAX_CACHED_PREVIEW_BYTES = 16 * 1024 * 1024;
-
 export interface BoundedPreviewTask<T> {
   promise: Promise<T>;
   abort: () => void;
@@ -641,40 +639,4 @@ export function createBoundedPreviewTask<T>(
   }
   const promise = started.finally(() => clearTimeout(timer));
   return { promise, abort: () => controller.abort() };
-}
-
-export function createViewerLruPool<K, V extends object>(
-  onEvict: (key: K, value: V) => void,
-) {
-  const entries = new Map<K, V>();
-  function remove(key: K) {
-    const value = entries.get(key);
-    if (!value) return false;
-    entries.delete(key);
-    onEvict(key, value);
-    return true;
-  }
-
-  return {
-    has: (key: K) => entries.has(key),
-    entries: () => entries.entries(),
-    get(key: K) {
-      const value = entries.get(key);
-      if (value) {
-        entries.delete(key);
-        entries.set(key, value);
-      }
-      return value;
-    },
-    set(key: K, value: V) {
-      if (entries.get(key) !== value) remove(key);
-      else entries.delete(key);
-      entries.set(key, value);
-      if (entries.size > 2) remove(entries.keys().next().value as K);
-    },
-    delete: remove,
-    clear() {
-      for (const key of entries.keys()) remove(key);
-    },
-  };
 }

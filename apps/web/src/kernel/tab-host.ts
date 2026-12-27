@@ -3,6 +3,7 @@ import type { DockLayoutState, RightDockTab } from "./dockkit.ts";
 interface TabHost {
   readonly element: HTMLElement;
   readonly transient: boolean;
+  reveal?(): void;
   dispose(): void;
 }
 
@@ -50,6 +51,7 @@ export function createTabHostPool<T extends TabHost>(mount: (tab: RightDockTab) 
         hosts.set(tab,host);
       } else if (hidden.delete(tab)) {
         host.element.hidden = false;
+        host.reveal?.();
       }
     }
     while (hidden.size > 6) release(hidden.values().next().value!);

@@ -17,16 +17,12 @@ export function fileBlob(bytes: Uint8Array<ArrayBuffer>, mime: string): Blob {
 
 export async function saveFile(
   handle: FileSystemFileHandle,
-  bytes: Uint8Array<ArrayBuffer>,
+  url: string,
+  signal: AbortSignal,
 ): Promise<void> {
-  const writable = await handle.createWritable();
-  try {
-    await writable.write(bytes);
-    await writable.close();
-  } catch (error) {
-    await writable.abort(error).catch(() => {});
-    throw error;
-  }
+  const response = await fetch(url, {signal, mode:"same-origin", redirect:"error"});
+  if (response.status !== 200 || !response.body) throw new Error("File unavailable");
+  await response.body.pipeTo(await handle.createWritable(), {signal});
 }
 
 async function clipboardPng(blob: Blob, signal: AbortSignal): Promise<Blob> {

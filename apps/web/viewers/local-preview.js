@@ -74,7 +74,6 @@ export function createLocalPreviewRenderer(hostElement) {
   let docAbortUsed = false;
   const tokenHighlights = createCodeHighlights();
   let activeCleanups = [];
-  const frameByteCache = new Map();
   const activeBlobUrls = new Set();
 
   function createManagedBlobUrl(bytes, mime) {
@@ -1167,11 +1166,9 @@ function openWorkerSheet(bytes, parser, format, strings) {
   }
 
   function render(payload) {
-    const { theme, pathKey, bytes: received, mime, name, locale, parser, format, assets, line } = payload ?? {};
+    const { theme, bytes, mime, name, locale, parser, format, assets, line } = payload ?? {};
     if (theme === "light" || theme === "dark") setTheme(theme);
-    const bytes = received ?? frameByteCache.get(pathKey);
     if (!(bytes instanceof Uint8Array)) return;
-    if (pathKey !== undefined && received) frameByteCache.set(pathKey, received);
     resetPreviewState();
     const resolvedLang = locale === "zh-CN" ? "zh-CN" : "en";
     if (isDocumentBody) doc.documentElement.lang = resolvedLang;
@@ -1181,7 +1178,7 @@ function openWorkerSheet(bytes, parser, format, strings) {
 
     const gen = renderGeneration;
     if (parser instanceof Blob) {
-      openWorkerSheet(pathKey !== undefined ? bytes.slice() : bytes, parser, format, strings);
+      openWorkerSheet(bytes, parser, format, strings);
       return;
     }
     if (typeof mime === "string" && mime.startsWith("image/")) {
@@ -1243,10 +1240,8 @@ function openWorkerSheet(bytes, parser, format, strings) {
     reset: resetPreviewState,
     setTheme,
     revealLine(line) { revealLine?.(line); },
-    forget(pathKey) { frameByteCache.delete(pathKey); },
     dispose() {
       resetPreviewState();
-      frameByteCache.clear();
       win.removeEventListener("pagehide", revokeManagedBlobUrls);
     },
   };
@@ -1264,10 +1259,6 @@ if (typeof window !== "undefined" && window !== window.top && location.pathname 
     if (data.theme === "light" || data.theme === "dark") renderer.setTheme(data.theme);
     if (data.type === "theme") return;
     if (data.type === "line") return renderer.revealLine(data.line);
-    if (data.type === "forget") {
-      renderer.forget(data.pathKey);
-      return;
-    }
     renderer.render(data);
   });
 }

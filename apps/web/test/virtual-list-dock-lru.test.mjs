@@ -1,9 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  MAX_CACHED_PREVIEW_BYTES,
   createBoundedPreviewTask,
-  createViewerLruPool,
 } from "../src/kernel/dockkit.ts";
 import { createVirtualList } from "../src/primitives/virtual-list.ts";
 
@@ -563,26 +561,6 @@ test("VirtualList pins focused and text-selected rows outside viewport and steps
   assert.equal(doc.activeElement?.dataset.toggle, "t-2");
 
   vlist.dispose();
-});
-
-test("viewer cache evicts the least recent file, releases replacements and clears on close", () => {
-  assert.equal(MAX_CACHED_PREVIEW_BYTES, 16 * 1024 * 1024);
-  const evicted = [];
-  const pool = createViewerLruPool((path, item) => evicted.push([path, item.id]));
-  const a = {id:1};
-  pool.set("a", a);
-  pool.set("b", {id:2});
-  assert.equal(pool.get("a"), a);
-  pool.set("c", {id:3});
-  assert.deepEqual([...pool.entries()].map(([key]) => key), ["a", "c"]);
-  assert.equal(pool.has("b"), false);
-  pool.set("a", a);
-  pool.set("a", {id:4});
-  assert.equal(pool.delete("c"), true);
-  assert.equal(pool.delete("c"), false);
-  pool.clear();
-  assert.deepEqual([...pool.entries()], []);
-  assert.deepEqual(evicted, [["b",2],["a",1],["c",3],["a",4]]);
 });
 
 test("a preview read stops at its deadline or when its owner closes", async () => {

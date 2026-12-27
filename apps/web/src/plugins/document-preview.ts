@@ -24,17 +24,6 @@ function viewerKind(extension: string) {
   }
 }
 
-export function classifyDocument(name: string) {
-  const extension = fileExtension(name).toLowerCase();
-  const kind = viewerKind(extension);
-  return {
-    extension,
-    kind,
-    format: kind === "pdf" || kind === "office" ? extension : undefined,
-    image: kind === "image",
-  };
-}
-
 export function mountDocument(
   handles: InstalledWorkbenchComposition["handles"],
   file: WorkspaceFileSelection,
