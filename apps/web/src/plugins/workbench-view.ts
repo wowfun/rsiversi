@@ -1475,10 +1475,26 @@ export function mountWorkbenchApp(
   emptyHeading.append(heroMark.element, heroTitle);
   const {run:archive, runWorkspace:archiveWorkspace, dismissNotice} = createArchiveAction(shell, controller, slots, composition);
   const localLauncher = createLocalLauncher(root, controller.mux);
+  function openInCommands(path: string, dismiss?: () => void) {
+    const {apps, busy} = localLauncher.state.getSnapshot();
+    return apps.map(app => ({
+      id: `open-in:${app.id}`, label: app.label, disabled: busy,
+      onSelect: () => {
+        dismiss?.();
+        void localLauncher.launch(path, app, true).then(notice => {
+          if (notice) controller.store.setState(s => ({...s, lastError:t(notice)}));
+        });
+      },
+    }));
+  }
   const workspaceBrowser = createWorkspaceBrowser(doc, controller, navigateToConversation, archive,
     () => Boolean(panelArea.hidden), slots, composition.handles,
     id => { void import("./rename-session.ts").then(m => m.openRenameSession(shell, controller, id, isCompositionKey)); },
     {
+      openIn: path => {
+        const children = openInCommands(path);
+        if (children.length) return {id:"open-in", label:t("openIn.menu"), children};
+      },
       editWorkspace: ws => {
         void import("./workspace-dialogs.ts").then(m => m.openEditWorkspace(shell, controller, ws, isCompositionKey,
           pickFolder => openWorkspacePicker(shell, controller, {location: ws.location, pickFolder}, bridge, slots,
@@ -2981,18 +2997,7 @@ export function mountWorkbenchApp(
         labelSpan.textContent = t("openIn.menu");
         openInTrigger.append(icon(doc, "open-external"), labelSpan, icon(doc, "chevron-right"));
         const openApps = () => {
-          const current = localLauncher.state.getSnapshot();
-          const actions = current.apps.map(app => ({
-            id: `open-in:${app.id}`,
-            label: app.label,
-            disabled: current.busy,
-            onSelect: () => {
-              if (dockToggles.matches(":popover-open")) dockToggles.hidePopover();
-              void localLauncher.launch(localPath, app, true).then(notice => {
-                if (notice) controller.store.setState(s => ({ ...s, lastError: t(notice) }));
-              });
-            },
-          }));
+          const actions = openInCommands(localPath, () => dockToggles.hidePopover());
           (openInSubmenu ??= createContextMenu(doc)).open(openInTrigger, actions);
         };
         openInTrigger.onclick = openApps;

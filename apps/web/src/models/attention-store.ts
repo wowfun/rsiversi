@@ -19,6 +19,22 @@ export interface AttentionEntry {
   reading: {manual:boolean; unseen:boolean; failed:boolean};
 }
 
+export function attentionDisplay(entry: AttentionEntry) {
+  const {status, reading, waiting_kind, running_subagents} = entry;
+  const state = status === "unread" && reading.failed ? "failed" : status;
+  const dot = state === "running" ? "ongoing" : state === "waiting" ? "warning" :
+    state === "failed" ? "error" : state === "unknown" ? "unknown" : "done";
+  const question = waiting_kind === "question";
+  const pill = waiting_kind && t(question ? "nav.status.answer" : "nav.status.approval");
+  let label = t(state === "waiting" ? question ? "nav.status.waitingAnswer" : "nav.status.waitingApproval" : `nav.${state}`);
+  if (running_subagents) {
+    label += " · " + t(running_subagents === 1 ? "nav.status.subagentRunning" : "nav.status.subagentsRunning", {n:running_subagents});
+  }
+  const reminder = (reading.manual || reading.unseen) && state !== "failed" && state !== "unread";
+  if (reminder) label += " · " + t("nav.unread");
+  return {state, dot, label, pill, reminder};
+}
+
 interface Page {
   host_epoch: string;
   entries: AttentionEntry[];

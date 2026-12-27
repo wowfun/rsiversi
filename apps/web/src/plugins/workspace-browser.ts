@@ -1,3 +1,4 @@
+import { attentionDisplay } from "../models/attention-store.ts";
 import {
   createSlotListRenderer, createSlotRefresh, type RegisteredSlotContribution, type SlotName, type SlotRegistry,
 } from "../kernel/slots.ts";
@@ -29,6 +30,7 @@ import { createVirtualList, type VirtualListAnchor, type VirtualListController }
 export type { WorkspaceArchivedFilter, WorkspaceGroupBy, WorkspaceOrderBy, WorkspaceViewOptions };
 
 export interface WorkspaceRowMenuCallbacks {
+  openIn?(path: string): ContextAction | undefined;
   editWorkspace?(workspace: WorkspaceItem): void;
   deleteWorkspace?(workspace: WorkspaceItem, displayTitle: string): void;
   archiveWorkspace?(workspaceId: string, name: string): void;
@@ -86,12 +88,6 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   let names: Map<string, WorkspaceLabel>;
 
   function ensureArchivedLoaded() {
-    if (viewOptions.archivedFilter === "default") {
-      archivedFetch?.abort();
-      archivedFetch = undefined;
-      archivedExtras = [];
-      return;
-    }
     if (archivedFetch || typeof controller.searchConversations !== "function") return;
     const req = archivedFetch = new AbortController();
     void controller.searchConversations("", null, req.signal, true).then(reply => {
@@ -327,7 +323,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   const bindingFor = (row: HTMLButtonElement) => rowBindings.get(row.parentElement!)!;
   const {attention} = controller;
   const preview = sessionPreview(root, slots, row => bindingFor(row).item, attention);
-  const menu = sessionMenu(root, slots, handles, bindingFor, rename, attention);
+  const menu = sessionMenu(root, slots, handles, bindingFor, rename, controller, workspaceMenuCallbacks.openIn);
   const hasEffects = () => extensions.size || preview.active || menu.active;
   let watchers: (() => void)[] | undefined;
   let anchor: VirtualListAnchor | null = null;
@@ -638,7 +634,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     return formatted;
   }
 
-  function syncTail(binding: SessionRow, waiting: boolean) {
+  function syncTail(binding: SessionRow, nextStatus?: string) {
     const {item, row} = binding;
     if (item.draftKind) {
       if (binding.tailStatus !== undefined) {
@@ -651,7 +647,6 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       }
       return;
     }
-    const nextStatus = waiting && !item.archived ? t("nav.status.approval") : undefined;
     if (binding.tailStatus !== nextStatus) {
       binding.tailStatus = nextStatus;
       if (nextStatus !== undefined) row.setAttribute("data-tail-status", nextStatus);
@@ -671,7 +666,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     if (!entry) {
       binding.badge?.remove();
       binding.badge = undefined;
-      syncTail(binding, false);
+      syncTail(binding);
       return;
     }
     if (!binding.badge) {
@@ -681,22 +676,15 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       row.prepend(badge);
     }
     const {badge} = binding;
-    const unread = entry.reading.manual || entry.reading.unseen;
-    const state = entry.status === "unread" && entry.reading.failed ? "failed" : entry.status;
-    const dotState = state === "running" ? "ongoing"
-      : state === "waiting" ? "warning"
-      : state === "failed" ? "error"
-      : state === "unknown" ? "unknown" : "done";
-    const label = t(state === "waiting" ? "nav.attention" : `nav.${state}`);
-    const description = unread && state !== "unread" ? `${label} · ${t("nav.unread")}` : label;
-    if (badge.title !== description || badge.dataset.state !== dotState) {
-      badge.setAttribute("aria-label", description);
-      badge.title = description;
+    const {state, dot, label, pill, reminder} = attentionDisplay(entry);
+    if (badge.title !== label || badge.dataset.state !== dot) {
+      badge.setAttribute("aria-label", label);
+      badge.title = label;
       badge.dataset.status = state;
-      badge.dataset.state = dotState;
-      badge.classList.toggle("has-reminder", unread && state !== "unread" && state !== "failed");
+      badge.dataset.state = dot;
+      badge.classList.toggle("has-reminder", reminder);
     }
-    syncTail(binding, state === "waiting");
+    syncTail(binding, pill);
   }
 
   let cachedRowLocale = "";
@@ -788,8 +776,8 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     syncStatus(binding);
 
     const showPin = item.pinned !== undefined && !item.archived && !item.draftKind;
-    const showArchive = cachedCanArchive && !item.draftKind && !item.archived;
-    if (menu.active && (renamed || previous.draftKind !== item.draftKind || previous.pinned !== item.pinned
+    const showArchive = cachedCanArchive && !item.draftKind;
+    if (menu.active && (renamed || previous.archived !== item.archived || previous.workspaceId !== item.workspaceId || previous.draftKind !== item.draftKind || previous.pinned !== item.pinned
         || !!binding.pin !== showPin || !!binding.archive !== showArchive)) menu.retire(row);
     // Let an outstanding change finish on its original button, even when the row is reused.
     if (binding.pin && (!showPin || (changed && binding.pinBusy === binding.pin))) {
@@ -813,18 +801,23 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       binding.pinned = wantPinned;
       binding.pinLabel = labelAction(pin, wantPinned ? cachedUnpinLabel : cachedPinLabel, text, titleChanged, binding.pinLabel);
     }
+    if (binding.archive && !!previous?.archived !== isArchived) {
+      binding.archive.remove();
+      binding.archive = undefined;
+      binding.archiveLabel = undefined;
+    }
     if (showArchive) {
       const created = !binding.archive;
       if (!binding.archive) {
         const action = button("archive-session", "");
         action.className = "rsi-btn-ghost rsi-row-action";
-        action.append(icon(doc, "archive"));
+        action.append(icon(doc, isArchived ? "archive-off" : "archive"));
         action.onclick = () => archive(binding.item);
         wrapper.append(action);
         binding.archive = action;
       }
       if (created || changed) binding.archive.setAttribute("data-archive-session", item.sessionId);
-      binding.archiveLabel = labelAction(binding.archive, cachedArchiveLabel, text, titleChanged, binding.archiveLabel);
+      binding.archiveLabel = labelAction(binding.archive, isArchived ? t("nav.unarchive") : cachedArchiveLabel, text, titleChanged, binding.archiveLabel);
     } else if (binding.archive) {
       binding.archive.remove();
       binding.archive = undefined;

@@ -1,6 +1,6 @@
 import { localeStore, t } from "../kernel/i18n.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";
-import type { AttentionStore } from "../models/attention-store.ts";
+import { attentionDisplay, type AttentionStore } from "../models/attention-store.ts";
 import type { SessionSummaryItem } from "../models/session-store.ts";
 import { icon } from "../primitives/icon.ts";
 import { slotList } from "./slot-list.ts";
@@ -166,13 +166,10 @@ export function sessionPreview(root: HTMLElement, slots: SlotRegistry,
       statusRow.className = "rsi-hover-status";
       const dot = doc.createElement("span");
       dot.className = "rsi-state-dot";
-      const state = entry.status === "unread" && entry.reading.failed ? "failed" : entry.status;
-      dot.dataset.state = state === "running" ? "ongoing"
-        : state === "waiting" ? "warning"
-        : state === "failed" ? "error"
-        : state === "unknown" ? "unknown" : "done";
+      const display = attentionDisplay(entry);
+      dot.dataset.state = display.dot;
       const label = doc.createElement("span");
-      label.textContent = t(state === "waiting" ? "nav.attention" : `nav.${state}`);
+      label.textContent = display.label;
       statusRow.append(dot, label);
       tip.append(statusRow);
     } else if (!item.archived && item.lastActivityMs !== undefined && !hadSlotContributions) {

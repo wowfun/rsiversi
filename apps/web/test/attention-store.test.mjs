@@ -1,12 +1,24 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {AttentionStore} from "../src/models/attention-store.ts";
+import {AttentionStore, attentionDisplay} from "../src/models/attention-store.ts";
 import {MuxCallError} from "../src/kernel/mux-client.ts";
 
 const path = "/api/v2/rsi-navigation-api/24/attention/";
 const position = {conversation:{kind:"native", id:"s"}, epoch:"0", sequence:"9"};
 const entry = {position, status:"unread", reading:{manual:false, unseen:true, failed:false}, targets:[]};
 const page = {host_epoch:"live", entries:[entry], truncated:false};
+
+test("waiting questions, approvals, unread work and running children share precise labels", () => {
+  const question = attentionDisplay({...entry, status:"waiting", waiting_kind:"question", running_subagents:2});
+  assert.equal(question.label, "Waiting for answer · 2 subagents running · Unread");
+  assert.equal(question.pill, "Answer");
+  assert.equal(question.dot, "warning");
+  const approval = attentionDisplay({...entry, status:"waiting", waiting_kind:"approval"});
+  assert.equal(approval.pill, "Approval");
+  assert.match(approval.label, /Waiting for approval/);
+  assert.match(attentionDisplay({...entry,status:"running",running_subagents:1}).label,/1 subagent running/);
+  assert.equal(attentionDisplay({...entry,reading:{...entry.reading, failed:true}}).dot,"error");
+});
 
 function harness() {
   const writes = [];

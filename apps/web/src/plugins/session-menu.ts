@@ -1,10 +1,9 @@
 import { t } from "../kernel/i18n.ts";
 import { createSlotRefresh, type SlotRegistry } from "../kernel/slots.ts";
-import type { AttentionStore } from "../models/attention-store.ts";
 import { conversationTitle } from "../models/navigation.ts";
-import type { SessionSummaryItem } from "../models/session-store.ts";
+import type { WorkbenchController, SessionSummaryItem } from "../models/session-store.ts";
 import { createContextMenu, isMenuKey, type ContextAction } from "../primitives/context-menu.ts";
-import { icon } from "../primitives/icon.ts";
+import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 
 interface MenuRow {
@@ -13,10 +12,16 @@ interface MenuRow {
   pin?: HTMLButtonElement;
   archive?: HTMLButtonElement;
 }
+const icons: Record<string, WorkbenchIcon> = {
+  pin:"pin", unpin:"pin-fill", rename:"edit", "mark-read":"mail-open", "mark-unread":"mail",
+  fork:"fork", "copy-id":"copy", "open-in":"open-external", archive:"archive", unarchive:"archive-off",
+};
 type SessionValue = {sessionId: string; displayTitle: string};
 
 export function sessionMenu(root: HTMLElement, slots: SlotRegistry, handles: InstalledWorkbenchComposition["handles"],
-  binding: (row: HTMLButtonElement) => MenuRow, rename: (sessionId: string) => void, attention: AttentionStore) {
+  binding: (row: HTMLButtonElement) => MenuRow, rename: (sessionId: string) => void, controller: WorkbenchController,
+  openIn?: (path: string) => ContextAction | undefined) {
+  const {attention} = controller;
   const doc = root.ownerDocument;
   let menu: ReturnType<typeof createContextMenu> | undefined;
   const itemSlot = "sidebar.workspaces.session.menu.item";
@@ -32,7 +37,21 @@ export function sessionMenu(root: HTMLElement, slots: SlotRegistry, handles: Ins
       id:"mark-" + mark.action, label:t(mark.action === "read" ? "nav.markRead" : "nav.markUnread"),
       onSelect:() => { void attention.mark(mark).catch(attention.reportFailure); },
     });
-    if (archive) actions.push({id:"archive", label:archive.title, onSelect:() => archive.click()});
+    const workspace = item.workspaceId && controller.store.getSnapshot().workspaces.find(ws => ws.id === item.workspaceId);
+    if (workspace && !item.archived) {
+      actions.push({id:"fork", label:t("fork.title"), onSelect:() => { void controller.forkLatestTurn(item); }});
+    }
+    actions.push({id:"copy-id", label:t("nav.copySessionId"), onSelect:async () => {
+      try { await navigator.clipboard.writeText(sessionId); }
+      catch { controller.store.setState(s => ({...s, lastError:t("message.copyFailed")})); }
+    }});
+    const location = item.workspaceCoordinates ?? workspace;
+    if (location && location.location.kind === "local") {
+      const command = openIn?.(location.path);
+      if (command) actions.push(command);
+    }
+    if (archive) actions.push({id:item.archived ? "unarchive" : "archive",
+      label:item.archived ? t("nav.unarchive") : t("archive.title"), separatorBefore:true, onSelect:() => archive.click()});
 
     menu ??= createContextMenu(doc);
     menu.open(trigger, actions, point, (host, dismiss) => {
@@ -45,8 +64,7 @@ export function sessionMenu(root: HTMLElement, slots: SlotRegistry, handles: Ins
         const glyph = doc.createElement("span");
         glyph.setAttribute("aria-hidden", "true");
         button.prepend(glyph);
-        const fallback = icon(doc, key === "workspace.rename" ? "edit" : key === "workspace.archive" ? "archive" :
-          key === "workspace.mark-read" ? "mail-open" : key === "workspace.mark-unread" ? "mail" : "pin");
+        const fallback = icon(doc, icons[button.dataset.menuAction!]!);
         if (glyphs) releases.push(glyphs.mountOutlet(glyph, {entryKey:key, props:{icon:{key}}, fallback}).dispose);
         else glyph.append(fallback);
       }
@@ -88,7 +106,6 @@ export function sessionMenu(root: HTMLElement, slots: SlotRegistry, handles: Ins
 
   function watch() {
     let removeItems: (() => void) | undefined;
-    let removeButton: (() => void) | undefined;
     let visible = true;
     const sync = createSlotRefresh(() => {
       if (!visible || !slots.contributionsFor(itemSlot).length) {
@@ -104,40 +121,36 @@ export function sessionMenu(root: HTMLElement, slots: SlotRegistry, handles: Ins
           }).dispose;
         },
       });
-      if (!visible || !slots.contributionsFor("contextMenu.content").some(entry => entry.key === "session")) {
-        removeButton?.();
-        removeButton = undefined;
-      } else removeButton ??= slots.register({
-        slot:"sidebar.workspaces.session.row.action", id:"session-menu", pluginId:"workbench", order:0,
-        render(host, ctx) {
-          const value = ctx.props as SessionValue;
-          const release = slots.mountFactory("contextMenu.button", host, valid => {
-            const name = conversationTitle(value.displayTitle || null);
-            return {
-              target:{kind:"session", value}, label:t("nav.sessionActions", {name}), size:"row",
-              toggle(button: HTMLButtonElement) {
-                if (!valid()) return;
-                open(binding(findRow(value.sessionId)!), button);
-              },
-            };
-          });
-          return () => {
-            if (menu?.opener && host.contains(menu.opener)) {
-              menu.close();
-              findRow(value.sessionId)?.focus();
-            }
-            release();
+    });
+    const removeButton = slots.register({
+      slot:"sidebar.workspaces.session.row.action", id:"session-menu", pluginId:"workbench", order:0,
+      render(host, ctx) {
+        const value = ctx.props as SessionValue;
+        const release = slots.mountFactory("contextMenu.button", host, valid => {
+          const name = conversationTitle(value.displayTitle || null);
+          return {
+            target:{kind:"session", value}, label:t("nav.sessionActions", {name}), size:"row",
+            toggle(button: HTMLButtonElement) {
+              if (!valid()) return;
+              open(binding(findRow(value.sessionId)!), button);
+            },
           };
-        },
-      });
+        });
+        return () => {
+          if (menu?.opener && host.contains(menu.opener)) {
+            menu.close();
+            findRow(value.sessionId)?.focus();
+          }
+          release();
+        };
+      },
     });
     const stopItems = slots.subscribe(itemSlot, sync);
-    const stopButton = slots.subscribe("contextMenu.content", sync);
     sync();
     return () => {
       visible = false;
       stopItems();
-      stopButton();
+      removeButton();
       menu?.dispose();
       sync();
     };

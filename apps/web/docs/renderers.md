@@ -144,9 +144,10 @@ and enforce the complete client composition contract:
   its provider, later rows skip that work.
 - Right-click, the context menu key and Shift+F10 on a published Session
   act on that row without selecting it. Pin and Archive stay directly
-  available where supported. The menu also offers Rename.
-  `contextMenu.icon` uses `workspace.pin`, `workspace.unpin`,
-  `workspace.rename` and `workspace.archive` as keys. It receives
+  available where supported. The menu offers Rename, Copy Session ID,
+  Fork for registered workspaces, Open in for local apps and Unarchive on
+  archived rows. `contextMenu.icon` uses the action ID prefixed by
+  `workspace.` (for example `workspace.fork` or `workspace.archive`). It receives
   `icon: {key}` and falls back to the corresponding native glyph.
 - `contextMenu.content` with key `session` receives
   `target: {kind:"session", value:{sessionId, displayTitle}}` and
@@ -155,7 +156,7 @@ and enforce the complete client composition contract:
   Use named, focusable menu item buttons. Only a live contribution can
   dismiss its menu. Hiding or recycling its row, changing its title or
   pin state, or changing Archive availability closes the menu.
-  A contributed menu adds a `contextMenu.button` beside the title. This
+  Each saved row has a `contextMenu.button` beside the title. This
   root factory receives `target`, an accessible `label`, `size:"row"` and
   `toggle(button)`. The button announces a menu and its expanded state.
 - The right sidebar Start tab uses the `sidebar.right.tab.guide` chain. Its

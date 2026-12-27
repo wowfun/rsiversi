@@ -2278,6 +2278,31 @@ test("forking the latest ended turn ignores unfinished attempts and stops on a s
   assert.equal(forks.length,2);
 });
 
+test("a sidebar fork reads its own latest completed turn without observing or selecting the parent", async () => {
+  const reads = [];
+  const controller = new WorkbenchController({
+    connected:true, onStatusChange:() => () => {},
+    async call(path, req) {
+      assert.match(path, /conversation-history/);
+      reads.push([req.target,req.input.before,req.input.include_inherited]);
+      return {target:req.target,body:{entries:[],durable_seq:12,durable_control_seq:1,
+        ...(req.input.before == null ? {next_before_seq:8} : {last_terminal_turn:"source-turn"})}};
+    },
+    subscribe() { assert.fail("unexpected parent subscription"); },
+  });
+  controller.store.setState(s => ({...s, activeSessionId:"active", activeWorkspaceId:"elsewhere", lastTerminalTurn:"other"}));
+  controller.createSession = async (workspace, fork) => {
+    assert.equal(workspace, "ws");
+    assert.equal(controller.store.getSnapshot().activeSessionId,"active");
+    assert.deepEqual(fork, {source_session_id:"inactive",point:{kind:"through_turn",turn_id:"source-turn"},turns:"all"});
+    return "copy";
+  };
+  assert.equal(await controller.forkLatestTurn({sessionId:"inactive",workspaceId:"ws"}),"copy");
+  assert.deepEqual(reads,[["inactive",null,false],["inactive",8,false]]);
+  assert.equal(await controller.forkLatestTurn({sessionId:"orphan"}),null);
+  assert.equal(reads.length,2);
+});
+
 test("selecting the attached conversation keeps its live streams and active summary", async () => {
   let histories = 0, subscriptions = 0, closes = 0;
   let observer, surfaces;

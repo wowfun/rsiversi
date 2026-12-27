@@ -25,6 +25,8 @@ export function searchRow(entry: Entry) {
     sessionId: entry.session, title: entry.metadata.title, archived: entry.metadata.archived,
     draftKind: entry.blank ? "shared" as const : undefined,
     cwd: entry.working_directory ?? entry.path,
+    workspaceId: entry.workspace ?? undefined,
+    workspaceCoordinates: {path:entry.path, location:entry.location},
   };
 }
 

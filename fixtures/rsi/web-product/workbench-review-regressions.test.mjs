@@ -5501,18 +5501,20 @@ async function checkSessionMenu(page, row) {
   const more = row.locator('..').locator('[data-factory="contextMenu.button"]');
   const focused = control => control.evaluate(el => el === document.activeElement);
   const active = () => page.evaluate(() => window.__E2E__.controller.store.getSnapshot().activeSessionId);
-  assert.equal(await more.count(), 0);
+  assert.equal(await more.count(), 1);
   await page.evaluate(() => {
     const {slots} = window.__E2E__.app;
     const flash = slots.forGeneration("flash@1","flash");
     flash.registerFactory("contextMenu.button", {render() { slots.discardGeneration("flash@1"); }});
     flash.register({slot:"sidebar.workspaces.session.menu.item",id:"temporary",order:0,render() {}});
   });
-  assert.equal(await more.count(), 0, "discard during trigger installation leaves no empty menu");
+  assert.equal(await more.count(), 1, "discard during installation restores the native menu trigger");
   await row.press("Shift+F10");
   assert(await menu.isVisible(), "the row must offer a keyboard menu");
   const rename = menu.locator('[data-menu-action="rename"]');
   assert(await focused(rename));
+  assert(await menu.locator('[data-menu-action="fork"]').isVisible());
+  assert(await menu.locator('[data-menu-action="copy-id"]').isVisible());
   await page.evaluate(() => {
     const {controller} = window.__E2E__;
     controller.renameTarget = async session => ({session, title:"title for " + session});
@@ -5554,6 +5556,11 @@ async function checkSessionMenu(page, row) {
   await page.keyboard.press("ArrowDown");
   assert(await focused(menu.locator('[data-menu-action="mark-unread"]')));
   await page.keyboard.press("ArrowDown");
+  assert(await focused(menu.locator('[data-menu-action="fork"]')));
+  await page.keyboard.press("ArrowDown");
+  assert(await focused(menu.locator('[data-menu-action="copy-id"]')));
+  await page.keyboard.press("ArrowDown");
+  if (await menu.locator('[data-menu-action="open-in"]').isVisible()) await page.keyboard.press("ArrowDown");
   assert(await focused(custom));
   await custom.hover();
   assert((await more.boundingBox()).width >= 24, "the open menu keeps its trigger visible");
@@ -5589,8 +5596,10 @@ async function checkSessionMenu(page, row) {
   await more.click();
   await custom.focus();
   await page.evaluate(() => window.__E2E__.app.slots.discardGeneration("menu@1"));
-  assert.equal(await more.count(),0);
-  assert(await focused(row));
+  assert.equal(await more.count(),1);
+  assert(await focused(rename));
+  await page.keyboard.press("Escape");
+  assert(await focused(more));
   assert(await menu.isHidden());
   assert.equal(await page.evaluate(() => window.__schedule.isActionValid()),false);
   assert.equal(await active(), "browse-4");

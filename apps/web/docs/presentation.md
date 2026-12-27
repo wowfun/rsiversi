@@ -1156,6 +1156,11 @@ In either directory grouping the row's leading area shows live work, a
 pending request or uncertain ownership. An unread completion gets a small
 dot and an accessible description, including a failure label when appropriate.
 A manual reminder remains visible even after the focused reader catches up.
+The session menu can copy the ID, fork the last completed turn in its own
+workspace, or open the local folder in a detected app. Archived rows offer
+Unarchive. Archiving shows a floating Undo action. A question shows Answer,
+a permission request shows Approval, and the hover card and accessible label
+include any running subagent count.
 The session menu offers **Mark as unread** or **Mark as read** for a saved,
 unarchived conversation with known status. Its action stays bound to the
 displayed row and position. A refreshed or recycled row cannot redirect it.

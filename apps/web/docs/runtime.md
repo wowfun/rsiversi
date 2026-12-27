@@ -714,6 +714,12 @@ The browser keeps a non-default expanded navigation width in
 [divider range](presentation.md). Ignore invalid values. If local storage
 is unavailable, resizing still works for the current window.
 
+A sidebar fork resolves the latest terminal turn from its own row. Only the
+selected Session can use the observed tail. Other rows read their own history
+without attaching streams, loading inherited messages or changing selection.
+A later navigation cancels the handoff. The Host validates the parent and
+workspace when creating the draft.
+
 ## Shared reading positions
 
 One connected workbench follows the [Host attention page](../../../crates/rsi/navigation-api/README.md)

@@ -1687,6 +1687,7 @@ test("workspace browser aligns workspace header actions, menu, and blank rows", 
 });
 
 test("workspace-browser flat scroll rebinds session-menu and action controls synchronously and reuses pooled outlets across mode toggles", () => {
+  setLocale("en");
   const { doc } = createFakeEnv();
   const sessions = Array.from({ length: 120 }, (_, idx) => ({
     sessionId: `conv-${String(idx + 1).padStart(4, "0")}`,
@@ -1716,18 +1717,14 @@ test("workspace-browser flat scroll rebinds session-menu and action controls syn
   };
   const slots = new SlotRegistry();
   let menuMounts = 0;
-  slots.register({
-    slot: "sidebar.workspaces.session.row.action",
-    id: "session-menu",
-    pluginId: "workbench",
-    order: 0,
+  slots.forGeneration("test@1", "test").registerFactory("contextMenu.button", {
     render(host, ctx) {
       menuMounts += 1;
       const btn = doc.createElement("button");
       btn.type = "button";
       btn.dataset.factory = "contextMenu.button";
       btn.setAttribute("aria-expanded", "false");
-      btn.setAttribute("aria-label", `Actions for ${ctx.props.displayTitle}`);
+      btn.setAttribute("aria-label", ctx.props.label);
       host.replaceChildren(btn);
     },
   });

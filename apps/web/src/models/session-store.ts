@@ -2834,31 +2834,35 @@ export class WorkbenchController {
     }
   }
 
-  async forkThroughTurn(turnId: string): Promise<string | null> {
-    const { activeSessionId, activeWorkspaceId } = this.store.getSnapshot();
-    if (!activeSessionId || !turnId) return null;
-    return this.createSession(activeWorkspaceId ?? undefined, {
-      source_session_id: activeSessionId,
-      point: { kind: "through_turn", turn_id: turnId },
+  async forkThroughTurn(turnId: string, source?: Pick<SessionSummaryItem,"sessionId" | "workspaceId">): Promise<string | null> {
+    const {activeSessionId, activeWorkspaceId} = this.store.getSnapshot();
+    const session = source?.sessionId ?? activeSessionId;
+    if (!session || !turnId) return null;
+    return this.createSession(source?.workspaceId ?? activeWorkspaceId ?? undefined, {
+      source_session_id: session,
+      point: {kind: "through_turn", turn_id: turnId},
       turns: "all",
     });
   }
 
-  async forkLatestTurn(): Promise<string | null> {
-    const {activeSessionId, earlierHistoryBefore} = this.store.getSnapshot();
+  async forkLatestTurn(source?: Pick<SessionSummaryItem,"sessionId" | "workspaceId">): Promise<string | null> {
+    const current = this.store.getSnapshot();
+    const session = source?.sessionId ?? current.activeSessionId;
+    const attached = session === current.activeSessionId;
     const selection = this.#selectionSeq;
     try {
-      if (activeSessionId) {
-        // A long running turn can fill the entire visible tail.
-        let before = typeof earlierHistoryBefore === "number" ? earlierHistoryBefore : null;
-        let latest = this.store.getSnapshot().lastTerminalTurn;
-        while (!latest && before !== null) {
-          const page = await readHistoryPage(this.mux, activeSessionId, before, false, this.#primary?.signal);
+      if (session && (attached || source?.workspaceId)) {
+        let latest = attached ? current.lastTerminalTurn : undefined;
+        // Inactive rows start at the tail. A long running turn can fill more than one page.
+        let before = !attached ? null : typeof current.earlierHistoryBefore === "number" ? current.earlierHistoryBefore : undefined;
+        while (!latest && before !== undefined) {
+          const page = await readHistoryPage(this.mux, session, before, false, this.#primary?.signal,
+            {limit:128, includeInherited:false});
           if (selection !== this.#selectionSeq) return null;
-          latest = this.store.getSnapshot().lastTerminalTurn ?? page.lastTerminalTurn;
-          before = page.before;
+          latest = (attached ? this.store.getSnapshot().lastTerminalTurn : undefined) ?? page.lastTerminalTurn;
+          before = page.before ?? undefined;
         }
-        if (latest) return this.forkThroughTurn(latest);
+        if (latest) return this.forkThroughTurn(latest, source);
       }
       throw Error(t("fork.unavailable"));
     } catch (error) {
