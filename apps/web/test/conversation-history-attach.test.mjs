@@ -103,10 +103,10 @@ test("rapid A->B->C session switch aborts superseded history calls and cancels d
     assert.equal(raf.pendingCount(), 1);
 
     await raf.flushAll();
-    const observeSubs = subscriptions.filter(s => s.path.includes("/session/observe/"));
+    const observeSubs = subscriptions.filter(s => s.path.includes("/session/surface-observe/"));
     assert.equal(observeSubs.length, 1);
     assert.equal(observeSubs[0].req.target, "sess_c");
-    assert.deepEqual(observeSubs[0].req.input, { control_seq: 7, fact_seq: 42 });
+    assert.deepEqual(observeSubs[0].req.input, {sources:7,cursor:{control_seq:7, fact_seq:42}});
     controller.dispose();
   } finally {
     raf.restore();
@@ -159,9 +159,9 @@ test("post-paint deferred subscriptions replay from snapshot watermarks with sin
     const cancelCall = calls.find(c => c.path.includes("/session/cancel/"));
     assert.equal(cancelCall?.req.target, "sess_live");
 
-    const observeSub = streams.find(s => s.path.includes("/session/observe/"));
+    const observeSub = streams.find(s => s.path.includes("/session/surface-observe/"));
     assert.ok(observeSub, "deferred subscriptions must flush on immediate user action");
-    assert.deepEqual(observeSub.req.input, { control_seq: 12, fact_seq: 100 });
+    assert.deepEqual(observeSub.req.input, {sources:7,cursor:{control_seq:12, fact_seq:100}});
 
     // Deliver the finishing turn from watermark 101..102 (plus duplicate seq 100 ignored) -> single render!
     const textEvent = {
@@ -172,9 +172,9 @@ test("post-paint deferred subscriptions replay from snapshot watermarks with sin
         text: "Arrived in gap",
       },
     };
-    observeSub.handlers.onItem({ target: "sess_live", body: { kind: "fact", durable_fact_seq: 100, fact: { seq: 100, body: { type: "turn_accepted", turn_id: "turn-10", text: "Duplicate" } } } });
-    observeSub.handlers.onItem({ target: "sess_live", body: { kind: "fact", durable_fact_seq: 101, fact: textEvent } });
-    observeSub.handlers.onItem({ target: "sess_live", body: { kind: "fact", durable_fact_seq: 102, fact: { seq: 102, body: { type: "turn_terminal", turn_id: "turn-11" } } } });
+    observeSub.handlers.onItem({source:"history", target: "sess_live", body: { kind: "fact", durable_fact_seq: 100, fact: { seq: 100, body: { type: "turn_accepted", turn_id: "turn-10", text: "Duplicate" } } } });
+    observeSub.handlers.onItem({source:"history", target: "sess_live", body: { kind: "fact", durable_fact_seq: 101, fact: textEvent } });
+    observeSub.handlers.onItem({source:"history", target: "sess_live", body: { kind: "fact", durable_fact_seq: 102, fact: { seq: 102, body: { type: "turn_terminal", turn_id: "turn-11" } } } });
 
     assert.deepEqual(
       controller.store.getSnapshot().entries.map(e => e.text),

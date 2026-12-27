@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 /** Observe the current socket's model subscriptions without retaining model or tool text in the report. */
 export function observeModelSocket(totals, onCall) {
   function observePage(json, binaryLength) {
-    const page = JSON.parse(json).body;
-    if (page.purpose !== 'conversation') return;
+    const {source, stopped, body:page} = JSON.parse(json);
+    if (source !== 'model' || stopped || page.purpose !== 'conversation') return;
     assert.equal(binaryLength, 0, 'packed model page has a binary attachment');
     assert(!Object.hasOwn(page, 'data'), 'packed model page has inline binary data');
     assert(page.effect_id && page.encoded_bytes > 0);
@@ -20,9 +20,9 @@ export function observeModelSocket(totals, onCall) {
     totals.records += records.length;
     totals.text_records += records.filter(record => record.k === 'text' || record.k === 'text_part').length;
   }
-  return observeJsonStream(path => {
+  return observeJsonStream((path,request) => {
     onCall(path);
-    return path.endsWith('/session/model-observe/6/stream');
+    return path.endsWith('/session/surface-observe/9/stream') && Boolean(JSON.parse(request).input.sources & 2);
   }, observePage);
 }
 

@@ -324,7 +324,7 @@ test("opening a settled session takes its model from the first meter page and ke
         return {};
       },
       subscribe(path, _req, handlers) {
-        if (path.includes("/session/observe/")) observed = handlers.onItem;
+        if (path.includes("/session/surface-observe/")) observed = handlers.onItem;
         return () => {};
       },
     });
@@ -335,7 +335,7 @@ test("opening a settled session takes its model from the first meter page and ke
     });
     await controller.selectSession("first");
     assert.deepEqual(separate, []);
-    observed({target:"first",body:{kind:"control", durable_control_seq:8}});
+    observed({source:"history",target:"first",body:{kind:"control", durable_control_seq:8}});
     if (mode === "switched") await controller.selectSession("second");
     if (mode === "edited") await controller.selectSessionModel(selection("first"));
     if (mode === "failed") reading.reject(new Error("meter unavailable"));
@@ -366,8 +366,8 @@ test("history resumes both streams and later controls advance the model predeces
       return {};
     },
     subscribe(path, {input}, handlers) {
-      if (path.includes("/session/observe/")) {
-        assert.deepEqual(input, {control_seq:8,fact_seq:13});
+      if (path.includes("/session/surface-observe/")) {
+        assert.deepEqual(input, {sources:7,cursor:{control_seq:8,fact_seq:13}});
         observe = handlers.onItem;
       }
       return () => {};
@@ -377,7 +377,7 @@ test("history resumes both streams and later controls advance the model predeces
   let publications = 0;
   const unsubscribe = controller.store.subscribe(() => publications++);
   for (let seq = 9; seq <= 240; seq++) {
-    observe({target:"here",body:{kind:"control", record:{seq}, durable_control_seq:240}});
+    observe({source:"history",target:"here",body:{kind:"control", record:{seq}, durable_control_seq:240}});
   }
   unsubscribe();
   modelRead.resolve({body:{revision:{kind:"durable",control_seq:7},current_model:{

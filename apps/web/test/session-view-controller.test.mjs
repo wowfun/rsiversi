@@ -63,28 +63,28 @@ test("independent side views keep both cursors, live replies, approvals and uplo
   const b = controller.openSessionView("parent",child("childB"));
   const root = controller.openSessionView(undefined,"side");
   await flush();
-  const before = stream("parent","observe");
-  const first = stream("childA","observe");
-  assert.deepEqual(first.input,{fact_seq:1,control_seq:11});
-  assert.deepEqual(stream("childB","observe").input,{fact_seq:9,control_seq:19});
+  const before = stream("parent","surface-observe");
+  const first = stream("childA","surface-observe");
+  assert.deepEqual(first.input,{sources:7,cursor:{fact_seq:1,control_seq:11}});
+  assert.deepEqual(stream("childB","surface-observe").input,{sources:7,cursor:{fact_seq:9,control_seq:19}});
   const file = new File(["Hi"],"note.txt");
   const upload = b.attachFile(file);
   b.store.getSnapshot().draft.text = "B only";
-  stream("childA","interactions").onItem({target:"childA",body:{
+  stream("childA","surface-observe").onItem({source:"interactions",target:"childA",body:{
     approvals:[approval("childA"),approval("grandchild")],questions:[],
   }});
   const answering = a.answerApproval(a.store.getSnapshot().approvals[1],true);
   assert.deepEqual(requests.at(-1),{op:"answer-approval",target:"childA",
     input:{id:"same",owner:"grandchild",decision:"allow_once"}});
   await controller.selectSession("other");
-  assert(!listeners.has("parent/observe"));
-  before.onItem({target:"parent",body:{kind:"fact",fact:{seq:99,type:"turn_accepted",text:"stale"}}});
-  assert.equal(stream("childA","observe"),first);
+  assert(!listeners.has("parent/surface-observe"));
+  before.onItem({source:"history",target:"parent",body:{kind:"fact",fact:{seq:99,type:"turn_accepted",text:"stale"}}});
+  assert.equal(stream("childA","surface-observe"),first);
   for (const [target,seq] of [["childA",2],["childB",10]]) {
-    const observe = stream(target,"observe").onItem;
-    observe({target,body:{kind:"control",durable_control_seq:seq+10,record:{seq:seq+10}}});
-    observe({target,body:{kind:"fact",fact:{seq,type:"turn_accepted",turn_id:"t",text:target}}});
-    stream(target,"model-observe").onItem({target,body:{
+    const observe = stream(target,"surface-observe").onItem;
+    observe({source:"history",target,body:{kind:"control",durable_control_seq:seq+10,record:{seq:seq+10}}});
+    observe({source:"history",target,body:{kind:"fact",fact:{seq,type:"turn_accepted",turn_id:"t",text:target}}});
+    stream(target,"surface-observe").onItem({source:"model",target,body:{
       session_id:target, turn_id:"t",effect_id:"e",purpose:"conversation",revision:1,index:0,offset:0,
       count:1,events:1,encoded_bytes:4200,status:{state:"streaming"},after_seq:seq,
       records:[{k:"text",i:0,t0:0,s:["Reply " + target]}],
@@ -94,12 +94,12 @@ test("independent side views keep both cursors, live replies, approvals and uplo
   assert.deepEqual([a.commandRevision.control_seq,b.commandRevision.control_seq],[12,20]);
   assert.equal(a.store.getSnapshot().liveEntries[0].text,"Reply childA");
   assert.equal(b.store.getSnapshot().liveEntries[0].text,"Reply childB");
-  assert.throws(() => first.onItem({target:"childB",body:{kind:"control",durable_control_seq:500}}),/target/);
+  assert.throws(() => first.onItem({source:"history",target:"childB",body:{kind:"control",durable_control_seq:500}}),/target/);
   assert.equal(a.commandRevision.control_seq,12);
-  assert.throws(() => stream("side","interactions").onItem({
+  assert.throws(() => stream("side","surface-observe").onItem({source:"interactions",
     target:"side",body:{approvals:[],questions:[question("other")]},
   }),/target/);
-  stream("side","interactions").onItem({target:"side",body:{approvals:[],questions:[question("side")]}});
+  stream("side","surface-observe").onItem({source:"interactions",target:"side",body:{approvals:[],questions:[question("side")]}});
   assert.equal(await a.answerQuestion("q",{answers:["Blue"]}),false);
   assert.equal(await root.answerQuestion("q",{answers:["Red"]}),true);
   assert.deepEqual(requests.at(-1),{op:"answer-question",target:"side",input:{id:"q",answer:{answers:["Red"]}}});
@@ -120,8 +120,8 @@ test("independent side views keep both cursors, live replies, approvals and uplo
   assert.deepEqual(controller.store.getSnapshot().entries.map(e => e.text),["Initial other"]);
   a.dispose();
   assert(a.signal.aborted);
-  assert(!listeners.has("childA/model-observe"));
-  assert(listeners.has("childB/observe"));
+  assert(!listeners.has("childA/surface-observe"));
+  assert(listeners.has("childB/surface-observe"));
   controller.dispose();
   assert.equal(listeners.size,0);
 });
@@ -143,7 +143,7 @@ test("overlapping refresh cancels stale history, revoked descendants cannot subm
   await reload;
   await flush();
   assert.equal(a.factSeq,9);
-  assert.equal(listeners.size,3);
+  assert.equal(listeners.size,1);
   const removed = controller.openSessionView("parent","child-removed");
   await flush();
   assert.equal(removed.writable,false);
@@ -163,7 +163,7 @@ test("a delayed question receipt cannot retire the same ID on a later turn", asy
   const {controller,stream} = setup(op => op === "answer-question" ? receipt.promise : undefined);
   const root = controller.openSessionView(undefined,"side");
   await flush();
-  const publish = turn => stream("side","interactions").onItem({target:"side",body:{
+  const publish = turn => stream("side","surface-observe").onItem({source:"interactions",target:"side",body:{
     approvals:[],questions:[question("side",turn)],
   }});
   publish("one");
@@ -194,3 +194,44 @@ test("team descriptions are matched by target and revision with bounded position
   }
   controller.dispose();
 });
+
+test("a stopped source keeps peers live and only failed interaction feeds require list reads", async t => {
+  const {controller,listeners,stream,requests} = setup();
+  t.after(() => controller.dispose());
+  const side = controller.openSessionView(undefined,"side");
+  await flush();
+  assert.equal(side.observing,true);
+  const {onItem} = stream("side","surface-observe");
+  const stopped = source => onItem({source,target:"side",stopped:true});
+  stopped("model");
+  assert.equal(requests.length,1);
+  onItem({source:"interactions",target:"side",body:{approvals:[],questions:[question("side")]}});
+  assert.equal(side.store.getSnapshot().questions.length,1);
+  stopped("interactions");
+  await flush();
+  assert.deepEqual(requests.slice(1).map(r => r.op),["approvals","questions"]);
+  assert.deepEqual(side.store.getSnapshot().questions,[]);
+  onItem({source:"history",target:"side",body:{kind:"control",durable_control_seq:12,record:{seq:12}}});
+  assert.equal(side.commandRevision.control_seq,12);
+  assert.equal(side.observing,true);
+  stopped("history");
+  assert.equal(side.observing,false);
+  assert(side.store.getSnapshot().lastError);
+  assert.equal(listeners.size,1);
+});
+
+test("a retired queue editor appends unsent text only to the originating Session draft", async t => {
+  const {controller} = setup();
+  t.after(() => controller.dispose());
+  await controller.selectSession("a");
+  controller.store.getSnapshot().draft.text = "A";
+  await controller.selectSession("b");
+  assert.equal(controller.rescueQueueDraft("a","edited A"),undefined);
+  assert.equal(controller.store.getSnapshot().draft.text,"");
+  assert.equal(controller.rescueQueueDraft("b","edited B"),"edited B");
+  await controller.selectSession("a");
+  assert.equal(controller.store.getSnapshot().draft.text,"A\n\nedited A");
+  await controller.selectSession("b");
+  assert.equal(controller.store.getSnapshot().draft.text,"edited B");
+});
+
