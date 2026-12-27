@@ -138,8 +138,9 @@ fn main() -> ExitCode {
 
 fn build_runtime() -> std::io::Result<tokio::runtime::Runtime> {
     let mut builder = tokio::runtime::Builder::new_multi_thread();
+    #[cfg(not(debug_assertions))]
+    builder.thread_stack_size(512 * 1024);
     builder
-        .thread_stack_size(512 * 1024)
         .max_blocking_threads(4)
         .thread_keep_alive(std::time::Duration::from_millis(500));
     if std::env::var_os("TOKIO_WORKER_THREADS").is_none() {

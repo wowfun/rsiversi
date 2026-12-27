@@ -64,7 +64,9 @@ uses the explicit application catalog for native clients and daemon startup.
 Its async runtime uses at most two worker threads by default, or one when only
 one CPU is available or CPU availability cannot be determined. Set
 `TOKIO_WORKER_THREADS` before launching the process to override this default;
-Tokio owns parsing and validation of that value. The blocking pool remains
+Tokio owns parsing and validation of that value. Optimized builds reserve
+512 KiB per thread. Debug builds use Tokio’s default stack to accommodate
+unoptimized futures on the HTTP and WebSocket paths. The blocking pool remains
 independent. On Linux, once the resident Service Host or long-lived application
 listener finishes startup initialization (and after initial connection warmup),
 the process trims unused allocator arenas (`malloc_trim`) and releases clean,

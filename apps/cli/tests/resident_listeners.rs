@@ -64,10 +64,19 @@ async fn watch_clients_share_existing_host_and_last_exit_stops_observation() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(
-        stdout.contains("http://127.0.0.1:"),
-        "rsi web attach must print a local launch link: {stdout}"
-    );
+    let origin = stdout
+        .trim()
+        .strip_prefix("rsi web: ")
+        .and_then(|link| link.split_once("#rsi-launch="))
+        .map(|(origin, _)| origin)
+        .expect("rsi web must print a local launch link");
+    assert!(origin.starts_with("http://127.0.0.1:"));
+    let response = reqwest::Client::new()
+        .get(format!("{origin}/index.html"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.text().await.unwrap(), "index.html");
     assert_eq!(
         owner()["pid"],
         initial["pid"],
