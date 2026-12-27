@@ -170,6 +170,7 @@ impl PathPage {
 #[derive(Debug)]
 pub struct WorkspaceFile {
     /// Opened version on native watch providers. Remote pages have no local stamp.
+    #[cfg(not(target_arch = "wasm32"))]
     pub stamp: Option<rsi_files_native_fs::FileStamp>,
     /// Complete contents within the caller's byte ceiling.
     pub bytes: Vec<u8>,
@@ -279,6 +280,7 @@ pub(super) async fn read_workspace_file<F: crate::Files + ?Sized>(
         }
     }
     Ok(WorkspaceFile {
+        #[cfg(not(target_arch = "wasm32"))]
         stamp: None,
         bytes,
         executable: opened.executable,

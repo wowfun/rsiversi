@@ -121,7 +121,10 @@ one version and own all temporary resources through completion or cancellation.
 confinement as a snapshot. It returns bytes and the executable flag from that
 version. The local provider also returns that opened version's raw
 [stamp](../native-fs/README.md) for comparison with file watches.
-Paged providers without native watch support return no stamp.
+Paged providers without native watch support return no stamp. This
+in-process field exists only on native hosts. The wasm32 client reads
+portable pages without a filesystem dependency. Neither the stamp nor
+an opened handle crosses the wire.
 A zero ceiling admits only an empty file. `read_host_file` resolves on
 the selected execution host under caller-authorized host scope and returns
 bytes for a positive ceiling. Exceeding either ceiling yields `Capacity`.
