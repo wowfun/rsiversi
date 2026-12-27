@@ -599,58 +599,51 @@ fn decoder_dict() -> &'static zstd::dict::DecoderDictionary<'static> {
     DICT.get_or_init(|| zstd::dict::DecoderDictionary::copy(SESSION_LOG_ZSTD_DICT))
 }
 
-const MAX_POOLED_COMPRESSORS: usize = 1;
 const MAX_POOLED_DECOMPRESSORS: usize = 2;
+const INDEX_CACHE_CAPACITY: usize = 16;
+const SEGMENT_CACHE_CAPACITY: usize = 8;
 
-static HAS_IDLE_CACHES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+type FrameCache<T> = std::sync::OnceLock<rsi_counters::Mutex<T>>;
+type EncoderPool = FrameCache<Option<zstd::bulk::Compressor<'static>>>;
+type DecoderPool = FrameCache<Vec<zstd::bulk::Decompressor<'static>>>;
+type SegmentCache = hashlink::LruCache<(PathBuf, u64, u32), Arc<[u8]>>;
 
-static PLAIN_COMPRESSORS: rsi_counters::Mutex<Vec<zstd::bulk::Compressor<'static>>> =
-    rsi_counters::Mutex::new(Vec::new());
-static DICT_COMPRESSORS: rsi_counters::Mutex<Vec<zstd::bulk::Compressor<'static>>> =
-    rsi_counters::Mutex::new(Vec::new());
-static SEALED_DICT_COMPRESSORS: rsi_counters::Mutex<Vec<zstd::bulk::Compressor<'static>>> =
-    rsi_counters::Mutex::new(Vec::new());
-static PLAIN_DECOMPRESSORS: rsi_counters::Mutex<Vec<zstd::bulk::Decompressor<'static>>> =
-    rsi_counters::Mutex::new(Vec::new());
-static DICT_DECOMPRESSORS: rsi_counters::Mutex<Vec<zstd::bulk::Decompressor<'static>>> =
-    rsi_counters::Mutex::new(Vec::new());
-static INDEX_CACHE: std::sync::OnceLock<
-    rsi_counters::Mutex<hashlink::LruCache<Box<[u8]>, SessionIndex>>,
-> = std::sync::OnceLock::new();
-static SEGMENT_CACHE: std::sync::OnceLock<
-    rsi_counters::Mutex<hashlink::LruCache<(PathBuf, u64, u32), std::sync::Arc<[u8]>>>,
-> = std::sync::OnceLock::new();
+static PLAIN_COMPRESSORS: EncoderPool = EncoderPool::new();
+static DICT_COMPRESSORS: EncoderPool = EncoderPool::new();
+static SEALED_DICT_COMPRESSORS: EncoderPool = EncoderPool::new();
+static PLAIN_DECOMPRESSORS: DecoderPool = DecoderPool::new();
+static DICT_DECOMPRESSORS: DecoderPool = DecoderPool::new();
+static INDEX_CACHE: FrameCache<hashlink::LruCache<Box<[u8]>, SessionIndex>> = FrameCache::new();
+static SEGMENT_CACHE: FrameCache<SegmentCache> = FrameCache::new();
 
-/// Releases pooled Zstandard contexts and decoded session-log caches so an idle
-/// daemon returns their heap backing to the OS allocator.
-pub fn trim_idle_caches() {
-    if !HAS_IDLE_CACHES.swap(false, std::sync::atomic::Ordering::AcqRel) {
-        return;
+fn release_if_idle<T>(cache: &FrameCache<T>, empty: impl FnOnce() -> T) {
+    if let Some(pool) = cache.get()
+        && let Ok(mut guard) = pool.try_lock()
+    {
+        let idle = std::mem::replace(&mut *guard, empty());
+        drop(guard);
+        drop(idle);
     }
+}
+
+/// Releases the backing memory of idle codec and session-log caches.
+pub fn trim_idle_caches() {
     for pool in [
         &PLAIN_COMPRESSORS,
         &DICT_COMPRESSORS,
         &SEALED_DICT_COMPRESSORS,
     ] {
-        if let Ok(mut guard) = pool.lock() {
-            *guard = Vec::new();
-        }
+        release_if_idle(pool, || None);
     }
     for pool in [&PLAIN_DECOMPRESSORS, &DICT_DECOMPRESSORS] {
-        if let Ok(mut guard) = pool.lock() {
-            *guard = Vec::new();
-        }
+        release_if_idle(pool, Vec::new);
     }
-    if let Some(cache) = INDEX_CACHE.get()
-        && let Ok(mut guard) = cache.lock()
-    {
-        *guard = hashlink::LruCache::new(16);
-    }
-    if let Some(cache) = SEGMENT_CACHE.get()
-        && let Ok(mut guard) = cache.lock()
-    {
-        *guard = hashlink::LruCache::new(8);
-    }
+    release_if_idle(&INDEX_CACHE, || {
+        hashlink::LruCache::new(INDEX_CACHE_CAPACITY)
+    });
+    release_if_idle(&SEGMENT_CACHE, || {
+        hashlink::LruCache::new(SEGMENT_CACHE_CAPACITY)
+    });
 }
 
 pub(super) fn compress_frame(raw: &[u8]) -> Result<Vec<u8>> {
@@ -675,12 +668,13 @@ fn compress_into(raw: &[u8], sealed: bool, out: &mut Vec<u8>) -> Result<()> {
         &SEALED_DICT_COMPRESSORS
     } else {
         &DICT_COMPRESSORS
-    };
+    }
+    .get_or_init(Default::default);
     let error = |e| StoreError::Io(format!("compressing session frame: {e}"));
     let popped = pool
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .pop();
+        .take();
     let mut encoder = if let Some(current) = popped {
         current
     } else {
@@ -709,9 +703,8 @@ fn compress_into(raw: &[u8], sealed: bool, out: &mut Vec<u8>) -> Result<()> {
         let mut guard = pool
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if guard.len() < MAX_POOLED_COMPRESSORS {
-            guard.push(encoder);
-            HAS_IDLE_CACHES.store(true, std::sync::atomic::Ordering::Release);
+        if guard.is_none() {
+            *guard = Some(encoder);
         }
     }
     result
@@ -733,7 +726,8 @@ fn decode_frame(frame: &[u8], expected_len: usize, append_len: usize) -> Result<
         &PLAIN_DECOMPRESSORS
     } else {
         &DICT_DECOMPRESSORS
-    };
+    }
+    .get_or_init(Default::default);
     let mut raw = Vec::new();
     raw.try_reserve_exact(expected_len + append_len)
         .map_err(|error| StoreError::Io(format!("allocating session frame: {error}")))?;
@@ -760,7 +754,6 @@ fn decode_frame(frame: &[u8], expected_len: usize, append_len: usize) -> Result<
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if guard.len() < MAX_POOLED_DECOMPRESSORS {
             guard.push(decoder);
-            HAS_IDLE_CACHES.store(true, std::sync::atomic::Ordering::Release);
         }
     }
     result?;
@@ -845,7 +838,8 @@ pub(super) fn decode_session_index(blob: &[u8]) -> Result<SessionIndex> {
             "session_index blob size out of bounds".into(),
         ));
     }
-    let cache = INDEX_CACHE.get_or_init(|| rsi_counters::Mutex::new(hashlink::LruCache::new(16)));
+    let cache = INDEX_CACHE
+        .get_or_init(|| rsi_counters::Mutex::new(hashlink::LruCache::new(INDEX_CACHE_CAPACITY)));
     if blob.len() <= 64 * 1024
         && let Ok(mut guard) = cache.lock()
         && let Some(hit) = guard.get(blob)
@@ -871,7 +865,6 @@ pub(super) fn decode_session_index(blob: &[u8]) -> Result<SessionIndex> {
         && let Ok(mut guard) = cache.lock()
     {
         guard.insert(blob.into(), index.clone());
-        HAS_IDLE_CACHES.store(true, std::sync::atomic::Ordering::Release);
     }
     Ok(index)
 }
@@ -2271,8 +2264,8 @@ fn read_sealed_segment_bytes(
             "segment byte range exceeds committed log_bytes watermark".into(),
         ));
     }
-    let seg_cache =
-        SEGMENT_CACHE.get_or_init(|| rsi_counters::Mutex::new(hashlink::LruCache::new(8)));
+    let seg_cache = SEGMENT_CACHE
+        .get_or_init(|| rsi_counters::Mutex::new(hashlink::LruCache::new(SEGMENT_CACHE_CAPACITY)));
     let cache_key = (seg.raw_len as usize <= 256 * 1024).then(|| {
         (
             session_log_path(root, session_id),
@@ -2326,7 +2319,6 @@ fn read_sealed_segment_bytes(
         && let Ok(mut guard) = seg_cache.lock()
     {
         guard.insert(key, std::sync::Arc::from(decoded.as_slice()));
-        HAS_IDLE_CACHES.store(true, std::sync::atomic::Ordering::Release);
     }
     Ok(decoded)
 }
@@ -3953,21 +3945,27 @@ mod frame_tests {
     }
 
     #[test]
-    fn trim_idle_caches_drops_pooled_contexts_and_preserves_round_trip() {
-        let payload = b"{\"format\":1,\"facts\":12,\"last_seq\":12,\"turns\":2}".repeat(24);
-        let compressed = compress_frame(&payload).unwrap();
-        let decoded = decompress_frame(&compressed, payload.len()).unwrap();
-        assert_eq!(decoded, payload);
-        assert!(HAS_IDLE_CACHES.load(std::sync::atomic::Ordering::Acquire));
+    fn reclamation_skips_busy_pools_and_releases_idle_capacity() {
+        let cache = FrameCache::new();
+        release_if_idle(&cache, Vec::new);
+        assert!(cache.get().is_none());
+        let pool = cache.get_or_init(|| rsi_counters::Mutex::new(vec![1_u8, 2, 3]));
+        let busy = pool.lock().unwrap();
+        release_if_idle(&cache, Vec::new);
+        assert_eq!(*busy, [1, 2, 3]);
+        drop(busy);
+        release_if_idle(&cache, Vec::new);
+        assert_eq!(pool.lock().unwrap().capacity(), 0);
+    }
 
-        trim_idle_caches();
-        assert!(!HAS_IDLE_CACHES.load(std::sync::atomic::Ordering::Acquire));
-        assert_eq!(PLAIN_COMPRESSORS.lock().unwrap().capacity(), 0);
-        assert_eq!(DICT_COMPRESSORS.lock().unwrap().capacity(), 0);
-        assert_eq!(PLAIN_DECOMPRESSORS.lock().unwrap().capacity(), 0);
-        assert_eq!(DICT_DECOMPRESSORS.lock().unwrap().capacity(), 0);
-
-        let after_trim = decompress_frame(&compressed, payload.len()).unwrap();
-        assert_eq!(after_trim, payload);
+    #[test]
+    fn trim_idle_caches_preserves_round_trip() {
+        for (size, sealed) in [(1024, false), (8192, false), (8192, true)] {
+            let payload = vec![42; size];
+            let compressed = compress(&payload, sealed).unwrap();
+            assert_eq!(decompress_frame(&compressed, size).unwrap(), payload);
+            trim_idle_caches();
+            assert_eq!(decompress_frame(&compressed, size).unwrap(), payload);
+        }
     }
 }

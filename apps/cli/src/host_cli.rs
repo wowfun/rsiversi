@@ -163,6 +163,7 @@ pub(super) async fn serve_host_daemon(
             return Err(error);
         }
     };
+    drop(profile);
     #[cfg(target_os = "linux")]
     if detached_child {
         // Publication wakes the launcher. A replacement Host inherits a
@@ -170,7 +171,7 @@ pub(super) async fn serve_host_daemon(
         let _ = rustix::net::shutdown(std::io::stdin(), rustix::net::Shutdown::Write);
     }
     #[cfg(target_os = "linux")]
-    super::host_runtime::release_startup_memory();
+    super::host_runtime::startup_memory::published();
     #[cfg(target_os = "linux")]
     let running = daemon.running();
     let diagnostics = daemon.diagnostics();

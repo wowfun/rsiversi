@@ -200,6 +200,11 @@ or seal drops the old buffers. A staged replacement becomes available only
 after SQLite commits. Readers, recovery and offline verification always use
 durable bytes. No cache state is persisted.
 
+Startup reclamation may discard idle Zstandard pools and decoded index and
+segment caches. It skips unused or busy pools and frees detached entries
+outside the pool locks. Each encoder class retains one idle context, each
+decoder class up to two. Normal frame reads and writes do no idle tracking.
+
 Intra-turn appends store the open tail ahead of the Session index in
 `sessions.log_blob` (`[u32_le compressed_tail_len][tail][session_index]`,
 empty `X''` when both are absent). The index describes one logical byte

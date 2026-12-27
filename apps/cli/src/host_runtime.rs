@@ -36,14 +36,28 @@ fn failure(error: impl std::fmt::Display) -> RsiError {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) use startup_memory::release as release_startup_memory;
-
-#[cfg(target_os = "linux")]
-mod startup_memory {
+pub(super) mod startup_memory {
     use std::fs::File;
     use std::io::{self, BufRead, BufReader, Read};
     use std::ops::Range;
     use std::os::unix::fs::MetadataExt;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    // No data crosses threads through this flag. An idle blocking worker
+    // can reclaim the startup working set as initial requests drain.
+    static PENDING: AtomicBool = AtomicBool::new(false);
+
+    pub(crate) fn published() {
+        PENDING.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn cancel() {
+        PENDING.store(false, Ordering::Relaxed);
+    }
+
+    fn claim(pending: &AtomicBool) -> bool {
+        pending.load(Ordering::Relaxed) && pending.swap(false, Ordering::Relaxed)
+    }
 
     // Only the immutable prefix of our ELF64 image can be reclaimed. A
     // read-only mapping can also be a RELRO segment modified by the loader.
@@ -174,7 +188,10 @@ mod startup_memory {
         Ok(())
     }
 
-    pub(crate) fn release() {
+    pub(crate) fn on_thread_stop() {
+        if !claim(&PENDING) {
+            return;
+        }
         rsi_agent_store_sqlite::trim_idle_caches();
         let _ = release_executable_pages();
         // SAFETY: glibc releases only free arena pages. No live allocation
@@ -189,6 +206,17 @@ mod startup_memory {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn one_worker_reclaims_each_published_generation() {
+            let pending = AtomicBool::new(false);
+            assert!(!claim(&pending));
+            for _ in 0..2 {
+                pending.store(true, Ordering::Relaxed);
+                assert!(claim(&pending));
+                assert!(!claim(&pending));
+            }
+        }
 
         #[test]
         fn loader_modified_and_partial_pages_are_never_discarded() {

@@ -61,6 +61,8 @@ The resident Host starts from the selected executable in place. On Windows,
 stop the Host before replacing an unmanaged executable that it is running.
 For managed application generations, the launcher holds the generation lease
 through readiness and the child holds its own lease until shutdown.
+An Application Profile transfers its bundle or file path and package lease
+to its program. The launcher drops the startup document after handoff.
 Application transitions have a three-minute deadline, including startup
 coordination and resident Host readiness. The Unix native-addon bootstrap
 uses that same product deadline.

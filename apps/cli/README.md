@@ -70,8 +70,9 @@ Tokio owns parsing and validation of that value. Optimized builds reserve
 512 KiB per thread. Debug builds use Tokio’s default stack to accommodate
 unoptimized futures on the HTTP and WebSocket paths. The blocking pool remains
 independent. Linux limits glibc arena fan-out before creating worker
-threads. Each resident Host or application listener releases cold startup
-memory once when it publishes its service. Only clean, private
+threads. Once a Host or application publishes its service, the next
+retiring runtime worker releases cold startup memory. Short-lived commands
+cancel any pending release before runtime shutdown. Only clean, private
 read-only executable pages preceding writable and RELRO segments are
 eligible for `MADV_DONTNEED`. Idle listeners run no background sampler.
 Restart an existing resident Host to apply a different worker count.

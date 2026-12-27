@@ -506,7 +506,6 @@ mod tests {
         assert_eq!(document.contents, bytes);
         let observed = std::sync::Arc::downgrade(document.package_lease.as_ref().unwrap());
         let program = document.program().unwrap();
-        drop(document);
         assert!(observed.upgrade().is_some());
         drop(program);
         assert!(observed.upgrade().is_none());

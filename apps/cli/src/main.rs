@@ -133,7 +133,10 @@ fn main() -> ExitCode {
             return ExitCode::from(BOOT_FAILURE_EXIT_CODE);
         }
     };
-    ExitCode::from(runtime.block_on(run_main()))
+    let exit = runtime.block_on(run_main());
+    #[cfg(target_os = "linux")]
+    host_runtime::startup_memory::cancel();
+    ExitCode::from(exit)
 }
 
 fn build_runtime() -> std::io::Result<tokio::runtime::Runtime> {
@@ -143,6 +146,8 @@ fn build_runtime() -> std::io::Result<tokio::runtime::Runtime> {
     builder
         .max_blocking_threads(4)
         .thread_keep_alive(std::time::Duration::from_millis(500));
+    #[cfg(target_os = "linux")]
+    builder.on_thread_stop(host_runtime::startup_memory::on_thread_stop);
     if std::env::var_os("TOKIO_WORKER_THREADS").is_none() {
         let workers = std::thread::available_parallelism().map_or(1, |count| count.get().min(2));
         builder.worker_threads(workers);

@@ -108,18 +108,18 @@ pub struct ApplicationProfileDocument {
 }
 
 impl ApplicationProfileDocument {
-    /// Uses native relative sources for user Profiles and an immutable bundle for builtins.
-    pub fn program(&self) -> rsi_meta_profile::Result<rsi_host::ProfileProgram> {
-        if let Some(path) = &self.path {
+    /// Transfers the source and its package lease to the program.
+    pub fn program(self) -> rsi_meta_profile::Result<rsi_host::ProfileProgram> {
+        if let Some(path) = self.path {
             let program = rsi_host::ProfileProgram::from_file(path);
-            return Ok(match &self.package_lease {
-                Some(lease) => program.with_source_lease(lease.clone()),
+            return Ok(match self.package_lease {
+                Some(lease) => program.with_source_lease(lease),
                 None => program,
             });
         }
         let bundle = rsi_meta_profile::ProfileBundle::new(
             APPLICATION_PROFILE_FILE,
-            [(APPLICATION_PROFILE_FILE.to_owned(), self.contents.clone())].into(),
+            [(APPLICATION_PROFILE_FILE.to_owned(), self.contents)].into(),
             &rsi_meta_profile::ProfileLimits::default(),
         )?;
         Ok(rsi_host::ProfileProgram::from_bundle(bundle))
