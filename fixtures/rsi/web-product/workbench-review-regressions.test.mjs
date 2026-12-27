@@ -18069,7 +18069,9 @@ async function checkInputHint(context, origin, locale) {
     },guide);
     const check = async placeholder => {
       assert.equal(await prompt.getAttribute("placeholder"),placeholder);
-      assert.equal(await page.getByRole("textbox",{name:label,exact:true}).evaluate(el => el.name), "prompt");
+      const editor = page.getByRole("textbox",{name:label,exact:true});
+      assert(await editor.evaluate(el => el.isContentEditable && el.matches("[data-composer-input]")));
+      assert.equal(await editor.getAttribute("aria-placeholder"),placeholder);
       assert.equal(await prompt.getAttribute("aria-description"),placeholder === guide ? guide : null);
     };
     await check(guide);
@@ -18080,7 +18082,7 @@ async function checkInputHint(context, origin, locale) {
     await prompt.pressSequentially("abc");
     const mutations = await prompt.evaluate(el => {
       const observer = new MutationObserver(() => {});
-      observer.observe(el,{attributes:true,attributeFilter:['aria-label','aria-description','placeholder']});
+      observer.observe(el,{attributes:true,attributeFilter:['aria-label','aria-description','aria-placeholder','placeholder']});
       for (let i = 0; i < 100; ++i) el.dispatchEvent(new InputEvent("input",{bubbles:true}));
       return observer.takeRecords().length;
     });
