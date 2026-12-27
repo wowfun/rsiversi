@@ -30,13 +30,13 @@ import { createSessionPanel } from "../features/conversation/session-panel.ts";
 import {
   assembleConversationTurns,
   projectFoldedChatItems,
-  stepSummary,
   turnOutcome,
   type AssembledTurn,
   type FoldedChatItem,
   type TurnTail,
   type FoldingPolicy,
 } from "../features/conversation/process-folding.ts";
+import { workDisclosures } from "../features/conversation/work-disclosure.ts";
 import { createTurnOutlineRail } from "../features/conversation/turn-outline.ts";
 import { createImageLightbox, imageThumbnail } from "../features/conversation/image-lightbox.ts";
 import { createRichComposer, formatMention, mentionPath, type CommandClaim } from "../features/composer/rich-composer.ts";
@@ -3467,6 +3467,7 @@ export function mountWorkbenchApp(
   };
 
   function removeReasoning(row: TranscriptRow) {
+    row.el.removeAttribute("data-reasoning");
     row.reasoning?.release();
     row.reasoning?.details.remove();
     row.reasoning = undefined;
@@ -3479,6 +3480,7 @@ export function mountWorkbenchApp(
       removeReasoning(row);
       return;
     }
+    if (!row.reasoning) row.el.dataset.reasoning = "";
     const {details, update} = row.reasoning ??= reasoningBlock(
       row, slots, composition.handles["conversation.chat.reasoning.body"], copyText);
     const host = row.record?.main ?? row.el;
@@ -3567,6 +3569,7 @@ export function mountWorkbenchApp(
     row.renderedLocale = localeStore.getSnapshot();
     const chatReply = viewMode === "chat" && entry.role === "assistant" && !entry.previewOnly;
     const streaming = chatReply && entry.streaming;
+    if (chatReply) row.el.toggleAttribute("data-empty-reply", !nextText && !entry.files?.length && !entry.historicalSurface);
     let streamedBody: HTMLElement | undefined;
     if (previous.streaming && row.bodyEl && chatReply && !localeChanged && previous.turnId === entry.turnId) {
       const effectiveCursor =
@@ -3944,14 +3947,16 @@ export function mountWorkbenchApp(
         button.classList.add("rsi-turn-changes");
         button.dataset.turnId = tail.turnId;
         button.append(doc.createElement("span"));
-        updateTurnComparison(button, state);
         actions.insertBefore(button, clock);
+        updateTurnComparison(button, state);
       }
       tails.set(actions, {tail, session, locale:activeLocale, deliveries, plan, edits,schedules});
       return deliveries;
     }
 
     let lastTurns: readonly AssembledTurn[] = [];
+    let lastUser: ConversationEntry | undefined;
+    let lastAnswer: ConversationEntry | null | undefined;
     const messages = ownHistory ? createMessageSlots(slots, composition.handles, reconciledEntries, {
       transcript,
       renderUser,
@@ -4019,6 +4024,9 @@ export function mountWorkbenchApp(
         lastAssembledCards !== includeCards
       ) {
         lastTurns = assembleConversationTurns(entries, previous, codingTools, includeCards);
+        const exchange = lastTurns.findLast(turn => turn.interleaved || turn.userEntries.length);
+        lastUser = exchange?.interleaved ? exchange.body.findLast(entry => entry.role === "user") : exchange?.userEntries.at(-1);
+        lastAnswer = lastTurns.findLast(turn => turn.finalAssistantEntry)?.finalAssistantEntry;
         lastAssembledEntries = entries;
         lastAssembledCoding = codingTools;
         lastAssembledCards = includeCards;
@@ -4038,108 +4046,13 @@ export function mountWorkbenchApp(
       });
     };
 
-    const renderTurnFoldEl = (
-      item: Extract<FoldedChatItem, { kind: "turn-fold" | "tool-fold" }>,
-      existing?: HTMLElement,
-    ): HTMLElement => {
-      const turn = item.kind === "turn-fold" ? item : undefined;
-      const disclosureKey = turn?.turnKey ?? item.key;
-      const result = turn?.turnId && ownHistory ? controller.turnResult(turn.turnId) : undefined;
-      const outcome = turnOutcome(result);
-      const limit = item.kind === "tool-fold" ? item.limit : undefined;
-      const summary = item.kind === "tool-fold"
-        ? limit ? t("tool.showMore", {count:item.count}) : t(item.count === 1 ? "tool.oneSubcall" : "tool.subcalls", {count: item.count})
-        : stepSummary(item, outcome);
-      const el = existing ?? doc.createElement("div");
-      if (!existing) {
-        el.className = turn ? "rsi-turn-fold" : "rsi-tool-fold";
-        el.dataset.turnKey = disclosureKey;
-        const btn = doc.createElement("button");
-        btn.type = "button";
-        btn.className = "rsi-turn-fold-toggle";
-        btn.dataset.action = turn ? "toggle-turn-fold" : "toggle-subcalls";
-        btn.dataset.turnKey = disclosureKey;
-        btn.addEventListener("click", () => {
-          btn.focus({preventScroll: true});
-          manualDisclosures.set(disclosureKey, btn.dataset.limit
-            ? Number(btn.dataset.limit) * 2 : btn.getAttribute("aria-expanded") !== "true");
-          foldRevision += 1;
-          renderTranscript(false, false, true);
-        });
-        const labelEl = doc.createElement("span");
-        labelEl.className = "rsi-turn-fold-label";
-        const chevronEl = icon(doc, "chevron-down");
-        chevronEl.classList.add("rsi-turn-fold-chevron");
-        btn.append(labelEl, chevronEl);
-        el.append(btn);
-      }
-      const btn = el.firstElementChild as HTMLButtonElement;
-      const labelEl = btn.firstElementChild as HTMLElement;
-      if (limit) {
-        btn.dataset.action = "more-subcalls";
-        btn.dataset.limit = String(limit);
-      }
-      if (item.kind === "tool-fold") el.style.setProperty("--depth", String(item.depth + 1));
-      const turnStr = String(item.turnNumber);
-      if (el.dataset.turnNumber !== turnStr) el.dataset.turnNumber = turnStr;
-      const expandedStr = String(item.expanded);
-      if (!limit && btn.getAttribute("aria-expanded") !== expandedStr) btn.setAttribute("aria-expanded", expandedStr);
-      btn.classList.toggle("is-error", Boolean(turn?.hasError && result?.end?.status !== "completed"));
-      btn.classList.toggle("is-streaming", Boolean(turn?.isStreaming));
-      const label = outcome ?? summary;
-      if (labelEl.textContent !== label) labelEl.textContent = label;
-      if (turn && btn.getAttribute("aria-label") !== summary) {
-        btn.setAttribute("aria-label", summary);
-        btn.setAttribute("title", summary);
-      }
-
-      let activityEl = el.querySelector<HTMLElement>(":scope > .rsi-process-activity");
-      let activityText = "";
-      if (turn && item.expanded) {
-        const assembled = lastTurns?.[item.turnNumber - 1];
-        const tools = assembled?.body.filter(e => e.role === "tool" && e.toolName).map(e => e.toolName!) ?? [];
-        if (tools.length) {
-          const allShell = tools.every(n => n === "bash" || n === "pwsh");
-          const allRead = tools.every(n => n === "read" || n === "file_read");
-          const allSearch = tools.every(n => n === "grep" || n === "glob");
-          const allEdit = tools.every(n => n === "write" || n === "edit" || n === "apply_patch");
-          activityText = t(allShell ? "fold.activityRunCommands"
-            : allRead ? "fold.activityReadFiles"
-            : allSearch ? "fold.activitySearch"
-            : allEdit ? "fold.activityEditFiles"
-            : "fold.activityWork");
-        }
-      }
-      if (activityText) {
-        if (!activityEl) {
-          activityEl = doc.createElement("div");
-          activityEl.className = "rsi-process-activity";
-          activityEl.dataset.processActivity = "";
-          const chev = icon(doc, "chevron-down");
-          chev.classList.add("rsi-process-activity-chevron");
-          const txt = doc.createElement("span");
-          activityEl.append(chev, txt);
-          el.append(activityEl);
-        }
-        const txt = activityEl.lastElementChild!;
-        if (txt.textContent !== activityText) txt.textContent = activityText;
-      } else {
-        activityEl?.remove();
-      }
-
-      let preview = el.querySelector<HTMLElement>(":scope > .rsi-turn-fold-preview");
-      if (turn?.reasoningPreview && !item.expanded) {
-        if (!preview) {
-          preview = doc.createElement("p");
-          preview.className = "rsi-turn-fold-preview";
-          el.append(preview);
-        }
-        if (preview.textContent !== turn.reasoningPreview) preview.textContent = turn.reasoningPreview;
-      } else {
-        preview?.remove();
-      }
-      return el;
-    };
+    const renderTurnFoldEl = workDisclosures(doc, manualDisclosures, () => {
+      foldRevision += 1;
+      renderTranscript(false, false, true);
+    }, id => ownHistory ? controller.turnResult(id) : undefined, ownHistory ? entry => {
+      controller.store.setState(s => ({...s,viewMode:"trajectory"}));
+      revealRecord({entry,inherited:false}, true);
+    } : undefined);
 
     const virtualList = createVirtualList<TranscriptItem, "chat" | "trajectory">({
       doc,
@@ -4153,7 +4066,7 @@ export function mountWorkbenchApp(
         if (item.kind === "turn-trigger") return 48;
         if (item.kind === "turn-tail") return item.tail.files || item.tail.schedules ? 100 : 32;
         if (item.kind === "tool-fold") return 34;
-        if (item.kind === "turn-fold") return item.reasoningPreview && !item.expanded ? 56 : 36;
+        if (item.kind === "turn-fold" || item.kind === "step-fold") return item.reasoningPreview && !item.expanded ? 56 : 36;
         return item.entry.role === "user"
           ? 84
           : Math.min(480, 96 + Math.floor(item.entry.text.length / 4)) + (item.tail?.files ? 72 : 0);
@@ -4208,7 +4121,7 @@ export function mountWorkbenchApp(
             messages?.renderTurn(row, actions, source.tail, files);
             return row;
           }
-          if (source.kind === "turn-fold" || source.kind === "tool-fold") {
+          if (source.kind === "turn-fold" || source.kind === "step-fold" || source.kind === "tool-fold") {
             return renderTurnFoldEl(source, existingEl);
           }
         }
@@ -4297,6 +4210,12 @@ export function mountWorkbenchApp(
           row.turnNumber = turnNumber;
           if (turnNumber) el.dataset.turnNumber = String(turnNumber);
           else delete el.dataset.turnNumber;
+        }
+        if (mode === "chat" && (entry.role === "user" || entry.role === "assistant")) {
+          const latest = entry.role === "user" ? lastUser : lastAnswer;
+          const hover = turnNumber > 0 && (!ownHistory || entry !== latest);
+          if (hover && !el.dataset.actionsReveal) el.dataset.actionsReveal = "hover";
+          else if (!hover && el.dataset.actionsReveal) delete el.dataset.actionsReveal;
         }
         if (mode === "chat" && entry.role === "assistant") {
           const isIntermediate = projected && !item?.tail && lastTurns[turnNumber - 1]?.finalAssistantEntry !== entry;
@@ -5229,6 +5148,7 @@ export function mountWorkbenchApp(
       }
     }
     if (summary.textContent !== label) summary.textContent = label;
+    button.parentElement?.toggleAttribute("data-review-active", selected);
     if (selected) button.setAttribute("aria-description", description || label);
     else button.removeAttribute("aria-description");
   }

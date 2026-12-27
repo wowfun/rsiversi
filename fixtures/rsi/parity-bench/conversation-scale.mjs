@@ -318,12 +318,12 @@ async function checkFoldBoundaries(page, turns) {
     const toggle = pane.locator(native ? `.rsi-turn-fold${row} > button` : `button[data-turn-process="${turn.index}"]`);
     await toggle.click();
     const group = pane.locator(`[data-step-process]${row} button[aria-expanded]`).first();
-    if (!native) await group.click();
+    await group.click();
     const detail = pane.locator(native ? `${row} summary` : `${row}[data-chat-flow-kind]`);
     for (const token of [turn.stepReasoning, JSON.parse(turn.toolArgs).file_path, turn.reasoning]) {
       await detail.filter({ hasText: token.split(':')[0] }).first().click({ trial: true });
     }
-    if (!native) await group.click();
+    await group.click();
     await toggle.click();
     assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
   }

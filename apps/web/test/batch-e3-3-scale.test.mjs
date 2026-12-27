@@ -1188,6 +1188,11 @@ test("process folding switches Compact <-> Standard <-> Verbose in-place without
 
     getFold().querySelector("button.rsi-turn-fold-toggle").click();
     assert.strictEqual(getBody(), initialBody, "manual expansion preserves the answer");
+    const step = hostEl.querySelector(".rsi-step-fold").querySelector("button");
+    assert.equal(step.getAttribute("aria-expanded"), "false");
+    step.click();
+    assert.equal(step.getAttribute("aria-expanded"), "true");
+    assert.strictEqual(getBody(), initialBody);
     const reasoning = getDetails();
     assert.ok(reasoning);
     assert.equal(reasoning.open, false);

@@ -12,7 +12,8 @@ import { renderSafeMarkdown } from "../../plugins/markdown.ts";
 import { formatTimestampClock } from "../../plugins/message-clock.ts";
 import { createUserText } from "../secret-mask/user-message.ts";
 import { agentBreadcrumb, renderTurnTrigger } from "./session-activity.ts";
-import { assembleConversationTurns, projectFoldedChatItems, stepSummary, turnOutcome, type FoldedChatItem } from "./process-folding.ts";
+import { assembleConversationTurns, projectFoldedChatItems } from "./process-folding.ts";
+import { workDisclosures } from "./work-disclosure.ts";
 import { renderNotice } from "./plan-view.ts";
 import { createToolDisclosure } from "./tool-output.ts";
 import { copyButton } from "./copy-button.ts";
@@ -287,36 +288,8 @@ function mountHistory(
     return row;
   }
 
-  function fold(item: Extract<FoldedChatItem, {kind:"turn-fold" | "tool-fold"}>, old?:HTMLElement) {
-    const row = old ?? doc.createElement("li");
-    row.className = "rsi-child-fold-item";
-    const turn = item.kind === "turn-fold" ? item : undefined;
-    const key = turn?.turnKey ?? item.key;
-    const limit = item.kind === "tool-fold" ? item.limit : undefined;
-    if (!old) {
-      const container = doc.createElement("div");
-      container.className = "rsi-turn-fold";
-      const button = action(doc, "");
-      button.className = "rsi-turn-fold-toggle";
-      const label = doc.createElement("span");
-      label.className = "rsi-turn-fold-label";
-      const chevron = icon(doc, "chevron-down");
-      chevron.classList.add("rsi-turn-fold-chevron");
-      button.append(label, chevron);
-      container.append(button);
-      row.append(container);
-    }
-    const outcome = turn?.turnId ? turnOutcome(view.usage.result(turn.turnId)) : undefined;
-    const button = row.querySelector("button")!;
-    button.firstElementChild!.textContent = item.kind === "turn-fold" ? outcome ?? stepSummary(item)
-      : t(limit ? "tool.showMore" : item.count === 1 ? "tool.oneSubcall" : "tool.subcalls", {count:item.count});
-    if (!limit) button.setAttribute("aria-expanded", String(item.expanded));
-    button.onclick = () => {
-      disclosures.set(key, limit ? limit * 2 : !item.expanded);
-      renderHistory();
-    };
-    return row;
-  }
+  const disclosure = workDisclosures(doc, disclosures, renderHistory, id => view.usage.result(id));
+
   function renderHistory() {
     const {entries, inheritedEntries, activeSessionRunning} = view.store.getSnapshot();
     const pref = controller.preferences.displayStore.getSnapshot();
@@ -342,7 +315,16 @@ function mountHistory(
     for (const item of projection) {
       if (item.kind === "entry") message(item.entry, item.showReasoning);
       else if (item.kind === "turn-trigger") message(item.entry);
-      else if (item.kind === "turn-fold" || item.kind === "tool-fold") insert(item.key, fold(item, rows.get(item.key)?.row));
+      else if (item.kind === "turn-fold" || item.kind === "step-fold" || item.kind === "tool-fold") {
+        const prior = rows.get(item.key)?.row;
+        const row = prior ?? doc.createElement("li");
+        const fold = disclosure(item, prior?.firstElementChild as HTMLElement | undefined);
+        if (!prior) {
+          row.className = "rsi-child-fold-item";
+          row.append(fold);
+        }
+        insert(item.key, row);
+      }
     }
     for (const [key,{row}] of rows) if (next.get(key)?.row !== row) {
       conceal(row);

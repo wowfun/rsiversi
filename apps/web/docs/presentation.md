@@ -978,8 +978,13 @@ those writes leaves an unresolved receipt with a link to inspect Plugins.
 No further source mutation follows an unresolved result or a rejected
 reservation.
 
-Earlier message actions appear on hover or keyboard focus. Touch screens and
-the newest message of each role keep their actions visible. Feedback controls
+Chat marks older messages with `data-actions-reveal="hover"` from the
+full history, so scrolling the latest mounted row into view never promotes
+it to the newest message. Focus reveals the same actions. Open usage
+readings and the selected change comparison stay visible. Touch screens
+and the newest message of each role keep their actions visible. Flow rows
+start 4px apart, with 12px at reply boundaries and 16px around the completed
+turn disclosure. The extra space belongs to the measured row. Feedback controls
 expose their selected state to assistive technology.
 Opening a rating reads that answer's current saved feedback. The operator
 can submit a rating alone or include a category and an optional note.
@@ -2836,8 +2841,13 @@ General and the Session panel offer the same four Work details modes.
 The [Profile](../../../crates/rsi/client-preferences/README.md) supplies the
 initial view and shares explicit choices across devices. **Compact** and
 **Standard** group running steps. Standard previews the first nonempty line
-of reasoning. Compact keeps it available inside the disclosure. Detailed
-shows running steps inline, then groups them when they become history.
+of reasoning. Compact keeps it available inside the disclosure. Each completed
+turn can fold the work behind its outcome. Inside the turn a separate
+disclosure groups each contiguous run of reasoning, context and tool calls.
+An assistant response ends the run, leaving its text outside that disclosure.
+An intervening human message stays in chronological order and prevents the
+outer fold. While a turn runs, Compact and Standard show the step disclosures
+directly. Detailed shows running steps inline and groups them in history.
 **Verbose** shows steps and ordered Program subcalls inline without group
 controls. Switching modes reuses the assembled turns and preserves manual
 disclosures. A failed group starts open. Only mounted rows format their

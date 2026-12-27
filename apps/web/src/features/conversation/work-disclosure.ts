@@ -1,0 +1,111 @@
+import { t } from "../../kernel/i18n.ts";
+import type { ConversationEntry } from "../../models/session-store.ts";
+import type { TurnUsagePart } from "../../models/usage.ts";
+import { icon } from "../../primitives/icon.ts";
+import { activityIcon, inspectButton } from "./tool-activity.ts";
+import { stepLabel, stepSummary, turnOutcome, type FoldedChatItem } from "./process-folding.ts";
+
+type Disclosure = Extract<FoldedChatItem, {kind: "turn-fold" | "step-fold" | "tool-fold"}>;
+
+export function workDisclosures(
+  doc: Document,
+  choices: Map<string, boolean | number>,
+  refresh: () => void,
+  resultFor: (id: string) => Readonly<TurnUsagePart> | undefined,
+  inspect?: (entry: ConversationEntry) => void,
+) {
+  return (item: Disclosure, existing?: HTMLElement) => {
+    const step = item.kind === "step-fold" ? item : undefined;
+    const turn = item.kind === "turn-fold" ? item : undefined;
+    const disclosureKey = turn?.turnKey ?? item.key;
+    const result = turn?.turnId ? resultFor(turn.turnId) : undefined;
+    const outcome = turnOutcome(result);
+    const limit = item.kind === "tool-fold" ? item.limit : undefined;
+    const program = item.kind === "tool-fold" ? item.program : undefined;
+    const summary = item.kind === "tool-fold"
+      ? limit ? t("tool.showMore", {count:item.count}) : t("tool.activity." + program!.activity) + (item.count > 1 ? " ×" + item.count : "")
+      : item.kind === "step-fold" ? stepLabel(item) : stepSummary(item, outcome);
+    const el = existing ?? doc.createElement("div");
+    if (!existing) {
+      el.className = turn ? "rsi-turn-fold" : step ? "rsi-step-fold" : "rsi-tool-fold";
+      el.dataset.turnKey = disclosureKey;
+      const btn = doc.createElement("button");
+      btn.type = "button";
+      btn.className = "rsi-turn-fold-toggle";
+      btn.dataset.action = turn ? "toggle-turn-fold" : step ? "toggle-step-fold" : "toggle-subcalls";
+      if (step) {
+        el.dataset.stepProcess = "";
+        btn.dataset.processActivity = "";
+      }
+      btn.dataset.turnKey = disclosureKey;
+      btn.addEventListener("click", () => {
+        btn.focus({preventScroll: true});
+        if (program && btn.getAttribute("aria-expanded") === "true") choices.delete("more:" + disclosureKey);
+        choices.set(disclosureKey, btn.dataset.limit
+          ? Number(btn.dataset.limit) * 2 : btn.getAttribute("aria-expanded") !== "true");
+        refresh();
+      });
+      const labelEl = doc.createElement("span");
+      labelEl.className = "rsi-turn-fold-label";
+      const chevronEl = icon(doc, "chevron-down");
+      chevronEl.classList.add("rsi-turn-fold-chevron");
+      btn.append(labelEl, chevronEl);
+      el.append(btn);
+    }
+    const btn = el.firstElementChild as HTMLButtonElement;
+    const labelEl = btn.querySelector<HTMLElement>(".rsi-turn-fold-label")!;
+    if (program) {
+      const {activity, entry, locked} = program;
+      if (btn.dataset.activity !== activity) {
+        btn.dataset.activity = activity;
+        btn.querySelector(".rsi-tool-icon-base")?.remove();
+        const glyph = activityIcon(doc, activity);
+        glyph.classList.add("rsi-tool-icon-base");
+        btn.prepend(glyph);
+      }
+      btn.disabled = locked;
+      let detail = btn.querySelector<HTMLElement>(".rsi-process-summary");
+      if (!detail) {
+        detail = doc.createElement("span");
+        detail.className = "rsi-process-summary";
+        labelEl.after(detail);
+      }
+      detail.textContent = entry.toolMeta?.description || "";
+      detail.hidden = !detail.textContent;
+      if (inspect && entry.factSeq && !el.querySelector(".rsi-tool-inspect")) {
+        el.append(inspectButton(doc, () => inspect(entry)));
+      }
+    }
+    if (limit) {
+      btn.dataset.action = "more-subcalls";
+      btn.dataset.limit = String(limit);
+    }
+    if (item.kind === "tool-fold") el.style.setProperty("--depth", String(item.depth + (limit ? 1 : 0)));
+    const turnStr = String(item.turnNumber);
+    if (el.dataset.turnNumber !== turnStr) el.dataset.turnNumber = turnStr;
+    const expandedStr = String(item.expanded);
+    if (!limit && btn.getAttribute("aria-expanded") !== expandedStr) btn.setAttribute("aria-expanded", expandedStr);
+    btn.classList.toggle("is-error", Boolean(program?.entry.isError || (turn?.hasError && result?.end?.status !== "completed")));
+    btn.classList.toggle("is-streaming", Boolean(step?.isStreaming || program?.entry.streaming));
+    const label = outcome ?? summary;
+    if (labelEl.textContent !== label) labelEl.textContent = label;
+    if (turn && btn.getAttribute("aria-label") !== summary) {
+      btn.setAttribute("aria-label", summary);
+      btn.setAttribute("title", summary);
+    }
+
+    const previewText = (turn ?? step)?.reasoningPreview;
+    let preview = el.querySelector<HTMLElement>(":scope > .rsi-turn-fold-preview");
+    if (previewText && !item.expanded) {
+      if (!preview) {
+        preview = doc.createElement("p");
+        preview.className = "rsi-turn-fold-preview";
+        el.append(preview);
+      }
+      if (preview.textContent !== previewText) preview.textContent = previewText;
+    } else {
+      preview?.remove();
+    }
+    return el;
+  };
+}

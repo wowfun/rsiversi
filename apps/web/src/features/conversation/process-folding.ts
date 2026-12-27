@@ -1,3 +1,4 @@
+import { groupActivity, toolActivity } from "./tool-activity.ts";
 import { createdTask, type CreatedTask } from "./schedule-card.ts";
 import { sharedEntryCount, type EntryList } from "../../models/conversation-entries.ts";
 import { durationLabel } from "../../primitives/duration.ts";
@@ -58,11 +59,36 @@ export interface TurnTail {
   compare: boolean;
 }
 
+export interface StepDisclosure {
+  kind: "step-fold";
+  key: string;
+  turnNumber: number;
+  activity: string;
+  reasoningPreview: string;
+  expanded: boolean;
+  isStreaming: boolean;
+}
+
+export function stepLabel(step: StepDisclosure) {
+  switch (step.activity) {
+    case "": return t(step.isStreaming ? "fold.working" : "fold.think");
+    case "context": return t("fold.context");
+    case "work": return t("fold.activityWork");
+    case "read": return t("fold.activityReadFiles");
+    case "command": return t("fold.activityRunCommands");
+    case "edit": return t("fold.activityEditFiles");
+    case "search": return t("fold.activitySearch");
+    default: return t("tool.activity." + step.activity);
+  }
+}
+
 export type FoldedChatItem =
+  | StepDisclosure
   | {kind: "action-card"; key: string; turnNumber: number; card: ActionCard}
   | {kind: "turn-trigger"; key: string; turnNumber: number; entry: ConversationEntry}
   | {kind: "turn-tail"; key: string; tail: TurnTail}
-  | {kind: "tool-fold"; key: string; turnNumber: number; count: number; expanded: boolean; depth:number; limit?:number}
+  | {kind: "tool-fold"; key: string; turnNumber: number; count: number; expanded: boolean; depth:number; limit?:number;
+     program?: {entry:ConversationEntry;activity:string;locked:boolean}}
   | {
       kind: "entry";
       key: string;
@@ -443,8 +469,7 @@ export function projectFoldedChatItems(
     const historical = !running && idx < delayFrom;
     const foldReplies = historical && policy.foldedReplies === "final";
     const stepCount = turn.stepCount + (foldReplies ? turn.intermediateReplies?.length ?? 0 : 0);
-    const grouped = stepCount > 0 && !isVerbose && !turn.interleaved &&
-      (historical || policy.viewMode !== "detailed");
+    const grouped = historical && stepCount > 0 && !isVerbose && !turn.interleaved;
     const expanded = !grouped || (manualDisclosures.get(turn.turnKey) ?? turn.hasError) === true;
     if (grouped) {
       items.push({
@@ -457,18 +482,54 @@ export function projectFoldedChatItems(
         isStreaming: running,
         hasError: turn.hasError,
         turnId:turn.turnId,
-        reasoningPreview: policy.viewMode === "compact" ? "" : turn.reasoningPreview ||
-          (running ? turn.body.at(-1)?.toolName ?? "" : ""),
+        reasoningPreview: policy.viewMode === "compact" ? "" : turn.reasoningPreview,
       });
     }
 
     const bodyStart = items.length;
     if (expanded) {
+      const groupSteps = !isVerbose && (historical || policy.viewMode !== "detailed");
+      let step: StepDisclosure | undefined;
       for (const entry of turn.body) {
         if (entry === turn.triggerEntry) continue;
         if (entry.subcall && turn.subcallsByEffect?.has(entry.subcall.parent_effect_id)) continue;
-        appendCall(entry, 0);
+        if (!groupSteps) {
+          appendCall(entry, 0);
+          continue;
+        }
+        const reasoning = entry.role === "assistant" && entry.reasoning && /\S/.test(entry.reasoning);
+        const response = entry.role === "assistant" && (entry.text || entry.historicalSurface);
+        if (reasoning || entry.role === "tool" || entry.notice?.kind === "context" || entry.notice?.kind === "system_prompt") {
+          if (!step) {
+            const key = "step:" + entry.id;
+            step = {kind:"step-fold", key, turnNumber:turn.turnNumber,
+              expanded:(manualDisclosures.get(key) ?? turn.hasError) === true,
+              activity:"", reasoningPreview:"", isStreaming:false};
+            items.push(step);
+          }
+          if (entry.role === "tool") {
+            const activity = toolActivity(entry.toolName);
+            step.activity = step.activity && step.activity !== activity ? "work" : activity;
+          } else if (entry.role === "system" && !step.activity) {
+            step.activity = "context";
+          }
+          if (reasoning && !step.reasoningPreview && policy.viewMode !== "compact") {
+            step.reasoningPreview = reasoningPreview(entry.reasoning!, entry.streaming);
+          }
+          if (!response) {
+            if (step.expanded) appendCall(entry, 0);
+            continue;
+          }
+        }
+        // Keep a reply in its original article even when the reasoning that
+        // precedes it belongs to a collapsed run.
+        if (response) {
+          items.push({kind:"entry", key:entry.id, turnNumber:turn.turnNumber, entry,
+            showReasoning:Boolean(reasoning && step?.expanded)});
+        } else appendCall(entry, 0);
+        step = undefined;
       }
+      if (step) step.isStreaming = running;
     } else if (turn.hasNotice) {
       for (const entry of turn.body) {
         if (entry === turn.finalAssistantEntry || (entry.role === "assistant" && !foldReplies && entry.text) ||
@@ -486,16 +547,17 @@ export function projectFoldedChatItems(
       if (entry) items.push({kind:"entry", key:entry.id, turnNumber:turn.turnNumber, entry, showReasoning:false});
     }
     function appendCall(entry:ConversationEntry, depth:number) {
-      items.push({kind:"entry", key:entry.id, turnNumber:turn.turnNumber, entry,
-        nested:depth, showReasoning:Boolean(entry.reasoning)});
       const children = entry.effectId && turn.subcallsByEffect?.get(entry.effectId);
-      if (!children) return;
-      const key = `subcalls:${turn.turnKey}:${entry.effectId}`;
-      if (!isVerbose) {
-        const expanded = manualDisclosures.get(key) === true;
-        items.push({kind:"tool-fold", key, turnNumber:turn.turnNumber, depth, count:children.length, expanded});
+      const key = children ? `subcalls:${turn.turnKey}:${entry.effectId}` : "";
+      if (children) {
+        const expanded = isVerbose || manualDisclosures.get(key) === true;
+        items.push({kind:"tool-fold", key, turnNumber:turn.turnNumber, depth, count:children.length, expanded,
+          program:{entry,activity:groupActivity(children),locked:isVerbose}});
         if (!expanded) return;
       }
+      items.push({kind:"entry", key:entry.id, turnNumber:turn.turnNumber, entry,
+        nested:depth, showReasoning:Boolean(entry.reasoning)});
+      if (!children) return;
       const more = "more:" + key;
       const limit = children.length <= 24 ? children.length : Number(manualDisclosures.get(more) ?? 20);
       for (let i = 0; i < children.length && i < limit; i++) appendCall(children[i]!, depth + 1);

@@ -5815,9 +5815,8 @@ async function checkInlineRename(context, origin) {
   try {
     await page.setViewportSize({width:1440, height:900});
     await page.goto(origin + '/workbench');
-    const rows = page.locator('.rsi-session-item');
     await page.locator('.rsi-session-item[data-session-id="sess_a"]').waitFor();
-    const title = rows.first().locator(".rsi-session-title");
+    const title = page.locator('[data-session-id="sess_a"] .rsi-session-title');
     const editor = page.locator(".rsi-title-editor");
     const renames = () => page.evaluate(() => window.__E2E__.renames);
     await page.evaluate(() => {
@@ -5827,7 +5826,7 @@ async function checkInlineRename(context, origin) {
       env.controller.renameSession = (target, value) => env.renames.push([target, value]);
     });
     await title.dispatchEvent("mousedown", {button:0, detail:1});
-    await rows.nth(1).locator(".rsi-session-title").dispatchEvent("dblclick");
+    await page.locator('[data-session-id="other"] .rsi-session-title').dispatchEvent("dblclick");
     assert.equal(await editor.count(),0,"a primary press arms only its own title");
     await page.evaluate(() => window.dispatchEvent(new Event("blur")));
     await title.dispatchEvent("dblclick");
@@ -14304,9 +14303,17 @@ async function checkWorkDetails(page, locale) {
     await page.locator('[data-entry-id=notes]').waitFor();
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'work-details-'+locale+'.png')});
     await button('standard').press('Enter');
-    assert.equal(await fold.getAttribute('aria-expanded'),'false');
-    assert.equal(await page.locator('[data-entry-id=notes]').count(), 0);
+    assert.equal(await fold.count(),0,"a running turn only groups its steps");
+    const steps = page.locator("button[data-process-activity]");
+    assert.equal(await steps.count(),2);
+    assert.equal(await steps.last().getAttribute('aria-expanded'),'false');
+    assert.equal(await page.locator('[data-entry-id=notes]').count(),0);
     assert.equal(await page.locator('.rsi-turn-fold-preview').innerText(), 'Check the project folder');
+    await steps.last().press("Enter");
+    await page.locator('[data-entry-id=notes]').waitFor();
+    assert.equal(await steps.first().getAttribute("aria-expanded"),"false");
+    await steps.last().press("Space");
+    await page.locator('[data-entry-id=notes]').waitFor({state:"detached"});
     await button('compact').press('Space');
     assert.equal(await page.locator('.rsi-turn-fold-preview').count(), 0);
     await button('verbose').click();
@@ -14319,6 +14326,11 @@ async function checkWorkDetails(page, locale) {
       preferences.setDisplay('folded_replies','final');
     });
     assert.equal(await page.locator('[data-entry-id=explain]').count(),0);
+    assert.equal(await fold.getAttribute("aria-expanded"),"false");
+    await fold.press("Enter");
+    assert.equal(await steps.count(),2);
+    await fold.press("Enter");
+    assert.equal(await steps.count(),0);
     await page.evaluate(() => window.__E2E__.controller.preferences.setDisplay('folded_replies','all'));
     await page.locator('[data-entry-id=explain]').waitFor();
 

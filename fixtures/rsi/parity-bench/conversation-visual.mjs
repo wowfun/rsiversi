@@ -439,6 +439,8 @@ export async function startConversation(options) {
             const turnFold = page.locator('[data-action="toggle-turn-fold"]').first();
             await turnFold.waitFor();
             if (await turnFold.getAttribute('aria-expanded') === 'false') await turnFold.click();
+            const process = page.locator('button[data-process-activity]').first();
+            if (await process.getAttribute('aria-expanded') === 'false') await process.click();
             const details = page.locator('details.rsi-tool-result').first();
             if (await details.count()) {
               if (!await details.evaluate(el => el.open)) await details.locator('summary').first().click();

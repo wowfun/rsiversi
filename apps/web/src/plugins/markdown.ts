@@ -319,6 +319,7 @@ function element(doc: Document, token: MarkdownToken, view: Rendering, linked: b
     : token.type === "paragraph" ? "p" : token.type;
   const reuse = previous?.tagName === tag.toUpperCase();
   const el = reuse ? previous : doc.createElement(tag);
+  if (token.type === "list_item") el.classList.toggle("rsi-task-item", token.task);
   if (token.type === "list") {
     if (token.ordered && token.start !== 1) el.setAttribute("start", String(token.start));
     content(el, token.items, view, reuse && old?.type === "list" ? old.items : undefined);

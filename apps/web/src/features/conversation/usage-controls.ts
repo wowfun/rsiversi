@@ -71,6 +71,7 @@ export function createUsageControls(doc: Document, slots: SlotRegistry, contextM
   let opener: HTMLButtonElement | undefined;
   popup.addEventListener("beforetoggle", event => {
     if ((event as ToggleEvent).newState === "closed") {
+      opener?.parentElement?.removeAttribute("data-usage-active");
       opener?.setAttribute("aria-expanded", "false");
       opener = undefined;
       popup.replaceChildren();
@@ -167,6 +168,7 @@ export function createUsageControls(doc: Document, slots: SlotRegistry, contextM
       popup.replaceChildren(heading, close, details);
       popup.setAttribute("aria-label", title);
       opener = button;
+      button.parentElement?.setAttribute("data-usage-active", "");
       button.setAttribute("aria-expanded", "true");
     };
     return button;

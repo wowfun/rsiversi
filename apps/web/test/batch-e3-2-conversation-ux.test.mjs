@@ -1299,12 +1299,19 @@ test("work details distinguish running and historical groups and preserve every 
     assert.equal(settled[1].reasoningPreview, mode === "compact" ? "" : "Check the path");
     assert.deepEqual(ids(project(mode,false,"final")), ["prompt","last"]);
     const opened = project(mode,false,"final",new Map([[turns[0].turnKey,true]]));
-    assert.deepEqual(ids(opened), ["prompt","first","file","last"]);
-    assert(opened.find(i=>i.key==="first").showReasoning);
+    assert.deepEqual(opened.filter(i=>i.kind==="step-fold").map(i=>i.key),["step:first","step:file"]);
+    assert.deepEqual(ids(opened), ["prompt","first","last"]);
+    assert(!opened.find(i=>i.key==="first").showReasoning);
+    const visible = project(mode,false,"final",new Map([
+      [turns[0].turnKey,true],["step:first",true],["step:file",true],
+    ]));
+    assert.deepEqual(ids(visible), ["prompt","first","file","last"]);
+    assert(visible.find(i=>i.key==="first").showReasoning);
   }
   for (const mode of ["compact","standard"]) {
     const active = project(mode,true,"final");
-    assert.equal(active[1].kind, "turn-fold");
+    assert.equal(active.some(i=>i.kind==="turn-fold"),false);
+    assert.equal(active[1].kind, "step-fold");
     assert.equal(active[1].expanded, false);
     assert.deepEqual(ids(active), ["prompt","first","last"]);
   }
@@ -1334,7 +1341,7 @@ test("an interleaved human message keeps its position with one visible Turn and 
   const items = projectFoldedChatItems(turns, {
     viewMode:"standard",collapseTiming:"completion",foldedReplies:"final",
   },new Map());
-  assert.deepEqual(items.map(row=>row.key), entries.map(row=>row.id));
+  assert.deepEqual(items.map(row=>row.key), ["start","explain","step:read","additional","step:list","answer"]);
   assert.deepEqual(items.filter(row=>row.tail?.compare).map(row=>row.key), ["answer"]);
   const running = projectFoldedChatItems(assembleConversationTurns(entries.slice(0,3)), {
     viewMode:"detailed",collapseTiming:"completion",foldedReplies:"all",
@@ -1373,7 +1380,7 @@ test("settled turns project each successfully presented file once with its lates
   const earlier = [{path:"61",description:"Final"},{path:"62",description:"Second"}];
   assert.deepEqual(cards(project(true)), [earlier]);
   assert.deepEqual(cards(project(false)), [earlier, [{path:"65",description:"Later"}]]);
-  assert.equal(project(true).find(row => row.kind === "turn-fold" && row.turnNumber === 2).isStreaming, true);
+  assert.equal(project(true).find(row => row.kind === "step-fold" && row.turnNumber === 2).isStreaming, true);
 });
 
 test("projection reuses settled rows only within the same folding boundary", () => {
@@ -1496,13 +1503,15 @@ test("nested calls follow their coordinator and admission order across folds", (
   assert.equal(group.count, 2);
   assert.equal(group.expanded, false);
   const visible = items => items.filter(item => item.kind === "entry").map(item => item.key);
-  assert.deepEqual(visible(folded), ["unloaded", "root"]);
+  assert.equal(group.program.entry.id, "root");
+  assert.equal(group.program.activity, "read");
+  assert.deepEqual(visible(folded), ["unloaded"]);
   const open = projectFoldedChatItems(turns, policy, new Map([[group.key, true]]));
   assert.deepEqual(visible(open), ["unloaded", "root", "first", "second"]);
   assert.deepEqual(open.filter(item => item.nested).map(item => item.key), ["first", "second"]);
   const verbose = projectFoldedChatItems(turns, {...policy, viewMode:"verbose"}, new Map([[group.key,false]]));
   assert.deepEqual(visible(verbose), visible(open));
-  assert(!verbose.some(item => item.kind === "tool-fold"));
+  assert(verbose.find(item => item.kind === "tool-fold").program.locked);
   assert.deepEqual(toolEntries.map(entry => entry.id), ["second", "unloaded", "first", "root"]);
 });
 
@@ -3071,9 +3080,9 @@ test("large nested programs expand in order, independently at each depth", () =>
   const policy = {viewMode:"detailed", collapseTiming:"next-input", foldedReplies:"all"};
   const state = new Map();
   const rows = () => projectFoldedChatItems(turns, policy, state).filter(item => item.kind !== "turn-tail");
-  const outer = rows()[1];
+  const outer = rows()[0];
   state.set(outer.key, true);
-  const inner = rows()[3];
+  const inner = rows()[2];
   assert.equal(inner.count, 48);
   assert.equal(inner.depth, 1);
   state.set(inner.key, true);
