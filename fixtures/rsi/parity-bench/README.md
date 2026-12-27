@@ -582,13 +582,20 @@ the UI work to make the whole patch available, excluding human reading
 and scrolling time. After timing, the fixture compares the ordered line
 numbers and text of the whole patch in both views, including adjacent
 old/new pairing and empty sides. The browser expands each visible block
-back into rows. A mismatch between the displayed gutter and the number of
+back into rows. A coarse whole-file replacement or truncated patch fails work
+equivalence. A mismatch between the displayed gutter and the number of
 source lines or between nonempty split sides fails the sample. It resets the page before reopening.
 Each sub-mode records five timed samples after warm-up, verifies rendered
 work-equivalence assertions, and reports raw medians alongside
-in-page-mechanism-floor-adjusted (`blank_adjusted`, subtracting the matching
-click + loopback read + diff/inline/sandbox-message/blob-image floor
-`floor_samples_ms`) `10×` ratios that must independently pass.
+floor-adjusted `10×` ratios that must independently pass. A second
+Chromium page, isolated from each product, measures a blank immediately
+after each sample. Both products use one real click and one uncached
+loopback read of the corresponding fixture. The blank mounts a small text
+sample for the diff and inline cases, sends the HTML bytes once to an
+opaque frame or decodes the PNG Blob. Only the actual viewers parse
+documents. Each sub-mode keeps its own five untrimmed paired samples.
+The clock stops in the browser when the target has layout. The floor
+excludes artificial delays, additional reads and product-specific setup.
 A separate instrumented pass observes the workspace directory tree and
 file-read interaction (Lifecycle 6).
 
@@ -702,7 +709,9 @@ verified on both products):
   browser frame finishes loading and settles (`[aria-busy="false"]` with its
   target heading verified), checking the final page heading inside the frame, and
   reporting raw and bare-sandboxed-iframe-floor-adjusted (`blank_adjusted`)
-  `10×` ratios.
+  `10×` ratios. After every sequence a separate page repeats the same
+  sixteen addresses and verifies each corresponding frame. The blank
+  performs no artificial storage operations.
 - `--attachment-upload` seeds a conversation on both products and attaches
   distinct deterministic PNG images in the composer across rounds, timing
   in-page from the file input `change` event until the uploaded attachment

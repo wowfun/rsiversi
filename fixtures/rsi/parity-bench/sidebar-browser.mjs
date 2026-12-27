@@ -70,17 +70,12 @@ function runNavigationSequence(page, addrSelector, steps) {
     let knownFrame = document.querySelector(selector);
     const knownBusy = knownFrame?.closest('[aria-busy]') ?? null;
 
-    const tick = () => new Promise(resolve => {
-      const ch = new MessageChannel();
-      ch.port1.onmessage = () => resolve();
-      ch.port2.postMessage(null);
-    });
     const navigateOne = async ({ url, expected }) => {
       const start = performance.now();
       for (let idx = 1; idx <= url.length; idx++) {
         setNativeValue.call(addr, url.slice(0, idx));
         addr.dispatchEvent(new Event('input', { bubbles: true }));
-        await tick();
+        await scheduler.yield();
       }
       return await new Promise((resolve, reject) => {
         let frameLoaded = false;
@@ -101,7 +96,9 @@ function runNavigationSequence(page, addrSelector, steps) {
           resolve({ elapsed: performance.now() - start, headingMatched });
         };
         const onMsg = msgEvent => {
-          if (msgEvent.data?.rsiBenchHeading === expected) {
+          const frame = knownFrame?.isConnected ? knownFrame : document.querySelector(selector);
+          if (msgEvent.source === frame?.contentWindow && msgEvent.origin === new URL(url).origin &&
+              msgEvent.data?.rsiBenchHeading === expected) {
             headingMatched = true;
             queueMicrotask(finish);
           }
@@ -162,7 +159,6 @@ try {
     await page.locator('textarea[name="prompt"]').fill('Seed sidebar browser session');
     await page.locator('[data-action="send-prompt"]').click();
     await page.locator('[data-action="stop-turn"]').waitFor({ state: 'hidden' });
-    await chooseConversationAction(page, '[data-action="toggle-web-browser"]');
     await chooseConversationAction(page, '[data-action="new-browser-tab"]');
   } else {
     await configureReferenceWorkspace(home, { disableTitleLlm: true, enableSidebarBrowser: true });
@@ -191,6 +187,21 @@ try {
   await address.waitFor();
 
   const addrSelector = native ? '.rsi-browser-address' : 'input[placeholder*="HTTP(S)" i]';
+  const floorSamples = [];
+  const floor = await context.newPage();
+  await floor.goto(`${floorHostOrigin}/`, { waitUntil: 'domcontentloaded' });
+  await floor.evaluate(() => {
+    const form = document.getElementById('rsi-floor-form');
+    const addr = document.getElementById('rsi-floor-addr');
+    const busy = document.getElementById('rsi-floor-busy');
+    const frame = document.getElementById('rsi-floor-iframe');
+    frame.addEventListener('load', () => busy.setAttribute('aria-busy', 'false'));
+    form.addEventListener('submit', ev => {
+      ev.preventDefault();
+      busy.setAttribute('aria-busy', 'true');
+      frame.src = addr.value;
+    });
+  });
   const samples = [];
   let equivalent = true;
   let lastExpected = '';
@@ -204,8 +215,11 @@ try {
     }
     const { total, allMatched } = await runNavigationSequence(page, addrSelector, steps);
     assert.equal(allMatched, true);
+    const blank = await runNavigationSequence(floor, '#rsi-floor-addr', steps);
+    assert.equal(blank.allMatched, true);
     if (round >= WARMUP) {
       samples.push(total);
+      floorSamples.push(blank.total);
       equivalent &&= allMatched;
     }
   }
@@ -214,34 +228,9 @@ try {
     : page.locator('iframe[data-sidebar-browser-frame="iframe"]').first().contentFrame();
   const finalHeading = await frameLocator.locator('h1').textContent();
   assert.equal(finalHeading, lastExpected);
+  assert.equal(await floor.locator('#rsi-floor-iframe').contentFrame().locator('h1').textContent(), lastExpected);
   equivalent &&= finalHeading === lastExpected;
 
-  const floorSamples = [];
-  await page.goto(`${floorHostOrigin}/`, { waitUntil: 'domcontentloaded' });
-  await page.evaluate(() => {
-    const form = document.getElementById('rsi-floor-form');
-    const addr = document.getElementById('rsi-floor-addr');
-    const busy = document.getElementById('rsi-floor-busy');
-    const frame = document.getElementById('rsi-floor-iframe');
-    frame.addEventListener('load', () => busy.setAttribute('aria-busy', 'false'));
-    form.addEventListener('submit', ev => {
-      ev.preventDefault();
-      busy.setAttribute('aria-busy', 'true');
-      frame.src = addr.value;
-      try { localStorage.setItem('__rsi_floor_nav', JSON.stringify([{ title: '127.0.0.1', url: addr.value }])); } catch {}
-    });
-  });
-  for (let round = 0; round < ROUNDS; round++) {
-    const steps = [];
-    for (let step = 0; step < STEPS_PER_ROUND; step++) {
-      const id = `100-${round}-${step}`;
-      steps.push({ url: `${pageOrigin}/page-${id}`, expected: `BROWSER_PAGE_ROUND_${id}` });
-    }
-    const { total, allMatched } = await runNavigationSequence(page, '#rsi-floor-addr', steps);
-    assert.equal(allMatched, true);
-    if (round >= WARMUP) floorSamples.push(total);
-  }
-  await page.evaluate(() => { try { localStorage.removeItem('__rsi_floor_nav'); } catch {} });
   await writeFile(
     join(report, 'result.json'),
     JSON.stringify(
