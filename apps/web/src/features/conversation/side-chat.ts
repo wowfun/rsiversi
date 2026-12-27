@@ -11,10 +11,10 @@ import { createInteractionCards } from "../../plugins/interaction-cards.ts";
 import { renderSafeMarkdown } from "../../plugins/markdown.ts";
 import { formatTimestampClock } from "../../plugins/message-clock.ts";
 import { createUserText } from "../secret-mask/user-message.ts";
-import { agentBreadcrumb, renderTurnTrigger } from "./session-activity.ts";
+import { agentBreadcrumb } from "./session-activity.ts";
 import { assembleConversationTurns, projectFoldedChatItems } from "./process-folding.ts";
 import { workDisclosures } from "./work-disclosure.ts";
-import { renderNotice } from "./plan-view.ts";
+import { renderNotice, renderTurnTrigger, turnTrigger } from "./recorded-notice.ts";
 import { createToolDisclosure } from "./tool-output.ts";
 import { copyButton } from "./copy-button.ts";
 
@@ -196,6 +196,7 @@ function mountHistory(
   header.append(earlier, refresh);
   const body = doc.createElement("div");
   body.className = "rsi-child-history";
+  body.tabIndex = -1;
   const scroll = doc.createElement("ol");
   scroll.setAttribute("role", "list");
   const live = doc.createElement("div");
@@ -219,7 +220,7 @@ function mountHistory(
       placeHistory(element: HTMLElement) { if (valid()) element.append(scroll, live); },
     };
   };
-  const focusOnRemoval = () => refresh.focus({preventScroll:true});
+  const focusOnRemoval = () => (header.hidden || refresh.disabled ? body : refresh).focus({preventScroll:true});
   const mountFallback = (element: HTMLElement) =>
     slots.mountFactory("conversation.content", element, props, {focusOnRemoval});
   const outlet = owner?.mountOutlet(body, {
@@ -232,10 +233,10 @@ function mountHistory(
   let previous: ReturnType<typeof view.store.getSnapshot> | undefined;
   let rows = new Map<string, {entry?:ConversationEntry; row: HTMLElement}>();
 
-  function rowFor(entry: ConversationEntry, reasoning = false) {
+  function rowFor(entry: ConversationEntry, reasoning: boolean, inherited: boolean) {
     const row = doc.createElement("li");
-    if (entry.notice?.kind === "context") row.append(renderTurnTrigger(doc, entry));
-    else if (entry.notice) renderNotice(row, entry);
+    if (turnTrigger(entry)) row.append(renderTurnTrigger(doc, entry, inherited ? undefined : view));
+    else if (entry.notice) renderNotice(row, entry, inherited ? undefined : view);
     else if (entry.role === "tool") {
       const tool = createToolDisclosure(doc, entry);
       row.append(tool.element);
@@ -304,14 +305,13 @@ function mountHistory(
       else scroll.insertBefore(row, before);
       next.set(key, {row,entry});
     }
-    function message(entry:ConversationEntry, reasoning = false) {
-      if (entry.notice?.kind === "system_prompt" || (entry.notice?.kind === "context" &&
-        entry.notice.source !== "agent" && entry.notice.source !== "completion")) return;
+    function message(entry:ConversationEntry, reasoning = false, inherited = false) {
+      if (entry.notice?.kind === "system_prompt" || (entry.notice?.kind === "context" && !turnTrigger(entry))) return;
       const key = reasoning && entry.reasoning ? "reason:" + entry.id : entry.id;
       const old = rows.get(key);
-      insert(key, old?.entry === entry ? old.row : rowFor(entry, reasoning), entry);
+      insert(key, old?.entry === entry ? old.row : rowFor(entry, reasoning, inherited), entry);
     }
-    for (const entry of inheritedEntries) message(entry);
+    for (const entry of inheritedEntries) message(entry, false, true);
     for (const item of projection) {
       if (item.kind === "entry") message(item.entry, item.showReasoning);
       else if (item.kind === "turn-trigger") message(item.entry);
@@ -350,7 +350,7 @@ function mountHistory(
       earlier.hidden = snap.earlierHistoryBefore === null;
       earlier.disabled = loadingEarlierHistory;
       refresh.disabled = !historyLoaded && !lastError;
-      header.hidden = !!trail && earlier.hidden && !lastError && !trail.childElementCount;
+      header.hidden = !!view.parentSessionId && !trail && earlier.hidden && !lastError;
       readOnly.hidden = !historyLoaded || view.writable;
       if (view.writable) {
         if (!composer) {
@@ -429,11 +429,13 @@ export function createSideChat(
       records.set(id, {view: controller.openSessionView(tab.parentId, id)});
     }
     const {view,agent,tree} = records.get(id)!;
-    const trail = agent && tree ? agentBreadcrumb(host.ownerDocument, {agent,tree,root:view.parentSessionId!}, () => close(id), sibling => {
-      if (sibling.sessionId === id) return;
-      close(id);
-      open(view.parentSessionId, sibling, sibling.taskName || sibling.sessionId, tree);
-    }) : undefined;
+    const root = view.parentSessionId;
+    const trail = agent && tree && root && (tree.size > 1 || tree.get(root)?.[1])
+      ? agentBreadcrumb(host.ownerDocument, {agent,tree,root}, () => close(id), sibling => {
+        if (sibling.sessionId === id) return;
+        close(id);
+        open(root, sibling, sibling.taskName || sibling.sessionId, tree);
+      }) : undefined;
     const stop = mountHistory(host, controller, view, slots, owner, quote, thumbnail, dock, trail);
     return () => {
       stop();

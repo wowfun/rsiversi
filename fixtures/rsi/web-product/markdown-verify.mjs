@@ -22,11 +22,11 @@ try {
   let imports = 0;
   page.on('pageerror', error => errors.push(error.message));
   page.on('request', request => {
-    if (new URL(request.url()).pathname.endsWith('/vendor/katex.js')) imports++;
+    if (/\/chunks\/katex-[\w-]+\.js$/.test(new URL(request.url()).pathname)) imports++;
   });
   let documentReads = 0;
   page.on("websocket", socket => socket.on("framesent", ({payload}) => {
-    if (typeof payload === "string" && payload.includes("/files/document/3/read")) documentReads++;
+    if (typeof payload === "string" && payload.includes("/files/read-lines/1/read")) documentReads++;
   }));
   await connectWithDeviceReceipt(page, service.origin, service.register('Markdown fixture'));
   const ws = await fixtureDefaultWorkspace(page, service.home);
@@ -58,12 +58,15 @@ try {
   assert.equal(imports, 0);
   const prompt = page.locator('button[data-notice="system_prompt"]').first();
   if (!await prompt.count()) await page.locator('.rsi-turn-fold-toggle[aria-expanded="false"]').first().click();
+  if (!await prompt.count()) await page.locator('button[data-process-activity][aria-expanded="false"]').first().click();
   await prompt.click();
-  const source = page.locator('.rsi-history-document');
-  await source.locator('p, ul, ol, pre, h2, h3').first().waitFor();
+  const source = page.locator('[data-notice="system_prompt"] + .rsi-notice-source');
+  await source.locator('pre').first().waitFor();
   assert((await source.innerText()).length > 30);
-  await page.locator('[data-action="close-inspector"]').click();
+  assert.equal(await prompt.getAttribute("aria-expanded"), "true");
+  await prompt.press("Enter");
   await source.waitFor({state:'detached'});
+  assert.equal(await prompt.getAttribute("aria-expanded"), "false");
   const formulas = await turn('Two formulas\n\nThe identity $a^2+b^2=c^2$ and $$\\frac{1}{2}$$', 'Two formulas');
   await formulas.locator('math').nth(1).waitFor();
   assert.equal(await formulas.locator('mfrac').count(), 1);

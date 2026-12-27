@@ -79,3 +79,61 @@ test("manual compaction carries its real trigger without fabricating a Turn or s
   assert.deepEqual(row.compaction,{trigger:{kind:"manual"},original_bytes:2012,through_seq:48});
   assert.equal(requestStage({type:"manual_compaction",effect_id:"summary",event:{stage:"installed"}},52,220),undefined);
 });
+
+test("live triggers and child outcomes use recorded metadata instead of message text", async t => {
+  const {turnTrigger} = await import("../src/features/conversation/recorded-notice.ts");
+  const {assembleConversationTurns} = await import("../src/features/conversation/process-folding.ts");
+  let publish;
+  const controller = new WorkbenchController({
+    connected:true,onStatusChange:()=>()=>{},close() {},
+    subscribe(path,_,handlers) {
+      if (path.includes("/session/surface-observe/")) publish = handlers.onItem;
+      return () => {};
+    },
+    async call(path,{target}={}) {
+      return path.includes("/session/conversation-history/")
+        ? {target,body:{durable_control_seq:0,durable_seq:0,entries:[],running:false}}
+        : {body:[]};
+    },
+  });
+  t.after(() => controller.dispose());
+  await controller.selectSession("one");
+  let seq = 0;
+  for (const [input,expected] of [
+    [{type:"command",source:{command:"rsi.schedule.run"}},"schedule"],
+    [{type:"continuation",source:{domain:{id:"rsi.schedule"}}},"schedule"],
+    [{type:"continuation",source:{domain:{id:"rsi.goal"}}},"goal"],
+    [{type:"continuation",source:{domain:{id:"unrecognized"}}},"continuation"],
+    [{type:"agent"},"agent"],
+    [{type:"completion",outcome:{status:"completed"}},"completion"],
+    [{type:"completion",outcome:{status:"failed"}},"completion_failed"],
+    [{type:"completion",outcome:{status:"cancelled"}},"completion_cancelled"],
+    [{type:"application",attribution:{source:{kind:"tool-jobs"}}},"job"],
+    [{type:"application",attribution:{source:{kind:"schedule"}}},"schedule"],
+    [{type:"application",attribution:{source:{kind:"team-message"}}},"team"],
+    [{type:"application",attribution:{source:{kind:"plugin"}}},"plugin"],
+    [{type:"application",attribution:{source:{kind:"webhook",provider:"github"}}},"github"],
+    [{type:"application",attribution:{source:{kind:"webhook"}}},"webhook"],
+    [{type:"application",attribution:{source:null}},"application"],
+  ]) {
+    const turn_id = "turn-" + ++seq;
+    const fact = {seq,type:"input_message_claimed",timestamp_ms:seq,turn_id,source:input,
+      content:[{type:"text",text:"Background job failed and cancelled"}]};
+    publish({source:"history",target:"one",body:{kind:"fact",fact}});
+    const entry = controller.store.getSnapshot().entries.at(-1);
+    assert.deepEqual(entry.notice,{kind:"context",source:expected});
+    assert.equal(entry.text,"");
+    assert(turnTrigger(entry));
+    assert.equal(assembleConversationTurns([entry])[0].triggerEntry,entry);
+  }
+});
+
+test("retry transitions follow the scheduled effect in the same Turn", async () => {
+  const {liveRetry} = await import("../src/features/conversation/running-status.ts");
+  const failed = {turn_id:"one",effect_id:"a",settled_seq:3,retry:{number:1,effect_id:"b",delay_ms:1000}};
+  const attempt = {turn_id:"one",effect_id:"b",started_seq:4};
+  assert.equal(liveRetry([failed]).waiting,true);
+  assert.equal(liveRetry([failed,attempt]).waiting,false);
+  assert.equal(liveRetry([failed,{...attempt,settled_seq:5}]),undefined);
+  assert.equal(liveRetry([failed,{...attempt,turn_id:"two"}]),undefined);
+});

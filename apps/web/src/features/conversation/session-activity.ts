@@ -1,9 +1,7 @@
 import { localeStore, t } from "../../kernel/i18n.ts";
-import { icon, type WorkbenchIcon } from "../../primitives/icon.ts";
+import { icon } from "../../primitives/icon.ts";
 import type { SlotAuthorityHandle, SlotOutletController, SlotRegistry } from "../../kernel/slots.ts";
-import type { ConversationEntry } from "../../models/session-store.ts";
 import { activityStatusIcon, ACTIVE_ROW_LIMIT, PANEL_ROW_LIMIT } from "./panel-activity.ts";
-import { formatTimestampClock } from "../../plugins/message-clock.ts";
 
 import type { Subagent, SubagentCatalog } from "../../models/session-observations.ts";
 
@@ -409,84 +407,4 @@ export function agentBreadcrumb(doc: Document, location: AgentLocation, parent: 
   };
   trail.append(back,sep,switcher,popover);
   return trail;
-}
-
-
-function triggerMeta(entry: ConversationEntry): { glyph: WorkbenchIcon; titleKey: string; compact?: boolean } {
-  const source = entry.notice?.kind === "context" ? entry.notice.source : "application";
-  if (source === "continuation" && !entry.text) {
-    return { glyph: "triangle-right", titleKey: "trigger.continuation", compact: true };
-  }
-  if (source === "agent") return { glyph: "paper-plane", titleKey: "trigger.agent" };
-  if (source === "completion") {
-    const body = entry.text || "";
-    if (/background job/i.test(body)) return { glyph: "terminal", titleKey: "trigger.job" };
-    if (/cancel|stop|abort/i.test(body)) return { glyph: "agents-outline", titleKey: "trigger.subagentCancelled" };
-    if (/fail|error/i.test(body)) return { glyph: "agents-outline", titleKey: "trigger.subagentFailed" };
-    return { glyph: "agents-outline", titleKey: "trigger.subagent" };
-  }
-  return { glyph: "context-injection-outline", titleKey: "trigger.request" };
-}
-
-export function renderTurnTrigger(doc: Document, entry: ConversationEntry, existing?: HTMLElement): HTMLElement {
-  const meta = triggerMeta(entry);
-  if (meta.compact) {
-    const line = existing?.dataset.generationContinuation !== undefined ? existing : doc.createElement("div");
-    line.className = "rsi-turn-continuation";
-    line.dataset.generationContinuation = "";
-    const glyphWrap = doc.createElement("span");
-    glyphWrap.className = "rsi-turn-trigger-icon";
-    glyphWrap.setAttribute("aria-hidden", "true");
-    glyphWrap.append(icon(doc, meta.glyph));
-    const text = doc.createElement("span");
-    text.textContent = t(meta.titleKey);
-    line.replaceChildren(glyphWrap, text);
-    return line;
-  }
-  const section = existing?.dataset.turnTrigger !== undefined ? existing : doc.createElement("section");
-  section.className = "rsi-turn-trigger";
-  section.dataset.turnTrigger = "";
-  const header = doc.createElement("button");
-  header.type = "button";
-  header.className = "rsi-turn-trigger-head";
-  header.setAttribute("aria-expanded", "false");
-  const glyphWrap = doc.createElement("span");
-  glyphWrap.className = "rsi-turn-trigger-icon";
-  glyphWrap.setAttribute("aria-hidden", "true");
-  glyphWrap.append(icon(doc, meta.glyph));
-  const title = doc.createElement("span");
-  title.className = "rsi-turn-trigger-title";
-  title.textContent = t(meta.titleKey);
-  header.append(glyphWrap, title);
-  const stamp = formatTimestampClock(entry.timestampMs ?? Date.now());
-  if (stamp) {
-    const time = doc.createElement("time");
-    time.className = "rsi-turn-trigger-time";
-    time.dateTime = stamp.dateTime;
-    time.textContent = stamp.label;
-    header.append(time);
-  }
-  const chevron = icon(doc, "chevron-down");
-  chevron.classList.add("rsi-turn-trigger-chevron");
-  header.append(chevron);
-
-  const body = doc.createElement("div");
-  body.className = "rsi-turn-trigger-body";
-  body.hidden = true;
-  const explanation = doc.createElement("p");
-  explanation.className = "rsi-turn-trigger-explanation";
-  explanation.textContent = t("trigger.explanation");
-  const detail = doc.createElement("div");
-  detail.className = "rsi-turn-trigger-content";
-  detail.textContent = entry.text || "";
-  body.append(explanation, detail);
-
-  header.onclick = () => {
-    const nextOpen = body.hidden !== false;
-    body.hidden = !nextOpen;
-    header.setAttribute("aria-expanded", String(nextOpen));
-    section.classList.toggle("is-open", nextOpen);
-  };
-  section.replaceChildren(header, body);
-  return section;
 }

@@ -49,7 +49,7 @@ export type PendingPlan = {id:string; type:"pending_plan"; text:string};
 export type InspectorDocument = {id:string} & (
   | PendingPlan
   | {type:"file"; path:string; name:string; line?:number}
-  | {type:"plan" | "context" | "system_prompt" | "compaction" | "compact_command" | "plugin_compaction"; seq:number}
+  | {type:"plan"; seq:number}
 );
 
 export type ChatDockTab = {
@@ -311,9 +311,9 @@ function restore(saved: Saved, width: number, height: number): SessionLayout | u
     const tab = BUILTIN_RIGHT_DOCK_TABS.find(item => item === key);
     if (tab) { openTabs.push({kind:"builtin",tab}); continue; }
     if (typeof key !== "string") return;
-    const match = /^(plan|context|system_prompt|compaction|compact_command|plugin_compaction)-([1-9]\d*)$/.exec(key);
-    if (!match || !Number.isSafeInteger(Number(match[2]))) return;
-    documents.push({id:key,type:match[1] as Extract<InspectorDocument,{seq:number}>["type"],seq:Number(match[2])});
+    const match = /^plan-([1-9]\d*)$/.exec(key);
+    if (!match || !Number.isSafeInteger(Number(match[1]))) return;
+    documents.push({id:key,type:"plan",seq:Number(match[1])});
     openTabs.push({kind:"document",id:key});
   }
   const floating: FloatingTab[] = [];
