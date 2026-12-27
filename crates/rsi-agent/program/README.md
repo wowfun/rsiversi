@@ -27,7 +27,8 @@ No worker remains
 running between calls.
 It offers no security isolation. A changed execution authority or workspace,
 cancellation, worker failure, or Host restart may drop transient bindings.
-The Host never rebuilds them by rerunning earlier scripts.
+The Host never rebuilds them by rerunning earlier scripts. A completed
+subcall stays settled even if a later subcall is cancelled.
 
 ## Nested Tools
 

@@ -465,18 +465,25 @@ async fn admission_does_not_start_and_cancel_before_latch_never_executes_script(
 struct Gate {
     entered: Notify,
     joined: CancellationToken,
+    effects: std::sync::atomic::AtomicUsize,
 }
 #[async_trait]
 impl ProgramRpc for Gate {
     fn definitions(&self) -> Value {
-        json!(["gate"])
+        json!(["effect", "gate"])
     }
     async fn call(
         &self,
-        _: String,
+        method: String,
         _: Value,
         cancellation: CancellationToken,
     ) -> Result<Value, rsi_agent_program::ProgramError> {
+        if method == "effect" {
+            let n = self
+                .effects
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            return Ok(json!(n + 1));
+        }
         self.entered.notify_one();
         cancellation.cancelled().await;
         self.joined.cancel();
@@ -486,9 +493,29 @@ impl ProgramRpc for Gate {
 #[tokio::test]
 #[ignore = "requires explicit RSI_TEST_NODE native integration"]
 async fn cancellation_joins_admitted_rpc_and_process_before_terminal() {
-    let fixture = Fixture::new().await;
+    use std::sync::atomic::Ordering;
+    let mut fixture = Fixture::new().await;
     let gate = Arc::new(Gate::default());
-    let mut program = fixture.prepare("await tools.gate({})", gate.clone()).await;
+    let mut first = fixture
+        .prepare(
+            "const retained = await tools.effect({}); retained",
+            gate.clone(),
+        )
+        .await;
+    first.start().unwrap();
+    assert_eq!(first.result().await.unwrap(), 1);
+    fixture.workspace = tempfile::tempdir().unwrap();
+    let mut moved = fixture.prepare("typeof retained", gate.clone()).await;
+    moved.start().unwrap();
+    assert_eq!(moved.result().await.unwrap(), "undefined");
+    assert_eq!(gate.effects.load(Ordering::SeqCst), 1);
+
+    let mut program = fixture
+        .prepare(
+            "const partial = await tools.effect({}); await tools.gate({}); partial",
+            gate.clone(),
+        )
+        .await;
     program.start().unwrap();
     tokio::time::timeout(Duration::from_secs(5), gate.entered.notified())
         .await
@@ -501,6 +528,7 @@ async fn cancellation_joins_admitted_rpc_and_process_before_terminal() {
             .is_err()
     );
     assert!(gate.joined.is_cancelled());
+    assert_eq!(gate.effects.load(Ordering::SeqCst), 2);
     assert_eq!(
         fixture
             .jobs
@@ -511,6 +539,11 @@ async fn cancellation_joins_admitted_rpc_and_process_before_terminal() {
             .status,
         JobStatus::Cancelled
     );
+    assert!(program.result().await.is_err());
+    let mut next = fixture.prepare("typeof partial", gate.clone()).await;
+    next.start().unwrap();
+    assert_eq!(next.result().await.unwrap(), "undefined");
+    assert_eq!(gate.effects.load(Ordering::SeqCst), 2);
     fixture.close().await;
 }
 #[tokio::test]
