@@ -1,7 +1,9 @@
 # rsi-agent-team
 
 The root Session owns one `rsi.team` domain. New roots and independent forks
-start with Team disabled and no work. A root operator selects the mode through
+start with no work and use the current `rsi.team.default_enabled` setting
+(default false). The draft can override it. Once submitted, the board owns
+the selection and later settings changes affect only new roots. A root operator selects the mode through
 a Session command. Disabling hides the tools and guidance on subsequent Steps
 and retains the board. A mutation admitted while enabled can finish. A later
 mutation must see Team enabled at its own predecessor.
@@ -22,9 +24,8 @@ its dependencies, release or complete work in progress, reopen completed work,
 or delete a task with no dependents. Only the lead may reassign pending or
 in-progress work. Assignment to a member requires readiness. Clearing an
 assignment returns the task to pending. Completion retains the owner. Release
-and reopen clear it. Explicitly leaving releases the member's in-progress work
-in one command. Repeating a leave does not change task revisions. Ending or
-interrupting a Turn does not release work.
+and reopen clear it. Owners release individual tasks at their current revisions.
+Ending or interrupting a Turn does not release work.
 
 Each edit names the task and expected revision. The Session command compares
 the complete board predecessor at commit and owns the durable request receipt.
@@ -36,9 +37,11 @@ journal or receipt store participates.
 
 ## Representation
 
-The board holds up to 256 live tasks under the ordinary domain byte bound.
-A monotonic high-water mark prevents reuse after deletion. Prior domain
-commits retain deleted work. Owner Session IDs are typed durable references.
+Codec v2 stores up to 256 tasks including deletion markers under the ordinary
+domain byte bound. A deletion retains just its ID and advanced revision.
+A get reports `deleted` while the marker exists. Lists, dependencies and
+counts exclude it. Creation at capacity evicts the lowest deleted ID, and
+the high-water mark prevents reuse. The domain refuses other codec versions. Owner Session IDs are typed durable references.
 Subjects and descriptions are trimmed nonempty text of at most 200 and
 16,384 Unicode scalar values respectively. Dependencies name existing tasks
 and form an acyclic graph. Write scopes are workspace-relative path prefixes.
@@ -60,16 +63,15 @@ row shows a blocked flag only while a dependency is incomplete. If the summaries
 bound, the view retains the first 16 and the full counts. This prefix fits
 even for fully escaped subjects and owners. Descriptions and path lists stay
 out of the live Session view. A child projects no local board. The
-[Session read](../../rsi/session-protocol/README.md) selects a single description
-by task ID and revision from the same ordered board representation.
+[Session read](../../rsi/session-protocol/README.md) selects descriptions
+by task ID and revision in one pass over a single board snapshot.
 
 A Step uses the captured root mode, or reads that one domain on behalf of a
 child. Off mode narrows the Tool set. On mode cannot restore Tools excluded
-by the preset or another contributor. The five Tools are `team_task_create`,
-`team_task_update`, `team_task_get`, `team_task_list` and `team_leave`.
+by the preset or another contributor. The four Tools are `team_task_create`,
+`team_task_update`, `team_task_get` and `team_task_list`.
 Owners use the Session IDs returned by Agent listing. The list accepts an
 exclusive numeric task ID cursor (`after`) and a page size of 1–100 (default
 20). Only ready pending tasks can be claimed. Task views report intersecting
 in-progress task IDs. Update and create replies use the committed receipt,
-including after a lost acknowledgement. Leaving releases work without
-destroying the Agent or removing the ability to claim future tasks.
+including after a lost acknowledgement.

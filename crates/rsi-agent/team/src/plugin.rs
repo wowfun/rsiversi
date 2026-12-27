@@ -19,12 +19,37 @@ use rsi_agent_turn_protocol::{TurnService, TurnServiceContract};
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_tools_protocol::ToolRegistrarContract;
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use tokio_util::sync::CancellationToken;
 
 /// Registers the root board, mode command, projection and Agent Tools together.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TeamFactory;
+
+pub(super) static DEFINITION: LazyLock<DomainDefinition<Board>> = LazyLock::new(|| {
+    DomainDefinition::new(
+        DomainIdentity::new(DOMAIN, CODEC_VERSION).expect("static Team identity"),
+        &Board::default(),
+        DomainValidation::WithReferences(Board::validate),
+    )
+    .expect("valid empty board")
+    .with_fork_policy(DomainForkPolicy::ResetToInitial)
+});
+
+/// Applies the enabled default directly to a fresh root's initial state.
+///
+/// # Errors
+/// Reports a mismatched generation or a baseline over capacity.
+pub fn enable_draft(
+    draft: &mut rsi_agent_composition_protocol::AgentSessionDraft,
+) -> rsi_agent_composition_protocol::Result<()> {
+    let handle = draft.composition().domains().bind(&DEFINITION)?;
+    let mut board = Board::default();
+    board.enabled = true;
+    draft.apply_domain_initial(
+        &handle.propose(rsi_agent_session_protocol::DomainRevision::new(0), &board)?,
+    )
+}
 
 #[derive(Debug)]
 pub(super) struct Team {
@@ -217,26 +242,19 @@ fn find(tasks: &[serde_json::Value], id: u64) -> Option<&serde_json::Value> {
     Some(&tasks[index])
 }
 
-/// Borrows just the requested revision's description from a root Team snapshot.
+/// Borrows descriptions at exact task revisions without decoding a second board.
 ///
 /// # Errors
-/// Reports an unsupported board codec or malformed data in the selected fields.
-pub fn task_description(
+/// Reports an unsupported board codec or missing task list.
+pub fn task_descriptions(
     view: &DomainStateView,
-    id: u32,
-    revision: u32,
-) -> ContributionResult<Option<&str>> {
-    if !enabled(view)? {
-        return Ok(None);
-    }
-    let Some(task) = find(tasks(view)?, id.into()).filter(|t| t["revision"] == revision) else {
-        return Ok(None);
-    };
-    let text = task["description"]
-        .as_str()
-        .ok_or_else(|| invalid("Missing Team task description"))?;
-    super::board::text(text, super::DESCRIPTION_LIMIT).map_err(invalid)?;
-    Ok(Some(text))
+    requested: impl Iterator<Item = (u32, u32)>,
+) -> ContributionResult<impl Iterator<Item = Option<&str>>> {
+    let rows = if enabled(view)? { tasks(view)? } else { &[] };
+    Ok(requested.map(move |(id, revision)| {
+        let task = find(rows, id.into()).filter(|t| t["revision"] == revision)?;
+        task["description"].as_str()
+    }))
 }
 
 fn summary(enabled: bool, tasks: &[serde_json::Value]) -> ContributionResult<ProjectionValue> {
@@ -316,15 +334,8 @@ impl PluginFactory for TeamFactory {
     }
 
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let definition = DomainDefinition::new(
-            DomainIdentity::new(DOMAIN, CODEC_VERSION).map_err(activation)?,
-            &Board::default(),
-            DomainValidation::WithReferences(Board::validate),
-        )
-        .map_err(activation)?
-        .with_fork_policy(DomainForkPolicy::ResetToInitial);
         let context = plan.context().registration_context()?;
-        let (state, domain_lease) = definition
+        let (state, domain_lease) = DEFINITION
             .register(plan.local::<DomainRegistrarContract>()?.as_ref(), &context)
             .map_err(activation)?;
         let mode = command(
@@ -408,6 +419,40 @@ mod tests {
         tasks[0]["revision"] = 2.into();
         row.as_object_mut().unwrap().remove("blocked");
         assert_eq!(summary(true, &tasks).unwrap().value()["tasks"][0], row);
+    }
+
+    #[test]
+    fn long_descriptions_are_independent_of_live_projection_size() {
+        use rsi_agent_session_protocol::{DomainRevision, DomainSnapshot, DomainStateValue};
+        let text = "文".repeat(crate::DESCRIPTION_LIMIT);
+        let rows: Vec<_> = (1..=4)
+            .map(|id| {
+                json!({
+                    "id":id, "revision":1, "subject":"Review", "status":"pending","description":text
+                })
+            })
+            .collect();
+        let projection = summary(true, &rows).unwrap();
+        assert!(serde_json::to_vec(projection.value()).unwrap().len() < 64 * 1024);
+        assert_eq!(projection.value()["tasks"].as_array().unwrap().len(), 4);
+        let view = DomainStateView {
+            revision: DomainRevision::new(1),
+            snapshot: DomainSnapshot::new(
+                DEFINITION.identity().clone(),
+                DomainStateValue::new(json!({
+                    "enabled":true, "last_id":4, "tasks":rows,
+                }))
+                .unwrap(),
+            ),
+        };
+        let reads = [(4, 1), (2, 3), (1, 1), (5, 1)];
+        let reply = task_descriptions(&view, reads.into_iter())
+            .unwrap()
+            .collect::<Vec<_>>();
+        assert_eq!(
+            reply,
+            [Some(text.as_str()), None, Some(text.as_str()), None]
+        );
     }
 
     #[test]

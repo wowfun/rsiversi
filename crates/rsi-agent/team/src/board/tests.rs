@@ -67,7 +67,7 @@ fn claims_require_completed_dependencies_and_exact_revision() {
 }
 
 #[test]
-fn only_the_lead_reassigns_and_explicit_exit_does_not_reopen_completed_work() {
+fn only_the_lead_reassigns_and_release_does_not_reopen_completed_work() {
     let b = add(add(board(), "one", &[]), "two", &[]);
     let assignment =
         json!({"op":"update","task_id":1,"expected_revision":1,"action":"reassign","owner":"b"});
@@ -83,10 +83,10 @@ fn only_the_lead_reassigns_and_explicit_exit_does_not_reopen_completed_work() {
     expected.session(&id("b")).unwrap();
     assert_eq!(owners, expected);
     let b = edit(b, "b", 2, 2, "complete").unwrap();
-    let b = run(b, "b", json!({"op":"leave"})).unwrap();
+    let b = edit(b, "b", 1, 2, "release").unwrap();
     assert_eq!(b.tasks[0].status, Status::Pending);
     assert_eq!(b.tasks[1].status, Status::Completed);
-    assert_eq!(run(b.clone(), "b", json!({"op":"leave"})).unwrap(), b);
+    assert_eq!(edit(b, "b", 2, 3, "release").unwrap_err(), INVALID);
 }
 
 #[test]
@@ -136,9 +136,41 @@ fn no_reuse_after_delete_and_no_cycles_or_escaping_paths() {
         );
     }
     assert_eq!(
-        run(Board::default(), "lead", json!({"op":"leave"})).unwrap_err(),
+        edit(Board::default(), "lead", 1, 1, "claim").unwrap_err(),
         DISABLED
     );
+}
+
+#[test]
+fn deletion_retains_only_id_and_revision_within_the_board_limit() {
+    let mut b = board();
+    for n in 1..=257 {
+        b = add(b, "src", &[]);
+        b = edit(b, "lead", n, 1, "delete").unwrap();
+    }
+    assert_eq!(b.deleted.len(), LIMIT);
+    assert!(b.deleted(1).is_none());
+    assert_eq!(b.deleted(257).unwrap().revision, 2);
+    assert_eq!(
+        edit(b.clone(), "lead", 257, 2, "claim").unwrap_err(),
+        NOT_FOUND
+    );
+    let b = add(b, "src", &[]);
+    assert_eq!(b.tasks[0].id, 258);
+    assert_eq!(b.deleted.len(), LIMIT - 1);
+    assert_eq!(
+        serde_json::to_value(&b).unwrap()["deleted"][0],
+        json!({"id":3,"revision":2})
+    );
+    let mut invalid = b.clone();
+    invalid.deleted.last_mut().unwrap().id = 258;
+    assert!(invalid.validate(None).is_err());
+    let mut invalid = b.clone();
+    invalid.deleted[0].revision = 1;
+    assert!(invalid.validate(None).is_err());
+    let mut invalid = b;
+    invalid.tasks[0].blocked_by.push(257);
+    assert!(invalid.validate(None).is_err());
 }
 
 #[test]

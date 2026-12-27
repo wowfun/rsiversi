@@ -24,6 +24,16 @@ pub(super) struct Board {
     pub enabled: bool,
     last_id: u32,
     pub tasks: Vec<Task>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deleted: Vec<Deleted>,
+}
+
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Deleted {
+    pub id: u32,
+    pub revision: u32,
 }
 
 #[cfg_attr(test, derive(schemars::JsonSchema))]
@@ -63,7 +73,6 @@ pub(super) enum Mutation {
         #[serde(default)]
         write_scopes: Vec<String>,
     },
-    Leave,
     Update {
         task_id: u32,
         expected_revision: u32,
@@ -104,14 +113,32 @@ impl Board {
         Ok(&self.tasks[self.position(id)?])
     }
 
+    pub fn deleted(&self, id: u32) -> Option<&Deleted> {
+        self.deleted
+            .binary_search_by_key(&id, |t| t.id)
+            .ok()
+            .map(|i| &self.deleted[i])
+    }
+
     pub fn validate(
         &self,
         mut output: Option<&mut ReferenceCollector>,
     ) -> std::result::Result<(), String> {
-        if self.tasks.len() > LIMIT {
-            return Err("TEAM_TASK_LIMIT: at most 256 active tasks".into());
+        if self.tasks.len() + self.deleted.len() > LIMIT {
+            return Err("TEAM_TASK_LIMIT: at most 256 tasks".into());
         }
         let mut last = 0;
+        for marker in &self.deleted {
+            if marker.id <= last
+                || marker.id > self.last_id
+                || marker.revision < 2
+                || self.position(marker.id).is_ok()
+            {
+                return Err("invalid deleted task".into());
+            }
+            last = marker.id;
+        }
+        last = 0;
         for t in &self.tasks {
             if t.id <= last
                 || t.id > self.last_id
@@ -189,6 +216,12 @@ impl Board {
                 blocked_by,
                 write_scopes,
             } => {
+                if self.tasks.len() + self.deleted.len() == LIMIT {
+                    if self.deleted.is_empty() {
+                        return Err(EXHAUSTED);
+                    }
+                    self.deleted.remove(0);
+                }
                 self.last_id = self.last_id.checked_add(1).ok_or(EXHAUSTED)?;
                 self.tasks.push(Task {
                     id: self.last_id,
@@ -200,14 +233,6 @@ impl Board {
                     blocked_by: dependencies(blocked_by),
                     write_scopes: scopes(write_scopes),
                 });
-            }
-            Mutation::Leave => {
-                for task in &mut self.tasks {
-                    if task.status == Status::InProgress && task.owner.as_ref() == Some(actor) {
-                        task.assign(None);
-                        task.advance()?;
-                    }
-                }
             }
             Mutation::Update {
                 task_id,
@@ -287,7 +312,16 @@ impl Board {
                 if self.tasks.iter().any(|t| t.blocked_by.contains(&id)) {
                     return Err(HAS_DEPENDENTS);
                 }
-                self.tasks.remove(index);
+                let mut removed = self.tasks.remove(index);
+                removed.advance()?;
+                let slot = self.deleted.partition_point(|t| t.id < id);
+                self.deleted.insert(
+                    slot,
+                    Deleted {
+                        id,
+                        revision: removed.revision,
+                    },
+                );
                 return Ok(());
             }
             _ => return Err(INVALID),
@@ -317,7 +351,7 @@ fn trimmed(mut value: String) -> String {
     value
 }
 
-pub(super) fn text(value: &str, limit: usize) -> Result<()> {
+fn text(value: &str, limit: usize) -> Result<()> {
     if value.is_empty() || value.trim() != value || value.chars().nth(limit).is_some() {
         Err("TEAM_INVALID_ARGUMENT: invalid subject or description length")
     } else {

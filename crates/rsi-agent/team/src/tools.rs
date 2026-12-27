@@ -16,10 +16,9 @@ use std::{sync::Arc, time::Duration};
 
 const CREATE: &str = "team_task_create";
 const UPDATE: &str = "team_task_update";
-const LEAVE: &str = "team_leave";
 const GET: &str = "team_task_get";
 const LIST: &str = "team_task_list";
-pub(super) const NAMES: &[&str] = &[CREATE, UPDATE, LEAVE, GET, LIST];
+pub(super) const NAMES: &[&str] = &[CREATE, UPDATE, GET, LIST];
 
 pub(super) fn registrations(team: &Arc<Team>) -> rsi_tools_protocol::Result<Vec<ToolRegistration>> {
     let id = json!({"type":"integer","minimum":1});
@@ -37,7 +36,6 @@ pub(super) fn registrations(team: &Arc<Team>) -> rsi_tools_protocol::Result<Vec<
             "action":{"type":"string","enum":["claim","complete","release","reopen","edit","reassign","set_dependencies","delete"]},
             "subject":subject,"description":description,"blocked_by":dependencies,"write_scopes":scopes,"owner":{"type":"string"}
         }), vec!["task_id","expected_revision","action"]),
-        (LEAVE, "Release all your in-progress tasks. Does not end the agent or cancel teammates.", json!({}), vec![]),
         (GET, "Read one shared task with its current revision, dependencies and write-scope overlaps.", json!({"task_id":id}), vec!["task_id"]),
         (LIST, "List shared tasks in creation order. Use next_after to continue.", json!({
             "after":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}
@@ -123,7 +121,7 @@ impl Executor {
                 return Err(super::board::DISABLED.into());
             }
             return if self.name == GET {
-                Ok(task_view(&board, board.task(task_id(&arguments)?)?))
+                get(&board, task_id(&arguments)?)
             } else {
                 list(
                     &board,
@@ -134,7 +132,6 @@ impl Executor {
         let (operation, id) = match self.name {
             CREATE => ("create", None),
             UPDATE => ("update", Some(task_id(&arguments)?)),
-            LEAVE => ("leave", None),
             _ => unreachable!("only registered Team operations"),
         };
         arguments
@@ -151,24 +148,27 @@ impl Executor {
             )
             .await
             .map_err(|e| e.to_string())?;
-        if self.name == LEAVE {
-            return Ok(json!({"released":true}));
-        }
         let snapshot = receipt.commit().updates()[0].snapshot();
         let board = self
             .team
             .state
             .decode(snapshot)
             .map_err(|e| e.to_string())?;
-        let task = match id {
-            None => board.tasks.last().expect("creation appends a task"),
-            Some(id) => match board.task(id) {
-                Ok(task) => task,
-                Err(_) => return Ok(json!({"id":id,"status":"deleted"})),
-            },
-        };
-        Ok(task_view(&board, task))
+        match id {
+            None => Ok(task_view(
+                &board,
+                board.tasks.last().expect("creation appends a task"),
+            )),
+            Some(id) => get(&board, id),
+        }
     }
+}
+
+fn get(board: &Board, id: u32) -> Result<Value, String> {
+    if let Some(marker) = board.deleted(id) {
+        return Ok(json!({"id":id, "revision":marker.revision, "status":"deleted"}));
+    }
+    Ok(task_view(board, board.task(id)?))
 }
 
 #[async_trait]
