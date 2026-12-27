@@ -500,6 +500,46 @@ fn workflows_fail_closed_on_pipelines_and_do_not_persist_checkout_credentials() 
     }
 }
 
+const PAIRED_WEB_CONSUMERS: [&str; 4] = [
+    "web_product",
+    "web_ptc",
+    "web_integrations",
+    "web_terminals",
+];
+
+#[cfg(unix)]
+fn assert_ci_discovery_fails(id: &str, run: &str, stubs: &str, expected: i32) {
+    let root = tempfile::tempdir().unwrap();
+    let probe = root.path().join("probe");
+    let script = format!(
+        r#"source() {{ return 0; }}
+consumer() {{ printf '%s' "$1" > "$RSI_TEST_PROBE"; exit 0; }}
+node() {{ consumer node; }}
+npm() {{ consumer npm; }}
+{stubs}
+{run}"#
+    );
+    let output = Command::new("bash")
+        .args(["--noprofile", "--norc", "-eo", "pipefail", "-c", &script])
+        .env("GITHUB_WORKSPACE", repository())
+        .env("RUNNER_TEMP", root.path())
+        .env("RSI_WEB_REPORT", root.path())
+        .env("RSI_TEST_PROBE", &probe)
+        .current_dir(repository().join("fixtures/rsi/web-product"))
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(expected),
+        "{id}: {}",
+        stderr(&output)
+    );
+    assert!(
+        !probe.exists(),
+        "{id} ran acceptance after failed discovery"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn web_acceptance_stops_when_bundle_discovery_fails() {
@@ -508,32 +548,49 @@ fn web_acceptance_stops_when_bundle_discovery_fails() {
     let steps = workflow["jobs"]["rsi-meta-browser"]["steps"]
         .as_array()
         .unwrap();
-    for id in [
-        "web_product",
-        "web_workflow",
-        "web_integrations",
-        "web_terminals",
-    ] {
-        let root = tempfile::tempdir().unwrap();
-        let probe = root.path().join("probe");
-        let step = steps.iter().find(|step| step["id"] == id).unwrap();
-        let script = format!(
-            "source() {{ return 0; }}\ncargo() {{ if [[ $* == *'fixture-path web'* ]]; then return 29; fi; printf 'cargo' > \"$RSI_TEST_PROBE\"; exit 0; }}\nnode() {{ printf 'node' > \"$RSI_TEST_PROBE\"; exit 0; }}\nnpm() {{ printf 'npm' > \"$RSI_TEST_PROBE\"; exit 0; }}\n{}",
-            step["run"].as_str().unwrap()
+    for id in PAIRED_WEB_CONSUMERS {
+        let step = steps
+            .iter()
+            .find(|step| step["id"] == id)
+            .unwrap_or_else(|| panic!("missing {id}"));
+        assert_ci_discovery_fails(
+            id,
+            step["run"].as_str().unwrap(),
+            "cargo() { if [[ $* == *'fixture-path web'* ]]; then return 29; fi; consumer cargo; }",
+            29,
         );
-        let output = Command::new("bash")
-            .args(["--noprofile", "--norc", "-eo", "pipefail", "-c", &script])
-            .env("GITHUB_WORKSPACE", repository())
-            .env("RUNNER_TEMP", root.path())
-            .env("RSI_WEB_REPORT", root.path())
-            .env("RSI_TEST_PROBE", &probe)
-            .current_dir(repository().join("fixtures/rsi/web-product"))
-            .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(29), "{id}: {}", stderr(&output));
-        assert!(
-            !probe.exists(),
-            "{id} ran acceptance after failed discovery"
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn ptc_consumers_stop_when_node_lookup_fails() {
+    let source = fs::read_to_string(repository().join(".github/workflows/ci.yml")).unwrap();
+    let workflow: serde_json::Value = yaml_serde::from_str(&source).unwrap();
+    for (job, consumer) in [
+        ("rsi-meta-browser", "node ptc-verify.mjs"),
+        (
+            "rsi-agent",
+            "-p rsi-agent-program --test runtime -- --ignored",
+        ),
+        ("rsi-desktop", "--ptc --restart"),
+    ] {
+        let run = workflow["jobs"][job]["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|step| step["run"].as_str())
+            .find(|run| run.contains(consumer))
+            .unwrap_or_else(|| panic!("missing {consumer}"));
+        let assignment = run.find("RSI_TEST_NODE=").expect("PTC requires Node");
+        // Include a declaration builtin if it could mask a failed assignment.
+        let from_lookup = &run[run[..assignment].rfind('\n').unwrap_or(0)..];
+        assert!(from_lookup.contains(consumer));
+        assert_ci_discovery_fails(
+            job,
+            from_lookup,
+            "command() { return 31; }\ncargo() { consumer cargo; }\nxvfb-run() { consumer xvfb; }",
+            31,
         );
     }
 }
@@ -1531,12 +1588,9 @@ fn paired_web_consumers_have_independent_failure_domains() {
             .find(|step| step["id"].as_str() == Some(id))
             .unwrap()
     };
-    assert!(
-        step("web_product")["run"]
-            .as_str()
-            .unwrap()
-            .contains("npm test")
-    );
+    let ptc = step("web_ptc")["run"].as_str().unwrap();
+    assert!(ptc.contains("node ptc-verify.mjs"));
+    assert!(ptc.contains("$RUNNER_TEMP/rsi-web-evidence/ptc"));
     let harness = step("web_harness");
     assert_eq!(
         harness["working-directory"].as_str(),
@@ -1566,20 +1620,18 @@ fn paired_web_consumers_have_independent_failure_domains() {
     assert!(command.contains("evidence.test.mjs"));
     assert!(command.contains("../../../crates/rsi/browser/runtime/proxy-flow.test.mjs"));
     assert!(command.contains("tee \"$RUNNER_TEMP/rsi-browser-logs/web_readiness.log\""));
-    for id in [
-        "web_product",
-        "web_workflow",
-        "web_integrations",
-        "web_terminals",
-    ] {
+    for id in PAIRED_WEB_CONSUMERS {
         let consumer = step(id);
         let condition = consumer["if"].as_str().unwrap();
         assert!(condition.contains("!cancelled()"));
         assert!(condition.contains("steps.web_build.outcome == 'success'"));
         assert!(condition.contains("steps.web_harness.outcome == 'success'"));
-        assert!(!condition.contains("steps.web_product.outcome"));
-        assert!(!condition.contains("steps.web_readiness.outcome"));
-        assert!(!condition.contains("steps.web_integrations.outcome"));
+        for other in PAIRED_WEB_CONSUMERS.into_iter().chain(["web_readiness"]) {
+            assert!(
+                !condition.contains(&format!("steps.{other}.outcome")),
+                "{id} depends on {other}"
+            );
+        }
         assert!(
             consumer["run"]
                 .as_str()
@@ -1594,12 +1646,7 @@ fn paired_web_consumers_have_independent_failure_domains() {
     let probes = step("web_integrations")["run"].as_str().unwrap();
     assert!(probes.contains("cargo run --locked -p rsi-app-tools -- fixture-dist addon-workbench"));
     assert!(probes.contains("--ignored --exact --list"));
-    assert!(
-        !step("web_product")["run"]
-            .as_str()
-            .unwrap()
-            .contains("dist addon-workbench")
-    );
+    assert!(!product.contains("dist addon-workbench"));
 }
 
 #[test]
@@ -1659,11 +1706,7 @@ fn paired_web_failures_publish_evidence_before_integration_probes() {
             "rsi-web-product-failure-evidence",
             "web_product.log",
         ),
-        (
-            "web_workflow",
-            "rsi-workflow-failure-evidence",
-            "web_workflow.log",
-        ),
+        ("web_ptc", "rsi-ptc-failure-evidence", "web_ptc.log"),
     ] {
         let consumer_index = steps.iter().position(|step| step["id"] == id).unwrap();
         let log_index = steps
@@ -1702,7 +1745,7 @@ fn paired_web_failures_publish_evidence_before_integration_probes() {
             .as_str()
             .unwrap()
     };
-    let workflow_archive = archive_path("rsi-workflow-failure-evidence");
+    let ptc_archive = archive_path("rsi-ptc-failure-evidence");
     let product_archive = archive_path("rsi-web-product-failure-evidence");
     for suffix in [
         "**/failure*",
@@ -1717,15 +1760,15 @@ fn paired_web_failures_publish_evidence_before_integration_probes() {
         );
     }
     assert!(
-        workflow_archive
+        ptc_archive
             .lines()
-            .any(|line| line == "${{ runner.temp }}/rsi-web-evidence/workflow-dock")
+            .any(|line| line == "${{ runner.temp }}/rsi-web-evidence/ptc")
     );
-    for archive in [workflow_archive, archive_path("rsi-web-evidence")] {
+    for archive in [ptc_archive, archive_path("rsi-web-evidence")] {
         assert!(
             archive
                 .lines()
-                .any(|line| line == "!${{ runner.temp }}/rsi-web-evidence/workflow-dock/rsi")
+                .any(|line| line == "!${{ runner.temp }}/rsi-web-evidence/ptc/rsi")
         );
     }
 }

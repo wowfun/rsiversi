@@ -21,8 +21,18 @@ building its distributions and restores it after the dependent native probes.
 Workflow steps source `standard-packages.sh` and pass its Bash array as quoted
 arguments to Cargo alongside the explicit plugin Host selector. The Linux
 job exercises the real extension transport and provider field mappings in
-that package. Cargo expands the quoted package patterns.
+that package. Cargo expands the quoted package patterns. Every workspace
+package outside the Meta conformance suite belongs to one whole-package
+test job and one strict Clippy job. Targeted preflights do not count toward
+this coverage.
 Jobs that use `rg` for test discovery install ripgrep explicitly on Linux.
+
+The paired product, foreground PTC, integrations and terminal probes each
+resolve the Web bundle before starting their consumer. Each runs when its
+own build and harness prerequisites succeed, even after a sibling fails.
+Readiness logs are preserved before the build. Product and PTC failures
+publish evidence before the integration probes. Neither PTC failure uploads
+nor the combined archive include the staged executable.
 
 Windows resident-Host tests run compiled artifacts through an ephemeral scheduled
 task under the current user. Both Cargo and the Actions runner can impose Jobs

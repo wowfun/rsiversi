@@ -39,7 +39,11 @@ Filtered native acceptance tests require their exact name before execution;
 unfiltered target suites require nonempty ignored-test discovery. These checks
 prevent empty runs from silently passing as evidence.
 CI package selectors and scoped sandbox policy share small workflow-owned
-helpers. Workflow contract tests check delegation and ordering; the helper tests
+helpers. The coverage check uses Cargo metadata so a new package cannot
+disappear behind a successful targeted preflight. Independent paired Web
+consumers share a build but retain their own failures. An integration timeout
+can otherwise erase the only evidence of a failed foreground program.
+Workflow contract tests check delegation and ordering. The helper tests
 own preparation and EXIT restoration mechanics. The policy helper retains a recoverable ownership record across partial
 setup or restoration failure instead of duplicating shell restoration loops.
 

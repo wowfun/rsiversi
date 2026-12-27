@@ -30,6 +30,7 @@ RSI_STANDARD_PACKAGE_ARGS=(
   -p rsi-application
   -p rsi-workbench-ui
   -p 'rsi-configuration*'
+  -p rsi-auxiliary-models
   -p rsi-managed-providers
   -p 'rsi-navigation*'
   -p 'rsi-directory-picker*'
