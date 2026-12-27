@@ -462,14 +462,6 @@ export function mountWorkbenchApp(
   earlierHistory.addEventListener("click", () => { void controller.loadEarlierHistory(); });
   transcript.append(earlierHistory);
 
-  const trajectoryTools = doc.createElement("div");
-  trajectoryTools.className = "rsi-trajectory-filter";
-  const trajectoryFilter = doc.createElement("input");
-  trajectoryFilter.type = "search";
-  trajectoryFilter.className = "rsi-input";
-  trajectoryFilter.setAttribute("aria-controls", transcript.id);
-  const filterStatus = doc.createElement("span");
-  filterStatus.setAttribute("role", "status");
   let trajectory: ReturnType<typeof createTrajectoryView> | undefined;
   let trajectoryQuery: RegExp | undefined;
 
@@ -1166,7 +1158,7 @@ export function mountWorkbenchApp(
     children:conversationBody, props:{hero:false},
   });
   let frameHero = false;
-  mainArea.append(replacement, topbar, errorBanner, trajectoryTools, heroFrame ? frame : conversationBody);
+  mainArea.append(replacement, topbar, errorBanner, heroFrame ? frame : conversationBody);
 
   function sessionCwd(state: WorkbenchModelState) {
     return state.activeSummary?.cwd || state.activeWorkspace?.path;
@@ -4211,10 +4203,11 @@ export function mountWorkbenchApp(
     const transferFocus = hideEarlier && doc.activeElement === earlierHistory;
     earlierHistory.hidden = hideEarlier;
     earlierHistory.ariaDisabled = String(state.loadingEarlierHistory);
-    trajectoryTools.hidden = transcript.hidden || !state.activeSessionId || state.viewMode !== "trajectory";
-    conversationBody.classList.toggle("rsi-tracing", !trajectoryTools.hidden);
-    if (!transcript.hidden && trajectoryTools.hidden && trajectoryFilter.value) {
-      trajectoryFilter.value = "";
+    const tracing = !!state.activeSessionId && state.viewMode === "trajectory";
+    trajectory?.showAfter(tracing ? errorBanner : undefined);
+    conversationBody.classList.toggle("rsi-tracing", tracing);
+    if (!tracing && trajectory?.filter.value) {
+      trajectory.filter.value = "";
       trajectoryQuery = undefined;
     }
     if (transferFocus) transcript.focus({preventScroll:true});
@@ -4346,7 +4339,9 @@ export function mountWorkbenchApp(
       ? savedAnchor.inheritedAnchor
       : ((keepRow ? inheritedHistory?.rows.captureAnchor() : null) ?? null);
     const anchor = savedAnchor ? savedAnchor.anchor : (keepRow && !inheritedAnchor ? durableRows.captureAnchor() : null);
+    let filterText = "";
     if (trajectory && localeChanged) {
+      filterText = trajectory.filter.value;
       trajectory.dispose();
       trajectory = undefined;
     }
@@ -4369,21 +4364,19 @@ export function mountWorkbenchApp(
         return;
       }
       trajectory ??= trajectoryModCache.createTrajectoryView(
-        trajectoryTools,trajectoryFilter,filterStatus,transcript,controller,revealRecord,() => {
+        transcript,filterTrajectory,controller,revealRecord,() => {
           foldRevision++;
           renderTranscript(false,false,true);
         }, presentLedgerEntry, userTextRenderer.prefix,
       );
-      if (modeChanged) trajectory.setActive(true);
-    } else if (trajectory && modeChanged) {
-      trajectory.setActive(false);
+      if (filterText) trajectory.filter.value = filterText;
     }
     const targetLabelledBy = state.viewMode === "trajectory" ? "rsi-tab-trajectory" : "rsi-tab-chat";
     const empty = isBlank(state);
     if (state.activeSessionId && transcript.getAttribute("aria-labelledby") !== targetLabelledBy) {
       transcript.setAttribute("aria-labelledby", targetLabelledBy);
     }
-    if (controlsChanged) syncHistoryControls(state);
+    if (controlsChanged || localeChanged) syncHistoryControls(state);
     if (localeChanged) {
       earlierHistory.textContent = t("history.earlier");
       toBottom.title = t("history.latest");
@@ -4451,8 +4444,10 @@ export function mountWorkbenchApp(
     }
     const matches = inherited + durable;
     if (matches > 0) pendingSessionOpenAnchor = false;
-    const status = trajectoryQuery && !matches ? t("trajectory.noMatches") : "";
-    if (filterStatus.textContent !== status) filterStatus.textContent = status;
+    if (!chat && trajectory) {
+      const status = trajectoryQuery && !matches ? t("trajectory.noMatches") : "";
+      if (trajectory.status.textContent !== status) trajectory.status.textContent = status;
+    }
     if (deferredHeavyScrollTimer !== undefined) {
       clearTimeout(deferredHeavyScrollTimer);
       deferredHeavyScrollTimer = undefined;
@@ -4515,7 +4510,7 @@ export function mountWorkbenchApp(
     userTextRenderer.conceal();
     clearCommandView();
     quotePreview.dismiss();
-    trajectoryTools.hidden = true;
+    trajectory?.showAfter();
     toBottom.hidden = true;
     conversationBody.classList.remove("rsi-tracing");
     durableRows.messages?.show();
@@ -4572,12 +4567,11 @@ export function mountWorkbenchApp(
       selectReading(host, restore);
     },
   });
-  trajectoryFilter.addEventListener("input", () => {
-    const text = trajectoryFilter.value.trim();
+  function filterTrajectory(text:string) {
     trajectoryQuery = text ? new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu") : undefined;
     renderTranscript();
     scrollBody.scrollTop = 0;
-  });
+  }
 
   function syncQuestionTakeover(state: WorkbenchModelState) {
     const questionTakeover = Boolean(state.questions.length && !state.questions[0]?.review);
@@ -5826,7 +5820,6 @@ export function mountWorkbenchApp(
       panelAbort = undefined;
       panelDetails = undefined;
       recalledSeq = undefined;
-      trajectoryFilter.value = "";
       trajectoryQuery = undefined;
       // The slot switch synchronously rebinds visible controls to the new Session.
       if (frameHero) showChoices(false);

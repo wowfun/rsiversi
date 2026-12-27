@@ -183,14 +183,9 @@ function timeline(doc: Document, reveal:(source:Source, focus:boolean)=>void) {
       paint();
     }
   };
-  const repaint = () => {
-    schedulePaint();
-  };
-  media?.addEventListener?.("change", repaint);
   const themeObserver = typeof MutationObserver !== "undefined"
-    ? new MutationObserver(repaint)
+    ? new MutationObserver(schedulePaint)
     : undefined;
-  themeObserver?.observe(doc.documentElement, { attributes: true, attributeFilter: ["data-theme", "style"] });
   const resize = new ResizeObserver(([size])=>{
     width = size!.contentRect.width;
     if (!width) return;
@@ -201,7 +196,6 @@ function timeline(doc: Document, reveal:(source:Source, focus:boolean)=>void) {
     if (canvas.height !== nextH) canvas.height = nextH;
     if (resized || paintDirty) schedulePaint();
   });
-  resize.observe(canvas);
   function label(i:number) {
     const entry = records[i]!;
     const stamp = entry.timestampMs;
@@ -298,13 +292,21 @@ function timeline(doc: Document, reveal:(source:Source, focus:boolean)=>void) {
       canvas.setAttribute("aria-valuetext",label(0));
       schedulePaint();
     },
-    dispose() {
+    setActive(visible:boolean) {
+      if (visible) {
+        paintDirty = true;
+        media?.addEventListener?.("change", schedulePaint);
+        themeObserver?.observe(doc.documentElement, {attributes:true, attributeFilter:["data-theme", "style"]});
+        resize.observe(canvas);
+        return;
+      }
+      width = 0;
       if (paintRaf && typeof doc.defaultView?.cancelAnimationFrame === "function") {
         doc.defaultView.cancelAnimationFrame(paintRaf);
         paintRaf = 0;
       }
       resize.disconnect();
-      media?.removeEventListener?.("change", repaint);
+      media?.removeEventListener?.("change", schedulePaint);
       themeObserver?.disconnect();
     },
   };
@@ -322,11 +324,20 @@ const darkPalette = {
 let sharedClockFormat: Intl.DateTimeFormat | undefined;
 
 export function createTrajectoryView(
-  host:HTMLElement, filter:HTMLInputElement, status:HTMLElement, transcript:HTMLElement,
+  transcript:HTMLElement, onFilter:(text:string)=>void,
   controller:WorkbenchController, reveal:(source:Source, focus:boolean)=>void, refresh:()=>void,
   present:Present, summarize:Summarize,
 ) {
-  const doc = host.ownerDocument;
+  const doc = transcript.ownerDocument;
+  const host = doc.createElement("div");
+  host.className = "rsi-trajectory-filter";
+  const filter = doc.createElement("input");
+  filter.type = "search";
+  filter.className = "rsi-input";
+  filter.setAttribute("aria-controls", transcript.id);
+  filter.oninput = () => onFilter(filter.value.trim());
+  const status = doc.createElement("span");
+  status.setAttribute("role","status");
   const toolbar = doc.createElement("div");
   toolbar.className = "rsi-trajectory-toolbar";
   toolbar.setAttribute("role","group");
@@ -401,10 +412,11 @@ export function createTrajectoryView(
   searchBox.className = "rsi-trajectory-search";
   searchBox.append(icon(doc, "search-sm"), filter);
   toolbar.append(status, searchBox);
-  host.replaceChildren(toolbar, track.element);
+  host.append(toolbar, track.element);
   filter.placeholder = t("trajectory.search");
   filter.setAttribute("aria-label", t("trajectory.filter"));
   return {
+    filter, status,
     // Mutable presentation copies belong to the live tail alone. An assistant delta
     // keeps the virtual index, timeline and every settled disclosure intact.
     updateLive(next:readonly ConversationEntry[]) {
@@ -491,18 +503,21 @@ export function createTrajectoryView(
       row.dispose();
       mounted.delete(el);
     },
-    setActive(selected:boolean) {
+    showAfter(anchor?:HTMLElement) {
+      const selected = !!anchor;
+      if (selected === !!host.parentElement) return;
+      if (anchor) anchor.after(host);
+      else host.remove();
+      track.setActive(selected);
       transcript.classList.toggle("rsi-actual-time",selected && duration);
       transcript.classList.toggle("rsi-wrap-json",selected &&
         toolbar.querySelector('[data-trajectory="wrap"]')?.getAttribute("aria-pressed") === "true");
     },
     dispose() {
-      track.dispose();
-      transcript.classList.remove("rsi-actual-time","rsi-wrap-json");
+      this.showAfter();
       if (active) inspect(active);
       for (const row of mounted.values()) row.dispose();
       mounted.clear();
-      host.replaceChildren();
     },
   };
 }

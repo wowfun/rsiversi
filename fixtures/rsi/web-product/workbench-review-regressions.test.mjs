@@ -19279,6 +19279,14 @@ async function checkTrajectoryInspection(context, origin, locale) {
     await timeline.press('Home');
     await timeline.press('Enter');
     assert.equal(await table.locator('[data-entry-id=u0] .rsi-record-toggle').getAttribute("aria-expanded"),"true");
+    await search.fill("run_code");
+    await page.locator("#rsi-tab-chat").click();
+    assert.equal(await page.locator(".rsi-trajectory-filter").count(),0);
+    await page.locator("#rsi-tab-trajectory").click();
+    await timeline.waitFor();
+    assert.equal(await search.inputValue(),"");
+    assert.equal(await action("duration").getAttribute("aria-pressed"),"true");
+    assert.equal(await action("wrap").getAttribute("aria-pressed"),"true");
   } finally { await page.close(); }
 }
 

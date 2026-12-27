@@ -897,8 +897,10 @@ schemas for that intent on demand. Resolve earlier references through the
 Host. Show an unavailable section honestly. Display first output and
 elapsed time from the same attempt as its token counts. Do not infer
 attempt timing from adjacent conversation rows.
-The Trajectory tab owns its virtualized table and disclosures. Its toolbar
-clears the selected-tab indicator by one CSS pixel. The timeline sits
+The Trajectory tab owns its virtualized table, toolbar and disclosures. Mount
+the toolbar and timeline only in the selected native view. Preserve the current
+Session’s choices when switching to Chat and back. The toolbar clears the
+selected-tab indicator by one CSS pixel. The timeline sits
 immediately above the scrollport, with bottom clearance for the composer. Share the
 scrollport and row anchors with Chat. A tab switch never repurposes or
 prepares a Chat article as a table row. Conceal detached credentials and
