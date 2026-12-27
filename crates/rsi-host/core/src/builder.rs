@@ -43,6 +43,39 @@ impl Default for HostLimits {
     }
 }
 
+impl HostLimits {
+    /// Validates the declared plugin name and provenance without registering its implementation.
+    pub fn validate_factory_identity<'a>(
+        &self,
+        identity: &'a FactoryIdentity,
+    ) -> Result<&'a PluginId> {
+        let maximum = self.maximum_identifier_bytes;
+        let plugin = match identity {
+            FactoryIdentity::Linked { plugin, revision } => {
+                validate_identifier("revision", revision, maximum)?;
+                plugin
+            }
+            FactoryIdentity::Native { plugin, sha256 } => {
+                if sha256.len() != 64
+                    || !sha256
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+                {
+                    return Err(HostError::InvalidNativeDigest);
+                }
+                plugin
+            }
+        };
+        validate_identifier("plugin", plugin.as_str(), maximum)?;
+        if plugin.as_str() == PROFILE_PLUGIN_ID {
+            return Err(HostError::DuplicatePlugin {
+                plugin: plugin.clone(),
+            });
+        }
+        Ok(plugin)
+    }
+}
+
 /// Freezes all generic Host composition inputs before Runtime creation.
 pub struct HostBuilder {
     paths: Option<HostPaths>,
@@ -221,8 +254,8 @@ impl HostBuilder {
             }),
         );
         validate_limits(&self.limits)?;
-        let plugin = validate_identity(factory.identity(), self.limits.maximum_identifier_bytes)?;
-        if plugin.as_str() == PROFILE_PLUGIN_ID || self.factories.contains_key(plugin) {
+        let plugin = self.limits.validate_factory_identity(factory.identity())?;
+        if self.factories.contains_key(plugin) {
             return Err(HostError::DuplicatePlugin {
                 plugin: plugin.clone(),
             });
@@ -378,7 +411,7 @@ impl HostBuilder {
             validate_identifier("define", key, self.limits.maximum_identifier_bytes)?;
         }
         for factory in self.factories.values() {
-            validate_identity(factory.identity(), self.limits.maximum_identifier_bytes)?;
+            self.limits.validate_factory_identity(factory.identity())?;
         }
         for key in self.local_contract_keys.keys() {
             validate_identifier(
@@ -453,27 +486,6 @@ pub(crate) fn validate_identifier(kind: &'static str, value: &str, maximum: usiz
     } else {
         Ok(())
     }
-}
-
-fn validate_identity(identity: &FactoryIdentity, maximum: usize) -> Result<&PluginId> {
-    let plugin = match identity {
-        FactoryIdentity::Linked { plugin, revision } => {
-            validate_identifier("revision", revision, maximum)?;
-            plugin
-        }
-        FactoryIdentity::Native { plugin, sha256 } => {
-            if sha256.len() != 64
-                || !sha256
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
-            {
-                return Err(HostError::InvalidNativeDigest);
-            }
-            plugin
-        }
-    };
-    validate_identifier("plugin", plugin.as_str(), maximum)?;
-    Ok(plugin)
 }
 
 fn validate_limits(limits: &HostLimits) -> Result<()> {

@@ -84,7 +84,10 @@ trusted embedder provenance, update policy and implementation. Linked identity
 contains a build revision; Native identity contains the exact artifact SHA-256
 from the existing NativeCatalog load path. Host validates identifier bounds and
 canonical native digests but performs no artifact discovery or provenance
-attestation. Identity describes origin, not permission or cryptographic authority.
+attestation. `HostLimits::validate_factory_identity` checks a borrowed identity,
+including the reserved Profile plugin, without registering a factory. Only the
+builder checks for collisions with its other entries and enforces capacity.
+Identity describes origin, not permission or cryptographic authority.
 `register_linked` constructs the same resolved registration for linked code.
 `maximum_factories` bounds both variants together. Accepted and rejected factory
 destruction is unwind-contained. Neither Profile parsing nor factory execution

@@ -350,6 +350,41 @@ async fn resolved_native_identity_survives_preview_and_runtime_and_changes_diges
 }
 
 #[test]
+fn borrowed_factory_identities_follow_the_registration_policy() {
+    use rsi_meta::FactoryIdentity;
+
+    let limits = HostLimits::default();
+    let valid = FactoryIdentity::native("test.noop", "a".repeat(64));
+    let plugin = limits.validate_factory_identity(&valid).unwrap();
+    assert_eq!(plugin.as_str(), "test.noop");
+    let long = "x".repeat(limits.maximum_identifier_bytes + 1);
+    let revision = FactoryIdentity::linked("test.noop", &long);
+    assert!(matches!(
+        limits.validate_factory_identity(&revision),
+        Err(HostError::InvalidIdentifier {
+            kind: "revision",
+            ..
+        })
+    ));
+    assert!(matches!(
+        HostBuilder::without_paths("test").register_linked(
+            "test.noop",
+            long,
+            UpdateMode::Replayable,
+            Arc::new(Noop)
+        ),
+        Err(HostError::InvalidIdentifier {
+            kind: "revision",
+            ..
+        })
+    ));
+    assert!(matches!(
+        limits.validate_factory_identity(&FactoryIdentity::linked("rsi.meta.profile", "1")),
+        Err(HostError::DuplicatePlugin { .. })
+    ));
+}
+
+#[test]
 fn factory_registration_rejects_malformed_native_provenance_and_shared_capacity() {
     use rsi_meta::ResolvedFactory;
     let mut builder = HostBuilder::without_paths("test").limits(HostLimits {
