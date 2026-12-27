@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
+import { startWorkflowFloor } from './workflow-floor.mjs';
 import { sendReferenceSeed } from './idle-workbench.mjs';
 import { waitUntil } from '../web-product/service.mjs';
 import { messagesProvider } from './messages-provider.mjs';
@@ -96,4 +97,37 @@ export async function settle(page, corpus, provider) {
   provider.release();
   await page.getByText(corpus.released,{exact:false}).last().waitFor();
   await stop(page).waitFor({state:'hidden'});
+}
+
+export async function withDesktopFloor(home, options, view, run) {
+  const blankDir = join(home, 'driver-electron');
+  const blankProfile = join(blankDir, 'profile');
+  await mkdir(blankProfile, { recursive: true });
+  const blankMain = join(blankDir, 'main.cjs');
+  await writeFile(blankMain, `
+    const {app, BrowserWindow} = require('electron');
+    app.whenReady().then(() => {
+      const window = new BrowserWindow({width:${view.width}, height:${view.height}, useContentSize:true});
+      window.loadURL(process.env.DRIVER_TICKET);
+    });
+  `);
+  const driverStart = performance.now();
+  const floor = await startWorkflowFloor(view);
+  let blankApp;
+  try {
+    blankApp = await electron.launch({
+      executablePath:options.executablePath, cwd:blankDir,
+      args:['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1, EXCLUDE [::1]',
+            '--user-data-dir=' + blankProfile, blankMain],
+      env:{...options.env,DRIVER_TICKET:floor.ticket},
+      chromiumSandbox:true, timeout:120000,
+    });
+    const blankPage = await blankApp.firstWindow();
+    await blankPage.locator('#open').waitFor();
+    const measured = await fitDesktopView(blankApp,blankPage,view);
+    await run(blankApp,blankPage,floor.release,() => performance.now()-driverStart);
+    return measured;
+  } finally {
+    try { await blankApp?.close(); } finally { await floor.close(); }
+  }
 }

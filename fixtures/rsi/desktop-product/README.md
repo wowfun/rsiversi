@@ -27,7 +27,12 @@ the original session and finds it by title, holds a reply while checking
 the file preview, and reports visible settlement and durable history.
 The last launch reopens the original conversation with the complete turn.
 A missing durable terminal, repeated prompt or changed session fails the
-scenario. It uses the local provider only.
+scenario. It uses the local provider only. For this timing comparison the
+Linux driver fills each search or message field in a single browser edit,
+matching Playwright's `fill` in Electron. It checks that WebKit delivered
+one trusted input event with the requested text. This applies to the real
+window and the blank page. Separate keyboard and IME scenarios exercise
+per-key input.
 After the last shutdown, the window driver repeats the interaction sequence
 once on the [benchmark's blank page](../parity-bench/README.md). Linux uses
 WebKitWebDriver's built-in MiniBrowser. Windows installs the supplied
@@ -46,6 +51,11 @@ opens the text preview, verifies its contents and samples while the reply is
 still visible as streaming. It then releases the provider and observes settlement.
 The provider must observe the two corpus prompts in order exactly once.
 Ancillary requests such as generated titles do not count as conversation turns.
+For both memory scenarios, close the product and stop its Host before opening
+the [matching blank](../parity-bench/README.md) in the same engine. Linux
+corrects for MiniBrowser's toolbar using the measured content viewport.
+Windows uses the same managed export and frontend handoff as the cold workflow.
+Keep the matching window capture and all five blank samples.
 
 The Python fixtures require Python 3.11 or newer.
 Use `PYTHONUTF8=1` for the helper suite. Its no-follow check needs permission
@@ -83,8 +93,10 @@ Use a short report path on a native Unix filesystem: the Service Host socket is
 under its isolated state home and must fit the platform's Unix socket path limit.
 CI keeps every evidence root, including each mode in a loop, short enough for
 that derived socket path and uploads those roots after failures.
-The driver uses the public workbench controls. Real WebDriver key events enter
-the message and activate the application shortcuts. It waits for the expected
+The driver targets the editable `[data-composer-input]` and checks its plain
+text through `value`, keeping chip labels out of message comparisons. Real
+WebDriver keys enter the message outside the single-edit timing scenario
+and activate the application shortcuts. It waits for the expected
 rendered state after asynchronous actions and captures the painted document.
 The Linux `--peer-run` scenario holds a separate headless client's model
 reply on the borrowed Host until Desktop reports a clean exit. It releases
@@ -183,7 +195,8 @@ credential in live mode. The live receipt checks that there was no listener
 and no fixture request. The maximum reserve must accommodate the default reserve.
 The bounded credential file rejects empty or whitespace-only keys after unquoting.
 `--window-close` exercises the platform window close request and retained drain.
-`--restart` reopens the same private state and checks the submitted message.
+`--restart` reopens the same private state and checks the submitted message,
+loading earlier history when the latest page no longer contains it.
 Both native drivers check the restored assistant marker in live mode. Before
 closing the first window they bind sidebar search to Ctrl+Alt+Y. After
 reopening they use that shortcut and verify focus and pointer hits on the
@@ -235,7 +248,8 @@ resulting submission.
 
 Scenarios that supply the first prompt select one deterministic response
 sequence at a time. Both drivers accept `--tasks` for a deterministic native conversation. The
-WebKitGTK run applies a real patch. Its expanded inline diff must match
+WebKitGTK run applies a real patch and opens its completed turn and edit
+step. Its expanded inline diff must match
 the file, fit inside the viewport and receive a center hit. WebView2
 exercises the native Windows `write` tool and its receipt. The
 [patch helper](../../../crates/rsi-apply-patch/core/README.md) requires Linux.
@@ -247,14 +261,15 @@ rounds actually reached it. Keep the request bodies and capabilities out of
 the receipt.
 
 Use the session's Jobs button to inspect running output from Bash or
-PowerShell. Stop one job from the panel and let a second one finish.
+PowerShell. Arm and confirm Stop for one job from the panel and let a second one finish.
 Inspect retained output and require one completion notice per job at the
 provider. Reading the panel must leave both notices and their status intact.
 This tests session-scoped jobs. Turn-scope unreported work has separate
 [finalization tests](../../../crates/rsi-jobs/local/README.md).
 Each transition uses provider gates and visible product state.
 The same conversation hosts a manually configured reminder. Both native
-drivers create the reminder, change only its prompt and pause it. With
+drivers link an hourly reminder to that session, leave its title and
+destination intact when editing the prompt, and pause it. With
 `--restart` the new window must find that same reminder paused with its
 scheduled time on the borrowed Host. Resume it and delete it with confirmation. Check the
 original conversation target and capture the editor and the resulting
@@ -402,7 +417,7 @@ Settings in WebKitGTK. At 390 × 844 it expands the font options by keyboard
 and checks that the first focused editor fits within the visible panel.
 It checks the rendered transcript size, resolved color
 scheme, input text contrast against the painted composer card and keyboard
-focus after dismissal. After two animation frames it reads the empty
+focus on the Settings launcher after dismissal. After two animation frames it reads the empty
 input's first line with GdkPixbuf (Python GI), excluding the border,
 focus ring and resize handle. The most frequent pixel gives the painted
 background for both the computed input foreground and the highest-contrast
@@ -422,6 +437,14 @@ expands the two-row queue, edits one pending slot inline, withdraws a
 separate one and rereads the remaining message after document refresh
 before waking it. No unclaimed message can
 appear as a submitted transcript row.
+
+On Windows, `--ime` checks the real WebView2 controls with the Chromium
+input domain. It cancels one preedit, commits the next into a fresh
+PowerShell tab and checks the resulting UTF-8 file and caret position.
+It repeats the composition beside fifty inline mentions in a fourteen-line
+draft, checking the text and selection before the normal scripted turn.
+This isolates input to the launched window. It does not exercise Windows'
+candidate popup or change the desktop input method.
 
 On Linux, `--ibus-pinyin` exercises [inline composition](../../../apps/desktop/README.md)
 in the blank workbench before opening a workspace or sending any message.

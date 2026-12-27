@@ -18,7 +18,7 @@ export async function startWorkflowFloor({locale = 'en', theme = 'light'} = {}) 
   };
 }
 
-export async function measureWorkflowFloor(page, corpus, release, elapsed) {
+async function holdPreview(page, corpus) {
   const get = id => page.locator('#' + id);
   await get('open').click();
   await page.getByText(corpus.answer, {exact:true}).waitFor();
@@ -37,9 +37,28 @@ export async function measureWorkflowFloor(page, corpus, release, elapsed) {
   await get('file').click();
   assert.equal(await get('preview').textContent(), corpus.contents);
   assert(await get('stop').isVisible(), 'Reply ended before preview');
+}
+
+async function settle(page, corpus, release) {
   await release();
   await page.getByText(corpus.released).waitFor();
-  await get('stop').waitFor({state:'hidden'});
+  await page.locator('#stop').waitFor({state:'hidden'});
+}
+
+export async function measureMemoryFloor(page, corpus, release, sample) {
+  await page.locator('#open').waitFor();
+  if (corpus) await holdPreview(page, corpus);
+  const result = await sample();
+  if (corpus) {
+    assert(await page.locator('#stop').isVisible(), 'Blank reply ended during sampling');
+    await settle(page, corpus, release);
+  }
+  return result;
+}
+
+export async function measureWorkflowFloor(page, corpus, release, elapsed) {
+  await holdPreview(page, corpus);
+  await settle(page, corpus, release);
   const driver_settled = elapsed();
   assert(await page.evaluate(async () => (await (await fetch('/durable', {method:'POST'})).json()).ok));
   return {driver_settled, driver:elapsed()};

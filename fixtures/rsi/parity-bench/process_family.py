@@ -47,6 +47,13 @@ def family_comparison(runs, *, web=False, desktop=False, active=False):
                 or any(type(row.get("browser_bytes")) is not int or row["browser_bytes"] <= 0 for row in samples)):
             return {**report, "status": "untested", "memory_passed": False}
         report.update(browser_diagnostics(runs))
+    if desktop:
+        view = runs["native"].get("view")
+        for side in products:
+            blank = runs.get(f"blank_{side}", {})
+            if (not view or runs[side].get("view") != view or blank.get("view") != view
+                    or not blank.get("renderer") or blank["renderer"] != runs[side].get("renderer")):
+                return {**report, "status": "untested", "memory_passed": False}
     if web or desktop:
         floors = {side: [row.get("browser_bytes") for row in
                          runs.get(f"blank_{side}" if desktop else "blank", {}).get("memory_samples", [])]

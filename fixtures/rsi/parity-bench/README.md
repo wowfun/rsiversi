@@ -216,23 +216,26 @@ reach a 10× reference/native ratio for `full_family_passed`.
 `--active-web-memory` collects the same five samples with a settled seed turn,
 a second reply visibly streaming, and the same text file open in Preview.
 The fixture holds that reply throughout sampling, then verifies its completion.
-Each Web memory workload also samples a fresh, equally configured Chromium
-showing a zero-dependency blank loopback HTML5 3-pane shell (an empty ES module,
-no-op loopback WebSocket, `100dvh` scrollable 3-column grid, `Intl` formatters,
-and standard HTML5 controls) so Chromium's own HTTP, WebSocket, module-loader,
-ICU, compositor-tile, and accessibility engine code pages belong symmetrically
-to the browser floor. Preserve the complete family and its raw verdict.
-For Web acceptance, subtract the blank mean from both family means and
-the blank peak from both sampled family peaks. Both `blank_adjusted`
-reference/native ratios must reach 10×. The entire Host remains charged.
-Missing blank samples, different browser builds or unstable reference
-values cannot pass. The separate browser-only diagnostic reports a mean
+Memory baselines use the same loopback page as the workflow driver. It
+mounts a three-column HTML grid with system fonts, a prompt, history and
+preview controls, one WebSocket and a small script. Idle stops once the
+controls are ready. Active opens the seed, finds it by title, sends the
+corpus prompt and displays the exact file while the stream remains held.
+It releases the stream after sampling. Preserve the blank screenshots
+beside their matching product captures. Product assets and synthetic
+allocations stay out of every blank.
+
+Sample the complete family and preserve its raw verdict. A fresh Chromium
+with the same launch options supplies the shared Web baseline. Desktop
+measures each engine separately with the product's viewport, locale, theme
+and density, using a blank WebKitGTK or WebView2 window and a blank Electron
+window. Subtract the matching blank mean from each family mean and blank
+peak from each sampled family peak. Both `blank_adjusted` results use the
+[release criteria](#release-evidence) for memory. The entire Host remains
+charged. A missing blank, a mismatched renderer or viewport, or an unstable
+reference cannot pass. The Web browser-only diagnostic reports a mean
 ratio when both browser ranges exceed the largest blank sample. An overlap
-leaves that diagnostic indeterminate. Desktop memory workloads also preserve
-the complete process family and report `blank_adjusted` `>= 10×` mean and
-sampled-peak ratios after subtracting matching blank WebView (`WebKitGTK` or
-`WebView2`) and blank Electron window baselines loading the same zero-dependency
-blank loopback HTML5 3-pane shell at the exact same viewport.
+leaves that diagnostic indeterminate.
 Memory collection runs separately from cold-workflow timing. The suite reports distinct
 idle and active whole-family results for Web and Desktop.
 

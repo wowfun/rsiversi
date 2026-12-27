@@ -67,6 +67,7 @@ def main():
     scenario.add_argument('--attention', action='store_true')
     scenario.add_argument('--ptc', action='store_true')
     scenario.add_argument('--tasks', action='store_true')
+    scenario.add_argument('--ime', action='store_true')
     scenario.add_argument('--chat-import', action='store_true')
     scenario.add_argument('--idle-memory', action='store_true')
     scenario.add_argument('--active-memory', action='store_true')
@@ -85,7 +86,7 @@ def main():
 
     if args.chat_import:
         from chat_archive import archive
-    if args.live_env_file and (args.typed_results or args.attention or args.ptc or args.tasks or args.active_memory or args.cold_workflow):
+    if args.live_env_file and (args.typed_results or args.attention or args.ptc or args.tasks or args.ime or args.active_memory or args.cold_workflow):
         parser.error('live mode cannot run a scripted scenario')
     if args.typed_results:
         import typed_results
@@ -203,7 +204,8 @@ def main():
         artifacts = native_artifacts(args.binary, args.assets)
         (args.report / 'native-artifacts.json').write_text(json.dumps(artifacts, indent=2), encoding='utf-8')
         executable = args.binary.resolve()
-        if args.cold_workflow:
+        measured = args.cold_workflow or args.idle_memory or args.active_memory
+        if measured:
             from cold_launch import handoff_frontend, managed_desktop, stop_host, workflow_floor
 
             executable, lease = managed_desktop(executable, companion, homes, host_env, root)
@@ -238,7 +240,7 @@ def main():
             if ticket:
                 command.append('--frontend')
             desktop_proc = subprocess.Popen(command, env=child_env, stdout=desktop_log, stderr=subprocess.STDOUT,
-                                            stdin=subprocess.PIPE if args.cold_workflow else None)
+                                            stdin=subprocess.PIPE if measured else None)
             if ticket:
                 handoff_frontend(desktop_proc.stdin, ticket, protocol)
             prompt_text = live_prompt(args.action_cards) if secret else 'Windows桌面首次对话：请确认收到。'
@@ -279,6 +281,7 @@ def main():
                 'actionCards': args.action_cards,
                 'chatImport': archive() if args.chat_import else None,
                 'typedResults': args.typed_results,
+                'ime': args.ime,
                 'ptc': args.ptc,
                 'tasks': dict(goal=tasks.GOAL, release=f'http://127.0.0.1:{provider.server_port}/fixture/release/') if args.tasks else None,
                 'attention': dict(command=attention.COMMAND, shell=attention.SHELL,
@@ -347,6 +350,13 @@ def main():
             if active_workspace:
                 active_workspace.verify_turns()
             (args.report / f'{mode}-family.json').write_text(json.dumps(first, indent=2))
+            stop_host(companion, homes, host_env, daemon)
+            daemon = None
+            phase = 'memory-driver'
+            with workflow_floor(first['view']) as (ticket, _):
+                blank = run_desktop_session(phase, ticket=ticket)
+            assert blank['view'] == first['view'], 'WebView2 memory floor has a different content viewport'
+            (args.report / 'blank-family.json').write_text(json.dumps(blank, indent=2))
             return
         first = run_desktop_session('first')
         reopened = None

@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { measureWorkflowFloor, startWorkflowFloor } from './workflow-floor.mjs';
+import { measureWorkflowFloor } from './workflow-floor.mjs';
 import { fileURLToPath } from 'node:url';
 import { waitForDefaultWorkspace } from './idle-workbench.mjs';
 import { closeReferenceDesktop } from './shell-process.mjs';
 import { waitUntil } from '../web-product/service.mjs';
 import { acknowledgeDurableTurn } from './cold-turn.mjs';
 import {
-  prepareDesktop, desktopPage, fitDesktopView, electron, seedWorkspace, heldPreview, settle, stop
+  prepareDesktop, withDesktopFloor, desktopPage, fitDesktopView, electron, seedWorkspace, heldPreview, settle, stop
 } from './desktop-workbench.mjs';
 
 const [reference, home, report, python, target] = process.argv.slice(2);
@@ -88,36 +88,10 @@ try {
   assert.deepEqual(provider.requests.filter(p=>p===corpus.seed||p===corpus.prompt),[corpus.seed,corpus.prompt]);
 
   phase = 'driver floor';
-  const blankDir = join(home, 'driver-electron');
-  const blankProfile = join(blankDir, 'profile');
-  await mkdir(blankProfile, { recursive: true });
-  const blankMain = join(blankDir, 'main.cjs');
-  await writeFile(blankMain, `
-    const {app, BrowserWindow} = require('electron');
-    app.whenReady().then(() => {
-      const window = new BrowserWindow({width:${view.width}, height:${view.height}, useContentSize:true});
-      window.loadURL(process.env.DRIVER_TICKET);
-    });
-  `);
-  const driverStart = performance.now();
-  const floor = await startWorkflowFloor(view);
-  let blankApp, driver_view;
-  try {
-    blankApp = await electron.launch({
-      executablePath:options.executablePath, cwd:blankDir,
-      args:['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1, EXCLUDE [::1]',
-            '--user-data-dir=' + blankProfile, blankMain],
-      env:{...options.env,DRIVER_TICKET:floor.ticket},
-      chromiumSandbox:true, timeout:120000,
-    });
-    const blankPage = await blankApp.firstWindow();
-    await blankPage.locator('#open').waitFor();
-    driver_view = await fitDesktopView(blankApp,blankPage,view);
-    Object.assign(times, await measureWorkflowFloor(blankPage,corpus,floor.release,() => performance.now()-driverStart));
-    await blankPage.screenshot({path:join(report,'driver.png')});
-  } finally {
-    try { await blankApp?.close(); } finally { await floor.close(); }
-  }
+  const driver_view = await withDesktopFloor(home, options, view, async (_app, page, release, elapsed) => {
+    Object.assign(times, await measureWorkflowFloor(page,corpus,release,elapsed));
+    await page.screenshot({path:join(report,'driver.png')});
+  });
 
   await writeFile(join(report,'workflow.json'), JSON.stringify({renderer:'Electron',view:measuredView,driver_view,times,durable:{...durable,reopened:true}}));
 } catch (error) {

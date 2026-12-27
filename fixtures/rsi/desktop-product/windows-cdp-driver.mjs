@@ -6,7 +6,7 @@ import { writeFile } from 'node:fs/promises';
 import { inspectBrowser } from './browser-guest.mjs';
 import { probe } from './sandbox-probe.mjs';
 import { acknowledgeDurableTurn } from '../parity-bench/cold-turn.mjs';
-import { measureWorkflowFloor } from '../parity-bench/workflow-floor.mjs';
+import { measureMemoryFloor, measureWorkflowFloor } from '../parity-bench/workflow-floor.mjs';
 import { join } from 'node:path';
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -35,7 +35,7 @@ async function findWorkbenchPage(browser, timeoutMs = 45000) {
           const ready = await page.evaluate(() => {
             const p = location.pathname;
             const root = document.querySelector('#root');
-            return (p === '/' || p.startsWith('/document/')) && location.hash === '' && Boolean(root?.children.length) && Boolean(document.querySelector('textarea[name="prompt"]'));
+            return (p === '/' || p.startsWith('/document/')) && location.hash === '' && Boolean(root?.children.length) && Boolean(document.querySelector('[data-composer-input], #prompt'));
           });
           if (ready) return page;
         } catch {
@@ -75,9 +75,9 @@ async function seedWorkspace(page, corpus, stop) {
 }
 
 async function sendText(page, text) {
-  const draft = page.locator('textarea[name="prompt"]');
+  const draft = page.locator('[data-composer-input]');
   await draft.fill(text);
-  assert.equal(await draft.inputValue(), text);
+  assert.equal(await draft.evaluate(el => el.value), text);
   await page.locator('[data-action="send-prompt"]').click();
 }
 
@@ -108,22 +108,28 @@ async function settle(page, corpus, stop) {
 const desktopView = page => page.evaluate(() => ({width:innerWidth,height:innerHeight,density:devicePixelRatio,
     locale:document.documentElement.lang,theme:document.documentElement.dataset.theme}));
 
+async function memorySample(page, name) {
+  const sampler = fileURLToPath(new URL('../process_memory.py', import.meta.url));
+  const samples = JSON.parse(execFileSync(opts.python,
+    [sampler, String(opts.browserPid), '--hosts', String(opts.hostPid ?? opts.browserPid)], {encoding:'utf8', windowsHide:true}));
+  await page.screenshot({path:join(reportDir, name+'-desktop.png')});
+  return {renderer:'WebView2',view:await desktopView(page),memory_samples:samples};
+}
+
 async function measureMemory(page) {
   const corpus = opts.activeCase;
+  if (mode === 'memory-driver') {
+    return measureMemoryFloor(page, corpus, releaseReply, () => memorySample(page, 'blank'));
+  }
   const stop = page.locator('[data-action="stop-turn"]');
   const label = (await page.locator('[data-action="select-blank-workspace"]').textContent()).trim();
   if (corpus) {
     await seedWorkspace(page,corpus,stop);
     await heldPreview(page,corpus,stop);
   }
-  const sampler = fileURLToPath(new URL('../process_memory.py', import.meta.url));
-  const samples = JSON.parse(execFileSync(opts.python,
-    [sampler, String(opts.browserPid), '--hosts', String(opts.hostPid)], {encoding:'utf8', windowsHide:true}));
-  await page.screenshot({path:join(reportDir, mode+'-desktop.png')});
-  const view = await desktopView(page);
+  const measured = await memorySample(page,mode);
   if (corpus) await settle(page,corpus,stop);
-  return {renderer:'WebView2', workspace:label, view, memory_samples:samples,
-    ...(corpus && {active_workspace:corpus})};
+  return {...measured, workspace:label, ...(corpus && {active_workspace:corpus})};
 }
 
 async function coldWorkflow(page) {
@@ -132,14 +138,6 @@ async function coldWorkflow(page) {
   if (mode === 'cold-driver') {
     const times = await measureWorkflowFloor(page, corpus, releaseReply, elapsed);
     await page.screenshot({path:join(reportDir,'driver.png')});
-    // The blank page has no workbench to participate in the native close handshake.
-    await page.evaluate(async protocol => {
-      const invoke = operation => window.__RSI_DESKTOP_INVOKE__(JSON.stringify({protocol, operation}));
-      window.addEventListener('rsi-native-close', event => {
-        void invoke({kind:'close', attempt:event.detail, ready:true});
-      }, {once:true});
-      await invoke({kind:'hello'});
-    }, protocol);
     return {view:await desktopView(page), times};
   }
   const stop = page.locator('[data-action="stop-turn"]');
@@ -216,7 +214,7 @@ async function verifySession(page) {
   if (!hello.ok) throw new Error(`Desktop bridge hello failed: ${JSON.stringify(hello)}`);
 
   if (opts.nativeBrowser) {
-    await page.locator('textarea[name="prompt"]:visible').press('Control+t');
+    await page.locator('[data-composer-input]:visible').press('Control+t');
     await page.locator(".rsi-browser-address").waitFor();
     const observed = await page.evaluate(inspectBrowser, {protocol, port:opts.nativeBrowser});
     const guest = browser.contexts().flatMap(ctx => ctx.pages()).find(p => p.url().includes('/guest-ready?'));
@@ -277,46 +275,58 @@ async function verifySession(page) {
   };
   async function openTool(name) {
     const tool = page.locator(`.rsi-tool-result[data-tool-name="${name}"]`);
-    const fold = page.locator('.rsi-turn-fold-toggle[aria-expanded="false"]');
-    await tool.or(fold).first().waitFor();
-    if (!await tool.isVisible()) await fold.click();
-    await tool.locator(':scope > summary').click();
+    for (const action of ['toggle-turn-fold', 'toggle-step-fold']) {
+      const fold = page.locator('[data-action="'+action+'"][aria-expanded=false]:visible').first();
+      if (!await tool.isVisible() && await fold.isVisible()) await fold.click();
+    }
+    await tool.locator(':scope > summary').press('Enter');
     return tool;
   }
 
   async function inspectReminder(reopened) {
     const action = name => page.locator('[data-action="' + name + '"]');
-    const rows = action('select-reminder');
-    const editor = page.locator('dialog.rsi-schedule-editor[open]');
-    const task = editor.locator('[name=task]');
-    const detail = page.locator('#rsi-reminder-detail');
-    const before = 'Read release notes', after = 'Check release notes';
+    const row = action('select-reminder');
+    const form = page.locator('aside .rsi-schedule-editor');
+    const field = name => form.locator('[name="' + name + '"]');
+    const title = 'Release notes', before = 'Read release notes', after = 'Check release notes';
     const toggle = async () => {
       await action('toggle-reminder').click();
-      await detail.waitFor({state:'hidden'});
+      await page.locator('#rsi-reminder-detail').waitFor({state:'hidden'});
+    };
+    const select = async task => {
+      await row.getByText(title, {exact:true}).click();
+      await form.waitFor();
+      assert.deepEqual(await form.evaluate(el => {
+        const {title,task,delivery,destination,frequency,minutes} = el.elements;
+        return [title.value,task.value,delivery.value,destination.value,frequency.value,minutes.valueAsNumber];
+      }), [title, task, 'linked', sessionId, 'interval', 60]);
     };
     await action('open-schedules').click();
     if (!reopened) {
       await action('create-reminder').click();
-      assert.equal(await editor.locator('[name=destination]').inputValue(), sessionId);
-      await task.fill(before);
+      await field('title').fill(title);
+      await field('task').fill(before);
+      await field('delivery').selectOption('linked');
+      await field('destination').selectOption(sessionId);
+      await field('frequency').selectOption('interval');
       await page.screenshot({path:join(reportDir, 'reminder-editor.png')});
       await action('save-reminder').click();
-      await rows.getByText(before, {exact:true}).click();
-      await action('edit-reminder').click();
-      await task.fill(after);
+      await select(before);
+      await field('task').fill(after);
       await action('save-reminder').click();
-      await detail.getByRole('heading', {name:after}).waitFor();
+      await page.locator('#rsi-selected-reminder:focus').waitFor();
+      assert.equal(await field('task').inputValue(), after);
       await toggle();
     }
     await action('filter-paused').click();
-    await rows.getByText(after, {exact:true}).click();
-    await detail.getByText(/Scheduled for |原定 /).waitFor();
+    await select(after);
+    await row.getByText(/Scheduled for |原定 /).waitFor();
     await page.screenshot({path:join(reportDir, reopened ? 'reminder-reopened.png' : 'reminder-paused.png')});
     if (reopened) {
       await toggle();
       await action('filter-active').click();
-      await rows.getByText(after, {exact:true}).click();
+      await select(after);
+      await action('reminder-actions').click();
       await action('delete-reminder').click();
       await action('confirm-delete-reminder').click();
       await action('create-reminder').waitFor();
@@ -342,11 +352,11 @@ async function verifySession(page) {
         centerHit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
     });
     await screenshot('write');
-    await tool.locator(':scope > summary').click();
-    const prompt = page.locator('textarea[name="prompt"]');
+    await tool.locator(':scope > summary').press('Enter');
+    const prompt = page.locator('[data-composer-input]');
     await prompt.fill('/goal');
     await page.getByRole('option', {name:/\/goal\b/}).click();
-    const goal = page.getByRole('region', {name:zh ? '目标' : 'Goal', exact:true});
+    const goal = page.locator('[data-goal-bar]');
     const control = (en, cn) => goal.getByRole('button', {name:zh ? cn : en, exact:true}).click();
     const rounds = goal.getByRole('spinbutton');
     await rounds.fill('3');
@@ -367,7 +377,7 @@ async function verifySession(page) {
     await waitForReply();
     await screenshot('cleared');
 
-    const badge = page.getByRole('button', {name:zh ? '后台任务（1）' : 'Jobs (1)', exact:true});
+    const badge = page.locator('[data-action="open-session-jobs"]');
     const jobs = page.locator('[data-section="background-jobs"]');
     for (const step of ['stop', 'finish']) {
       await prompt.fill('Native background job ' + step);
@@ -378,8 +388,10 @@ async function verifySession(page) {
       await jobs.locator('button.rsi-job-heading').filter({hasText:zh ? '运行中' : 'Running'}).click();
       await jobs.locator('pre').filter({hasText:'job-ready'}).waitFor();
       await screenshot(step + '-running');
-      if (step === 'stop') await jobs.getByRole('button', {name:/^(Stop |停止)/}).click();
-      else await writeFile(join(workspace, 'job-release'), '');
+      if (step === 'stop') {
+        await jobs.locator('.rsi-job-stop').click();
+        await jobs.locator('.rsi-job-stop[data-armed]').click();
+      } else await writeFile(join(workspace, 'job-release'), '');
       await badge.waitFor({state:'hidden'});
       const finished = jobs.locator('details');
       if (!await finished.evaluate(el => el.open)) await finished.locator('summary').click();
@@ -420,7 +432,7 @@ async function verifySession(page) {
     await page.screenshot({path:join(reportDir, 'typed-recorded-' + phase + '.png')});
     await raw.locator('summary').click();
     await preview.waitFor();
-    await tool.locator(':scope > summary').click();
+    await tool.locator(':scope > summary').press('Enter');
     await raw.waitFor({state:'detached'});
   }
 
@@ -435,7 +447,7 @@ async function verifySession(page) {
       fits: [el, document.documentElement].every(node => node.scrollWidth <= node.clientWidth + 1),
     }));
     await page.screenshot({path: join(reportDir, `ptc-result-${phase}.png`)});
-    await tool.locator(':scope > summary').click();
+    await tool.locator(':scope > summary').press('Enter');
   }
 
   const approval = page.locator('.rsi-interaction-card[data-approval-id]');
@@ -452,7 +464,7 @@ async function verifySession(page) {
     await page.screenshot({path:join(reportDir, 'attention-native-question.png')});
     await card.locator('button[type="submit"]').click();
     await waitForReply();
-    await page.locator('textarea[name="prompt"]').fill(prompt);
+    await page.locator('[data-composer-input]').fill(prompt);
     await page.locator('[data-action="send-prompt"]').click();
     const prepared = approval.filter({hasText:shell});
     assert.equal(await prepared.locator('pre').textContent(), command);
@@ -468,7 +480,12 @@ async function verifySession(page) {
       await group.click();
     }
     await page.locator(`.rsi-session-item[data-session-id="${sessionId}"]`).click();
-    await page.locator('.rsi-entry-user .rsi-entry-body').filter({hasText:promptText}).first().waitFor();
+    await page.waitForFunction(text => {
+      if ([...document.querySelectorAll('.rsi-entry-user .rsi-entry-body')].some(el => el.textContent.includes(text))) return true;
+      const earlier = document.querySelector('[data-action=earlier-history][aria-disabled=false]');
+      if (earlier?.checkVisibility()) earlier.click();
+      return false;
+    }, promptText);
     await waitForReply();
   }
 
@@ -500,8 +517,12 @@ async function verifySession(page) {
     await page.locator('[data-action="new-session"]').click();
     const selected = page.locator('.rsi-session-item.is-active[data-session-id]');
     await selected.waitFor();
+    if (opts.ime) {
+      const {checkIme} = await import('./windows-ime.mjs');
+      await checkIme(page, workspace, reportDir);
+    }
 
-    await page.locator('textarea[name="prompt"]').fill(promptText);
+    await page.locator('[data-composer-input]').fill(promptText);
     await page.locator('[data-action="send-prompt"]').click();
     if (opts.typedResults) {
       await approve(approval.filter({hasText:'host_profile'}));
@@ -567,12 +588,12 @@ async function verifySession(page) {
       await page.locator('[data-action="close-plugins"]').click();
       await page.locator('iframe.rsi-sandbox-frame[data-sandbox-ready="true"]').waitFor({ timeout: 20000 });
       await page.waitForFunction(
-        () => (document.querySelector('textarea[name="prompt"]')?.value || '').startsWith('SANDBOX_PROBE:'),
+        () => (document.querySelector('[data-composer-input]')?.value || '').startsWith('SANDBOX_PROBE:'),
         undefined,
         { timeout: 20000 },
       );
       const probeRaw = await page.evaluate(() =>
-        (document.querySelector('textarea[name="prompt"]')?.value || '').slice('SANDBOX_PROBE:'.length),
+        (document.querySelector('[data-composer-input]')?.value || '').slice('SANDBOX_PROBE:'.length),
       );
       const probeReport = JSON.parse(probeRaw);
       if (!probeReport.refused || Object.values(probeReport.raw).includes('accepted')) {
@@ -599,7 +620,7 @@ async function verifySession(page) {
       }
       const colors = await checkPreviewThemes(page, reportDir, !process.env.SSH_CONNECTION && !process.env.SSH_TTY);
       await writeFile(join(workspace, 'preview-probe.html'), '<!doctype html><h1>Probe</h1>\n', 'utf8');
-      await page.locator('.rsi-file-preview > header > button:last-child').click();
+      await page.locator('.rsi-file-preview:visible > header > button:last-child').click();
       const htmlBtn = page.locator('.rsi-file-preview button[value]').filter({ hasText: 'preview-probe.html' });
       await htmlBtn.waitFor({ timeout: 20000 });
       await htmlBtn.click();
@@ -670,20 +691,20 @@ async function verifySession(page) {
       await Promise.all([dialog('application'), application.press('Enter')]);
       await page.waitForFunction(() => document.querySelector('[data-action="application-menu"][aria-expanded="false"]'));
       assert(await application.evaluate(b => document.activeElement === b));
-      const input = page.locator('textarea[name="prompt"]');
+      const input = page.locator('[data-composer-input]');
       await input.fill('Native edit selection');
       await input.evaluate(el => el.setSelectionRange(1, 6));
       const edit = bar.getByRole('menuitem', {name:zh ? '编辑' : 'Edit', exact:true});
       await Promise.all([dialog('edit'), edit.click()]);
       await page.waitForFunction(() => document.querySelector('.rsi-window-bar [role="menubar"] [aria-expanded="true"]') === null);
       assert.deepEqual(await input.evaluate(el =>
-        [document.activeElement === el, el.selectionStart, el.selectionEnd]), [true, 1, 6]);
+        [document.activeElement === el, el.selection()]), [true, {start:1, end:6}]);
       await page.locator('[data-action="conversation-actions"]').click();
       await page.locator('.rsi-topbar :popover-open').waitFor({ state: 'visible', timeout: 10000 });
       await page.keyboard.press('Escape');
 
       await page.evaluate((filePath) => {
-        const input = document.querySelector('textarea[name="prompt"]');
+        const input = document.querySelector('[data-composer-input]');
         if (input) {
           input.value = '';
           input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -696,7 +717,7 @@ async function verifySession(page) {
           },
         }));
       }, join(workspace, 'preview-slice.txt'));
-      const droppedMention = await page.locator('textarea[name="prompt"]').inputValue();
+      const droppedMention = await page.locator('[data-composer-input]').evaluate(el => el.value);
       if (!droppedMention.includes('@preview-slice.txt')) {
         throw new Error(`Expected @preview-slice.txt mention after native file drop, got ${JSON.stringify(droppedMention)}`);
       }
@@ -793,7 +814,17 @@ try {
   if (['first', 'idle', 'active', 'cold-seed'].includes(mode)) {
     await fixtureDefaultWorkspace(page, opts.home);
   }
-  const summary = mode.startsWith('cold-') ? await coldWorkflow(page) : ['idle', 'active'].includes(mode) ? await measureMemory(page) : await verifySession(page);
+  const summary = mode.startsWith('cold-') ? await coldWorkflow(page) : ['idle', 'active', 'memory-driver'].includes(mode) ? await measureMemory(page) : await verifySession(page);
+  if (mode.endsWith('-driver')) {
+    // The blank page has no workbench to participate in the native close handshake.
+    await page.evaluate(async protocol => {
+      const invoke = operation => window.__RSI_DESKTOP_INVOKE__(JSON.stringify({protocol, operation}));
+      window.addEventListener('rsi-native-close', event => {
+        void invoke({kind:'close', attempt:event.detail, ready:true});
+      }, {once:true});
+      await invoke({kind:'hello'});
+    }, protocol);
+  }
   await page.evaluate((proto) => {
     setTimeout(() => {
       window.__RSI_DESKTOP_INVOKE__(JSON.stringify({ protocol: proto, operation: { kind: 'request_close' } }));

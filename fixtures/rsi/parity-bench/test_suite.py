@@ -22,7 +22,9 @@ def complete_case(name, _captures):
             runs["blank"] = {"browser": "same", "memory_samples": [{"browser_bytes": 50}] * 5}
         else:
             for side in ("native", "reference"):
-                runs["blank_" + side] = {"memory_samples": [{"browser_bytes": 50}] * 5}
+                window = {"renderer": side, "view": {"width": 1440, "height": 940, "locale":"en"}}
+                runs[side].update(window)
+                runs["blank_" + side] = {**window, "memory_samples": [{"browser_bytes": 50}] * 5}
         return {"passed": True, "runs": runs}
     return {"passed": True}
 
@@ -209,6 +211,13 @@ class SuiteTest(unittest.TestCase):
                 report = run_ceremony(regression)
                 self.assertFalse(report["passed"])
                 self.assertFalse(report["ceremony"][key]["serialization"]["passed"])
+
+    def test_desktop_memory_needs_the_same_renderer_and_actual_content_viewport(self):
+        runs = complete_case("idle-desktop-memory", None)["runs"]
+        self.assertTrue(family_comparison(runs, desktop=True)["memory_passed"])
+        for field, wrong in (("renderer", "other"), ("view", {"width": 1440, "height": 890})):
+            with self.subTest(field=field), patch.dict(runs["blank_native"], {field: wrong}):
+                self.assertFalse(family_comparison(runs, desktop=True)["memory_passed"])
 
     def test_unmeasured_desktop_or_partial_family_cannot_pass_from_a_child_status(self):
         without_desktop = tuple(case for case in WORKLOADS if case != "active-desktop-memory")

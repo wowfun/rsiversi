@@ -441,28 +441,53 @@ try:
     if args.ibus_pinyin:
         phase = 'ibus-pinyin'
         from alignment import verify_pinyin
-        click('textarea[name="prompt"]')
+        click('[data-composer-input]')
         verify_pinyin(script, until, screenshot, args.report)
         request_document_close()
         until(lambda: 'desktop: cleanup completed with status 0' in (args.report / 'webdriver.log').read_text(), 45)
         assert not requests
         raise SystemExit(0)
     if args.idle_memory or active_workspace:
+        from cold_launch import durable_turn, stop_host, workflow_floor
         from process_memory import find_child, sample_family
         selected = until(lambda: script("""
-            const composer = document.querySelector('textarea[name="prompt"]');
+            const composer = document.querySelector('[data-composer-input]');
             const workspace = document.querySelector('[data-action="select-blank-workspace"]');
             return composer?.checkVisibility() && workspace?.value ? workspace.textContent.trim() : null;
         """))
         mode = 'active' if active_workspace else 'idle'
+
+        def window_samples(window, *hosts):
+            painted()
+            time.sleep(1.0 if active_workspace else 0.2)
+            return sample_family([window, *hosts], window)
+
         if active_workspace:
             case = active_workspace.case
             active_workspace.prepare(Path(env['HOME']) / 'Documents/RSIversi/default-workspace')
 
-            def send(text, button='[data-action="send-prompt"]'):
-                enter('textarea[name="prompt"]', text)
-                until(lambda: script("""return document.querySelector('textarea[name="prompt"]')?.value === arguments[0] &&
-                    document.querySelector(arguments[1])?.matches(':enabled')""", [text, button]))
+            def fill(selector, text):
+                if not args.cold_workflow:
+                    return enter(selector, text)
+                # WebKitWebDriver /value types one keystroke per character.
+                # Match Playwright fill with one real edit on both windows.
+                until(lambda: script("return document.querySelector(arguments[0])?.checkVisibility()", [selector]))
+                assert script("""
+                    const field = document.querySelector(arguments[0]);
+                    field.focus();
+                    field.select();
+                    const events = [];
+                    const record = event => events.push(event.isTrusted);
+                    field.addEventListener('input', record, true);
+                    document.execCommand('insertText', false, arguments[1]);
+                    field.removeEventListener('input', record, true);
+                    return events.length === 1 && events[0] && field.value === arguments[1];
+                """, [selector, text]), f'Expected one trusted edit on {selector}'
+
+            def send(text, selector='[data-composer-input]', button='[data-action="send-prompt"]'):
+                fill(selector, text)
+                until(lambda: script("""return document.querySelector(arguments[0])?.value === arguments[1] &&
+                    document.querySelector(arguments[2])?.matches(':enabled')""", [selector, text, button]))
                 click(button)
 
             def preview_file(selector):
@@ -479,8 +504,6 @@ try:
             send(case['seed'])
             until(lambda: shown(case['answer']) and not streaming())
             if args.cold_workflow:
-                from cold_launch import durable_turn, stop_host, workflow_floor
-
                 def cold_start(completed):
                     request_document_close()
                     until(lambda: (args.report / 'webdriver.log').read_text().count(
@@ -502,7 +525,7 @@ try:
                 session, root, capabilities = start_window()
                 open_seed()
                 click('[data-action="search-history"]')
-                enter('search.rsi-history-search [role=searchbox]', case['seed'])
+                fill('search.rsi-history-search [role=searchbox]', case['seed'])
                 click(f'search.rsi-history-search [data-session-id="{saved}"]')
                 until(lambda: shown(case['answer']) and script("""
                     return document.querySelector('.rsi-session-item[aria-current=page]')?.dataset.sessionId === arguments[0]
@@ -532,39 +555,55 @@ try:
             assert script("return document.querySelector('.rsi-transcript').textContent.includes(arguments[0])", [case['prompt']])
             active_workspace.verify_turns()
             screenshot('reopened.png')
-            request_document_close()
-            until(lambda: (args.report / 'webdriver.log').read_text().count(
-                'desktop: cleanup completed with status 0') == 3, 45)
-            call('DELETE', root)
-            session = None
-            stop_host(companion, homes, env, daemon)
-            daemon = None
-            phase = 'cold-driver'
-            driver_start = time.perf_counter()
-            with workflow_floor(view) as (ticket, release):
-                blank = call('POST', '/session', {'capabilities': {'alwaysMatch': {'pageLoadStrategy': 'normal'}}})
-                session = blank['sessionId']
-                root = f'/session/{session}'
-                call('POST', root + '/window/rect', {'width': view['width'], 'height': view['height']})
-                call('POST', root + '/url', {'url': ticket})
-                wait_workbench()
-                # MiniBrowser reserves part of the outer window for its toolbar.
-                actual = desktop_view()
-                if actual != view:
-                    rect = call('GET', root + '/window/rect')
-                    call('POST', root + '/window/rect', {
-                        axis: rect[axis] + view[axis] - actual[axis] for axis in ('width', 'height')
-                    })
-                    until(lambda: desktop_view() == view)
-                driver_view = desktop_view()
+        else:
+            desktop_pid = find_child(process.pid, str(args.binary.resolve()))
+            samples = window_samples(desktop_pid, daemon.pid)
+            view = desktop_view()
+            screenshot(f'{mode}-desktop.png')
+            if active_workspace:
+                assert streaming() and shown(case['waiting'])
+                assert script("return document.querySelectorAll('.rsi-session-item[data-session-id]').length") == 1
+                active_workspace.release.set()
+                until(lambda: shown(case['released']) and not streaming())
+                active_workspace.verify_turns()
+            (args.report / f'{mode}-family.json').write_text(json.dumps({
+                'renderer': 'WebKitGTK', 'workspace': selected, 'view': view, 'memory_samples': samples,
+                **({'active_workspace': case} if active_workspace else {}),
+            }, indent=2))
+        request_document_close()
+        until(lambda: (args.report / 'webdriver.log').read_text().count(
+            'desktop: cleanup completed with status 0') == (3 if args.cold_workflow else 1), 45)
+        call('DELETE', root)
+        session = None
+        stop_host(companion, homes, env, daemon)
+        daemon = None
+        phase = 'cold-driver' if args.cold_workflow else 'memory-driver'
+        driver_start = time.perf_counter()
+        with workflow_floor(view) as (ticket, release):
+            blank = call('POST', '/session', {'capabilities': {'alwaysMatch': {'pageLoadStrategy': 'normal'}}})
+            session = blank['sessionId']
+            root = f'/session/{session}'
+            call('POST', root + '/window/rect', {'width': view['width'], 'height': view['height']})
+            call('POST', root + '/url', {'url': ticket})
+            wait_workbench()
+            # MiniBrowser reserves part of the outer window for its toolbar.
+            actual = desktop_view()
+            if actual != view:
+                rect = call('GET', root + '/window/rect')
+                call('POST', root + '/window/rect', {
+                    axis: rect[axis] + view[axis] - actual[axis] for axis in ('width', 'height')
+                })
+                until(lambda: desktop_view() == view)
+            driver_view = desktop_view()
+            if active_workspace:
                 click('#open')
                 until(lambda: script("return document.querySelector('#answer').checkVisibility()"))
                 click('#search')
-                enter('#query', case['seed'])
+                fill('#query', case['seed'])
                 click('#result')
                 until(lambda: script("""return document.querySelector('#open[aria-selected=true]') &&
                     document.querySelector('#answer').textContent === arguments[0]""", [case['answer']]))
-                send(case['prompt'], '#send')
+                send(case['prompt'], '#prompt', '#send')
                 until(lambda: script("""return document.querySelector('#reply').textContent === arguments[0] &&
                     document.querySelector('#stop').checkVisibility()""", [case['waiting']]))
                 click('#inspect')
@@ -572,16 +611,25 @@ try:
                 preview_file('#file')
                 until(lambda: script("return document.querySelector('#preview').textContent") == case['contents'])
                 assert script("return document.querySelector('#stop').checkVisibility()")
+            if not args.cold_workflow:
+                samples = window_samples(find_child(process.pid, 'MiniBrowser'))
+                screenshot('blank-desktop.png')
+                (args.report / 'blank-family.json').write_text(json.dumps({
+                    'renderer': 'WebKitGTK', 'view': driver_view, 'memory_samples': samples,
+                }, indent=2))
+            if active_workspace:
                 release()
                 until(lambda: script("""return document.querySelector('#reply').textContent.includes(arguments[0]) &&
                     !document.querySelector('#stop').checkVisibility()""", [case['released']]))
+            if args.cold_workflow:
                 driver_settled = time.perf_counter()
                 assert async_script("""const done = arguments[0];
                     fetch('/durable', {method:'POST'}).then(r => r.json()).then(r => done(r.ok), () => done(false));""")
                 driver_durable = time.perf_counter()
                 screenshot('driver.png')
-                call('DELETE', root)
-                session = None
+            call('DELETE', root)
+            session = None
+        if args.cold_workflow:
             (args.report / 'workflow.json').write_text(json.dumps({
                 'renderer': 'WebKitGTK', 'view': view, 'driver_view': driver_view,
                 'times': {
@@ -592,172 +640,6 @@ try:
                 },
                 'durable': {'source': 'session/history', 'terminal_seq': sequence, 'reopened': True},
             }))
-            raise SystemExit(0)
-        desktop_pid = find_child(process.pid, str(args.binary.resolve()))
-        painted()
-        time.sleep(1.0 if active_workspace else 0.2)
-        samples = sample_family([desktop_pid, daemon.pid], desktop_pid)
-        view = desktop_view()
-        screenshot(f'{mode}-desktop.png')
-        if active_workspace:
-            assert streaming() and shown(case['waiting'])
-            assert script("return document.querySelectorAll('.rsi-session-item[data-session-id]').length") == 1
-            active_workspace.release.set()
-            until(lambda: shown(case['released']) and not streaming())
-            active_workspace.verify_turns()
-        (args.report / f'{mode}-family.json').write_text(json.dumps({
-            'renderer': 'WebKitGTK', 'workspace': selected, 'view': view, 'memory_samples': samples,
-            **({'active_workspace': case} if active_workspace else {}),
-        }, indent=2))
-        request_document_close()
-        until(lambda: 'desktop: cleanup completed with status 0' in (args.report / 'webdriver.log').read_text(), 45)
-        call('DELETE', root)
-        session = None
-        import hashlib, threading
-        from http.server import ThreadingHTTPServer
-        blank_fonts = {
-            '/f300.woff2': (args.assets.resolve() / 'assets/montserrat-light.woff2').read_bytes(),
-            '/f400.woff2': (args.assets.resolve() / 'assets/montserrat-regular.woff2').read_bytes(),
-            '/f500.woff2': (args.assets.resolve() / 'assets/montserrat-medium.woff2').read_bytes(),
-        }
-        blank_css_bytes = (args.assets.resolve() / 'assets/workbench.css').read_bytes()
-        blank_icons_bytes = (args.assets.resolve() / 'assets/icons.svg').read_bytes()
-        blank_js = "\n".join([
-            'const ws = new WebSocket(`ws://${location.host}/ws`);',
-            'await new Promise(resolve => { ws.onopen = resolve; });',
-            'ws.send("{}");',
-            'const streamRes = await fetch("/ping");',
-            'const reader = streamRes.body.getReader();',
-            'const dec = new TextDecoder();',
-            'while (true) { const {done, value} = await reader.read(); if (done) break; dec.decode(value, {stream: true}); }',
-            'const svgText = await fetch("/icons.svg").then(r => r.text());',
-            'new Intl.DateTimeFormat("en", {dateStyle: "medium", timeStyle: "short"}).format(0);',
-            'new Intl.NumberFormat("en").format(1000);',
-            'new Intl.Collator("en").compare("a", "b");',
-            'try { localStorage.getItem("__blank"); } catch {}',
-            'history.replaceState(null, "", "/");',
-            'matchMedia("(prefers-color-scheme: dark)").matches;',
-            'document.body.style.margin = "0";',
-            'const rows = Array.from({length: 48}, (_, i) => `<article class="row" style="padding:8px;border-bottom:1px solid #eee"><strong style="font-weight:500">Item ${i}</strong><p style="font-weight:400;margin:4px 0">Line ${i}</p><small style="font-weight:300">Note ${i}</small><button type="button" class="act">Act ${i}</button></article>`).join("");',
-            'const tree = Array.from({length: 64}, (_, i) => `<li><button type="button" class="tree-btn"><span>Node ${i}</span></button></li>`).join("");',
-            'const codeText = Array.from({length: 120}, (_, i) => `const item_${i} = ${i} + "value";`).join("\\n");',
-            'document.body.innerHTML = `<link rel="stylesheet" href="/workbench.css"><style>:root{color-scheme:light dark}'
-            '@font-face{font-family:"BlankSans";src:url("/f300.woff2") format("woff2");font-weight:300}'
-            '@font-face{font-family:"BlankSans";src:url("/f400.woff2") format("woff2");font-weight:400}'
-            '@font-face{font-family:"BlankSans";src:url("/f500.woff2") format("woff2");font-weight:500}'
-            '.row:has(> .act:focus-visible),.tree-btn:is(:hover,:focus-visible){background:light-dark(#f3f4f6,#2a2d34)}</style>'
-            '<div hidden>${svgText}</div>'
-            '<div style="display:grid;grid-template-columns:260px 1fr 360px;height:100dvh;font:400 14px BlankSans,system-ui">'
-            '<aside style="overflow-y:auto;border-right:1px solid #ccc"><search><input type="search" aria-label="s"></search><nav><ul>${tree}</ul></nav></aside>'
-            '<main style="overflow-y:auto;display:flex;flex-direction:column;gap:8px"><textarea aria-label="t"></textarea><button id="b" type="button">Blank</button><canvas width="128" height="128"></canvas><svg viewBox="0 0 16 16" width="16" height="16"><path d="M0 0h16v16H0z"/></svg>${rows}</main>'
-            '<aside style="overflow-y:auto;border-left:1px solid #ccc"><details open><summary>d</summary><pre id="c">${codeText}</pre></details><ul>${tree}</ul></aside>'
-            '<div popover="auto" id="p"><button type="button">item</button></div>'
-            '<dialog id="dlg"><button type="button">ok</button></dialog></div>`;',
-            'await document.fonts.ready;',
-            'for (const el of document.querySelectorAll("aside, main")) { el.scrollTop = 120; el.scrollTop = 0; }',
-            'const pop = document.getElementById("p"); pop.showPopover?.(); pop.hidePopover?.();',
-            'const dlg = document.getElementById("dlg"); dlg.showModal?.(); dlg.close?.();',
-            'if (window.CSS?.highlights && typeof Highlight === "function") {',
-            '  const tn = document.getElementById("c").firstChild;',
-            '  const len = tn.data.length;',
-            '  for (let b = 0; b < 6; b++) {',
-            '    const h = new Highlight();',
-            '    for (let i = b * 8; i + 5 < len; i += 48) h.add(new StaticRange({startContainer: tn, startOffset: i, endContainer: tn, endOffset: i + 5}));',
-            '    CSS.highlights.set("tok-" + b, h);',
-            '  }',
-            '}',
-            'const ro = new ResizeObserver(() => {}); ro.observe(document.body); ro.disconnect();',
-            'const io = new IntersectionObserver(() => {}); io.observe(document.body); io.disconnect();',
-            'const mo = new MutationObserver(() => {}); mo.observe(document.body, {childList: true}); mo.disconnect();',
-        ]).encode('utf-8')
-
-        class BlankHandler(BaseHTTPRequestHandler):
-            protocol_version = 'HTTP/1.1'
-            def log_message(self, *_):
-                pass
-            def do_GET(self):
-                if self.path == '/ws' and self.headers.get('Upgrade', '').lower() == 'websocket':
-                    key = self.headers.get('Sec-WebSocket-Key', '')
-                    accept = base64.b64encode(hashlib.sha1((key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()
-                    self.wfile.write(f'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n'.encode())
-                    self.wfile.flush()
-                    try:
-                        self.rfile.read(2)
-                    except OSError:
-                        pass
-                    return
-                if self.path in blank_fonts:
-                    font_bytes = blank_fonts[self.path]
-                    self.send_response(200)
-                    self.send_header('Content-Type', 'font/woff2')
-                    self.send_header('Content-Length', str(len(font_bytes)))
-                    self.end_headers()
-                    self.wfile.write(font_bytes)
-                    return
-                if self.path == '/workbench.css':
-                    self.send_response(200)
-                    self.send_header('Content-Type', 'text/css; charset=utf-8')
-                    self.send_header('Content-Length', str(len(blank_css_bytes)))
-                    self.end_headers()
-                    self.wfile.write(blank_css_bytes)
-                    return
-                if self.path == '/icons.svg':
-                    self.send_response(200)
-                    self.send_header('Content-Type', 'image/svg+xml')
-                    self.send_header('Content-Length', str(len(blank_icons_bytes)))
-                    self.end_headers()
-                    self.wfile.write(blank_icons_bytes)
-                    return
-                if self.path == '/m.js':
-                    self.send_response(200)
-                    self.send_header('Content-Type', 'text/javascript; charset=utf-8')
-                    self.send_header('Content-Length', str(len(blank_js)))
-                    self.end_headers()
-                    self.wfile.write(blank_js)
-                    return
-                if self.path == '/ping':
-                    self.send_response(200)
-                    self.send_header('Content-Type', 'application/json')
-                    self.send_header('Content-Length', '2')
-                    self.end_headers()
-                    self.wfile.write(b'{}')
-                    return
-                html = b'<!doctype html><meta charset="utf-8"><script type="module" src="/m.js"></script>'
-                self.send_response(200)
-                self.send_header('Content-Type', 'text/html; charset=utf-8')
-                self.send_header('Content-Length', str(len(html)))
-                self.end_headers()
-                self.wfile.write(html)
-
-        blank_httpd = ThreadingHTTPServer(('127.0.0.1', 0), BlankHandler)
-        blank_port = blank_httpd.server_address[1]
-        blank_thread = threading.Thread(target=blank_httpd.serve_forever, daemon=True)
-        blank_thread.start()
-        blank_res = call('POST', '/session', {
-            'capabilities': {'alwaysMatch': {'pageLoadStrategy': 'normal'}},
-        })
-        blank_root = f"/session/{blank_res['sessionId']}"
-        try:
-            call('POST', blank_root + '/window/rect', {'width': view['width'], 'height': view['height']})
-            call('POST', blank_root + '/url', {'url': f'http://127.0.0.1:{blank_port}/'})
-            until(lambda: call('POST', blank_root + '/execute/sync', {'script': 'return !!document.getElementById("b")', 'args': []}))
-            for sel in ('textarea', 'input[type=search]'):
-                ref = call('POST', blank_root + '/execute/sync', {'script': f'return document.querySelector("{sel}")', 'args': []})
-                call('POST', blank_root + '/element/' + ref['element-6066-11e4-a52e-4f735466cecf'] + '/value', {'text': 'x'})
-            call('POST', blank_root + '/execute/async', {
-                'script': 'const done = arguments[0]; requestAnimationFrame(() => requestAnimationFrame(() => done(true)));',
-                'args': [],
-            })
-            time.sleep(0.2)
-            blank_pid = find_child(process.pid, 'MiniBrowser')
-            blank_samples = sample_family([blank_pid], blank_pid)
-            (args.report / 'blank-family.json').write_text(json.dumps({
-                'renderer': 'WebKitGTK', 'view': view, 'memory_samples': blank_samples,
-            }, indent=2))
-        finally:
-            call('DELETE', blank_root)
-            blank_httpd.shutdown()
-            blank_httpd.server_close()
         raise SystemExit(0)
 
     hello = async_script(
@@ -774,7 +656,7 @@ try:
         from PIL import ImageGrab
         phase = 'native-browser'
         until(lambda: script("return Boolean(document.querySelector('[data-action=select-blank-workspace]')?.value)"))
-        click('textarea[name="prompt"]')
+        click('[data-composer-input]')
         chord('\ue009', 't')
         element('.rsi-browser-address')
         inspect_guest = Path(__file__).with_name('browser-guest.mjs').read_text().removeprefix('export ')
@@ -819,7 +701,7 @@ try:
         (args.report / 'browser-guest.json').write_text(json.dumps(result, indent=2))
         until(lambda: script("return !!document.querySelector('#rsi-navigation[hidden]')"))
         click('[data-action="close-inspector"]')
-        click('textarea[name="prompt"]')
+        click('[data-composer-input]')
         chord('\ue009', 'b')
         until(lambda: script("return !!document.querySelector('#rsi-navigation:not([hidden])')"))
 
@@ -837,7 +719,7 @@ try:
     (args.report / 'retired-routes.json').write_text(json.dumps(admission, indent=2))
 
     phase = 'settings-shortcut'
-    click('textarea[name="prompt"]')
+    click('[data-composer-input]')
     chord('\ue009', ',')
     element('[data-settings-tab="models"]')
     element('#rsi-theme-system:enabled')
@@ -879,7 +761,7 @@ try:
         until(lambda: font_sizes() == expected)
     chord('\ue00c')
     phase = 'workspace-registration'
-    click('textarea[name="prompt"]')
+    click('[data-composer-input]')
     chord('\ue009', 'o')
     click('.rsi-workspace-picker .rsi-dir-edit-zone:not([disabled])')
     element('.rsi-workspace-picker input[name="directory"]')
@@ -914,7 +796,7 @@ try:
         chord('\ue00c')
         assert not requests
     phase = 'session-creation'
-    click('textarea[name="prompt"]')
+    click('[data-composer-input]')
     chord('\ue009', 'n')
     session_id = until(lambda: script("return document.querySelector('.rsi-session-item.is-active')?.dataset.sessionId"))
 
@@ -953,14 +835,14 @@ try:
             prompt_text = PROMPT
         elif args.external:
             prompt_text = 'start an external delegation'
-        enter('textarea[name="prompt"]', prompt_text)
+        enter('[data-composer-input]', prompt_text)
         if args.refresh_during_click:
             script("""
                 const send = document.querySelector('[data-action="send-prompt"]');
                 const label = send.firstChild;
                 window.fixtureSend = { refreshed: false, sameTextNode: false, clicks: 0 };
                 send.addEventListener('pointerdown', () => {
-                  const input = document.querySelector('textarea[name="prompt"]');
+                  const input = document.querySelector('[data-composer-input]');
                   input.value += ' ✓';
                   input.dispatchEvent(new Event('input', {bubbles: true}));
                   window.fixtureSend.refreshed = true;
@@ -1039,7 +921,13 @@ try:
         click(f'.rsi-session-item[data-session-id="{session_id}"]')
         until(lambda: script("return document.querySelector('.rsi-session-item.is-active')?.dataset.sessionId === arguments[0]", [session_id]))
         if submitted_text:
-            until(lambda: script("return [...document.querySelectorAll('.rsi-entry-user .rsi-entry-body')].some(el => el.textContent.includes(arguments[0]))", [submitted_text]))
+            until(lambda: script("""
+                if ([...document.querySelectorAll('.rsi-entry-user .rsi-entry-body')]
+                    .some(el => el.textContent.includes(arguments[0]))) return true;
+                const earlier = document.querySelector('[data-action=earlier-history][aria-disabled=false]');
+                if (earlier?.checkVisibility()) earlier.click();
+                return false;
+            """, [submitted_text]))
         if secret:
             until(live_complete)
 
@@ -1125,7 +1013,7 @@ try:
         until(lambda: script("return Boolean(document.querySelector('[data-action=\"disable-workspace-plugin-sandbox-probe\"]'))"), 20)
         click('[data-action="close-plugins"]')
         until(lambda: script("return Boolean(document.querySelector('iframe.rsi-sandbox-frame[data-sandbox-ready=\"true\"]'))"), 20)
-        probe_raw = until(lambda: script("const v = document.querySelector('textarea[name=\"prompt\"]')?.value || ''; return v.startsWith('SANDBOX_PROBE:') ? v.slice('SANDBOX_PROBE:'.length) : ''"), 20)
+        probe_raw = until(lambda: script("const v = document.querySelector('[data-composer-input]')?.value || ''; return v.startsWith('SANDBOX_PROBE:') ? v.slice('SANDBOX_PROBE:'.length) : ''"), 20)
         probe_report = json.loads(probe_raw)
         assert probe_report['refused'] and 'accepted' not in probe_report['raw'].values(), probe_report
         if not script("return Boolean(document.querySelector('#rsi-inspector:not([hidden])'))"):
@@ -1168,7 +1056,7 @@ try:
         (args.report / 'sandbox-slice.json').write_text(json.dumps(sandbox_slice_result, indent=2))
 
     def fill_unsent():
-        prompt = 'textarea[name="prompt"]'
+        prompt = '[data-composer-input]'
         click(prompt)
         chord('\ue009', 'a')
         enter(prompt, 'UNSENT_DESKTOP_INPUT')
@@ -1196,7 +1084,7 @@ try:
         time.sleep(31)
         assert script('return document.visibilityState') == 'visible'
         assert 'document drain timed out' not in (args.report / 'webdriver.log').read_text()
-        assert script('return document.querySelector(\'textarea[name="prompt"]\').value') == 'UNSENT_DESKTOP_INPUT'
+        assert script('return document.querySelector(\'[data-composer-input]\').value') == 'UNSENT_DESKTOP_INPUT'
         chord('\ue009', 'a')
         chord('\ue003')
         (args.report / 'close-veto.json').write_text(
@@ -1207,7 +1095,7 @@ try:
         phase = 'document-reload'
         fill_unsent()
         reload_conversation()
-        assert script('return document.querySelector(\'textarea[name="prompt"]\').value') == ''
+        assert script('return document.querySelector(\'[data-composer-input]\').value') == ''
         screenshot('reloaded.png')
         (args.report / 'reload.json').write_text(json.dumps({
             'sameOrigin': True, 'sameSession': True, 'savedText': submitted_text is not None,
@@ -1237,8 +1125,8 @@ try:
     if args.host_loss:
         phase = 'desktop-host-loss'
         unsent = 'UNSENT_BEFORE_HOST_LOSS'
-        enter('textarea[name="prompt"]', unsent)
-        assert script('return document.querySelector(\'textarea[name="prompt"]\').value') == unsent
+        enter('[data-composer-input]', unsent)
+        assert script('return document.querySelector(\'[data-composer-input]\').value') == unsent
         daemon.kill()
         assert daemon.wait(timeout=10) < 0
     elif args.window_close:
@@ -1283,7 +1171,7 @@ try:
         session, root, capabilities = start_window()
         reopen_conversation()
         if args.host_loss:
-            assert script("""return document.querySelector('textarea[name="prompt"]').value === '' &&
+            assert script("""return document.querySelector('[data-composer-input]').value === '' &&
                 !document.querySelector('.rsi-transcript').textContent.includes(arguments[0])""", [unsent])
         if args.chat_import:
             until(lambda: script("""

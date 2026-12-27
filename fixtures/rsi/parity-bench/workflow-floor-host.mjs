@@ -7,14 +7,25 @@ const [locale, theme] = process.argv.slice(2);
 const corpus = JSON.parse(await readFile(new URL('../active-workspace.json', import.meta.url)));
 const ticket = randomBytes(32).toString('hex');
 const html = `<!doctype html><meta charset="utf-8"><script type="module" src="/steps.mjs"></script>
+<style>
+body{margin:0}
+#root:not([hidden]){display:grid;grid-template-columns:260px 1fr 360px;height:100dvh}
+#root>*{overflow:auto}
+</style>
 <main id="root" hidden>
-  <button id="open"></button><button id="search">Search</button>
-  <input id="query" type="search" hidden><button id="result" hidden></button>
-  <p id="answer" hidden></p>
-  <textarea name="prompt" id="prompt"></textarea><button id="send" disabled>Send</button>
-  <button id="stop" hidden>Stop</button><p id="reply"></p>
-  <button id="inspect" hidden>Inspect</button><button id="guide" hidden>Files</button>
-  <button id="file" hidden></button><pre id="preview"></pre>
+  <nav>
+    <button id="open"></button><button id="search">Search</button>
+    <input id="query" type="search" hidden><button id="result" hidden></button>
+  </nav>
+  <section>
+    <p id="answer" hidden></p>
+    <textarea id="prompt"></textarea><button id="send" disabled>Send</button>
+    <button id="stop" hidden>Stop</button><p id="reply"></p>
+  </section>
+  <aside>
+    <button id="inspect" hidden>Inspect</button><button id="guide" hidden>Files</button>
+    <button id="file" hidden></button><pre id="preview"></pre>
+  </aside>
 </main>`;
 const steps = `
 const get = id => document.getElementById(id);

@@ -45,11 +45,12 @@ def benchmark(directory, reference, binary, assets, screenshots, active=False):
             receipt = report / f"{mode}-family.json"
             runs[product] = json.loads(receipt.read_text(encoding="utf-8"))
             blank_receipt = report / "blank-family.json"
-            if blank_receipt.is_file():
-                runs[f"blank_{product}"] = json.loads(blank_receipt.read_text(encoding="utf-8"))
+            runs[f"blank_{product}"] = json.loads(blank_receipt.read_text(encoding="utf-8"))
             if screenshots:
                 screenshots.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(receipt, screenshots / (product + ".json"))
+                shutil.copyfile(blank_receipt, screenshots / ("blank-" + product + ".json"))
+                shutil.copyfile(report / "blank-desktop.png", screenshots / ("blank-" + product + ".png"))
                 shutil.copyfile(report / f"{mode}-desktop.png", screenshots / (product + ".png"))
         artifacts = json.loads((native_report / "native-artifacts.json").read_text(encoding="utf-8"))
 
