@@ -1,7 +1,7 @@
 //! Own admitted capture replies independently of cancellable presentation reads.
 use super::*;
 use rsi_agent_session_protocol::{FrozenReference, ReferenceSnapshotRef, ReferenceTextPage};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot, watch};
 use tokio_util::task::TaskTracker;
 
 pub(super) struct PreviewLease {
@@ -23,7 +23,7 @@ pub(super) struct Previews {
     slots: Arc<Semaphore>,
     jobs: Arc<Semaphore>,
     failed: std::sync::Mutex<Vec<Failed>>,
-    notice: std::sync::Mutex<Option<String>>,
+    notice: watch::Sender<String>,
 }
 impl Default for Previews {
     fn default() -> Self {
@@ -32,13 +32,13 @@ impl Default for Previews {
             slots: Arc::new(Semaphore::new(4)),
             jobs: Arc::new(Semaphore::new(4)),
             failed: std::sync::Mutex::default(),
-            notice: std::sync::Mutex::default(),
+            notice: watch::Sender::new(String::new()),
         }
     }
 }
 impl Previews {
-    pub fn notice(&self) -> Option<String> {
-        self.notice.lock().expect("reference cleanup").take()
+    pub fn notices(&self) -> watch::Receiver<String> {
+        self.notice.subscribe()
     }
     async fn retry_cleanup(&self) -> Result<()> {
         let failed = std::mem::take(&mut *self.failed.lock().expect("reference cleanup"));
@@ -66,7 +66,7 @@ impl Previews {
         tokio::spawn(self.tasks.track_future(async move {
             let _job = job;
             if let Err(problem) = owner.retry_cleanup().await {
-                *owner.notice.lock().expect("reference cleanup") = Some(problem.to_string());
+                owner.notice.send_replace(problem.to_string());
             }
             if send.is_closed() {
                 return;
@@ -102,9 +102,6 @@ impl Previews {
                 return;
             }
             if let Err(failure) = handle.release_reference(snapshot.clone()).await {
-                *owner.notice.lock().expect("reference cleanup") = Some(format!(
-                    "Reference cleanup failed: {failure}. Retry Capture to release it."
-                ));
                 owner
                     .failed
                     .lock()
@@ -114,6 +111,9 @@ impl Previews {
                         snapshot,
                         _slot: slot,
                     });
+                owner.notice.send_replace(format!(
+                    "Reference cleanup failed: {failure}. Retry Capture to release it."
+                ));
             }
         }));
         receive

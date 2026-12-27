@@ -146,8 +146,9 @@ async fn console_child() {
     let mut resized = false;
     let mut key_received = false;
     let mut mouse_received = false;
+    let mut escaped = false;
     tokio::time::timeout(INPUT_TIMEOUT, async {
-        while !(pasted && resized && key_received && mouse_received) {
+        while !(pasted && resized && key_received && mouse_received && escaped) {
             match input.recv().await.unwrap() {
                 Input::Terminal(termina::Event::Paste(text)) => {
                     assert_eq!(text, "hello 中文🦀\nsecond line");
@@ -163,6 +164,11 @@ async fn console_child() {
                     if key.code == termina::event::KeyCode::Up =>
                 {
                     key_received = true;
+                }
+                Input::Terminal(termina::Event::Key(key))
+                    if key.code == termina::event::KeyCode::Escape =>
+                {
+                    escaped = true;
                 }
                 Input::Terminal(termina::Event::Mouse(mouse))
                     if mouse.column == 3 && mouse.row == 2 =>
@@ -411,7 +417,7 @@ fn probe(blocked: bool, cancel_frame: bool) {
     writer
         .lock()
         .unwrap()
-        .write_all("\x1b[200~hello 中文🦀\nsecond line\x1b[201~\x1b[A\x1b[<0;4;3M".as_bytes())
+        .write_all("\x1b[200~hello 中文🦀\nsecond line\x1b[201~\x1b[A\x1b[<0;4;3M\x1b".as_bytes())
         .unwrap();
     while !root.path().join("passed").exists() && std::time::Instant::now() < deadline {
         if root.path().join("restore-returned").exists() {

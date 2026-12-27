@@ -175,11 +175,16 @@ workers. Home and attached Sessions use the same render job. Each loop admits
 one job at a time; cancellation and attachment/presentation/revision checks keep
 obsolete results from replacing the acknowledged frame. Blocking work already
 running may finish after cancellation, but cannot publish its result.
-Home throttles pending frames only. It reads current terminal dimensions
-on initial render and on subsequent redraws. Unix `SIGWINCH` and Windows
-console resize events wake the input loop when dimensions change. Unix arms
-the 50 ms escape timeout only while an escape sequence is incomplete.
-Resize does not reset this deadline or interrupt a bracketed paste.
+Home and attached Sessions throttle pending frames only. Terminal dimensions
+come from initial render, redraw, input and acknowledgement. An idle
+attachment has no redraw or inspection timer. The visible Turn clock advances
+every 120 ms and the active command preview follows its own output cadence.
+Failed reference cleanup wakes the application through a notification. Unix `SIGWINCH` and Windows
+console resize events wake the input loop when dimensions change. Both
+arm the 50 ms escape deadline only for an incomplete sequence. Resize does
+not reset this deadline or interrupt a bracketed paste. The Windows input
+worker otherwise waits for console events or its cancellation handle,
+which is signalled on stop and when the runtime drops its task.
 
 The [interaction design](docs/tui-design.md) owns attached layout, transcript,
 model selection, navigation and information visibility contracts.
@@ -216,8 +221,15 @@ Editing and submission keys follow the [interaction design](docs/tui-design.md).
 directory through the [workspace selection contract](../../crates/rsi/session-protocol/README.md).
 It uses the Host default unless a preset is supplied. If that default requires a local
 application, use `/new <native-preset-id>` in the SSH workspace.
-Incomplete metrics retain their progress until the next inspection or explicit
-refresh; receiving an incomplete result does not immediately issue another read.
+The initial Session inspection binds the observation cursor, active Turn and
+pending input identities. Subsequent Facts drive the visible Turn and
+command preview. A Turn already open at attachment or overlapping another
+may have a successor that the inspection did not name. When that earliest
+Turn finishes, one inspection supplies the next target. Queue Controls
+retire claimed, replaced and discarded identities. Opening Pending inputs still requests a current list.
+Usage refreshes at attachment, model selection, model settlement, compaction
+and Turn completion. Request usage reads the current summary on demand.
+Incomplete metrics retain their progress until a change or explicit read.
 Completion tracks a slash command or a possible reference at the cursor.
 An ordinary draft stays in the editor without a second copy for completion.
 The [reference parser](../../crates/rsi-agent/workspace-context/README.md)

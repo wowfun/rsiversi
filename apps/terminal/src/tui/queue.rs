@@ -352,7 +352,6 @@ impl Client {
                         "Queue edit rejected: {reason:?}; reopen the current slot"
                     ));
                 }
-                self.inspect();
             }
             Ok(None) => self
                 .state

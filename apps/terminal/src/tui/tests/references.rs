@@ -209,14 +209,13 @@ async fn failed_preview_cleanup_keeps_identity_until_explicit_capture_retry() {
     handle
         .release_failure
         .store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut notices = client.reference_previews.notices();
     client.state.escape();
-    tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        while client.reference_previews.notice().is_none() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(2), notices.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(notices.borrow().contains("Reference cleanup failed"));
     // A failed release consumes its own slot, not all remaining capture capacity.
     show_capture(&mut client).await;
     client.state.escape();

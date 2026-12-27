@@ -204,7 +204,6 @@ pub(super) struct State {
     notice_id: u64,
     pub(super) actual_model: Option<String>,
     actual_model_seq: u64,
-    pub(super) active: bool,
     pub(super) busy: bool,
     pub(super) remote: bool,
     pub(super) questions: usize,
@@ -311,7 +310,6 @@ impl State {
             notice_id: 0,
             actual_model: None,
             actual_model_seq: 0,
-            active: false,
             busy: false,
             questions: 0,
             approvals: 0,
@@ -384,8 +382,13 @@ impl State {
 
     pub(super) fn model_fact(&mut self, fact: &rsi_agent_session_protocol::SessionFact) {
         if let rsi_agent_session_protocol::SessionFactBody::TurnAccepted { turn_id, .. }
-        | rsi_agent_session_protocol::SessionFactBody::MessageTurnAccepted { turn_id, .. } =
+        | rsi_agent_session_protocol::SessionFactBody::MessageTurnAccepted { turn_id, .. }
+        | rsi_agent_session_protocol::SessionFactBody::ImageRequested { turn_id, .. } =
             fact.body()
+            && self
+                .live_turn
+                .as_ref()
+                .is_none_or(|active| active == turn_id)
             && self
                 .turn_clock
                 .as_ref()
@@ -405,24 +408,28 @@ impl State {
         }
     }
 
-    pub(super) fn tick_activity(&mut self, now_ms: u64) -> bool {
-        let next =
-            self.live_turn
-                .as_ref()
-                .filter(|_| self.active)
-                .map(|turn| rsi_terminal_ui::Activity {
-                    turn_id: turn.clone(),
-                    now_ms,
-                    started_ms: self
-                        .turn_clock
-                        .as_ref()
-                        .filter(|(_, clock_turn, _)| clock_turn == turn)
-                        .map(|(_, _, time)| *time),
-                });
-        let changed =
-            self.activity.as_ref().map(|a| a.now_ms / 120) != next.as_ref().map(|a| a.now_ms / 120);
-        self.activity = next;
-        changed
+    pub(super) fn tick_activity(&mut self, now_ms: u64) {
+        let Some(turn) = &self.live_turn else {
+            self.activity = None;
+            return;
+        };
+        let started_ms = self
+            .turn_clock
+            .as_ref()
+            .filter(|(_, id, _)| id == turn)
+            .map(|(_, _, time)| *time);
+        if let Some(current) = &mut self.activity
+            && &current.turn_id == turn
+        {
+            current.now_ms = now_ms;
+            current.started_ms = started_ms;
+        } else {
+            self.activity = Some(rsi_terminal_ui::Activity {
+                turn_id: turn.clone(),
+                now_ms,
+                started_ms,
+            });
+        }
     }
 
     pub(super) fn has_dialog(&self) -> bool {

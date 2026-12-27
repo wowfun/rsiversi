@@ -273,11 +273,10 @@ enum Update {
     Plugins(Box<rsi_workbench_ui::PluginsView>),
     Attached(Box<Attachment>),
     History(HistoryPage),
-    Inspect(Box<StoreSessionInspection>),
     Metrics(Box<rsi_session_protocol::Result<rsi_session_protocol::MetricsRead>>),
     TreeMetrics(rsi_session_protocol::TreeMetricsRead),
     Evidence(rsi_session_protocol::EvidencePage),
-    Manifest(String),
+    Detail(String),
     Preview(rsi_session_protocol::Result<rsi_agent_turn_protocol::JobPreviewPage>),
     Menu(Menu),
     Recent(rsi_session_protocol::RecentSessionPage),
@@ -310,7 +309,6 @@ enum Update {
 enum WorkKind {
     Read,
     Detail,
-    Inspect,
     History,
     Submit,
     Queue,
@@ -398,12 +396,6 @@ struct SavedSession {
     owned: BTreeSet<MessageId>,
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum Durability {
-    Draft,
-    Durable,
-}
-
 #[allow(clippy::struct_excessive_bools)] // Independent asynchronous request lanes have separate pending flags.
 struct Client {
     automation: Option<rsi_deploy_check_api::Client>,
@@ -423,7 +415,6 @@ struct Client {
     workspace: Arc<dyn rsi_workspace_protocol::WorkspaceRegistry>,
     handle: Arc<dyn SessionHandle>,
     controller: Arc<rsi_client::SessionController>,
-    durability: Durability,
     state: State,
     generation: u64,
     tasks: FuturesUnordered<Task>,
@@ -435,7 +426,7 @@ struct Client {
     cancelling: bool,
     queue_pending: Option<queue::Pending>,
     presented_turn: Option<TurnId>,
-    inspection: Option<StoreSessionInspection>,
+    turn_may_follow: bool,
     interactions: Option<rsi_session_protocol::InteractionSnapshot>,
     approval_busy: bool,
     projections: Option<rsi_session_protocol::ProjectionSnapshot>,
@@ -444,7 +435,7 @@ struct Client {
     history: History,
     live_claims: rsi_client::LiveInputClaims,
     live_transcript: Option<transcript::Transcript>,
-    inspecting: bool,
+    metrics_pending: bool,
     metrics_loading: bool,
     drafts: BTreeMap<SessionId, SavedSession>,
     recent: Option<rsi_session_protocol::RecentSessionCursor>,
@@ -567,11 +558,6 @@ impl Client {
             workspace,
             handle: attached.handle,
             controller,
-            durability: if attached.inspection.is_some() {
-                Durability::Durable
-            } else {
-                Durability::Draft
-            },
             state: State::new(
                 attached.header,
                 lifetime == rsi_client::ConnectionLifetime::Remote,
@@ -586,7 +572,7 @@ impl Client {
             cancelling: false,
             queue_pending: None,
             presented_turn: None,
-            inspection: attached.inspection,
+            turn_may_follow: false,
             interactions: None,
             approval_busy: false,
             projections: None,
@@ -598,19 +584,12 @@ impl Client {
                 backfill: attached.page.is_some(),
                 ..History::default()
             },
-            inspecting: false,
+            metrics_pending: false,
             metrics_loading: false,
             drafts: BTreeMap::new(),
             recent: None,
         };
-        client.state.active = client
-            .inspection
-            .as_ref()
-            .is_some_and(|snapshot| snapshot.active_turn_id.is_some());
-        client.state.live_turn = client
-            .inspection
-            .as_ref()
-            .and_then(|snapshot| snapshot.active_turn_id.clone());
+        client.restore_observation(attached.inspection);
         if let Some(page) = attached.page {
             client.page(page);
         }
@@ -653,7 +632,7 @@ impl Client {
         let limit = match kind {
             WorkKind::Cancel => 12,
             WorkKind::Submit | WorkKind::Queue | WorkKind::Automation => 10,
-            WorkKind::Read | WorkKind::Detail | WorkKind::Inspect | WorkKind::History => 8,
+            WorkKind::Read | WorkKind::Detail | WorkKind::History => 8,
         };
         if self.pending_requests() >= limit {
             self.state
@@ -678,21 +657,39 @@ impl Client {
         true
     }
 
-    fn inspect(&mut self) {
-        if self.inspecting || self.pending_requests() >= 8 {
-            return;
-        }
-        self.inspecting = true;
-        let handle = self.handle.clone();
-        self.spawn_as(WorkKind::Inspect, async move {
-            read(|| handle.inspect())
-                .await
-                .map(|snapshot| Update::Inspect(Box::new(snapshot)))
+    fn restore_observation(&mut self, snapshot: Option<StoreSessionInspection>) {
+        self.owned.retain(|id| {
+            snapshot
+                .as_ref()
+                .is_some_and(|row| row.pending.iter().any(|item| &item.message_id == id))
         });
+        self.state.live_turn = snapshot.and_then(|row| row.active_turn_id);
+        self.turn_may_follow = self.state.live_turn.is_some();
+    }
+
+    fn observe_control(&mut self, record: &AgentControlRecordBody) {
+        self.state.slash.invalidate();
+        match record {
+            AgentControlRecordBody::MessageClaimed { message_id, .. }
+            | AgentControlRecordBody::MessageDiscarded { message_id, .. }
+            | AgentControlRecordBody::MessageSuccessor {
+                predecessor_id: message_id,
+                ..
+            } => {
+                self.owned.remove(message_id);
+            }
+            AgentControlRecordBody::MessagePromoted { message_id }
+                if self.owned.contains(message_id) =>
+            {
+                self.state.info("Queued input will start the next turn");
+            }
+            _ => {}
+        }
     }
 
     fn refresh_metrics(&mut self) {
-        if self.metrics_loading || self.pending_requests() >= 8 {
+        self.metrics_pending = self.metrics_loading || self.pending_requests() >= 8;
+        if self.metrics_pending {
             return;
         }
         self.metrics_loading = true;
@@ -841,7 +838,7 @@ impl Client {
             if self.state.editor.text().trim().is_empty() && self.state.references.is_empty() {
                 return;
             }
-            if delivery == MessageDelivery::Steer && !self.state.active {
+            if delivery == MessageDelivery::Steer && self.state.live_turn.is_none() {
                 self.state.notice(
                     "No active turn in the latest snapshot; use Enter for the selected model",
                 );
@@ -1047,7 +1044,40 @@ impl Client {
         self.state.detail_actions = actions;
     }
 
+    async fn observe_progress(&mut self, fact: &SessionFactBody) {
+        match fact {
+            SessionFactBody::TurnAccepted { turn_id, .. }
+            | SessionFactBody::MessageTurnAccepted { turn_id, .. }
+            | SessionFactBody::ImageRequested { turn_id, .. } => {
+                if self.state.live_turn.is_some() {
+                    self.turn_may_follow = true;
+                } else {
+                    self.state.live_turn = Some(turn_id.clone());
+                }
+            }
+            SessionFactBody::TurnTerminal { turn_id, .. } => {
+                if self.state.live_turn.as_ref() == Some(turn_id) {
+                    self.state.live_turn = None;
+                    if self.turn_may_follow {
+                        match read(|| self.handle.inspect()).await {
+                            Ok(snapshot) => self.state.live_turn = snapshot.active_turn_id,
+                            Err(problem) => self.state.notice(problem.to_string()),
+                        }
+                        self.turn_may_follow = self.state.live_turn.is_some();
+                    }
+                }
+                self.refresh_metrics();
+            }
+            SessionFactBody::ModelAttemptSettled { .. }
+            | SessionFactBody::ManualCompaction { .. }
+            | SessionFactBody::ImportedExchange { .. } => self.refresh_metrics(),
+            _ => {}
+        }
+    }
+
     async fn live_fact(&mut self, fact: &rsi_agent_turn_protocol::ObservedFact) {
+        self.state.model_fact(fact);
+        self.observe_progress(fact.body()).await;
         self.live_claims.observe(fact);
         let transcript = self
             .live_transcript
@@ -1364,16 +1394,13 @@ impl Client {
                 self.state.open_detail(text);
             }
             Action::Metrics => {
-                let text = self.state.metrics.as_ref().map_or_else(
-                    || "Usage is not available yet".into(),
-                    |metrics| {
-                        request_details::metrics_text(
-                            metrics,
-                            !self.state.header.settings().pricing().is_empty(),
-                        )
-                    },
-                );
-                self.state.open_detail(text);
+                let priced = !self.state.header.settings().pricing().is_empty();
+                self.spawn_detail(async move {
+                    let current = read(|| handle.metrics()).await?;
+                    Ok(Update::Detail(request_details::metrics_text(
+                        &current, priced,
+                    )))
+                });
             }
             Action::TreeMetrics(refresh) => {
                 self.spawn_detail(async move {
@@ -1498,7 +1525,7 @@ impl Client {
                             format!("Request evidence unavailable: {reason:?}")
                         }
                     };
-                    Ok(Update::Manifest(text))
+                    Ok(Update::Detail(text))
                 });
             }
             Action::Evidence(request) => {
@@ -1977,7 +2004,7 @@ async fn run_inner(
     client.state.editor = draft;
     client.state.markdown = markdown;
     client.refresh_metrics();
-    let mut dimensions = terminal::size();
+    let mut reference_notices = client.reference_previews.notices();
     let mut view = render::View::default();
     let mut scene_capture = rsi_terminal_ui::scene::SceneCapture::default();
     let mut frame_revision = terminal
@@ -1995,8 +2022,8 @@ async fn run_inner(
     let mut rendering_stop = stopped.child_token();
     let mut tick = tokio::time::interval(Duration::from_millis(33));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut inspect_tick = tokio::time::interval(Duration::from_secs(1));
-    inspect_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut animation = tokio::time::interval(Duration::from_millis(120));
+    animation.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut dirty = true;
     let mut recovery = render::Recovery::default();
     let mut navigation_active = (external.active, profiles.active);
@@ -2070,6 +2097,9 @@ async fn run_inner(
             if let Some(selection) = setup.chosen.take() { client.select_model(selection); dirty = true; }
             client.state.busy = client.submission.busy;
             client.state.editor.set_retention_limit((4 * 1024 * 1024usize).saturating_sub(client.draft_reference_retention()));
+            if client.history.backfill && !client.history.loading { client.history(false); }
+            if client.metrics_pending && !client.metrics_loading { client.refresh_metrics(); }
+            let preview_deadline = client.preview_deadline();
             tokio::select! {
                 () = application_work.stop.cancelled() => break,
                 Some((session, result)) = exports.next() => {
@@ -2226,7 +2256,6 @@ async fn run_inner(
                     if work.superseded(&client) { continue; }
                     dirty = true;
                     match work.kind {
-                        WorkKind::Inspect => client.inspecting = false,
                         WorkKind::History => client.history.loading = false,
                         WorkKind::Cancel => client.cancelling = false,
                         WorkKind::Automation => client.automation_pending = false,
@@ -2298,16 +2327,9 @@ async fn run_inner(
                             client.state.notice(format!("Fact {} field {} · bytes {}..{next} · ←/→ source windows · Ctrl+Y copies this window", source.seq, source.field, piece.start));
                         },
                         Ok(Update::Evidence(page)) => { request_details::show_evidence(&mut client.state,page); },
-                        Ok(Update::Manifest(text)) => client.state.open_detail(text),
+                        Ok(Update::Detail(text)) => client.state.open_detail(text),
                         Ok(Update::TreeMetrics(read)) => request_details::show_tree_metrics(&mut client.state,&read),
                         Ok(Update::Preview(page)) => { job_preview::show(&mut client.state,page); },
-                        Ok(Update::Inspect(snapshot)) => {
-                            client.inspecting = false; client.state.active = snapshot.active_turn_id.is_some(); client.state.live_turn.clone_from(&snapshot.active_turn_id);
-                            let pending: BTreeSet<_> = snapshot.pending.iter().map(|message| message.message_id.clone()).collect();
-                            client.owned.retain(|id| pending.contains(id) || client.submission.request.as_ref().is_some_and(|request| request.message_id == *id));
-                            client.inspection = Some(*snapshot);
-                            client.refresh_metrics();
-                        },
                         Ok(Update::Metrics(result)) => {
                             client.metrics_received(*result);
                         },
@@ -2315,11 +2337,13 @@ async fn run_inner(
                         Ok(Update::Submitted(receipt)) => {
                             client.submission.busy = false;
                             match receipt {
-                                Ok(_receipt) => {
+                                Ok(receipt) => {
                                     client.state.clear_info();
                                     client.submission.request = None;
-                                    client.durability = Durability::Durable; client.state.slash.invalidate();
-                                    client.inspect();
+                                    if !matches!(receipt.state, MessageState::Pending) {
+                                        client.owned.remove(&receipt.message_id);
+                                    }
+                                    client.state.slash.invalidate();
                                 },
                                 Err(problem) => {
                                     client.submission.rejected = !matches!(problem, SessionError::MessageOutcomeUnknown {..});
@@ -2351,9 +2375,16 @@ async fn run_inner(
                             client.handle = attached.handle;
                             client.switch_session_draft(attached.header);
                             if setup_was_active {client.state.notice(format!("Session changed. {}",setup.notice()));}
-                            client.cancelling = false; client.interactions = None; client.inspection = attached.inspection; client.durability = if client.inspection.is_some() { Durability::Durable } else { Durability::Draft }; client.history.before = None; client.live_transcript = attached.live_page.map(live_window);
-                            client.state.active = client.inspection.as_ref().is_some_and(|snapshot| snapshot.active_turn_id.is_some()); client.state.live_turn = client.inspection.as_ref().and_then(|snapshot| snapshot.active_turn_id.clone());
-                            client.history.loading = false; client.inspecting = false; client.metrics_loading = false; client.history.pages = 0; client.history.bytes = 0; client.history.backfill = true;
+                            client.cancelling = false;
+                            client.interactions = None;
+                            client.restore_observation(attached.inspection);
+                            client.live_transcript = attached.live_page.map(live_window);
+                            client.history.before = None;
+                            client.history.loading = false;
+                            client.metrics_loading = false;
+                            client.history.pages = 0;
+                            client.history.bytes = 0;
+                            client.history.backfill = attached.page.is_some();
                             if let Some(page) = attached.page { client.page(page); }
                             client.refresh_metrics();
                         },
@@ -2371,15 +2402,15 @@ async fn run_inner(
                             client.live_transcript.as_mut().unwrap_or(&mut client.state.transcript).model(snapshot.as_ref());
                         },
                         CliRenderMessage::Event(CliEvent::Fact { fact, .. }) => {
-                            client.state.model_fact(&fact);
-                            match fact.body() { SessionFactBody::TurnAccepted {turn_id,..} | SessionFactBody::MessageTurnAccepted {turn_id,..} => { client.state.active = true; client.state.live_turn = Some(turn_id.clone()); }, SessionFactBody::TurnTerminal {..} => { client.state.active = false; client.state.live_turn = None; client.inspect(); }, _ => {} }
                             client.live_fact(&fact).await;
                         },
                         CliRenderMessage::Event(CliEvent::Projections { snapshot }) => {
                             if let Some(value) = snapshot.snapshot().entries().iter().find(|entry| entry.producer().as_str() == rsi_agent_model_selection::VIEW).and_then(|entry| entry.view())
                                 && let Ok(selection) = serde_json::from_value::<rsi_agent_session_protocol::ModelSelection>(value.value().clone()) {
+                                    let changed = client.state.model.as_ref().is_some_and(|model| model != &selection.model || client.state.reasoning_effort != selection.reasoning_effort);
                                     client.state.model = Some(selection.model);
                                     client.state.reasoning_effort = selection.reasoning_effort;
+                                    if changed { client.refresh_metrics(); }
                             }
                             client.state.todos = snapshot.snapshot().entries().iter().find(|entry| entry.producer().as_str() == rsi_agent_todo::VIEW)
                                 .and_then(|entry| entry.view()).and_then(|value| serde_json::from_value(value.value().clone()).ok());
@@ -2391,10 +2422,7 @@ async fn run_inner(
                             if client.state.answer.as_ref().is_some_and(|answer| !snapshot.questions().iter().any(|item| &item.request == answer.draft.request())) { client.state.answer = None; client.state.notice("Question settled or withdrawn; answer draft closed"); }
                             client.interactions = Some(snapshot);
                         },
-                        CliRenderMessage::Event(CliEvent::Control { record, .. }) => { client.state.slash.invalidate(); match record.body() {
-                            AgentControlRecordBody::MessagePromoted { message_id } if client.owned.contains(message_id) => client.state.info("Queued input will start the next turn"),
-                            _ => {},
-                        } },
+                        CliRenderMessage::Event(CliEvent::Control { record, .. }) => client.observe_control(record.body()),
                         CliRenderMessage::Event(CliEvent::Notice { kind, value }) => {
                             let notice = format!("{kind}: {}", transcript::json_window(&value));
                             if matches!(kind, "projection_reconnecting" | "projection_stopped") { client.projection_notice.clone_from(&notice); client.refresh_extensions(); }
@@ -2406,16 +2434,21 @@ async fn run_inner(
                 problem = super::session_cli::observer_finished(&mut observer), if observer.is_some() => {
                     observer.take(); client.state.notice(problem.to_string()); dirty = true;
                 },
-                _ = inspect_tick.tick(), if observer.is_some() && client.durability == Durability::Durable => client.inspect(),
-                _ = tick.tick() => {
-                    let now_ms = u64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis()).unwrap_or(u64::MAX);
-                    dirty |= client.state.tick_activity(now_ms);
-                    client.poll_preview(tokio::time::Instant::now());
-                    if let Some(notice) = client.reference_previews.notice() { client.state.notice(notice); dirty = true; }
+                Ok(()) = reference_notices.changed() => {
+                    client.state.notice(reference_notices.borrow_and_update().clone());
+                    dirty = true;
+                },
+                () = async { if let Some(deadline) = preview_deadline { tokio::time::sleep_until(deadline).await; } },
+                    if preview_deadline.is_some() => client.poll_preview(tokio::time::Instant::now()),
+                _ = animation.tick(), if client.state.live_turn.is_some() => dirty = true,
+                _ = tick.tick(), if dirty && rendering.is_none() => {
                     if terminal.failed() { return Err(error("Terminal writer stopped")); }
-                    let (width,height) = terminal::size();
-                    if dimensions != (width,height) { dimensions=(width,height); dirty=true; }
-                    if dirty && recovery.ready() && rendering.is_none() {
+                    if recovery.ready() {
+                        let (width,height) = terminal::size();
+                        if client.state.live_turn.is_some() || client.state.activity.is_some() {
+                            let now_ms = u64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis()).unwrap_or(u64::MAX);
+                            client.state.tick_activity(now_ms);
+                        }
                         frame_revision = frame_revision.checked_add(1).ok_or_else(|| error("Terminal frame revision exhausted"))?;
                         let scene = match (if profiles.active {profiles.scene()} else if external.active {external.scene()}else{scene_capture.capture(&render::input(&client.state),width,height)}).and_then(|scene| { if setup.active { scene.with_dialog(setup.scene()?) } else if client.state.slash.help { scene.with_dialog(client.state.slash.scene()?) } else { Ok(scene) } }) {
                             Ok(scene) => scene,
@@ -2432,7 +2465,6 @@ async fn run_inner(
                         rendering=Some(presentation.render(request,scene,rendering_stop.clone()));
                         dirty=false;
                     }
-                    if client.history.backfill && !client.history.loading { client.history(false); }
                 },
             }
         }

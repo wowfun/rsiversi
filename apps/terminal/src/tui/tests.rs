@@ -8,6 +8,29 @@ mod ui;
 mod workspace;
 
 #[tokio::test]
+async fn queue_controls_retire_own_inputs_and_only_report_their_promotion() {
+    let (mut client, _, runtime, surface) = client().await;
+    let own = MessageId::new("owned").unwrap();
+    client.owned.insert(own.clone());
+    client.observe_control(&AgentControlRecordBody::MessagePromoted {
+        message_id: MessageId::new("other").unwrap(),
+    });
+    assert!(client.state.status.is_empty());
+    client.observe_control(&AgentControlRecordBody::MessagePromoted {
+        message_id: own.clone(),
+    });
+    assert!(client.state.status.contains("Queued input"));
+    client.observe_control(&AgentControlRecordBody::MessageDiscarded {
+        message_id: own,
+        reason: rsi_agent_session_protocol::MessageDiscardReason::Cancelled,
+    });
+    assert!(client.owned.is_empty());
+    assert!(client.tasks.is_empty());
+    surface.stop().await;
+    assert!(runtime.shutdown().await.is_clean());
+}
+
+#[tokio::test]
 async fn partial_metrics_wait_for_the_next_refresh_without_spawning_a_retry() {
     let (mut client, _, runtime, surface) = client().await;
     client.metrics_loading = true;
@@ -240,6 +263,39 @@ async fn internal_model_selection_is_rejected_before_dispatch() {
 }
 
 #[tokio::test]
+async fn live_turns_keep_the_first_target_and_only_refresh_usage_on_completion() {
+    let (mut client, _, runtime, surface) = client().await;
+    let accept = |id| SessionFactBody::TurnAccepted {
+        turn_id: TurnId::new(id).unwrap(),
+        text: "start".into(),
+        model: None,
+        reasoning_effort: None,
+        sandbox: rsi_sandbox::SandboxMode::WorkspaceWrite,
+        require_approval: false,
+    };
+    let finish = |id| SessionFactBody::TurnTerminal {
+        turn_id: TurnId::new(id).unwrap(),
+        outcome: rsi_agent_session_protocol::TurnOutcome::Completed,
+        result: None,
+    };
+    client.observe_progress(&accept("first")).await;
+    assert!(client.tasks.is_empty());
+    client.observe_progress(&finish("first")).await;
+    assert!(client.state.live_turn.is_none());
+    assert!(client.state.status.is_empty());
+    assert!(client.metrics_loading);
+    assert!(!client.metrics_pending);
+    client.observe_progress(&accept("second")).await;
+    client.observe_progress(&accept("later")).await;
+    client.observe_progress(&finish("later")).await;
+    assert_eq!(client.state.live_turn.as_ref().unwrap().as_str(), "second");
+    assert!(client.metrics_pending);
+    assert_eq!(client.tasks.len(), 1);
+    surface.stop().await;
+    assert!(runtime.shutdown().await.is_clean());
+}
+
+#[tokio::test]
 async fn visible_timer_requires_confirmed_activity_and_drops_other_turn_start() {
     let (mut client, _, runtime, surface) = client().await;
     let turn = rsi_agent_session_protocol::TurnId::new("clock").unwrap();
@@ -258,10 +314,10 @@ async fn visible_timer_requires_confirmed_activity_and_drops_other_turn_start() 
         )
         .unwrap(),
     );
-    assert!(!client.state.tick_activity(2000));
-    client.state.active = true;
+    client.state.tick_activity(2000);
+    assert!(client.state.activity.is_none());
     client.state.live_turn = Some(turn);
-    assert!(client.state.tick_activity(2000));
+    client.state.tick_activity(2000);
     assert_eq!(
         client.state.activity.as_ref().unwrap().elapsed_ms(),
         Some(1000)
@@ -269,8 +325,8 @@ async fn visible_timer_requires_confirmed_activity_and_drops_other_turn_start() 
     client.state.live_turn = Some(rsi_agent_session_protocol::TurnId::new("foreign").unwrap());
     client.state.tick_activity(2001);
     assert_eq!(client.state.activity.as_ref().unwrap().elapsed_ms(), None);
-    client.state.active = false;
-    assert!(client.state.tick_activity(2002));
+    client.state.live_turn = None;
+    client.state.tick_activity(2002);
     assert!(client.state.activity.is_none());
     surface.stop().await;
     assert!(runtime.shutdown().await.is_clean());
@@ -1048,6 +1104,7 @@ async fn closing_preview_drops_its_only_pending_read_and_stops_future_ticks() {
         handle.read_active.load(std::sync::atomic::Ordering::SeqCst),
         1
     );
+    assert!(client.preview_deadline().is_none());
     for index in 1..20 {
         client.poll_preview(tokio::time::Instant::now() + Duration::from_secs(index));
     }
@@ -1065,6 +1122,7 @@ async fn closing_preview_drops_its_only_pending_read_and_stops_future_ticks() {
     );
     assert!(client.state.preview.is_none());
     assert!(client.state.detail.is_none());
+    assert!(client.preview_deadline().is_none());
     client.poll_preview(tokio::time::Instant::now() + Duration::from_mins(1));
     assert!(client.tasks.is_empty());
     assert!(handle.cancellations.lock().unwrap().is_empty());
@@ -1353,7 +1411,7 @@ async fn idle_steer_is_rejected_locally_and_active_steer_never_carries_model_ove
     client.submit(MessageDelivery::Steer, false);
     assert!(client.submission.request.is_none());
     assert_eq!(client.state.editor.text(), "steering");
-    client.state.active = true;
+    client.state.live_turn = Some(TurnId::new("steer").unwrap());
     client.submit(MessageDelivery::Steer, false);
     assert!(matches!(
         client.tasks.next().await.unwrap().result.unwrap(),
@@ -1422,6 +1480,10 @@ async fn stop_keeps_draft_and_pending_messages_and_targets_only_displayed_turn()
         },
     });
     client.owned.insert(own.clone());
+    client.owned.insert(MessageId::new("stale").unwrap());
+    client.restore_observation(handle.inspection.lock().unwrap().clone());
+    assert_eq!(client.owned.iter().collect::<Vec<_>>(), [&own]);
+    assert_eq!(client.state.live_turn.as_ref(), Some(&turn));
     client.state.editor.insert("preserved draft").unwrap();
     client.state.menu = Some(Menu::actions());
     client.cancel(Some(TurnId::new("displayed-turn").unwrap()));
@@ -1432,6 +1494,22 @@ async fn stop_keeps_draft_and_pending_messages_and_targets_only_displayed_turn()
         [CancelTarget::Turn(TurnId::new("displayed-turn").unwrap())]
     );
     assert_eq!(client.state.editor.text(), "preserved draft");
+    let next = TurnId::new("next").unwrap();
+    handle
+        .inspection
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .active_turn_id = Some(next.clone());
+    client
+        .observe_progress(&SessionFactBody::TurnTerminal {
+            turn_id: turn,
+            outcome: rsi_agent_session_protocol::TurnOutcome::Completed,
+            result: None,
+        })
+        .await;
+    assert_eq!(client.state.live_turn, Some(next));
     surface.stop().await;
     assert!(runtime.shutdown().await.is_clean());
 }

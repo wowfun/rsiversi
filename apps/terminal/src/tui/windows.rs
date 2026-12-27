@@ -2,7 +2,7 @@
 #[cfg(test)]
 #[path = "windows_tests.rs"]
 mod tests;
-use super::input::{Framer, Input};
+use super::input::{ESCAPE_TIMEOUT, Framer, Input};
 use std::{
     fs::{File, OpenOptions},
     io,
@@ -26,7 +26,7 @@ use windows_sys::Win32::{
             SetConsoleMode, WINDOW_BUFFER_SIZE_EVENT, WriteConsoleW,
         },
         IO::CancelSynchronousIo,
-        Threading::{CreateEventW, SetEvent, WaitForMultipleObjects},
+        Threading::{CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects},
     },
 };
 
@@ -200,6 +200,14 @@ pub(super) fn restore(bytes: &[u8]) {
     }
 }
 
+struct WakeReader(Arc<OwnedHandle>);
+impl Drop for WakeReader {
+    fn drop(&mut self) {
+        // SAFETY: the Arc pins the event and SetEvent does not consume it.
+        unsafe { SetEvent(self.0.as_raw_handle()) };
+    }
+}
+
 pub(super) fn input(
     stop: CancellationToken,
     tasks: &TaskTracker,
@@ -212,15 +220,12 @@ pub(super) fn input(
     }
     // SAFETY: successful CreateEventW transfers its sole owning handle here.
     let event = Arc::new(unsafe { OwnedHandle::from_raw_handle(raw) });
-    let signal = event.clone();
+    let signal = WakeReader(event.clone());
     let cancelled = stop.child_token();
     let wake = cancelled.clone();
     tasks.spawn(async move {
         wake.cancelled().await;
-        // SAFETY: Arc pins the event through this call; SetEvent doesn't consume it.
-        unsafe {
-            SetEvent(signal.as_raw_handle());
-        }
+        drop(signal);
     });
     let (sender, receiver) = mpsc::channel(8);
     let token = tasks.token();
@@ -252,12 +257,19 @@ fn read_console(
     let handles = [event.as_raw_handle(), file.as_raw_handle()];
     let mut framer = Framer::default();
     let mut high = None;
+    let mut escape_deadline = std::time::Instant::now();
     loop {
         if stop.is_cancelled() {
             return;
         }
-        // SAFETY: both owned handles and the array live throughout the bounded wait.
-        match unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, 50) } {
+        let wait = if framer.escape_pending() {
+            let remaining = escape_deadline.saturating_duration_since(std::time::Instant::now());
+            u32::try_from(remaining.as_nanos().div_ceil(1_000_000)).expect("at most 50 ms")
+        } else {
+            INFINITE
+        };
+        // SAFETY: both owned handles and the array live throughout the wait.
+        match unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, wait) } {
             WAIT_OBJECT_0 => return,
             WAIT_TIMEOUT => {
                 if let Some(input) = framer.flush_escape()
@@ -294,6 +306,9 @@ fn read_console(
                 let key = unsafe { record.Event.KeyEvent };
                 if !key_input(&mut framer, &mut high, key, &send) {
                     return;
+                }
+                if framer.escape_pending() {
+                    escape_deadline = std::time::Instant::now() + ESCAPE_TIMEOUT;
                 }
             }
         }

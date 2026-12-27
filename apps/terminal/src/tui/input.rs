@@ -1,12 +1,12 @@
 //! Bounded byte framing before a library decoder sees terminal input.
-#[cfg(unix)]
-use std::time::Duration;
 use termina::Event;
 #[cfg(not(windows))]
 use tokio::sync::mpsc;
 #[cfg(not(windows))]
 use tokio_util::sync::CancellationToken;
 
+#[cfg(any(unix, windows))]
+pub(super) const ESCAPE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(50);
 pub(super) const MAX_TEXT: usize = rsi_agent_session_protocol::MAXIMUM_TURN_TEXT_BYTES;
 #[cfg(any(unix, windows, test))]
 const MAX_FRAME: usize = 4096;
@@ -165,7 +165,7 @@ impl Framer {
         None
     }
 
-    fn escape_pending(&self) -> bool {
+    pub(super) fn escape_pending(&self) -> bool {
         self.frame.first() == Some(&27)
     }
 
@@ -244,7 +244,7 @@ pub(super) fn spawn(
                 }
             }
             if framer.escape_pending() {
-                escape_deadline = Instant::now() + Duration::from_millis(50);
+                escape_deadline = Instant::now() + ESCAPE_TIMEOUT;
             }
         }
         emit(Input::Closed).await;

@@ -99,7 +99,7 @@ pub(super) fn input(state: &State) -> rsi_terminal_ui::Input<'_> {
             &state.reference_status
         },
         actual_model: state.actual_model.as_deref(),
-        active: state.active,
+        active: state.live_turn.is_some(),
         busy: state.busy,
         remote: state.remote,
         questions: state.questions,

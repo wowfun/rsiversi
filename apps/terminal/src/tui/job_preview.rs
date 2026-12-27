@@ -20,11 +20,7 @@ impl Preview {
 }
 impl Client {
     pub(super) fn job_menu(&mut self, request: Option<TurnJobsRequest>) {
-        let Some(turn) = self
-            .inspection
-            .as_ref()
-            .and_then(|snapshot| snapshot.active_turn_id.clone())
-        else {
+        let Some(turn) = self.state.live_turn.clone() else {
             self.state.info("No command is running");
             return;
         };
@@ -76,20 +72,23 @@ impl Client {
             }))
         });
     }
+    pub(super) fn preview_deadline(&self) -> Option<Instant> {
+        let preview = self.state.preview.as_ref()?;
+        (!preview.pending
+            && self.state.detail.is_some()
+            && self.state.menu.is_none()
+            && self.pending_requests() < 8)
+            .then_some(preview.next)
+    }
+
     pub(super) fn poll_preview(&mut self, now: Instant) {
-        if self.tasks.len() >= 8 {
-            return;
-        }
-        let Some(preview) = &mut self.state.preview else {
-            return;
-        };
-        if preview.pending
-            || now < preview.next
-            || self.state.detail.is_none()
-            || self.state.menu.is_some()
+        if self
+            .preview_deadline()
+            .is_none_or(|deadline| now < deadline)
         {
             return;
         }
+        let preview = self.state.preview.as_mut().expect("eligible preview");
         let request = preview.request.clone();
         preview.next = now + std::time::Duration::from_millis(250);
         let handle = self.handle.clone();
