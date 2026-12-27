@@ -56,6 +56,9 @@ and runtime context claims identified by the canonical prefix up to the
 source tag. The check reads only the fixed tags and two bounded identifiers.
 An escaped or unfamiliar prefix still goes through the normal decoder.
 Canonical and Conversation reads keep both forms of context.
+History and Outline size the initial result buffer for a prompt and an
+answer per indexed Turn within the selected Fact budget. Tools, imports
+and older paged Turns can grow the result as needed.
 The durable index and frame readers check coordinate coverage and record lengths before
 delivering either a projection or a canonical window.
 Header reads and recent-session lists use the stored watermarks.

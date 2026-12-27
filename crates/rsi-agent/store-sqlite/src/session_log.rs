@@ -2960,10 +2960,12 @@ pub(super) fn read_facts_admitted_mode(
         }
     }
 
-    let mut out = Vec::with_capacity(if mode == FactReadMode::All {
-        seqs.len()
-    } else {
-        seqs.len() / 2
+    let mut out = Vec::with_capacity(match mode {
+        FactReadMode::All => seqs.len(),
+        FactReadMode::ConversationOnly => seqs.len() / 2,
+        FactReadMode::HistoryReferenceOnly | FactReadMode::Outline => {
+            (seqs.len() / 2).min(2 * state.index.turns.len())
+        }
     });
     for group in positions.chunk_by(|a, b| a.source == b.source) {
         let (raw, mut controls) = frames.take(reader, session_id, state, cache, group[0].source)?;

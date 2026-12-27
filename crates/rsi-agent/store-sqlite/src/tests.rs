@@ -650,6 +650,12 @@ async fn bounded_reference_suffix_uses_the_1024_fact_limit_and_exact_horizon() {
     assert_eq!(forward.through_seq, 256);
     assert_eq!(forward.facts.len(), 256);
     assert!(forward.omitted.is_empty());
+    let history = store
+        .read_history_fact_windows(vec![(session, 0)], 256, 16 * 1024 * 1024)
+        .await
+        .unwrap();
+    // A single Turn can yield a full page of assistant responses.
+    assert_eq!(history[0].as_ref().unwrap().facts, forward.facts);
 }
 
 #[tokio::test]
@@ -4819,6 +4825,27 @@ async fn closed_45_turn_session_store_root_stays_under_80_kib_budget() {
         .await
         .unwrap();
     assert_eq!(page.facts.len(), 315);
+    let history = store
+        .read_history_fact_windows(
+            vec![(id.clone(), 0)],
+            rsi_agent_store_protocol::MAXIMUM_STORE_WINDOW_FACTS,
+            rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES,
+        )
+        .await
+        .unwrap();
+    let projected = history[0].as_ref().unwrap();
+    assert_eq!(projected.through_seq, 256);
+    assert!(
+        projected
+            .facts
+            .iter()
+            .eq(page.facts[..256].iter().filter(|fact| matches!(
+                fact.body(),
+                SessionFactBody::InputMessageClaimed { .. }
+                    | SessionFactBody::ModelAttemptSettled { .. }
+            )))
+    );
+    assert!(projected.facts.capacity() <= 2 * 45);
     store
         .write_context_checkpoint(WriteContextCheckpoint {
             session_id: id.clone(),
