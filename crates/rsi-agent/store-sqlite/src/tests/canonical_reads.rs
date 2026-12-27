@@ -107,6 +107,13 @@ async fn both_writers_resolve_events_in_the_open_turn_index() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
     let id = seed_session(&store, "indexed-events").await;
+    let index = || {
+        let mut writer = store.test_catalog().writer.lock().unwrap();
+        session_log::load_live_session_log_state(writer.connection.as_mut().unwrap(), &id)
+            .unwrap()
+            .index
+    };
+    let original = index();
     store
         .with_writer(|db| {
             db.trace_v2(
@@ -146,6 +153,7 @@ async fn both_writers_resolve_events_in_the_open_turn_index() {
         .await
         .unwrap();
     let direct = OPEN_QUERIES.swap(0, Ordering::Relaxed);
+    let appended = index();
     store
         .commit_agent(AtomicAgentCommit {
             sessions: vec![AtomicSessionAppend {
@@ -162,6 +170,9 @@ async fn both_writers_resolve_events_in_the_open_turn_index() {
         .await
         .unwrap();
     assert_eq!([direct, OPEN_QUERIES.load(Ordering::Relaxed)], [0, 0]);
+    assert_eq!(original.fact_count().unwrap(), 1);
+    assert_eq!(appended.fact_count().unwrap(), 9);
+    assert_eq!(index().fact_count().unwrap(), 17);
     drop(store);
     SqliteStore::verify(root.path()).unwrap();
 }

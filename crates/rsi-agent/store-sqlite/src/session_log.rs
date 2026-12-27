@@ -602,7 +602,8 @@ static DICT_COMPRESSORS: EncoderPool = EncoderPool::new();
 static SEALED_DICT_COMPRESSORS: EncoderPool = EncoderPool::new();
 static PLAIN_DECOMPRESSORS: DecoderPool = DecoderPool::new();
 static DICT_DECOMPRESSORS: DecoderPool = DecoderPool::new();
-static INDEX_CACHE: FrameCache<hashlink::LruCache<Box<[u8]>, SessionIndex>> = FrameCache::new();
+static INDEX_CACHE: FrameCache<hashlink::LruCache<Box<[u8]>, Arc<SessionIndex>>> =
+    FrameCache::new();
 static SEGMENT_CACHE: FrameCache<SegmentCache> = FrameCache::new();
 
 fn release_if_idle<T>(cache: &FrameCache<T>, empty: impl FnOnce() -> T) {
@@ -818,31 +819,36 @@ pub(super) fn append_log_index(blob: &mut Vec<u8>, json: &[u8]) -> Result<()> {
     append_index_frame(blob, header, json)
 }
 
-pub(super) fn decode_session_index(blob: &[u8]) -> Result<SessionIndex> {
+pub(super) fn decode_session_index(blob: &[u8]) -> Result<Arc<SessionIndex>> {
     if blob.is_empty() {
-        return Ok(SessionIndex::default());
+        return Ok(Arc::default());
     }
-    if blob.len() < 5 || blob.len() > MAXIMUM_SESSION_INDEX_BLOB_BYTES {
+    rsi_counters::observe!(Verification);
+    if blob.len() < 5
+        || rsi_counters::observe!(Budgets, blob.len() > MAXIMUM_SESSION_INDEX_BLOB_BYTES)
+    {
         return Err(StoreError::Corrupt(
             "session_index blob size out of bounds".into(),
         ));
     }
     let cache = INDEX_CACHE
         .get_or_init(|| rsi_counters::Mutex::new(hashlink::LruCache::new(INDEX_CACHE_CAPACITY)));
-    if blob.len() <= 64 * 1024
+    let cacheable = rsi_counters::observe!(Budgets, blob.len() <= 64 * 1024);
+    if cacheable
         && let Ok(mut guard) = cache.lock()
         && let Some(hit) = guard.get(blob)
     {
-        return Ok(hit.clone());
+        return Ok(Arc::clone(hit));
     }
     let raw_len = u32::from_le_bytes([blob[0], blob[1], blob[2], blob[3]]) as usize;
-    if raw_len == 0 || raw_len > MAXIMUM_SESSION_INDEX_RAW_BYTES {
+    if raw_len == 0 || rsi_counters::observe!(Budgets, raw_len > MAXIMUM_SESSION_INDEX_RAW_BYTES) {
         return Err(StoreError::Corrupt(
             "session_index uncompressed length out of bounds".into(),
         ));
     }
     let decoded = decompress_frame(&blob[4..], raw_len)?;
     rsi_counters::observe!(Serialization);
+    rsi_counters::observe!(Verification);
     let index: SessionIndex = serde_json::from_slice(&decoded)
         .map_err(|error| StoreError::Corrupt(format!("invalid session_index JSON: {error}")))?;
     if index.page_bounds.len() as u64 != index.page_count {
@@ -850,10 +856,12 @@ pub(super) fn decode_session_index(blob: &[u8]) -> Result<SessionIndex> {
             "session_index page_bounds length disagrees with page_count".into(),
         ));
     }
-    if blob.len() <= 64 * 1024
-        && let Ok(mut guard) = cache.lock()
-    {
-        guard.insert(blob.into(), index.clone());
+    let index = Arc::new(index);
+    if cacheable {
+        let key = blob.into();
+        if let Ok(mut guard) = cache.lock() {
+            guard.insert(key, Arc::clone(&index));
+        }
     }
     Ok(index)
 }
@@ -1520,7 +1528,7 @@ pub(super) struct SessionLogState {
     pub meta: super::catalog_records::SessionCatalogMeta,
     pub durable_seq: u64,
     pub control_seq: u64,
-    pub index: SessionIndex,
+    pub index: Arc<SessionIndex>,
     pub tail_frame: Option<TailFrame>,
 }
 
@@ -1957,7 +1965,7 @@ fn append_records_to_state(
     records: Vec<RawLogRecord>,
     force_seal: bool,
 ) -> Result<(Option<PendingLogWrite>, TailBuffers)> {
-    let index = &mut state.index;
+    let index = Arc::make_mut(&mut state.index);
     let mut open = TailBuffers::default();
     let mut next_fact = index.fact_count()? + 1;
     let mut next_control = index.control_count()? + 1;
@@ -2056,7 +2064,7 @@ pub(super) fn stage_session_log(
     super::session_index_pages::append_session_index(
         tx,
         session_id,
-        &mut state.index,
+        Arc::make_mut(&mut state.index),
         &mut open.log,
     )?;
     let log = &open.log;

@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::{ControlFlow, Range};
+use std::sync::Arc;
 
 pub(super) type PageBounds = (u64, u64, u64, u64);
 
@@ -1553,7 +1554,7 @@ fn feedback_cannot_be_hidden_on_a_fact_only_page() {
     spill_test_segment(&db, &id, &mut hot, 0);
     assert!(hot.message_feedback.is_empty());
     assert!(matches!(
-        load_merged_session_index(&db, &id, hot),
+        load_merged_session_index(&db, &id, Arc::new(hot)),
         Err(StoreError::Corrupt(_))
     ));
 }
@@ -1586,7 +1587,7 @@ fn spilled_identities_match_the_merged_index() {
     assert_eq!(hot.command_facts.len(), 1);
     assert_eq!(hot.spilled_queue_mutations, 1);
     assert!(hot.domain_requests.is_empty());
-    let full = load_merged_session_index(&db, &id, hot.clone()).unwrap();
+    let full = load_merged_session_index(&db, &id, Arc::new(hot.clone())).unwrap();
     for index in [&hot, &full] {
         assert_eq!(
             find_queue_mutation_seq(&db, &id, index, "queued").unwrap(),
@@ -1646,7 +1647,7 @@ fn delayed_domain_and_generation_spills_preserve_every_historical_cut() {
     // A Fact-only page can receive older metadata when later controls are hot.
     spill_test_segment(&db, &id, &mut hot, 0);
     spill_test_segment(&db, &id, &mut hot, 1);
-    let full = load_merged_session_index(&db, &id, hot.clone()).unwrap();
+    let full = load_merged_session_index(&db, &id, Arc::new(hot.clone())).unwrap();
     for horizon in 0..=10 {
         let expected_a = match horizon {
             0 | 9 => None,
@@ -1715,8 +1716,8 @@ fn delayed_domain_and_generation_spills_preserve_every_historical_cut() {
 pub(super) fn load_merged_session_index(
     connection: &Connection,
     session_id: &SessionId,
-    hot: SessionIndex,
-) -> Result<SessionIndex> {
+    hot: Arc<SessionIndex>,
+) -> Result<Arc<SessionIndex>> {
     if hot.page_count == 0 {
         if hot.first_turn_ord != 0
             || hot.base_fact_seq != 0
@@ -1862,6 +1863,7 @@ pub(super) fn load_merged_session_index(
         ));
     }
 
+    let hot = Arc::unwrap_or_clone(hot);
     merged.segments.extend(hot.segments);
     merged.tail = hot.tail;
     merged.turns.extend(hot.turns);
@@ -1911,5 +1913,5 @@ pub(super) fn load_merged_session_index(
         merged.message_feedback.entry(k).or_default().extend(seqs);
     }
     merged.command_facts.extend(hot.command_facts);
-    Ok(merged)
+    Ok(Arc::new(merged))
 }

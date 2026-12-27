@@ -144,70 +144,17 @@ impl SessionCatalogMeta {
     }
 
     pub(super) fn encode(&self) -> Result<String> {
+        rsi_counters::observe!(Verification);
         self.validate()?;
         rsi_counters::observe!(Serialization);
         let encoded = serde_json::to_string(self)
             .map_err(|error| StoreError::Invalid(format!("encoding session metadata: {error}")))?;
-        if encoded.len() > MAXIMUM_SESSION_META_BYTES {
+        if rsi_counters::observe!(Budgets, encoded.len() > MAXIMUM_SESSION_META_BYTES) {
             return Err(StoreError::Invalid(
                 "session metadata exceeds byte bound".into(),
             ));
         }
         Ok(encoded)
-    }
-}
-
-fn parse_scalar_session_meta<T>(raw: &[u8]) -> Option<SessionMeta<T>> {
-    let mut inner = raw.strip_prefix(b"{")?.strip_suffix(b"}")?;
-    let mut meta = SessionMeta {
-        fs: 0,
-        cs: 0,
-        lb: 0,
-        ls: 0,
-        inbox_paused: false,
-        t: None,
-        ds: 0,
-        wd: None,
-        ck: None,
-    };
-    if inner.is_empty() {
-        return Some(meta);
-    }
-    let mut seen = 0_u8;
-    loop {
-        inner = inner.strip_prefix(b"\"")?;
-        let quote = inner.iter().position(|&b| b == b'"')?;
-        let key = &inner[..quote];
-        inner = inner[quote + 1..].strip_prefix(b":")?;
-        let (bit, slot) = match key {
-            b"fs" => (1_u8 << 0, &mut meta.fs),
-            b"cs" => (1_u8 << 1, &mut meta.cs),
-            b"lb" => (1_u8 << 2, &mut meta.lb),
-            b"ls" => (1_u8 << 3, &mut meta.ls),
-            b"ds" => (1_u8 << 4, &mut meta.ds),
-            _ => return None,
-        };
-        if seen & bit != 0 {
-            return None;
-        }
-        seen |= bit;
-        let digits_len = inner.iter().take_while(|b| b.is_ascii_digit()).count();
-        if digits_len == 0 || (digits_len > 1 && inner[0] == b'0') {
-            return None;
-        }
-        let mut val = 0_u64;
-        for &d in &inner[..digits_len] {
-            val = val.checked_mul(10)?.checked_add(u64::from(d - b'0'))?;
-        }
-        *slot = val;
-        inner = &inner[digits_len..];
-        if inner.is_empty() {
-            return Some(meta);
-        }
-        inner = inner.strip_prefix(b",")?;
-        if inner.is_empty() {
-            return None;
-        }
     }
 }
 
@@ -220,16 +167,22 @@ impl<T: AsRef<str>> SessionMeta<T> {
         }
         if let Some(title) = &self.t
             && (title.as_ref().is_empty()
-                || title.as_ref().len()
-                    > rsi_agent_session_protocol::MAXIMUM_IMPORTED_TITLE_BYTES
-                        .max(rsi_agent_store_protocol::MAXIMUM_PROMPT_TITLE_BYTES))
+                || rsi_counters::observe!(
+                    Budgets,
+                    title.as_ref().len()
+                        > rsi_agent_session_protocol::MAXIMUM_IMPORTED_TITLE_BYTES
+                            .max(rsi_agent_store_protocol::MAXIMUM_PROMPT_TITLE_BYTES)
+                ))
         {
             return Err(StoreError::Corrupt(
                 "prompt_title exceeds valid byte range".into(),
             ));
         }
         if let Some(wd) = &self.wd
-            && wd.as_ref().len() > rsi_agent_session_protocol::MAXIMUM_WORKSPACE_PATH_BYTES
+            && rsi_counters::observe!(
+                Budgets,
+                wd.as_ref().len() > rsi_agent_session_protocol::MAXIMUM_WORKSPACE_PATH_BYTES
+            )
         {
             return Err(StoreError::Corrupt(
                 "working_directory exceeds byte bound".into(),
@@ -257,10 +210,7 @@ impl<T: AsRef<str>> SessionMeta<T> {
                 "session metadata exceeds byte bound".into(),
             ));
         };
-        if let Some(meta) = parse_scalar_session_meta(raw) {
-            meta.validate()?;
-            return Ok(meta);
-        }
+        rsi_counters::observe!(Verification);
         rsi_counters::observe!(Serialization);
         let meta: Self = serde_json::from_slice(raw).map_err(|error| {
             StoreError::Corrupt(format!("invalid session metadata JSON: {error}"))
@@ -928,47 +878,38 @@ mod scalar_meta_tests {
     }
 
     #[test]
-    fn scalar_session_meta_fast_path_matches_serde_and_falls_back_cleanly() {
-        let scalar = SessionCatalogMeta {
-            fs: 120,
-            cs: 45,
-            lb: 8192,
-            ls: 44,
-            inbox_paused: false,
-            t: None,
-            ds: 3,
-            wd: None,
-            ck: None,
-        };
-        let raw = scalar.encode().unwrap();
-        assert_eq!(
-            parse_scalar_session_meta::<String>(raw.as_bytes()),
-            Some(scalar.clone())
-        );
-        assert_eq!(SessionCatalogMeta::decode(Some(&raw)).unwrap(), scalar);
-
-        assert_eq!(
-            parse_scalar_session_meta::<String>(b"{}"),
-            Some(SessionCatalogMeta::default())
-        );
-        // Duplicate keys, leading zeros, and string/bool fields fall back to serde_json
-        assert_eq!(
-            parse_scalar_session_meta::<String>(br#"{"fs":1,"fs":2}"#),
-            None
-        );
-        assert_eq!(parse_scalar_session_meta::<String>(br#"{"fs":01}"#), None);
-        let with_title = SessionCatalogMeta {
-            t: Some("Workbench".into()),
-            ..scalar
-        };
-        let raw_title = with_title.encode().unwrap();
-        assert_eq!(
-            parse_scalar_session_meta::<String>(raw_title.as_bytes()),
-            None
-        );
-        assert_eq!(
-            SessionCatalogMeta::decode(Some(&raw_title)).unwrap(),
-            with_title
-        );
+    fn session_metadata_checks_the_same_schema_for_empty_scalar_and_titled_rows() {
+        for raw in [
+            "{}",
+            r#"{"fs":120,"cs":45,"lb":8192,"ls":44,"ds":3}"#,
+            r#"{"fs":120,"cs":45,"ls":44,"t":"Workbench"}"#,
+        ] {
+            let meta = SessionCatalogMeta::decode(Some(raw)).unwrap();
+            assert_eq!(meta.encode().unwrap(), raw);
+            let borrowed = ActivityMeta::decode(Some(raw)).unwrap();
+            assert_eq!(borrowed.fs, meta.fs);
+            if let Some(title) = meta.t {
+                let Cow::Borrowed(value) = borrowed.t.unwrap().0 else {
+                    panic!("the title fits the SQLite row lifetime");
+                };
+                assert_eq!(value, title);
+            }
+        }
+        for raw in [
+            r#"{"fs":1,"fs":2}"#,
+            r#"{"fs":01}"#,
+            r#"{"ls":8,"cs":7}"#,
+            r#"{"t":""}"#,
+            r#"{"t":"Title","extra":1}"#,
+        ] {
+            assert!(matches!(
+                SessionCatalogMeta::decode(Some(raw)),
+                Err(StoreError::Corrupt(_))
+            ));
+            assert!(matches!(
+                ActivityMeta::decode(Some(raw)),
+                Err(StoreError::Corrupt(_))
+            ));
+        }
     }
 }

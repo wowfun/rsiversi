@@ -9,6 +9,7 @@ use super::{
 use rsi_agent_session_protocol::{MessageFeedbackChange, SavedMessageFeedback};
 use std::collections::BTreeMap;
 use std::num::NonZeroU64;
+use std::sync::Arc;
 
 pub(super) fn read(
     root: &Path,
@@ -50,7 +51,7 @@ pub(super) fn validate_and_insert(
     session: &SessionId,
     state: &mut SessionLogState,
     staged_records: &[AgentControlRecord],
-    batch_facts: &[std::sync::Arc<SessionFact>],
+    batch_facts: &[Arc<SessionFact>],
     change: &MessageFeedbackChange,
     control_seq: u64,
     fact_cut: u64,
@@ -75,8 +76,7 @@ pub(super) fn validate_and_insert(
             fact_cut,
         )
     })?;
-    state
-        .index
+    Arc::make_mut(&mut state.index)
         .message_feedback
         .entry(target_seq)
         .or_default()
@@ -89,7 +89,7 @@ pub(super) fn valid_target(
     connection: &Connection,
     session: &SessionId,
     state: &SessionLogState,
-    batch_facts: &[std::sync::Arc<SessionFact>],
+    batch_facts: &[Arc<SessionFact>],
     target_seq: u64,
     fact_cut: u64,
 ) -> Result<bool> {

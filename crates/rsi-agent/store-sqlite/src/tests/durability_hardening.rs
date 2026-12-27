@@ -336,7 +336,7 @@ async fn spilling_keeps_current_turn_requests_and_feedback_suffix() {
             append_session_index(db, &id, &mut index, &mut log)?;
             let (tail, hot) = crate::catalog_records::decode_log_blob(&log)?;
             assert!(tail.is_none());
-            assert_eq!(crate::session_log::decode_session_index(hot)?, index);
+            assert_eq!(*crate::session_log::decode_session_index(hot)?, index);
             let bytes: Vec<u8> = db
                 .query_row(
                     "SELECT page_blob FROM session_index_pages WHERE session_id=?1 AND page_seq=0",
@@ -749,8 +749,8 @@ fn check_spilled_terminal(store: &SqliteStore, id: &SessionId) {
         )
         .unwrap();
     let (bounds, mut page) = decode_index_page(&blob).unwrap();
-    page.turns.push(hot.turns.remove(0));
-    hot.first_turn_ord += 1;
+    page.turns.push(Arc::make_mut(&mut hot).turns.remove(0));
+    Arc::make_mut(&mut hot).first_turn_ord += 1;
     db.execute(
         "UPDATE session_index_pages SET page_blob=?3 WHERE session_id=?1 AND page_seq=?2",
         params![id.as_str(), last, encode_index_page(bounds, &page).unwrap()],

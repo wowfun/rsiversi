@@ -24,10 +24,15 @@ static PEAK: AtomicUsize = AtomicUsize::new(0);
 static ALLOCATED: AtomicUsize = AtomicUsize::new(0);
 const OVERSIZED: usize = 4 * 1024 * 1024;
 const PROMPT_BYTES: usize = 262_147;
+const TURN_ID_BYTES: usize = 239;
 static PROMPT_ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
+static TURN_ID_ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
 fn observe(size: usize) {
     if size == PROMPT_BYTES {
         PROMPT_ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+    }
+    if size == TURN_ID_BYTES {
+        TURN_ID_ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
     }
     ALLOCATED.fetch_add(size, Ordering::Relaxed);
     let live = LIVE.fetch_add(size, Ordering::Relaxed) + size;
@@ -84,7 +89,7 @@ async fn matching_oversized_turn_indexes_fail_before_owned_materialization() {
             session_id: id.clone(),
             expected_seq: 0,
             header: Some(header),
-            facts: vec![test_fact(1).into()],
+            facts: vec![test_fact("turn-1").into()],
         })
         .await
         .unwrap();
@@ -133,6 +138,43 @@ async fn matching_oversized_turn_indexes_fail_before_owned_materialization() {
     );
     excessive_ready_rows_do_not_grow_aggregate_peak().await;
     atomic_append_borrows_the_callers_prompt().await;
+    cached_boundary_lookup_borrows_unrelated_turns().await;
+}
+
+async fn cached_boundary_lookup_borrows_unrelated_turns() {
+    let root = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let header = test_header("cached-index");
+    let id = header.session_id().clone();
+    store
+        .append(AppendBatch {
+            session_id: id.clone(),
+            expected_seq: 0,
+            header: Some(header),
+            facts: vec![test_fact(&"x".repeat(TURN_ID_BYTES)).into()],
+        })
+        .await
+        .unwrap();
+    let missing = TurnId::new("not-here").unwrap();
+    let lookup = || async {
+        assert!(matches!(
+            store.read_turn_boundary(&id, &missing).await,
+            Err(StoreError::TurnNotFound { .. })
+        ));
+    };
+    lookup().await;
+    let before = TURN_ID_ALLOCATIONS.load(Ordering::Relaxed);
+    let baseline = begin_peak();
+    for _ in 0..16 {
+        lookup().await;
+    }
+    let (_, allocated) = end_peak(baseline);
+    let copies = TURN_ID_ALLOCATIONS.load(Ordering::Relaxed) - before;
+    println!("cached_boundary lookups=16 allocated={allocated} exact_turn_id_allocations={copies}");
+    assert_eq!(
+        copies, 0,
+        "a warm lookup cloned an unrelated indexed Turn ID"
+    );
 }
 
 async fn atomic_append_borrows_the_callers_prompt() {
@@ -202,13 +244,13 @@ fn test_header(session_id: &str) -> SessionHeader {
     .unwrap()
 }
 
-fn test_fact(sequence: u64) -> SessionFact {
+fn test_fact(turn: &str) -> SessionFact {
     SessionFact::new(
-        sequence,
-        sequence,
+        1,
+        1,
         SessionFactBody::TurnAccepted {
             reasoning_effort: None,
-            turn_id: TurnId::new(format!("turn-{sequence}")).unwrap(),
+            turn_id: TurnId::new(turn).unwrap(),
             text: "hello".into(),
             model: None,
             sandbox: SandboxMode::WorkspaceWrite,
@@ -243,7 +285,7 @@ async fn excessive_ready_rows_do_not_grow_aggregate_peak() {
             session_id: id.clone(),
             expected_seq: 0,
             header: Some(header),
-            facts: vec![test_fact(1).into()],
+            facts: vec![test_fact("turn-1").into()],
         })
         .await
         .unwrap();

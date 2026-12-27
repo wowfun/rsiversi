@@ -18,6 +18,7 @@ use super::{
 use rsi_agent_session_protocol::{AgentMessageSourceKind, MessageDelivery, QueueSlot};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 pub(super) fn mailbox_slots(
     connection: &Connection,
@@ -252,7 +253,7 @@ fn admit_session_append(
                 meta: SessionCatalogMeta::default(),
                 durable_seq: 0,
                 control_seq: 0,
-                index: SessionIndex::default(),
+                index: Arc::default(),
                 tail_frame: None,
             })
         }
@@ -350,7 +351,7 @@ pub(super) fn apply_atomic_sqlite_append(
         let meta = index_fact(
             transaction,
             &append.session_id,
-            &mut state.index,
+            Arc::make_mut(&mut state.index),
             fact,
             acceptance,
         )?;
@@ -431,7 +432,8 @@ pub(super) fn apply_atomic_sqlite_append(
             terminal_fact_seq,
         } = record.body()
         {
-            let Some((_, turn)) = state.index.find_turn_mut(turn_id.as_str()) else {
+            let Some((_, turn)) = Arc::make_mut(&mut state.index).find_turn_mut(turn_id.as_str())
+            else {
                 return Err(StoreError::Corrupt(
                     "SQLite lost the terminal Fact/control correlation".into(),
                 ));
@@ -556,14 +558,14 @@ impl ControlIndexer<'_, '_, '_> {
             | AgentControlRecordBody::QueueResumeRecorded { .. }) => super::queue::insert(
                 self.transaction,
                 self.session_id,
-                &mut self.state.index,
+                Arc::make_mut(&mut self.state.index),
                 body.queue_operation_id().expect("matched queue receipt"),
                 self.record.seq(),
             ),
             AgentControlRecordBody::DomainStateCommitted { commit } => super::domain::insert(
                 self.transaction,
                 self.session_id,
-                &mut self.state.index,
+                Arc::make_mut(&mut self.state.index),
                 self.minimum_claimed_fact_seq,
                 self.record,
                 commit,
@@ -789,14 +791,16 @@ impl ControlIndexer<'_, '_, '_> {
             .execute([key])
             .map_err(sql_error)?;
         ensure_changed(removed, MISSING_PENDING)?;
-        self.state.index.settled_messages.push(SettledMessageEntry {
-            message_id: message_id.to_string(),
-            accepted_control_seq,
-            slot,
-            target: (target == MessageTarget::NextStep).then_some(target),
-            settled_control_seq: self.record.seq(),
-            discarded_reason,
-        });
+        Arc::make_mut(&mut self.state.index)
+            .settled_messages
+            .push(SettledMessageEntry {
+                message_id: message_id.to_string(),
+                accepted_control_seq,
+                slot,
+                target: (target == MessageTarget::NextStep).then_some(target),
+                settled_control_seq: self.record.seq(),
+                discarded_reason,
+            });
         Ok(())
     }
 
@@ -1430,7 +1434,13 @@ pub(super) fn append_facts(
 
     let mut activity = rsi_agent_store_protocol::ActivityProjection::default();
     for fact in &batch.facts {
-        let meta = index_fact(transaction, &batch.session_id, &mut state.index, fact, None)?;
+        let meta = index_fact(
+            transaction,
+            &batch.session_id,
+            Arc::make_mut(&mut state.index),
+            fact,
+            None,
+        )?;
         activity.observe_fact(fact);
         if state.meta.t.is_none() {
             state.meta.t = rsi_agent_store_protocol::prompt_title(fact.body());

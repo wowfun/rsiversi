@@ -386,9 +386,11 @@ async fn slot_lookup_crosses_fact_only_pages_and_skips_older_settlements() {
     let (_root, store, id) = validation_mailbox().await;
     let mut writer = store.test_catalog().writer.lock().unwrap();
     let db = writer.connection.as_mut().unwrap();
-    let mut index = session_log::load_live_session_log_state(db, &id)
-        .unwrap()
-        .index;
+    let mut index = Arc::unwrap_or_clone(
+        session_log::load_live_session_log_state(db, &id)
+            .unwrap()
+            .index,
+    );
     let mut page = SessionIndexPage {
         settled_messages: std::mem::take(&mut index.settled_messages),
         ..Default::default()

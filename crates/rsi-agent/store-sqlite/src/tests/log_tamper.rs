@@ -39,7 +39,7 @@ pub(super) fn mutate_index(
         )
         .unwrap();
     let (tail, index_bytes) = crate::catalog_records::decode_log_blob(&blob).unwrap();
-    let mut index = decode_session_index(index_bytes).unwrap();
+    let mut index = Arc::unwrap_or_clone(decode_session_index(index_bytes).unwrap());
     f(&mut index);
     let new_blob = catalog_blob(tail.unwrap_or_default(), &index);
     connection
@@ -170,7 +170,7 @@ pub(super) fn rewrite_raw_records(
         out_bytes.len() as u64
     };
 
-    let mut index = state.index;
+    let mut index = Arc::unwrap_or_clone(state.index);
     index.tail = TailMeta::default();
     if sync_index {
         index.segments = segments;
@@ -218,12 +218,13 @@ pub(super) fn append_raw_control(
         file.write_all(&frame0).unwrap();
         state.meta.lb = frame0.len() as u64;
     }
+    let index = Arc::make_mut(&mut state.index);
     if let Some(session_log::TailFrame::Stored(tail)) = state.tail_frame.take() {
         file.seek(SeekFrom::Start(state.meta.lb)).unwrap();
         file.write_all(&tail).unwrap();
         let byte_len = u32::try_from(tail.len()).unwrap();
-        let tail_meta = std::mem::take(&mut state.index.tail);
-        state.index.segments.push(LogSegmentMeta {
+        let tail_meta = std::mem::take(&mut index.tail);
+        index.segments.push(LogSegmentMeta {
             byte_offset: state.meta.lb,
             byte_len,
             raw_len: tail_meta.raw_len,
@@ -243,14 +244,13 @@ pub(super) fn append_raw_control(
     let byte_offset = state.meta.lb;
     let byte_len = u32::try_from(compressed.len()).unwrap();
     state.meta.lb += u64::from(byte_len);
-    let next_fact_seq = state
-        .index
+    let next_fact_seq = index
         .segments
         .last()
-        .map_or(state.index.base_fact_seq + 1, |seg| {
+        .map_or(index.base_fact_seq + 1, |seg| {
             seg.first_fact_seq.saturating_add(seg.facts.len() as u64)
         });
-    state.index.segments.push(LogSegmentMeta {
+    index.segments.push(LogSegmentMeta {
         byte_offset,
         byte_len,
         raw_len: u32::try_from(raw.len()).unwrap(),
@@ -259,7 +259,7 @@ pub(super) fn append_raw_control(
         first_control_seq: seq,
         controls: vec![meta],
     });
-    let log_blob = catalog_blob(&[], &state.index);
+    let log_blob = catalog_blob(&[], index);
     let mut meta = state.meta;
     meta.cs = seq;
     let encoded_meta = meta.encode().unwrap();

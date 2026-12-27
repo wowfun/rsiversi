@@ -189,8 +189,9 @@ loading the immutable Header. Both append paths read the session head once in
 the writer transaction and check the expected sequences before decoding the
 compressed index. Fact-only appends require the Fact sequence. Atomic Agent
 appends also require the control sequence. Creation sets the initial activity
-timestamp from the Header. Row readers borrow identifiers, coordinate fields and catalog metadata within
-the SQLite row lifetime. Only returned values need owned strings. The Header
+timestamp from the Header. A single typed decoder checks the compact
+catalog metadata. Readers borrow strings while they are bound to a row
+and own the fields they retain after releasing that row. The Header
 projection checks the indexed location and path against the decoded Header
 without serializing it again. New log lines copy the admitted body bytes into the Store's existing envelope.
 A normalized input claim retains its compact acceptance reference. Recovered
@@ -220,6 +221,12 @@ index still come from the writer transaction. A mismatch, eviction, rollback
 or seal drops the old buffers. A staged replacement becomes available only
 after SQLite commits. Readers, recovery and offline verification always use
 durable bytes. No cache state is persisted.
+
+Readers share the immutable decoded index for an exact compressed blob.
+The process cache holds up to 16 entries keyed by at most 64 KiB each.
+It never keys by Session identity alone. A writer obtains exclusive
+ownership before modifying an index. A merge takes ownership only when
+the catalog actually refers to historical pages.
 
 Startup reclamation may discard idle Zstandard pools and decoded index and
 segment caches. It skips unused or busy pools and frees detached entries
