@@ -16,8 +16,9 @@ import {
 import {
   SESSION_PANEL_PINNED_KEY,
   createSessionPanel,
-  formatTokenCount,
 } from "../src/features/conversation/session-panel.ts";
+import { formatTokenCount } from "../src/features/conversation/usage-labels.ts";
+import { createUsageControls } from "../src/features/conversation/usage-controls.ts";
 import {
   assembleConversationTurns,
   compactSnippet,
@@ -815,11 +816,33 @@ test("SessionPanel: details cancel pending MCP reads across sessions and dismiss
   panel.dispose();
 });
 
-test("SessionPanel: docked vs overlay mode, environment/context/tools/fold controls, zero-write boot", async () => {
+test("Context meter follows only its session and updates independently of token totals", () => {
   setLocale("en");
   assert.equal(formatTokenCount(850), "850");
   assert.equal(formatTokenCount(12_400), "12.4K");
   assert.equal(formatTokenCount(1_500_000), "1.5M");
+  const { doc } = createFakeDoc();
+  const statistics = createUsageControls(doc, new SlotRegistry());
+  doc.body.append(statistics.dock, statistics.popup);
+  const metrics = {sessionId:"sess_1", context:{used:64_000,window:128_000}};
+  statistics.update("sess_1", metrics, "detailed");
+  const meter = statistics.dock.querySelector("[data-context-meter]");
+  assert.equal(meter.textContent, "50%");
+  const ring = meter.firstChild;
+  statistics.update("sess_1", {...metrics, tokens:{input_tokens:1,output_tokens:2}}, "detailed");
+  assert.equal(meter.firstChild, ring);
+  for (const [used, reading] of [[0,"0%"], [1,"<1%"], [127_999,">99%"], [128_000,"100%"]]) {
+    statistics.update("sess_1", {...metrics, context:{used,window:128_000}}, "compact");
+    assert.equal(meter.textContent, reading);
+    assert.equal(meter.getAttribute("aria-label"), reading + " of context used");
+  }
+  statistics.update("sess_2", metrics, "compact");
+  assert.ok(statistics.dock.querySelector("[data-composer-stat=context]").hidden);
+  statistics.dispose();
+});
+
+test("SessionPanel: docked vs overlay mode, environment/context/tools/fold controls, zero-write boot", async () => {
+  setLocale("en");
 
   const { doc } = createFakeDoc();
   const storage = createMockStorage();
@@ -839,7 +862,7 @@ test("SessionPanel: docked vs overlay mode, environment/context/tools/fold contr
       return mcpReads.length === 1 ? {total:0, ready:0, tools:0} : {total:2, ready:2, tools:7};
     },
   });
-  doc.body.append(panel.toggleButton, panel.panel, panel.contextMeterPill);
+  doc.body.append(panel.toggleButton, panel.panel);
   assert.equal(storage.writes.length, 0);
 
   const viewData = {
@@ -891,8 +914,6 @@ test("SessionPanel: docked vs overlay mode, environment/context/tools/fold contr
   assert.equal(panel.panel.querySelector('[data-mcp-summary="true"]').textContent, "No MCP servers configured");
   panel.update(viewData);
   assert.equal(panel.getLayoutMode(), "docked");
-  assert.equal(panel.contextMeterPill.hidden, false);
-  assert.match(panel.contextMeterPill.textContent, /50%/);
   assert.equal(openedCount, 1);
   assert.equal(storage.writes.length, 0);
   panel.toggleButton.click();
@@ -904,10 +925,10 @@ test("SessionPanel: docked vs overlay mode, environment/context/tools/fold contr
   assert.equal(insets.at(-1), 348);
   assert.equal(panel.panel.querySelector('[data-panel-section="context"]'), null);
   assert.equal(mcpReads.length, 1);
-  panel.contextMeterPill.click();
+  details.click();
   await Promise.resolve();
   assert.equal(mcpReads.length, 2);
-  assert.equal(panel.contextMeterPill.getAttribute('aria-expanded'), 'true');
+  assert.equal(details.getAttribute('aria-expanded'), 'true');
   assert.match(panel.panel.textContent, /SSH devbox/);
   const lastPrompt = panel.panel.querySelector('[data-panel-section="context"]');
   assert.doesNotMatch(lastPrompt.textContent, /Input|Output/);
@@ -927,20 +948,14 @@ test("SessionPanel: docked vs overlay mode, environment/context/tools/fold contr
   panel.setSandbox("read-only");
   assert.equal(mode.dataset.sessionSandbox, "read-only");
   assert.equal(panel.panel.querySelector('[data-action="session-details"]'), details);
-  const ring = panel.contextMeterPill.firstChild;
-  assert.ok(ring);
   panel.update({...viewData, telemetry:{...viewData.telemetry, tokens:{input_tokens:1, output_tokens:2}}});
-  assert.equal(panel.contextMeterPill.firstChild, ring, "token totals do not rebuild the context meter");
   assert.ok(lastPrompt.isConnected);
   assert.match(totals().textContent, /Input1Output2/);
   panel.update({...viewData, telemetry:{sessionId:"sess_1", tokens:{input_tokens:23, output_tokens:0}}});
-  assert.ok(panel.contextMeterPill.hidden);
   assert.match(totals().textContent, /Input23Output0/);
 
   for (const [used, reading] of [[0,"0%"], [1,"<1%"], [127_999,">99%"], [128_000,"100%"]]) {
     panel.update({...viewData, telemetry:{sessionId:"sess_1", context:{used,window:128_000}}});
-    assert.equal(panel.contextMeterPill.textContent, reading);
-    assert.equal(panel.contextMeterPill.getAttribute("aria-label"), reading + " of context used");
     assert.ok(panel.panel.querySelector('[data-panel-section="context"]').textContent.includes("(" + reading + ")"));
   }
 

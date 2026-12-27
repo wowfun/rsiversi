@@ -1,7 +1,7 @@
 import type {SlotAuthorityHandle, SlotOutletController, SlotRegistry} from "../../kernel/slots.ts";
 import { localeStore, t } from "../../kernel/i18n.ts";
 import { icon } from "../../primitives/icon.ts";
-import { formatTokenCount } from "../conversation/session-panel.ts";
+import { formatTokenCount } from "../conversation/usage-labels.ts";
 import type {
   LanguageModelDescriptionWire,
   ReasoningEffortProfileWire,

@@ -1384,7 +1384,7 @@ const mockMux = {
         attempts:turns, reported_attempts:turns, failed_attempts:0,
         timing:{turns, timed_attempts:turns, model_ms:1400, first_token_attempts:2, first_token_ms:400, decode_output_tokens:40, decode_ms:1000},
         tokens:{input_tokens:100*turns, output_tokens:20*turns, cache_read_tokens:80*turns, reasoning_tokens:4*turns},
-        last_context:{input_tokens:100, description:{profile:{context_window_tokens:8192}}},
+        last_context:{input_tokens:100, composition:{system:24,tools:16,messages:40}, description:{profile:{context_window_tokens:8192}}},
       }}};
     }
     if (path.endsWith("/session/agent-subtree/1/read")) {
@@ -14609,6 +14609,16 @@ async function checkUsageControls(context, origin, locale) {
     const meter = dock.locator('[data-composer-stat="context"] [data-context-meter]');
     assert.equal(await dock.getByRole("button").count(),1);
     assert(await meter.isVisible());
+    const before = await activityReads();
+    await meter.click();
+    await bounds();
+    assert.deepEqual(await popup.locator('dd:not([aria-hidden])').allTextContents(), ["100 / 8,192", "≈30", "≈20", "≈50"]);
+    assert.equal(await popup.locator('[data-context-part]').count(), 3);
+    assert.equal(await panel.getAttribute('aria-expanded'), 'false');
+    assert.deepEqual(await activityReads(), before);
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'context-mobile-'+locale+'.png')});
+    await page.keyboard.press('Escape');
+    assert(await meter.evaluate(button => button === document.activeElement));
     assert.doesNotMatch(await usage.innerText(),/240/);
     assert.match(await usage.innerText(), /80%/);
     assert.match(await activity.innerText(), /40 (?:tok\/s|Token\/秒)/);
@@ -14645,6 +14655,14 @@ async function checkUsageControls(context, origin, locale) {
     await page.setViewportSize({width:1440,height:900});
     await page.locator('[data-session-panel][data-mode=docked]').waitFor();
     await meter.click();
+    await bounds();
+    const disclosure = page.locator('[data-action=session-details]');
+    assert.equal(await disclosure.getAttribute('aria-expanded'), 'false');
+    assert.equal(await page.locator('[data-mcp-summary]').count(), 0);
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'context-meter-'+locale+'.png')});
+    await meter.click();
+    await popup.waitFor({state:'hidden'});
+    await disclosure.click();
     const contextUsage = page.locator('[data-panel-section="context"]');
     const totals = page.locator('[data-panel-section="usage"]');
     await totals.waitFor();
@@ -14652,7 +14670,7 @@ async function checkUsageControls(context, origin, locale) {
     assert.deepEqual(await totals.locator(".rsi-session-panel-val").allTextContents(), ["200","40","8","160"]);
     assert.equal(await totals.locator("h3").textContent(), locale === "en" ? "Session token usage" : "会话用量");
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'context-'+locale+'.png')});
-    await meter.click();
+    await disclosure.click();
     assert.equal(await reads(), initial, "opening panel details reuses the existing meter reading");
     await page.evaluate(() => {
       const folder = document.querySelector('[data-action=session-details]');

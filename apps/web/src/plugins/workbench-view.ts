@@ -827,7 +827,7 @@ export function mountWorkbenchApp(
     readMcpSummary: signal => controller.readMcpSummary(signal),
   });
 
-  const statistics = createUsageControls(doc, slots, sessionPanel.contextMeterPill);
+  const statistics = createUsageControls(doc, slots);
   const transcriptArea = doc.createElement("div");
   transcriptArea.className = "rsi-transcript-area";
   const userTextRenderer = createUserText();
@@ -5641,7 +5641,7 @@ export function mountWorkbenchApp(
   function setActivityExpanded(active: boolean) {
     if (standardActions.hidden === active) return;
     const restore = active && (standardActions.contains(doc.activeElement) ||
-      leftComposerActions.contains(doc.activeElement) || doc.activeElement === sessionPanel.contextMeterPill);
+      leftComposerActions.contains(doc.activeElement) || statistics.dock.contains(doc.activeElement));
     // Focus or popover callbacks can synchronously unload the active control.
     leftComposerActions.hidden = standardActions.hidden = active;
     if (!active) return;

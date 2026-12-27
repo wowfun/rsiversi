@@ -2714,8 +2714,8 @@ in place. The focused control stays mounted. An open completed Turn keeps
 its own values. Escape returns focus to the opener. Leaving Chat, switching
 Sessions, clicking outside or removing the opener dismisses the breakdown
 and releases its contents. Switching between Chat and Trajectory retains
-the Session readings and closes an open breakdown. The context meter is a
-shortcut into the Chat panel and appears only there. Detached controls cannot
+the Session readings and closes an open breakdown. The context meter
+provides its own breakdown in either view, independent of the Session panel. Detached controls cannot
 reopen it. A completed Turn can open its own token breakdown when the loaded
 history includes the Turn's start and all attempts have exact usage. The usage icon includes the Turn
 number and token total in its accessible name and tooltip. A wide action
@@ -2760,14 +2760,21 @@ A focused contribution that is removed returns focus to the panel toggle.
 The folder row
 opens compact session details with the execution target, current permission
 preset, context usage, Tools & MCP and a segmented Work details switcher. The
-context meter beneath the composer also opens these details. The disclosure
-closes with the panel or a change of session. Its state is local to the view.
+context meter beneath the composer opens a floating breakdown anchored
+to its button. Opening the meter leaves the Session panel and its subscriptions
+alone. Escape restores focus to the meter. Outside clicks, loss of the
+reading and Session changes dismiss it. Its state is local to the view.
 
 The composer meter uses the last finished request's observed input and
 context window. Both counts must be available. Use whole percentages, with
 `<1%` and `>99%` when rounding would imply an empty or full window.
 Show exact localized counts in the details and tooltip. The bar in the
-details and the ring in the composer show the same fraction. Session input,
+details and the ring in the composer show the same fraction. The floating
+meter splits this fraction among the system prompt, tools and messages
+using the [recorded byte weights](../../../crates/rsi/conversation/README.md).
+Label these token estimates separately from the provider total. When those
+weights are absent, display a single occupancy bar and the observed counts.
+Session input,
 output, cached input and reasoning totals have their own heading and remain
 available when the window is unknown. They do not describe parts of the
 current context.

@@ -250,7 +250,8 @@ session paths in the [paired visual and operation checks](../parity-bench/README
 - The opt-in `live-session-panel.mjs` scenario sends one arithmetic question
   through the composer, checks the settled answer, and reopens that same
   conversation after restarting the Host. It checks docked and narrow overlay
-  presentation, the folder and meter disclosures and the stored docking preference. Escape
+  presentation, the independent context meter with estimated composition,
+  the folder disclosure and the stored docking preference. Escape
   keeps focus on the meter outside the overlay. From inside the overlay it
   returns focus to the toggle, following the [Session panel contract](../../../apps/web/docs/presentation.md). The fixture also
   saves both views. The meter, Turn and Session token details, output speed

@@ -4,15 +4,16 @@ import type { PerformanceUsageMode } from "../../models/client-preferences.ts";
 import { cacheHitPercent, isCount, outputSpeed, type SessionMetrics, type TokenCounts } from "../../models/usage.ts";
 import { slotList } from "../../plugins/slot-list.ts";
 import { icon } from "../../primitives/icon.ts";
-import { formatTokenCount } from "./session-panel.ts";
+import { contextReading, formatGroupedCount, formatTokenCount } from "./usage-labels.ts";
 
 type Reading = [string, number | string | null | undefined];
-type Stat = "activity" | "usage";
+type Stat = "activity" | "usage" | "context";
 type Source = Stat | {turnNumber: number; tokens: TokenCounts};
 
 function headingFor(source: Source) {
   if (source === "activity") return t("stats.activity");
   if (source === "usage") return t("stats.sessionUsage");
+  if (source === "context") return t("sessionPanel.context");
   return t("stats.turnUsage", {n:source.turnNumber});
 }
 
@@ -61,7 +62,43 @@ function activityRows(snapshot: SessionMetrics): Reading[] {
   return rows;
 }
 
-export function createUsageControls(doc: Document, slots: SlotRegistry, contextMeter: HTMLButtonElement) {
+function createContextRingSvg(doc: Document, percent: number): SVGSVGElement {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = doc.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 14 14");
+  svg.setAttribute("width", "14");
+  svg.setAttribute("height", "14");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("class", "rsi-context-ring");
+
+  const radius = 5.5;
+  const circumference = 2 * Math.PI * radius;
+  const track = doc.createElementNS(ns, "circle");
+  track.setAttribute("cx", "7");
+  track.setAttribute("cy", "7");
+  track.setAttribute("r", String(radius));
+  track.setAttribute("fill", "none");
+  track.setAttribute("stroke", "currentColor");
+  track.setAttribute("stroke-opacity", "0.2");
+  track.setAttribute("stroke-width", "2");
+
+  const arc = doc.createElementNS(ns, "circle");
+  arc.setAttribute("cx", "7");
+  arc.setAttribute("cy", "7");
+  arc.setAttribute("r", String(radius));
+  arc.setAttribute("fill", "none");
+  arc.setAttribute("stroke", "currentColor");
+  arc.setAttribute("stroke-width", "2");
+  arc.setAttribute("stroke-linecap", "round");
+  arc.setAttribute("transform", "rotate(-90 7 7)");
+  const filled = (circumference * percent) / 100;
+  arc.setAttribute("stroke-dasharray", `${filled.toFixed(2)} ${circumference.toFixed(2)}`);
+
+  svg.append(track, arc);
+  return svg;
+}
+
+export function createUsageControls(doc: Document, slots: SlotRegistry) {
   const dock = doc.createElement("div");
   dock.className = "rsi-stat-dock";
   const popup = doc.createElement("section");
@@ -98,18 +135,11 @@ export function createUsageControls(doc: Document, slots: SlotRegistry, contextM
     dismiss();
   };
 
-  function formatGroupedCount(value: number): string {
-    if (!Number.isFinite(value)) return String(value);
-    const rounded = Math.trunc(value);
-    const neg = rounded < 0;
-    const digits = String(Math.abs(rounded));
-    if (digits.length <= 3) return neg ? "-" + digits : digits;
-    const grouped = digits.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
-    return neg ? "-" + grouped : grouped;
-  }
-
-  function renderReadings(details: HTMLElement, rows: Reading[]) {
+  function renderReadings(details: HTMLElement, source: Source) {
     details.replaceChildren();
+    if (source === "context") return renderContext(details, snapshot!.context!);
+    const rows = source === "activity" ? activityRows(snapshot!) :
+      tokenRows(source === "usage" ? snapshot!.tokens! : source.tokens, typeof source === "string" ? 0 : 1);
     for (const [key, value] of rows) {
       if (typeof value === "number" ? !isCount(value) : !value) continue;
       const term = doc.createElement("dt");
@@ -120,10 +150,37 @@ export function createUsageControls(doc: Document, slots: SlotRegistry, contextM
     }
   }
 
-  function rowsFor(source: Source) {
-    if (source === "activity") return activityRows(snapshot!);
-    if (source === "usage") return tokenRows(snapshot!.tokens!);
-    return tokenRows(source.tokens, 1);
+  function renderContext(details: HTMLElement, context: NonNullable<SessionMetrics["context"]>) {
+    const {percent, counts, label} = contextReading(context);
+    const total = doc.createElement("dt");
+    total.textContent = t("sessionPanel.contextAria", {percent:label});
+    const observed = doc.createElement("dd");
+    observed.textContent = counts;
+    const track = doc.createElement("dd");
+    track.className = "rsi-context-track";
+    track.setAttribute("aria-hidden", "true");
+    const fill = doc.createElement("span");
+    fill.style.width = percent + "%";
+    track.append(fill);
+    details.append(total, observed, track);
+    const mix = context.composition;
+    if (!mix) return;
+    const bytes = mix.system + mix.tools + mix.messages;
+    if (!bytes) return;
+    for (const key of ["system", "tools", "messages"] as const) {
+      if (mix[key]) {
+        const segment = doc.createElement("span");
+        segment.dataset.contextPart = key;
+        segment.style.flexGrow = String(mix[key]);
+        fill.append(segment);
+      }
+      const term = doc.createElement("dt");
+      term.dataset.contextKey = key;
+      term.textContent = t(`stats.${key}`);
+      const value = doc.createElement("dd");
+      value.textContent = "≈" + formatGroupedCount(Math.round(context.used * mix[key] / bytes));
+      details.append(term, value);
+    }
   }
 
   function updateButton(button: HTMLButtonElement, source: Source, label: string, extra = "") {
@@ -140,13 +197,13 @@ export function createUsageControls(doc: Document, slots: SlotRegistry, contextM
       button.title = description;
       button.setAttribute("aria-label", description);
     }
-    if (button === opener) renderReadings(popup.querySelector("dl")!, rowsFor(source));
+    if (button === opener) renderReadings(popup.querySelector("dl")!, source);
   }
 
   function readingButton(source: Source) {
     const button = doc.createElement("button");
     button.type = "button";
-    button.append(icon(doc, source === "activity" ? "gauge" : "tokens"), doc.createElement("span"));
+    if (source !== "context") button.append(icon(doc, source === "activity" ? "gauge" : "tokens"), doc.createElement("span"));
     button.popoverTargetElement = popup;
     button.setAttribute("aria-haspopup", "dialog");
     button.setAttribute("aria-expanded", "false");
@@ -164,7 +221,7 @@ export function createUsageControls(doc: Document, slots: SlotRegistry, contextM
       close.append(icon(doc, "close"));
       close.onclick = dismiss;
       const details = doc.createElement("dl");
-      renderReadings(details, rowsFor(source));
+      renderReadings(details, source);
       popup.replaceChildren(heading, close, details);
       popup.setAttribute("aria-label", title);
       opener = button;
@@ -180,7 +237,30 @@ export function createUsageControls(doc: Document, slots: SlotRegistry, contextM
   let locale = localeStore.getSnapshot();
   const hosts = new Map<Stat, HTMLElement>();
 
+  function showContext(host: HTMLElement) {
+    const context = snapshot?.context;
+    host.hidden = !context;
+    if (!context) return release(host);
+    let meter = host.querySelector("button");
+    if (!meter) {
+      meter = readingButton("context");
+      meter.className = "rsi-stat";
+      meter.dataset.contextMeter = "true";
+      host.append(meter);
+    }
+    const {percent, label, counts} = contextReading(context);
+    const aria = t("sessionPanel.contextAria", {percent:label});
+    const title = counts + " · " + aria;
+    if (meter.title !== title) {
+      meter.replaceChildren(createContextRingSvg(doc, percent), doc.createTextNode(label + "%"));
+      meter.setAttribute("aria-label", aria);
+      meter.title = title;
+    }
+    if (opener === meter) renderReadings(popup.querySelector("dl")!, "context");
+  }
+
   function showReading(id: Stat, host: HTMLElement) {
+    if (id === "context") return showContext(host);
     const data = snapshot;
     const compact = mode === "compact";
     let primary = "";
@@ -217,10 +297,6 @@ export function createUsageControls(doc: Document, slots: SlotRegistry, contextM
   const remove = (["activity", "usage", "context"] as const).map((id, order) => registrar.register({
     slot, id, order,
     render(host) {
-      if (id === "context") {
-        host.append(contextMeter);
-        return;
-      }
       hosts.set(id, host);
       showReading(id, host);
       return () => {

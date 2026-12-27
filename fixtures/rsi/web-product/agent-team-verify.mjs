@@ -73,6 +73,8 @@ try {
       'Team switch receives focus after opening the team pane');
   };
   await page.locator('[data-action="new-session"]').click();
+  const conversation = page.locator('.rsi-session-item.is-active');
+  await conversation.waitFor();
   await open();
   assert.equal(await toggle.isChecked(),false);
   await toggle.press('Space');
@@ -84,8 +86,6 @@ try {
     : 'Review the shared task board.';
   await page.locator('textarea[name="prompt"]').fill(prompt);
   await page.locator('[data-action="send-prompt"]').click();
-  const conversation = page.locator('.rsi-session-item.is-active');
-  await conversation.waitFor();
   const sessionId = await conversation.getAttribute('data-session-id');
   assert(sessionId);
   await waitUntil(() => isSessionSettled(page,sessionId),'team task creation',live ? 180_000 : 30_000);
@@ -99,13 +99,13 @@ try {
   if (live) assert.equal(service.provider.requests.length,0);
   await section.getByText(subject,{exact:true}).waitFor();
   const rows = section.locator('li');
-  assert.equal(await rows.count(),live ? 1 : 5);
+  assert.equal(await rows.count(),live ? 1 : 4);
   if (!live) {
     assert.equal(await rows.first().getAttribute('data-status'),'in_progress');
     await section.getByRole('button',{name:'Show all 11'}).click();
     assert.equal(await rows.count(),11);
     assert.equal(await rows.last().getAttribute('data-status'),'completed');
-    const show = page.locator('[data-context-meter]');
+    const show = panel.locator('[data-action=session-details]');
     await show.click();
     await show.click();
     assert.equal(await rows.count(),11);
@@ -117,6 +117,8 @@ try {
   const description = 'Report the observed result.';
   assert.equal(await detail.count(), 0);
   await panel.locator('[data-action="session-details"]').focus();
+  await page.keyboard.press('Tab');
+  assert.ok(await panel.locator('[data-action=edit-workspace]').evaluate(el => el === document.activeElement));
   await page.keyboard.press('Tab');
   assert(await first.evaluate(el => el === document.activeElement && el.matches(':focus-visible')));
   await page.keyboard.press('Enter');
@@ -172,13 +174,13 @@ try {
   await toggle.press('Space');
   await waitUntil(() => toggle.isChecked(),'enabled again');
   await page.keyboard.press('Escape');
-  await page.locator('[data-context-meter]').click();
+  await page.locator('[data-action=toggle-session-panel]').click();
   await section.getByText(subject,{exact:true}).waitFor();
   await capture('restored-mobile',panel);
   const touch = live ? first : section.getByRole('button',{name:/Review keyboard navigation.*Blocked/});
   const targetHeights = await rows.locator(':scope > button').evaluateAll(nodes =>
     nodes.map(node => node.getBoundingClientRect().height));
-  assert.equal(targetHeights.length, live ? 1 : 5);
+  assert.equal(targetHeights.length, live ? 1 : 4);
   assert(targetHeights.every(height => height >= 44), 'All task rows need touch targets');
   metrics.minimumTaskHeight = Math.min(...targetHeights);
   await touch.tap();

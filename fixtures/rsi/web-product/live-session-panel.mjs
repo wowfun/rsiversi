@@ -126,6 +126,22 @@ try {
   assert.equal(await details.getAttribute('aria-expanded'), 'false');
   const meter = page.getByRole('button', {name: `${reading}% of context used`, exact:true});
   await meter.click();
+  const popup = page.locator('.rsi-stat-popup:popover-open');
+  await popup.waitFor();
+  const {system, tools, messages} = summary.last_context.composition;
+  const weights = [system, tools, messages];
+  const totalBytes = system + tools + messages;
+  assert.ok(totalBytes > 0);
+  assert.deepEqual(await popup.locator('dd:not([aria-hidden])').allTextContents(), [counts,
+    ...weights.map(bytes => '≈' + Math.round(used * bytes / totalBytes).toLocaleString('en'))]);
+  assert.equal(await details.getAttribute('aria-expanded'), 'false');
+  await page.screenshot({path:join(report,'context.png')});
+  const focused = control => control.evaluate(el => el === document.activeElement);
+  await page.keyboard.press('Escape');
+  await popup.waitFor({state:'hidden'});
+  assert.ok(await focused(meter));
+  assert.ok(await overlay.isVisible());
+  await details.click();
   await overlay.locator(`[data-context-percent="${reading}"]`).waitFor();
   assert.equal(await details.getAttribute('aria-expanded'), 'true');
   const bounds = await overlay.boundingBox();
@@ -137,8 +153,7 @@ try {
   }), 'send control is covered');
   await page.screenshot({ path: join(report, 'overlay.png') });
   phase = 'Escape from the context meter';
-  const focused = control => control.evaluate(el => el === document.activeElement);
-  assert(await focused(meter), 'the context meter must keep focus after opening details');
+  await meter.focus();
   await page.keyboard.press('Escape');
   await panel.waitFor({ state: 'hidden' });
   assert(await focused(meter), 'dismissal must preserve focus outside the panel');
@@ -170,7 +185,7 @@ try {
   assert.equal(service.provider.requests.length, 0);
   await writeFile(join(report, 'result.json'), JSON.stringify({
     passed: true, model, platform: process.platform, browser: browser.version(), answer: '323',
-    keyboard_disclosure: true, overlay_meter_disclosure: true, context_percent: percent, context_reading: reading + '%', cached_input_reported: cacheRead > 0, mcp_status_published: true, configured_mcp_servers: mcpServers,
+    keyboard_disclosure: true, independent_meter: true, context_weights: weights, context_percent: percent, context_reading: reading + '%', cached_input_reported: cacheRead > 0, mcp_status_published: true, configured_mcp_servers: mcpServers,
     reopened_same_session: true, reopened_composer_meter: true, deterministic_provider_calls: service.provider.requests.length,
     exact_usage_before_and_after_restart: true, total_tokens: total, attempts: summary.attempts,
     speed_checked: timing.decode_ms > 0, cache_hit_checked: tokens.cache_read_tokens != null && tokens.input_tokens > 0,

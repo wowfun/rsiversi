@@ -1,3 +1,4 @@
+import { contextReading, formatGroupedCount } from "./usage-labels.ts";
 import type { SessionMetrics } from "../../models/usage.ts";
 import type { TeamSummary, SessionPanelDetails, McpSummary, Subagent } from "../../models/session-observations.ts";
 import { foldPanelGroups } from "./panel-activity.ts";
@@ -37,72 +38,8 @@ export interface SessionPanelViewData {
   details?: SessionPanelDetails;
 }
 
-export function formatTokenCount(value: number): string {
-  if (!Number.isFinite(value) || value < 0) return "0";
-  const rounded = Math.round(value);
-  if (rounded < 1_000) return String(rounded);
-  if (rounded < 100_000) return `${(rounded / 1_000).toFixed(1).replace(/\.0$/, "")}K`;
-  if (rounded < 1_000_000) return `${Math.round(rounded / 1_000)}K`;
-  if (rounded < 100_000_000) return `${(rounded / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
-  return `${Math.round(rounded / 1_000_000)}M`;
-}
-
-function formatGroupedCount(value: number): string {
-  if (!Number.isFinite(value)) return String(value);
-  const rounded = Math.trunc(value);
-  const neg = rounded < 0;
-  const digits = String(Math.abs(rounded));
-  if (digits.length <= 3) return neg ? "-" + digits : digits;
-  const grouped = digits.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
-  return neg ? "-" + grouped : grouped;
-}
-
-function contextReading({used, window}: NonNullable<SessionMetrics["context"]>, _locale: string) {
-  const percent = Math.min(100, used / window * 100);
-  const rounded = Math.round(percent);
-  const label = rounded === 0 && used > 0 ? "<1" : rounded === 100 && used < window ? ">99" : String(rounded);
-  const counts = formatGroupedCount(used) + " / " + formatGroupedCount(window);
-  return {percent, label, counts};
-}
-
 function hasDockRoom(stageWidth: number, readingWidth: number): boolean {
   return stageWidth >= readingWidth + SESSION_PANEL_DOCK_RESERVE + SESSION_PANEL_START_CLEARANCE;
-}
-
-function createContextRingSvg(doc: Document, percent: number): SVGSVGElement {
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = doc.createElementNS(ns, "svg");
-  svg.setAttribute("viewBox", "0 0 14 14");
-  svg.setAttribute("width", "14");
-  svg.setAttribute("height", "14");
-  svg.setAttribute("aria-hidden", "true");
-  svg.setAttribute("class", "rsi-context-ring");
-
-  const radius = 5.5;
-  const circumference = 2 * Math.PI * radius;
-  const track = doc.createElementNS(ns, "circle");
-  track.setAttribute("cx", "7");
-  track.setAttribute("cy", "7");
-  track.setAttribute("r", String(radius));
-  track.setAttribute("fill", "none");
-  track.setAttribute("stroke", "currentColor");
-  track.setAttribute("stroke-opacity", "0.2");
-  track.setAttribute("stroke-width", "2");
-
-  const arc = doc.createElementNS(ns, "circle");
-  arc.setAttribute("cx", "7");
-  arc.setAttribute("cy", "7");
-  arc.setAttribute("r", String(radius));
-  arc.setAttribute("fill", "none");
-  arc.setAttribute("stroke", "currentColor");
-  arc.setAttribute("stroke-width", "2");
-  arc.setAttribute("stroke-linecap", "round");
-  arc.setAttribute("transform", "rotate(-90 7 7)");
-  const filled = (circumference * percent) / 100;
-  arc.setAttribute("stroke-dasharray", `${filled.toFixed(2)} ${circumference.toFixed(2)}`);
-
-  svg.append(track, arc);
-  return svg;
 }
 
 function defaultStorage(): SessionPanelStorage | null {
@@ -116,7 +53,6 @@ function defaultStorage(): SessionPanelStorage | null {
 export interface SessionPanelController {
   readonly toggleButton: HTMLButtonElement;
   readonly panel: HTMLElement;
-  readonly contextMeterPill: HTMLButtonElement;
   dismissOverlay(): void;
   refreshTools(): void;
   getLayoutMode(): "closed" | "docked" | "overlay";
@@ -172,7 +108,6 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   let layoutMode: "closed" | "docked" | "overlay" = "closed";
   let fits = false;
   const foldButtons: HTMLButtonElement[] = [];
-  let occupancy: ReturnType<typeof contextReading> | undefined;
   let locale = localeStore.getSnapshot();
   let lastData: SessionPanelViewData = {
     sessionId: null,
@@ -245,12 +180,6 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     activity?.element.remove();
     activity = undefined;
   };
-  const contextMeterPill = doc.createElement("button");
-  contextMeterPill.type = "button";
-  contextMeterPill.className = "rsi-context-meter-pill";
-  contextMeterPill.dataset.contextMeter = "true";
-  contextMeterPill.hidden = true;
-  contextMeterPill.setAttribute("aria-expanded", "false");
 
   const focusOnRemoval = () => toggleButton.focus({preventScroll:true});
   function sectionHeading(section: HTMLElement, id: string, visible = true) {
@@ -411,7 +340,6 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     mcpRead = undefined;
     mcp = undefined;
     folder.setAttribute("aria-expanded", "false");
-    contextMeterPill.setAttribute("aria-expanded", "false");
     details.hidden = true;
     details.replaceChildren();
     info.replaceChildren();
@@ -421,12 +349,10 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
 
   function toggleDetails() {
     if (!details.hidden) return closeDetails();
-    if (layoutMode === "closed") setOpen(true);
     if (!hasNativeBody()) return;
     details.hidden = false;
     options.onDetailsOpen?.();
     folder.setAttribute("aria-expanded", "true");
-    contextMeterPill.setAttribute("aria-expanded", "true");
     renderDetails();
     renderFoldControls();
     void refreshTools();
@@ -444,11 +370,6 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     slots.contributionsFor("conversation.session.panel.activity.item.actions").length > 0 ||
     slots.contributionsFor("conversation.session.panel.activity.item.details").length > 0 ||
     slots.contributionsFor("conversation.session.panel.activity.item.content").length > 0;
-
-  function syncMeter() {
-    contextMeterPill.hidden = lastData.sessionId === null || lastData.viewMode !== "chat" || !occupancy ||
-      (layoutMode !== "closed" && !hasNativeBody());
-  }
 
   function releaseBody() {
     closeDetails();
@@ -475,7 +396,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   }
 
   const aside = options.panelSlots?.["conversation.chat.aside"]?.mountOutlet(panel, {
-    visible:false, mountFallback:mountBody, focusOnRemoval, onSelection:syncMeter,
+    visible:false, mountFallback:mountBody, focusOnRemoval,
   });
 
   function applyLayout(previousSession = lastData.sessionId, overlay = layoutMode === "overlay") {
@@ -546,22 +467,6 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     }
     if (!hasNativeBody()) updateIndicators();
     return true;
-  }
-
-  function updateMeter() {
-    const context = lastData.telemetry?.context;
-    occupancy = context && contextReading(context, locale);
-    if (!occupancy) {
-      contextMeterPill.replaceChildren();
-      contextMeterPill.removeAttribute("aria-label");
-      contextMeterPill.removeAttribute("title");
-      return;
-    }
-    const {percent, label, counts} = occupancy;
-    const aria = t("sessionPanel.contextAria", {percent: label});
-    contextMeterPill.replaceChildren(createContextRingSvg(doc, percent), doc.createTextNode(label + "%"));
-    contextMeterPill.setAttribute("aria-label", aria);
-    contextMeterPill.title = counts + " · " + aria;
   }
 
   function renderUsage() {
@@ -718,7 +623,9 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     ctxTitle.textContent = t("sessionPanel.context");
     ctxSection.append(ctxTitle);
 
-    if (occupancy) {
+    const context = lastData.telemetry?.context;
+    if (context) {
+      const occupancy = contextReading(context);
       const meterRow = doc.createElement("div");
       meterRow.className = "rsi-context-meter-summary";
       meterRow.dataset.contextPercent = occupancy.label;
@@ -814,7 +721,6 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
 
   const toggle = () => setOpen(layoutMode === "closed");
   toggleButton.addEventListener("click", toggle);
-  contextMeterPill.addEventListener("click", toggleDetails);
 
   function dismissOverlay() {
     if (layoutMode === "overlay") setOpen(false);
@@ -822,15 +728,14 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
 
   function onPointerDown(event: PointerEvent) {
     const target = event.target as Element;
-    if (panel.contains(target) || toggleButton.contains(target) || contextMeterPill.contains(target) ||
-        target.closest?.('[role="menu"], :popover-open, dialog[open]')) return;
+    if (panel.contains(target) || toggleButton.contains(target) ||
+        target.closest?.('[data-context-meter], [role="menu"], :popover-open, dialog[open]')) return;
     setOpen(false);
   }
 
   return {
     toggleButton,
     panel,
-    contextMeterPill,
     dismissOverlay,
     refreshTools,
     getLayoutMode: () => layoutMode,
@@ -880,10 +785,8 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       const meterChanged = changedLocale ||
         previous.telemetry?.context?.used !== data.telemetry?.context?.used ||
         previous.telemetry?.context?.window !== data.telemetry?.context?.window;
-      if (meterChanged) updateMeter();
       const viewChanged = changedLocale || previous.sessionId !== data.sessionId || previous.viewMode !== data.viewMode;
       const remounted = viewChanged && applyLayout(previous.sessionId);
-      if (viewChanged || meterChanged) syncMeter();
       const environmentChanged = previous.location?.kind !== data.location?.kind ||
         (previous.location?.kind === "ssh" && data.location?.kind === "ssh" && previous.location.target !== data.location.target);
       if (!details.hidden) {
@@ -908,7 +811,6 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       heading.actions?.dispose();
       panel.remove();
       toggleButton.remove();
-      contextMeterPill.remove();
     },
   };
 }
