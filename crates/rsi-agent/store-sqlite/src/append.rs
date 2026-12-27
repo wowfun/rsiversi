@@ -404,7 +404,7 @@ pub(super) fn apply_atomic_sqlite_append(
                 settled_seq = Some(record.seq());
             }
             body if let Some(paused) = body.inbox_suspension() => {
-                inbox_paused_update = Some(paused)
+                inbox_paused_update = Some(paused);
             }
             _ => {}
         }
@@ -560,7 +560,6 @@ impl ControlIndexer<'_, '_, '_> {
                 body.queue_operation_id().expect("matched queue receipt"),
                 self.record.seq(),
             ),
-            AgentControlRecordBody::ActivationSettled { .. } => self.project_activation(),
             AgentControlRecordBody::DomainStateCommitted { commit } => super::domain::insert(
                 self.transaction,
                 self.session_id,
@@ -610,6 +609,7 @@ impl ControlIndexer<'_, '_, '_> {
                 self.project_activation()
             }
             AgentControlRecordBody::ActivationStarted { .. }
+            | AgentControlRecordBody::ActivationSettled { .. }
             | AgentControlRecordBody::ActivationWaitingForDescendants { .. }
             | AgentControlRecordBody::WaitParked { .. }
             | AgentControlRecordBody::WaitResumed { .. } => self.project_activation(),
