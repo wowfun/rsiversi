@@ -222,7 +222,7 @@ test("i18n dictionaries keep identical en and zh-CN key sets and resolve every l
 test("focus modality suppresses pointer input outlines while preserving keyboard focus rings and defined CSS tokens", () => {
   const css = readFileSync(resolve(import.meta.dirname, "../src/workbench.css"), "utf8");
   assert.match(css, /html\[data-input-modality="pointer"\]\s*:is\(\s*textarea,/);
-  assert.match(css, /html\[data-input-modality="keyboard"\]\s*:is\(\s*textarea:not\(\.rsi-composer-input, \.rsi-child-composer textarea\),/);
+  assert.match(css, /html\[data-input-modality="keyboard"\]\s*:is\(\s*textarea:not\(\.rsi-child-composer textarea, \.rsi-term-ime\),/);
   assert.match(css, /\.rsi-composer-input:is\(:focus,\s*:focus-visible\)\s*\{\s*outline:\s*none;\s*\}/);
   assert.match(css, /\.rsi-child-composer textarea:is\(:focus,\s*:focus-visible\)\s*\{\s*outline:\s*none;\s*\}/);
   // Undefined custom properties that caused broken styles must never reappear.

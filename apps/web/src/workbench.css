@@ -249,7 +249,7 @@ html[data-input-modality="pointer"] :is(
   outline: none;
 }
 html[data-input-modality="keyboard"] :is(
-  textarea:not(.rsi-composer-input, .rsi-child-composer textarea, .rsi-term-ime),
+  textarea:not(.rsi-child-composer textarea, .rsi-term-ime),
   input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"], [type="button"], [type="submit"], [type="reset"])
 ):focus-visible {
   outline: var(--rsi-focus-ring-width) solid var(--rsi-focus-ring);
@@ -13245,7 +13245,7 @@ button.rsi-history-notice { cursor: pointer; }
 .rsi-mcp-candidate small { display: block; color: var(--rsi-text-muted); margin: 4px 0; }
 .rsi-mcp-form { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); }
 .rsi-mcp-server { width: 100%; justify-content: space-between; text-align: start; overflow-wrap: anywhere; }
-.rsi-mcp-status { margin-block: 6px; color: var(--rsi-text-secondary); }
+.rsi-mcp-status { margin-block: 6px; color: var(--rsi-text-muted); }
 .rsi-mcp-status:empty { display: none; }
 .rsi-mcp-tools { min-width: 0; margin: 0; padding: 0; border: 0; overflow-wrap: anywhere; }
 .rsi-mcp-tools legend { padding: 0; font-weight: 600; }
