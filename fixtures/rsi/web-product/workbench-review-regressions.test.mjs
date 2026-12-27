@@ -2201,6 +2201,14 @@ Object.assign(window.__E2E__, {
       const language = touchPage.locator('#rsi-setting-lang');
       await language.waitFor();
       await touchTargets(language, 1);
+      assert(await language.evaluate(select => {
+        const hit = select.getBoundingClientRect();
+        const surface = select.parentElement.getBoundingClientRect();
+        const arrow = select.nextElementSibling.getBoundingClientRect();
+        return surface.height === 36 && surface.left === hit.left && surface.right === hit.right &&
+          surface.top - hit.top === 4 && hit.bottom - surface.bottom === 4 &&
+          arrow.left > surface.left && arrow.right < surface.right;
+      }), 'the painted language control includes its arrow and has a larger touch target');
       const timing = touchPage.locator('#rsi-setting-display-collapse_timing');
       await timing.scrollIntoViewIfNeeded();
       assert(await timing.evaluate(el => {
@@ -2223,7 +2231,7 @@ Object.assign(window.__E2E__, {
           const family = dialog.querySelector('#rsi-setting-textFontFamily');
           const surface = getComputedStyle(dialog).backgroundColor;
           return [
-            [getComputedStyle(select.nextElementSibling).color, getComputedStyle(select).backgroundColor, 3],
+            [getComputedStyle(select.nextElementSibling).color, getComputedStyle(select.parentElement).backgroundColor, 3],
             [getComputedStyle(family, '::placeholder').color, getComputedStyle(family).backgroundColor, 4.5],
             ...['fontSize', 'codeFontSize', 'terminalFontSize'].map(key =>
               [getComputedStyle(dialog.querySelector('#rsi-setting-' + key + '-help')).color, surface, 4.5]),
@@ -2233,6 +2241,7 @@ Object.assign(window.__E2E__, {
       }
       const size = touchPage.locator('#rsi-setting-fontSize');
       assert(await size.evaluate(el => parseFloat(getComputedStyle(el).fontSize) >= 16));
+      assert.equal((await size.locator("..").boundingBox()).height, 36);
       const steps = size.locator("..").locator("button");
       await touchTargets(steps, 2);
       assert.deepEqual(await steps.evaluateAll(items => items.map(el => el.getAttribute("aria-label"))),

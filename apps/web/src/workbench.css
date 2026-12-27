@@ -7261,26 +7261,33 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary {
   color: var(--rsi-text-muted);
   pointer-events: none;
 }
+.rsi-preferences .rsi-select-wrap {
+  border-radius: var(--rsi-radius-md);
+  background: var(--rsi-settings-fill);
+}
 .rsi-preferences .rsi-select {
   appearance: none;
   height: 36px;
   min-height: 36px;
   padding: 0 30px 0 16px;
   border: 0;
-  border-radius: var(--rsi-radius-md);
-  background-color: var(--rsi-settings-fill);
+  border-radius: inherit;
+  background: transparent;
   line-height: 22px;
   color: var(--rsi-text);
 }
 .rsi-preferences .rsi-field:has(.rsi-field-text) .rsi-select { padding-right: 38px; }
 #rsi-setting-lang { field-sizing: content; padding-inline: 14px 40px; }
+#rsi-setting-lang + .rsi-icon { right: 14px; width: 14px; height: 14px; color: var(--rsi-text); }
 .rsi-preferences fieldset { min-width: 0; border: 0; margin: 16px 0; padding: 0; }
 .rsi-preferences legend { padding: 0 0 9px; }
-.rsi-font-row { display: flex; align-items: center; gap: 6px; padding: 17px 0 16px; border-top: 0.5px solid var(--rsi-border-l2); }
+.rsi-font-row { display: flex; align-items: center; gap: 6px; padding-block: 16px; line-height: 22px; border-top: 0.5px solid var(--rsi-border-l2); }
 .rsi-font-row > div { flex: 1; min-width: 0; padding-inline-end: 16px; }
 :is(.rsi-font-row, .rsi-font-family-row) small { display: block; margin-top: 4px; font-size: 12px; line-height: 18px; color: var(--rsi-text-muted); }
 .rsi-font-stepper {
   display: inline-flex;
+  align-items: center;
+  height: 36px;
   flex: none;
   background: var(--rsi-settings-fill);
   border-radius: var(--rsi-radius-md);
@@ -7419,11 +7426,7 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary {
     margin-block-end: -4px;
   }
   .rsi-preferences .rsi-field:not(:has(.rsi-field-text)) { min-height: 69px; padding-block: 12px; }
-  .rsi-preferences .rsi-select {
-    border-block: 4px solid transparent;
-    background-clip: padding-box;
-    margin-block: -4px;
-  }
+  .rsi-preferences .rsi-select { margin-block: -4px; }
 }
 @media (max-width: 767px) {
   .rsi-font-row > div { padding-inline-end: 4px; }
@@ -7431,7 +7434,6 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary {
   .rsi-preferences > :first-child .rsi-select { font-size: 14px; }
   .rsi-preferences .rsi-field:has(.rsi-field-text) .rsi-select { padding: 0 26px 0 10px; }
   .rsi-preferences .rsi-select-wrap > .rsi-icon { right: 8px; }
-  .rsi-preferences > :first-child .rsi-select-wrap > .rsi-icon { right: 10px; width: 14px; height: 14px; }
 }
 @media (pointer: coarse) {
   #rsi-setting-display-collapse_timing,

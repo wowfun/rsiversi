@@ -52,7 +52,7 @@
         },
         {
           "name": "language",
-          "native": "#rsi-setting-lang + button, #rsi-setting-lang:visible, #rsi-setting-lang ~ button",
+          "native": ".rsi-select-wrap:has(> #rsi-setting-lang:visible)",
           "reference": "button[aria-haspopup=menu]:text-matches(\"^(中文|简体中文|English)$\")"
         }
       ],

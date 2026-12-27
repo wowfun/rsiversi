@@ -133,7 +133,7 @@ delegation and one child prompt.
 
 The `--shell-visual schedule` capture opens the reminder workspace through the
 sidebar and waits for its search field and settled catalog content in each
-product. The full 16-view matrix includes this surface.
+product. The full 24-view matrix includes this surface.
 
 The same matrix covers `models-settings`, `plugins`, `discover`, `connectors`,
 `settings-agent-loop`, `settings-subagent`, `settings-shell`, `settings-web-search`
@@ -322,7 +322,10 @@ bounds so a covered logo cannot mask differences in the controls.
 
 Use `--shell-visual settings` to open Settings from the sidebar, including
 from the drawer on phones. It compares the initially selected section and
-its surrounding dialog across the same matrix. Dialog components in these
+its surrounding dialog across the same matrix. Compare the entire painted
+language selector including its arrow. Coarse-pointer targets extend beyond
+the visible control and are checked separately in Web interaction tests.
+Dialog components in these
 captures must be the actual foreground surface. The underlying drawer also
 has a dialog role and must never stand in for Settings, Shortcuts or a
 preset source. Models waits for both the provider and auxiliary controls.

@@ -2723,7 +2723,8 @@ work details, collapse timing, folded replies, and performance/usage detail),
 and Interaction and shortcuts (composer submission keys and device shortcuts).
 In both built-in themes, font size descriptions and font field hints have at
 least 4.5 to 1 contrast against their backgrounds. Select arrows have at
-least 3 to 1 contrast against the control.
+least 3 to 1 contrast against the control. The language selector and font
+size stepper have a 36px surface with 44px hit areas on touch screens.
 Default permission edits the versioned `rsi.agent.permission_default`
 setting for future Sessions. A Full access confirmation explicitly names
 that scope. Full access for either scope and Auto-Review for the current
