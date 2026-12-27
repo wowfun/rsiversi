@@ -39,6 +39,102 @@ impl rsi_agent_composition_protocol::BeforeStepContributor for ToolSubset {
 }
 
 #[tokio::test]
+async fn a_step_filter_or_delegated_role_cannot_make_sdk_bindings_direct_model_tools() {
+    use rsi_agent_session_protocol::{DelegationPolicy, DelegationRole};
+    use rsi_tools_protocol::ToolProgramRole;
+
+    for (ptc, delegated) in [(false, false), (true, false), (true, true)] {
+        let stack = BaseStack::activate().await;
+        let mut header = header_for_session("filtered-ptc");
+        let callbacks = if delegated {
+            let role = DelegationRole {
+                name: "echo-only".into(),
+                persona: None,
+                allow: Some(["echo".into()].into()),
+                deny: std::collections::BTreeSet::new(),
+            };
+            let policy = DelegationPolicy::freeze(
+                Some(&role),
+                ["echo".into(), "run_code".into()].into(),
+                None,
+            )
+            .unwrap();
+            header = header.with_delegation_policy(Some(policy)).unwrap();
+            None
+        } else {
+            Some(
+                install(
+                    &stack,
+                    vec![ContributionRegistration::new(
+                        ContributionId::new("fixture.only-echo").unwrap(),
+                        0,
+                        ContributionKind::BeforeStep(Arc::new(ToolSubset {
+                            names: Some(vec!["echo".into()]),
+                            sampled: AtomicUsize::new(0),
+                        })),
+                    )],
+                )
+                .await,
+            )
+        };
+        let calls = Arc::new(AtomicUsize::new(0));
+        let register = |name, role| {
+            stack
+                .tool_registrar
+                .register(ToolRegistration {
+                    definition: ToolDefinition::new(name, "test", json!({"type":"object"}))
+                        .unwrap()
+                        .with_scheduling(ToolScheduling::Exclusive)
+                        .with_program_role(role),
+                    output: None,
+                    executor: Arc::new(EchoTool {
+                        store: stack.store.clone(),
+                        calls: calls.clone(),
+                    }),
+                    run_policy: rsi_tools_protocol::ToolRunPolicy::execution(Duration::from_secs(
+                        1,
+                    )),
+                })
+                .unwrap()
+        };
+        let callable = register("echo", ToolProgramRole::Callable);
+        let coordinator = ptc.then(|| register("run_code", ToolProgramRole::Coordinator));
+        let provider = language_fixture(
+            &stack,
+            vec![
+                StartOutcome::Stream(tool_script()),
+                StartOutcome::Stream(answer_script()),
+            ],
+        );
+        let language = stack
+            .activate_language("filtered-ptc", provider.clone())
+            .await;
+        let executor = stack.activate_executor("filtered-ptc-executor").await;
+        let (_, outcome) = stack
+            .submit_and_wait_with_header("execute", None, header)
+            .await;
+        let exposed = provider.requests.lock().unwrap()[0].tools().len();
+        assert_eq!(
+            (exposed, calls.load(Ordering::Acquire)),
+            if ptc { (0, 0) } else { (1, 1) }
+        );
+        if ptc {
+            assert!(
+                matches!(&outcome, TurnOutcome::Failed { code, .. } if code == "UNKNOWN_TOOL"),
+                "{outcome:?}"
+            );
+        } else {
+            assert_eq!(outcome, TurnOutcome::Completed);
+        }
+        drop((callable, coordinator));
+        if let Some(callbacks) = callbacks {
+            assert!(callbacks.dispose().await.is_clean());
+        }
+        stack.dispose(language, executor).await;
+    }
+}
+
+#[tokio::test]
 async fn before_step_subset_is_durable_and_excludes_provider_hallucinated_tools() {
     for (names, valid) in [
         (vec![], true),

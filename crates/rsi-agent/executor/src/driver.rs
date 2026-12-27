@@ -583,11 +583,7 @@ impl Driver {
             let tools = composition.tools();
             let mut scheduled = VecDeque::with_capacity(calls.len());
             let total_calls = calls.len();
-            let sdk_only = tools.program_role("run_code")
-                == Some(rsi_tools_protocol::ToolProgramRole::Coordinator)
-                && selected_tools
-                    .as_ref()
-                    .is_none_or(|names| names.iter().any(|name| name == "run_code"));
+            let sdk_only = composition.uses_sdk_bindings();
             for (index, call) in calls.enumerate() {
                 if sdk_only
                     && tools.program_role(&call.name)

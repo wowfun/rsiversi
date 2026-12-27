@@ -32,23 +32,15 @@ pub(super) fn admitted_options(
     ),
     rsi_agent_session_protocol::TurnOutcome,
 > {
-    let mut definitions = Vec::new();
-    if selected_tools.is_none_or(|names| !names.is_empty()) {
+    let mut definitions = if selected_tools.is_some_and(<[String]>::is_empty) {
+        Vec::new()
+    } else {
         composition
             .validate_tool_catalog()
             .map_err(|error| failure_outcome("context.capacity", error.to_string()))?;
-        composition.tools().visit_definitions(&mut |definition| {
-            if selected_tools.is_none_or(|names| {
-                names
-                    .binary_search_by(|name| name.as_str().cmp(definition.name()))
-                    .is_ok()
-            }) {
-                definitions.push(definition.clone());
-            }
-        });
-    }
-    super::program::present_catalog(&mut definitions)
-        .map_err(|error| failure_outcome("context.capacity", error.to_string()))?;
+        super::program::model_catalog(composition, selected_tools)
+            .map_err(|error| failure_outcome("context.capacity", error.to_string()))?
+    };
     let mut settings = rsi_ai_protocol::LanguageSettings::default()
         .with_optional_reasoning_effort(model.reasoning_effort.clone());
     if let Some(cap) = output_cap {

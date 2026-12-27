@@ -552,7 +552,11 @@ response, already consumed batch or repeated marker cannot reopen model work.
 Foreground program dispatch uses the claim's exact sealed Tool catalog. Only
 Local Callable definitions are eligible. In PTC the model sees their SDK names
 and argument schemas on the coordinator. Calling a binding directly returns
-`UNKNOWN_TOOL`. Recursive coordinators, human interaction and Portable tools are
+`UNKNOWN_TOOL`. Delegation, application reservations and Step filters can
+remove the coordinator or individual bindings. Removing the coordinator
+hides the bindings from that request.
+Catalogs without a coordinator continue to expose eligible native Tools
+directly. Recursive coordinators, human interaction and Portable tools are
 unavailable. A coordinator's explicit one-shot sandbox increase is prepared
 under the requested mode and requires approval of that exact plan. Nested
 calls still use the Turn policy. Each internal call runs

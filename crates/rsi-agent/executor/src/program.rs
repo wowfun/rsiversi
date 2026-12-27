@@ -18,45 +18,53 @@ pub(super) fn coordinator_sandbox(current: SandboxMode, arguments: &Value) -> Sa
     }
 }
 
-/// The model and the worker share one sealed selection.
-/// Model-visible schemas for SDK-only tools live under `run_code`.
-pub(super) fn present_catalog(
-    definitions: &mut Vec<ToolDefinition>,
-) -> rsi_tools_protocol::Result<()> {
-    let Some(coordinator) = definitions.iter().find(|definition| {
-        definition.name() == "run_code" && definition.program_role() == ToolProgramRole::Coordinator
-    }) else {
-        return Ok(());
-    };
+fn selected(names: Option<&[String]>, name: &str) -> bool {
+    names.is_none_or(|names| {
+        names
+            .binary_search_by(|item| item.as_str().cmp(name))
+            .is_ok()
+    })
+}
+
+/// A Step may remove the coordinator without changing the registry's binding roles.
+pub(super) fn model_catalog(
+    composition: &AgentCompositionPin,
+    names: Option<&[String]>,
+) -> rsi_tools_protocol::Result<Vec<ToolDefinition>> {
+    let tools = composition.tools();
+    let sdk_only = composition.uses_sdk_bindings();
+    let include_bindings = sdk_only
+        && selected(names, "run_code")
+        && tools.program_role("run_code") == Some(ToolProgramRole::Coordinator);
+    let mut visible = Vec::new();
     let mut bindings = serde_json::Map::new();
-    for definition in definitions
-        .iter()
-        .filter(|definition| program_eligible(definition))
-    {
-        let mut arguments = definition.input_schema().clone();
-        if let Some(fields) = arguments.as_object_mut() {
-            fields.insert("description".into(), Value::from(definition.description()));
+    tools.visit_definitions(&mut |definition| {
+        if !selected(names, definition.name()) {
+            return;
         }
-        bindings.insert(definition.name().to_owned(), arguments);
-    }
-    if bindings.is_empty() {
-        return Ok(());
-    }
-    let mut schema = coordinator.input_schema().clone();
-    schema["$defs"] = Value::Object(bindings);
-    let description = format!(
-        "{} Use each $defs entry as the argument schema for await tools.<name>(args). These bindings are available only in this program.",
-        coordinator.description()
-    );
-    let visible = ToolDefinition::new("run_code", description, schema)?
-        .with_program_role(ToolProgramRole::Coordinator);
-    definitions.retain_mut(|definition| {
-        if definition.name() == "run_code" {
-            *definition = visible.clone();
+        if !sdk_only || !program_eligible(definition) {
+            visible.push(definition.clone());
+        } else if include_bindings {
+            let mut arguments = definition.input_schema().clone();
+            if let Some(fields) = arguments.as_object_mut() {
+                fields.insert("description".into(), Value::from(definition.description()));
+            }
+            bindings.insert(definition.name().to_owned(), arguments);
         }
-        !program_eligible(definition)
     });
-    Ok(())
+    if !bindings.is_empty()
+        && let Some(coordinator) = visible.iter_mut().find(|tool| tool.name() == "run_code")
+    {
+        let mut schema = coordinator.input_schema().clone();
+        schema["$defs"] = Value::Object(bindings);
+        let description = format!(
+            "{} Use each $defs entry as the argument schema for await tools.<name>(args). These bindings are available only in this program.",
+            coordinator.description()
+        );
+        *coordinator = ToolDefinition::new("run_code", description, schema)?
+            .with_program_role(ToolProgramRole::Coordinator);
+    }
+    Ok(visible)
 }
 
 struct RequestInput {
@@ -85,13 +93,7 @@ pub(super) fn selected_dispatch(
 ) -> ProgramToolCalls {
     let mut definitions = Vec::new();
     composition.tools().visit_definitions(&mut |definition| {
-        if program_eligible(definition)
-            && names.is_none_or(|names| {
-                names
-                    .binary_search_by(|name| name.as_str().cmp(definition.name()))
-                    .is_ok()
-            })
-        {
+        if program_eligible(definition) && selected(names, definition.name()) {
             definitions.push(definition.clone());
         }
     });

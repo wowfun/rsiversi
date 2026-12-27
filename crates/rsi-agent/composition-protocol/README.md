@@ -215,6 +215,9 @@ selection digest identifies a composition; it contains no executable reconstruct
 A claim-scoped Tool view filters both definitions and preparation against frozen
 delegation names. Query, wait and retirement retain exact invocation identities.
 The base generation and other claims' catalogs remain immutable and independent.
+The generation fixes whether Callable Tools are SDK bindings at creation.
+Delegation, application reservations and Step filters can hide the program
+coordinator without granting model-direct access to any binding.
 Delegation and application reservations use only names visible on the selected
 pin. Prompt ordering can recognize names hidden by delegation or Step filters.
 That wider set never contributes execution authority.

@@ -43,8 +43,10 @@ impl ToolRuntime for EmptyTools {
             .map(|definition| definition.scheduling())
     }
     fn program_role(&self, name: &str) -> Option<rsi_tools_protocol::ToolProgramRole> {
-        self.definition(name)
-            .map(|definition| definition.program_role())
+        self.definitions
+            .iter()
+            .find(|tool| tool.name() == name)
+            .map(ToolDefinition::program_role)
     }
     fn program_roles(
         &self,
@@ -601,6 +603,26 @@ fn catalog_pin(definitions: Vec<ToolDefinition>) -> (AgentCompositionPin, Arc<Em
     )
     .unwrap();
     (pin, tools)
+}
+
+#[test]
+fn reserving_the_coordinator_for_an_application_does_not_promote_sdk_bindings() {
+    use rsi_tools_protocol::ToolProgramRole;
+    let (pin, _) = catalog_pin(vec![
+        ToolDefinition::new("run_code", "", serde_json::json!(true))
+            .unwrap()
+            .with_program_role(ToolProgramRole::Coordinator),
+        ToolDefinition::new("echo", "", serde_json::json!(true))
+            .unwrap()
+            .with_program_role(ToolProgramRole::Callable),
+    ]);
+    let restricted = pin.without_preset_tools(Some(Arc::new(["run_code".to_owned()].into())));
+    assert!(restricted.uses_sdk_bindings());
+    assert_eq!(restricted.tools().program_role("run_code"), None);
+    assert_eq!(
+        restricted.tools().program_role("echo"),
+        Some(ToolProgramRole::Callable)
+    );
 }
 
 #[test]

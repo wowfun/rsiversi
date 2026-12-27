@@ -86,6 +86,7 @@ struct GenerationBinding {
     source_digest: Arc<str>,
     selection: rsi_agent_session_protocol::GenerationSelection,
     tools: Arc<dyn ToolRuntime>,
+    sdk_bindings: bool,
     application: Option<Arc<request_tools::RequestPreparation>>,
     requires_local_application: bool,
     catalog_admission: Arc<OnceLock<Result<()>>>,
@@ -143,6 +144,8 @@ impl AgentCompositionPin {
                 ))
                 .map_err(|error| AgentCompositionError::InvalidInput(error.to_string()))?,
                 source_digest,
+                sdk_bindings: tools.program_role("run_code")
+                    == Some(rsi_tools_protocol::ToolProgramRole::Coordinator),
                 tools,
                 application: None,
                 requires_local_application: false,
@@ -245,6 +248,12 @@ impl AgentCompositionPin {
     /// Returns the immutable Tool Runtime pinned by this generation.
     pub fn tools(&self) -> Arc<dyn ToolRuntime> {
         Arc::clone(&self.binding.tools)
+    }
+
+    /// Whether this generation routes Callable Tools through its program coordinator.
+    /// Delegation and request filters may hide the coordinator without changing this mode.
+    pub fn uses_sdk_bindings(&self) -> bool {
+        self.binding.sdk_bindings
     }
 
     /// Checks the immutable catalog once across all clones of this pin.
