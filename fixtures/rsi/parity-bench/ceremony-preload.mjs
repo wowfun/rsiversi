@@ -2,13 +2,14 @@
 import childProcess from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import {createRequire, syncBuiltinESMExports} from 'node:module';
+import {syncBuiltinESMExports} from 'node:module';
 import {createConnection} from 'node:net';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import { DatabaseSync, StatementSync } from 'node:sqlite';
 import workers from 'node:worker_threads';
 import zlib from 'node:zlib';
+import {observeNodeOwners} from './ceremony-node-owners.mjs';
 
 const pipe = process.env.RSI_COUNTER_PIPE;
 const spoolDir = process.env.RSI_COUNTER_SPOOL;
@@ -22,6 +23,7 @@ function exclude(action) {
   suppressed = true;
   try { return action(); } finally { suppressed = previous; }
 }
+const sampleOwners = observeNodeOwners();
 let spoolFd = -1;
 let connected = false;
 function writeSpool() {
@@ -68,6 +70,7 @@ let exited = false;
 function flushFinal() {
   if (exited) return;
   exited = true;
+  exclude(() => sampleOwners(counts));
   writeSpool();
   const snapshot = Array.from(counts);
   counts.fill(0);
@@ -87,6 +90,7 @@ function flushFinal() {
 process.on('beforeExit', flushFinal);
 process.on('exit', flushFinal);
 socket.on('data', () => {
+  exclude(() => sampleOwners(counts));
   send(Array.from(counts));
   counts.fill(0);
   writeSpool();
@@ -169,27 +173,6 @@ for (const method of ['exec','run','get','all','iterate']) {
     return Reflect.apply(original, this, args);
   }});
 }
-try {
-  const entry = process.argv[1];
-  if (entry && /^[\\/\w.-]/.test(entry) && fs.existsSync(entry)) {
-    const req = createRequire(entry);
-    const zod = req('zod');
-    const proto = zod?.ZodType?.prototype ?? zod?.z?.ZodType?.prototype;
-    if (proto) {
-      let inZod = false;
-      for (const method of ['parse','safeParse','parseAsync','safeParseAsync']) {
-        const orig = proto[method];
-        if (typeof orig !== 'function') continue;
-        Object.defineProperty(proto, method, {value: function (...args) {
-          if (inZod || suppressed) return Reflect.apply(orig, this, args);
-          inZod = true;
-          bump(5);
-          try { return Reflect.apply(orig, this, args); } finally { inZod = false; }
-        }});
-      }
-    }
-  }
-} catch {}
 
 function isNodeChildSpawn(options) {
   const file = String(options?.file ?? '');

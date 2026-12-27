@@ -192,6 +192,15 @@ async function referenceCollector() {
       }
     } catch {}
   }
+  function retire(id, counts) {
+    const previous = retired.get(id) ?? Array(8).fill(0);
+    // An uncovered owner arrives as null over JSON or NaN in the binary spool.
+    retired.set(id, previous.map((value, index) => {
+      const next = counts[index];
+      return Number.isSafeInteger(value) && Number.isSafeInteger(next) && value >= 0 && next >= 0
+        ? value + next : null;
+    }));
+  }
   function consumeSpoolForId(id) {
     const filePath = spoolPathForId(id);
     if (!filePath) return null;
@@ -199,7 +208,7 @@ async function referenceCollector() {
       const buf = readFileSync(filePath);
       if (buf.byteLength < 64) return null;
       const aligned = buf.buffer.slice(buf.byteOffset, buf.byteOffset + 64);
-      const arr = Array.from(new Float64Array(aligned), v => Math.trunc(v));
+      const arr = Array.from(new Float64Array(aligned));
       try { writeFileSync(filePath, zeroSpoolBytes); } catch {}
       return arr;
     } catch {
@@ -250,19 +259,18 @@ async function referenceCollector() {
         expected.add(key);
         pendingRegistration.delete(key);
         if (!pendingRegistration.size) registered?.();
-        const prev = retired.get(key) ?? Array(8).fill(0);
-        retired.set(key, prev.map((v, idx) => v + (data.final[idx] ?? 0)));
+        retire(key, data.final);
         consumeSpoolForId(key);
-        pending?.(retired.get(key));
+        if (pending) {
+          pending(retired.get(key));
+          retired.set(key, Array(8).fill(0));
+        }
       } else if (Array.isArray(data)) pending?.(data);
     });
     socket.on('error', () => socket.destroy());
     socket.on('close', () => {
       const spooled = key ? consumeSpoolForId(key) : null;
-      if (key && spooled) {
-        const prev = retired.get(key) ?? Array(8).fill(0);
-        retired.set(key, prev.map((v, idx) => v + (spooled[idx] ?? 0)));
-      }
+      if (key && spooled) retire(key, spooled);
       if (pending) {
         const saved = key ? retired.get(key) : undefined;
         if (saved) {

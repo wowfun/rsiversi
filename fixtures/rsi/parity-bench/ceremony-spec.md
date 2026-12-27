@@ -35,6 +35,15 @@ For the pinned Node Host, observe exclusive creation of a `*.lock` file
 and the system addon's POSIX `tryLock` call. Opening a descriptor for
 `flock` alone does not acquire the lock.
 
+Some reference owners execute a quota check or root schema parse directly
+in JavaScript. The counter-only preload samples precise V8 block execution
+at each barrier, including process exit. Match each direct operation to its
+executed source block in the pinned build. Never charge a skipped branch or
+a whole function for work conditional on a narrower branch. A missing or
+ambiguous site in a loaded owner invalidates its category. Observer calls,
+source inspection and report generation are outside all totals. No product
+file, parser method or request is rewritten.
+
 ## Coverage
 
 Measure the active document, additional documents, frames and workers,

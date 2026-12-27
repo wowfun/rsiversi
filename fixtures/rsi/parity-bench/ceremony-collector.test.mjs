@@ -162,3 +162,58 @@ test('the Node observer counts executed transaction starts and limits without ch
   assert.deepEqual(await operations('1'), {locking:0, fingerprinting:0, verification:0, budgets:0});
   assert.deepEqual(await operations('2'), {locking:5, fingerprinting:0, verification:0, budgets:2});
 });
+
+test('direct Node limits count executed branches and invalidate a changed owner', {timeout:15000}, async t => {
+  const collector = await createCollector('reference');
+  t.after(() => collector.close());
+  const child = spawn(process.execPath, ['--input-type=module', '-e', `
+    import {mkdirSync, writeFileSync} from 'node:fs';
+    import {join} from 'node:path';
+    import {pathToFileURL} from 'node:url';
+    async function load(name, source) {
+      const directory = join(process.env.RSI_COUNTER_SPOOL, 'packages', name, 'lib');
+      mkdirSync(directory, {recursive:true});
+      const path = join(directory, 'index.js');
+      writeFileSync(path, source);
+      return import(pathToFileURL(path).href);
+    }
+    const {available, excess} = await load('host/device-hub',
+      'export function available(first) { return first && this.idleRows().length >= this.config.maxDevices; }' +
+      'export function excess(idle) { return Math.max(0, idle.length - this.config.maxDevices); }');
+    const owner = {config:{maxDevices:1}, idleRows:()=>['mock']};
+    console.log('ready');
+    for await (const data of process.stdin) {
+      if (data[0] === 49) {
+        console.log(available.call(owner,false));
+      } else if (data[0] === 50) {
+        console.log(available.call(owner,true), excess.call(owner,[]), excess.call(owner,[1,2]));
+      } else {
+        const changed = await load('skill/skill-filesystem', 'export function run() { return 3; }');
+        console.log(changed.run());
+      }
+    }
+  `], {env:{...collector.environment}, stdio:['pipe','pipe','inherit']});
+  collector.launched(child.pid);
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.stdin.end();
+      await once(child, 'exit');
+    }
+  });
+  const lines = createInterface({input:child.stdout})[Symbol.asyncIterator]();
+  const read = async () => (await collector.hosts())['host:' + child.pid][7];
+  assert.equal((await lines.next()).value, 'ready');
+  assert.equal(await read(), 0);
+  child.stdin.write('1');
+  assert.equal((await lines.next()).value, 'false');
+  assert.equal(await read(), 0);
+  child.stdin.write('2');
+  assert.equal((await lines.next()).value, 'true 0 1');
+  assert.equal(await read(), 3);
+  assert.equal(await read(), 0);
+  child.stdin.write('3');
+  assert.equal((await lines.next()).value, '3');
+  child.stdin.end();
+  await once(child, 'exit');
+  assert.equal(await read(), null);
+});
