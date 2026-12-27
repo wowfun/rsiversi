@@ -53,11 +53,12 @@ def verify(script, click, enter, until, screenshot, report, requests, resize):
     until(lambda: script("return !!document.querySelector('.rsi-review-document')"), 45)
     card = script("""
         const plan = document.querySelector('.rsi-review-document');
-        return {text:plan.textContent, literal:!plan.childElementCount,
+        return {paragraphs:[...plan.querySelectorAll('p')].map(p => p.textContent),
+                literal:!plan.querySelector('em'),
                 fits:plan.scrollWidth <= plan.clientWidth + 1,
                 choices:[...document.querySelectorAll('.rsi-review-controls button')].map(b => b.textContent)};
     """)
-    assert card.pop('text') == PLAN['title'] + '\n\n' + PLAN['body']
+    assert card.pop('paragraphs') == [PLAN['title'], PLAN['body']]
     assert card['literal'] and card['fits']
     assert card['choices'] == ['Approve and execute', 'Request changes', 'Decline and end turn']
     def layout():
@@ -78,6 +79,13 @@ def verify(script, click, enter, until, screenshot, report, requests, resize):
     views = [layout()]
     screenshot('plan-review-native.png')
     resize(390, 844)
+    assert script("""
+        const plan = document.querySelector('.rsi-history-document');
+        return !plan.querySelector('em') && plan.textContent;
+    """) == PLAN['body']
+    screenshot('plan-preview-compact.png')
+    click('[data-close-document-tab^="plan-"]')
+    until(lambda: script("return !document.querySelector('.rsi-history-document')"))
     views.append(layout())
     screenshot('plan-review-compact.png')
     assert script("return document.querySelector('.rsi-review-controls textarea').value") == FEEDBACK

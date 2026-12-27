@@ -407,12 +407,13 @@ in an isolated Windows session.
 `--plan-review` selects `/plan` through the native WebKitGTK composer and
 waits for its plan indicator and empty input. The command makes no model
 request. A deterministic provider then saves a plan and requests approval
-for that exact revision. The inline card must present the literal document,
-three choices and editable feedback. It shares the active conversation's
-reading column, including after a resize to 390 px and back. Approving it
-on the compact surface must dismiss the card,
-leave plan mode and deliver the choice and feedback to the next model
-request. The report keeps the observed checks and screenshots. It never
+for that exact revision. The inline card must render Markdown paragraphs,
+keep embedded HTML literal and offer three choices and editable feedback.
+On resizing to 390 px, the open Plan tab overlays the conversation. Closing
+it must reveal the inline review aligned with the composer and preserve
+the drafted feedback. Approving on the compact surface must dismiss the
+card, leave plan mode and deliver the choice and feedback to the next
+model request. The report keeps the observed checks and screenshots. It never
 retains full provider requests.
 
 `--presentation` changes the Profile theme and conversation font size through
