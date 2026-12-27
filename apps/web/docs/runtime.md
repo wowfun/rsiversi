@@ -405,12 +405,14 @@ an exact previous length authorize continuing the Markdown tail. A replaced
 block or snapshot, an edit before the tail, a missed append or divergent
 settlement discards the tail and parses from the beginning. Reference
 definitions can invalidate even earlier blocks. Cursors never cross the wire.
-The first observation establishes
-a running reply. Later timing, usage and argument fragments advance the
-decoder without rebuilding or republishing that projection. A Turn terminal or stream error cannot
-cancel a queued update from a complete live revision. When the matching
-settlement arrives first, the same store write retires that preview and
-publishes the other pending updates. A malformed page or incomplete EOF
+The first observation establishes a running reply immediately. The first
+visible text or reasoning, new tool rows and removals are immediate too.
+Publish subsequent cumulative text at most once per animation frame.
+An isolated update leaves no empty frame scheduled. Timing, usage and
+argument fragments that do not change the visible content advance only
+the decoder. A Turn terminal or stream error cannot lose a complete
+revision. A store write that already includes all live messages consumes
+the pending frame, retiring any matching settled preview at the same time. A malformed page or incomplete EOF
 ends only that stream. Durable settlement remains available through Session
 observation.
 

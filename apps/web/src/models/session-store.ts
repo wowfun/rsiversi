@@ -1292,7 +1292,6 @@ export class SessionViewController {
   #historyStopped = false;
   #stopObservation?: () => void;
   #liveFrame?: number;
-  #liveDirty = false;
   #durableTurnRunning = false;
   #interactionRead = 0;
   #disposed = false;
@@ -1441,7 +1440,6 @@ export class SessionViewController {
     const flushLiveEntries = () => {
       if (signal.aborted) return;
       this.#liveFrame = undefined;
-      this.#liveDirty = false;
       const liveEntries = this.#withPending(reconciler.visibleLiveMessages());
       this.store.setState(s => ({
         ...s, liveEntries,
@@ -1482,25 +1480,14 @@ export class SessionViewController {
             if (binary.length) throw Error("Unexpected binary model data");
             if (body.purpose === "context_compaction") return;
             const snapshot = liveDecoder.push(body);
-            const prevLive = this.store.getSnapshot().liveEntries;
-            if (snapshot && reconciler.applyLiveSnapshot(snapshot, this.factSeq)) {
-              const firstVisibleContent =
-                (snapshot.content.text.length > 0 || snapshot.content.reasoning.length > 0) &&
-                !prevLive.some(item => item.id === snapshot.id && (item.text.length > 0 || Boolean(item.reasoning)));
-              if (typeof window === "undefined") {
-                flushLiveEntries();
-              } else if (this.#liveFrame === undefined || firstVisibleContent) {
-                if (this.#liveFrame !== undefined) {
-                  window.cancelAnimationFrame(this.#liveFrame);
-                }
-                flushLiveEntries();
-                this.#liveFrame = window.requestAnimationFrame(() => {
-                  this.#liveFrame = undefined;
-                  if (this.#liveDirty) flushLiveEntries();
-                });
-              } else {
-                this.#liveDirty = true;
-              }
+            if (!snapshot) return;
+            const change = reconciler.applyLiveSnapshot(snapshot, this.factSeq);
+            if (!change) return;
+            if (change === "row" || typeof window === "undefined") {
+              this.#cancelLiveFrame();
+              flushLiveEntries();
+            } else {
+              this.#liveFrame ??= window.requestAnimationFrame(flushLiveEntries);
             }
             return;
           }
@@ -1538,7 +1525,7 @@ export class SessionViewController {
             const { entry, request } = signals;
             const retired = signals.settledId !== undefined && reconciler.markDurableSettled(signals.settledId, fact.seq);
             if (published || entry || request || retired || terminal || toolChanged || signals.sawTurnAccepted) {
-              if (retired) this.#cancelLiveFrame();
+              if (retired || toolChanged || terminal) this.#cancelLiveFrame();
               if (terminal) {
                 this.#durableTurnRunning = false;
                 this.runningTurn = undefined;
@@ -1832,7 +1819,6 @@ export class SessionViewController {
   }
 
   #cancelLiveFrame(): void {
-    this.#liveDirty = false;
     if (this.#liveFrame === undefined) return;
     window.cancelAnimationFrame(this.#liveFrame);
     this.#liveFrame = undefined;

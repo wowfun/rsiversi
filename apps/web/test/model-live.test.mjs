@@ -172,7 +172,7 @@ test("settling an old Turn leaves the new Turn's reply with the same effect in p
     status:{state:"streaming"}, eventCount:1, pages:[[{k:"text",i:0,t0:0,s:[turn_id]}]],
   })[0];
   for (const [turn, after] of [["old",4],["new",6]]) {
-    assert.equal(live.applyLiveSnapshot(decoder.push(reply(turn,after)),4),true);
+    assert.equal(live.applyLiveSnapshot(decoder.push(reply(turn,after)),4),"row");
   }
   assert.deepEqual(live.visibleLiveMessages().map(row=>row.id),["assistant-old/shared","assistant-new/shared"]);
   assert.equal(live.markDurableSettled("assistant-old/shared",6),true);
@@ -206,9 +206,9 @@ test("model page headers reject invalid counters and terminal states", () => {
   ]) assert.throws(() => new ModelLiveDecoder().push({...page,...patch}), /Invalid ModelLivePage/);
 });
 
-test("a Turn terminal cannot cancel a queued abandonment or the next live reply", async () => {
+test("live text coalesces per frame and a terminal preserves the latest complete revision", async () => {
   const empty = new Uint8Array();
-  for (const mode of ["terminal", "next", "error"]) {
+  for (const mode of ["terminal", "next", "error", "abandon", "abandon-error"]) {
     const nextTurn = mode === "next";
     let model, observations;
     const controller = new WorkbenchController({
@@ -229,8 +229,6 @@ test("a Turn terminal cannot cancel a queued abandonment or the next live reply"
       pages:[[{k:"text",i:0,t0:0,s:["answer"]}]],
     });
     const deliver = body => model.onItem({source:"model",target:"s",body},empty);
-    deliver(page);
-    assert.equal(state().liveEntries[0].text, "answer");
     const original = globalThis.window;
     const queued = new Map();
     try {
@@ -242,15 +240,38 @@ test("a Turn terminal cannot cancel a queued abandonment or the next live reply"
         },
         cancelAnimationFrame(id) { queued.delete(id); },
       });
-      deliver({...page, revision:2, after_seq:undefined, status:{state:"abandoned"}, events:0, records:[]});
-      if (nextTurn) deliver({...page, turn_id:"next", effect_id:"other"});
+      deliver(page);
+      assert.equal(state().liveEntries[0].text, "answer");
+      assert.equal(queued.size, 0, "first content leaves no idle frame");
+      const more = n => deliver({...page, revision:n, after_seq:undefined, offset:n-1, events:n,
+        encoded_bytes:page.encoded_bytes + n * 100, records:[{k:"text",i:0,t0:n,s:[String(n)]}]});
+      more(2);
+      more(3);
       assert.equal(queued.size, 1);
-      if (mode === "error") model.onItem({target:"s",source:"model",stopped:true});
+      assert.equal(state().liveEntries[0].text, "answer");
+      const frame = queued.get(0);
+      queued.clear();
+      frame();
+      assert.equal(state().liveEntries[0].text, "answer23");
+      more(4);
+      assert.equal(state().liveEntries[0].text, "answer23", "the next burst also waits for a frame");
+      assert.equal(queued.size, 1);
+      const abandon = nextTurn || mode.startsWith("abandon");
+      if (abandon) {
+        deliver({...page, revision:5, after_seq:undefined, status:{state:"abandoned"}, events:0, records:[]});
+        assert.deepEqual(state().liveEntries, []);
+      }
+      if (nextTurn) {
+        deliver({...page, turn_id:"next", effect_id:"other"});
+        assert.equal(state().liveEntries[0].text, "answer");
+      }
+      if (mode.endsWith("error")) model.onItem({target:"s",source:"model",stopped:true});
       observations.onItem({source:"history",target:"s",body:{kind:"fact", durable_fact_seq:1,
         fact:{seq:1, type:"turn_terminal", turn_id:"t"}}});
-      for (const frame of queued.values()) frame();
-      assert.deepEqual(state().liveEntries.map(item => item.effectId),nextTurn ? ["other"] : []);
-      assert.equal(state().activeSessionRunning,nextTurn);
+      assert.equal(queued.size, 0, "the terminal publishes every remaining update once");
+      const expected = nextTurn ? ["answer"] : abandon ? [] : ["answer234"];
+      assert.deepEqual(state().liveEntries.map(item => item.text), expected);
+      assert.equal(state().activeSessionRunning, expected.length > 0);
     } finally {
       controller.dispose();
       if (original === undefined) delete globalThis.window;
@@ -399,7 +420,7 @@ test("argument updates reuse the transcript and do not republish visible replies
     ]],
   });
   const first = decoder.push(opening);
-  assert.equal(live.applyLiveSnapshot(first, 0), true);
+  assert.equal(live.applyLiveSnapshot(first, 0), "row");
   const initial = live.visibleLiveMessages()[0];
   const next = decoder.push({...opening, revision:2, after_seq:undefined, offset:4, events:5, encoded_bytes:5100,
     records:[{k:"tool_args",i:1,t0:4,s:["private argument"]}]});
@@ -414,7 +435,7 @@ test("argument updates reuse the transcript and do not republish visible replies
   const after = decoder.push({...opening, revision:4, after_seq:undefined, offset:7, events:8, encoded_bytes:5300,
     records:[{k:"text",i:2,t0:7,s:[" now"]}]});
   assert.equal(first.content.text,"Checking");
-  assert.equal(live.applyLiveSnapshot(after, 0), true);
+  assert.equal(live.applyLiveSnapshot(after, 0), "content");
   assert.equal(live.visibleLiveMessages()[0].text, "Checking now");
   assert.throws(() => decoder.push({...opening, revision:5, after_seq:undefined, offset:8, events:9, encoded_bytes:5400,
     records:[{k:"text",i:0,t0:8,s:["late"]}]}), /after block end/);

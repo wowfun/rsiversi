@@ -526,15 +526,15 @@ export class LiveTurnReconciler {
     this.#lastSettledSeq = lastSettledSeq;
   }
 
-  /** Apply a conversation snapshot. Only a visible change needs publication. */
-  applyLiveSnapshot(snapshot: ModelLiveSnapshot, observedFactSeq: number): boolean {
+  /** A row change is immediate. Only growth of an existing visible reply can wait. */
+  applyLiveSnapshot(snapshot: ModelLiveSnapshot, observedFactSeq: number): "row" | "content" | false {
     const { id, effect_id, status } = snapshot;
     if (
       status.state === "abandoned" ||
       snapshot.after_seq < this.#lastSettledSeq ||
       (status.state === "committed" && status.fact_seq <= observedFactSeq)
     ) {
-      return this.#live.delete(id);
+      return this.#live.delete(id) ? "row" : false;
     }
     if (status.state === "committed" && snapshot.eventCount === 0) return false;
     const {text, reasoning} = snapshot.content;
@@ -556,7 +556,8 @@ export class LiveTurnReconciler {
       reasoning,
     };
     this.#live.set(id, {message, preparing:snapshot.preparing});
-    return true;
+    return previous && (previous.text || previous.reasoning) &&
+      current.preparing === snapshot.preparing && status.state === "streaming" ? "content" : "row";
   }
 
   markDurableSettled(id: string, seq: number): boolean {
