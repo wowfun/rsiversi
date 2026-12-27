@@ -64,12 +64,12 @@ try {
     assert.equal(await choice.inputValue(), 'standard');
     const roster = page.locator('.rsi-preset-roster');
     assert.deepEqual(await roster.locator('input').evaluateAll(nodes => nodes.map(node => node.value)),
-      ['standard','chat','ptc','minimal','creator','deploy-check','notes']);
+      ['standard','chat','ptc','minimal','creator','notes','deploy-check']);
     const cards = roster.getByRole('listitem');
     const chat = cards.nth(1);
     const details = chat.getByRole('button',{name:/Mode details|模式说明/});
     const usage = chat.getByRole('button',{name:/How to use|如何使用/});
-    assert.equal(await cards.last().getByRole('button').count(),1);
+    assert.equal(await cards.filter({hasText:'Notebook'}).getByRole('button').count(),1);
     const guide = page.locator('.rsi-preset-guide[open]');
     await details.press('Enter');
     await guide.waitFor();
@@ -78,9 +78,11 @@ try {
     assert.match(await tab.innerText(),/Mode details|模式说明/);
     assert(await tab.evaluate(el => el===document.activeElement));
     assert.match(await text.innerText(),/workspace file|工作区文件/);
+    await text.locator('strong').waitFor();
     await page.keyboard.press('ArrowRight');
     assert.match(await tab.innerText(),/How to use|如何使用/);
     assert.match(await text.innerText(),/Exa/);
+    assert.match(await text.getByRole('article').innerText(),/Example task|任务示例/);
     assert(await tab.evaluate(el => el.getAttribute('aria-controls')===document.querySelector('.rsi-preset-guide [role=tabpanel]:not([hidden])').id));
     await page.screenshot({path:join(report,locale+'-guide.png')});
     await page.keyboard.press('Escape');
@@ -153,9 +155,9 @@ try {
   const presetsTab = reopened.locator('[data-settings-tab="agent-presets"]');
   const generalTab = reopened.locator('[data-settings-tab="general"]');
   await presetsTab.click();
-  await chooseDefaultPreset(reopened, 'creator');
+  await chooseDefaultPreset(reopened, 'ptc');
   const active = reopened.locator('.rsi-preset-roster input:checked:enabled');
-  assert.equal(await active.inputValue(),'creator');
+  assert.equal(await active.inputValue(),'ptc');
   await generalTab.click();
   const coding = reopened.locator('#rsi-setting-coding-tools');
   await coding.uncheck();
@@ -169,8 +171,18 @@ try {
   await presetsTab.click();
   assert.equal(await active.inputValue(),'standard');
   const available = await reopened.locator('.rsi-preset-roster input').evaluateAll(rows => rows.map(row => row.value));
-  assert.deepEqual(available,['standard','chat','deploy-check','notes']);
+  assert.deepEqual(available,['standard','chat','creator','notes','deploy-check']);
   await reopened.screenshot({path:join(report,'coding-off.png')});
+  const requestsBeforeCreator = observed.length;
+  await reopened.locator('[data-action=create-agent-preset]').click();
+  await reopened.locator('.rsi-modal').waitFor({state:'hidden'});
+  const creator = reopened.locator('.rsi-session-item[aria-current="page"]');
+  await waitUntil(async () => {
+    const id = await creator.getAttribute('data-session-id');
+    return (await attachSession(reopened,id)).header.agent_preset_id === 'creator';
+  },'Creator draft opened');
+  assert.equal(observed.length, requestsBeforeCreator, 'opening a preset draft must not send a model request');
+  await openSidebarSettings(reopened);
   await generalTab.click();
   await coding.check();
   await waitUntil(async () => !('coding_tools' in await clientSettings()),'Coding Tools inherited');

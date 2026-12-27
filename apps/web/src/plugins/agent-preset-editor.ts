@@ -3,7 +3,7 @@ import { t, type systemPresetGuide } from "../kernel/i18n.ts";
 import { tabList } from "../primitives/tab-list.ts";
 import { MuxCallError } from "../kernel/mux-client.ts";
 import type { AgentPresetDraft, PresetWrite, SetupController } from "../models/setup-store.ts";
-import { focusWithoutRing } from "./keyboard-shortcuts.ts";
+import { renderSafeMarkdown } from "./markdown.ts";
 
 function editFailure(error: unknown) {
   if (error instanceof MuxCallError) {
@@ -41,13 +41,8 @@ function presetDialog(host: HTMLElement, name: string) {
   header.append(title, close);
   dialog.append(header);
   const opener = doc.activeElement?.id;
-  const parentModal = host.closest<HTMLElement>(".rsi-modal") ?? doc.querySelector<HTMLElement>(".rsi-modal[open]");
-  parentModal?.setAttribute("data-preset-open", "");
   dialog.addEventListener("close", () => {
     dialog.remove();
-    if (parentModal && !doc.querySelector(".rsi-preset-document[open]")) {
-      parentModal.removeAttribute("data-preset-open");
-    }
     // Conflict recovery can replace the original card while its reader is open.
     if (opener && doc.activeElement === doc.body) doc.getElementById(opener)?.focus();
   });
@@ -91,11 +86,17 @@ export function openPresetGuide(
     panel.setAttribute("role", "tabpanel");
     tab.setAttribute("aria-controls", panel.id);
     panel.setAttribute("aria-labelledby", tab.id);
-    panel.textContent = guide[key];
+    const content = doc.createElement("div");
+    renderSafeMarkdown(content, guide[key]);
+    panel.append(content);
     if (key === "usage") {
+      const card = doc.createElement("article");
+      const heading = doc.createElement("h3");
+      heading.textContent = t("preset.exampleTask");
       const example = doc.createElement("blockquote");
-      example.textContent = guide.example;
-      panel.append(example);
+      renderSafeMarkdown(example, guide.example);
+      card.append(heading, example);
+      panel.append(card);
     }
     tabs.append(tab);
     dialog.append(panel);
@@ -189,7 +190,6 @@ export function openPresetEditor(
   dialog.oncancel = event => { event.preventDefault(); leave(); };
   dialog.onclose = () => request.abort();
   dialog.showModal();
-  focusWithoutRing(close);
 
   function working(operation?: typeof busy) {
     busy = operation;
@@ -264,6 +264,7 @@ export function openPresetEditor(
       const source = await setup.readPresetDocument(id, request.signal);
       if (!dialog.open) return;
       message();
+      dialog.classList.toggle("is-source", !source.revision);
       if (!source.revision) {
         const text = doc.createElement("pre");
         text.tabIndex = 0;

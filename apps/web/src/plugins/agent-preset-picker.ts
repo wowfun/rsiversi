@@ -3,7 +3,7 @@ import { moveMenuFocus } from "../primitives/menu-navigation.ts";
 import { localeStore, presetName, t } from "../kernel/i18n.ts";
 import type { ReadableStore } from "../kernel/store.ts";
 import type { SessionPreset, WorkbenchController } from "../models/session-store.ts";
-import { requiresCodingTools, type AgentPresetRow } from "../models/setup-store.ts";
+import { isPreviewPreset, requiresCodingTools, type AgentPresetRow } from "../models/setup-store.ts";
 import type { SlotAuthorityHandle } from "../kernel/slots.ts";
 
 export function mountPresetLabel(host: HTMLElement, preset: ReadableStore<SessionPreset | null>) {
@@ -50,7 +50,8 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
   picker.append(button, menu);
 
   let opened: AbortController | undefined;
-  let binding: {target:string; read:AbortController; view?:SessionPreset; name?:string} | undefined;
+  type Binding = {target:string; read:AbortController; view?:SessionPreset; name?:string; pending?:Promise<unknown>};
+  let binding: Binding | undefined;
   let visible = false;
   let projected: {target:string; view:SessionPreset} | undefined;
   let tip: HTMLElement | undefined;
@@ -68,6 +69,7 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
     button.hidden = activeSessionId ? !binding?.view?.revision : !draft.preset && !controller.setup.store.getSnapshot().allowed;
     const selected = binding?.view;
     title.textContent = selected ? binding?.name ?? presetName(selected.preset_id)
+      : draft.preset?.source === "system" ? presetName(draft.preset.id)
       : draft.preset?.name ?? draft.preset?.id ?? t("preset.default");
     button.title = title.textContent;
     button.setAttribute("aria-label", t("preset.choose") + " · " + title.textContent);
@@ -177,15 +179,51 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
       button.disabled = false;
       if (target) {
         const read = new AbortController();
-        binding = {target, read};
-        controller.sessionPreset(target, read.signal).then(view => {
+        const current: Binding = {target, read};
+        binding = current;
+        current.pending = controller.sessionPreset(target, read.signal).then(view => {
           if (read.signal.aborted) return;
-          binding = {target, read, view};
+          current.view = view;
           label();
-        }, error => { if (!read.signal.aborted) report(error); });
+        }, error => { if (!read.signal.aborted) report(error); }).finally(() => { current.pending = undefined; });
       }
     }
     if (active) label();
+  }
+
+  async function setBoundPreset(current: Binding, row: AgentPresetRow) {
+    if (!current.view?.revision || current.view.preset_id === row.id) return;
+    button.disabled = true;
+    try {
+      const revision = await (current.pending = controller.selectSessionPreset(current.target, row.id, current.view.revision));
+      if (current !== binding) return;
+      current.view = {preset_id:row.id, revision};
+      if (projected?.target === current.target) projected.view = current.view;
+      current.name = row.source === "system" ? undefined : row.name ?? undefined;
+      label();
+    } catch (error) {
+      if (current !== binding) return;
+      if (composer.hidden) {
+        binding = undefined;
+        sync();
+      }
+      throw error;
+    } finally {
+      current.pending = undefined;
+      if (current === binding) button.disabled = false;
+    }
+  }
+
+  function captureBlankSelection() {
+    const current = binding;
+    if (!visible || !current) return;
+    return async (row: AgentPresetRow) => {
+      if (current.pending) await current.pending.catch(() => {});
+      const state = controller.store.getSnapshot();
+      if (visible && binding === current && state.activeSessionId === current.target && !state.queue.items.length) {
+        await setBoundPreset(current, row);
+      }
+    };
   }
 
   async function select(row: AgentPresetRow | null) {
@@ -195,25 +233,8 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
     if (!current) {
       controller.store.getSnapshot().draft.preset = row ? {id:row.id, name:row.name, source:row.source} : null;
       label();
-    } else if (row && current.view?.revision && current.view.preset_id !== row.id) {
-      button.disabled = true;
-      try {
-        const revision = await controller.selectSessionPreset(current.target, row.id, current.view.revision);
-        if (current !== binding) return;
-        current.view = {preset_id:row.id, revision};
-        if (projected?.target === current.target) projected.view = current.view;
-        current.name = row.name ?? undefined;
-        label();
-      } catch (error) {
-        if (current !== binding) return;
-        if (composer.hidden) {
-          binding = undefined;
-          sync();
-        }
-        report(error);
-      } finally {
-        if (current === binding) button.disabled = false;
-      }
+    } else if (row) {
+      await setBoundPreset(current, row).catch(report);
     }
     if (doc.activeElement === doc.body || doc.activeElement === button) button.focus();
   }
@@ -267,7 +288,17 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
         if (!coding && requiresCodingTools(row)) continue;
         if (followDefault && row.id === current) followDefault.append(" · " + (row.name ?? row.id));
         const item = choice(row);
-        menu.append(item);
+        if (isPreviewPreset(row)) {
+          const group = doc.createElement("div");
+          group.setAttribute("role", "group");
+          group.setAttribute("aria-label", t("preset.previewGroup"));
+          const heading = doc.createElement("small");
+          heading.textContent = t("preset.previewGroup");
+          group.append(heading, item);
+          menu.append(group);
+        } else {
+          menu.append(item);
+        }
         if (row.id === selectedId && !item.disabled) selected = item;
       }
       status.remove();
@@ -279,5 +310,5 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
     }
   });
 
-  return {element, composer, project, sync, dispose() { projected = undefined; sync(false); outlet?.dispose(); }};
+  return {element, composer, project, sync, captureBlankSelection, dispose() { projected = undefined; sync(false); outlet?.dispose(); }};
 }
