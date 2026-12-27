@@ -49,11 +49,11 @@ export async function packageOffer(mux:MuxClient, name:string, signal:AbortSigna
   return item && listing ? {listing,item} : undefined;
 }
 
-/** Usually one status read. Only stale or interrupted operations need this path. */
-export async function selectedDigest(mux:MuxClient, name:string, signal:AbortSignal) {
+/** Follow the sorted installed list only if its first page and current listing omit the name. */
+export async function selectedDigest(mux:MuxClient, name:string, signal:AbortSignal, initial?:Selection) {
   let after;
   do {
-    const state:Selection = await marketCall(mux,"status",{after},signal);
+    const state:Selection = !after && initial ? initial : await marketCall(mux,"status",{after},signal);
     const installed = state.installed.find(item => item.name === name);
     if (installed) return installed.digest;
     if (!after) {

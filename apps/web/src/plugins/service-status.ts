@@ -30,22 +30,54 @@ export function hostReleasePrompt(doc: Document, hasDrafts: () => boolean) {
   };
 }
 
-export function connectionIndicator(
+export type DesktopUpdatePhase = "checking" | "available" | "installing" | "ready" | "failed";
+
+export function serviceIndicators(
   controller: WorkbenchController, sidebar: HTMLElement, settings: HTMLElement,
-  fallback: HTMLElement, focusMain: () => void,
+  fallback: HTMLElement, focusMain: () => void, openUpdates: (button: HTMLElement) => void,
 ) {
   const doc = sidebar.ownerDocument;
   let indicator: HTMLElement | undefined;
+  let update: HTMLButtonElement | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   function place() {
+    const hidden = sidebar.hidden || sidebar.inert;
+    if (update) {
+      if (indicator || hidden || sidebar.classList.contains("is-rail")) update.remove();
+      else if (settings.nextSibling !== update) settings.after(update);
+    }
     if (!indicator) return;
-    if (sidebar.hidden || sidebar.inert) {
+    if (hidden) {
       if (indicator.nextSibling !== fallback) fallback.before(indicator);
     } else if (settings.nextSibling !== indicator) settings.after(indicator);
   }
 
+  function desktopUpdate(phase?: DesktopUpdatePhase) {
+    if (!phase) {
+      update?.remove();
+      update = undefined;
+      return;
+    }
+    if (!update) {
+      const button = doc.createElement("button");
+      button.className = "rsi-connection";
+      button.type = "button";
+      button.dataset.action = "desktop-update-indicator";
+      button.onclick = () => openUpdates(button);
+      update = button;
+    }
+    update.dataset.phase = phase;
+    update.ariaBusy = phase === "installing" || phase === "checking" ? "true" : null;
+    const glyph = phase === "failed" ? "alert" : phase === "available" ? "arrow-up" :
+      phase === "ready" ? "check" : "refresh-sm";
+    update.replaceChildren(icon(doc, glyph), doc.createElement("span"));
+    localize();
+    place();
+  }
+
   function localize() {
+    if (update) update.title = update.lastElementChild!.textContent = t("update.status." + update.dataset.phase);
     if (!indicator) return;
     const text = t(indicator.tagName !== "BUTTON" ? "status.connected" :
       indicator.ariaBusy ? "status.reconnecting" : "status.reconnect");
@@ -70,7 +102,7 @@ export function connectionIndicator(
     if (connected) {
       indicator = doc.createElement("span");
       indicator.setAttribute("role", "status");
-      timer = setTimeout(remove, 1800);
+      timer = setTimeout(() => { remove(); place(); }, 1800);
     } else {
       const retry = doc.createElement("button");
       retry.type = "button";
@@ -99,5 +131,5 @@ export function connectionIndicator(
   }
 
   if (!controller.store.getSnapshot().connected) timer = setTimeout(sync, 1000);
-  return { sync, localize, place, dispose() { clearTimeout(timer); remove(); } };
+  return { sync, localize, place, desktopUpdate, dispose() { clearTimeout(timer); remove(); update?.remove(); } };
 }

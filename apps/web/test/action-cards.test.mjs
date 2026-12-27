@@ -229,6 +229,18 @@ test("reconciliation without a live operation reads the selection past its first
   assert.equal(await selectedDigest(mux,"absent",signal),null);
 });
 
+test("Desktop status reuses a supplied first selection page", async () => {
+  const status = {installed:[{name:"abc",digest:"old"}],more:true};
+  const calls = [];
+  const mux = market((path,req)=>{
+    calls.push([path,req]);
+    return {installed:[{name:"desktop",digest:"current"}],more:false};
+  });
+  assert.equal(await selectedDigest(mux,"abc",signal,status),"old");
+  assert.equal(await selectedDigest(mux,"desktop",signal,status),"current");
+  assert.deepEqual(calls,[["status/2/read",{after:"abc"}]]);
+});
+
 test("a foreign receipt cannot change the selected answer checkpoint", async () => {
   const mux = records();
   const actions = new ActionDecisions("mine", {

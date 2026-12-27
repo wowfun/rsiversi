@@ -9,7 +9,8 @@ import { marketCall, type Selection, type SelectionAction, type Installation, ty
 import { icon } from "../primitives/icon.ts";
 
 export async function reviewPackage(panel:HTMLElement, mux:MuxClient, signal:AbortSignal,
-    item:Package, listing?:Listing, previous?:string|null):Promise<Package|Review|undefined> {
+    item:Package, listing?:Pick<Listing,"id"|"source">, previous?:string|null,
+    scope = listing ? "market.scope" : "market.unselect"):Promise<Package|Review|undefined> {
   const plan = listing ? await marketCall<Review>(mux,"review",{listing:listing.id,name:item.name},signal) : undefined;
   const cancelReview = () => {
     if (plan) void marketCall(mux,"cancel",{operation_id:plan.operation_id}).catch(()=>{});
@@ -42,7 +43,7 @@ export async function reviewPackage(panel:HTMLElement, mux:MuxClient, signal:Abo
   const confirm = button(action,()=>dialog.close("confirm"),listing ? "rsi-btn-primary" : "rsi-btn-danger");
   confirm.dataset.action = "confirm-card";
   actions.append(cancel,confirm);
-  dialog.append(heading,facts,element("p",t(listing ? "market.scope" : "market.unselect")),actions);
+  dialog.append(heading,facts,element("p",t(scope)),actions);
   panel.append(dialog);
   signal.addEventListener("abort",close,{once:true});
   dialog.showModal();
