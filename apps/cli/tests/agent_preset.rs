@@ -257,7 +257,7 @@ async fn manager_derives_settings_roots_user_root_and_default_override() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[cfg(unix)]
-async fn independent_managers_detect_a_concurrent_default_write_without_clobbering() {
+async fn independent_managers_detect_a_stale_default_write_without_clobbering() {
     let temporary = tempfile::tempdir().unwrap();
     let config = temporary.path().join("config");
     let state = temporary.path().join("state");
@@ -300,21 +300,14 @@ async fn independent_managers_detect_a_concurrent_default_write_without_clobberi
     let minimal = AgentPresetId::new("minimal").unwrap();
     let review = AgentPresetId::new("review").unwrap();
 
-    let (left, right) = tokio::join!(
-        first.catalog().set_default(&minimal),
-        second.catalog().set_default(&review),
-    );
-    assert_eq!(
-        [&left, &right]
-            .into_iter()
-            .filter(|result| result.is_ok())
-            .count(),
-        1
-    );
-    let failure = [&left, &right]
-        .into_iter()
-        .find_map(|result| result.as_ref().err())
-        .unwrap()
+    // Both managers hold the old selection. Order publication so this exercises
+    // stale-section comparison independently of the native writer's lock timeout.
+    first.catalog().set_default(&minimal).await.unwrap();
+    let failure = second
+        .catalog()
+        .set_default(&review)
+        .await
+        .unwrap_err()
         .to_string();
     assert!(
         failure.contains("settings document changed concurrently"),
@@ -335,7 +328,7 @@ async fn independent_managers_detect_a_concurrent_default_write_without_clobberi
     .await
     .unwrap();
     let selected = reopened.catalog().default_id().await.unwrap();
-    assert!(matches!(selected.as_str(), "minimal" | "review"));
+    assert_eq!(selected, minimal);
     assert!(reopened.shutdown().await.is_clean());
 }
 

@@ -227,7 +227,9 @@ fn disable_during_build_keeps_install_receipt_without_reenabling() {
     let mut watch = Watching::start(&root, true, &["--enable"]);
     assert_eq!(watch.event()["enabled"]["revision"], "2");
     fs::write(root.join("block"), []).unwrap();
-    fs::write(root.join("input"), b"B").unwrap();
+    // Publish one observable edit. Truncate-then-write can trigger an empty build.
+    fs::write(root.join("next"), b"B").unwrap();
+    fs::rename(root.join("next"), root.join("input")).unwrap();
     let until = Instant::now() + Duration::from_secs(8);
     while !root.join("building").exists() {
         assert!(Instant::now() < until, "second build did not start");

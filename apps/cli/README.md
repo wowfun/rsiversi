@@ -34,7 +34,9 @@ invocation without loading the Profile. Internal protocol probes stay hidden.
 
 `agent-preset default get|set|clear` reads or updates the Settings selection
 without opening shipped preset files. A saved ID may name a future preset.
-`clear` reports the deployment default it reinstated.
+`clear` reports the deployment default it reinstated. Managers read their own
+Settings snapshots. A stale default change fails without replacing the winning
+selection, even after the other writer has released the document lock.
 `agent-preset path` returns a usable directory for an installed preset.
 
 Recorded core installations use the
