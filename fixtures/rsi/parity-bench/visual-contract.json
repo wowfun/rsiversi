@@ -339,7 +339,7 @@
       "components": [
         {
           "name": "trajectory",
-          "native": ".rsi-transcript[aria-labelledby=\"rsi-tab-trajectory\"]",
+          "native": ".rsi-tracing > .rsi-scroll-body",
           "reference": "[data-trajectory-scroll]"
         }
       ],

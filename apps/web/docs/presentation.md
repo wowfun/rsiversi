@@ -927,8 +927,8 @@ Left and Right switch views with wraparound. Home and End select the first
 and last views. Switching views keeps focus on the selected tab.
 Messages displayed the same way in both views retain their controls and
 the user's disclosure choices when the view changes.
-When the displayed transcript exceeds 160 rows, Chat and Trajectory virtualize
-the list with dynamic per-mode measured heights and exact flex-gap spacer math
+Above 160 Chat rows or 32 Trajectory records, virtualize the list with
+dynamic per-mode measured heights and exact flex-gap spacer math
 so only the visible viewport window plus overscan mounts at a time. When
 scrolling or measuring the rows changes that window, render only keys
 entering it. Keep mounted controls and their bindings intact. Updating
@@ -2121,7 +2121,8 @@ so an immediate Escape closes it without covering the editor.
 Workspace and Agent preset choices prefer the space below their buttons,
 4 px from the trigger when the card fits, including after a short window
 returns to full height. At 384 px high or less all four pickers use the
-window directly. Each menu keeps a 12 CSS pixel inset from the window
+window directly. In a short blank conversation keep the whole composer
+seat in view so every picker anchors to its actual button. Each menu keeps a 12 CSS pixel inset from the window
 edges and Desktop menu bar, scrolling internally when space is tight.
 Broken presets keep their diagnostics visible in a disabled row.
 Resizing leaves the current picker open and Escape returns focus to its

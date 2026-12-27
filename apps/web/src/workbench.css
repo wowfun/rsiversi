@@ -3297,7 +3297,12 @@ html[data-input-modality="keyboard"] .rsi-child-composer-card:has(textarea:focus
 }
 [data-action="more-views"][data-current] { color: var(--rsi-accent-ink); }
 @media (pointer: coarse) {
-  [data-action="more-views"], [data-slot="conversation.session.header.views.actions"] button { min-height: 44px; }
+  [data-action="more-views"], [data-slot="conversation.session.header.views.actions"] button {
+    min-height: 44px;
+    margin-block: -5px -4px;
+    border-block: 5px solid transparent;
+    background-clip: padding-box;
+  }
   :is([data-slot="main.conversation"], [data-slot="conversation.session"]) button {
     min-width: 44px;
     min-height: 44px;
@@ -4638,8 +4643,7 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
 }
 @media (max-height: 450px) {
   .rsi-new-conversation .rsi-scroll-body { padding-block-end: max(16px, env(safe-area-inset-bottom)); }
-  .rsi-new-conversation .rsi-composer-slot > div:not([data-slot-role]),
-  .rsi-new-conversation [data-slot="conversation.input.dock"]:not(:has(.rsi-goal-bar)) + .rsi-composer-slot .rsi-composer {
+  .rsi-new-conversation .rsi-composer-seat {
     position: sticky;
     bottom: 0;
   }
@@ -4694,10 +4698,10 @@ html[lang^="en"] .rsi-transcript:not([aria-labelledby="rsi-tab-trajectory"]) .rs
 .rsi-transcript:not([aria-labelledby="rsi-tab-trajectory"]) .rsi-entry-assistant:not([data-reasoning],[data-empty-reply]) {
   padding-block-start: 8px;
 }
-.rsi-transcript-rows > .rsi-turn-fold,
-.rsi-transcript-rows > .rsi-turn-fold + :is(.rsi-step-fold, .rsi-entry-assistant:not([data-empty-reply])) {
-  padding-block-start: 12px;
+.rsi-transcript:not([aria-labelledby="rsi-tab-trajectory"]) .rsi-turn-fold + .rsi-entry-assistant:not([data-empty-reply]) {
+  padding-block-start: 4px;
 }
+.rsi-transcript-rows > .rsi-turn-fold + .rsi-step-fold { padding-block-start: 4px; }
 .rsi-transcript-rows > .rsi-entry-assistant:not([data-empty-reply]) + .rsi-step-fold {
   padding-block-start: 8px;
 }
