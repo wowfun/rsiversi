@@ -31,12 +31,13 @@ def benchmark(directory, reference, binary, assets, screenshots):
                 if screenshots:
                     capture = screenshots / name
                     capture.mkdir(parents=True, exist_ok=True)
-                    for view in ("settled.png", "reopened.png"):
+                    for view in ("settled.png", "reopened.png", "driver.png"):
                         shutil.copyfile(report / view, capture / view)
         artifacts = json.loads((root / "native-0/native-artifacts.json").read_text(encoding="utf-8"))
 
     result = evaluate_desktop_cold(runs)
-    views_match = all(run["view"] == runs["native"][0]["view"] for samples in runs.values() for run in samples)
+    views_match = all(run["driver_view"] == run["view"] == runs["native"][0]["view"]
+                      for samples in runs.values() for run in samples)
     disks = measured_disks(reference, binary, assets)
     return {"workload": "desktop_workflow", "native_desktop_sha256": artifacts["desktop"]["sha256"],
             "reference_distribution": "Electron development project with prepared primary runtime",

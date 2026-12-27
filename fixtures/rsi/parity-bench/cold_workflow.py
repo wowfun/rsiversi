@@ -5,7 +5,7 @@ import subprocess
 import sys
 
 from process_family import family_comparison, measure, measured_disks, prepare_home, temporary_home
-from paired_evidence import residuals, paired_timing, sample_median
+from paired_evidence import residuals, paired_timing
 from suite import WORKFLOW_RATIO, RESIDUAL_MS
 
 
@@ -77,19 +77,28 @@ def evaluate_milestones(runs):
 def evaluate_cold(runs, *, desktop=False):
     report = evaluate_milestones(runs)
     name = "desktop-workflow" if desktop else "cold-workflow"
-    floors = {side: [sample["times"].get("driver") for sample in samples] for side, samples in runs.items()}
-    if not desktop:
-        # Chromium uses one shared driver per pair. Desktop uses two different engines.
-        floors["reference"] = floors["native"]
-    adjusted = {key: residuals(timing["median_ms"], floors, 3, WORKFLOW_RATIO, RESIDUAL_MS[name])
-                for key, timing in report["milestones"].items()}
-    drivers = {side: sample_median(samples, 3) for side, samples in floors.items()}
-    driver = drivers["native"]
-    return {"workload": name.replace("-", "_"), **report, "driver_median_ms": drivers if desktop else driver,
-            "driver_exceeds_target": {key: driver >= limit if driver and limit else None
-                                      for key, limit in report["reference_target_ms"].items()},
-            "blank_adjusted": adjusted,
-            "passed": (report["ordered"] and report["reopened"] and report["acknowledged"]
+    adjusted = {}
+    exceeds = {}
+    medians = {}
+    for key, timing in report["milestones"].items():
+        field = "driver_settled" if desktop and key == "settled" else "driver"
+        floors = {side: [sample["times"].get(field) for sample in samples] for side, samples in runs.items()}
+        if not desktop:
+            # Web uses one shared Chromium driver per pair.
+            floors["reference"] = floors["native"]
+        result = residuals(timing["median_ms"], floors, 3, WORKFLOW_RATIO, RESIDUAL_MS[name])
+        adjusted[key] = result
+        driver = result.get("blank_native")
+        limit = report["reference_target_ms"][key]
+        exceeds[key] = driver >= limit if driver and limit else None
+        medians[field + "_median_ms"] = ({side: result.get("blank_" + side) for side in runs}
+                                          if desktop else driver)
+    ordered = not desktop or (all(t["status"] != "missing_samples" for t in adjusted.values())
+                              and all(run["times"]["driver_settled"] <= run["times"]["driver"]
+                                      for samples in runs.values() for run in samples))
+    return {"workload": name.replace("-", "_"), **report, **medians, "driver_ordered": ordered,
+            "driver_exceeds_target": exceeds, "blank_adjusted": adjusted,
+            "passed": (ordered and report["ordered"] and report["reopened"] and report["acknowledged"]
                        and all(timing["passed"] for timing in adjusted.values()))}
 
 

@@ -82,8 +82,7 @@ export async function seedWorkspace(page, corpus) {
 }
 
 export async function heldPreview(page, corpus) {
-  await editor(page).fill(corpus.prompt);
-  await send(page).click();
+  await sendReferenceSeed(editor(page),send(page),corpus.prompt);
   await page.getByText(corpus.waiting,{exact:true}).last().waitFor();
   await stop(page).waitFor();
   await page.getByRole('button',{name:/^(Open right sidebar|打开右侧边栏)$/}).click();

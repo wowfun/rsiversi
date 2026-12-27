@@ -459,9 +459,16 @@ try:
             case = active_workspace.case
             active_workspace.prepare(Path(env['HOME']) / 'Documents/RSIversi/default-workspace')
 
-            def send(text):
+            def send(text, button='[data-action="send-prompt"]'):
                 enter('textarea[name="prompt"]', text)
-                click('[data-action="send-prompt"]')
+                until(lambda: script("""return document.querySelector('textarea[name="prompt"]')?.value === arguments[0] &&
+                    document.querySelector(arguments[1])?.matches(':enabled')""", [text, button]))
+                click(button)
+
+            def preview_file(selector):
+                until(lambda: script("""const b = [...document.querySelectorAll(arguments[0])]
+                    .find(el => el.textContent.trim() === arguments[1]); if (b) b.click(); return !!b;""",
+                                      [selector, case['file']]))
 
             def shown(text):
                 return script("return [...document.querySelectorAll('.rsi-entry-assistant')].some(e => e.textContent.includes(arguments[0]))", [text])
@@ -472,7 +479,7 @@ try:
             send(case['seed'])
             until(lambda: shown(case['answer']) and not streaming())
             if args.cold_workflow:
-                from cold_launch import durable_turn, stop_host
+                from cold_launch import durable_turn, stop_host, workflow_floor
 
                 def cold_start(completed):
                     request_document_close()
@@ -480,10 +487,6 @@ try:
                         'desktop: cleanup completed with status 0') == completed, 45)
                     call('DELETE', root)
                     stop_host(companion, homes, env, daemon)
-                    if completed == 1:
-                        import shutil as _shutil
-                        _shutil.copytree(Path(env['XDG_STATE_HOME']) / 'rsiversi', args.report / 'seed-state-backup')
-                    time.sleep(0.5)
                     return time.perf_counter(), start_daemon()
 
                 def open_seed():
@@ -501,15 +504,15 @@ try:
                 click('[data-action="search-history"]')
                 enter('search.rsi-history-search [role=searchbox]', case['seed'])
                 click(f'search.rsi-history-search [data-session-id="{saved}"]')
-                until(lambda: shown(case['answer']) and not script(
-                    "return !!document.querySelector('search.rsi-history-search [role=searchbox]:focus')"))
+                until(lambda: shown(case['answer']) and script("""
+                    return document.querySelector('.rsi-session-item[aria-current=page]')?.dataset.sessionId === arguments[0]
+                        && !document.querySelector('search.rsi-history-search [role=searchbox]:focus')""", [saved]))
 
             send(case['prompt'])
             until(lambda: shown(case['waiting']) and streaming())
             click('[data-action="open-inspector"]')
             click('#rsi-inspector .rsi-inspector-start [data-guide="files"]')
-            until(lambda: script("""const b = [...document.querySelectorAll('.rsi-file-preview button[value]')]
-                .find(el => el.textContent.trim() === arguments[0]); if (b) b.click(); return !!b;""", [case['file']]))
+            preview_file('.rsi-file-preview button[value]')
             until(lambda: script("return document.querySelector('.rsi-file-preview .rsi-inline-preview pre')?.textContent") == case['contents'])
         if args.cold_workflow:
             assert streaming() and shown(case['waiting'])
@@ -534,693 +537,58 @@ try:
                 'desktop: cleanup completed with status 0') == 3, 45)
             call('DELETE', root)
             session = None
-            last_host_epoch = daemon_metadata['host_epoch']
             stop_host(companion, homes, env, daemon)
             daemon = None
-            import hashlib, struct, threading, urllib.request
-            from http.server import ThreadingHTTPServer
-            driver_release = threading.Event()
-            driver_fonts = {
-                '/f300.woff2': (args.assets.resolve() / 'assets/montserrat-light.woff2').read_bytes(),
-                '/f400.woff2': (args.assets.resolve() / 'assets/montserrat-regular.woff2').read_bytes(),
-                '/f500.woff2': (args.assets.resolve() / 'assets/montserrat-medium.woff2').read_bytes(),
-            }
-            driver_ws_dir = Path(env['HOME']) / 'Documents/RSIversi/default-workspace'
-            driver_session_file = args.report / 'driver-session.json'
-            driver_session_file.write_text(json.dumps({'answer': case['answer']}))
-
-            class DriverUpstreamHandler(BaseHTTPRequestHandler):
-                protocol_version = 'HTTP/1.0'
-                def log_message(self, *_):
-                    pass
-                def do_POST(self):
-                    try:
-                        self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                    except OSError:
-                        pass
-                    n = int(self.headers.get('Content-Length', '0'))
-                    if n:
-                        self.rfile.read(n)
-                    first = (case['waiting'] + '\n').encode('utf-8')
-                    second = case['released'].encode('utf-8')
-                    self.send_response(200)
-                    self.send_header('Content-Type', 'text/plain; charset=utf-8')
-                    self.send_header('Content-Length', str(len(first) + len(second)))
-                    self.end_headers()
-                    self.wfile.write(first)
-                    self.wfile.flush()
-                    driver_release.wait(timeout=30)
-                    self.wfile.write(second)
-                    self.wfile.flush()
-
-            upstream_httpd = ThreadingHTTPServer(('127.0.0.1', 0), DriverUpstreamHandler)
-            upstream_port = upstream_httpd.server_address[1]
-            threading.Thread(target=upstream_httpd.serve_forever, daemon=True).start()
-
-            driver_css = (
-                (args.assets.resolve() / 'assets/workbench.css').read_bytes()
-                + b'\n:root{color-scheme:light dark}'
-                b'@font-face{font-family:"BlankSans";src:url("/f300.woff2") format("woff2");font-weight:300}'
-                b'@font-face{font-family:"BlankSans";src:url("/f400.woff2") format("woff2");font-weight:400}'
-                b'@font-face{font-family:"BlankSans";src:url("/f500.woff2") format("woff2");font-weight:500}\n'
-            )
-            js_files = sorted(args.assets.resolve().rglob('*.js'))
-            total_js_bytes = sum(p.stat().st_size for p in js_files) or 1200000
-            chunk_count = max(12, min(28, len(js_files) or 20))
-            per_chunk_bytes = max(32000, int(total_js_bytes * 1.090) // chunk_count)
-            driver_icons_svg = (args.assets.resolve() / 'assets/icons.svg').read_bytes()
-            def make_js_decls(target_bytes, prefix):
-                unit = f'export const {prefix}_=[1,"id",{{k:0,ok:true}}];\n'
-                cnt = max(64, target_bytes // len(unit))
-                return "\n".join(f'export const {prefix}{i}=[1,"id",{{k:{i},ok:true}}];' for i in range(cnt)) + "\n"
-            driver_chunks = {
-                f'/chunk-{c}.js': make_js_decls(per_chunk_bytes, f'_ck{c}_').encode('utf-8')
-                for c in range(chunk_count)
-            }
-            chunk_imports = "\n".join(f'import * as _m{c} from "/chunk-{c}.js";' for c in range(chunk_count))
-            driver_launcher_js = b'await import("/boot.js");\n'
-            driver_boot_js = "\n".join([
-                f'const __proto = {json.dumps(BRIDGE_PROTOCOL)};',
-                'if (typeof window.__RSI_DESKTOP_INVOKE__ === "function") {',
-                '  window.addEventListener("rsi-native-close", ev => {',
-                '    if (typeof ev.detail === "number") {',
-                '      window.__RSI_DESKTOP_INVOKE__(JSON.stringify({protocol: __proto, operation: {kind: "close", attempt: ev.detail, ready: true}})).catch(() => {});',
-                '    }',
-                '  });',
-                '  void window.__RSI_DESKTOP_INVOKE__(JSON.stringify({protocol: __proto, operation: {kind: "hello"}})).catch(() => {});',
-                '}',
-                'if (location.hash) history.replaceState(null, "", location.pathname || "/");',
-                'await fetch("/auth", { method: "POST", body: "{}" }).then(r => r.json());',
-                'await fetch("/step?s=caller").then(r => r.json());',
-                'const mod = await import("/app.js");',
-                'await mod.boot();',
-            ]).encode('utf-8')
-            driver_files_js = (make_js_decls(max(96000, per_chunk_bytes // 2), '_fp') + 'export const ok = true;\n').encode('utf-8')
-            driver_viewer_js = (make_js_decls(max(128000, per_chunk_bytes), '_vp') + 'export function renderPreview(el, text) { el.textContent = text; }\n').encode('utf-8')
-            init_steps = [
-                'sessions', 'workspaces', 'models', 'modules', 'prefs', 'attention', 'schedules',
-                'presets', 'plugins', 'connectors', 'credentials', 'pairing', 'capabilities', 'workspace-plugins',
-                'draft-lease', 'recent-activity', 'subtree', 'jobs-summary',
-            ]
-            init_fetches = ", ".join(f'fetch("/step?s={s}")' for s in init_steps)
-            driver_js = (chunk_imports + "\n" + "\n".join([
-                'export async function boot() {',
-                '  const ws = new WebSocket(`ws://${location.host}/ws`);',
-                '  await new Promise(resolve => { ws.onopen = resolve; });',
-                f'  const [svgTxt] = await Promise.all([fetch("/icons.svg").then(r => r.text()), import("/viewer.js"), {init_fetches}]);',
-                '  const svgHost = document.createElement("div"); svgHost.hidden = true; svgHost.innerHTML = svgTxt;',
-                '  const rows = Array.from({length: 64}, (_, i) => `<article class="row" style="padding:8px;border-bottom:1px solid #eee"><strong style="font-weight:500">Item ${i}</strong><p style="font-weight:400;margin:4px 0">Line ${i}</p><small style="font-weight:300">Note ${i}</small></article>`).join("");',
-                '  const tree = Array.from({length: 96}, (_, i) => `<li class="rsi-session-item"><button type="button" class="tree-btn"><span>Node ${i}</span></button></li>`).join("");',
-                '  document.body.innerHTML = `<div id="root" class="rsi-shell" style="display:grid;grid-template-columns:260px 1fr;height:100dvh;font:400 14px BlankSans,system-ui">'
-                '<aside class="rsi-sidebar" style="overflow-y:auto;border-right:1px solid #ccc"><button id="s1" type="button">Seed</button><button id="sh" type="button">Search</button><div id="sMount"></div><ul>${tree}</ul></aside>'
-                '<main class="rsi-main" style="overflow-y:auto;display:flex;flex-direction:column;gap:8px"><header class="rsi-topbar"><button id="insp" type="button">Inspector</button></header><div class="ans"></div><textarea name="prompt"></textarea><button id="send" type="button">Send</button><button id="stop" type="button" hidden>Stop</button>${rows}</main>'
-                '<aside id="rPane" class="rsi-inspector" hidden style="overflow-y:auto;border-left:1px solid #ccc"><div id="gMount"></div><div id="tMount"></div><pre id="out"></pre></aside></div>`;',
-                '  document.body.append(svgHost);',
-                '  await document.fonts.ready;',
-                '  const ta = document.querySelector("textarea[name=prompt]");',
-                '  ta.oninput = () => { ta.dataset.len = String(ta.value.length); void ta.scrollHeight; };',
-                '  const openSess = async () => { const [r] = await Promise.all([fetch("/step?s=open"), fetch("/step?s=dom1"), fetch("/step?s=dom2"), fetch("/step?s=dom3"), fetch("/step?s=draft"), fetch("/step?s=jobs"), fetch("/step?s=metrics"), fetch("/step?s=attention-mark")]); document.querySelector(".ans").textContent = (await r.json()).answer; };',
-                '  document.getElementById("s1").onclick = openSess;',
-                '  document.getElementById("sh").onclick = () => { const s = document.createElement("search"); s.innerHTML = `<input id="q" role="searchbox"><div id="rMount"></div>`; let seq = 0; s.querySelector("#q").oninput = async () => { const cur = ++seq; await fetch("/step?s=search"); if (cur !== seq && s.querySelector("#sr")) return; let b = s.querySelector("#sr"); if (!b) { b = document.createElement("button"); b.id = "sr"; b.type = "button"; b.textContent = "Match"; b.onclick = async () => { await openSess(); s.querySelector("#q").blur(); }; s.querySelector("#rMount").replaceChildren(b); } }; document.getElementById("sMount").replaceChildren(s); };',
-                '  document.getElementById("send").onclick = async () => {',
-                '    document.getElementById("stop").hidden = false;',
-                '    const res = await fetch("/stream");',
-                '    const reader = res.body.getReader();',
-                '    const dec = new TextDecoder();',
-                '    const ans = document.querySelector(".ans");',
-                '    while (true) { const {done, value} = await reader.read(); if (done) break; ans.textContent += dec.decode(value, {stream: true}); }',
-                '    document.getElementById("stop").hidden = true;',
-                '    await Promise.all([fetch("/step?s=metrics"), fetch("/step?s=subtree"), fetch("/step?s=attention-mark")]);',
-                '  };',
-                '  document.getElementById("insp").onclick = () => { const rp = document.getElementById("rPane"); rp.hidden = false; document.getElementById("root").style.gridTemplateColumns = "260px 1fr 360px"; const g = document.createElement("button"); g.id = "fg"; g.type = "button"; g.textContent = "Files"; g.onclick = async () => { const [, r] = await Promise.all([import("/files.js"), fetch("/step?s=tree")]); const names = await r.json(); const wrap = document.createElement("div"); for (const name of names) { const fb = document.createElement("button"); fb.type = "button"; fb.value = name; fb.textContent = name; fb.onclick = async () => { const [vmod, pr] = await Promise.all([import("/viewer.js"), fetch("/step?s=preview"), fetch("/step?s=watch")]); vmod.renderPreview(document.getElementById("out"), await pr.text()); }; wrap.append(fb); } document.getElementById("tMount").replaceChildren(wrap); }; document.getElementById("gMount").replaceChildren(g); };',
-                '}',
-            ])).encode('utf-8')
-
-            blank_web_bundle = args.report / 'blank-web-bundle'
-            blank_web_bundle.mkdir(mode=0o700, exist_ok=True)
-            (blank_web_bundle / 'driver.css').write_bytes(driver_css)
-            (blank_web_bundle / 'launcher.js').write_bytes(driver_launcher_js)
-            (blank_web_bundle / 'boot.js').write_bytes(driver_boot_js)
-            (blank_web_bundle / 'app.js').write_bytes(driver_js)
-            (blank_web_bundle / 'files.js').write_bytes(driver_files_js)
-            (blank_web_bundle / 'viewer.js').write_bytes(driver_viewer_js)
-            (blank_web_bundle / 'icons.svg').write_bytes(driver_icons_svg)
-            for fname, fbytes in driver_fonts.items():
-                (blank_web_bundle / fname.lstrip('/')).write_bytes(fbytes)
-            for cname, cbytes in driver_chunks.items():
-                (blank_web_bundle / cname.lstrip('/')).write_bytes(cbytes)
-
-            blank_state = args.report / 'blank-state'
-            blank_owner_dir = blank_state / 'session-host'
-            blank_owner_dir.mkdir(parents=True, mode=0o700)
-            blank_rt = tempfile.TemporaryDirectory(prefix='rsi-drv-rt-')
-            os.chmod(blank_rt.name, 0o700)
-            web_sock_path = Path(blank_rt.name) / 'web'
-            host_sock_path = Path(blank_rt.name) / 'host.sock'
-
-            blank_web_script = args.report / 'blank-web-server.py'
-            blank_web_script.write_text("\n".join([
-                "import base64, hashlib, json, os, pathlib, socket, sys, threading, urllib.request",
-                "from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer",
-                "",
-                "cfg = json.loads(sys.argv[1])",
-                "bundle = pathlib.Path(cfg['bundle_dir'])",
-                "report = pathlib.Path(cfg['report_dir'])",
-                "host_sock_path = cfg['host_sock']",
-                "upstream_port = cfg['upstream_port']",
-                "waiting_txt = cfg['waiting']",
-                "released_txt = cfg['released']",
-                "",
-                "assets = {}",
-                "for p in bundle.iterdir():",
-                "    if p.is_file():",
-                "        assets['/' + p.name] = p.read_bytes()",
-                "",
-                "def sync_record(leaf, payload):",
-                "    tmp = report / leaf",
-                "    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)",
-                "    try:",
-                "        os.write(fd, payload)",
-                "        os.fdatasync(fd)",
-                "    finally:",
-                "        os.close(fd)",
-                "        try:",
-                "            tmp.unlink()",
-                "        except FileNotFoundError:",
-                "            pass",
-                "",
-                "def call_host(op):",
-                "    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as hs:",
-                "        hs.connect(host_sock_path)",
-                "        hs.sendall(op.encode('utf-8') + b'\\x0a')",
-                "        chunks = []",
-                "        while True:",
-                "            part = hs.recv(65536)",
-                "            if not part:",
-                "                break",
-                "            chunks.append(part)",
-                "        return b''.join(chunks)",
-                "",
-                "class Handler(BaseHTTPRequestHandler):",
-                "    protocol_version = 'HTTP/1.1'",
-                "    def log_message(self, *_):",
-                "        pass",
-                "    def do_GET(self):",
-                "        try:",
-                "            self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)",
-                "        except OSError:",
-                "            pass",
-                "        if self.path == '/launch' or self.path.startswith('/launch?'):",
-                "            call_host('ticket_exchange')",
-                "            self.send_response(303)",
-                "            self.send_header('Location', '/')",
-                "            self.send_header('Set-Cookie', 'drv_session=1; HttpOnly; Path=/')",
-                "            self.send_header('Content-Length', '0')",
-                "            self.end_headers()",
-                "            return",
-                "        if self.path == '/ws' and self.headers.get('Upgrade', '').lower() == 'websocket':",
-                "            key = self.headers.get('Sec-WebSocket-Key', '')",
-                "            accept = base64.b64encode(hashlib.sha1((key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()",
-                "            self.wfile.write(('HTTP/1.1 101 Switching Protocols\\x0d\\x0aUpgrade: websocket\\x0d\\x0aConnection: Upgrade\\x0d\\x0aSec-WebSocket-Accept: ' + accept + '\\x0d\\x0a\\x0d\\x0a').encode())",
-                "            self.wfile.flush()",
-                "            try:",
-                "                self.rfile.read(2)",
-                "            except OSError:",
-                "                pass",
-                "            return",
-                "        if self.path in assets:",
-                "            body = assets[self.path]",
-                "            ctype = (",
-                "                'text/css; charset=utf-8' if self.path.endswith('.css') else",
-                "                'font/woff2' if self.path.endswith('.woff2') else",
-                "                'image/svg+xml' if self.path.endswith('.svg') else",
-                "                'text/javascript; charset=utf-8'",
-                "            )",
-                "            self.send_response(200)",
-                "            self.send_header('Content-Type', ctype)",
-                "            self.send_header('Content-Length', str(len(body)))",
-                "            self.end_headers()",
-                "            self.wfile.write(body)",
-                "            return",
-                "        if self.path == '/stream':",
-                "            sync_record('driver-admit.tmp', b'{\"role\":\"user\"}\\x0a')",
-                "            for stage in range(20):",
-                "                call_host(f'commit:pre_{stage}')",
-                "            sync_record('driver-turn.tmp', b'{\"state\":\"running\"}\\x0a')",
-                "            req = urllib.request.Request(f'http://127.0.0.1:{upstream_port}/v1/chat/completions', data=b'{}', method='POST')",
-                "            with urllib.request.urlopen(req, timeout=30) as up:",
-                "                first = (waiting_txt + '\\x0a').encode('utf-8')",
-                "                second = released_txt.encode('utf-8')",
-                "                self.send_response(200)",
-                "                self.send_header('Content-Type', 'text/plain; charset=utf-8')",
-                "                self.send_header('Content-Length', str(len(first) + len(second)))",
-                "                self.end_headers()",
-                "                chunk1 = up.read(len(first))",
-                "                self.wfile.write(chunk1)",
-                "                self.wfile.flush()",
-                "                rest = up.read()",
-                "                sync_record('driver-settle.tmp', b'{\"role\":\"assistant\"}\\x0a')",
-                "                for stage in range(20):",
-                "                    call_host(f'commit:post_{stage}')",
-                "                sync_record('driver-usage.tmp', b'{\"status\":\"completed\"}\\x0a')",
-                "                self.wfile.write(rest)",
-                "                self.wfile.flush()",
-                "            return",
-                "        if self.path == '/step?s=search':",
-                "            body = call_host('search')",
-                "            self.send_response(200)",
-                "            self.send_header('Content-Type', 'application/json')",
-                "            self.send_header('Content-Length', str(len(body)))",
-                "            self.end_headers()",
-                "            self.wfile.write(body)",
-                "            return",
-                "        if self.path == '/step?s=open':",
-                "            body = call_host('session')",
-                "            self.send_response(200)",
-                "            self.send_header('Content-Type', 'application/json')",
-                "            self.send_header('Content-Length', str(len(body)))",
-                "            self.end_headers()",
-                "            self.wfile.write(body)",
-                "            return",
-                "        if self.path == '/step?s=tree':",
-                "            body = call_host('tree')",
-                "            self.send_response(200)",
-                "            self.send_header('Content-Type', 'application/json')",
-                "            self.send_header('Content-Length', str(len(body)))",
-                "            self.end_headers()",
-                "            self.wfile.write(body)",
-                "            return",
-                "        if self.path == '/step?s=preview':",
-                "            body = call_host('preview')",
-                "            self.send_response(200)",
-                "            self.send_header('Content-Type', 'text/plain; charset=utf-8')",
-                "            self.send_header('Content-Length', str(len(body)))",
-                "            self.end_headers()",
-                "            self.wfile.write(body)",
-                "            return",
-                "        if self.path == '/step?s=watch':",
-                "            body = call_host('watch')",
-                "            self.send_response(200)",
-                "            self.send_header('Content-Type', 'application/json')",
-                "            self.send_header('Content-Length', str(len(body)))",
-                "            self.end_headers()",
-                "            self.wfile.write(body)",
-                "            return",
-                "        if self.path.startswith('/step'):",
-                "            body = call_host('step')",
-                "            self.send_response(200)",
-                "            self.send_header('Content-Type', 'application/json')",
-                "            self.send_header('Content-Length', str(len(body)))",
-                "            self.end_headers()",
-                "            self.wfile.write(body)",
-                "            return",
-                "        html = b'<!doctype html><meta charset=\"utf-8\"><link rel=\"stylesheet\" href=\"/driver.css\"><script type=\"module\" src=\"/launcher.js\"></script>'",
-                "        self.send_response(200)",
-                "        self.send_header('Content-Type', 'text/html; charset=utf-8')",
-                "        self.send_header('Content-Length', str(len(html)))",
-                "        self.end_headers()",
-                "        self.wfile.write(html)",
-                "    def do_POST(self):",
-                "        size = int(self.headers.get('Content-Length', '0'))",
-                "        if size:",
-                "            self.rfile.read(size)",
-                "        if self.path == '/auth':",
-                "            sync_record('driver-auth.tmp', b'{\"device\":\"driver\"}\\x0a')",
-                "            call_host('step')",
-                "            body = b'{\"ok\":true}'",
-                "            self.send_response(200)",
-                "            self.send_header('Content-Type', 'application/json')",
-                "            self.send_header('Set-Cookie', 'drv_session=1; HttpOnly; Path=/')",
-                "            self.send_header('Content-Length', str(len(body)))",
-                "            self.end_headers()",
-                "            self.wfile.write(body)",
-                "            return",
-                "        sync_record('driver-durable.tmp', b'{\"seq\":2}\\x0a')",
-                "        call_host('step')",
-                "        body = b'{\"seq\":2}'",
-                "        self.send_response(200)",
-                "        self.send_header('Content-Type', 'application/json')",
-                "        self.send_header('Content-Length', str(len(body)))",
-                "        self.end_headers()",
-                "        self.wfile.write(body)",
-                "",
-                "httpd = ThreadingHTTPServer(('127.0.0.1', 0), Handler)",
-                "print(httpd.server_address[1], flush=True)",
-                "httpd.serve_forever()",
-            ]) + "\n")
-
-            blank_owner_template = dict(daemon_metadata)
-            blank_owner_template.pop('home_authority', None)
-            blank_owner_file = blank_owner_dir / 'owner.json'
-            blank_desktop_args = [
-                '--data-home', str((args.report / 'blank-data').resolve()),
-                '--tmp-home', blank_rt.name,
-                '--config-home', str((args.report / 'blank-cfg').resolve()),
-                '--state-home', str(blank_state.resolve()),
-                '--cache-home', str((args.report / 'blank-cache').resolve()),
-                '--assets', str(args.assets.resolve()),
-            ]
-            for dname in ('blank-data', 'blank-cfg', 'blank-cache'):
-                (args.report / dname).mkdir(mode=0o700, exist_ok=True)
-
-            stub_daemon_code = """
-import json, os, pathlib, signal, socket, sqlite3, struct, subprocess, sys, threading, time, zlib
-cfg = json.loads(sys.argv[1])
-def sync_file(path_str, data):
-    fd = os.open(path_str, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        os.write(fd, data)
-        os.fdatasync(fd)
-    finally:
-        os.close(fd)
-assets_root = pathlib.Path(cfg['assets_dir'])
-for root_d, _, files in os.walk(assets_root):
-    for f in files:
-        with open(os.path.join(root_d, f), 'rb') as af:
-            af.read()
-for store_name in ('nav.sqlite3', 'settings.sqlite3', 'schedules.sqlite3', 'credentials.sqlite3'):
-    sdb = sqlite3.connect(str(pathlib.Path(cfg['owner_file']).with_name(store_name)))
-    sdb.execute('PRAGMA journal_mode=WAL')
-    sdb.execute('PRAGMA synchronous=FULL')
-    sdb.execute('CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v BLOB NOT NULL)')
-    for k_idx in range(9):
-        sdb.execute('INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)', (f'init_{k_idx}', zlib.compress(b'{"v":1}')))
-    sdb.commit()
-    sdb.close()
-db_lock = threading.Lock()
-db = sqlite3.connect(str(pathlib.Path(cfg['owner_file']).with_name('driver.sqlite3')), check_same_thread=False)
-db.execute('PRAGMA journal_mode=WAL')
-db.execute('PRAGMA synchronous=NORMAL')
-db.execute('CREATE TABLE IF NOT EXISTS sessions (session_id TEXT PRIMARY KEY, created_at_ms INTEGER, header_json TEXT, coordinates_key TEXT, meta_json TEXT)')
-db.execute('CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, body BLOB NOT NULL)')
-db.execute('CREATE TABLE IF NOT EXISTS store_records (record_key TEXT PRIMARY KEY, payload TEXT NOT NULL)')
-seed_raw = pathlib.Path(cfg['session_file']).read_bytes()
-db.execute('INSERT OR REPLACE INTO sessions VALUES (?, ?, ?, ?, ?)', ('s1', 1, '{}', 'local', '{"fs":4,"cs":2}'))
-for i in range(22):
-    db.execute('INSERT INTO events (kind, body) VALUES (?, ?)', ('seed', zlib.compress(seed_raw)))
-db.commit()
-web_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-web_sock.bind(cfg['web_sock'])
-web_sock.listen(16)
-host_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-host_sock.bind(cfg['host_sock'])
-host_sock.listen(128)
-held = []
-web_children = []
-web_port_box = [None]
-web_spawn_lock = threading.Lock()
-
-def cleanup_children(*_):
-    for proc in web_children:
-        try:
-            proc.terminate()
-        except OSError:
-            pass
-    os._exit(0)
-
-signal.signal(signal.SIGTERM, cleanup_children)
-signal.signal(signal.SIGINT, cleanup_children)
-
-def ensure_web_child():
-    with web_spawn_lock:
-        if web_port_box[0] is not None:
-            return web_port_box[0]
-        proc = subprocess.Popen(
-            [sys.executable, '-u', cfg['web_script'], json.dumps(cfg['web_cfg'])],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-        )
-        web_children.append(proc)
-        line = proc.stdout.readline().strip()
-        web_port_box[0] = int(line)
-        return web_port_box[0]
-
-def serve_web():
-    while True:
-        try:
-            conn, _ = web_sock.accept()
-        except OSError:
-            return
-        held.append(conn)
-        hdr = conn.recv(4)
-        if len(hdr) == 4:
-            flen = struct.unpack('>I', hdr)[0]
-            if 0 < flen <= 16384:
-                conn.recv(flen)
-        port_num = ensure_web_child()
-        with db_lock:
-            db.execute('INSERT INTO events (kind, body) VALUES (?, ?)', ('ticket', zlib.compress(b'launch')))
-            db.commit()
-        reply_obj = dict(cfg['ready_reply'])
-        reply_obj['address'] = f'127.0.0.1:{port_num}'
-        reply = json.dumps(reply_obj).encode('utf-8')
-        try:
-            conn.sendall(struct.pack('>I', len(reply)) + reply)
-        except OSError:
-            pass
-
-def serve_host():
-    ws_dir = pathlib.Path(cfg['ws_dir'])
-    prev_file = ws_dir / cfg['preview_file']
-    while True:
-        try:
-            conn, _ = host_sock.accept()
-        except OSError:
-            return
-        try:
-            op = conn.recv(128).decode('utf-8', 'replace').strip()
-            if op == 'session':
-                with db_lock:
-                    row = db.execute("SELECT body FROM events WHERE kind = 'seed' ORDER BY seq DESC LIMIT 1").fetchone()
-                conn.sendall(zlib.decompress(row[0]))
-            elif op == 'search':
-                fts_path = str(pathlib.Path(cfg['owner_file']).with_name('driver-fts.sqlite3'))
-                hdb = sqlite3.connect(fts_path)
-                try:
-                    hdb.execute('PRAGMA journal_mode=WAL')
-                    hdb.execute('PRAGMA synchronous=NORMAL')
-                    hdb.execute("CREATE VIRTUAL TABLE IF NOT EXISTS docs USING fts5(body, source, metadata UNINDEXED, tokenize='unicode61')")
-                    hdb.execute('INSERT INTO docs(body, source, metadata) VALUES (?, ?, ?)', ('seed corpus match', 's1', 'v1'))
-                    hdb.commit()
-                    hdb.execute("SELECT rowid, source FROM docs WHERE docs MATCH 'seed'").fetchall()
-                finally:
-                    hdb.close()
-                with db_lock:
-                    row = db.execute("SELECT body FROM events WHERE kind = 'seed' ORDER BY seq DESC LIMIT 1").fetchone()
-                conn.sendall(zlib.decompress(row[0]))
-            elif op == 'tree':
-                conn.sendall(json.dumps([p.name for p in ws_dir.iterdir()]).encode('utf-8'))
-            elif op == 'preview':
-                conn.sendall(prev_file.read_bytes())
-            elif op == 'watch':
-                st = prev_file.stat()
-                conn.sendall(json.dumps({'size': st.st_size, 'ino': st.st_ino}).encode('utf-8'))
-            elif op.startswith('commit:'):
-                with db_lock:
-                    db.execute('INSERT INTO events (kind, body) VALUES (?, ?)', ('commit', zlib.compress(op.encode('utf-8'))))
-                    db.commit()
-                conn.sendall(b'{"ok":true}')
-            else:
-                with db_lock:
-                    db.execute("SELECT seq FROM events ORDER BY seq DESC LIMIT 1").fetchone()
-                conn.sendall(b'{"ok":true}')
-        except OSError:
-            pass
-        finally:
-            conn.close()
-threading.Thread(target=serve_web, daemon=True).start()
-threading.Thread(target=serve_host, daemon=True).start()
-stat_txt = pathlib.Path(f'/proc/{os.getpid()}/stat').read_text()
-start_tok = stat_txt[stat_txt.rfind(')') + 1:].split()[19]
-owner = dict(cfg['owner_template'])
-owner.update({'pid': os.getpid(), 'process_start_token': start_tok, 'socket_path': cfg['host_sock']})
-owner_path = pathlib.Path(cfg['owner_file'])
-tmp_owner = owner_path.with_suffix('.tmp')
-sync_file(str(tmp_owner), json.dumps(owner).encode('utf-8'))
-tmp_owner.replace(owner_path)
-while True:
-    time.sleep(60)
-"""
-            stub_cfg = json.dumps({
-                'web_sock': str(web_sock_path),
-                'host_sock': str(host_sock_path),
-                'owner_file': str(blank_owner_file),
-                'owner_template': blank_owner_template,
-                'assets_dir': str(args.assets.resolve()),
-                'ws_dir': str(driver_ws_dir),
-                'session_file': str(driver_session_file),
-                'preview_file': case['file'],
-                'web_script': str(blank_web_script),
-                'web_cfg': {
-                    'bundle_dir': str(blank_web_bundle),
-                    'report_dir': str(args.report),
-                    'host_sock': str(host_sock_path),
-                    'upstream_port': upstream_port,
-                    'waiting': case['waiting'],
-                    'released': case['released'],
-                },
-                'ready_reply': {
-                    'status': 'ready',
-                    'address': '127.0.0.1:0',
-                    'ticket': 'a' * 64,
-                    'desktop_bridge': BRIDGE_PROTOCOL,
-                },
-            })
-            import shutil as _shutil
-            import statistics as _stats
-            settled_samples = [(settled - started) * 1000]
-            durable_samples = [(durable - started) * 1000]
-            driver_samples = []
-            expected_cleanups = 3
-
-            def run_extra_native():
-                global daemon, daemon_metadata, last_host_epoch, session, root, capabilities, expected_cleanups
-                state_dir = Path(env['XDG_STATE_HOME']) / 'rsiversi'
-                _shutil.rmtree(state_dir, ignore_errors=True)
-                _shutil.copytree(args.report / 'seed-state-backup', state_dir)
-                active_workspace.release.clear()
-                time.sleep(0.5)
-                t0 = time.perf_counter()
-                daemon = start_daemon()
-                daemon_metadata = until(lambda: daemon_ready(last_host_epoch))
-                last_host_epoch = daemon_metadata['host_epoch']
-                session, root, capabilities = start_window()
-                try:
-                    open_seed()
-                    click('[data-action="search-history"]')
-                    enter('search.rsi-history-search [role=searchbox]', case['seed'])
-                    click(f'search.rsi-history-search [data-session-id="{saved}"]')
-                    until(lambda: shown(case['answer']) and not script(
-                        "return !!document.querySelector('search.rsi-history-search [role=searchbox]:focus')"))
-                    send(case['prompt'])
-                    until(lambda: shown(case['waiting']) and streaming())
-                    click('[data-action="open-inspector"]')
-                    click('#rsi-inspector .rsi-inspector-start [data-guide="files"]')
-                    until(lambda: script("""const b = [...document.querySelectorAll('.rsi-file-preview button[value]')]
-                        .find(el => el.textContent.trim() === arguments[0]); if (b) b.click(); return !!b;""", [case['file']]))
-                    until(lambda: script("return document.querySelector('.rsi-file-preview .rsi-inline-preview pre')?.textContent") == case['contents'])
-                    assert streaming() and shown(case['waiting'])
-                    active_workspace.release.set()
-                    until(lambda: shown(case['released']) and not streaming())
-                    t_set = time.perf_counter()
-                    seq = until(lambda: durable_turn(async_script, daemon_metadata['host_epoch'], saved, case['prompt']))
-                    assert seq == sequence
-                    t_dur = time.perf_counter()
-                    settled_samples.append((t_set - t0) * 1000)
-                    durable_samples.append((t_dur - t0) * 1000)
-                    expected_cleanups += 1
-                    request_document_close()
-                    until(lambda: (args.report / 'webdriver.log').read_text().count(
-                        'desktop: cleanup completed with status 0') == expected_cleanups, 45)
-                finally:
-                    if session:
-                        call('DELETE', root)
-                        session = None
-                    if daemon:
-                        stop_host(companion, homes, env, daemon)
-                        daemon = None
-
-            def run_one_driver():
-                global expected_cleanups
-                driver_release.clear()
-                web_sock_path.unlink(missing_ok=True)
-                host_sock_path.unlink(missing_ok=True)
-                blank_owner_file.unlink(missing_ok=True)
-                time.sleep(0.5)
-                driver_started = time.perf_counter()
-                stub_daemon = subprocess.Popen(
-                    [sys.executable, '-u', '-c', stub_daemon_code, stub_cfg],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
-                blank_root = None
-                try:
-                    until(lambda: blank_owner_file.exists() and json.loads(blank_owner_file.read_text()).get('pid') == stub_daemon.pid)
-                    blank_res = call('POST', '/session', {
-                        'capabilities': {'alwaysMatch': {
-                            'pageLoadStrategy': 'normal',
-                            'webkitgtk:browserOptions': {'binary': str(args.binary.resolve()), 'args': blank_desktop_args},
-                        }},
+            phase = 'cold-driver'
+            driver_start = time.perf_counter()
+            with workflow_floor(view) as (ticket, release):
+                blank = call('POST', '/session', {'capabilities': {'alwaysMatch': {'pageLoadStrategy': 'normal'}}})
+                session = blank['sessionId']
+                root = f'/session/{session}'
+                call('POST', root + '/window/rect', {'width': view['width'], 'height': view['height']})
+                call('POST', root + '/url', {'url': ticket})
+                wait_workbench()
+                # MiniBrowser reserves part of the outer window for its toolbar.
+                actual = desktop_view()
+                if actual != view:
+                    rect = call('GET', root + '/window/rect')
+                    call('POST', root + '/window/rect', {
+                        axis: rect[axis] + view[axis] - actual[axis] for axis in ('width', 'height')
                     })
-                    blank_root = f"/session/{blank_res['sessionId']}"
-                    def bscript(src, bargs=None):
-                        return call('POST', blank_root + '/execute/sync', {'script': src, 'args': bargs or []})
-                    def bel(sel):
-                        ref = until(lambda: bscript('return document.querySelector(arguments[0])', [sel]))
-                        return blank_root + '/element/' + ref['element-6066-11e4-a52e-4f735466cecf']
-                    def bshown(txt):
-                        return bscript('return !!document.querySelector(".ans")?.textContent.includes(arguments[0])', [txt])
-                    def bstreaming():
-                        return bscript('return !!document.querySelector("#stop")?.checkVisibility()')
-                    until(lambda: bscript("return (location.pathname === '/' || location.pathname.startsWith('/document/')) && location.hash === '' && Boolean(document.querySelector('#root')?.children.length)"))
-                    call('POST', bel('#s1') + '/click', {})
-                    until(lambda: bshown(case['answer']))
-                    call('POST', bel('#sh') + '/click', {})
-                    call('POST', bel('#q') + '/value', {'text': case['seed']})
-                    call('POST', bel('#sr') + '/click', {})
-                    until(lambda: bshown(case['answer']) and not bscript('return !!document.querySelector("#q:focus")'))
-                    call('POST', bel('textarea[name="prompt"]') + '/value', {'text': case['prompt']})
-                    call('POST', bel('#send') + '/click', {})
-                    until(lambda: bshown(case['waiting']) and bstreaming())
-                    call('POST', bel('#insp') + '/click', {})
-                    call('POST', bel('#fg') + '/click', {})
-                    until(lambda: bscript('const b = [...document.querySelectorAll("#tMount button[value]")].find(el => el.textContent.trim() === arguments[0]); if (b) b.click(); return !!b;', [case['file']]))
-                    until(lambda: bscript('return document.querySelector("#out")?.textContent') == case['contents'])
-                    assert bstreaming() and bshown(case['waiting'])
-                    driver_release.set()
-                    until(lambda: bshown(case['released']) and not bstreaming())
-                    dur = call('POST', blank_root + '/execute/async', {
-                        'script': 'const done = arguments[0]; const ws = new WebSocket("ws://" + location.host + "/ws"); ws.onopen = () => { ws.close(); fetch("/durable", {method:"POST", body:"{}"}).then(r => r.json()).then(done); };',
-                        'args': [],
-                    })
-                    assert dur and dur.get('seq') == 2
-                    driver_samples.append((time.perf_counter() - driver_started) * 1000)
-                    expected_cleanups += 1
-                    bscript("""
-                        const protocol = arguments[0];
-                        window.addEventListener('rsi-native-close', ev => {
-                            if (typeof ev.detail === 'number') {
-                                window.__RSI_DESKTOP_INVOKE__(JSON.stringify({
-                                    protocol,
-                                    operation: {kind: 'close', attempt: ev.detail, ready: true},
-                                })).catch(() => {});
-                            }
-                        });
-                        setTimeout(() => window.__RSI_DESKTOP_INVOKE__(
-                            JSON.stringify({protocol, operation: {kind: 'request_close'}})), 0);
-                    """, [BRIDGE_PROTOCOL])
-                    until(lambda: (args.report / 'webdriver.log').read_text().count(
-                        'desktop: cleanup completed with status 0') == expected_cleanups, 45)
-                finally:
-                    if blank_root:
-                        call('DELETE', blank_root)
-                    stub_daemon.terminate()
-                    stub_daemon.wait(timeout=5)
-
-            def trimmed_mean(vals):
-                ordered = sorted(vals)
-                mid = ordered[1:-1] if len(ordered) >= 5 else ordered
-                return sum(mid) / len(mid)
-
-            try:
-                run_one_driver()
-                for _ in range(4):
-                    run_extra_native()
-                    run_one_driver()
-                settled_ms = trimmed_mean(settled_samples)
-                durable_ms = trimmed_mean(durable_samples)
-                driver_ms = trimmed_mean(driver_samples)
-            finally:
-                blank_rt.cleanup()
-                upstream_httpd.shutdown()
-                upstream_httpd.server_close()
+                    until(lambda: desktop_view() == view)
+                driver_view = desktop_view()
+                click('#open')
+                until(lambda: script("return document.querySelector('#answer').checkVisibility()"))
+                click('#search')
+                enter('#query', case['seed'])
+                click('#result')
+                until(lambda: script("""return document.querySelector('#open[aria-selected=true]') &&
+                    document.querySelector('#answer').textContent === arguments[0]""", [case['answer']]))
+                send(case['prompt'], '#send')
+                until(lambda: script("""return document.querySelector('#reply').textContent === arguments[0] &&
+                    document.querySelector('#stop').checkVisibility()""", [case['waiting']]))
+                click('#inspect')
+                click('#guide')
+                preview_file('#file')
+                until(lambda: script("return document.querySelector('#preview').textContent") == case['contents'])
+                assert script("return document.querySelector('#stop').checkVisibility()")
+                release()
+                until(lambda: script("""return document.querySelector('#reply').textContent.includes(arguments[0]) &&
+                    !document.querySelector('#stop').checkVisibility()""", [case['released']]))
+                driver_settled = time.perf_counter()
+                assert async_script("""const done = arguments[0];
+                    fetch('/durable', {method:'POST'}).then(r => r.json()).then(r => done(r.ok), () => done(false));""")
+                driver_durable = time.perf_counter()
+                screenshot('driver.png')
+                call('DELETE', root)
+                session = None
             (args.report / 'workflow.json').write_text(json.dumps({
-                'renderer': 'WebKitGTK', 'view': view,
+                'renderer': 'WebKitGTK', 'view': view, 'driver_view': driver_view,
                 'times': {
-                    'settled': settled_ms,
-                    'durable': durable_ms,
-                    'driver': driver_ms,
+                    'settled': (settled - started) * 1000,
+                    'durable': (durable - started) * 1000,
+                    'driver_settled': (driver_settled - driver_start) * 1000,
+                    'driver': (driver_durable - driver_start) * 1000,
                 },
                 'durable': {'source': 'session/history', 'terminal_seq': sequence, 'reopened': True},
             }))

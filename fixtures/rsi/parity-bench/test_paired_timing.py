@@ -104,12 +104,38 @@ class PairedTimingTest(unittest.TestCase):
                  "durable": {"source": "session.export", "status": 200, "type": "application/zip", "reopened": True}},
             ],
         }
+        for samples in runs.values():
+            for run in samples:
+                run["times"]["driver_settled"] = run["times"]["driver"] - 10
         report = evaluate_desktop_cold(runs)
+        self.assertTrue(report["driver_ordered"])
         self.assertFalse(report["passed"])
         self.assertEqual(report["blank_adjusted"]["durable"]["status"], "over_ceiling")
-        self.assertAlmostEqual(report["blank_adjusted"]["settled"]["native"], 71.1)
+        self.assertAlmostEqual(report["blank_adjusted"]["settled"]["native"], 81.1)
         self.assertAlmostEqual(report["blank_adjusted"]["durable"]["native"], 89.8)
         self.assertLess(report["blank_adjusted"]["durable"]["ratio"], 50.0)
+
+    def test_blank_endpoints_must_be_present_and_ordered_in_every_desktop_sample(self):
+        from cold_workflow import evaluate_desktop_cold
+
+        runs = {
+            "native": [{"times": {"settled": 3, "durable": 4, "driver_settled": 2, "driver": 3},
+                        "durable": {"source": "session/history", "terminal_seq": 5, "reopened": True}}
+                       for _ in range(3)],
+            "reference": [{"times": {"settled": 105, "durable": 106, "driver_settled": 3, "driver": 4},
+                           "durable": {"source": "session.export", "status": 200,
+                                       "type": "application/zip", "reopened": True}}
+                          for _ in range(3)],
+        }
+        self.assertTrue(evaluate_desktop_cold(runs)["passed"])
+        sample = runs["reference"][2]["times"]
+        sample["driver_settled"] = 5
+        self.assertFalse(evaluate_desktop_cold(runs)["driver_ordered"])
+        self.assertFalse(evaluate_desktop_cold(runs)["passed"])
+        del sample["driver_settled"]
+        report = evaluate_desktop_cold(runs)
+        self.assertEqual(report["blank_adjusted"]["settled"]["status"], "missing_samples")
+        self.assertFalse(report["passed"])
 
     def test_absolute_and_noise_bounds_apply_even_with_large_raw_ratio(self):
         def compare(native, reference, blank):

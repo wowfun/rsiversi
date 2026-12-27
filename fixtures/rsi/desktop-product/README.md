@@ -28,6 +28,13 @@ the file preview, and reports visible settlement and durable history.
 The last launch reopens the original conversation with the complete turn.
 A missing durable terminal, repeated prompt or changed session fails the
 scenario. It uses the local provider only.
+After the last shutdown, the window driver repeats the interaction sequence
+once on the [benchmark's blank page](../parity-bench/README.md). Linux uses
+WebKitWebDriver's built-in MiniBrowser. Windows installs the supplied
+Desktop package into the isolated home before seeding, leases the same
+export on all launches, and hands the blank ticket to `--frontend` over
+standard input with the Host stopped. Both measured windows therefore
+include WebView2, the native shell, package lease and CDP startup.
 
 The optional `--idle-memory` scenario samples the mounted, empty native workbench
 with its workspace selected. It records the application and its descendant
@@ -325,10 +332,13 @@ an oversized file, verifies that explicit Repeat query rejects that current file
 then restores the original and verifies Repeat query recovers.
 
 The `--file-previews` scenario opens code, Markdown, SVG and HTML in the
-workspace Files inspector through WebDriver. It checks the main document bridge,
-a watched code refresh, wrap across live theme changes, rendered Markdown and exact source, SVG decode and
-zoom, static HTML, source and disposal. The opaque child must lack native
-access and fail to reach the parent's bridge. The fixture records browser
+workspace Files inspector through WebDriver. Each preview opens in its
+own tab. It checks the main document bridge, a watched code refresh, wrap
+across live theme changes, rendered Markdown and exact source, SVG decode
+and zoom. The HTML tab opens a static, script-disabled child. Explicit
+Preview replaces it with a script-enabled, opaque child. Neither child
+nor its local viewer can reach native operations. Source shows the
+unmodified input. Closing the tab releases its reader and nested frames. The fixture records browser
 violations for nested frames, objects, embeds and network access. The
 `preview-policy.json` receipt keeps the local preview response policy with
 the ephemeral ancestor replaced by a placeholder. It omits response bodies.
@@ -438,8 +448,10 @@ as specified by [document persistence](../../../apps/web/docs/persistence.md).
 controls, floating header drag, docking and fullscreen on the same terminal.
 XTest supplies native pointer input on the ancestry-verified private Xvfb
 display. WebDriver waits for trusted pointer release before measuring the
-final position. It checks the down/up sequence, bounds, fitted row
-count, terminal node and tab identity, and retained input authority.
+final position. A second drag past the right edge checks resistance and
+return to a fully reachable panel. It checks the down/up sequence,
+bounds, fitted row count, terminal node and tab identity, and retained
+input authority.
 The fixture writes `dock.json` and screenshots separately from Chromium
 comparisons. A missing control or failed gesture fails this scenario.
 In light and dark themes, `workbench-geometry.json` records the Settings

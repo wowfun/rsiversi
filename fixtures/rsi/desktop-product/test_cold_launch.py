@@ -1,7 +1,21 @@
+from io import BytesIO
+import json
 import unittest
 from unittest.mock import Mock
 
-from cold_launch import durable_turn
+from cold_launch import durable_turn, handoff_frontend
+
+
+class FrontendLaunchTests(unittest.TestCase):
+    def test_one_launch_frame_keeps_the_managed_process_pipe_alive(self):
+        control = BytesIO()
+        origin = 'http://127.0.0.1:43375'
+        fragment = '#rsi-launch=' + 'b' * 64
+        protocol = {'name': 'rsi.desktop.bridge', 'version': 13}
+        handoff_frontend(control, origin + '/' + fragment, protocol)
+        raw = control.getvalue()
+        self.assertEqual(int.from_bytes(raw[:4], 'big'), len(raw) - 4)
+        self.assertEqual(json.loads(raw[4:]), {'url': origin + fragment, 'desktop_bridge': protocol})
 
 
 class DurableTurnTests(unittest.TestCase):

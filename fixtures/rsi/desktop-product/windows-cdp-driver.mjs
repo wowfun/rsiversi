@@ -6,6 +6,7 @@ import { writeFile } from 'node:fs/promises';
 import { inspectBrowser } from './browser-guest.mjs';
 import { probe } from './sandbox-probe.mjs';
 import { acknowledgeDurableTurn } from '../parity-bench/cold-turn.mjs';
+import { measureWorkflowFloor } from '../parity-bench/workflow-floor.mjs';
 import { join } from 'node:path';
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -74,7 +75,9 @@ async function seedWorkspace(page, corpus, stop) {
 }
 
 async function sendText(page, text) {
-  await page.locator('textarea[name="prompt"]').fill(text);
+  const draft = page.locator('textarea[name="prompt"]');
+  await draft.fill(text);
+  assert.equal(await draft.inputValue(), text);
   await page.locator('[data-action="send-prompt"]').click();
 }
 
@@ -89,11 +92,15 @@ async function heldPreview(page, corpus, stop) {
   if (text !== corpus.contents) throw Error('Opened preview differs from corpus');
 }
 
+async function releaseReply() {
+  const released = await fetch(opts.releaseUrl, {method:'POST'});
+  if (!released.ok) throw Error('Fixture provider failed to release the reply');
+}
+
 async function settle(page, corpus, stop) {
   if (!await stop.isVisible()) throw Error('Reply ended during sampling');
   if (await page.locator('.rsi-session-item[data-session-id]').count() !== 1) throw Error('Expected one conversation');
-  const released = await fetch(opts.releaseUrl, {method:'POST'});
-  if (!released.ok) throw Error('Fixture provider failed to release the reply');
+  await releaseReply();
   await page.getByText(corpus.released,{exact:false}).last().waitFor();
   await stop.waitFor({state:'hidden'});
 }
@@ -121,6 +128,20 @@ async function measureMemory(page) {
 
 async function coldWorkflow(page) {
   const corpus = opts.activeCase;
+  const elapsed = () => performance.timeOrigin + performance.now() - opts.started;
+  if (mode === 'cold-driver') {
+    const times = await measureWorkflowFloor(page, corpus, releaseReply, elapsed);
+    await page.screenshot({path:join(reportDir,'driver.png')});
+    // The blank page has no workbench to participate in the native close handshake.
+    await page.evaluate(async protocol => {
+      const invoke = operation => window.__RSI_DESKTOP_INVOKE__(JSON.stringify({protocol, operation}));
+      window.addEventListener('rsi-native-close', event => {
+        void invoke({kind:'close', attempt:event.detail, ready:true});
+      }, {once:true});
+      await invoke({kind:'hello'});
+    }, protocol);
+    return {view:await desktopView(page), times};
+  }
   const stop = page.locator('[data-action="stop-turn"]');
   if (mode === 'cold-seed') {
     await seedWorkspace(page,corpus,stop);
@@ -142,10 +163,10 @@ async function coldWorkflow(page) {
   const search = page.locator('search.rsi-history-search');
   await search.getByRole('searchbox').fill(corpus.seed);
   await search.locator('[data-session-id="'+sessionIdArg+'"]').click();
+  await page.locator('.rsi-session-item[aria-current=page][data-session-id="'+sessionIdArg+'"]').waitFor();
   await page.getByText(corpus.answer,{exact:true}).last().waitFor();
   await heldPreview(page,corpus,stop);
   await settle(page,corpus,stop);
-  const elapsed = () => performance.timeOrigin + performance.now() - opts.started;
   const times = {settled:elapsed()};
   const durable = await acknowledgeDurableTurn(page,true,sessionIdArg,corpus.prompt);
   times.durable = elapsed();

@@ -202,6 +202,12 @@ def main():
     try:
         artifacts = native_artifacts(args.binary, args.assets)
         (args.report / 'native-artifacts.json').write_text(json.dumps(artifacts, indent=2), encoding='utf-8')
+        executable = args.binary.resolve()
+        if args.cold_workflow:
+            from cold_launch import handoff_frontend, managed_desktop, stop_host, workflow_floor
+
+            executable, lease = managed_desktop(executable, companion, homes, host_env, root)
+            desktop_args.extend(lease)
 
         def start_daemon():
             return subprocess.Popen([str(companion), *homes, '--watch', 'host', 'serve'],
@@ -223,12 +229,18 @@ def main():
 
         daemon_metadata = until(daemon_ready)
 
-        def run_desktop_session(mode, session_id='', expected_origin='', *, started=None):
+        def run_desktop_session(mode, session_id='', expected_origin='', *, started=None, ticket=None):
             nonlocal desktop_proc
             cdp_port = free_port()
             child_env = dict(env)
             child_env['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = f'--remote-debugging-port={cdp_port} --remote-allow-origins=*'
-            desktop_proc = subprocess.Popen([str(args.binary.resolve()), *desktop_args], env=child_env, stdout=desktop_log, stderr=subprocess.STDOUT)
+            command = [str(executable), *desktop_args]
+            if ticket:
+                command.append('--frontend')
+            desktop_proc = subprocess.Popen(command, env=child_env, stdout=desktop_log, stderr=subprocess.STDOUT,
+                                            stdin=subprocess.PIPE if args.cold_workflow else None)
+            if ticket:
+                handoff_frontend(desktop_proc.stdin, ticket, protocol)
             prompt_text = live_prompt(args.action_cards) if secret else 'Windows桌面首次对话：请确认收到。'
             if args.typed_results:
                 prompt_text = typed_results.PROMPT
@@ -250,7 +262,7 @@ def main():
                 'started': started,
                 'browserPid': desktop_proc.pid,
                 'python': sys.executable,
-                'hostPid': daemon.pid,
+                'hostPid': daemon.pid if daemon else None,
                 'nativeBrowser': provider.server_port if args.native_browser and mode == 'first' else None,
                 'export': args.export and mode == 'first',
                 'clipboard': args.clipboard and mode == 'first',
@@ -277,11 +289,15 @@ def main():
                 'session': session_id,
                 'origin': expected_origin,
             }
+            if ticket:
+                spec['releaseUrl'] = ticket.split('#')[0] + 'release'
             out = subprocess.check_output(
                 ['node', str(CDP_DRIVER)], input=json.dumps(spec), env=env, text=True, encoding='utf-8',
                 timeout=420 if secret else 120,
             )
             desktop_proc.wait(timeout=30)
+            if desktop_proc.stdin:
+                desktop_proc.stdin.close()
             assert desktop_proc.returncode == 0, f'rsi-desktop exited with {desktop_proc.returncode}'
             desktop_proc = None
             if mode == 'first' and args.export:
@@ -301,8 +317,6 @@ def main():
 
         phase = 'first-session'
         if args.cold_workflow:
-            from cold_launch import stop_host
-
             seed = run_desktop_session('cold-seed')
             for phase in ('cold-measure', 'cold-reopen'):
                 stop_host(companion, homes, env, daemon)
@@ -317,6 +331,14 @@ def main():
                     receipt = result
             active_workspace.verify_turns()
             receipt['durable']['reopened'] = result['reopened']
+            stop_host(companion, homes, host_env, daemon)
+            daemon = None
+            phase = 'cold-driver'
+            started = time.time_ns() / 1_000_000
+            with workflow_floor(receipt['view']) as (ticket, _):
+                driver = run_desktop_session(phase, started=started, ticket=ticket)
+            receipt['times'].update(driver['times'])
+            receipt['driver_view'] = driver['view']
             (args.report / 'workflow.json').write_text(json.dumps(receipt), encoding='utf-8')
             return
         if args.idle_memory or active_workspace:
