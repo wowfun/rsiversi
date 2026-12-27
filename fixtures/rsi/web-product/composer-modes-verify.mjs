@@ -111,7 +111,8 @@ try {
   stage = 'failed tool request';
   await prompt.fill('Request the unavailable tool.');
   await page.locator('[data-action="send-prompt"]').click();
-  const explanation = page.getByRole('status').filter({hasText:'Failed · The requested tool is unavailable in this session'});
+  const explanation = page.locator('.rsi-turn-outcome, [data-action="toggle-turn-fold"]')
+    .filter({hasText:'Failed · The requested tool is unavailable in this session'});
   for (const phase of ['live','reopen']) {
     if (phase === 'reopen') {
       await page.reload();
@@ -119,7 +120,10 @@ try {
       await page.locator('[data-action=toggle-navigation][aria-expanded=false]:visible').first().click();
       await openWorkspaceSession(page, workspace, id);
     }
-    await explanation.waitFor();
+    await explanation.waitFor().catch(async error => {
+      await page.screenshot({path:join(report,'failure-'+phase+'-missing.png')});
+      throw error;
+    });
     await explanation.scrollIntoViewIfNeeded();
     assert(await explanation.evaluate(el => el.scrollWidth <= el.clientWidth && document.documentElement.scrollWidth <= innerWidth));
     assert.doesNotMatch(await page.locator('.rsi-transcript').innerText(), /unavailable_fixture_tool/);
