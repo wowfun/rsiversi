@@ -438,6 +438,7 @@ async fn cancel_during_permission_preserves_peer_and_accepts_late_reply() {
     )
     .await;
     stop(&fixture, peer, child).await;
+    assert_eq!(state.requests.lock().unwrap().len(), 1);
     provider.abort();
     let _ = provider.await;
 }
