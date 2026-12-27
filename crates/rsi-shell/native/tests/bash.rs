@@ -155,26 +155,23 @@ fn shell_factory_defers_file_admission_and_rejects_duplicate_retained_names() {
 async fn factories_publish_only_bash_and_preserve_foreground_and_background_behavior() {
     let fixture = Fixture::activate().await;
     let definitions = fixture.tools.definitions();
+    let [bash] = definitions.as_slice() else {
+        panic!("expected only Bash, found {} tools", definitions.len());
+    };
+    assert_eq!(bash.name(), "bash");
     assert_eq!(
-        definitions
-            .iter()
-            .map(rsi_tools_protocol::ToolDefinition::name)
-            .collect::<Vec<_>>(),
-        ["bash"]
-    );
-    assert_eq!(
-        definitions[0].description(),
+        bash.description(),
         "Run an exact Bash command. Describe the intent. A direct command still running after foreground_wait_ms moves to a background job. Set hard_execution_limit_ms to terminate it, or run_in_background for immediate return. Inside run_code the wait always ends the process."
     );
     assert_eq!(
-        definitions[0].input_schema(),
+        bash.input_schema(),
         &json!({
             "type":"object",
             "properties":{
                 "command":{"type":"string","maxLength":MAXIMUM_SHELL_COMMAND_BYTES},
                 "description":{"type":"string","minLength":1,"maxLength":rsi_jobs::MAXIMUM_JOB_LABEL_BYTES},
-                    "foreground_wait_ms":{"type":"integer","minimum":1,"maximum":MAXIMUM_SHELL_TIMEOUT_MS},
-                    "hard_execution_limit_ms":{"type":"integer","minimum":1,"maximum":MAXIMUM_SHELL_TIMEOUT_MS},
+                "foreground_wait_ms":{"type":"integer","minimum":1,"maximum":MAXIMUM_SHELL_TIMEOUT_MS},
+                "hard_execution_limit_ms":{"type":"integer","minimum":1,"maximum":MAXIMUM_SHELL_TIMEOUT_MS},
                 "run_in_background":{"type":"boolean"}
             },
             "required":["command"],
@@ -215,13 +212,15 @@ async fn factories_publish_only_bash_and_preserve_foreground_and_background_beha
         .await
         .unwrap();
     assert!(!accepted.is_error);
-    let rejected = fixture
-        .call(json!({"command":"#".repeat(MAXIMUM_SHELL_COMMAND_BYTES + 1)}))
-        .await
-        .unwrap();
-    assert!(rejected.is_error);
-    assert_eq!(rejected.value["code"], "invalid_arguments");
-    assert!(rejected.enforcement.is_empty());
+    for invalid in [
+        json!({"command":"#".repeat(MAXIMUM_SHELL_COMMAND_BYTES + 1)}),
+        json!({"command":"true", "foreground_wait_ms":10, "run_in_background":true}),
+    ] {
+        let rejected = fixture.call(invalid).await.unwrap();
+        assert!(rejected.is_error);
+        assert_eq!(rejected.value["code"], "invalid_arguments");
+        assert!(rejected.enforcement.is_empty());
+    }
 
     let timed_out = fixture
         .call(json!({"command":"sleep 1","foreground_wait_ms":10}))
@@ -234,18 +233,6 @@ async fn factories_publish_only_bash_and_preserve_foreground_and_background_beha
         matches!(timed_out.content.as_slice(), [ToolContent::Text { text }]
         if text.contains("status: timed_out") && text.contains("signal:"))
     );
-
-    let background_timeout = fixture
-        .call(json!({
-            "command":"true",
-            "foreground_wait_ms":10,
-            "run_in_background":true
-        }))
-        .await
-        .unwrap();
-    assert!(background_timeout.is_error);
-    assert_eq!(background_timeout.value["code"], "invalid_arguments");
-    assert!(background_timeout.enforcement.is_empty());
 
     let started = fixture
         .call(json!({

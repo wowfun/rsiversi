@@ -1609,7 +1609,7 @@ async fn native_bubblewrap_pins_extra_roots_without_escalating_read_only_access(
             .confine_workspace(request(mode), vec![extra.clone()])
             .await
             .unwrap();
-        assert_eq!(plan.stamp.extra_workspaces, [extra.clone()]);
+        assert_eq!(plan.stamp.extra_workspaces, std::slice::from_ref(&extra));
         std::fs::rename(&extra, &original).unwrap();
         std::fs::create_dir(&extra).unwrap();
         let mut command = tokio::process::Command::new(&plan.program);
