@@ -39,3 +39,17 @@ test("clock marks reflect the earliest eligible task, its source and its explici
   reflectLinkedSchedule(controller,"one",[]);
   assert.equal(getSnapshot().sessions[0].schedule,undefined);
 });
+
+test("the Session's own task wins a tie with a reused Workspace destination in either stream", () => {
+  const controller={store:createStore({canArchive:true,sessions:[{sessionId:"one"}]})};
+  const mark=()=>controller.store.getSnapshot().sessions[0].schedule;
+  const reused={reminder:{id:"workspace",active:true,due_ms:70_000},reused_session_id:"one"};
+  const linked={id:"linked",active:true,due_ms:40_000,last_delivery:{available_ms:70_000}};
+  reflectCatalog(controller,[],[reused]);
+  assert.equal(mark().id,"workspace");
+  reflectLinkedSchedule(controller,"one",[linked,{...linked,id:"later-in-page"}]);
+  assert.deepEqual(mark(),{id:"linked",title:undefined,due_ms:70_000,workspace:false});
+  const saved=controller.store.getSnapshot();
+  reflectCatalog(controller,[[{position:{session_id:"one"},reminders:[{rule:linked}]}]],[reused]);
+  assert.equal(controller.store.getSnapshot(),saved);
+});

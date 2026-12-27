@@ -55,8 +55,14 @@ function sameMark(a?:ScheduleMark,b?:ScheduleMark) {
   return a===b || a?.id===b?.id && a?.due_ms===b?.due_ms && a?.title===b?.title && a?.workspace===b?.workspace;
 }
 
-function mark(rule: Reminder,workspace=false, previous=rule.last_delivery):ScheduleMark {
-  return {id:rule.id,title:rule.title,due_ms:Math.max(rule.due_ms,previous?.available_ms ?? 0),workspace};
+function earliest(current:ScheduleMark | undefined,rule:Reminder,workspace?:WorkspaceTask):ScheduleMark {
+  const previous=workspace ? workspace.last_delivery : rule.last_delivery;
+  const due_ms=Math.max(rule.due_ms,previous?.available_ms ?? 0);
+  if(current) {
+    if(due_ms>current.due_ms) return current;
+    if(due_ms===current.due_ms && (workspace || !current.workspace)) return current;
+  }
+  return {id:rule.id,title:rule.title,due_ms,workspace:!!workspace};
 }
 
 export function reflectLinkedSchedule(controller:WorkbenchController, session:string, reminders:readonly Reminder[]) {
@@ -66,30 +72,27 @@ export function reflectLinkedSchedule(controller:WorkbenchController, session:st
   const row=state.sessions[index];
   if(!row || row.archived) return;
   let next=row.schedule?.workspace ? row.schedule : undefined;
-  for(const rule of reminders) {
-    if(!rule.active) continue;
-    const candidate=mark(rule);
-    if(!next || candidate.due_ms<next.due_ms) next=candidate;
-  }
+  for(const rule of reminders) if(rule.active) next=earliest(next,rule);
   if(!sameMark(row.schedule,next)) controller.store.setState(s=>({...s,
     sessions:s.sessions.with(index,{...row,schedule:next})}));
 }
 
 export function reflectCatalog(controller:WorkbenchController, groups:ScheduleGroup[][], workspace:WorkspaceTask[]) {
   const state=controller.store.getSnapshot();
-  if(!state.canArchive) return;
+  if(!state.canArchive || !state.sessions.length) return;
   const next=new Map<string,ScheduleMark>();
-  function add(session:string,candidate:ScheduleMark) {
+  function add(session:string,rule:Reminder,workspace?:WorkspaceTask) {
     const previous=next.get(session);
-    if(!previous || candidate.due_ms<previous.due_ms) next.set(session,candidate);
+    const candidate=earliest(previous,rule,workspace);
+    if(candidate!==previous) next.set(session,candidate);
   }
   for(const page of groups) for(const group of page) {
     if(group.exhausted || group.archived) continue;
-    for(const {rule,executing} of group.reminders) if(rule.active && !executing) add(group.position.session_id,mark(rule));
+    for(const {rule,executing} of group.reminders) if(rule.active && !executing) add(group.position.session_id,rule);
   }
   for(const task of workspace) {
     if(task.reused_session_id && task.reminder.active && !task.pending && !task.suspended) {
-      add(task.reused_session_id,mark(task.reminder,true,task.last_delivery));
+      add(task.reused_session_id,task.reminder,task);
     }
   }
   let changed:typeof state.sessions|undefined;
