@@ -83,6 +83,9 @@ test("release workbench loads one JavaScript shell and stylesheet with source ma
   assert.ok(!shell.sources.some(path => /(?:unzipit|katex|dompurify|fflate|saxes)\//.test(path)));
   assert.ok(!shell.sources.some(path => path.includes("models-settings.ts") || path.includes("local-preview.js")));
   assert.ok(!shell.sources.some(path => /plugins\/(?:workspace-files|document-preview|review-lines)\.ts$/.test(path)));
+  const inlinePreview = chunkAssets.find(path => path.startsWith("assets/chunks/local-preview-"));
+  const viewer = JSON.parse(files.get(`${inlinePreview}.map`));
+  assert.ok(!viewer.sources.some(path => /dompurify\/|preview-frame\.js$/.test(path)));
   const katexChunk = chunkAssets.find(path => path.startsWith("assets/chunks/katex-"));
   const math = JSON.parse(files.get(`${katexChunk}.map`));
   assert.ok(math.sources.some(path => path.includes("katex/")));

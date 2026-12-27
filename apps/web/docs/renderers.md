@@ -931,6 +931,8 @@ and enforce the complete client composition contract:
     the source window and allows only UI navigation chords.
     HTML opens in Static Safe mode. Inside the opaque preview frame a fresh
     child iframe uses an empty sandbox, a no-script CSP and DOMPurify.
+    Only the opaque frame entry point loads the HTML sanitizer. Inline
+    document viewers run in the workbench without the frame message listener.
     Styles and data images may render. Preview is an explicit choice which
     replaces that child with an opaque `sandbox="allow-scripts"` document.
     It can run inline code and classic scripts collected alongside local

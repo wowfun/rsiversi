@@ -1,0 +1,51 @@
+import DOMPurify from "dompurify";
+import {createLocalPreviewRenderer} from "./local-preview.js";
+
+function packedHtml(text, assets, scripted) {
+  const scripts = scripted ? "'unsafe-inline'" : "'none'";
+  const policy = `default-src 'none'; script-src ${scripts}; style-src 'unsafe-inline'; img-src data:; font-src data:; frame-src 'none'; base-uri 'none'; form-action 'none'`;
+  const header = '<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="' + policy + '">';
+  const excluded = ["noscript","base","meta","iframe","frame","object","embed",
+    "set","animate","animateMotion","animateTransform","template"];
+  if (!scripted) {
+    return header + DOMPurify.sanitize(text, {
+      WHOLE_DOCUMENT:true, FORBID_TAGS:excluded, FORBID_ATTR:["href","xlink:href"],
+    });
+  }
+  // Use an inert tree until all URLs have been resolved against the finite asset map.
+  const template = document.createElement("template");
+  template.innerHTML = text;
+  const fragment = template.content;
+  for (const el of fragment.querySelectorAll(excluded.join(","))) el.remove();
+  for (const el of fragment.querySelectorAll("link,script[src]")) {
+    const script = el.localName === "script";
+    const asset = assets?.get(el.getAttribute(script ? "src" : "href"));
+    if (script && asset?.kind === "script") {
+      el.removeAttribute("src");
+      el.textContent = asset.data.replace(/<\/script/gi,"<\\/script");
+    } else if (!script && asset?.kind === "stylesheet" && el.relList.contains("stylesheet")) {
+      const sheet = document.createElement("style");
+      sheet.textContent = asset.data.replace(/<\/style/gi,"<\\/style");
+      if (el.media) sheet.media = el.media;
+      el.replaceWith(sheet);
+    } else el.remove();
+  }
+  for (const anchor of fragment.querySelectorAll('[href]:not([href^="#"])')) anchor.removeAttribute("href");
+  return header + template.innerHTML;
+}
+
+if (window !== window.top) {
+  const renderer = createLocalPreviewRenderer(document.body, packedHtml);
+  window.addEventListener("message", function receive(event) {
+    if (event.source !== parent) return;
+    const data = event.data ?? {};
+    if (data.type === "reset") {
+      renderer.reset();
+      return;
+    }
+    if (data.theme === "light" || data.theme === "dark") renderer.setTheme(data.theme);
+    if (data.type === "theme") return;
+    if (data.type === "line") return renderer.revealLine(data.line);
+    renderer.render(data);
+  });
+}

@@ -27,7 +27,7 @@ export async function localPreviewDocument() {
     readFile(join(webDir, "preview-local.html"), "utf8"),
     build({
       absWorkingDir: webDir,
-      entryPoints: ["viewers/local-preview.js"],
+      entryPoints: ["viewers/preview-frame.js"],
       bundle: true,
       minify: true,
       format: "iife",

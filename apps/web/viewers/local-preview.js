@@ -1,6 +1,5 @@
 import {fitWidthZoom,orientedSize,paintPage,quarterTurn} from "./pdf-raster.js";
 import {MAX_SHEET_CELLS} from "./workbook-layout.js";
-import DOMPurify from "dompurify";
 import {mountSource,sourceFindLabels} from "./source-view.js";
 import {createCodeHighlights, languageFromPath as langFromName} from "../src/primitives/syntax-highlight.ts";
 
@@ -65,7 +64,7 @@ const labels = {
 
 let nextSheetId = 0;
 
-export function createLocalPreviewRenderer(hostElement) {
+export function createLocalPreviewRenderer(hostElement, packedHtml) {
   const doc = hostElement.ownerDocument;
   const win = doc.defaultView || window;
   const isDocumentBody = hostElement === doc.body;
@@ -249,38 +248,6 @@ function mountMarkdown(text, strings, assets, markdownDocument, parsed) {
 }
 
 /* ---------- Sandboxed HTML Preview ---------- */
-function packedHtml(text, assets, scripted) {
-  const scripts = scripted ? "'unsafe-inline'" : "'none'";
-  const policy = `default-src 'none'; script-src ${scripts}; style-src 'unsafe-inline'; img-src data:; font-src data:; frame-src 'none'; base-uri 'none'; form-action 'none'`;
-  const header = '<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="' + policy + '">';
-  const excluded = ["noscript","base","meta","iframe","frame","object","embed",
-    "set","animate","animateMotion","animateTransform","template"];
-  if (!scripted) {
-    return header + DOMPurify.sanitize(text, {
-      WHOLE_DOCUMENT:true, FORBID_TAGS:excluded, FORBID_ATTR:["href","xlink:href"],
-    });
-  }
-  // Use an inert tree until all URLs have been resolved against the finite asset map.
-  const template = doc.createElement("template");
-  template.innerHTML = text;
-  const fragment = template.content;
-  for (const el of fragment.querySelectorAll(excluded.join(","))) el.remove();
-  for (const el of fragment.querySelectorAll("link,script[src]")) {
-    const script = el.localName === "script";
-    const asset = assets?.get(el.getAttribute(script ? "src" : "href"));
-    if (script && asset?.kind === "script") {
-      el.removeAttribute("src");
-      el.textContent = asset.data.replace(/<\/script/gi,"<\\/script");
-    } else if (!script && asset?.kind === "stylesheet" && el.relList.contains("stylesheet")) {
-      const sheet = node("style","",asset.data.replace(/<\/style/gi,"<\\/style"));
-      if (el.media) sheet.media = el.media;
-      el.replaceWith(sheet);
-    } else el.remove();
-  }
-  for (const anchor of fragment.querySelectorAll('[href]:not([href^="#"])')) anchor.removeAttribute("href");
-  return header + template.innerHTML;
-}
-
 function mountHtml(text, strings, name, assets) {
   const shell = node("div","preview-shell");
   const bar = node("div","preview-bar");
@@ -1176,62 +1143,58 @@ function openWorkerSheet(bytes, parser, format, strings) {
     const strings = labels[resolvedLang];
     const ext = /\.([a-z0-9]+)$/i.exec(name || "")?.[1]?.toLowerCase() || "";
 
-    const gen = renderGeneration;
-    if (parser instanceof Blob) {
-      openWorkerSheet(bytes, parser, format, strings);
-      return;
-    }
     if (typeof mime === "string" && mime.startsWith("image/")) {
       mountImage(bytes,mime,name,strings);
       return;
     }
     if (typeof __RSI_PREVIEW_FRAME__ !== "undefined" && __RSI_PREVIEW_FRAME__) {
-      if (ext === "html" || ext === "htm") {
+      if (parser instanceof Blob) {
+        openWorkerSheet(bytes, parser, format, strings);
+      } else if (ext === "html" || ext === "htm") {
         mountHtml(new TextDecoder().decode(bytes), strings, name, assets);
         if (line) revealLine?.(line);
       }
-      return;
-    }
-    else {
-    function load(module, show) {
-      void module.then(value => {
-        if (gen === renderGeneration) show(value);
-      }).catch(error => { if (gen === renderGeneration) mountErrorNotice(error,strings); });
-    }
-    if (format === "pdf" || format === "xlsx") {
-      let showPage;
-      const worker = payload.layoutSession(result => {
-        if (result.error) {
-          worker.close();
-          mountErrorNotice(new Error(result.error),strings);
-        } else if (result.sheets) {
-          worker.close();
-          mountSheet(result.sheets,strings);
-        }
-        else if (showPage) showPage(result);
-        else showPage = mountPdf(result,strings,worker);
-      });
-      activeCleanups.push(worker.close);
-      worker.send({format,bytes,index:0,available:hostElement.clientWidth-24,dpr:win.devicePixelRatio,rotation:0,revision:0});
-    } else if (format === "docx" || format === "pptx") {
-      load(import("./openxml-doc.js"),({readDocx,readPptx})=>{
-        mountOoxmlDoc((format === "docx" ? readDocx : readPptx)(bytes), strings);
-      });
-    } else if (format === "csv" || format === "tsv") {
-      load(import("./delimited-sheet.js"),({readDelimited})=>{
-        mountSheet(readDelimited(bytes, format, MAX_SHEET_CELLS),strings);
-      });
-    } else if (ext === "md" || ext === "markdown" || ext === "mdx") {
-      load(import("./markdown-document.js"),({markdownDocument})=>{
-        mountMarkdown(payload.markdown?.source ?? new TextDecoder().decode(bytes),strings,assets,markdownDocument,payload.markdown);
-        if (line) revealLine?.(line);
-      });
-    } else if ((ext === "diff" || ext === "patch") && bytes.length && payload.renderPatch) {
-      activeCleanups.push(payload.renderPatch(hostElement,new TextDecoder().decode(bytes),name));
     } else {
-      mountCode(new TextDecoder().decode(bytes), name, strings);
-      if (line) revealLine?.(line);
-    }
+      const gen = renderGeneration;
+      function load(module, show) {
+        void module.then(value => {
+          if (gen === renderGeneration) show(value);
+        }).catch(error => { if (gen === renderGeneration) mountErrorNotice(error,strings); });
+      }
+      if (format === "pdf" || format === "xlsx") {
+        let showPage;
+        const worker = payload.layoutSession(result => {
+          if (result.error) {
+            worker.close();
+            mountErrorNotice(new Error(result.error),strings);
+          } else if (result.sheets) {
+            worker.close();
+            mountSheet(result.sheets,strings);
+          }
+          else if (showPage) showPage(result);
+          else showPage = mountPdf(result,strings,worker);
+        });
+        activeCleanups.push(worker.close);
+        worker.send({format,bytes,index:0,available:hostElement.clientWidth-24,dpr:win.devicePixelRatio,rotation:0,revision:0});
+      } else if (format === "docx" || format === "pptx") {
+        load(import("./openxml-doc.js"),({readDocx,readPptx})=>{
+          mountOoxmlDoc((format === "docx" ? readDocx : readPptx)(bytes), strings);
+        });
+      } else if (format === "csv" || format === "tsv") {
+        load(import("./delimited-sheet.js"),({readDelimited})=>{
+          mountSheet(readDelimited(bytes, format, MAX_SHEET_CELLS),strings);
+        });
+      } else if (ext === "md" || ext === "markdown" || ext === "mdx") {
+        load(import("./markdown-document.js"),({markdownDocument})=>{
+          mountMarkdown(payload.markdown?.source ?? new TextDecoder().decode(bytes),strings,assets,markdownDocument,payload.markdown);
+          if (line) revealLine?.(line);
+        });
+      } else if ((ext === "diff" || ext === "patch") && bytes.length && payload.renderPatch) {
+        activeCleanups.push(payload.renderPatch(hostElement,new TextDecoder().decode(bytes),name));
+      } else {
+        mountCode(new TextDecoder().decode(bytes), name, strings);
+        if (line) revealLine?.(line);
+      }
     }
   }
 
@@ -1245,20 +1208,4 @@ function openWorkerSheet(bytes, parser, format, strings) {
       win.removeEventListener("pagehide", revokeManagedBlobUrls);
     },
   };
-}
-
-if (typeof window !== "undefined" && window !== window.top && location.pathname === "/preview-local.html") {
-  const renderer = createLocalPreviewRenderer(document.body);
-  window.addEventListener("message", function receive(event) {
-    if (event.source !== parent) return;
-    const data = event.data ?? {};
-    if (data.type === "reset") {
-      renderer.reset();
-      return;
-    }
-    if (data.theme === "light" || data.theme === "dark") renderer.setTheme(data.theme);
-    if (data.type === "theme") return;
-    if (data.type === "line") return renderer.revealLine(data.line);
-    renderer.render(data);
-  });
 }
