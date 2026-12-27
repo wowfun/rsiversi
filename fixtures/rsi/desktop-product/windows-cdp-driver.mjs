@@ -491,13 +491,18 @@ async function verifySession(page) {
     if (opts.chatImport) {
       await openSidebarSettings(page);
       const row = page.locator('.rsi-chat-import');
+      await row.locator('[data-action="open-chat-import"]').click();
       await row.locator('input[type=file]').setInputFiles({
         name: 'export.zip', mimeType: 'application/zip', buffer: Buffer.from(opts.chatImport, 'base64'),
       });
       await row.locator('[data-action="import-chat"]').click();
+      const complete = /^(?:Import complete\. Saved 1 · Skipped 0|已导入 1 个对话，跳过 0 个。)$/;
+      await row.getByRole('status').filter({hasText: complete}).waitFor();
       await page.locator('.rsi-session-item').filter({hasText: 'Desktop archive'}).waitFor();
       await page.screenshot({path: join(reportDir, 'chat-import.png')});
       await page.keyboard.press('Escape');
+      await row.getByRole('dialog').waitFor({state:'hidden'});
+      await page.locator('[data-action="close-settings"]').click();
     }
     await page.locator('[data-action="new-session"]').click();
     const selected = page.locator('.rsi-session-item.is-active[data-session-id]');

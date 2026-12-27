@@ -777,6 +777,7 @@ try:
         if script("return !!document.querySelector('[data-action=footer-menu]')"):
             click('[data-action="footer-menu"]')
         click('[data-action="open-settings"]')
+        click('[data-action="open-chat-import"]')
         field = '.rsi-chat-import input[type=file]'
         element(field)
         script("""
@@ -789,11 +790,17 @@ try:
         """, [field, archive()])
         click('[data-action="import-chat"]:enabled')
         until(lambda: script("""
+            const status = document.querySelector('.rsi-chat-import [role=status]')?.textContent;
+            return ['Import complete. Saved 1 · Skipped 0', '已导入 1 个对话，跳过 0 个。'].includes(status)
+        """))
+        until(lambda: script("""
             return [...document.querySelectorAll('.rsi-session-item')].some(el =>
               el.textContent.includes('Desktop archive'))
         """))
         screenshot('chat-import.png')
         chord('\ue00c')
+        until(lambda: script("return !document.querySelector('.rsi-chat-import dialog[open]')"))
+        click('[data-action="close-settings"]')
         assert not requests
     phase = 'session-creation'
     click('[data-composer-input]')
