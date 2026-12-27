@@ -31,7 +31,7 @@ struct Captured {
     output: PathBuf,
     output_key: PathBuf,
 }
-use crate::source_inputs::path_key;
+use crate::source_inputs::{Observation, path_key};
 impl Captured {
     fn open(recipe: BuildRecipe) -> Result<Self> {
         if rsi_packages::validate_identifier(&recipe.package).is_err()
@@ -88,23 +88,16 @@ impl Captured {
             output_key,
         })
     }
-    fn metadata_fingerprint(&self) -> Result<String> {
-        rsi_counters::observe!(Fingerprinting);
+    fn check_root(&self) -> Result<()> {
         let current = open_absolute_directory_no_follow(&self.recipe.directory)
             .map_err(|_| "source directory unavailable")?;
         if !same_directory(&self.directory, &current).map_err(|_| "source identity unavailable")? {
             return Err("source directory replaced");
         }
-        crate::source_inputs::metadata_fingerprint(&self.directory, &self.recipe.inputs)
-            .map_err(|_| "source input capture failed")
+        Ok(())
     }
     fn fingerprint(&self) -> Result<String> {
-        rsi_counters::observe!(Fingerprinting);
-        let current = open_absolute_directory_no_follow(&self.recipe.directory)
-            .map_err(|_| "source directory unavailable")?;
-        if !same_directory(&self.directory, &current).map_err(|_| "source identity unavailable")? {
-            return Err("source directory replaced");
-        }
+        self.check_root()?;
         crate::source_inputs::fingerprint(&self.directory, &self.recipe.inputs)
             .map_err(|_| "source input capture failed")
     }
@@ -119,6 +112,23 @@ fn same_directory(a: &Directory, b: &Directory) -> std::io::Result<bool> {
 fn same_directory(a: &Directory, b: &Directory) -> std::io::Result<bool> {
     Ok(a.version()?.identity == b.version()?.identity)
 }
+async fn wait_for_inputs(hint: Option<&Observation>, deadline: tokio::time::Instant) {
+    const INTERVAL: Duration = Duration::from_millis(300);
+    #[cfg(target_os = "linux")]
+    if let Some(fd) = hint.and_then(|hint| hint.signal.as_ref()) {
+        use std::os::fd::AsFd as _;
+        use tokio::io::{Interest, unix::AsyncFd};
+        if let Ok(change) = AsyncFd::with_interest(fd.as_fd(), Interest::READABLE) {
+            // One-shot kernel watches stay armed while the build runs. A new scan
+            // replaces the whole set, even for rename and queue overflow.
+            let _ = tokio::time::timeout_at(deadline, change.readable()).await;
+        }
+    }
+    #[cfg(windows)]
+    let _ = hint;
+    tokio::time::sleep_until(deadline.min(tokio::time::Instant::now() + INTERVAL)).await;
+}
+
 struct Job {
     captured: Arc<Captured>,
     leases: std::sync::atomic::AtomicUsize,
@@ -231,46 +241,56 @@ impl Manager {
     }
     async fn observe(&self, job: &Job) {
         let mut previous = None;
-        let mut previous_hint = None;
-        let mut last_content_scan = tokio::time::Instant::now();
-        loop {
-            if job.stop.is_cancelled() {
-                break;
-            }
+        let mut hint: Option<Observation> = None;
+        let mut deadline = tokio::time::Instant::now();
+        while !job.stop.is_cancelled() {
             let captured = job.captured.clone();
-            let hint = tokio::task::spawn_blocking(move || captured.metadata_fingerprint())
-                .await
-                .unwrap_or(Err("source scanner failed"));
-            if previous_hint.as_ref() == Some(&hint)
-                && last_content_scan.elapsed() < Duration::from_secs(5)
-            {
-                tokio::select! { () = job.stop.cancelled() => break, () = tokio::time::sleep(Duration::from_millis(300)) => {} }
-                continue;
-            }
-            previous_hint = Some(hint);
-            last_content_scan = tokio::time::Instant::now();
-            let captured = job.captured.clone();
-            let current = tokio::task::spawn_blocking(move || captured.fingerprint())
-                .await
-                .unwrap_or(Err("source scanner failed"));
-            if previous.as_ref() != Some(&current) {
-                previous = Some(current.clone());
-                let outcome = match current {
-                    Ok(fingerprint) => {
-                        job.updates.send_replace(BuildUpdate::Building {});
-                        self.build(job, fingerprint).await
-                    }
-                    Err(reason) => Err(reason),
-                };
-                if job.stop.is_cancelled() {
-                    break;
+            let previous_hint = hint
+                .take()
+                .filter(|_| tokio::time::Instant::now() < deadline);
+            let scan = tokio::task::spawn_blocking(move || {
+                captured.check_root()?;
+                Observation::scan(
+                    &captured.directory,
+                    &captured.recipe.inputs,
+                    previous_hint.as_ref(),
+                )
+                .map_err(|_| "source input capture failed")
+            })
+            .await
+            .unwrap_or(Err("source scanner failed"));
+            let current = match scan {
+                Ok((observed, content)) => {
+                    hint = Some(observed);
+                    content.map(Ok)
                 }
-                job.updates
-                    .send_replace(outcome.unwrap_or_else(|reason| BuildUpdate::Failed {
-                        reason: reason.into(),
+                Err(reason) => Some(Err(reason)),
+            };
+            if let Some(current) = current {
+                deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+                if previous.as_ref() != Some(&current) {
+                    let outcome = match &current {
+                        Ok(fingerprint) => {
+                            job.updates.send_replace(BuildUpdate::Building {});
+                            self.build(job, fingerprint.clone()).await
+                        }
+                        Err(reason) => Err(*reason),
+                    };
+                    previous = Some(current);
+                    if job.stop.is_cancelled() {
+                        break;
+                    }
+                    job.updates.send_replace(outcome.unwrap_or_else(|reason| {
+                        BuildUpdate::Failed {
+                            reason: reason.into(),
+                        }
                     }));
+                }
             }
-            tokio::select! { () = job.stop.cancelled() => break, () = tokio::time::sleep(Duration::from_millis(300)) => {} }
+            tokio::select! {
+                () = job.stop.cancelled() => break,
+                () = wait_for_inputs(hint.as_ref(), deadline) => {}
+            }
         }
     }
     async fn build(&self, job: &Job, fingerprint: String) -> Result<BuildUpdate> {

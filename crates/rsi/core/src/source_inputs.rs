@@ -30,13 +30,12 @@ fn invalid(message: &'static str) -> InputError {
 }
 
 pub(crate) fn relative(path: &Path) -> Result<()> {
-    let components: Vec<_> = path.components().collect();
-    if components.is_empty()
-        || components.len() > 32
+    if path.as_os_str().is_empty()
         || path.as_os_str().len() > 4096
-        || components
-            .iter()
-            .any(|part| !matches!(part, Component::Normal(_)))
+        || path
+            .components()
+            .enumerate()
+            .any(|(index, part)| index >= 32 || !matches!(part, Component::Normal(_)))
     {
         return Err(invalid(
             "build input must be a bounded confined relative path",
@@ -55,11 +54,11 @@ pub(crate) fn layout(output: &Path, inputs: &[PathBuf]) -> Result<()> {
     if inputs.is_empty() || inputs.len() > 256 {
         return Err(invalid("source inputs exceed bounds"));
     }
+    let directory = path_key(directory);
     for input in inputs {
         relative(input)?;
-        if path_key(input).starts_with(path_key(directory))
-            || path_key(directory).starts_with(path_key(input))
-        {
+        let input = path_key(input);
+        if input.starts_with(&directory) || directory.starts_with(input) {
             return Err(invalid("source output overlaps observed inputs"));
         }
     }
@@ -78,117 +77,195 @@ pub(crate) fn path_key(path: &Path) -> PathBuf {
 
 /// Reads only through the retained directory authority, with finite traversal and bytes.
 pub(crate) fn fingerprint(root: &Directory, inputs: &[PathBuf]) -> Result<String> {
+    fingerprint_with(root, inputs, |_| {})
+}
+
+fn fingerprint_with(
+    root: &Directory,
+    inputs: &[PathBuf],
+    mut observe: impl FnMut(Entry<'_>),
+) -> Result<String> {
     rsi_counters::observe!(Fingerprinting);
-    capture(root, inputs, true)
-}
-/// Cheap observation hint only; publication always requires a full fingerprint.
-#[cfg(any(test, target_os = "linux", windows))]
-pub(crate) fn metadata_fingerprint(root: &Directory, inputs: &[PathBuf]) -> Result<String> {
-    capture(root, inputs, false)
-}
-fn capture(root: &Directory, inputs: &[PathBuf], content: bool) -> Result<String> {
-    if inputs.len() > MAX_ENTRIES {
-        return Err(InputError::Capacity("build input entries"));
-    }
-    let mut pending = inputs.to_vec();
-    pending.sort();
-    let mut visited = BTreeSet::new();
     rsi_counters::observe!(Hashing);
     let mut hash = Sha256::new();
     hash.update(b"rsi.source-inputs/v1\0");
+    let mut buffer = vec![0; 64 * 1024];
+    walk(root, inputs, |path, entry| {
+        let spelling = path.as_os_str().as_encoded_bytes();
+        hash.update((spelling.len() as u64).to_le_bytes());
+        hash.update(spelling);
+        match &entry {
+            Entry::Missing => hash.update(b"missing"),
+            Entry::Directory(..) => hash.update(b"directory"),
+            Entry::File(file, before, metadata) => {
+                hash.update(b"file");
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt as _;
+                    hash.update(metadata.mode().to_le_bytes());
+                }
+                let mut reader = (*file).take(metadata.len() + 1);
+                rsi_counters::observe!(Hashing);
+                let mut content = Sha256::new();
+                let mut count = 0;
+                loop {
+                    let length = reader.read(&mut buffer)?;
+                    if length == 0 {
+                        break;
+                    }
+                    count += length as u64;
+                    content.update(&buffer[..length]);
+                }
+                if count != metadata.len() || &file_snapshot(file)?.0 != before {
+                    return Err(InputError::Changed);
+                }
+                hash.update(count.to_le_bytes());
+                hash.update(content.finalize());
+            }
+        }
+        observe(entry);
+        Ok(())
+    })?;
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+enum Entry<'a> {
+    Missing,
+    Directory(&'a Directory, &'a Stamp),
+    File(&'a std::fs::File, Stamp, &'a std::fs::Metadata),
+}
+
+fn walk(
+    root: &Directory,
+    inputs: &[PathBuf],
+    mut visit: impl FnMut(&Path, Entry<'_>) -> Result<()>,
+) -> Result<()> {
+    if inputs.len() > MAX_ENTRIES {
+        return Err(InputError::Capacity("build input entries"));
+    }
+    let mut pending: Vec<_> = inputs.iter().cloned().map(|path| (path, false)).collect();
+    pending.sort();
+    let mut visited = BTreeSet::new();
     let mut total = 0;
-    let mut buffer = vec![0; if content { 64 * 1024 } else { 0 }].into_boxed_slice();
-    while let Some(path) = pending.pop() {
+    while let Some((path, regular_file)) = pending.pop() {
         relative(&path)?;
         if !visited.insert(path.clone()) {
             continue;
         }
-        if visited.len() > MAX_ENTRIES {
-            return Err(InputError::Capacity("build input entries"));
-        }
-        let spelling = path.as_os_str().as_encoded_bytes();
-        hash.update((spelling.len() as u64).to_le_bytes());
-        hash.update(spelling);
-        match open_relative_directory_no_follow(root, &path) {
-            Ok(directory) => {
-                hash.update(b"directory");
-                let before = directory_stamp(&directory)?;
-                if !content {
-                    hash.update(format!("{before:?}"));
-                }
-                let mut children = Vec::new();
-                for child in directory.entries()? {
-                    if visited.len() + pending.len() + children.len() >= MAX_ENTRIES {
-                        return Err(InputError::Capacity("build input entries"));
+        if !regular_file {
+            match open_relative_directory_no_follow(root, &path) {
+                Ok(directory) => {
+                    let before = directory_stamp(&directory)?;
+                    visit(&path, Entry::Directory(&directory, &before))?;
+                    let start = pending.len();
+                    for child in directory.entries()? {
+                        if visited.len() + pending.len() >= MAX_ENTRIES {
+                            return Err(InputError::Capacity("build input entries"));
+                        }
+                        let child = child?;
+                        let regular = match child.file_type()? {
+                            rsi_files_native_fs::EntryKind::File => true,
+                            rsi_files_native_fs::EntryKind::Directory => false,
+                            _ => return Err(invalid("regular build inputs required")),
+                        };
+                        pending.push((path.join(child.file_name()), regular));
                     }
-                    let child = child?;
-                    if !matches!(
-                        child.file_type()?,
-                        rsi_files_native_fs::EntryKind::File
-                            | rsi_files_native_fs::EntryKind::Directory
-                    ) {
-                        return Err(invalid("regular build inputs required"));
+                    if directory_stamp(&directory)? != before {
+                        return Err(InputError::Changed);
                     }
-                    children.push(path.join(child.file_name()));
+                    pending[start..].sort();
+                    continue;
                 }
-                if directory_stamp(&directory)? != before {
-                    return Err(InputError::Changed);
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    visit(&path, Entry::Missing)?;
+                    continue;
                 }
-                children.sort();
-                pending.extend(children);
-                continue;
+                Err(error) if error.kind() == io::ErrorKind::NotADirectory => {}
+                Err(error) => return Err(error.into()),
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                hash.update(b"missing");
-                continue;
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotADirectory => {}
-            Err(error) => return Err(error.into()),
         }
         let file = open_relative_file_no_follow(root, &path)?;
-        let before = file_stamp(&file)?;
-        let metadata = file.metadata()?;
+        let (stamp, metadata) = file_snapshot(&file)?;
         if !metadata.is_file() {
             return Err(invalid("regular build inputs required"));
         }
-        let maximum = MAX_FILE_BYTES.min(MAX_TOTAL_BYTES - total);
-        if metadata.len() > maximum {
+        if metadata.len() > MAX_FILE_BYTES.min(MAX_TOTAL_BYTES - total) {
             return Err(InputError::Capacity("build input bytes"));
         }
-        hash.update(b"file");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt as _;
-            hash.update(metadata.mode().to_le_bytes());
-        }
-        if !content {
-            hash.update(format!("{before:?}"));
-            total += metadata.len();
-            continue;
-        }
-        let mut reader = (&file).take(maximum + 1);
-        rsi_counters::observe!(Hashing);
-        let mut content = Sha256::new();
-        let mut count = 0;
-        loop {
-            let length = reader.read(&mut buffer)?;
-            if length == 0 {
-                break;
-            }
-            count += length as u64;
-            if count > maximum {
-                return Err(InputError::Capacity("build input bytes"));
-            }
-            content.update(&buffer[..length]);
-        }
-        if file_stamp(&file)? != before {
-            return Err(InputError::Changed);
-        }
-        total += count;
-        hash.update(count.to_le_bytes());
-        hash.update(content.finalize());
+        total += metadata.len();
+        visit(&path, Entry::File(&file, stamp, &metadata))?;
     }
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(())
+}
+
+/// Metadata and notifications are change hints only. Publication always reads content.
+#[cfg(any(test, target_os = "linux", windows))]
+#[derive(Debug)]
+pub(crate) struct Observation {
+    stamps: Vec<Option<Stamp>>,
+    #[cfg(target_os = "linux")]
+    pub(crate) signal: Option<std::os::fd::OwnedFd>,
+}
+
+#[cfg(any(test, target_os = "linux", windows))]
+impl Observation {
+    pub(crate) fn scan(
+        root: &Directory,
+        inputs: &[PathBuf],
+        previous: Option<&Self>,
+    ) -> Result<(Self, Option<String>)> {
+        let mut observed = Self {
+            stamps: Vec::with_capacity(inputs.len()),
+            #[cfg(target_os = "linux")]
+            signal: watch_parents(root, inputs).ok(),
+        };
+        let mut record = |entry: Entry<'_>| {
+            let stamp = match entry {
+                Entry::Missing => None,
+                Entry::File(_, stamp, _) => Some(stamp),
+                Entry::Directory(directory, stamp) => {
+                    #[cfg(not(target_os = "linux"))]
+                    let _ = directory;
+                    #[cfg(target_os = "linux")]
+                    if let Some(fd) = &observed.signal
+                        && directory.watch_subtree_dir(fd).is_err()
+                    {
+                        observed.signal = None;
+                    }
+                    Some(stamp.to_owned())
+                }
+            };
+            observed.stamps.push(stamp);
+        };
+        let content = if let Some(previous) = previous {
+            walk(root, inputs, |_, entry| {
+                record(entry);
+                Ok(())
+            })?;
+            (observed.stamps != previous.stamps)
+                .then(|| fingerprint(root, inputs))
+                .transpose()?
+        } else {
+            // Arm the new watches during the first or periodic content pass.
+            Some(fingerprint_with(root, inputs, record)?)
+        };
+        Ok((observed, content))
+    }
+}
+
+// Explicit file inputs can be replaced by rename, or absent at the start.
+#[cfg(target_os = "linux")]
+fn watch_parents(root: &Directory, inputs: &[PathBuf]) -> io::Result<std::os::fd::OwnedFd> {
+    let fd = rsi_files_native_fs::init_subtree_signal()?;
+    let parents: BTreeSet<_> = inputs.iter().filter_map(|p| p.parent()).collect();
+    for parent in parents {
+        if parent.as_os_str().is_empty() {
+            root.watch_subtree_dir(&fd)?;
+        } else {
+            open_relative_directory_no_follow(root, parent)?.watch_subtree_dir(&fd)?;
+        }
+    }
+    Ok(fd)
 }
 
 #[cfg(unix)]
@@ -210,25 +287,25 @@ fn metadata_stamp(metadata: &std::fs::Metadata) -> Stamp {
         metadata.mode(),
     )
 }
-fn file_stamp(file: &std::fs::File) -> io::Result<Stamp> {
-    rsi_counters::observe!(Fingerprinting);
+fn file_snapshot(file: &std::fs::File) -> io::Result<(Stamp, std::fs::Metadata)> {
+    let metadata = file.metadata()?;
     #[cfg(unix)]
-    {
-        Ok(metadata_stamp(&file.metadata()?))
-    }
+    let stamp = metadata_stamp(&metadata);
     #[cfg(windows)]
-    {
-        rsi_files_native_fs::file_version(file)
-    }
+    let stamp = {
+        rsi_counters::observe!(Fingerprinting);
+        rsi_files_native_fs::file_version(file)?
+    };
+    Ok((stamp, metadata))
 }
 fn directory_stamp(directory: &Directory) -> io::Result<Stamp> {
-    rsi_counters::observe!(Fingerprinting);
     #[cfg(unix)]
     {
         Ok(metadata_stamp(&directory.dir_metadata()?))
     }
     #[cfg(windows)]
     {
+        rsi_counters::observe!(Fingerprinting);
         directory.version()
     }
 }
@@ -236,6 +313,46 @@ fn directory_stamp(directory: &Directory) -> io::Result<Stamp> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn one_change_signal_covers_nested_content_and_missing_siblings() {
+        use tokio::io::{Interest, unix::AsyncFd};
+
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path().canonicalize().unwrap();
+        std::fs::create_dir_all(path.join("tree/branch")).unwrap();
+        std::fs::write(path.join("tree/branch/input"), "first").unwrap();
+        let root = rsi_files_native_fs::open_absolute_directory_no_follow(&path).unwrap();
+        let inputs = ["tree".into(), "missing".into()];
+
+        for name in ["tree/branch/input", "missing"] {
+            let (observed, _) = Observation::scan(&root, &inputs, None).unwrap();
+            let signal =
+                AsyncFd::with_interest(observed.signal.unwrap(), Interest::READABLE).unwrap();
+            std::fs::write(path.join(name), "other").unwrap();
+            let ready = tokio::time::timeout(std::time::Duration::from_secs(3), signal.readable())
+                .await
+                .expect("input signal")
+                .unwrap();
+            assert!(ready.ready().is_readable());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_inside_an_input_directory_is_never_an_input_file() {
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path().canonicalize().unwrap();
+        std::fs::create_dir(path.join("tree")).unwrap();
+        std::fs::write(path.join("outside"), "sensitive").unwrap();
+        std::os::unix::fs::symlink("../outside", path.join("tree/link")).unwrap();
+        let root = rsi_files_native_fs::open_absolute_directory_no_follow(&path).unwrap();
+        let inputs = ["tree".into()];
+        assert!(Observation::scan(&root, &inputs, None).is_err());
+        assert!(fingerprint(&root, &inputs).is_err());
+    }
+
     #[test]
     fn explicit_tree_tracks_missing_added_and_changed_files_and_rejects_escape() {
         let temporary = tempfile::tempdir().unwrap();
@@ -245,17 +362,19 @@ mod tests {
         std::fs::write(path.join("tree/input"), "first").unwrap();
         let root = rsi_files_native_fs::open_absolute_directory_no_follow(&path).unwrap();
         let inputs = vec![PathBuf::from("tree"), PathBuf::from("missing")];
-        let first_hint = metadata_fingerprint(&root, &inputs).unwrap();
-        assert_eq!(first_hint, metadata_fingerprint(&root, &inputs).unwrap());
-        let first = fingerprint(&root, &inputs).unwrap();
+        let (first_hint, first) = Observation::scan(&root, &inputs, None).unwrap();
+        let first = first.unwrap();
+        let (_, unchanged) = Observation::scan(&root, &inputs, Some(&first_hint)).unwrap();
+        assert!(unchanged.is_none());
         assert_eq!(first, fingerprint(&root, &inputs).unwrap());
         std::fs::write(path.join("tree/input"), "other").unwrap();
         // Same-size writes can share a filesystem timestamp; only content is identity.
-        let edited_hint = metadata_fingerprint(&root, &inputs).unwrap();
-        let edited = fingerprint(&root, &inputs).unwrap();
+        let (edited_hint, edited) = Observation::scan(&root, &inputs, None).unwrap();
+        let edited = edited.unwrap();
         assert_ne!(first, edited);
         std::fs::write(path.join("missing"), "added").unwrap();
-        assert_ne!(edited_hint, metadata_fingerprint(&root, &inputs).unwrap());
+        let (_, added) = Observation::scan(&root, &inputs, Some(&edited_hint)).unwrap();
+        assert_eq!(added.unwrap(), fingerprint(&root, &inputs).unwrap());
         assert_ne!(edited, fingerprint(&root, &inputs).unwrap());
         assert!(fingerprint(&root, &[PathBuf::from("../outside")]).is_err());
         let file = std::fs::File::create(path.join("too-large")).unwrap();

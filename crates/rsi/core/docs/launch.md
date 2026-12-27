@@ -264,8 +264,10 @@ operations refuse pending imports, including reset. Completed receipts and
 backups remain available. Imported files are still validated by their owning
 providers when activated; successful copying does not grant new runtime authority.
 
-Source polling reads bounded identity/size/change-time metadata every 300 ms.
-Unchanged metadata skips payload reads, with a full content scan at least every
-five seconds to catch changes hidden by filesystem timestamp granularity. Build
-admission and publication always use fresh full content fingerprints; metadata
-hints never authorize package publication.
+Linux source leases listen on the retained input directories for writes and
+namespace changes. One signal covers the whole tree. Changes coalesce over
+300 ms. When notification is unavailable, the same lease compares bounded
+file identity, size and timestamps at that interval. Either path rescans
+content every five seconds while waiting, including after missed events or
+timestamp ties. Admission and publication always use fresh full content
+fingerprints. Observation hints cannot authorize publication.
