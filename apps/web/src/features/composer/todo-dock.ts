@@ -27,13 +27,26 @@ export function createTodoDock(doc:Document, focusDraft:() => void) {
   const title = doc.createElement("strong");
   const active = doc.createElement("span");
   const progress = doc.createElement("span");
+  active.className = "rsi-todo-current";
+  progress.className = "rsi-todo-progress";
   summary.append(icon(doc, "list"), title, active, progress, icon(doc, "chevron-down"));
   const list = doc.createElement("ol");
   list.className = "rsi-todos";
   let current:readonly Todo[] | null = null;
   function expand() {
     list.replaceChildren();
-    if (current && element.open) for (const item of current) list.append(taskRow(doc, item));
+    if (!current || !element.open) return;
+    for (const item of current) {
+      const row = doc.createElement("li");
+      row.dataset.status = item.status;
+      const dot = doc.createElement("span");
+      dot.className = "rsi-state-dot";
+      dot.dataset.state = item.status === "in_progress" ? "ongoing" : item.status === "completed" ? "done" : "idle";
+      dot.setAttribute("role","img");
+      dot.setAttribute("aria-label",dot.title = status(item));
+      row.append(dot,item.content);
+      list.append(row);
+    }
   }
   element.ontoggle = expand;
   function update(items: readonly Todo[] | null) {
@@ -56,9 +69,12 @@ export function createTodoDock(doc:Document, focusDraft:() => void) {
       counts[item.status]++;
       if (item.status === "in_progress") currentTask ??= item.content;
     }
-    active.textContent = currentTask ?? t("todo.progress", {done:counts.completed, total:items.length});
-    progress.textContent = Object.entries(counts).filter(([, n]) => n)
-      .map(([key, count]) => t("todo." + key, {count})).join(" · ");
+    active.textContent = currentTask ?? "";
+    const parts: string[] = [];
+    for (const key of ["completed","in_progress","pending"] as const) {
+      if (counts[key]) parts.push(t("todo." + key, {count:counts[key]}));
+    }
+    progress.textContent = parts.join(" · ");
     expand();
   }
   return {element, update};

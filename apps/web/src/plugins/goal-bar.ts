@@ -1,4 +1,5 @@
 import { t } from "../kernel/i18n.ts";
+import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
 import { randomHex, type MuxClient } from "../kernel/mux-client.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";
 import type { ProjectedGoal, SessionObservations } from "../models/session-observations.ts";
@@ -16,6 +17,9 @@ export function createGoalBar(doc: Document, mux: MuxClient, slots: SlotRegistry
   region.dataset.goalBar = "";
   const summary = doc.createElement("div");
   summary.className = "rsi-goal-summary";
+  const stateDot = doc.createElement("span");
+  stateDot.className = "rsi-state-dot";
+  stateDot.setAttribute("aria-hidden","true");
   const phase = doc.createElement("strong");
   const bubble = doc.createElement("div");
   bubble.className = "rsi-goal-command";
@@ -24,7 +28,7 @@ export function createGoalBar(doc: Document, mux: MuxClient, slots: SlotRegistry
   const objective = doc.createElement("span");
   bubble.append(prefix, " ", objective);
   const reason = doc.createElement("small");
-  summary.append(phase, bubble, reason);
+  summary.append(stateDot,phase,bubble,reason);
   const fields = doc.createElement("div");
   fields.className = "rsi-goal-fields";
   function field(control: HTMLElement) {
@@ -53,6 +57,13 @@ export function createGoalBar(doc: Document, mux: MuxClient, slots: SlotRegistry
     item.onclick = run;
     actions.append(item);
     return item;
+  }
+  function actionLabel(button: HTMLButtonElement, glyph: WorkbenchIcon, label: string) {
+    if (button.title === label) return;
+    const caption = doc.createElement("span");
+    caption.className = "rsi-sr-only";
+    caption.textContent = button.title = label;
+    button.replaceChildren(icon(doc,glyph),caption);
   }
   const toggle = button(() => {
     if (projection) void submit({action:live?.armed && projection.value.phase === "active" ? "pause" : "resume",
@@ -100,18 +111,23 @@ export function createGoalBar(doc: Document, mux: MuxClient, slots: SlotRegistry
     const armed = active && live?.armed === true;
     region.setAttribute("aria-label", t("goal.label"));
     summary.hidden = !goal || Boolean(editor);
-    phase.textContent = goal ? t(active && live?.available && !live.armed ? "goal.disarmed" : "goal."+goal.phase) : "";
-    objective.textContent = goal?.objective ?? "";
-    objective.title = goal?.objective ?? "";
-    reason.textContent = goal?.phase === "blocked" ? goal.reason : "";
-    reason.hidden = !reason.textContent;
+    if (goal && !editor) {
+      const disarmed = active && live?.available && !live.armed;
+      phase.textContent = t(disarmed ? "goal.disarmed" : "goal."+goal.phase);
+      stateDot.dataset.state = goal.phase === "blocked" ? "warning" : active && !disarmed ? "ongoing" : "idle";
+      stateDot.title = phase.textContent;
+      objective.textContent = objective.title = goal.objective;
+      reason.textContent = reason.title = goal.phase === "blocked" ? goal.reason ?? "" : "";
+      reason.hidden = !reason.textContent;
+      const pause = armed || active && !live;
+      actionLabel(toggle,pause ? "pause" : "play",t(pause ? "goal.pause" : "goal.resume"));
+      actionLabel(edit,"edit-outline",t("goal.edit"));
+      actionLabel(clear,"trash",t("goal.clear"));
+    }
     fields.hidden = !editor;
     inputLabel.data = t("goal.objective");
     roundsLabel.data = t("goal.rounds");
     rounds.placeholder = t("goal.defaultLimit");
-    toggle.textContent = t(armed || active && !live ? "goal.pause" : "goal.resume");
-    edit.textContent = t("goal.edit");
-    clear.textContent = t("goal.clear");
     save.textContent = t(editor?.id ? "goal.save" : "goal.start");
     cancel.textContent = t("common.cancel");
     retry.textContent = t("goal.retry");
@@ -129,7 +145,7 @@ export function createGoalBar(doc: Document, mux: MuxClient, slots: SlotRegistry
   function validInput() {
     const limit = rounds.valueAsNumber;
     return Boolean(input.value.trim()) && rounds.validity.valid &&
-      (rounds.value ? Number.isSafeInteger(limit) && limit > 0 : !editor?.id);
+      (rounds.value ? Number.isSafeInteger(limit) : !editor?.id);
   }
   fields.oninput = () => { save.disabled = !validInput(); };
   fields.onkeydown = event => {
@@ -188,7 +204,11 @@ export function createGoalBar(doc: Document, mux: MuxClient, slots: SlotRegistry
     if (next && !stopActivation && session) {
       stopActivation = mux.subscribe<{body:Activation}>(`/api/v2/${SESSION_API}/session/goal-observe/1/stream`,
         {target:session.target,input:null}, {
-          onItem: ({body}) => { live = body; render(); },
+          onItem: ({body}) => {
+            if (live?.available === body.available && live.armed === body.armed) return;
+            live = body;
+            render();
+          },
           onEnd: () => { live = undefined; render(); },
           onError: error => { live = undefined; notice.textContent = error.message; render(); },
         });
