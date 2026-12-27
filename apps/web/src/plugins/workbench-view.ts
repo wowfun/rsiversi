@@ -132,6 +132,8 @@ function loadServiceExtensionsModule() {
   return (serviceExtensionsModulePromise ??= import("./service-extensions.ts"));
 }
 
+let filesModule: typeof import("./workspace-files.ts") | undefined;
+
 let sidebarBrowserModulePromise: Promise<typeof import("../features/sidebar-browser/sidebar-browser.ts")> | undefined;
 function loadSidebarBrowserModule() {
   return (sidebarBrowserModulePromise ??= import("../features/sidebar-browser/sidebar-browser.ts"));
@@ -5095,15 +5097,7 @@ export function mountWorkbenchApp(
   function mountFiles(host: InspectorHost, content: HTMLElement, close: HTMLButtonElement,
     sessionId: string, file?: WorkspaceFileSelection) {
     let focus: string | undefined;
-    const pending: PaneControls = {
-      tab: "files",
-      focusFiles(path) { focus = path ?? ""; },
-      openFile(line) { if (file) file = {...file,line}; },
-      dispose() {},
-    };
-    host.controls = pending;
-    void import("./workspace-files.ts").then(({mountWorkspaceFiles}) => {
-      if (host.controls !== pending) return;
+    function mount({mountWorkspaceFiles}: typeof import("./workspace-files.ts")) {
       const files = mountWorkspaceFiles(content, close, controller, observationsFor(sessionId)!, fileTransfers,
         localLauncher, slots, composition.handles, file, selected => {
           const split = !!content.closest(".rsi-dock-secondary");
@@ -5117,6 +5111,19 @@ export function mountWorkbenchApp(
         });
       host.controls = {tab:"files", ...files};
       if (focus !== undefined && !host.element.hidden) files.focusFiles(focus);
+    }
+    if (filesModule) return mount(filesModule);
+
+    const pending: PaneControls = {
+      tab: "files",
+      focusFiles(path) { focus = path ?? ""; },
+      openFile(line) { if (file) file = {...file,line}; },
+      dispose() {},
+    };
+    host.controls = pending;
+    void import("./workspace-files.ts").then(module => {
+      filesModule = module;
+      if (host.controls === pending) mount(module);
     }, error => {
       if (host.controls === pending) content.textContent = error instanceof Error ? error.message : String(error);
     });

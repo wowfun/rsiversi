@@ -536,7 +536,11 @@ async function checkPreviewRace(browser, origin, locale) {
     });
     const nav = page.locator('#rsi-file-navigator');
     await nav.locator('.rsi-file-dir-summary').click();
-    await nav.getByRole('button',{name:'notes.txt',exact:true}).click();
+    const readsAtSelection = await nav.getByRole('button',{name:'notes.txt',exact:true}).evaluate(file => {
+      file.click();
+      return window.__E2E__.reads;
+    });
+    assert.equal(readsAtSelection, 1, "a warm navigator must start reading in the selection event");
     const preview = page.locator('.rsi-file-viewer');
     const status = preview.getByRole("status");
     const frame = preview.locator(".rsi-inline-preview");

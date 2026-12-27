@@ -646,8 +646,9 @@ the decoded UTF-8 path. Files with non-UTF-8 names retain byte-based browsing an
 preview. Actions whose native operation requires a text path are unavailable for
 such a selection. Each expanded directory and cached or active preview observes
 its own entry. Changes and `rescan_required` invalidate just that observation.
-Start `files/document/3` and `files/workspace-body/2` concurrently with a
-new entry observation. Compare the read version with `Ready`. On mismatch
+Opening a file from an existing navigator starts its read during the
+selection event. Start `files/read-lines/1` or `files/read-bytes/1` alongside
+the new entry observation. Compare the read version with `Ready`. On mismatch
 repeat the read at most twice. If the file keeps changing, show the last
 successful body and a localized notice, leave the body out of the cache
 and wait for changes. Subsequent invalidations never reuse the opening
