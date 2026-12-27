@@ -33,6 +33,14 @@ impl Runtime {
         let activation_cancellation = CancellationToken::new();
         let resolved_bindings = bindings.clone();
         let resolved_local_bindings = local_bindings.clone();
+        let owner = Owner {
+            fiber: fiber.id,
+            generation,
+        };
+        let activation_label = diagnostics::bound_owned(
+            "plugin activation root".to_owned(),
+            self.inner.limits.payloads.maximum_diagnostic_bytes,
+        );
         let installed = {
             let state = self.inner.state.lock().expect("runtime state poisoned");
             if Self::bindings_remain_active(&state, fiber, &bindings, &local_bindings) {
@@ -57,7 +65,7 @@ impl Runtime {
                     let prepared_state = prepared.state.take();
                     data.generation = generation;
                     data.state = FiberState::Loading;
-                    data.active = Some(GenerationData {
+                    let mut active = GenerationData {
                         generation,
                         attempt_id,
                         bindings,
@@ -83,16 +91,14 @@ impl Runtime {
                         lease: Arc::new(AdmissionLease::default()),
                         published: false,
                         target_revision,
+                    };
+                    let capabilities = Arc::clone(&active.capabilities);
+                    let activation = self.begin_admission().and_then(|_admission| {
+                        self.install_effect(owner, activation_label, &mut active)
                     });
+                    data.active = Some(active);
                     data.last_attempt = Some((target_revision, attempt));
                     fiber.publish_snapshot(&data);
-                    let capabilities = Arc::clone(
-                        &data
-                            .active
-                            .as_ref()
-                            .expect("loading generation exists")
-                            .capabilities,
-                    );
                     Some((
                         data.factory
                             .as_ref()
@@ -108,6 +114,7 @@ impl Runtime {
                         prepared_state,
                         capabilities,
                         data.target_revision,
+                        activation,
                     ))
                 } else {
                     None
@@ -116,7 +123,8 @@ impl Runtime {
                 None
             }
         };
-        let Some((factory, config, prepared_state, capabilities, target_revision)) = installed
+        let Some((factory, config, prepared_state, capabilities, target_revision, activation)) =
+            installed
         else {
             // A provider, attempt, desired revision, or disposal state changed
             // after resolution but before Loading had a cancellation token to
@@ -125,15 +133,7 @@ impl Runtime {
             self.retry_reconciliation(fiber.id);
             return;
         };
-        let owner = Owner {
-            fiber: fiber.id,
-            generation,
-        };
-        let activation_label = diagnostics::bound_owned(
-            "plugin activation root".to_owned(),
-            self.inner.limits.payloads.maximum_diagnostic_bytes,
-        );
-        let mut activation_transaction = match self.begin_effect(owner, activation_label) {
+        let mut activation_transaction = match activation {
             Ok(transaction) => transaction,
             Err(error) => {
                 let cleanup = self.rollback_loading(fiber).await;
@@ -159,10 +159,9 @@ impl Runtime {
         // activation stack frame. If plugin code unwinds, outer generation
         // rollback must dispose children and later effects before this root.
         activation_transaction.defer_drop_to_generation_rollback();
-        let setup_effect = activation_transaction.scope();
         let mut context = fiber.context(generation);
         context.install_activation_lineage(fiber.id, activation_lineage);
-        context.setup_effect = Some(setup_effect);
+        context.setup_effect = Some(activation_transaction.setup_record());
         let inject = resolved_bindings
             .into_iter()
             .map(|(key, binding)| {

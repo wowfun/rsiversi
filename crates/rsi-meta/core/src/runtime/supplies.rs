@@ -139,8 +139,11 @@ impl Supplied {
                 withdrawal: SharedRun::default(),
             });
             let cleanup = Arc::clone(&disposal);
-            let effect =
-                setup.defer_owned(label, Box::new(move || cleanup.run_from_effect().boxed()))?;
+            let effect = setup.defer_owned(
+                runtime,
+                label,
+                Box::new(move || cleanup.run_from_effect().boxed()),
+            )?;
             if let Err(error) = disposal.supplied.register(runtime) {
                 drop(effect.detach());
                 return Err(error);

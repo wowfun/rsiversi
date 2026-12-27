@@ -92,6 +92,10 @@ no lock or further snapshot.
 
 ## Effects and Local/Portable supply
 
+An isolated counter test checks that a setup append takes the record lock
+once and that a dynamic begin checks generation ownership in one visit.
+Both undo actions must run in reverse order with no effects left charged.
+
 Wrapper-first tests reproduce reentrant unload during setup: unload observes the
 SettingUp record, waits for setup or failure, and runs every registered undo
 exactly once in reverse order. Setup error, panic, dropped open transaction,

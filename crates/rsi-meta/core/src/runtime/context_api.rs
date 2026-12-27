@@ -457,13 +457,14 @@ impl Context {
         let owner = self.owner.ok_or_else(|| {
             MetaError::InvalidInput("the root context cannot own an effect".to_owned())
         })?;
-        if let Some(setup) = &self.setup_effect {
-            if setup.is_open() {
-                return Err(MetaError::InvalidInput(
-                    "activation setup already owns the open effect transaction".to_owned(),
-                ));
-            }
-            self.runtime.ensure_dynamic_effect_owner(owner)?;
+        if self
+            .setup_effect
+            .as_ref()
+            .is_some_and(|setup| setup.is_open())
+        {
+            return Err(MetaError::InvalidInput(
+                "activation setup already owns the open effect transaction".to_owned(),
+            ));
         }
         let label = label.into();
         self.runtime.validate_effect_label(&label)?;
@@ -479,7 +480,7 @@ impl Context {
         if let Some(setup) = &self.setup_effect
             && setup.is_open()
         {
-            return setup.defer(label, cleanup);
+            return setup.defer(&self.runtime, label, cleanup);
         }
         let mut transaction = self.begin_effect(label.clone())?;
         transaction.defer(label, cleanup)?;

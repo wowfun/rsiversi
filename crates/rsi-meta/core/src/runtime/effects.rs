@@ -67,7 +67,6 @@ struct EffectEntry {
 }
 
 struct EffectRecordState {
-    open: bool,
     claimed: bool,
     transaction_reservation: Option<EffectReservation>,
     next_entry: u64,
@@ -79,6 +78,8 @@ pub(super) struct EffectRecord {
     owner: Owner,
     label: String,
     run: SharedRun<CleanupReport>,
+    effect_budget: Arc<GenerationBudget>,
+    open: AtomicBool,
     state: Mutex<EffectRecordState>,
     closed: Notify,
 }
@@ -89,7 +90,7 @@ impl EffectRecord {
         let result = self.run.result.get();
         InspectedEffect {
             id: self.id,
-            open: state.open,
+            open: self.is_open(),
             cleanup: if result.is_some() {
                 InspectedCleanupState::Complete
             } else if self.run.started.load(Ordering::Acquire) {
@@ -108,6 +109,7 @@ impl EffectRecord {
         id: u64,
         owner: Owner,
         label: String,
+        effect_budget: Arc<GenerationBudget>,
         transaction_reservation: EffectReservation,
     ) -> Self {
         Self {
@@ -115,8 +117,9 @@ impl EffectRecord {
             owner,
             label,
             run: SharedRun::default(),
+            effect_budget,
+            open: AtomicBool::new(true),
             state: Mutex::new(EffectRecordState {
-                open: true,
                 claimed: false,
                 transaction_reservation: Some(transaction_reservation),
                 next_entry: 0,
@@ -126,9 +129,50 @@ impl EffectRecord {
         }
     }
 
-    fn defer(&self, effect: EffectEntry) -> Result<u64> {
+    pub(super) fn defer(&self, runtime: &Runtime, label: String, cleanup: Cleanup) -> Result<()> {
+        self.append(runtime, label, cleanup).map(|_| ())
+    }
+
+    pub(super) fn defer_owned(
+        self: &Arc<Self>,
+        runtime: &Runtime,
+        label: String,
+        cleanup: Cleanup,
+    ) -> Result<OwnedEffect> {
+        let id = self.append(runtime, label, cleanup)?;
+        Ok(OwnedEffect {
+            record: Arc::downgrade(self),
+            id,
+        })
+    }
+
+    fn append(&self, runtime: &Runtime, label: String, cleanup: Cleanup) -> Result<u64> {
+        runtime.validate_effect_label(&label)?;
+        let generation = self.effect_budget.try_reserve().ok_or_else(|| {
+            runtime.inner.resources.effects.record_rejection();
+            MetaError::CapacityExhausted {
+                resource: "effects",
+            }
+        })?;
+        let runtime_reservation =
+            runtime
+                .inner
+                .resources
+                .effects
+                .try_reserve(1)
+                .ok_or(MetaError::CapacityExhausted {
+                    resource: "effects",
+                })?;
+        let effect = EffectEntry {
+            label,
+            cleanup,
+            _reservation: EffectReservation {
+                _generation: generation,
+                _runtime: runtime_reservation,
+            },
+        };
         let mut state = self.state.lock().expect("effect record poisoned");
-        if !state.open {
+        if !self.is_open() {
             return Err(MetaError::InvalidInput(
                 "effect transaction is already closed".to_owned(),
             ));
@@ -144,8 +188,8 @@ impl EffectRecord {
         Ok(id)
     }
 
-    fn is_open(&self) -> bool {
-        self.state.lock().expect("effect record poisoned").open
+    pub(super) fn is_open(&self) -> bool {
+        self.open.load(Ordering::Acquire)
     }
 
     fn is_empty(&self) -> bool {
@@ -160,8 +204,8 @@ impl EffectRecord {
     // has not yet claimed it, no driver can be waiting for this notification.
     fn close(&self, setup: Option<&mut GenerationData>) -> bool {
         let mut state = self.state.lock().expect("effect record poisoned");
-        debug_assert!(state.open);
-        state.open = false;
+        debug_assert!(self.is_open());
+        self.open.store(false, Ordering::Release);
         if state.claimed {
             drop(state);
             self.closed.notify_waiters();
@@ -205,7 +249,7 @@ impl EffectRecord {
             let closed = self.closed.notified();
             {
                 let mut state = self.state.lock().expect("effect record poisoned");
-                if !state.open {
+                if !self.is_open() {
                     break (
                         std::mem::take(&mut state.effects),
                         state.transaction_reservation.take(),
@@ -280,16 +324,8 @@ impl EffectRecord {
 pub struct EffectTxn {
     runtime: Runtime,
     record: Arc<EffectRecord>,
-    effect_budget: Arc<GenerationBudget>,
     armed: bool,
     autoabort_on_drop: bool,
-}
-
-#[derive(Clone)]
-pub(super) struct EffectScope {
-    runtime: Runtime,
-    record: Arc<EffectRecord>,
-    effect_budget: Arc<GenerationBudget>,
 }
 
 #[derive(Debug)]
@@ -366,37 +402,6 @@ impl fmt::Debug for CallerEffect {
     }
 }
 
-impl EffectScope {
-    pub(super) fn is_open(&self) -> bool {
-        self.record.is_open()
-    }
-
-    pub(super) fn defer(&self, label: String, cleanup: Cleanup) -> Result<()> {
-        defer_effect(
-            &self.runtime,
-            &self.record,
-            &self.effect_budget,
-            label,
-            cleanup,
-        )
-        .map(|_id| ())
-    }
-
-    pub(super) fn defer_owned(&self, label: String, cleanup: Cleanup) -> Result<OwnedEffect> {
-        let id = defer_effect(
-            &self.runtime,
-            &self.record,
-            &self.effect_budget,
-            label,
-            cleanup,
-        )?;
-        Ok(OwnedEffect {
-            record: Arc::downgrade(&self.record),
-            id,
-        })
-    }
-}
-
 #[derive(Clone)]
 pub(super) struct OwnedEffect {
     record: Weak<EffectRecord>,
@@ -420,39 +425,6 @@ impl OwnedEffect {
     }
 }
 
-fn defer_effect(
-    runtime: &Runtime,
-    record: &EffectRecord,
-    effect_budget: &Arc<GenerationBudget>,
-    label: String,
-    cleanup: Cleanup,
-) -> Result<u64> {
-    runtime.validate_effect_label(&label)?;
-    let generation = effect_budget.try_reserve().ok_or_else(|| {
-        runtime.inner.resources.effects.record_rejection();
-        MetaError::CapacityExhausted {
-            resource: "effects",
-        }
-    })?;
-    let runtime_reservation =
-        runtime
-            .inner
-            .resources
-            .effects
-            .try_reserve(1)
-            .ok_or(MetaError::CapacityExhausted {
-                resource: "effects",
-            })?;
-    record.defer(EffectEntry {
-        label,
-        cleanup,
-        _reservation: EffectReservation {
-            _generation: generation,
-            _runtime: runtime_reservation,
-        },
-    })
-}
-
 impl EffectTxn {
     /// Adds one cleanup to this open transaction.
     ///
@@ -460,22 +432,11 @@ impl EffectTxn {
     /// claimed by Fiber retirement remains open to its original setup owner so
     /// that an in-flight setup can still install the exact undo before closing.
     pub fn defer(&mut self, label: impl Into<String>, cleanup: Cleanup) -> Result<()> {
-        defer_effect(
-            &self.runtime,
-            &self.record,
-            &self.effect_budget,
-            label.into(),
-            cleanup,
-        )
-        .map(|_id| ())
+        self.record.defer(&self.runtime, label.into(), cleanup)
     }
 
-    pub(super) fn scope(&self) -> EffectScope {
-        EffectScope {
-            runtime: self.runtime.clone(),
-            record: Arc::clone(&self.record),
-            effect_budget: Arc::clone(&self.effect_budget),
-        }
+    pub(super) fn setup_record(&self) -> Arc<EffectRecord> {
+        Arc::clone(&self.record)
     }
 
     /// Transfers an unexpected-drop cleanup claim to generation rollback.
@@ -603,36 +564,29 @@ impl fmt::Debug for EffectHandle {
 }
 
 impl Runtime {
-    pub(super) fn ensure_dynamic_effect_owner(&self, owner: Owner) -> Result<()> {
+    pub(super) fn begin_effect(&self, owner: Owner, label: String) -> Result<EffectTxn> {
+        let _runtime_admission = self.begin_admission()?;
         let fiber = self.owner_fiber(owner)?;
-        let data = fiber.data.lock().expect("fiber state poisoned");
+        let mut data = fiber.data.lock().expect("fiber state poisoned");
         if data.generation != owner.generation || !matches!(data.state, FiberState::Active) {
             return Err(MetaError::StaleContext {
                 fiber: owner.fiber,
                 generation: owner.generation,
             });
         }
-        Ok(())
+        self.install_effect(
+            owner,
+            label,
+            data.active.as_mut().expect("active Fiber has a generation"),
+        )
     }
 
-    pub(super) fn begin_effect(&self, owner: Owner, label: String) -> Result<EffectTxn> {
-        let _runtime_admission = self.begin_admission()?;
-        let fiber = self.owner_fiber(owner)?;
-        let mut data = fiber.data.lock().expect("fiber state poisoned");
-        self.begin_effect_locked(owner, label, &mut data)
-    }
-
-    fn begin_effect_locked(
+    pub(super) fn install_effect(
         &self,
         owner: Owner,
         label: String,
-        data: &mut FiberData,
+        active: &mut GenerationData,
     ) -> Result<EffectTxn> {
-        Self::validate_live_owner_data(owner, data)?;
-        let active = data.active.as_mut().ok_or(MetaError::StaleContext {
-            fiber: owner.fiber,
-            generation: owner.generation,
-        })?;
         let generation = active
             .effect_transaction_budget
             .try_reserve()
@@ -664,6 +618,7 @@ impl Runtime {
             id,
             owner,
             label,
+            Arc::clone(&active.effect_budget),
             EffectReservation {
                 _generation: generation,
                 _runtime: runtime,
@@ -673,7 +628,6 @@ impl Runtime {
         Ok(EffectTxn {
             runtime: self.clone(),
             record,
-            effect_budget: Arc::clone(&active.effect_budget),
             armed: true,
             autoabort_on_drop: true,
         })
@@ -822,12 +776,14 @@ impl Context {
                 if cancellation.is_cancelled() {
                     return Err(stale());
                 }
-                return setup.defer(label, cleanup);
+                return setup.defer(&self.runtime, label, cleanup);
             }
 
-            let mut transaction =
-                self.runtime
-                    .begin_effect_locked(owner, label.clone(), &mut data)?;
+            let mut transaction = self.runtime.install_effect(
+                owner,
+                label.clone(),
+                data.active.as_mut().expect("active Fiber has a generation"),
+            )?;
             if cancellation.is_cancelled() {
                 transaction.discard_empty_locked(&mut data);
                 return Err(stale());

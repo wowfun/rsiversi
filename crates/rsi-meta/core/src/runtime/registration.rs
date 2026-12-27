@@ -84,13 +84,12 @@ impl Context {
             MetaError::InvalidInput("the root context cannot own a registration".into())
         })?;
         if let Some(setup) = self.setup_effect.as_ref().filter(|setup| setup.is_open()) {
-            let effect = setup.defer_owned(label, removal.cleanup())?;
+            let effect = setup.defer_owned(&self.runtime, label, removal.cleanup())?;
             Ok(RegistrationOwnership::new(
                 removal.clone(),
                 RegistrationEffect::Setup(effect),
             ))
         } else {
-            self.runtime.ensure_dynamic_effect_owner(owner)?;
             let mut transaction = self.runtime.begin_effect(owner, label.clone())?;
             transaction.defer(label, removal.cleanup())?;
             Ok(RegistrationOwnership::new(

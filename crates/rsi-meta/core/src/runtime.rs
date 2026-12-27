@@ -64,7 +64,7 @@ pub(crate) use capabilities::{CapabilityEntry, CapabilityUse};
 use context_api::binding_identities;
 pub(crate) use effects::CallbackLease;
 pub use effects::{CallerEffect, EffectHandle, EffectTxn};
-use effects::{EffectRecord, EffectRetention, EffectScope, GenerationBudget, OwnedEffect};
+use effects::{EffectRecord, EffectRetention, GenerationBudget, OwnedEffect};
 pub use limits::{
     DeadlineLimits, ExecutionLimits, MAXIMUM_JSON_DEPTH, MAXIMUM_OPERATION_DEADLINE,
     MAXIMUM_WATERFALL_LISTENERS_PER_SLOT, PayloadLimits, ResourceUsageSnapshot, RuntimeLimits,
@@ -393,7 +393,7 @@ pub struct Context {
     child_position: Option<ChildPosition>,
     runtime: Runtime,
     owner: Option<Owner>,
-    setup_effect: Option<EffectScope>,
+    setup_effect: Option<Arc<EffectRecord>>,
     isolation: Arc<BTreeMap<ServiceKey, IsolationId>>,
     local_isolation: Arc<BTreeMap<TypeId, LocalIsolationId>>,
     event_isolation: Arc<BTreeMap<TypeId, LocalIsolationId>>,

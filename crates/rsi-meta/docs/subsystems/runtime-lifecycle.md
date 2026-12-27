@@ -164,8 +164,12 @@ first-out and continues after returned errors, cleanup unwinds, and caught
 panic-payload destructor unwinds while retaining bounded evidence. Cleanup
 invocation and caught payload destruction use separate unwind boundaries, so a
 hostile payload cannot skip sibling undos. The activation owner releases an
-empty setup wrapper at commit. Generation retirement runs claimed effects on
-its own driver and joins any explicit or abort driver already running.
+empty setup wrapper at commit. A setup Context retains the record directly.
+Its close is published once. Append and close serialize on that record so
+an observed open window cannot authorize a late append. Active effects check
+generation ownership when installing the wrapper. Generation retirement runs
+claimed effects on its own driver and joins any explicit or abort driver
+already running.
 
 An open transaction that errors, panics, is dropped, or races unload is aborted
 by Runtime-owned work. Unload joins setup and rollback rather than skipping an
