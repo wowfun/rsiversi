@@ -2,7 +2,9 @@
 use super::*;
 use rsi_session_protocol::{
     SessionHandle,
-    terminal::{Attachment, InputState, Operation, PtyError, Reply, Request, Size},
+    terminal::{
+        AgentTerminal, Attachment, InputState, Operation, PtyError, Reply, Request, Size, Terminal,
+    },
 };
 async fn create(daemon: &DaemonFixture, fixture: &Fixture, id: &str) -> Arc<dyn SessionHandle> {
     daemon
@@ -323,27 +325,18 @@ async fn uds_terminals_publish_a_blank_session_keep_facts_unchanged_and_retire()
     provider.abort();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "requires native Linux Bubblewrap namespaces and a controlling PTY"]
-async fn agent_terminal_returns_only_to_the_original_live_executor_with_current_authority() {
-    use rsi_agent_session_protocol::SessionPermission;
+async fn open_agent_and_attach_user(
+    handle: &Arc<dyn SessionHandle>,
+    stopped: &tokio_util::sync::CancellationToken,
+) -> (Box<dyn AgentTerminal>, Attachment) {
+    use futures_util::StreamExt as _;
     use rsi_sandbox::SandboxMode;
-    use rsi_session_protocol::terminal::AgentRequest;
-    use serde_json::json;
+    use rsi_session_protocol::{SurfaceSource, SurfaceUpdate, SurfaceView, terminal::AgentRequest};
 
-    let (endpoint, provider) = provider().await;
-    let fixture = fixture(&endpoint);
-    let running = fixture.boot().await;
-    let handle = create_standard_session(&running, &fixture, "agent-terminal").await;
-    run_message_to_terminal(&handle, "publish-agent-shell").await;
-    let before = handle.history_before(None, 128).await.unwrap().durable_seq;
     let size = Size {
         columns: 80,
         rows: 24,
     };
-    let stopped = tokio_util::sync::CancellationToken::new();
-    use futures_util::StreamExt as _;
-    use rsi_session_protocol::{SurfaceSource, SurfaceUpdate, SurfaceView};
     let mut openings = handle
         .clone()
         .observe_surface(SurfaceView::draft().one(SurfaceSource::AgentTerminals))
@@ -390,7 +383,7 @@ async fn agent_terminal_returns_only_to_the_original_live_executor_with_current_
             .await
             .is_err()
     );
-    let id = start.id.clone();
+    let id = start.id;
     let forged = Request::Operate {
         operation: Operation::Input {
             terminal: id.clone(),
@@ -404,49 +397,99 @@ async fn agent_terminal_returns_only_to_the_original_live_executor_with_current_
     assert!(handle.terminal(forged).await.is_err());
     let Reply::Attached(human) = handle
         .terminal(Request::Operate {
-            operation: Operation::Attach {
-                terminal: id.clone(),
-            },
+            operation: Operation::Attach { terminal: id },
         })
         .await
         .unwrap()
     else {
         panic!()
     };
-    let take = || Request::Operate {
-        operation: Operation::Takeover {
-            terminal: id.clone(),
-            attachment: human.id.clone(),
-        },
+    (agent, human)
+}
+
+async fn take_over(handle: &dyn SessionHandle, human: &Attachment) -> Terminal {
+    let operation = Operation::Takeover {
+        terminal: human.terminal.id.clone(),
+        attachment: human.id.clone(),
     };
-    let give = |epoch| Request::Operate {
+    let Reply::Terminal(writer) = handle
+        .terminal(Request::Operate { operation })
+        .await
+        .unwrap()
+    else {
+        panic!("expected a takeover receipt")
+    };
+    writer
+}
+
+fn hand_back(human: &Attachment, epoch: u64) -> Request {
+    Request::Operate {
         operation: Operation::HandBack {
-            terminal: id.clone(),
+            terminal: human.terminal.id.clone(),
             attachment: human.id.clone(),
             epoch,
         },
-    };
-    let Reply::Terminal(writer) = handle.terminal(take()).await.unwrap() else {
-        panic!()
-    };
+    }
+}
+
+async fn assert_shell_output(agent: &dyn AgentTerminal, epoch: u64, command: &[u8], marker: &str) {
+    use futures_util::StreamExt as _;
+    let mut output = agent.output();
+    let sent = agent.input(epoch, 1, command.to_vec()).await.unwrap();
+    assert_eq!(
+        sent.result,
+        InputState::Accepted {
+            bytes: command.len()
+        }
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let mut text = String::new();
+        while !text.contains(marker) {
+            text.push_str(&output.next().await.unwrap().unwrap().text);
+        }
+    })
+    .await
+    .unwrap();
+}
+
+async fn assert_original_executor_resumes(
+    running: &RunningRsi,
+    fixture: &Fixture,
+    handle: &dyn SessionHandle,
+    agent: &dyn AgentTerminal,
+    human: &Attachment,
+) {
+    use serde_json::json;
+
+    // PTY publication can precede Bubblewrap resolving the workspace.
+    // Move the directory only once the shell actually runs inside it.
+    let epoch = human.terminal.controller_epoch;
+    assert_shell_output(
+        agent,
+        epoch,
+        b"printf '\\036READY\\037\\n'\n",
+        "\x1eREADY\x1f",
+    )
+    .await;
+    let writer = take_over(handle, human).await;
     assert!(writer.can_hand_back);
     assert!(matches!(
-        agent
-            .input(start.controller_epoch, 1, b"false".to_vec())
-            .await,
+        agent.input(epoch, 2, b"false".to_vec()).await,
         Err(SessionError::Terminal(PtyError::StaleController))
     ));
     let relocated = fixture.workspace.with_file_name("relocated");
     std::fs::rename(&fixture.workspace, &relocated).unwrap();
-    let stale = handle.terminal(give(writer.controller_epoch)).await;
+    let stale = handle
+        .terminal(hand_back(human, writer.controller_epoch))
+        .await;
     std::fs::rename(&relocated, &fixture.workspace).unwrap();
     assert!(stale.is_err());
     let receipt = session_wire(
-        &running,
+        running,
         rsi_api_protocol::CallOrigin::Local,
         rsi_session_api::Operation::Terminal,
         &json!("agent-terminal"),
-        json!(give(writer.controller_epoch)),
+        json!(hand_back(human, writer.controller_epoch)),
     )
     .await
     .unwrap();
@@ -455,34 +498,43 @@ async fn agent_terminal_returns_only_to_the_original_live_executor_with_current_
     assert_eq!(restored.controller_epoch, writer.controller_epoch + 1);
     assert!(
         handle
-            .terminal(give(writer.controller_epoch))
+            .terminal(hand_back(human, writer.controller_epoch))
             .await
             .is_err()
     );
-    let mut output = agent.output();
-    let bytes = b"printf 'agent resumed' > returned.txt; printf '\\036RETURNED\\037\\n'\n".to_vec();
-    let sent = agent
-        .input(restored.controller_epoch, 1, bytes.clone())
-        .await
-        .unwrap();
-    assert_eq!(sent.result, InputState::Accepted { bytes: bytes.len() });
-    tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        let mut text = String::new();
-        while !text.contains("\x1eRETURNED\x1f") {
-            text.push_str(&output.next().await.unwrap().unwrap().text);
-        }
-    })
-    .await
-    .unwrap();
-    drop(output);
+    assert_shell_output(
+        agent,
+        restored.controller_epoch,
+        b"printf 'agent resumed' > returned.txt; printf '\\036RETURNED\\037\\n'\n",
+        "\x1eRETURNED\x1f",
+    )
+    .await;
     assert_eq!(
         std::fs::read(fixture.workspace.join("returned.txt")).unwrap(),
         b"agent resumed"
     );
-    let Reply::Terminal(writer) = handle.terminal(take()).await.unwrap() else {
-        panic!()
-    };
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires native Linux Bubblewrap namespaces and a controlling PTY"]
+async fn agent_terminal_returns_only_to_the_original_live_executor_with_current_authority() {
+    use rsi_agent_session_protocol::SessionPermission;
+    use serde_json::json;
+
+    let (endpoint, provider) = provider().await;
+    let fixture = fixture(&endpoint);
+    let running = fixture.boot().await;
+    let handle = create_standard_session(&running, &fixture, "agent-terminal").await;
+    run_message_to_terminal(&handle, "publish-agent-shell").await;
+    let before = handle.history_before(None, 128).await.unwrap().durable_seq;
+    let stopped = tokio_util::sync::CancellationToken::new();
+    let (agent, human) = open_agent_and_attach_user(&handle, &stopped).await;
+    assert_original_executor_resumes(&running, &fixture, handle.as_ref(), agent.as_ref(), &human)
+        .await;
+
+    let writer = take_over(handle.as_ref(), &human).await;
     assert!(writer.can_hand_back);
+    let give = |epoch| handle.terminal(hand_back(&human, epoch));
     let select = |id, mode: &str| {
         super::permission::edit(&handle, SessionPermission::COMMAND, id, json!(mode))
     };
@@ -490,24 +542,14 @@ async fn agent_terminal_returns_only_to_the_original_live_executor_with_current_
         .execute_command(select("restrict-terminal", "read-only").await)
         .await
         .unwrap();
-    assert!(
-        handle
-            .terminal(give(writer.controller_epoch))
-            .await
-            .is_err()
-    );
-    let Reply::Terminal(writer) = handle.terminal(take()).await.unwrap() else {
-        panic!()
-    };
+    assert!(give(writer.controller_epoch).await.is_err());
+    let writer = take_over(handle.as_ref(), &human).await;
     assert!(!writer.can_hand_back);
     handle
         .execute_command(select("restore-terminal", "workspace-write").await)
         .await
         .unwrap();
-    handle
-        .terminal(give(writer.controller_epoch))
-        .await
-        .unwrap();
+    give(writer.controller_epoch).await.unwrap();
     let epoch = agent.status().unwrap().controller_epoch;
     handle
         .execute_command(select("restrict-agent-input", "read-only").await)
@@ -518,29 +560,15 @@ async fn agent_terminal_returns_only_to_the_original_live_executor_with_current_
         .execute_command(select("restore-agent-input", "workspace-write").await)
         .await
         .unwrap();
-    let Reply::Terminal(writer) = handle.terminal(take()).await.unwrap() else {
-        panic!()
-    };
+    let writer = take_over(handle.as_ref(), &human).await;
     assert!(writer.can_hand_back);
     stopped.cancel();
-    assert!(
-        handle
-            .terminal(give(writer.controller_epoch))
-            .await
-            .is_err()
-    );
+    assert!(give(writer.controller_epoch).await.is_err());
     assert!(agent.status().is_err());
     drop(agent);
-    let Reply::Terminal(writer) = handle.terminal(take()).await.unwrap() else {
-        panic!()
-    };
+    let writer = take_over(handle.as_ref(), &human).await;
     assert!(!writer.can_hand_back);
-    assert!(
-        handle
-            .terminal(give(writer.controller_epoch))
-            .await
-            .is_err()
-    );
+    assert!(give(writer.controller_epoch).await.is_err());
     handle
         .terminal(Request::CloseKey {
             key: "executor".into(),
