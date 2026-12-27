@@ -34,6 +34,7 @@ pub(super) fn pending_ids<T>(
     let mut statement = connection
         .prepare_cached(PENDING_KEYS_SQL)
         .map_err(sql_error)?;
+    rsi_counters::observe!(Budgets);
     let mut rows = statement
         .query(params![prefix, after, end, limit])
         .map_err(sql_error)?;

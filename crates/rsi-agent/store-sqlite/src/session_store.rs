@@ -99,6 +99,7 @@ fn query_ready_roots(
         let mut first = connection
             .prepare_cached(LIST_READY_ROOTS_FIRST_SQL)
             .map_err(sql_error)?;
+        rsi_counters::observe!(Budgets);
         let mut rows = first.query([]).map_err(sql_error)?;
         let Some(row) = rows.next().map_err(sql_error)? else {
             return Ok(());
@@ -109,6 +110,7 @@ fn query_ready_roots(
         .prepare_cached(LIST_READY_ROOTS_AFTER_SQL)
         .map_err(sql_error)?;
     while let Some(cursor) = page.sessions.last().or(after) {
+        rsi_counters::observe!(Budgets);
         let mut rows = next.query([cursor.as_str()]).map_err(sql_error)?;
         let Some(row) = rows.next().map_err(sql_error)? else {
             break;
@@ -2033,7 +2035,7 @@ impl SessionStore for SqliteStore {
         after: Option<&SessionId>,
         limit: usize,
     ) -> Result<StoreSessionPage> {
-        rsi_counters::observe!(Budgets, validate_session_read_limit(limit))?;
+        validate_session_read_limit(limit)?;
         if let Some(blanks) = self.compact_catalog() {
             return Ok(StoreSessionPage::from_lookahead(
                 blanks.matching_session_ids(after, limit + 1),
@@ -2054,6 +2056,7 @@ impl SessionStore for SqliteStore {
                  ORDER BY session_id LIMIT ?1"
             };
             let mut statement = connection.prepare_cached(sql).map_err(sql_error)?;
+            rsi_counters::observe!(Budgets);
             let mut rows = match &after {
                 Some(after) => statement.query(params![after.as_str(), sqlite_limit]),
                 None => statement.query([sqlite_limit]),
@@ -2076,7 +2079,7 @@ impl SessionStore for SqliteStore {
                 sessions.sort_unstable();
             }
             let page = StoreSessionPage::from_lookahead(sessions, limit);
-            rsi_counters::observe!(Verification, page.validate(after.as_ref(), limit))?;
+            page.validate(after.as_ref(), limit)?;
             Ok(page)
         })
         .await
@@ -2118,7 +2121,7 @@ impl SessionStore for SqliteStore {
                  ORDER BY session_id LIMIT ?1"
             )
         });
-        rsi_agent_store_protocol::validate_session_read_limit(limit)?;
+        validate_session_read_limit(limit)?;
         if self.inner.connections.get().is_none() {
             return Ok(rsi_agent_store_protocol::StoreHistorySourcePage {
                 last_scanned: None,
@@ -2136,6 +2139,7 @@ impl SessionStore for SqliteStore {
                     &FIRST_SQL
                 })
                 .map_err(sql_error)?;
+            rsi_counters::observe!(Budgets);
             let mut rows = if let Some(ref cursor) = after {
                 statement.query(params![cursor.as_str(), sqlite_limit])
             } else {
@@ -2220,7 +2224,7 @@ impl SessionStore for SqliteStore {
         after: Option<&SessionId>,
         limit: usize,
     ) -> Result<StoreSessionPage> {
-        rsi_counters::observe!(Budgets, validate_session_read_limit(limit))?;
+        validate_session_read_limit(limit)?;
         if self.inner.connections.get().is_none() {
             return Ok(StoreSessionPage::default());
         }
@@ -2246,6 +2250,7 @@ impl SessionStore for SqliteStore {
                      ORDER BY record_key LIMIT ?3",
                 )
                 .map_err(sql_error)?;
+            rsi_counters::observe!(Budgets);
             let rows = stmt.query(params![lower, domain, sqlite_limit]).map_err(sql_error)?;
             indexed_session_page(rows, limit)
         })
@@ -2259,7 +2264,7 @@ impl SessionStore for SqliteStore {
         limit: usize,
         edited_domain: Option<&str>,
     ) -> Result<StoreRecentSessionPage> {
-        rsi_agent_store_protocol::validate_session_read_limit(limit)?;
+        validate_session_read_limit(limit)?;
         if let Some(blanks) = self.compact_catalog() {
             if edited_domain.is_some() {
                 return Ok(StoreRecentSessionPage {
@@ -2296,6 +2301,7 @@ impl SessionStore for SqliteStore {
             let mut sql_has_more = false;
             {
                 let mut statement = connection.prepare_cached(&sql).map_err(sql_error)?;
+                rsi_counters::observe!(Budgets);
                 let mut rows = statement
                     .query(rusqlite::params_from_iter(parameters))
                     .map_err(sql_error)?;
@@ -2341,7 +2347,7 @@ impl SessionStore for SqliteStore {
         after: Option<&SessionId>,
         limit: usize,
     ) -> Result<StoreSessionPage> {
-        rsi_counters::observe!(Budgets, validate_session_read_limit(limit))?;
+        validate_session_read_limit(limit)?;
         if self.inner.connections.get().is_none() {
             return Ok(StoreSessionPage::default());
         }
@@ -2363,6 +2369,7 @@ impl SessionStore for SqliteStore {
                          LIMIT ?1"
             };
             let mut statement = connection.prepare(sql).map_err(sql_error)?;
+            rsi_counters::observe!(Budgets);
             let rows = match after.as_ref() {
                 Some(cursor) => statement.query(params![cursor.as_str(), sqlite_limit]),
                 None => statement.query([sqlite_limit]),
@@ -2403,6 +2410,7 @@ impl SessionStore for SqliteStore {
                         Some(sqlite_u64("ready control sequence", cursor.control_seq)),
                     )
                 });
+            rsi_counters::observe!(Budgets);
             let mut rows = statement
                 .query(params![
                     root_session_id.as_str(),
@@ -2734,7 +2742,7 @@ impl SessionStore for SqliteStore {
         after: Option<&SessionId>,
         limit: usize,
     ) -> Result<StoreAgentChildPage> {
-        rsi_counters::observe!(Budgets, validate_session_read_limit(limit))?;
+        validate_session_read_limit(limit)?;
         if !self.can_have_records(parent_session_id) {
             return Ok(StoreAgentChildPage {
                 children: Vec::new(),
@@ -2747,6 +2755,7 @@ impl SessionStore for SqliteStore {
             let mut statement = connection
                 .prepare_cached(LIST_AGENT_CHILDREN_SQL)
                 .map_err(sql_error)?;
+            rsi_counters::observe!(Budgets);
             let mut rows = statement
                 .query(params![
                     parent_session_id.as_str(),
@@ -2824,7 +2833,7 @@ impl SessionStore for SqliteStore {
         after: Option<&SessionId>,
         limit: usize,
     ) -> Result<StoreSessionPage> {
-        rsi_counters::observe!(Budgets, validate_session_read_limit(limit))?;
+        validate_session_read_limit(limit)?;
         if self.inner.connections.get().is_none() {
             return Ok(StoreSessionPage::default());
         }
@@ -2848,7 +2857,7 @@ impl SessionStore for SqliteStore {
         after: Option<&SessionId>,
         limit: usize,
     ) -> Result<StoreSessionPage> {
-        rsi_counters::observe!(Budgets, validate_session_read_limit(limit))?;
+        validate_session_read_limit(limit)?;
         let mut page = StoreSessionPage::default();
         if self.inner.connections.get().is_none() {
             return Ok(page);

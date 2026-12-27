@@ -9,10 +9,7 @@ impl AgentKernel {
                 .store
                 .list_waiting_activations(after.as_ref(), MAXIMUM_SESSIONS_PER_READ)
                 .await?;
-            rsi_counters::observe!(
-                Verification,
-                page.validate(after.as_ref(), MAXIMUM_SESSIONS_PER_READ)
-            )?;
+            page.validate(after.as_ref(), MAXIMUM_SESSIONS_PER_READ)?;
             after = page.sessions.last().filter(|_| page.has_more).cloned();
             for session_id in page.sessions {
                 self.settle_waiting_ancestors(session_id)
@@ -643,10 +640,7 @@ impl AgentKernel {
                 .list_waiting_activations(cursor.as_ref(), PAGE_SIZE)
                 .await
                 .and_then(|page| {
-                    rsi_counters::observe!(
-                        Verification,
-                        page.validate(cursor.as_ref(), PAGE_SIZE)
-                    )?;
+                    page.validate(cursor.as_ref(), PAGE_SIZE)?;
                     Ok(page)
                 });
             let page = match page {

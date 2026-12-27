@@ -176,10 +176,7 @@ impl AgentKernel {
             let page = store
                 .list_open_sessions(after.as_ref(), MAXIMUM_SESSIONS_PER_READ)
                 .await?;
-            rsi_counters::observe!(
-                Verification,
-                page.validate(after.as_ref(), MAXIMUM_SESSIONS_PER_READ)
-            )?;
+            page.validate(after.as_ref(), MAXIMUM_SESSIONS_PER_READ)?;
             after = page.sessions.last().filter(|_| page.has_more).cloned();
             for session_id in page.sessions {
                 repair_unfinished_session(&store, clock.as_ref(), &session_id, plugin_receipts)

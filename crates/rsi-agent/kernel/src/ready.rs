@@ -93,10 +93,7 @@ impl ReadyReservation {
                     .list_ready_roots(cursor.as_ref(), MAXIMUM_ACTIVE_SESSIONS)
                     .await
                     .and_then(|page| {
-                        rsi_counters::observe!(
-                            Verification,
-                            page.validate(cursor.as_ref(), MAXIMUM_ACTIVE_SESSIONS)
-                        )?;
+                        page.validate(cursor.as_ref(), MAXIMUM_ACTIVE_SESSIONS)?;
                         Ok(page)
                     });
                 self.release(|scheduler| match result {

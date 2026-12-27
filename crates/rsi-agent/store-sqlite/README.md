@@ -1017,6 +1017,10 @@ statement on an empty index. A supplied cursor skips the initial statement.
 A lookahead establishes whether more roots exist without growing the result.
 The reader decodes bounded borrowed IDs directly. The shared Session page
 drops the lookahead on ordinary, open, waiting and edited-domain reads.
+The [paired counters](../../rsi-counters/README.md) observe the requested
+bound, each executed SQL limit and the returned page check at their
+respective owners. A borrowed string incurs one byte bound and one UTF-8
+conversion. A null column incurs neither.
 Each continuation seeks the partial `ready_by_root` index on
 `store_records` (`pm:` pending messages) with `root_session_id > cursor`. A next-Step row has no
 ready cursor. A next-Turn row stores the ready timestamp and control sequence.

@@ -1305,6 +1305,8 @@ pub struct StoreAgentChildPage {
 impl StoreAgentChildPage {
     /// Checks child paths and lexical order against the requested page.
     pub fn validate(&self, after: Option<&SessionId>, limit: usize) -> Result<()> {
+        rsi_counters::observe!(Verification);
+        rsi_counters::observe!(Budgets);
         if self.children.len() > limit.min(MAXIMUM_SESSIONS_PER_READ)
             || (self.children.is_empty() && self.has_more)
         {
@@ -1486,6 +1488,8 @@ impl StoreAgentSubtreeSnapshot {
 impl StoreReadyMessagePage {
     /// Checks the page against the exclusive cursor supplied by the caller.
     pub fn validate(&self, after: Option<&StoreReadyMessageCursor>) -> Result<()> {
+        rsi_counters::observe!(Verification);
+        rsi_counters::observe!(Budgets);
         if self.messages.len() > MAXIMUM_SESSIONS_PER_READ
             || (self.messages.is_empty() && self.has_more)
         {
@@ -1870,6 +1874,7 @@ pub struct StoreHistorySourcePage {
 impl StoreHistorySourcePage {
     /// Checks an ordered projection against the requested scan, including skipped blank rows.
     pub fn validate(&self, after: Option<&SessionId>, limit: usize) -> Result<()> {
+        rsi_counters::observe!(Verification);
         let Some(last) = self.last_scanned.as_ref() else {
             if self.has_more || !self.entries.is_empty() {
                 return Err(StoreError::Corrupt(
@@ -1878,6 +1883,7 @@ impl StoreHistorySourcePage {
             }
             return Ok(());
         };
+        rsi_counters::observe!(Budgets);
         if self.entries.len() > limit.min(MAXIMUM_SESSIONS_PER_READ)
             || after.is_some_and(|start| last <= start)
             || (self.entries.len() == limit && self.entries.last().map(|(id, _)| id) != Some(last))
@@ -1924,6 +1930,8 @@ impl StoreSessionPage {
 
     /// Checks result bounds and order against the caller's actual request.
     pub fn validate(&self, after: Option<&SessionId>, limit: usize) -> Result<()> {
+        rsi_counters::observe!(Verification);
+        rsi_counters::observe!(Budgets);
         if self.sessions.len() > limit.min(MAXIMUM_SESSIONS_PER_READ)
             || (self.sessions.is_empty() && self.has_more)
         {
@@ -2090,6 +2098,8 @@ pub struct StoreRecentSessionPage {
 impl StoreRecentSessionPage {
     /// Checks count and descending order against the actual requested page.
     pub fn validate(&self, after: Option<&StoreRecentSessionCursor>, limit: usize) -> Result<()> {
+        rsi_counters::observe!(Verification);
+        rsi_counters::observe!(Budgets);
         if self.sessions.len() > limit.min(MAXIMUM_SESSIONS_PER_READ)
             || (self.sessions.is_empty() && self.has_more)
         {
@@ -3318,6 +3328,7 @@ pub fn admit_page_record(projected: usize, maximum: usize, empty: bool) -> Resul
 
 /// Validates one session enumeration limit.
 pub fn validate_session_read_limit(limit: usize) -> Result<()> {
+    rsi_counters::observe!(Budgets);
     if limit == 0 || limit > MAXIMUM_SESSIONS_PER_READ {
         return Err(StoreError::Invalid(format!(
             "session read limit must be within 1..={MAXIMUM_SESSIONS_PER_READ}"

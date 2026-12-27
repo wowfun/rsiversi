@@ -26,7 +26,7 @@ fn limited_bytes<'a>(
             value.data_type(),
         ));
     };
-    if bytes.len() > limit {
+    if rsi_counters::observe!(Budgets, bytes.len() > limit) {
         return Err(rusqlite::Error::FromSqlConversionFailure(
             index,
             value.data_type(),
@@ -60,7 +60,7 @@ pub(super) fn borrowed_text<'a>(
 }
 
 fn decoded_text(index: usize, bytes: &[u8]) -> rusqlite::Result<&str> {
-    std::str::from_utf8(bytes)
+    rsi_counters::observe!(Encoding, std::str::from_utf8(bytes))
         .map_err(|error| rusqlite::Error::FromSqlConversionFailure(index, Type::Text, error.into()))
 }
 

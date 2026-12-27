@@ -3616,8 +3616,9 @@ pub type Result<T> = std::result::Result<T, SessionError>;
 
 /// Validates one durable identity grammar.
 pub fn validate_identifier(kind: &str, value: &str) -> Result<()> {
+    rsi_counters::observe!(Verification);
     if value.is_empty()
-        || value.len() > MAXIMUM_AGENT_IDENTIFIER_BYTES
+        || rsi_counters::observe!(Budgets, value.len() > MAXIMUM_AGENT_IDENTIFIER_BYTES)
         || !value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b':'))

@@ -333,6 +333,7 @@ impl SqliteStore {
             let (sql, parameters) =
                 membership_query(&locations, coordinates.as_ref(), MAXIMUM_ORDER_MEMBERS + 1)?;
             let mut statement = connection.prepare_cached(&sql).map_err(sql_error)?;
+            rsi_counters::observe!(Budgets);
             let mut rows = statement
                 .query(rusqlite::params_from_iter(parameters))
                 .map_err(sql_error)?;
@@ -375,6 +376,7 @@ fn read_rows(
         limit,
     )?;
     let mut statement = connection.prepare_cached(&sql).map_err(sql_error)?;
+    rsi_counters::observe!(Budgets);
     let mut rows = statement
         .query(rusqlite::params_from_iter(parameters))
         .map_err(sql_error)?;
