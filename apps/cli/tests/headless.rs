@@ -108,6 +108,7 @@ fn fixture(endpoint: &str) -> Fixture {
     std::fs::write(
         config.join("settings.json"),
         serde_json::to_vec_pretty(&serde_json::json!({
+            "rsi.auxiliary-models": {"generate_titles": false},
             "rsi.agent": {
                 "default_model": {
                     "deployment": "fixture",
@@ -1232,51 +1233,10 @@ async fn built_binary_patch_helper_requires_the_sole_marker_and_uses_one_line_pr
 
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[allow(clippy::too_many_lines)]
 async fn built_binary_runs_the_complete_real_coding_tool_flow() {
-    real_coding_tool_flow(false).await;
-}
-
-#[cfg(target_os = "linux")]
-#[tokio::test]
-async fn trusted_structured_consumer_configuration_registers_the_tool() {
-    real_coding_tool_flow(true).await;
-}
-
-#[cfg(target_os = "linux")]
-#[allow(clippy::too_many_lines)] // The same public binary scenario verifies default and explicitly enabled catalogs.
-async fn real_coding_tool_flow(read_structured_results: bool) {
     let (endpoint, calls, requests, server) = tool_server().await;
     let fixture = fixture(&endpoint);
-    if read_structured_results {
-        let preset = rsi::user_agent_preset_root(&fixture.paths).join("structured-consumer");
-        std::fs::create_dir_all(&preset).unwrap();
-        let mut profile: toml::Value = toml::from_str(include_str!(
-            "../../../crates/rsi/core/presets/standard/agent.profile.toml"
-        ))
-        .unwrap();
-        let tools = profile["steps"]
-            .as_array_mut()
-            .unwrap()
-            .iter_mut()
-            .find(|step| {
-                step.get("plugin").and_then(toml::Value::as_str) == Some("rsi.agent.tools")
-            })
-            .unwrap();
-        tools["config"]
-            .as_table_mut()
-            .unwrap()
-            .insert("read_structured_results".into(), toml::Value::Boolean(true));
-        std::fs::write(
-            preset.join("agent.profile.toml"),
-            toml::to_string(&profile).unwrap(),
-        )
-        .unwrap();
-        std::fs::write(
-            preset.join("preset.toml"),
-            include_str!("../../../crates/rsi/core/presets/standard/preset.toml"),
-        )
-        .unwrap();
-    }
     let output = fixture
         .command()
         .args([
@@ -1284,11 +1244,7 @@ async fn real_coding_tool_flow(read_structured_results: bool) {
             "test-headless",
             "exercise all coding tools",
             "--agent-preset",
-            if read_structured_results {
-                "structured-consumer"
-            } else {
-                "standard"
-            },
+            "standard",
             "--cwd",
             fixture.workspace.to_str().unwrap(),
             "--sandbox",
@@ -1330,7 +1286,6 @@ async fn real_coding_tool_flow(read_structured_results: bool) {
             "edit",
             "external_agent",
             "file_read",
-            "followup_task",
             "glob",
             "grep",
             "history_search",
@@ -1340,11 +1295,11 @@ async fn real_coding_tool_flow(read_structured_results: bool) {
             "job_list",
             "job_output",
             "list_agents",
+            "list_subagent_models",
             "output_read",
             "plan_write",
             "present",
             "read",
-            "read_agent_result",
             "reference_read",
             "report_goal",
             "request_plan_execution",
@@ -1354,7 +1309,8 @@ async fn real_coding_tool_flow(read_structured_results: bool) {
             "schedule_resume",
             "send_message",
             "skill_read",
-            "spawn_agent",
+            "subagent",
+            "subagent_fork",
             "todo_write",
             "ui_mount",
             "ui_unmount",
@@ -2247,20 +2203,12 @@ async fn child_question_chat(
                 .contains("child-only-question")
     });
     if child {
-        if has_tool("child-question") {
-            completed_chat_response("child returned question to parent")
-        } else {
-            tool_call_response(
-                "child-question",
-                "ask_user",
-                &serde_json::json!({"questions":[{"id":"child","prompt":"Forbidden child prompt"}]}),
-            )
-        }
+        completed_chat_response("child returned question to parent")
     } else if !has_tool("spawn-question-child") {
         tool_call_response(
             "spawn-question-child",
-            "spawn_agent",
-            &serde_json::json!({"task_name":"question-child","message":"child-only-question","fork_turns":"none"}),
+            "subagent",
+            &serde_json::json!({"task_name":"question-child","message":"child-only-question"}),
         )
     } else if !has_tool("wait-question-child") {
         tool_call_response(
@@ -2275,7 +2223,7 @@ async fn child_question_chat(
 
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn child_question_is_a_model_visible_error_without_a_human_waiter() {
+async fn child_catalog_omits_human_waits_and_parent_receives_the_completion() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let requests = Arc::new(Mutex::new(Vec::new()));
@@ -2314,17 +2262,41 @@ async fn child_question_is_a_model_visible_error_without_a_human_waiter() {
         String::from_utf8_lossy(&output.stderr)
     );
     let requests = requests.lock().unwrap();
-    let result = requests
+    let child = requests
         .iter()
-        .flat_map(|request| request["messages"].as_array().unwrap())
-        .find(|message| message["role"] == "tool" && message["tool_call_id"] == "child-question")
-        .expect("child must receive a question Tool result");
+        .find(|request| {
+            request["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|message| {
+                    message["role"] == "user"
+                        && message["content"]
+                            .to_string()
+                            .contains("child-only-question")
+                })
+        })
+        .expect("a child request");
     assert!(
-        result["content"]
-            .as_str()
+        child["tools"]
+            .as_array()
             .unwrap()
-            .contains("Only the root Agent")
+            .iter()
+            .all(|tool| tool["function"]["name"] != "ask_user")
     );
+    assert!(requests.iter().any(
+        |request| {
+            request["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|message| {
+                    message["content"]
+                        .to_string()
+                        .contains("child returned question to parent")
+                })
+        }
+    ));
     let lines = String::from_utf8(output.stdout)
         .unwrap()
         .lines()

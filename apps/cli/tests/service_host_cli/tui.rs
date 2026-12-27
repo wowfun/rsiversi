@@ -49,9 +49,9 @@ struct TerminalClient {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn fullscreen_agent_tree_reads_child_history_without_switching_session() {
     for remote in [false, true] {
-        let (endpoint, state, provider) = gated_provider("spawn_agent").await;
+        let (endpoint, state, provider) = gated_provider("subagent").await;
         *state.arguments.lock().unwrap() = Some(serde_json::json!({
-            "task_name":"inspect-child", "message":"Child inspector evidence", "fork_turns":"none"
+            "task_name":"inspect-child", "message":"Child inspector evidence"
         }));
         let fixture = CliFixture::new(&endpoint);
         if remote {

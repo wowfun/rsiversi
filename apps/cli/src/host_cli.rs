@@ -611,17 +611,29 @@ async fn stop_host_daemon(force: bool) -> rsi::Result<()> {
     let paths = standard_paths()?;
     let host_paths = ServiceHostPaths::from_host_paths(&paths).map_err(boot)?;
     let metadata = host_paths
-        .read_lifecycle_identity()
+        .read_lifecycle_owner()
         .map_err(boot)?
         .ok_or_else(|| RsiError::Boot("no Service Host owner metadata exists".into()))?;
-    stop_observed(&metadata, force, false).await
+    stop_observed(metadata, force, false).await
 }
 
 pub(super) async fn stop_observed(
-    metadata: &LifecycleIdentity,
+    owner: LifecycleOwner,
     force: bool,
     quiet: bool,
 ) -> rsi::Result<()> {
+    if let LifecycleOwner::Compatible(metadata) = &owner
+        && metadata.mode == HostOwnerMode::Daemon
+        && let Ok((turns, jobs)) = rsi::active_work_summary(metadata).await
+        && (turns > 0 || jobs > 0)
+    {
+        eprintln!(
+            "Stopping this Host interrupts {turns} open turn{} and {jobs} active job{}.",
+            if turns == 1 { "" } else { "s" },
+            if jobs == 1 { "" } else { "s" }
+        );
+    }
+    let metadata = &owner.into_identity();
     let stopped = if force {
         force_stop(metadata).await?
     } else {
@@ -672,23 +684,7 @@ pub(super) async fn restart_host_daemon(
     if let Some(owner) = host_paths.read_lifecycle_owner().map_err(boot)?
         && owner.is_current().map_err(boot)?
     {
-        let impact = match &owner {
-            LifecycleOwner::Compatible(metadata) => {
-                rsi::workflow_restart_impact(metadata).await.ok()
-            }
-            LifecycleOwner::LifecycleOnly(_) => None,
-        };
-        match impact {
-            Some(impact) => eprintln!(
-                "Host restart interrupts {}{} unfinished workflows; scripts are not replayed.",
-                if impact.truncated { "at least " } else { "" },
-                impact.unfinished
-            ),
-            None => eprintln!(
-                "Host restart interrupts unfinished workflows; current count is unavailable. Scripts are not replayed."
-            ),
-        }
-        stop_observed(&owner.into_identity(), force, false).await?;
+        stop_observed(owner, force, false).await?;
     }
     start_host_daemon(profile_id).await
 }

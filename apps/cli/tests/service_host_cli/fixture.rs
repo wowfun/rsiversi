@@ -46,6 +46,7 @@ impl CliFixture {
         std::fs::write(
             config.join("settings.json"),
             serde_json::to_vec(&serde_json::json!({
+                "rsi.auxiliary-models": {"generate_titles": false},
                 "rsi.agent": {
                     "sandbox": sandbox,
                     "require_approval": cfg!(windows),

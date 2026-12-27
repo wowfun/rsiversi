@@ -15,9 +15,11 @@ suffix and accepts `host parity-counters [--reset]`. It reads the already
 running Host through [local management](../../crates/rsi/host-control/README.md).
 
 Host status and restart use [one publication](../../crates/rsi/service-host/README.md)
-for lifecycle identity and product compatibility. Restart inspects workflow
-impact only on that compatible generation. It and core maintenance stop only
+for lifecycle identity and product compatibility. Restart and core maintenance stop only
 the daemon they observed, even if a successor publishes before the stop.
+Stop, restart and core updates show a read-only [active-work summary](../../crates/rsi/host-control/README.md)
+when a compatible daemon reports running turns or jobs. A failed inspection
+leaves the original stop authority intact.
 A later start still checks for an active owner. A successful status exchange
 establishes liveness. On failure the CLI checks again to distinguish a
 stale record from a live, unresponsive daemon. Neither stop mode claims a

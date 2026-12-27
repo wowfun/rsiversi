@@ -582,9 +582,9 @@ async fn failed_reasoning_keeps_red_outcome_markers_after_expand_and_resume() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn child_attach_restores_parent_draft_and_explicit_send_resumes_only_child() {
     for remote in [false, true] {
-        let (endpoint, state, provider) = gated_provider("spawn_agent").await;
+        let (endpoint, state, provider) = gated_provider("subagent").await;
         *state.arguments.lock().unwrap() = Some(
-            serde_json::json!({"task_name":"inspect-child","message":"Child navigation evidence","fork_turns":"none"}),
+            serde_json::json!({"task_name":"inspect-child","message":"Child navigation evidence"}),
         );
         let child_entered = Arc::new(Notify::new());
         let release_child = Arc::new(Notify::new());
