@@ -38,8 +38,8 @@ async fn check_fork_binding(point: rsi_agent_session_protocol::ForkPoint) {
         parent_header_fingerprint: parent.fingerprint().to_owned(),
         point: point.clone(),
         resolved_after_seq: 0,
-        resolved_terminal_seq: 0,
-        resolved_terminal_control_seq: 0,
+        resolved_fact_seq: 0,
+        resolved_control_seq: 0,
         requested_turns: ForkTurnSelection::None,
         effective_turns: 0,
     };
@@ -73,7 +73,7 @@ async fn check_fork_binding(point: rsi_agent_session_protocol::ForkPoint) {
         }
         if kind == "opposite" {
             value["fork_origin"]["history"]["point"]["kind"] = json!(match point {
-                ForkPoint::BeforeTurn { .. } => "through_turn",
+                ForkPoint::BeforeTurn { .. } | ForkPoint::BeforeStep { .. } => "through_turn",
                 ForkPoint::ThroughTurn { .. } => "before_turn",
             });
         }

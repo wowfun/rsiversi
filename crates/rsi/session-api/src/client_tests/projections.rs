@@ -105,40 +105,41 @@ async fn decoded_projection_ownership_outlives_wire_bytes_until_the_last_clone()
 }
 
 #[tokio::test]
-async fn shared_task_read_is_revision_bound_and_only_accepts_one_description() {
-    use rsi_session_protocol::TeamTaskRead;
+async fn team_task_pages_require_revision_keys_and_forward_progress() {
+    use rsi_session_protocol::{TeamTaskBatch, TeamTaskRead};
     let (remote, _, handle) = fixture().await;
     let task: TeamTaskRead = serde_json::from_value(json!({"id":7,"revision":2})).unwrap();
+    let batch = || TeamTaskBatch::try_from(vec![task, task]).unwrap();
     for invalid in [
-        json!({"id":0,"revision":1}),
-        json!({"id":1,"revision":0}),
-        json!({"id":7,"revision":2,"owner":"child"}),
+        json!([]),
+        json!(vec![task; 17]),
+        json!([{"id":0,"revision":1}]),
+        json!([{"id":1,"revision":0}]),
+        json!([{"id":7,"revision":2,"owner":"child"}]),
     ] {
-        assert!(serde_json::from_value::<TeamTaskRead>(invalid).is_err());
+        assert!(serde_json::from_value::<TeamTaskBatch>(invalid).is_err());
     }
     let text = "\0".repeat(16_384);
-    remote.reply(&envelope(json!(text)));
-    assert_eq!(
-        handle.team_task(task).await.unwrap().as_deref(),
-        Some(text.as_str())
-    );
+    remote.reply(&envelope(json!([text])));
+    assert_eq!(handle.team_tasks(batch()).await.unwrap(), [Some(text)]);
     {
         let calls = remote.requests.lock().unwrap();
         let (operation, request) = calls.last().unwrap();
-        assert_eq!(*operation, Operation::TeamTask.spec());
-        assert_eq!(
-            request,
-            &json!({"target":"session","input":{"id":7,"revision":2}})
-        );
+        assert_eq!(*operation, Operation::TeamTasks.spec());
+        assert_eq!(operation.id.version(), 2);
+        assert_eq!(request, &json!({"target":"session","input":[task,task]}));
     }
-    remote.reply(&envelope(Value::Null));
-    assert_eq!(handle.team_task(task).await.unwrap(), None);
+    remote.reply(&envelope(json!([null, null])));
+    assert_eq!(handle.team_tasks(batch()).await.unwrap(), [None, None]);
     for invalid in [
-        json!(" "),
-        json!("x".repeat(16_385)),
-        json!({"write_scopes":[]}),
+        json!(null),
+        json!([]),
+        json!([null, null, null]),
+        json!([" "]),
+        json!(["x".repeat(16_385)]),
+        json!([{"write_scopes":[]}]),
     ] {
         remote.reply(&envelope(invalid));
-        assert!(handle.team_task(task).await.is_err());
+        assert!(handle.team_tasks(batch()).await.is_err());
     }
 }

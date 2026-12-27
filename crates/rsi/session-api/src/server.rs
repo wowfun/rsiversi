@@ -55,6 +55,7 @@ impl SessionApi {
             Operation::DraftObserve,
             Operation::GoalObserve,
             Operation::TerminalOutput,
+            Operation::JobsObserve,
             Operation::ObserveBackgroundOutput,
         ] {
             registrations.push(registrar.register(
@@ -201,28 +202,9 @@ fn handle_operations(
             }
         ),
         add!(
-            TeamTask,
-            |owner, task: rsi_session_protocol::TeamTaskRead| async move { owner.team_task(task).await }
-        ),
-        add!(WorkflowReadiness, |owner, (): ()| async move {
-            owner.workflow_readiness().await
-        }),
-        add!(
-            ListWorkflows,
-            |owner, request: rsi_session_protocol::WorkflowList| async move {
-                owner.list_workflows(request).await
-            }
-        ),
-        add!(
-            ReadWorkflow,
-            |owner, request: rsi_session_protocol::WorkflowRead| async move {
-                owner.read_workflow(request).await
-            }
-        ),
-        add!(
-            CancelWorkflow,
-            |owner, run: rsi_agent_session_protocol::ProgramRunId| async move {
-                owner.cancel_workflow(&run).await
+            TeamTasks,
+            |owner, tasks: rsi_session_protocol::TeamTaskBatch| async move {
+                owner.team_tasks(tasks).await
             }
         ),
         add!(
@@ -261,7 +243,7 @@ fn handle_operations(
             owner.is_host_owner().await
         }),
         add!(
-            StopBackgroundJob,
+            JobKill,
             |owner, job: rsi_session_protocol::BackgroundJobId| async move {
                 owner.stop_background_job(job).await
             }
@@ -424,6 +406,12 @@ fn handle_operations(
         add!(Image, |owner, request: SubmitDirectImage| async move {
             owner.generate_image(request).await
         }),
+        add!(
+            ResumeQueue,
+            |owner, request: rsi_agent_session_protocol::QueueResumeRequest| async move {
+                owner.resume_queue(request).await
+            }
+        ),
         add!(
             MutateQueue,
             |owner, request: rsi_agent_session_protocol::QueueMutationRequest| async move {

@@ -1,5 +1,8 @@
 # rsi-session-api
 
+Version 82 treats programs as foreground Tool calls. History and normal Tool
+settlement carry their results. The Host requires a matching Web interface.
+
 Credential-scoped `chat-import-limits` v1 takes null and returns the
 [import limits](../session-protocol/README.md) or null for a non-owner.
 `import-chat` v1 is a credential-scoped Data mutation with the same ownership
@@ -24,6 +27,10 @@ JSON envelopes. Each outgoing message owns its API byte reservation and
 releases its observation before yielding. A delayed subscriber retains only
 the encoded message in this adapter. Cancelling the surface releases every source.
 
+`session/jobs-observe/1` streams the exact Session's promoted and explicit
+background jobs. Combined surfaces subscribe to this roster alongside other
+sources in one request. A row may include the approved description.
+`session/job-kill/1` requests a Host-authorized stop by job and effect ID.
 Opening a background job starts a `background-job-output` subscription for its
 attached Session and originating Tool invocation. Its bounded initial sample,
 subsequent changes and cancellation follow the [Session contract](../session-protocol/README.md).
@@ -40,9 +47,9 @@ and mutation admission of an attached writer.
 visible source Session. Each group commits together through owner mutation
 admission. A later conflict leaves earlier groups committed and observable.
 A successful request returns the number removed.
-The caller-scoped `scheduled-tasks` v5 Data read and
-`scheduled-tasks-observe` v5 Subscription report the one-shot, interval or
-zoned cron recurrence, current execution holds and the linked
+The caller-scoped `scheduled-tasks` v6 Data read and
+`scheduled-tasks-observe` v6 Subscription report the task title, one-shot, interval or
+zoned calendar recurrence, current execution holds and the linked
 Session archive state alongside visible reminders without
 attaching their Sessions. The subscription sends changed, zero-based pages of up
 to eight Session groups and completes each update with its page count. A shorter
@@ -96,8 +103,7 @@ the observation preserves the Session protocol's draft lifetime and access rules
 `discard-draft-inputs` v2 accepts a bounded MessageId list and returns the
 unchanged Header, current draft revision and remaining command inputs. The client
 validates the snapshot and that none of the selected identities remain.
-`mutate-queue` v3 permits withdrawal regardless of source and includes the
-`program_owned` rejection for a ProgramRun-owned child's initial input.
+`mutate-queue` v3 permits withdrawal regardless of source.
 Replacement and steering conversion retain Human-only semantics.
 
 `execute-command` v3 admits the Session protocol's 64 KiB encoded argument
@@ -309,9 +315,6 @@ All DTOs are closed; receipts, history, recent pages, inspections, observation
 cursors and live interactions are validated against their request before exposure.
 Message reads also echo the exact acceptance cursor. Invalid-input diagnostics
 retain at most 4 KiB of UTF-8 text; clients reject an oversized diagnostic.
-Workflow unavailability is valid only for creation, preset selection, submission
-and direct image submission. Workflow outcome uncertainty belongs only to
-cancellation; clients reject these failures on unrelated operations.
 
 Command discovery, execution and receipt lookup use authenticated Data operations.
 The command catalog identifies text commands that accept file and image
@@ -408,7 +411,7 @@ The narrowed Session-target adapter exposes this operation only for its bound
 Session; discovery and previews neither submit a Turn nor authorize execution.
 
 Terminal output uses authenticated Subscription admission, leaving Data slots
-available for finite Session reads and submissions. Terminal-output v5 emits
+available for finite Session reads and submissions. Terminal-output v6 emits
 the requested page, then follows its attachment cursor until the final process
 output is drained or the reader disconnects. Idle followers wait for a change.
 The input supplies only the terminal, attachment, stream epoch, cursor,
@@ -417,7 +420,9 @@ selects `text` for streams over JSON-only transports such as SSE. Each
 page carries the UTF-8 text directly in the typed output page. The browser
 mux selects `binary`, with the same target and output coordinates in JSON
 and the UTF-8 bytes in the frame attachment. Empty binary pages omit the
-attachment. Cursors count the original bytes in either format. The 512 KiB
+attachment. Both formats carry the optional [terminal
+appearance](../../rsi-pty/protocol/README.md) in JSON, including on
+metadata-only events. Cursors count the original bytes in either format. The 512 KiB
 encoded page ceiling accommodates JSON escaping of a 64 KiB text page.
 The finite Session client consumes the first page and drops the stream. Terminal
 controls use Control mutations with an 8 KiB encoded request ceiling. The `session/terminal-input/2/mutation` Data operation takes a binary request.
@@ -454,6 +459,13 @@ receipt's operation, request fingerprint, slot and predecessor, and treats an
 untrustworthy mutation reply as an unknown outcome. It retains the frozen request
 for status lookup or an explicit identical retry; transport never invents a new
 operation or replays a mutation automatically.
+`resume-queue` v1 is a Control mutation with an 8 KiB request and reply.
+Send `{operation_id, expected_control_seq}` to the Session ID under its write
+grant. The reply repeats these fields and supplies the committed
+`control_seq`. Only `control_seq == expected_control_seq + 1` resumed the
+queue. A later Stop takes precedence. An unknown reply is resolved by
+resending the exact request. An operation ID already bound to another
+intent conflicts.
 Inspection includes pending queue-slot identity, source class and invocation
 option metadata. Observation carries successor and queue-receipt control variants.
 
@@ -461,26 +473,12 @@ The [summary read](../session-protocol/README.md) returns one `SessionSummary`.
 Its response bound is the Header bound plus 256 bytes for the wrapper and three
 numeric metadata fields; it creates no attached handle or subscription.
 
-`team-task` v1 is an authenticated finite Data read for the addressed Session.
-Its argument contains only `id` and `revision`. The reply is a JSON string or
-`null` under the [Session contract](../session-protocol/README.md). The 128 KiB
-reply bound fits even fully escaped descriptions. Session-scoped plugins
+`team-tasks` v2 is an authenticated finite Data read for the addressed Session.
+The input is an array of objects containing only `id` and `revision`.
+The reply is an array of strings or nulls under the
+[Session contract](../session-protocol/README.md). The 128 KiB
+reply bound fits at least one fully escaped description. Session-scoped plugins
 have no access to this operation.
-
-Workflow-readiness is v1. Read-workflow v2 and list-workflows v3 return each
-run’s acceptance and current control positions as canonical decimal strings. For history,
-an absent cursor requests the latest history, and the response returns its exact
-server-captured seed. Older-page requests preserve that seed. No preliminary
-Session inspection is needed.
-These three reads are authenticated finite Data operations. Cancel-workflow v2 is
-a Control mutation that preserves the original caller credential. They use the existing Session ID. History
-responses fit 4 MiB and details 2 MiB. Each page is owned by its caller, who
-can retain earlier history pages while requesting a run's details or the next page.
-Clients reject foreign runs, stale revisions, reordered acceptance positions and
-nonadvancing child or CAS pages. Every cancellation receipt echoes the requested
-run identity; clients authenticate it before accepting the acknowledgement. Lost cancellation acknowledgements preserve the
-exact Session/run as WorkflowOutcomeUnknown for rereading. Session-scoped plugins
-receive an explicit operation allowlist; these four user controls are excluded.
 
 Recent v7 carries the opaque continuation owned by the [Session protocol](../session-protocol/README.md). Clients authenticate visible descending ordering, the next visible cut, token bounds and forward token progress, including empty pages.
 
@@ -504,3 +502,8 @@ Store read/publication admission pressure remains a retryable Capacity refusal.
 Metrics replies include Session timing counters from the conversation reducer.
 These counters share the reply's fixed Fact watermark and completeness flag;
 clients validate their relationships before exposing the reply.
+
+A changed-file observation is a `domain_state_committed` control with
+`commit.source.type = workspace_changes_recorded`. Its Turn ID gives the
+authorized [Review API](../workspace-review-api/README.md) lookup key.
+The control never contains the diff body.

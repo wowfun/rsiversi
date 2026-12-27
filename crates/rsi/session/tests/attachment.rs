@@ -65,9 +65,7 @@ mod files;
 struct UnavailableTurns {
     tree: Option<Vec<SessionId>>,
     live_tree: Option<Arc<LiveTree>>,
-    workflow_gate: Option<Arc<access::WorkflowGate>>,
     retirement: Option<Arc<dyn TurnService>>,
-    workflow_read_entered: Option<Arc<tokio::sync::Semaphore>>,
 }
 
 #[async_trait]
@@ -80,53 +78,6 @@ impl TurnService for UnavailableTurns {
             .as_ref()
             .ok_or_else(|| TurnError::Invalid("retirement unavailable".into()))?
             .prepare_retirement(sessions)
-    }
-    async fn list_session_programs(
-        &self,
-        _: &SessionId,
-        _: u64,
-        _: Option<u64>,
-        _: usize,
-    ) -> TurnResult<rsi_agent_turn_protocol::ProgramHistoryPage> {
-        if let Some(entered) = &self.workflow_read_entered {
-            entered.add_permits(1);
-            std::future::pending().await
-        } else {
-            Err(TurnError::Invalid("workflow history unavailable".into()))
-        }
-    }
-    async fn read_session_program(
-        &self,
-        _: &SessionId,
-        _: &rsi_agent_session_protocol::ProgramRunId,
-        _: rsi_agent_turn_protocol::ProgramRead,
-    ) -> TurnResult<rsi_agent_turn_protocol::ProgramDetails> {
-        if let Some(entered) = &self.workflow_read_entered {
-            entered.add_permits(1);
-            std::future::pending().await
-        } else {
-            Err(TurnError::Invalid("workflow details unavailable".into()))
-        }
-    }
-    async fn cancel_session_program(
-        &self,
-        _: &SessionId,
-        run: &rsi_agent_session_protocol::ProgramRunId,
-    ) -> TurnResult<rsi_agent_turn_protocol::ProgramCancelReceipt> {
-        let gate = self
-            .workflow_gate
-            .as_ref()
-            .expect("admitted workflow cancel fixture");
-        gate.entered.add_permits(1);
-        gate.release.acquire().await.unwrap().forget();
-        assert!(
-            !gate.panic.load(Ordering::SeqCst),
-            "fixture cancel panic after admission"
-        );
-        Ok(rsi_agent_turn_protocol::ProgramCancelReceipt::Accepted {
-            run_id: run.clone(),
-            control_seq: 1,
-        })
     }
     async fn prepare_resume(&self, _session_id: &SessionId) -> TurnResult<PreparedResumeSession> {
         panic!("durable attachment must not prepare execution")
@@ -352,12 +303,20 @@ impl WorkspaceRegistry for UnavailableWorkspace {
         unreachable!("display ordering is not used by this fixture")
     }
 
-    async fn rename(
+    async fn check_folders(
+        &self,
+        _: &rsi_workspace_protocol::WorkspaceId,
+        _: Vec<String>,
+    ) -> rsi_workspace_protocol::Result<Vec<rsi_workspace_protocol::WorkspaceStatus>> {
+        unreachable!("folder checks are not used by this fixture")
+    }
+    async fn update(
         &self,
         _id: &rsi_workspace_protocol::WorkspaceId,
-        _name: rsi_workspace_protocol::WorkspaceName,
+        _name: Option<rsi_workspace_protocol::WorkspaceName>,
+        _: Option<Vec<String>>,
     ) -> rsi_workspace_protocol::Result<rsi_workspace_protocol::WorkspaceRecord> {
-        unreachable!("rename is not used by this fixture")
+        unreachable!("updates are not used by this fixture")
     }
     async fn order_seed(
         &self,
@@ -420,12 +379,20 @@ impl WorkspaceRegistry for RejectingWorkspace {
         unreachable!("display ordering is not used by this fixture")
     }
 
-    async fn rename(
+    async fn check_folders(
+        &self,
+        _: &rsi_workspace_protocol::WorkspaceId,
+        _: Vec<String>,
+    ) -> rsi_workspace_protocol::Result<Vec<rsi_workspace_protocol::WorkspaceStatus>> {
+        unreachable!("folder checks are not used by this fixture")
+    }
+    async fn update(
         &self,
         _id: &rsi_workspace_protocol::WorkspaceId,
-        _name: rsi_workspace_protocol::WorkspaceName,
+        _name: Option<rsi_workspace_protocol::WorkspaceName>,
+        _: Option<Vec<String>>,
     ) -> rsi_workspace_protocol::Result<rsi_workspace_protocol::WorkspaceRecord> {
-        unreachable!("rename is not used by this fixture")
+        unreachable!("updates are not used by this fixture")
     }
     async fn order_seed(
         &self,
@@ -876,12 +843,20 @@ impl WorkspaceRegistry for AvailableWorkspace {
         unreachable!("display ordering is not used by this fixture")
     }
 
-    async fn rename(
+    async fn check_folders(
+        &self,
+        _: &rsi_workspace_protocol::WorkspaceId,
+        _: Vec<String>,
+    ) -> rsi_workspace_protocol::Result<Vec<rsi_workspace_protocol::WorkspaceStatus>> {
+        unreachable!("folder checks are not used by this fixture")
+    }
+    async fn update(
         &self,
         _id: &rsi_workspace_protocol::WorkspaceId,
-        _name: rsi_workspace_protocol::WorkspaceName,
+        _name: Option<rsi_workspace_protocol::WorkspaceName>,
+        _: Option<Vec<String>>,
     ) -> rsi_workspace_protocol::Result<rsi_workspace_protocol::WorkspaceRecord> {
-        unreachable!("rename is not used by this fixture")
+        unreachable!("updates are not used by this fixture")
     }
     async fn order_seed(
         &self,
@@ -894,6 +869,8 @@ impl WorkspaceRegistry for AvailableWorkspace {
             return Err(rsi_workspace_protocol::WorkspaceError::Unknown(id.clone()));
         }
         Ok(WorkspaceRecord {
+            extra_paths: Vec::new(),
+            environment_revision: 1,
             name: None,
             created_at_ms: None,
             renamed_at_ms: None,
@@ -922,6 +899,8 @@ impl WorkspaceRegistry for AvailableWorkspace {
         path: &Path,
     ) -> rsi_workspace_protocol::Result<WorkspaceRecord> {
         Ok(WorkspaceRecord {
+            extra_paths: Vec::new(),
+            environment_revision: 1,
             name: None,
             created_at_ms: None,
             renamed_at_ms: None,
@@ -2597,6 +2576,9 @@ struct UnavailableCommands;
 struct UnavailableProjections;
 #[async_trait]
 impl rsi_agent_turn_protocol::SessionProjections for UnavailableProjections {
+    fn running_count(&self) -> usize {
+        panic!("unexpected Host work count")
+    }
     fn running_sessions(
         &self,
         _: &[SessionId],

@@ -27,7 +27,7 @@ apply.
 
 For published Sessions, cancellation checks the calling device against the current
 managed Web slot, or admits a Local caller, before delegating to Kernel. Explicit
-Workflow and Goal cancellation apply this check before transferring work or
+Goal cancellation applies this check before transferring work or
 revoking the Goal scheduling lease.
 A caller with access to the addressed Session can mark its Goal complete as a
 participant. Operator and plugin attribution require their respective authorities.
@@ -176,17 +176,24 @@ durable phase change or cancellation of the current Turn. The caller can issue
 a new explicit control from a fresh revision after a known rejection. Unknown
 outcomes retain their original identity and require receipt reconciliation.
 
+A Session roster uses the immutable Header's live Jobs scope. A direct
+foreground shell appears only after promotion. Closing a Turn leaves promoted
+and explicit background commands running. A human stop checks Host ownership,
+the Session, Job ID and originating effect and requests cancellation without
+consuming completion. Neither roster nor output survives service shutdown.
+
 Current-Turn Jobs reads delegate to the Kernel's read-only claim relay through
 this handle's exact Header. Capture and returned-page retention have a separate
-bounded owner. No Jobs scope is acquired by Session, and a missing, finalized or
+bounded owner. These reads acquire no Jobs scope. A missing, finalized or
 replaced claim returns unavailable rather than a fabricated empty historical list.
 Page semantics and bounds belong to the [shared Jobs contract](../session-protocol/README.md).
 
-Model selection, Goal state and workflow readiness read their own named domain
+Model selection and Goal state read their own named domain
 from a draft or durable Session.
 
-Expanding a [Team](../../rsi-agent/team/README.md) task reads just the named Team
-domain on the attached root under finite read admission. The read releases
+New root drafts sample the [Team](../../rsi-agent/team/README.md) default once
+when the preset includes the board. Reading a batch of task descriptions
+loads only that domain on the attached root under one finite admission. The read releases
 the handle lock before storage access and never follows a child to its root.
 
 Goal controls delegate to the separately owned Host Goal controller. Clearing a Goal
@@ -223,14 +230,6 @@ Kernel, Store, composition, Workspace, Settings and live capabilities through
 Meta, including the shared `ContextBudgetContract`. All clients of that generation receive the same service. The standard
 Host's approval broker is also an ordinary plugin; the launcher neither
 constructs Session adapters nor registers a second broker per client.
-
-Workflow cancellation owns its execution admission until the Kernel call settles;
-dropping the caller does not abandon it. Shutdown refuses new mutations and waits
-at most 30 seconds for command cleanup. A deadline reports incomplete cleanup,
-while the outstanding task keeps its ownership through actual completion. It does
-not produce a successful cancellation receipt or authorize replay. A queued cancel
-that observes shutdown before calling the Kernel returns ShuttingDown; a panic
-after entering that call has an unknown outcome.
 
 Trusted ingress binds a service view to the actual authenticated caller for all
 operations, including streams and Header reads. Returned handles retain that
@@ -295,10 +294,18 @@ until the selected operation requires them; fresh publication serializes the
 one transition from draft to durable attachment. Input preparation uses the Header
 of the draft being frozen. Publication freezes its retained payload, including
 its baseline digest, under the same admission.
+A registered draft binds its Workspace identity at creation. Session resolves
+that identity on the pinned execution location when each Turn starts. It admits
+only currently available, canonical directories outside the creation root and
+collapses contained roots. Folder edits affect subsequent Turns. Selecting a
+new main directory leaves existing Sessions' creation directories unchanged.
+A deleted registration supplies no further roots, even after another workspace
+registers the same path.
+
 With Navigation mounted, opening a new workspace conversation saves its Header
 and enrolls it in the chosen registration during Host-owned preparation. An
 exact-ID private draft enrolls when published. A manual fork inherits
-the source's explicit membership at preparation. Private frozen workflows and
+the source's explicit membership at preparation. Private frozen Sessions and
 independently created plugin Agents do not enroll. An application fork uses its
 authorized source's directory, including when that directory is unregistered.
 The Session Store commits the conversation and Navigation commits the workspace
@@ -505,7 +512,9 @@ before Kernel submission. Validation neither clones the replacement payload nor
 converts it through an intermediate wire representation. Replacement and
 conversion resolve committed retries before reading media or workspace
 state. Withdrawal needs neither and relies on the Kernel's receipt lookup
-under queue admission.
+under queue admission. Explicit resume also needs no message bodies or
+workspace lookup. It authorizes Session input and forwards the frozen
+operation and Control sequence to the [Kernel](../../rsi-agent/turn-protocol/README.md#queue-mutation).
 
 Output observation resolves the Session's existing scope once and delegates
 paging to the [PTY stream](../../rsi-pty/protocol/README.md). The ordinary
@@ -524,25 +533,7 @@ available without reconnecting; private output pumping never publishes to a call
 without a separately admitted request. Creator revocation does not lend that
 creator's authority to another authorized attachment.
 
-## Workflow workbench
-
-Session-scoped Workflow history, details, readiness and cancellation retain caller
-origin, activity and execution-location admission across I/O. Only authenticated,
-unrevoked devices with that admission, or Local callers, may operate. This authority
-does not distinguish human users from programs using their device credentials.
-Session-scoped plugin bridges use an explicit existing-operation allowlist and do
-not receive new Workflow operations. Readiness exposes closed facts without raw
-errors, configuration values, paths or dependency identities.
-Cancellation authorizes once when the command enters its bounded queue. Later
-device revocation prevents new requests and read delivery, but does not revoke an
-admitted mutation or its receipt. Losing that receipt cannot establish rejection.
-
-The built-in workflow preset is opt-in; creation, switching and cold execution
-reject an unavailable runtime before composition. Durable history remains readable.
-
-Workflow detail pages children, frozen script and result from one Kernel snapshot
-of the requested run revision. CAS buffers retain their actual input admission
-under the shared Program byte budget. Neither read executes code.
+## Protected Sessions and listing
 
 Opaque Session IDs do not provide existence secrecy: explicit refusals distinguish
 Unauthorized protected Sessions from NotFound IDs. Preserving these categories
@@ -550,7 +541,6 @@ lets known callers distinguish revocation from absent durable state.
 
 Protected Sessions retain the Header's immutable product scope. Their public
 handles are read-only, including Local handles.
-Workflow cancellation uses the same mutation admission as every other control.
 The private frozen ingress is a trusted composition capability: its Local issuer
 validates the exact catalog, Tools, Domains and standing authority before passing
 the pin. Session validates the Header/preset binding, not the issuer's product
@@ -609,3 +599,9 @@ and Spill have independent cleanup receipts. Cache cleanup failures cannot undo
 canonical retirement; an explicit retry uses the retained Store selection even
 when the Session payload is already gone. Status only observes cleanup. Spill's
 local incomplete-cleanup markers recover interrupted filesystem work on restart.
+
+A Session file read grant binds a single nonempty workspace-relative object
+to the Session's exact execution location and read lease. Presented regular
+files and project skill documents use the same admission as the Files view.
+A grant confers no directory, write or cross-host authority. A bare name
+outside the Session root cannot acquire one.

@@ -355,6 +355,9 @@ async fn maximum_activity_roster_uses_one_access_and_two_cut_batches() {
 }
 #[async_trait]
 impl SessionProjections for Roster {
+    fn running_count(&self) -> usize {
+        panic!("attention uses the resident roster")
+    }
     fn running_sessions(
         &self,
         _: &[SessionId],
@@ -372,6 +375,7 @@ impl SessionProjections for Roster {
                     .iter()
                     .map(|id| ResidentActivity {
                         session: id.clone(),
+                        root: None,
                         running: true,
                     })
                     .collect()

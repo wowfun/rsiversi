@@ -309,14 +309,12 @@ async fn purge_scenario(scenario: u8) {
             .await
             .unwrap(),
     );
-    let entered = Arc::new(tokio::sync::Semaphore::new(0));
     let service = Arc::new(LocalSessionService::new(
         rsi_meta::Execution::native(tokio::runtime::Handle::current()),
         Arc::new(UnavailableCommands),
         Arc::new(UnavailableProjections),
         Arc::new(UnavailableTurns {
             retirement: Some(kernel.clone()),
-            workflow_read_entered: Some(entered.clone()),
             ..Default::default()
         }),
         store.clone(),
@@ -384,36 +382,6 @@ async fn purge_scenario(scenario: u8) {
         .await
         .unwrap();
     assert!(exporting.next().await.unwrap().is_ok());
-    let listing = tokio::spawn({
-        let handle = handle.clone();
-        async move {
-            handle
-                .list_workflows(rsi_session_protocol::WorkflowList {
-                    cursor: None,
-                    limit: 8,
-                })
-                .await
-        }
-    });
-    let detail = tokio::spawn({
-        let handle = handle.clone();
-        async move {
-            handle
-                .read_workflow(rsi_session_protocol::WorkflowRead {
-                    run_id: rsi_agent_session_protocol::ProgramRunId::new("pending-read").unwrap(),
-                    expected_control_seq: None,
-                    children_offset: 0,
-                    result_offset: None,
-                    script_offset: None,
-                })
-                .await
-        }
-    });
-    tokio::time::timeout(std::time::Duration::from_secs(5), entered.acquire_many(2))
-        .await
-        .unwrap()
-        .unwrap()
-        .forget();
     let read = service
         .acquire(rsi_api_protocol::CallOrigin::Local, header.session_id())
         .await
@@ -539,14 +507,6 @@ async fn purge_scenario(scenario: u8) {
         Some(Err(SessionError::ShuttingDown))
     ));
     assert!(exporting.next().await.is_none());
-    assert!(matches!(
-        listing.await.unwrap(),
-        Err(SessionError::ShuttingDown)
-    ));
-    assert!(matches!(
-        detail.await.unwrap(),
-        Err(SessionError::ShuttingDown)
-    ));
     assert!(!purging.is_finished());
     assert!(store.header(header.session_id()).await.is_ok());
     assert!(matches!(

@@ -92,7 +92,7 @@ async fn manual_before_first_active_turn_creates_an_independent_empty_prefix() {
     let history = header.history_origin().unwrap();
     assert_eq!(history.point, request.fork.as_ref().unwrap().point);
     assert_eq!(history.effective_turns, 0);
-    assert_eq!(history.resolved_terminal_seq, 0);
+    assert_eq!(history.resolved_fact_seq, 0);
     assert!(fixture.store.header(&request.session_id).await.is_err());
     submit_text(draft, "independent-input", "side question")
         .await

@@ -145,7 +145,10 @@ pub(super) fn failure(
         }
         Failure::Invalid { message } => message.len() <= 4096,
         Failure::QueueOperationConflict { .. } | Failure::QueueOutcomeUnknown { .. } => {
-            operation == Operation::MutateQueue
+            matches!(
+                operation,
+                Operation::MutateQueue | Operation::ResumeQueue | Operation::QueueMutationStatus
+            )
         }
         Failure::DraftConflict { .. } => matches!(
             operation,
@@ -178,16 +181,6 @@ pub(super) fn failure(
                     | Operation::GoalControl
             ) && expected != actual
         }
-        Failure::WorkflowUnavailable { .. } => matches!(
-            operation,
-            Operation::Create
-                | Operation::WorkspaceConversation
-                | Operation::SelectPreset
-                | Operation::SelectPublishedPreset
-                | Operation::Submit
-                | Operation::Image
-        ),
-        Failure::WorkflowOutcomeUnknown { .. } => operation == Operation::CancelWorkflow,
         _ => true,
     };
     if valid {
@@ -311,9 +304,7 @@ impl SessionService for SessionClient {
             .maintenance(Operation::Purge, &request.operation_id, &request)
             .await?;
         match &result {
-            Ok(receipt)
-                if receipt.store.operation_id != request.operation_id =>
-            {
+            Ok(receipt) if receipt.store.operation_id != request.operation_id => {
                 return Err(malformed(Operation::Purge));
             }
             Err(preview) => validate_purge_preview(Operation::Purge, &request, preview)?,
@@ -331,9 +322,10 @@ impl SessionService for SessionClient {
             .state
             .call(Operation::PurgeStatus, &operation_id)
             .await?;
-        if result.as_ref().is_some_and(|receipt| {
-            receipt.store.operation_id.as_str() != operation_id
-        }) {
+        if result
+            .as_ref()
+            .is_some_and(|receipt| receipt.store.operation_id.as_str() != operation_id)
+        {
             return Err(malformed(Operation::PurgeStatus));
         }
         Ok(result)
@@ -624,9 +616,10 @@ impl BoundSession {
                     .into_iter()
                     .map(|entry| entry.status.session_id.to_string()),
             );
-            if verified.len() > rsi_agent_session_protocol::MAXIMUM_DURABLE_AGENT_TREE_NODES || requests
-                .iter()
-                .any(|request| !verified.contains(request.request.subject.session_id()))
+            if verified.len() > rsi_agent_session_protocol::MAXIMUM_DURABLE_AGENT_TREE_NODES
+                || requests
+                    .iter()
+                    .any(|request| !verified.contains(request.request.subject.session_id()))
             {
                 return Err(malformed(Operation::Approvals));
             }
@@ -795,9 +788,7 @@ impl SessionHandle for Handle {
             request.maximum,
         )?;
         if page.recorded.as_ref() != Some(&request)
-            || parent.is_some_and(|digest| {
-                page.reference.metadata.target.header_sha256 != digest
-            })
+            || parent.is_some_and(|digest| page.reference.metadata.target.header_sha256 != digest)
         {
             return Err(malformed(Operation::ReadReference));
         }
@@ -822,20 +813,7 @@ impl SessionHandle for Handle {
     async fn observe_background_jobs(
         &self,
     ) -> rsi_session_protocol::Result<rsi_session_protocol::BackgroundJobsStream> {
-        let view = rsi_session_protocol::SurfaceView::attached(
-            rsi_agent_turn_protocol::ObservationCursor::default(),
-        )
-        .one(rsi_session_protocol::SurfaceSource::BackgroundJobs);
-        let mut surface = crate::surface::open(self, view).await?;
-        Ok(Box::pin(async_stream::try_stream! {
-            while let Some(update) = futures_util::StreamExt::next(&mut surface).await {
-                match update? {
-                    rsi_session_protocol::SurfaceUpdate::BackgroundJobs(rows) => yield rows,
-                    rsi_session_protocol::SurfaceUpdate::Stopped(_, error) => Err(error)?,
-                    _ => Err(malformed(Operation::SurfaceObserve))?,
-                }
-            }
-        }))
+        crate::client_stream::jobs(self).await
     }
     async fn is_host_owner(&self) -> rsi_session_protocol::Result<bool> {
         self.call(Operation::IsHostOwner, &()).await
@@ -850,7 +828,7 @@ impl SessionHandle for Handle {
         &self,
         job: rsi_session_protocol::BackgroundJobId,
     ) -> rsi_session_protocol::Result<()> {
-        self.call(Operation::StopBackgroundJob, &job).await
+        self.call(Operation::JobKill, &job).await
     }
     async fn peek_job(
         &self,
@@ -1150,6 +1128,24 @@ impl SessionHandle for Handle {
             Operation::MessageStatus,
         )
     }
+    async fn resume_queue(
+        &self,
+        request: rsi_agent_session_protocol::QueueResumeRequest,
+    ) -> rsi_session_protocol::Result<rsi_agent_session_protocol::QueueResumeReceipt> {
+        let result: rsi_session_protocol::Result<rsi_agent_session_protocol::QueueResumeReceipt> =
+            self.call(Operation::ResumeQueue, &request).await;
+        match result {
+            Ok(receipt) if receipt.control_seq != 0 && receipt.matches(&request) => Ok(receipt),
+            Ok(_)
+            | Err(
+                SessionError::Api(ApiError::OutcomeUnknown)
+                | SessionError::QueueOutcomeUnknown { .. },
+            ) => Err(SessionError::QueueOutcomeUnknown {
+                operation_id: request.operation_id,
+            }),
+            Err(error) => Err(error),
+        }
+    }
     async fn mutate_queue(
         &self,
         request: rsi_agent_session_protocol::QueueMutationRequest,
@@ -1183,8 +1179,7 @@ impl SessionHandle for Handle {
         let receipt: Option<rsi_agent_session_protocol::QueueMutationReceipt> =
             self.call(Operation::QueueMutationStatus, operation).await?;
         if receipt.as_ref().is_some_and(|receipt| {
-            receipt.validate().is_err()
-                || &receipt.operation_id != operation
+            receipt.validate().is_err() || &receipt.operation_id != operation
         }) {
             return Err(malformed(Operation::QueueMutationStatus));
         }
@@ -1244,9 +1239,7 @@ impl SessionHandle for Handle {
     ) -> rsi_session_protocol::Result<SessionHistoryPage> {
         let request = wire::History::local(before, limit)?;
         let page: SessionHistoryPage = self.call(Operation::History, &request).await?;
-        if page.facts.len() > limit
-            || !request.matches_cursor(page.before_seq, page.durable_seq)
-        {
+        if page.facts.len() > limit || !request.matches_cursor(page.before_seq, page.durable_seq) {
             return Err(malformed(Operation::History));
         }
         page.validate().map_err(|_| malformed(Operation::History))?;
@@ -1327,98 +1320,23 @@ impl SessionHandle for Handle {
         }
         Ok(metrics)
     }
-    async fn team_task(
+    async fn team_tasks(
         &self,
-        task: rsi_session_protocol::TeamTaskRead,
-    ) -> rsi_session_protocol::Result<Option<String>> {
-        let text: Option<String> = self.call(Operation::TeamTask, &task).await?;
-        if text
-            .as_ref()
-            .is_some_and(|s| s.is_empty() || s.trim() != s || s.chars().nth(16_384).is_some())
+        tasks: rsi_session_protocol::TeamTaskBatch,
+    ) -> rsi_session_protocol::Result<Vec<Option<String>>> {
+        let page: Vec<Option<String>> = self.call(Operation::TeamTasks, &tasks).await?;
+        if page.is_empty()
+            || page.len() > tasks.keys().len()
+            || page
+                .iter()
+                .flatten()
+                .any(|s| s.is_empty() || s.trim() != s || s.chars().nth(16_384).is_some())
         {
-            return Err(malformed(Operation::TeamTask));
+            return Err(malformed(Operation::TeamTasks));
         }
-        Ok(text)
-    }
-
-    async fn workflow_readiness(
-        &self,
-    ) -> rsi_session_protocol::Result<rsi_session_protocol::WorkflowReadiness> {
-        let result: rsi_session_protocol::WorkflowReadiness =
-            self.call(Operation::WorkflowReadiness, &()).await?;
-        if result
-            .generation
-            .as_ref()
-            .is_some_and(|v| v.len() != 64 || !v.bytes().all(|b| b.is_ascii_hexdigit()))
-        {
-            return Err(malformed(Operation::WorkflowReadiness));
-        }
-        Ok(result)
-    }
-    async fn list_workflows(
-        &self,
-        request: rsi_session_protocol::WorkflowList,
-    ) -> rsi_session_protocol::Result<rsi_session_protocol::WorkflowPage> {
-        request.validate()?;
-        let page: rsi_session_protocol::WorkflowPage =
-            self.call(Operation::ListWorkflows, &request).await?;
-        page.validate(&self.session.target, &request)
-            .map_err(|_| malformed(Operation::ListWorkflows))?;
         Ok(page)
     }
-    async fn read_workflow(
-        &self,
-        request: rsi_session_protocol::WorkflowRead,
-    ) -> rsi_session_protocol::Result<rsi_session_protocol::WorkflowDetail> {
-        request.validate()?;
-        let detail: rsi_session_protocol::WorkflowDetail =
-            self.call(Operation::ReadWorkflow, &request).await?;
-        detail
-            .validate(&self.session.target, &request)
-            .map_err(|_| malformed(Operation::ReadWorkflow))?;
-        Ok(detail)
-    }
-    async fn cancel_workflow(
-        &self,
-        run: &rsi_agent_session_protocol::ProgramRunId,
-    ) -> rsi_session_protocol::Result<rsi_agent_turn_protocol::ProgramCancelReceipt> {
-        let result: rsi_agent_turn_protocol::ProgramCancelReceipt = self
-            .call(Operation::CancelWorkflow, run)
-            .await
-            .map_err(|error| match error {
-                SessionError::Api(rsi_api_protocol::ApiError::OutcomeUnknown) => {
-                    SessionError::WorkflowOutcomeUnknown {
-                        session: self.session.target.clone(),
-                        run: run.clone(),
-                    }
-                }
-                other => other,
-            })?;
-        if result.run_id() != run {
-            return Err(malformed(Operation::CancelWorkflow));
-        }
-        if let rsi_agent_turn_protocol::ProgramCancelReceipt::AlreadyTerminal { outcome, .. } =
-            &result
-        {
-            outcome
-                .validate()
-                .map_err(|_| malformed(Operation::CancelWorkflow))?;
-        }
-        let seq = match &result {
-            rsi_agent_turn_protocol::ProgramCancelReceipt::Accepted { control_seq, .. }
-            | rsi_agent_turn_protocol::ProgramCancelReceipt::AlreadyTerminal {
-                control_seq, ..
-            }
-            | rsi_agent_turn_protocol::ProgramCancelReceipt::OrphanedRequiresRestart {
-                control_seq,
-                ..
-            } => *control_seq,
-        };
-        if seq == 0 {
-            return Err(malformed(Operation::CancelWorkflow));
-        }
-        Ok(result)
-    }
+
     async fn agent_subtree(&self) -> rsi_session_protocol::Result<StoreAgentSubtreeSnapshot> {
         self.session.agent_subtree().await
     }
@@ -1513,7 +1431,6 @@ impl Handle {
     }
 }
 pub(super) fn validate_approvals(requests: &[PendingApproval]) -> rsi_session_protocol::Result<()> {
-    
     if requests.len() > 1024 {
         return Err(malformed(Operation::Approvals));
     }

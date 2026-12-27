@@ -193,10 +193,18 @@ impl WorkspaceRegistry for TestWorkspace {
     ) -> rsi_workspace_protocol::Result<rsi_workspace_protocol::WorkspaceDisplayOrder> {
         unreachable!()
     }
-    async fn rename(
+    async fn check_folders(
+        &self,
+        _: &rsi_workspace_protocol::WorkspaceId,
+        _: Vec<String>,
+    ) -> rsi_workspace_protocol::Result<Vec<rsi_workspace_protocol::WorkspaceStatus>> {
+        unreachable!("folder checks are not used by this fixture")
+    }
+    async fn update(
         &self,
         _: &WorkspaceId,
-        _: rsi_workspace_protocol::WorkspaceName,
+        _: Option<rsi_workspace_protocol::WorkspaceName>,
+        _: Option<Vec<String>>,
     ) -> rsi_workspace_protocol::Result<WorkspaceRecord> {
         unreachable!()
     }
@@ -207,6 +215,8 @@ impl WorkspaceRegistry for TestWorkspace {
     }
     async fn get(&self, id: &WorkspaceId) -> rsi_workspace_protocol::Result<WorkspaceRecord> {
         Ok(WorkspaceRecord {
+            extra_paths: Vec::new(),
+            environment_revision: 1,
             name: None,
             created_at_ms: None,
             renamed_at_ms: None,

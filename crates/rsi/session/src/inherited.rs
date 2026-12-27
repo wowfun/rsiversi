@@ -41,7 +41,7 @@ pub(super) async fn read(
         return Err(invalid());
     };
     let end = origin
-        .resolved_terminal_seq
+        .resolved_fact_seq
         .checked_add(1)
         .ok_or_else(invalid)?;
     let before = cursor.before.unwrap_or(end);

@@ -16,6 +16,7 @@ pub(crate) const CANCEL_NAME: &str = "cancel";
 pub(crate) const HISTORY_NAME: &str = "history";
 pub(crate) const CAPTURE_REFERENCE_NAME: &str = "reference-capture";
 pub(crate) const MODEL_REPLY: usize = 256 * 1024;
+const JOB_ROSTER_REPLY: usize = 512 * 1024;
 pub(crate) const GOAL_REPLY: usize = 16 * 1024;
 const DRAFT_REPLY: usize =
     HEADER_REPLY + rsi_agent_session_protocol::MAXIMUM_COMMAND_INPUT_BYTES + 8192;
@@ -33,7 +34,7 @@ pub(crate) const fn surface_frame_limit(source: rsi_session_protocol::SurfaceSou
         SurfaceSource::Interactions => INTERACTION_REPLY,
         SurfaceSource::Projections => PROJECTION_REPLY,
         SurfaceSource::Goal => GOAL_REPLY,
-        SurfaceSource::BackgroundJobs => 512 * 1024,
+        SurfaceSource::BackgroundJobs => JOB_ROSTER_REPLY,
     };
     maximum + 256
 }
@@ -48,11 +49,7 @@ pub enum Operation {
     PurgePreview,
     Purge,
     PurgeStatus,
-    TeamTask,
-    WorkflowReadiness,
-    ListWorkflows,
-    ReadWorkflow,
-    CancelWorkflow,
+    TeamTasks,
     Export,
     Terminal,
     TerminalShells,
@@ -94,6 +91,7 @@ pub enum Operation {
     PresetView,
     SelectPublishedPreset,
     Image,
+    ResumeQueue,
     MutateQueue,
     QueueMutationStatus,
     MessageStatus,
@@ -119,8 +117,9 @@ pub enum Operation {
     Jobs,
     PeekJob,
     IsHostOwner,
+    JobsObserve,
     ObserveBackgroundOutput,
-    StopBackgroundJob,
+    JobKill,
     AgentSubtree,
     Inspect,
     Metrics,
@@ -134,18 +133,14 @@ pub enum Operation {
 }
 impl Operation {
     /// Current Session operation descriptors.
-    pub const ALL: [Self; 88] = [
+    pub const ALL: [Self; 86] = [
         Self::CasGcPreview,
         Self::CasGc,
         Self::CasGcStatus,
         Self::PurgePreview,
         Self::Purge,
         Self::PurgeStatus,
-        Self::TeamTask,
-        Self::WorkflowReadiness,
-        Self::ListWorkflows,
-        Self::ReadWorkflow,
-        Self::CancelWorkflow,
+        Self::TeamTasks,
         Self::Export,
         Self::Terminal,
         Self::TerminalShells,
@@ -186,6 +181,7 @@ impl Operation {
         Self::PresetView,
         Self::SelectPublishedPreset,
         Self::Image,
+        Self::ResumeQueue,
         Self::MutateQueue,
         Self::QueueMutationStatus,
         Self::MessageStatus,
@@ -211,8 +207,9 @@ impl Operation {
         Self::Jobs,
         Self::PeekJob,
         Self::IsHostOwner,
+        Self::JobsObserve,
         Self::ObserveBackgroundOutput,
-        Self::StopBackgroundJob,
+        Self::JobKill,
         Self::AgentSubtree,
         Self::Inspect,
         Self::Metrics,
@@ -239,11 +236,7 @@ impl Operation {
             Self::PurgePreview => ("purge-preview", Data, Read, 256 * 1024, 256 * 1024),
             Self::Purge => ("purge", Data, Mutation, 256 * 1024, 256 * 1024),
             Self::PurgeStatus => ("purge-status", Data, Read, 1024, 4096),
-            Self::TeamTask => ("team-task", Data, Read, 8192, 128 * 1024),
-            Self::WorkflowReadiness => ("workflow-readiness", Data, Read, 8192, 8192),
-            Self::ListWorkflows => ("list-workflows", Data, Read, 8192, 4 * 1024 * 1024),
-            Self::ReadWorkflow => ("read-workflow", Data, Read, 8192, 2 * 1024 * 1024),
-            Self::CancelWorkflow => ("cancel-workflow", Control, Mutation, 8192, 32768),
+            Self::TeamTasks => ("team-tasks", Data, Read, 8192, 128 * 1024),
             Self::Export => ("export", Subscription, Read, 8192, 512 * 1024),
             Self::Terminal => ("terminal", Control, Mutation, 8192, 128 * 1024),
             Self::TerminalShells => ("terminal-shells", Data, Read, 8192, 64 * 1024),
@@ -328,6 +321,7 @@ impl Operation {
             Self::PresetView => ("preset-view", Data, Read, 8192, 8192),
             Self::SelectPublishedPreset => ("select-published-preset", Data, Mutation, 8192, 8192),
             Self::Image => ("image", Data, Mutation, LARGE_REPLY, 16 * 1024),
+            Self::ResumeQueue => ("resume-queue", Control, Mutation, 8192, 8192),
             Self::MutateQueue => ("mutate-queue", Data, Mutation, 8 * 1024 * 1024, 8192),
             Self::QueueMutationStatus => ("queue-mutation-status", Control, Read, 8192, 8192),
             Self::MessageStatus => (MESSAGE_STATUS_NAME, Control, Read, 8192, 16 * 1024),
@@ -375,10 +369,11 @@ impl Operation {
             Self::Metrics => ("metrics", Data, Read, 8192, 64 * 1024),
             Self::TreeMetrics => ("tree-metrics", Data, Read, 8192, 256 * 1024),
             Self::IsHostOwner => ("is-host-owner", Control, Read, 8192, 4096),
+            Self::JobsObserve => ("jobs-observe", Subscription, Read, 8192, JOB_ROSTER_REPLY),
             Self::ObserveBackgroundOutput => {
                 ("background-job-output", Subscription, Read, 8192, 32768)
             }
-            Self::StopBackgroundJob => ("stop-background-job", Control, Mutation, 8192, 4096),
+            Self::JobKill => ("job-kill", Control, Mutation, 8192, 4096),
             Self::PeekJob => ("peek-job", Data, Read, 8192, 64 * 1024),
             Self::Evidence => ("evidence", Data, Read, 8192, 2 * 1024 * 1024),
             Self::AgentSubtree => ("agent-subtree", Data, Read, 8192, LARGE_REPLY),
@@ -400,9 +395,8 @@ impl Operation {
                     | Self::WorkspaceConversation
                     | Self::ChatImportLimits
                     | Self::ImportChat
-                    | Self::CancelWorkflow
                     | Self::GoalControl
-                    | Self::StopBackgroundJob
+                    | Self::JobKill
                     | Self::IsHostOwner
                     | Self::ExecuteCommand
                     | Self::PrepareApplicationCommands
@@ -428,18 +422,17 @@ impl Operation {
     const fn version(self) -> u16 {
         match self {
             Self::History | Self::Recent => 11,
-            Self::InheritedHistory => 2,
+            Self::InheritedHistory | Self::TeamTasks => 2,
             Self::ModelObserve => 6,
             Self::SurfaceObserve => 8,
             Self::Interactions | Self::Questions => 3,
-            Self::Cancel | Self::TerminalOutput => 5,
-            Self::Terminal => 5,
+            Self::Cancel | Self::Terminal => 5,
+            Self::TerminalOutput => 6,
             Self::MessageStatus | Self::Projections => 4,
             Self::Create => 12,
             Self::ConversationHistory => 14,
-            Self::ScheduledTasks | Self::ScheduledTasksObserve => 5,
+            Self::ScheduledTasks | Self::ScheduledTasksObserve => 6,
             Self::Inspect | Self::DraftSnapshot | Self::SelectPreset | Self::Observe => 10,
-            Self::ListWorkflows => 3,
             Self::Submit => 8,
             Self::ReadMessage => 7,
             Self::ExecuteCommand | Self::Jobs | Self::MutateQueue => 3,
@@ -447,9 +440,7 @@ impl Operation {
             | Self::TerminalInput
             | Self::Purge
             | Self::PurgeStatus
-            | Self::CancelWorkflow
             | Self::GoalControl
-            | Self::ReadWorkflow
             | Self::Approvals
             | Self::AnswerQuestion
             | Self::DiscardDraftInputs
@@ -491,6 +482,8 @@ pub(crate) struct TerminalRead {
 }
 #[derive(Serialize)]
 pub(crate) struct TerminalPage {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub appearance: Option<rsi_session_protocol::terminal::Appearance>,
     pub terminal: rsi_session_protocol::terminal::Terminal,
     pub attachment: String,
     pub stream_epoch: u64,
@@ -598,13 +591,6 @@ pub(crate) enum Failure {
         kind: rsi_session_protocol::MaintenanceKind,
         operation_id: rsi_agent_store_protocol::MaintenanceOperationId,
     },
-    WorkflowUnavailable {
-        reason: rsi_session_protocol::WorkflowRuntimeKind,
-    },
-    WorkflowOutcomeUnknown {
-        session: SessionId,
-        run: rsi_agent_session_protocol::ProgramRunId,
-    },
     Terminal {
         error: rsi_session_protocol::terminal::PtyError,
     },
@@ -660,10 +646,6 @@ pub(crate) fn failure(error: SessionError) -> rsi_api_protocol::Result<Failure> 
         SessionError::MaintenanceOutcomeUnknown { kind, operation_id } => {
             Failure::MaintenanceOutcomeUnknown { kind, operation_id }
         }
-        SessionError::WorkflowUnavailable(reason) => Failure::WorkflowUnavailable { reason },
-        SessionError::WorkflowOutcomeUnknown { session, run } => {
-            Failure::WorkflowOutcomeUnknown { session, run }
-        }
         SessionError::Terminal(error) => Failure::Terminal { error },
         SessionError::TerminalKeyRetired => Failure::TerminalKeyRetired {},
         SessionError::SetupRequired => Failure::SetupRequired {},
@@ -718,10 +700,6 @@ impl Failure {
             Self::MaintenanceOutcomeUnknown { kind, operation_id } => {
                 SessionError::MaintenanceOutcomeUnknown { kind, operation_id }
             }
-            Self::WorkflowUnavailable { reason } => SessionError::WorkflowUnavailable(reason),
-            Self::WorkflowOutcomeUnknown { session, run } => {
-                SessionError::WorkflowOutcomeUnknown { session, run }
-            }
             Self::Terminal { error } => SessionError::Terminal(error),
             Self::TerminalKeyRetired {} => SessionError::TerminalKeyRetired,
             Self::SetupRequired {} => SessionError::SetupRequired,
@@ -771,7 +749,6 @@ mod setup_tests {
         for operation in [
             Operation::Cancel,
             Operation::GoalControl,
-            Operation::CancelWorkflow,
             Operation::ExecuteCommand,
             Operation::SelectPreset,
             Operation::SelectPublishedPreset,
@@ -817,12 +794,7 @@ mod setup_tests {
         assert_eq!(Operation::HoldInteraction.spec().id.version(), 1);
         assert_eq!(Operation::Interactions.spec().id.version(), 3);
         assert_eq!(Operation::Questions.spec().id.version(), 3);
-        assert_eq!(Operation::ListWorkflows.spec().id.version(), 3);
-        for operation in [
-            Operation::ReadWorkflow,
-            Operation::Approvals,
-            Operation::AnswerQuestion,
-        ] {
+        for operation in [Operation::Approvals, Operation::AnswerQuestion] {
             assert_eq!(operation.spec().id.version(), 2);
         }
     }
@@ -844,137 +816,6 @@ mod setup_tests {
 }
 
 #[cfg(test)]
-mod workflow_admission_tests {
-    use super::*;
-    use rsi_agent_session_protocol::{
-        MAXIMUM_AGENT_DIAGNOSTIC_BYTES, MAXIMUM_PROGRAM_PHASE_BYTES,
-        MAXIMUM_PROGRAM_PROGRESS_BYTES, ProgramBlob, ProgramChildReceipt, ProgramOutcome,
-        ProgramRunId,
-    };
-    use rsi_agent_turn_protocol::{ProgramChildView, ProgramOverview};
-    use rsi_session_protocol::{
-        MAXIMUM_WORKFLOW_FRAGMENT_BYTES, MAXIMUM_WORKFLOW_HISTORY_ROWS, WORKFLOW_CHILD_PAGE_SIZE,
-        WorkflowDetail, WorkflowList, WorkflowPage, WorkflowRead, WorkflowResultFragment,
-    };
-
-    fn run(id: u64) -> ProgramOverview {
-        let session = SessionId::new("parent").unwrap();
-        let blob = ProgramBlob {
-            sha256: "a".repeat(64),
-            bytes: MAXIMUM_WORKFLOW_FRAGMENT_BYTES as u64,
-        };
-        let failure = ProgramOutcome::Failed {
-            code: "failed".into(),
-            message: "\u{1}".repeat(MAXIMUM_AGENT_DIAGNOSTIC_BYTES),
-        };
-        ProgramOverview {
-            session_id: session,
-            run_id: ProgramRunId::new(format!("run-{id}")).unwrap(),
-            accepted_control_seq: id,
-            control_seq: u64::MAX,
-            started: true,
-            detached: true,
-            cancelling: false,
-            orphaned: false,
-            children: WORKFLOW_CHILD_PAGE_SIZE,
-            settled_children: WORKFLOW_CHILD_PAGE_SIZE,
-            phase: Some("\u{1}".repeat(MAXIMUM_PROGRAM_PHASE_BYTES)),
-            progress: Some("\u{1}".repeat(MAXIMUM_PROGRAM_PROGRESS_BYTES)),
-            outcome: Some(failure),
-            script_ref: blob,
-            result_ref: None,
-        }
-    }
-    #[test]
-    fn escaped_history_fits_a_full_page() {
-        let limit = MAXIMUM_WORKFLOW_HISTORY_ROWS;
-        let page = WorkflowPage {
-            seed_control_seq: u64::MAX,
-            runs: (1..=limit as u64).rev().map(run).collect(),
-            next: None,
-        };
-        let session = &page.runs[0].session_id;
-        page.validate(
-            session,
-            &WorkflowList {
-                cursor: None,
-                limit,
-            },
-        )
-        .unwrap();
-        let history = domain(Ok(HandleReply {
-            target: session,
-            body: &page,
-        }))
-        .unwrap();
-        assert!(
-            serde_json::to_vec(&history).unwrap().len()
-                <= Operation::ListWorkflows.spec().maximum_response_bytes
-        );
-    }
-    #[test]
-    fn escaped_detail_fits_children_and_both_fragments() {
-        let mut completed = run(1);
-        let failed = completed
-            .outcome
-            .replace(ProgramOutcome::Completed)
-            .unwrap();
-        let fragment = WorkflowResultFragment {
-            sha256: completed.script_ref.sha256.clone(),
-            offset: 0,
-            next_offset: None,
-            fragment: "\u{1}".repeat(MAXIMUM_WORKFLOW_FRAGMENT_BYTES),
-        };
-        completed.result_ref = Some(completed.script_ref.clone());
-        let detail = WorkflowDetail {
-            run: completed,
-            children: (1..=WORKFLOW_CHILD_PAGE_SIZE)
-                .map(|n| {
-                    let ordinal = u32::try_from(n).unwrap();
-                    let session_id = SessionId::new(format!("child-{n}")).unwrap();
-                    ProgramChildView {
-                        ordinal,
-                        session_id: session_id.clone(),
-                        receipt: Some(ProgramChildReceipt {
-                            ordinal,
-                            child_session_id: session_id,
-                            activation_id: None,
-                            outcome: failed.clone(),
-                            result: None,
-                        }),
-                    }
-                })
-                .collect(),
-            children_offset: 0,
-            next_children_offset: None,
-            script: Some(fragment.clone()),
-            result: Some(fragment),
-        };
-        detail
-            .validate(
-                &detail.run.session_id,
-                &WorkflowRead {
-                    run_id: detail.run.run_id.clone(),
-                    expected_control_seq: Some(u64::MAX),
-                    children_offset: 0,
-                    script_offset: Some(0),
-                    result_offset: Some(0),
-                },
-            )
-            .unwrap();
-        let reply = domain(Ok(HandleReply {
-            target: &detail.run.session_id,
-            body: &detail,
-        }))
-        .unwrap();
-        assert!(
-            serde_json::to_vec(&reply).unwrap().len()
-                <= Operation::ReadWorkflow.spec().maximum_response_bytes
-        );
-    }
-}
-
-#[cfg(test)]
 mod terminal_admission_tests {
     use super::*;
     #[test]
@@ -982,7 +823,7 @@ mod terminal_admission_tests {
         let spec = Operation::TerminalOutput.spec();
         assert_eq!(spec.class, OperationClass::Subscription);
         assert_eq!(spec.effect, OperationEffect::Read);
-        assert_eq!(spec.id.version(), 5);
+        assert_eq!(spec.id.version(), 6);
         assert_eq!(Operation::Terminal.spec().id.version(), 5);
         let input = Operation::TerminalInput.spec();
         assert_eq!(input.id.version(), 2);

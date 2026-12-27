@@ -17,7 +17,6 @@ impl LocalSessionService {
                 .await
                 .map_err(|e| SessionError::Backend(e.to_string()))?,
         };
-        super::workflow::require_preset(self.workflow.as_deref(), &id)?;
         Ok(id)
     }
 
@@ -35,9 +34,7 @@ impl LocalSessionService {
             .chat_import_limits()
             .await?
             .ok_or(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized))?;
-        if chat.exchanges.is_empty()
-            || chat.exchanges.len() > limits.max_exchanges
-        {
+        if chat.exchanges.is_empty() || chat.exchanges.len() > limits.max_exchanges {
             return Err(SessionError::Invalid(
                 "invalid imported conversation length".into(),
             ));
@@ -76,9 +73,12 @@ impl LocalSessionService {
             self.settings.current()?,
         )
         .map_err(|e| SessionError::Invalid(e.to_string()))?;
-        let commit = super::AgentSessionDraft::new(header.clone(), self.composition.clone())
+        let mut draft = super::AgentSessionDraft::new(header.clone(), self.composition.clone())
             .await
             .map_err(|e| SessionError::Backend(e.to_string()))?
+            .with_workspace_environment(Some(workspace.id.clone()));
+        self.initialize_team(&mut draft)?;
+        let commit = draft
             .freeze()
             .initial_commit()
             .map_err(|e| SessionError::Backend(e.to_string()))?;

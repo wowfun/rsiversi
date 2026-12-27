@@ -789,7 +789,6 @@ fn descendant_approvals_fixture(
         has_open_turn: false,
         has_active_activation: false,
         has_waking_message: false,
-        has_active_program: false,
     };
     let descendants = (1..=255)
         .map(|index| {
@@ -1000,6 +999,11 @@ async fn terminal_output_uses_a_bounded_subscription_and_preserves_typed_failure
         reset: false,
         cursor: 0,
         next_cursor: 3,
+        appearance: Some(rsi_session_protocol::terminal::Appearance {
+            title: Some("界".into()),
+            palette: [(1, [1, 3, 5])].into(),
+            ..Default::default()
+        }),
         text: "界".into(),
     });
     let target = header().session_id().clone();
@@ -1146,117 +1150,6 @@ impl rsi_session_protocol::SessionIngress for LocalIngress {
     fn scoped(&self, origin: rsi_api_protocol::CallOrigin) -> Arc<dyn SessionService> {
         assert!(matches!(origin, rsi_api_protocol::CallOrigin::Local));
         self.0.clone()
-    }
-}
-
-#[tokio::test]
-async fn cancellation_receipts_reject_foreign_runs_without_replay() {
-    let (remote, _, handle) = fixture().await;
-    let run = rsi_agent_session_protocol::ProgramRunId::new("program-requested").unwrap();
-    for status in ["accepted", "already_terminal", "orphaned_requires_restart"] {
-        for foreign in [false, true] {
-            let mut receipt = json!({"status":status,"run_id":if foreign {"program-foreign"} else {run.as_str()},"control_seq":1});
-            match status {
-                "already_terminal" => receipt["outcome"] = json!({"status":"completed"}),
-                "orphaned_requires_restart" => receipt["cancellation_requested"] = json!(false),
-                _ => {}
-            }
-            remote.reply(&envelope(receipt));
-            let before = remote.calls.load(Ordering::SeqCst);
-            let reply = handle.cancel_workflow(&run).await;
-            assert_eq!(remote.calls.load(Ordering::SeqCst), before + 1);
-            if foreign {
-                assert!(reply.is_err());
-            } else {
-                assert_eq!(reply.unwrap().run_id(), &run);
-            }
-        }
-    }
-}
-
-#[tokio::test]
-async fn retained_workflow_history_allows_paging_and_reading_a_run() {
-    use rsi_session_protocol::{WorkflowList, WorkflowRead};
-
-    let (remote, _, handle) = fixture().await;
-    let mut pages = Vec::new();
-    let mut cursor = None;
-    for seq in (1..=17).rev() {
-        let run = json!({
-            "session_id": "session", "run_id": format!("program-{seq}"),
-            "accepted_control_seq": seq.to_string(), "control_seq": seq.to_string(), "started": true,
-            "detached": false, "cancelling": false, "orphaned": false,
-            "children": 0, "settled_children": 0,
-            "script_ref": {"sha256": "a".repeat(64), "bytes": 1},
-        });
-        let next = (seq > 1).then(|| {
-            json!({
-                "seed_control_seq": "17", "before_accepted_control_seq": seq.to_string()
-            })
-        });
-        remote.reply(&envelope(
-            json!({"seed_control_seq":"17", "runs":[run], "next":next}),
-        ));
-        let page = handle
-            .list_workflows(WorkflowList { cursor, limit: 1 })
-            .await
-            .unwrap();
-        cursor = page.next.clone();
-        pages.push(page);
-    }
-    let first = &pages[0].runs[0];
-    remote.reply(&envelope(
-        json!({"run":first, "children":[], "children_offset":0}),
-    ));
-    let detail = handle
-        .read_workflow(WorkflowRead {
-            run_id: first.run_id.clone(),
-            expected_control_seq: Some(first.control_seq),
-            children_offset: 0,
-            result_offset: None,
-            script_offset: None,
-        })
-        .await
-        .unwrap();
-    assert_eq!(detail.run.run_id, first.run_id);
-    assert_eq!(pages.last().unwrap().runs[0].accepted_control_seq, 1);
-    assert_eq!(remote.output.used(), 0);
-}
-
-#[test]
-fn workflow_failures_are_bound_to_their_actual_operations() {
-    for operation in Operation::ALL {
-        let unavailable = crate::client::failure(
-            operation,
-            Failure::WorkflowUnavailable {
-                reason: rsi_session_protocol::WorkflowRuntimeKind::Absent,
-            },
-        );
-        assert_eq!(
-            unavailable.is_ok(),
-            matches!(
-                operation,
-                Operation::Create
-                    | Operation::WorkspaceConversation
-                    | Operation::SelectPreset
-                    | Operation::SelectPublishedPreset
-                    | Operation::Submit
-                    | Operation::Image
-            ),
-            "{operation:?}"
-        );
-        let unknown = crate::client::failure(
-            operation,
-            Failure::WorkflowOutcomeUnknown {
-                session: rsi_agent_session_protocol::SessionId::new("workflow-session").unwrap(),
-                run: rsi_agent_session_protocol::ProgramRunId::new("workflow-run").unwrap(),
-            },
-        );
-        assert_eq!(
-            unknown.is_ok(),
-            operation == Operation::CancelWorkflow,
-            "{operation:?}"
-        );
     }
 }
 

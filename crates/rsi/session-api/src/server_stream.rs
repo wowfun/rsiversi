@@ -39,6 +39,20 @@ impl ApiHandler for Handler {
             Operation::TerminalOutput => {
                 terminal_output(service.as_ref(), input, budget, maximum).await
             }
+            Operation::JobsObserve => {
+                rsi_counters::observe!(Serialization);
+                let request: HandleRequest<()> = serde_json::from_slice(input.as_bytes())
+                    .map_err(|_| ApiError::Invalid("invalid Session jobs request".into()))?;
+                let result = async {
+                    service
+                        .attach(&request.target)
+                        .await?
+                        .observe_background_jobs()
+                        .await
+                }
+                .await;
+                stream_updates(request.target, result, budget, maximum)
+            }
             Operation::ObserveBackgroundOutput => {
                 rsi_counters::observe!(Serialization);
                 let request: HandleRequest<rsi_session_protocol::BackgroundJobId> =
@@ -53,24 +67,7 @@ impl ApiHandler for Handler {
                         .await
                 }
                 .await;
-                let mut source = match wire::domain(result)? {
-                    Ok(source) => source,
-                    Err(failure) => {
-                        return Err(ApiError::Domain(budget.encode(&failure, maximum)?));
-                    }
-                };
-                Ok(ApiOutput::Stream(ApiStream::new(
-                    async_stream::try_stream! {
-                        while let Some(update) = source.next().await {
-                            let body = match wire::domain(update)? {
-                                Ok(body) => body,
-                                Err(failure) => Err(ApiError::Domain(budget.encode(&failure, maximum)?))?,
-                            };
-                            let json = budget.encode(&HandleReply { target: &request.target, body }, maximum)?;
-                            yield ApiMessage { json, binary: None };
-                        }
-                    },
-                )))
+                stream_updates(request.target, result, budget, maximum)
             }
             Operation::GoalObserve => goal(service.as_ref(), input, budget, maximum).await,
             Operation::DraftObserve => draft(service.as_ref(), input, budget, maximum).await,
@@ -138,6 +135,29 @@ impl ApiHandler for Handler {
         }
     }
 }
+fn stream_updates<T: serde::Serialize + Send + 'static>(
+    target: rsi_agent_session_protocol::SessionId,
+    result: rsi_session_protocol::Result<
+        futures_util::stream::BoxStream<'static, rsi_session_protocol::Result<T>>,
+    >,
+    budget: rsi_api_protocol::ByteBudget,
+    maximum: usize,
+) -> rsi_api_protocol::Result<ApiOutput> {
+    let mut source = match wire::domain(result)? {
+        Ok(source) => source,
+        Err(failure) => return Err(ApiError::Domain(budget.encode(&failure, maximum)?)),
+    };
+    Ok(ApiOutput::Stream(ApiStream::new(
+        async_stream::try_stream! {
+            while let Some(update) = source.next().await {
+                let body = match wire::domain(update)? { Ok(body) => body, Err(failure) => Err(ApiError::Domain(budget.encode(&failure, maximum)?))? };
+                let json = budget.encode(&HandleReply { target: &target, body }, maximum)?;
+                yield ApiMessage { json, binary: None };
+            }
+        },
+    )))
+}
+
 async fn export(
     service: &dyn SessionService,
     input: RetainedBytes,
@@ -156,21 +176,7 @@ async fn export(
             .await
     }
     .await;
-    let mut source = match wire::domain(result)? {
-        Ok(source) => source,
-        Err(failure) => {
-            return Err(ApiError::Domain(budget.encode(&failure, maximum)?));
-        }
-    };
-    Ok(ApiOutput::Stream(ApiStream::new(
-        async_stream::try_stream! {
-            while let Some(event) = source.next().await {
-                let body = match wire::domain(event)? { Ok(body) => body, Err(failure) => Err(ApiError::Domain(budget.encode(&failure, maximum)?))? };
-                let json = budget.encode(&HandleReply { target:&request.target, body }, maximum)?;
-                yield ApiMessage { json, binary:None };
-            }
-        },
-    )))
+    stream_updates(request.target, result, budget, maximum)
 }
 
 async fn scheduled_tasks(
@@ -257,6 +263,7 @@ async fn terminal_output(
                     Some(budget.reserve(bytes.capacity())?.retain_vec(bytes)?)
                 };
                 let body = wire::TerminalPage {
+                    appearance: page.appearance,
                     terminal: page.terminal,
                     attachment: page.attachment,
                     stream_epoch: page.stream_epoch,
@@ -308,22 +315,7 @@ async fn draft(
     let request: HandleRequest<()> = serde_json::from_slice(input.as_bytes())
         .map_err(|_| ApiError::Invalid("invalid Session draft observation request".into()))?;
     let result = async { service.attach(&request.target).await?.observe_draft().await }.await;
-    let mut source = match wire::domain(result)? {
-        Ok(source) => source,
-        Err(failure) => return Err(ApiError::Domain(budget.encode(&failure, maximum)?)),
-    };
-    Ok(ApiOutput::Stream(ApiStream::new(
-        async_stream::try_stream! {
-            while let Some(revision) = source.next().await {
-                let revision = match wire::domain(revision)? {
-                    Ok(revision) => revision,
-                    Err(failure) => Err(ApiError::Domain(budget.encode(&failure, maximum)?))?,
-                };
-                let json = budget.encode(&HandleReply { target: &request.target, body: revision }, maximum)?;
-                yield ApiMessage { json, binary: None };
-            }
-        },
-    )))
+    stream_updates(request.target, result, budget, maximum)
 }
 
 async fn projections(

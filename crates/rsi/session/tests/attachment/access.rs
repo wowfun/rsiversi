@@ -347,27 +347,6 @@ async fn remote_session_reads_are_offline_caller_bound_and_live_streams_recheck_
         scoped.list_recent(None, 1).await,
         Err(SessionError::Api(ApiError::Unauthorized))
     ));
-    assert!(matches!(
-        handle.workflow_readiness().await,
-        Err(SessionError::Api(ApiError::Unauthorized))
-    ));
-    assert!(matches!(
-        handle
-            .list_workflows(rsi_session_protocol::WorkflowList {
-                cursor: None,
-                limit: 8,
-            })
-            .await,
-        Err(SessionError::Api(ApiError::Unauthorized))
-    ));
-    assert!(matches!(
-        handle
-            .cancel_workflow(
-                &rsi_agent_session_protocol::ProgramRunId::new("program-revoked").unwrap()
-            )
-            .await,
-        Err(SessionError::Api(ApiError::Unauthorized))
-    ));
     service.stop().await.unwrap();
 }
 
@@ -502,7 +481,10 @@ async fn input_canonicalization_and_submission_share_one_exact_target_lease() {
 }
 
 #[derive(Debug)]
-struct RemoteWorkspace(rsi_execution::ExecutionCoordinates);
+struct RemoteWorkspace(
+    rsi_execution::ExecutionCoordinates,
+    std::sync::RwLock<Vec<String>>,
+);
 #[async_trait]
 impl WorkspaceRegistry for RemoteWorkspace {
     async fn find(
@@ -525,16 +507,26 @@ impl WorkspaceRegistry for RemoteWorkspace {
         unreachable!("display ordering is not used by this fixture")
     }
 
-    async fn rename(
+    async fn check_folders(
+        &self,
+        _: &rsi_workspace_protocol::WorkspaceId,
+        _: Vec<String>,
+    ) -> rsi_workspace_protocol::Result<Vec<rsi_workspace_protocol::WorkspaceStatus>> {
+        unreachable!("folder checks are not used by this fixture")
+    }
+    async fn update(
         &self,
         _id: &rsi_workspace_protocol::WorkspaceId,
-        _name: rsi_workspace_protocol::WorkspaceName,
+        _name: Option<rsi_workspace_protocol::WorkspaceName>,
+        _: Option<Vec<String>>,
     ) -> rsi_workspace_protocol::Result<rsi_workspace_protocol::WorkspaceRecord> {
-        unreachable!("rename is not used by this fixture")
+        unreachable!("updates are not used by this fixture")
     }
     async fn get(&self, id: &WorkspaceId) -> rsi_workspace_protocol::Result<WorkspaceRecord> {
         assert_eq!(id, &workspace_id());
         Ok(WorkspaceRecord {
+            extra_paths: self.1.read().unwrap().clone(),
+            environment_revision: 1,
             name: None,
             created_at_ms: None,
             renamed_at_ms: None,
@@ -588,7 +580,7 @@ async fn ssh_draft_requires_current_use_without_resolving_connection_or_local_pa
         store.clone(),
         rsi_agent_context::ContextBudget::default(),
         Arc::new(AvailableComposition),
-        Arc::new(RemoteWorkspace(coordinates.clone())),
+        Arc::new(RemoteWorkspace(coordinates.clone(), Default::default())),
         Arc::new(TextSettings),
         Arc::new(UnavailableLanguage),
         Arc::new(UnavailableImage),
@@ -629,18 +621,9 @@ async fn ssh_draft_requires_current_use_without_resolving_connection_or_local_pa
     service.stop().await.unwrap();
 }
 
-#[derive(Debug)]
-pub(super) struct WorkflowGate {
-    pub entered: Semaphore,
-    pub release: Semaphore,
-    pub panic: std::sync::atomic::AtomicBool,
-}
-async fn workflow_cancel_fixture(
-    protected: bool,
-) -> (
+async fn protected_fixture() -> (
     tempfile::TempDir,
     LocalSessionService,
-    Arc<WorkflowGate>,
     Arc<Semaphore>,
     Arc<dyn SessionHandle>,
 ) {
@@ -648,24 +631,18 @@ async fn workflow_cancel_fixture(
     let path = rsi_workspace_protocol::canonical_native_path(dir.path().canonicalize().unwrap());
     let store = Arc::new(MemoryStore::new());
     let header = SessionHeader::new(
-        SessionId::new("admitted-workflow").unwrap(),
+        SessionId::new("admitted-protected").unwrap(),
         1,
         rsi_execution::ExecutionCoordinates::new(ExecutionLocation::Local, path.to_str().unwrap())
             .unwrap(),
         AgentPresetId::new("standard").unwrap(),
         test_settings(),
     )
+    .unwrap()
+    .with_protection(
+        rsi_agent_session_protocol::SessionProtectionScope::new("fixture", "protected").unwrap(),
+    )
     .unwrap();
-    let header = if protected {
-        header
-            .with_protection(
-                rsi_agent_session_protocol::SessionProtectionScope::new("fixture", "workflow")
-                    .unwrap(),
-            )
-            .unwrap()
-    } else {
-        header
-    };
     store
         .append(AppendBatch {
             session_id: header.session_id().clone(),
@@ -690,20 +667,12 @@ async fn workflow_cancel_fixture(
         })
         .await
         .unwrap();
-    let gate = Arc::new(WorkflowGate {
-        panic: std::sync::atomic::AtomicBool::new(false),
-        entered: Semaphore::new(0),
-        release: Semaphore::new(0),
-    });
     let slots = Arc::new(Semaphore::new(1));
     let service = LocalSessionService::new(
         rsi_meta::Execution::native(tokio::runtime::Handle::current()),
         Arc::new(UnavailableCommands),
         Arc::new(UnavailableProjections),
-        Arc::new(UnavailableTurns {
-            workflow_gate: Some(gate.clone()),
-            ..Default::default()
-        }),
+        Arc::new(UnavailableTurns::default()),
         store,
         rsi_agent_context::ContextBudget::default(),
         Arc::new(UnavailableComposition),
@@ -714,95 +683,18 @@ async fn workflow_cancel_fixture(
         Arc::new(UnavailableMedia),
         Arc::new(NoApprovalControl),
     )
-    .with_protection(Arc::new(WorkflowView))
+    .with_protection(Arc::new(ProtectedView))
     .with_execution(Arc::new(Access {
         slots: Some(slots.clone()),
         ..Default::default()
     }));
     let handle = service.attach(header.session_id()).await.unwrap();
-    (dir, service, gate, slots, handle)
-}
-#[tokio::test]
-async fn dropped_workflow_cancel_waiter_keeps_execution_admission_until_owned_completion() {
-    let (_dir, service, gate, slots, handle) = workflow_cancel_fixture(false).await;
-    let waiter = tokio::spawn(async move {
-        handle
-            .cancel_workflow(
-                &rsi_agent_session_protocol::ProgramRunId::new("program-admitted").unwrap(),
-            )
-            .await
-    });
-    gate.entered.acquire().await.unwrap().forget();
-    assert_eq!(slots.available_permits(), 0);
-    waiter.abort();
-    assert!(waiter.await.unwrap_err().is_cancelled());
-    assert_eq!(
-        slots.available_permits(),
-        0,
-        "dropping a waiter cannot release owned mutation admission"
-    );
-    gate.release.add_permits(1);
-    service.stop().await.unwrap();
-    assert_eq!(
-        slots.available_permits(),
-        1,
-        "actual completion releases its permit"
-    );
-}
-
-#[tokio::test(start_paused = true)]
-async fn shutdown_reports_incomplete_cancel_without_abandoning_its_admission() {
-    let (_dir, service, gate, slots, handle) = workflow_cancel_fixture(false).await;
-    let waiter = tokio::spawn(async move {
-        handle
-            .cancel_workflow(
-                &rsi_agent_session_protocol::ProgramRunId::new("program-stalled").unwrap(),
-            )
-            .await
-    });
-    gate.entered.acquire().await.unwrap().forget();
-    let failure = service.stop().await.unwrap_err();
-    assert!(
-        matches!(failure, SessionError::Backend(message) if message.contains("cleanup exceeded"))
-    );
-    assert_eq!(
-        slots.available_permits(),
-        0,
-        "deadline cannot release the running mutation"
-    );
-    assert!(!waiter.is_finished());
-    gate.release.add_permits(1);
-    assert!(matches!(
-        waiter.await.unwrap().unwrap(),
-        rsi_agent_turn_protocol::ProgramCancelReceipt::Accepted { .. }
-    ));
-    service.stop().await.unwrap();
-    assert_eq!(slots.available_permits(), 1);
-}
-
-#[tokio::test]
-async fn workflow_cancel_panic_preserves_unknown_identity_and_releases_settled_admission() {
-    let (_temp, service, gate, slots, handle) = workflow_cancel_fixture(false).await;
-    gate.panic.store(true, Ordering::SeqCst);
-    let run = rsi_agent_session_protocol::ProgramRunId::new("program-panic").unwrap();
-    let requested = run.clone();
-    let waiter = tokio::spawn(async move { handle.cancel_workflow(&requested).await });
-    gate.entered.acquire().await.unwrap().forget();
-    assert_eq!(slots.available_permits(), 0);
-    gate.release.add_permits(1);
-    match waiter.await.unwrap() {
-        Err(SessionError::WorkflowOutcomeUnknown { run: observed, .. }) => {
-            assert_eq!(observed, run);
-        }
-        other => panic!("expected exact uncertain cancellation receipt, got {other:?}"),
-    }
-    service.stop().await.unwrap();
-    assert_eq!(slots.available_permits(), 1);
+    (dir, service, slots, handle)
 }
 
 #[derive(Debug)]
-struct WorkflowView;
-impl rsi_session_protocol::SessionProtection for WorkflowView {
+struct ProtectedView;
+impl rsi_session_protocol::SessionProtection for ProtectedView {
     fn view(
         &self,
         _: &rsi_agent_session_protocol::SessionProtectionScope,
@@ -830,7 +722,7 @@ async fn recent_protection_infrastructure_errors_are_unavailable() {
         ApiError::Capacity,
         ApiError::Unavailable,
     ] {
-        let (_dir, service, _gate, _slots, _handle) = workflow_cancel_fixture(true).await;
+        let (_dir, service, _slots, _handle) = protected_fixture().await;
         let service = service.with_protection(Arc::new(UnavailableProtection(error)));
         assert!(matches!(
             service.list_recent(None, 1).await,
@@ -841,7 +733,7 @@ async fn recent_protection_infrastructure_errors_are_unavailable() {
 }
 #[tokio::test]
 async fn protected_target_reference_capture_refuses_before_accessing_a_source() {
-    let (_dir, service, _gate, _slots, handle) = workflow_cancel_fixture(true).await;
+    let (_dir, service, _slots, handle) = protected_fixture().await;
     assert!(matches!(
         handle
             .capture_reference(SessionId::new("missing-source").unwrap())
@@ -853,7 +745,7 @@ async fn protected_target_reference_capture_refuses_before_accessing_a_source() 
 
 #[tokio::test]
 async fn protected_purge_is_refused_before_execution_admission() {
-    let (_dir, service, _gate, slots, handle) = workflow_cancel_fixture(true).await;
+    let (_dir, service, slots, handle) = protected_fixture().await;
     let header = handle.header().await.unwrap();
     let _occupied = slots.acquire().await.unwrap();
     let request = rsi_agent_store_protocol::PurgeRequest {
@@ -871,27 +763,6 @@ async fn protected_purge_is_refused_before_execution_admission() {
         Err(SessionError::Api(ApiError::Unauthorized))
     ));
     service.stop().await.unwrap();
-}
-#[tokio::test]
-async fn public_protected_handle_cannot_admit_workflow_cancellation() {
-    let (_dir, service, gate, _slots, handle) = workflow_cancel_fixture(true).await;
-    gate.release.add_permits(1);
-    let result = handle
-        .cancel_workflow(&rsi_agent_session_protocol::ProgramRunId::new("protected-run").unwrap())
-        .await;
-    let entered = gate.entered.available_permits();
-    service.stop().await.unwrap();
-    assert!(
-        matches!(
-            result,
-            Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized))
-        ),
-        "{result:?}"
-    );
-    assert_eq!(
-        entered, 0,
-        "public View authority reached the Kernel mutation"
-    );
 }
 
 #[tokio::test]
@@ -923,10 +794,7 @@ async fn session_turn_ingress_enforces_workspace_preset_sandbox_and_revocation_o
     }
     #[async_trait]
     impl WorkspaceRegistry for MultiWorkspace {
-        async fn get(
-            &self,
-            id: &WorkspaceId,
-        ) -> rsi_workspace_protocol::Result<WorkspaceRecord> {
+        async fn get(&self, id: &WorkspaceId) -> rsi_workspace_protocol::Result<WorkspaceRecord> {
             self.records
                 .iter()
                 .find(|r| &r.id == id)
@@ -957,12 +825,20 @@ async fn session_turn_ingress_enforces_workspace_preset_sandbox_and_revocation_o
         ) -> rsi_workspace_protocol::Result<rsi_workspace_protocol::WorkspaceDisplayOrder> {
             unreachable!("display ordering is not used by this fixture")
         }
-        async fn rename(
+        async fn check_folders(
+            &self,
+            _: &rsi_workspace_protocol::WorkspaceId,
+            _: Vec<String>,
+        ) -> rsi_workspace_protocol::Result<Vec<rsi_workspace_protocol::WorkspaceStatus>> {
+            unreachable!("folder checks are not used by this fixture")
+        }
+        async fn update(
             &self,
             _: &WorkspaceId,
-            _: rsi_workspace_protocol::WorkspaceName,
+            _: Option<rsi_workspace_protocol::WorkspaceName>,
+            _: Option<Vec<String>>,
         ) -> rsi_workspace_protocol::Result<WorkspaceRecord> {
-            unreachable!("rename is not used by this fixture")
+            unreachable!("updates are not used by this fixture")
         }
         async fn order_seed(
             &self,
@@ -993,14 +869,20 @@ async fn session_turn_ingress_enforces_workspace_preset_sandbox_and_revocation_o
                     rsi_workspace_protocol::WorkspaceError::Storage("unregistered".into())
                 })
         }
-        async fn status(&self, id: &WorkspaceId) -> rsi_workspace_protocol::Result<WorkspaceStatus> {
+        async fn status(
+            &self,
+            id: &WorkspaceId,
+        ) -> rsi_workspace_protocol::Result<WorkspaceStatus> {
             if self.records.iter().any(|r| &r.id == id) {
                 Ok(WorkspaceStatus::Ok)
             } else {
                 Err(rsi_workspace_protocol::WorkspaceError::Unknown(id.clone()))
             }
         }
-        async fn delete_registration(&self, _: &WorkspaceId) -> rsi_workspace_protocol::Result<bool> {
+        async fn delete_registration(
+            &self,
+            _: &WorkspaceId,
+        ) -> rsi_workspace_protocol::Result<bool> {
             unreachable!("delete_registration is not used by this fixture")
         }
     }
@@ -1059,9 +941,13 @@ async fn session_turn_ingress_enforces_workspace_preset_sandbox_and_revocation_o
     let other_dir = tmp.path().join("other");
     std::fs::create_dir(&allowed_dir).unwrap();
     std::fs::create_dir(&other_dir).unwrap();
-    let allowed_canon = rsi_workspace_protocol::canonical_native_path(allowed_dir.canonicalize().unwrap());
-    let other_canon = rsi_workspace_protocol::canonical_native_path(other_dir.canonicalize().unwrap());
+    let allowed_canon =
+        rsi_workspace_protocol::canonical_native_path(allowed_dir.canonicalize().unwrap());
+    let other_canon =
+        rsi_workspace_protocol::canonical_native_path(other_dir.canonicalize().unwrap());
     let allowed_ws = WorkspaceRecord {
+        extra_paths: Vec::new(),
+        environment_revision: 1,
         name: None,
         created_at_ms: None,
         renamed_at_ms: None,
@@ -1073,6 +959,8 @@ async fn session_turn_ingress_enforces_workspace_preset_sandbox_and_revocation_o
         .unwrap(),
     };
     let other_ws = WorkspaceRecord {
+        extra_paths: Vec::new(),
+        environment_revision: 1,
         name: None,
         created_at_ms: None,
         renamed_at_ms: None,
@@ -1135,13 +1023,21 @@ async fn session_turn_ingress_enforces_workspace_preset_sandbox_and_revocation_o
         .submit_ingress_turn(
             origin.clone(),
             &policy,
-            make_sub(allowed_canon.to_str().unwrap(), "sess-ok", "msg-1", Some("default")),
+            make_sub(
+                allowed_canon.to_str().unwrap(),
+                "sess-ok",
+                "msg-1",
+                Some("default"),
+            ),
         )
         .await
         .unwrap();
     assert_eq!(receipt.session_id.as_str(), "sess-ok");
     assert_eq!(turns.submitted.lock().await.len(), 1);
-    assert_eq!(turns.submitted.lock().await[0].message.options.sandbox, None);
+    assert_eq!(
+        turns.submitted.lock().await[0].message.options.sandbox,
+        None
+    );
 
     // 2. Disallowed workspace is rejected fail-closed.
     assert!(matches!(
@@ -1149,7 +1045,12 @@ async fn session_turn_ingress_enforces_workspace_preset_sandbox_and_revocation_o
             .submit_ingress_turn(
                 origin.clone(),
                 &policy,
-                make_sub(other_canon.to_str().unwrap(), "sess-bad-ws", "msg-2", Some("default")),
+                make_sub(
+                    other_canon.to_str().unwrap(),
+                    "sess-bad-ws",
+                    "msg-2",
+                    Some("default")
+                ),
             )
             .await,
         Err(SessionError::Api(ApiError::Unauthorized))
@@ -1170,7 +1071,12 @@ async fn session_turn_ingress_enforces_workspace_preset_sandbox_and_revocation_o
             .submit_ingress_turn(
                 origin.clone(),
                 &policy,
-                make_sub(allowed_canon.to_str().unwrap(), "sess-in-other", "msg-3", Some("default")),
+                make_sub(
+                    allowed_canon.to_str().unwrap(),
+                    "sess-in-other",
+                    "msg-3",
+                    Some("default")
+                ),
             )
             .await,
         Err(SessionError::Api(ApiError::Unauthorized))
@@ -1182,7 +1088,12 @@ async fn session_turn_ingress_enforces_workspace_preset_sandbox_and_revocation_o
             .submit_ingress_turn(
                 origin.clone(),
                 &policy,
-                make_sub(allowed_canon.to_str().unwrap(), "sess-preset", "msg-4", Some("other")),
+                make_sub(
+                    allowed_canon.to_str().unwrap(),
+                    "sess-preset",
+                    "msg-4",
+                    Some("other")
+                ),
             )
             .await,
         Err(SessionError::Api(ApiError::Unauthorized))
@@ -1198,7 +1109,12 @@ async fn session_turn_ingress_enforces_workspace_preset_sandbox_and_revocation_o
             .submit_ingress_turn(
                 origin.clone(),
                 &ro_policy,
-                make_sub(allowed_canon.to_str().unwrap(), "sess-ro", "msg-5", Some("default")),
+                make_sub(
+                    allowed_canon.to_str().unwrap(),
+                    "sess-ro",
+                    "msg-5",
+                    Some("default")
+                ),
             )
             .await,
         Err(SessionError::Api(ApiError::Unauthorized))
@@ -1210,7 +1126,12 @@ async fn session_turn_ingress_enforces_workspace_preset_sandbox_and_revocation_o
             .submit_ingress_turn(
                 CallOrigin::Local,
                 &policy,
-                make_sub(allowed_canon.to_str().unwrap(), "sess-local", "msg-6", Some("default")),
+                make_sub(
+                    allowed_canon.to_str().unwrap(),
+                    "sess-local",
+                    "msg-6",
+                    Some("default")
+                ),
             )
             .await,
         Err(SessionError::Api(ApiError::Unauthorized))
@@ -1221,7 +1142,12 @@ async fn session_turn_ingress_enforces_workspace_preset_sandbox_and_revocation_o
             .submit_ingress_turn(
                 origin.clone(),
                 &policy,
-                make_sub(allowed_canon.to_str().unwrap(), "sess-revoked", "msg-7", Some("default")),
+                make_sub(
+                    allowed_canon.to_str().unwrap(),
+                    "sess-revoked",
+                    "msg-7",
+                    Some("default")
+                ),
             )
             .await,
         Err(SessionError::Api(ApiError::Unauthorized))
@@ -1243,11 +1169,108 @@ async fn session_turn_ingress_enforces_workspace_preset_sandbox_and_revocation_o
             .submit_ingress_turn(
                 fresh_origin,
                 &policy,
-                make_sub(allowed_canon.to_str().unwrap(), "sess-danger", "msg-8", Some("default")),
+                make_sub(
+                    allowed_canon.to_str().unwrap(),
+                    "sess-danger",
+                    "msg-8",
+                    Some("default")
+                ),
             )
             .await,
         Err(SessionError::Api(ApiError::Unauthorized))
     ));
     assert!(danger_turns.submitted.lock().await.is_empty());
     danger_service.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn turn_roots_follow_the_initial_registration_only_on_next_turn_and_exact_ssh_host() {
+    use rsi_agent_turn_protocol::{TurnClaimIssuer, WorkspaceEnvironment};
+    let remote = |name: &str| ExecutionLocation::Ssh {
+        target: rsi_execution::ExecutionTargetId::parse(name.repeat(32)).unwrap(),
+    };
+    let location = remote("a");
+    let coordinates =
+        rsi_execution::ExecutionCoordinates::new(location.clone(), "/work/main").unwrap();
+    let registry = Arc::new(RemoteWorkspace(coordinates.clone(), Default::default()));
+    let service = LocalSessionService::new(
+        rsi_meta::Execution::native(tokio::runtime::Handle::current()),
+        Arc::new(UnavailableCommands),
+        Arc::new(UnavailableProjections),
+        Arc::new(UnavailableTurns::default()),
+        Arc::new(MemoryStore::new()),
+        rsi_agent_context::ContextBudget::default(),
+        Arc::new(AvailableComposition),
+        registry.clone(),
+        Arc::new(TextSettings),
+        Arc::new(UnavailableLanguage),
+        Arc::new(UnavailableImage),
+        Arc::new(UnavailableMedia),
+        Arc::new(NoApprovalControl),
+    );
+    let header = Arc::new(
+        SessionHeader::new(
+            SessionId::new("turn-roots").unwrap(),
+            1,
+            coordinates,
+            AgentPresetId::new("image-preset").unwrap(),
+            test_settings(),
+        )
+        .unwrap(),
+    );
+    let extra = tempfile::tempdir().unwrap();
+    // The absolute path also exists on this machine. Only the selected SSH provider may answer.
+    let path = extra.path().to_str().unwrap().to_owned();
+    let reads = Arc::new(AtomicUsize::new(0));
+    let gate = Arc::new(execution_fixture::Gate::default());
+    let execution = execution_fixture::lease_with_canonical_path(
+        location,
+        gate.clone(),
+        path.clone(),
+        reads.clone(),
+    );
+    let other =
+        execution_fixture::lease(remote("b"), Arc::new(execution_fixture::Gate::default()), 1);
+    let issuer = TurnClaimIssuer::new();
+    let claim = |id| {
+        let claim = issuer.issue(
+            "executor".into(),
+            id,
+            header.session_id().clone(),
+            TurnId::new(format!("turn-{id}")).unwrap(),
+            header.clone(),
+            1,
+            id,
+            id,
+        );
+        issuer
+            .bind_execution(claim, Some(execution.clone()), Some(workspace_id()))
+            .unwrap()
+    };
+    let mut first = claim(1);
+    first.readmit_workspace(&service).await.unwrap();
+    *registry.1.write().unwrap() = vec!["/work/main/already-covered".into(), path.clone()];
+    first.readmit_workspace(&service).await.unwrap();
+    assert!(first.execution().unwrap().workspace_roots().is_empty());
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+    let mut next = claim(2);
+    next.readmit_workspace(&service).await.unwrap();
+    assert_eq!(next.execution().unwrap().workspace_roots(), &[extra.path()]);
+    assert!(execution.workspace_roots().is_empty());
+    assert!(matches!(
+        service.readmit(&workspace_id(), &header, &other).await,
+        Err(TurnError::ExecutionUnavailable)
+    ));
+    gate.revoked.store(true, Ordering::SeqCst);
+    let mut disconnected = claim(3);
+    disconnected.readmit_workspace(&service).await.unwrap();
+    assert!(
+        disconnected
+            .execution()
+            .unwrap()
+            .workspace_roots()
+            .is_empty()
+    );
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    service.stop().await.unwrap();
 }

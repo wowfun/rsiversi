@@ -97,6 +97,35 @@ async fn queue_mutation_rejects_foreign_or_malformed_replies_without_implicit_re
 }
 
 #[tokio::test]
+async fn resume_queue_binds_a_single_control_mutation_to_the_displayed_cut() {
+    let (remote, _, handle) = fixture().await;
+    let request = rsi_agent_session_protocol::QueueResumeRequest {
+        operation_id: QueueOperationId::new("resume").unwrap(),
+        expected_control_seq: 8,
+    };
+    let before = remote.calls.load(Ordering::SeqCst);
+    for (expected, actual) in [(8, 9), (8, 11), (9, 10), (8, 0)] {
+        remote.reply(&envelope(
+            json!({"operation_id":"resume","expected_control_seq":expected,"control_seq":actual}),
+        ));
+        let result = handle.resume_queue(request.clone()).await;
+        if expected == 8 && actual != 0 {
+            assert_eq!(result.unwrap().resumed(), actual == 9);
+        } else {
+            assert!(
+                matches!(result, Err(SessionError::QueueOutcomeUnknown{operation_id}) if operation_id==request.operation_id)
+            );
+        }
+    }
+    assert_eq!(remote.calls.load(Ordering::SeqCst), before + 4);
+    let requests = remote.requests.lock().unwrap();
+    let (operation, value) = requests.last().unwrap();
+    assert_eq!(operation, &Operation::ResumeQueue.spec());
+    assert_eq!(operation.class, rsi_api_protocol::OperationClass::Control);
+    assert_eq!(value["input"], json!(request));
+}
+
+#[tokio::test]
 async fn queue_status_absence_is_read_only_and_success_binds_the_exact_request() {
     let (remote, _, handle) = fixture().await;
     remote.reply(&envelope(Value::Null));

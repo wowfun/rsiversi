@@ -44,9 +44,10 @@ mod recorded_tool;
 mod references;
 mod resources;
 mod schedule_catalog;
+mod team;
 mod terminal;
-mod workflow;
 mod workspace_conversation;
+mod workspace_environment;
 pub use plugin::SessionFactory;
 use references::map_reference_error;
 
@@ -80,7 +81,6 @@ pub struct LocalSessionService {
         SessionHeader,
         rsi_agent_composition_protocol::AgentCompositionPin,
     )>,
-    workflow: Option<Arc<dyn rsi_session_protocol::WorkflowReadinessSource>>,
     resolver: Option<Arc<dyn rsi_execution::ExecutionResolver>>,
     activity: Arc<activity::Managed>,
     terminals: Option<Arc<terminal::Terminals>>,
@@ -207,15 +207,6 @@ impl LocalSessionService {
         }
         Ok(handle)
     }
-    /// Supplies optional product-owned Workflow requirements; absence never blocks standard Sessions.
-    #[must_use]
-    pub fn with_workflow(
-        mut self,
-        source: Option<Arc<dyn rsi_session_protocol::WorkflowReadinessSource>>,
-    ) -> Self {
-        self.workflow = source;
-        self
-    }
     /// Supplies target selection and revocable caller admission for this service generation.
     #[must_use]
     pub fn with_execution(mut self, resolver: Arc<dyn rsi_execution::ExecutionResolver>) -> Self {
@@ -275,7 +266,6 @@ impl LocalSessionService {
             spill: None,
             protection: None,
             frozen: None,
-            workflow: None,
             resolver: None,
             activity: Arc::new(activity::Managed::default()),
             terminals: None,
@@ -369,7 +359,6 @@ impl LocalSessionService {
             protection: self.protection.clone(),
             scope: header.protection().cloned(),
             private_owner: self.frozen.is_some(),
-            workflow: self.workflow.clone(),
             resolver: self.resolver.clone(),
             coordinates: header.coordinates().clone(),
             terminals: self.terminals.clone(),
@@ -505,9 +494,11 @@ impl LocalSessionService {
     ) -> Result<Arc<LocalSessionHandle>> {
         let request = match request {
             drafts::DraftRequest::Restore(header) => {
-                workflow::require_preset(self.workflow.as_deref(), header.agent_preset_id())?;
+                let workspace = self
+                    .navigation()
+                    .and_then(|nav| nav.workspace_of(header.session_id()));
                 return self
-                    .compose_draft(*header, self.composition.clone(), lease, false)
+                    .compose_draft(*header, self.composition.clone(), lease, false, workspace)
                     .await;
             }
             drafts::DraftRequest::Shared(input) => input,
@@ -584,8 +575,13 @@ impl LocalSessionService {
             None => (header, Arc::clone(&self.composition)),
         };
         let register = lease.shared;
+        let workspace = request
+            .workspace
+            .as_ref()
+            .or(lease.enrollment.as_ref())
+            .cloned();
         let handle = self
-            .compose_draft(header, composition, lease, register)
+            .compose_draft(header, composition, lease, register, workspace)
             .await?;
         if let Some(workspace) = request.workspace {
             handle.enroll_workspace(&workspace).await?;
@@ -599,8 +595,9 @@ impl LocalSessionService {
         composition: Arc<dyn AgentComposition>,
         lease: drafts::DraftLease,
         register: bool,
+        workspace: Option<rsi_workspace_protocol::WorkspaceId>,
     ) -> Result<Arc<LocalSessionHandle>> {
-        let draft = AgentSessionDraft::new(header, composition)
+        let mut draft = AgentSessionDraft::new(header, composition)
             .await
             .map_err(|error| {
                 use rsi_agent_composition_protocol::AgentCompositionError as Error;
@@ -612,7 +609,9 @@ impl LocalSessionService {
                     Error::ShuttingDown => SessionError::ShuttingDown,
                     _ => SessionError::Backend(error.to_string()),
                 }
-            })?;
+            })?
+            .with_workspace_environment(workspace);
+        self.initialize_team(&mut draft)?;
         if register {
             self.store
                 .save_blank(draft.header().as_ref().clone(), None)
@@ -632,7 +631,7 @@ impl LocalSessionService {
     ) -> Result<Arc<LocalSessionHandle>> {
         if self.frozen.is_some() {
             return Err(SessionError::Invalid(
-                "frozen workflows cannot create manual fork drafts".into(),
+                "protected Sessions cannot create manual fork drafts".into(),
             ));
         }
         let source_lifetime = self.lifecycles.attach(&fork.source_session_id)?.hard()?;
@@ -641,28 +640,17 @@ impl LocalSessionService {
             return Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized));
         }
         let _admission = self.admit(source.coordinates().location())?;
-        if workspace
-            .as_ref()
-            .is_some_and(|record| record.coordinates != *source.coordinates())
+        if let Some(navigation) = self.navigation() {
+            lease.enrollment = navigation.workspace_of(&fork.source_session_id);
+        }
+        if let Some(record) = workspace
+            && (record.coordinates.location() != source.coordinates().location()
+                || record.coordinates != *source.coordinates()
+                    && lease.enrollment.as_ref() != Some(&record.id))
         {
             return Err(SessionError::Invalid(
                 "fork workspace must match its source".into(),
             ));
-        }
-        if let Some(navigation) = self.navigation() {
-            let registration = match workspace {
-                Some(record) => Some(record),
-                None => self
-                    .workspace
-                    .find(&rsi_workspace_protocol::WorkspaceKey::from_coordinates(
-                        source.coordinates(),
-                    ))
-                    .await
-                    .map_err(|error| map_workspace_error(&error))?,
-            };
-            lease.enrollment = registration
-                .map(|record| record.id)
-                .filter(|id| navigation.workspace_contains(id, &fork.source_session_id));
         }
         match self.store.session_summary(&session_id).await {
             Ok(_) => {
@@ -677,7 +665,6 @@ impl LocalSessionService {
             Some(preset) => preset,
             None => published_preset(self.store.as_ref(), &source).await?.1,
         };
-        workflow::require_preset(self.workflow.as_deref(), &preset)?;
         let caller_revoked = self.origin.revoked_token().cloned().unwrap_or_default();
         let prepared = self
             .turns
@@ -695,7 +682,8 @@ impl LocalSessionService {
         let mut prepared = prepared.map_err(map_turn_error)?;
         let _admission = self.admit(prepared.header().coordinates().location())?;
         prepared.retain_source(Arc::new(source_lifetime));
-        let draft = AgentSessionDraft::from_prepared(prepared, Arc::clone(&self.composition));
+        let mut draft = AgentSessionDraft::from_prepared(prepared, Arc::clone(&self.composition));
+        self.initialize_team(&mut draft)?;
         self.handle_from_state(HandleState::Fresh(Box::new(draft)), Some(lease))
     }
 }
@@ -1197,7 +1185,6 @@ struct LocalSessionHandle {
     protection: Option<Arc<dyn rsi_session_protocol::SessionProtection>>,
     scope: Option<rsi_agent_session_protocol::SessionProtectionScope>,
     private_owner: bool,
-    workflow: Option<Arc<dyn rsi_session_protocol::WorkflowReadinessSource>>,
     resolver: Option<Arc<dyn rsi_execution::ExecutionResolver>>,
     coordinates: rsi_workspace_protocol::ExecutionCoordinates,
     terminals: Option<Arc<terminal::Terminals>>,
@@ -1316,15 +1303,7 @@ impl LocalSessionHandle {
         &self.session_id
     }
 
-    async fn resume_for_input(&self, header: &SessionHeader) -> Result<SubmitSession> {
-        if !self
-            .workflow
-            .as_deref()
-            .is_some_and(rsi_session_protocol::WorkflowReadinessSource::available)
-        {
-            let (_, preset) = published_preset(self.store.as_ref(), header).await?;
-            workflow::require_preset(self.workflow.as_deref(), &preset)?;
-        }
+    async fn resume_for_input(&self) -> Result<SubmitSession> {
         let prepared = self
             .turns
             .prepare_resume(self.session_id())
@@ -1344,10 +1323,7 @@ impl LocalSessionHandle {
         rsi_session_protocol::SessionLifecycleActivity,
         Option<drafts::Activity>,
     )> {
-        Ok((
-            self.lifecycle.read()?,
-            self.begin_draft_activity()?,
-        ))
+        Ok((self.lifecycle.read()?, self.begin_draft_activity()?))
     }
     fn begin_activity(
         &self,
@@ -2122,7 +2098,6 @@ impl SessionHandle for LocalSessionHandle {
         self.require_host_owner()?;
         let _admission = self.admit_mutation()?;
         let _activity = self.begin_activity()?;
-        workflow::require_preset(self.workflow.as_deref(), &request.preset_id)?;
         self.commands
             .select_unstarted_preset(self.session_id(), request.preset_id, request.control_seq)
             .await
@@ -2466,12 +2441,6 @@ impl SessionHandle for LocalSessionHandle {
             ));
         }
         if delivery != rsi_agent_session_protocol::MessageDelivery::NextStep {
-            {
-                let state = self.state.lock().await;
-                if let HandleState::Attached(header) = &*state {
-                    workflow::require_preset(self.workflow.as_deref(), header.agent_preset_id())?;
-                }
-            }
             let selected = if let Some(model) = &request.model {
                 rsi_agent_session_protocol::ModelSelection {
                     model: model.clone(),
@@ -2486,7 +2455,7 @@ impl SessionHandle for LocalSessionHandle {
         if let HandleState::Attached(header) = &*state {
             let header = Arc::clone(header);
             drop(state);
-            let session = self.resume_for_input(&header).await?;
+            let session = self.resume_for_input().await?;
             // These publication guards are GC roots until the awaited admission returns.
             let (message, execution, _publications) =
                 self.prepare_message(request, &header).await?;
@@ -2516,7 +2485,7 @@ impl SessionHandle for LocalSessionHandle {
         }
         let session = match &*state {
             HandleState::Fresh(draft) => SubmitSession::Fresh(draft.freeze()),
-            HandleState::Attached(header) => self.resume_for_input(header).await?,
+            HandleState::Attached(_) => self.resume_for_input().await?,
             HandleState::Expired => return Err(SessionError::NotFound("draft lease".into())),
         };
         let result = self
@@ -2553,6 +2522,19 @@ impl SessionHandle for LocalSessionHandle {
         let _activity = self.begin_read()?;
         self.turns
             .message_status(self.session_id(), message_id)
+            .await
+            .map_err(map_turn_error)
+    }
+
+    async fn resume_queue(
+        &self,
+        request: rsi_agent_session_protocol::QueueResumeRequest,
+    ) -> Result<rsi_agent_session_protocol::QueueResumeReceipt> {
+        let _admission = self.admit_mutation()?;
+        let _activity = self.begin_activity()?;
+        self.reconcile_fresh_read().await?;
+        self.turns
+            .resume_queue(self.session_id(), request)
             .await
             .map_err(map_turn_error)
     }
@@ -2634,10 +2616,9 @@ impl SessionHandle for LocalSessionHandle {
             .describe(&request.model)
             .map_err(|error| map_ai_error(&error))?;
         let mut state = self.state.lock().await;
-        if let HandleState::Attached(header) = &*state {
-            let header = Arc::clone(header);
+        if matches!(&*state, HandleState::Attached(_)) {
             drop(state);
-            let session = self.resume_for_input(&header).await?;
+            let session = self.resume_for_input().await?;
             return self
                 .turns
                 .submit_image(SubmitImage {
@@ -3085,13 +3066,16 @@ impl SessionHandle for LocalSessionHandle {
         .await
     }
 
-    async fn team_task(&self, task: rsi_session_protocol::TeamTaskRead) -> Result<Option<String>> {
+    async fn team_tasks(
+        &self,
+        tasks: rsi_session_protocol::TeamTaskBatch,
+    ) -> Result<Vec<Option<String>>> {
         self.read_until_retired(async {
             let _admission = self.admit()?;
             if !matches!(&*self.reconciled_state().await?,
                 HandleState::Attached(header) if header.fork_origin().is_none()
             ) {
-                return Ok(None);
+                return Ok(vec![None; tasks.keys().len()]);
             }
             let Some((_, view)) = self
                 .turns
@@ -3099,37 +3083,19 @@ impl SessionHandle for LocalSessionHandle {
                 .await
                 .map_err(map_turn_error)?
             else {
-                return Ok(None);
+                return Ok(vec![None; tasks.keys().len()]);
             };
-            rsi_agent_team::task_description(&view, task.id.get(), task.revision.get())
-                .map(|text| text.map(str::to_owned))
-                .map_err(|e| SessionError::Backend(e.to_string()))
+            let keys = tasks
+                .keys()
+                .iter()
+                .map(|key| (key.id.get(), key.revision.get()));
+            let rows = rsi_agent_team::task_descriptions(&view, keys)
+                .map_err(|e| SessionError::Backend(e.to_string()))?;
+            Ok(team::page(rows))
         })
         .await
     }
 
-    async fn workflow_readiness(&self) -> Result<rsi_session_protocol::WorkflowReadiness> {
-        self.read_workflow_readiness().await
-    }
-    async fn list_workflows(
-        &self,
-        request: rsi_session_protocol::WorkflowList,
-    ) -> Result<rsi_session_protocol::WorkflowPage> {
-        self.workflow_list(request).await
-    }
-    async fn read_workflow(
-        &self,
-        request: rsi_session_protocol::WorkflowRead,
-    ) -> Result<rsi_session_protocol::WorkflowDetail> {
-        self.workflow_detail(request).await
-    }
-    async fn cancel_workflow(
-        &self,
-        run: &rsi_agent_session_protocol::ProgramRunId,
-    ) -> Result<rsi_agent_turn_protocol::ProgramCancelReceipt> {
-        self.require_host_owner()?;
-        self.draft_commands.cancel_workflow(self, run.clone()).await
-    }
     async fn agent_subtree(&self) -> Result<rsi_agent_store_protocol::StoreAgentSubtreeSnapshot> {
         let _admission = self.admit()?;
         let _activity = self.begin_read()?;
@@ -3344,9 +3310,9 @@ fn map_workspace_error(error: &rsi_workspace_protocol::WorkspaceError) -> Sessio
     use rsi_workspace_protocol::WorkspaceError;
     match error {
         WorkspaceError::Api(error) => SessionError::Api(error.clone()),
-        WorkspaceError::InvalidInput(_)
-        | WorkspaceError::Unknown(_)
-        | WorkspaceError::NameConflict => SessionError::Invalid(error.to_string()),
+        WorkspaceError::InvalidInput(_) | WorkspaceError::Unknown(_) => {
+            SessionError::Invalid(error.to_string())
+        }
         WorkspaceError::Capacity => SessionError::Capacity,
         WorkspaceError::ShuttingDown => SessionError::ShuttingDown,
         WorkspaceError::Storage(_) | WorkspaceError::Corrupt(_) => {

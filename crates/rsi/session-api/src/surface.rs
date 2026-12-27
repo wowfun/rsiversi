@@ -39,7 +39,7 @@ fn operation(source: SurfaceSource) -> Operation {
         SurfaceSource::Interactions => Operation::Interactions,
         SurfaceSource::Projections => Operation::Projections,
         SurfaceSource::Goal => Operation::GoalObserve,
-        SurfaceSource::BackgroundJobs => Operation::SurfaceObserve,
+        SurfaceSource::BackgroundJobs => Operation::JobsObserve,
     }
 }
 
@@ -336,11 +336,7 @@ pub(super) async fn open(
                         )?)
                     }
                     SurfaceSource::BackgroundJobs => {
-                        let rows: Vec<rsi_session_protocol::JobRosterRow> = body(&frame)?;
-                        if rows.len() > rsi_session_protocol::MAXIMUM_BACKGROUND_JOBS || rows.iter().any(|r| r.validate().is_err()) {
-                            Err(client::malformed(operation))?;
-                        }
-                        SurfaceUpdate::BackgroundJobs(rows)
+                        SurfaceUpdate::BackgroundJobs(client_stream::job_roster(operation, body(&frame)?)?)
                     }
                     SurfaceSource::Goal => {
                         let value: rsi_goal::GoalLiveState = body(&frame)?;

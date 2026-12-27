@@ -29,11 +29,7 @@ pub(crate) fn operations() -> Vec<OperationSpec> {
             | Operation::DeleteScheduledTask
             | Operation::RunScheduledTask
             | Operation::ReadSummary
-            | Operation::TeamTask
-            | Operation::WorkflowReadiness
-            | Operation::ListWorkflows
-            | Operation::ReadWorkflow
-            | Operation::CancelWorkflow => false,
+            | Operation::TeamTasks => false,
             Operation::Export
             | Operation::Terminal
             | Operation::TerminalShells
@@ -61,6 +57,7 @@ pub(crate) fn operations() -> Vec<OperationSpec> {
             | Operation::PresetView
             | Operation::SelectPublishedPreset
             | Operation::Image
+            | Operation::ResumeQueue
             | Operation::MutateQueue
             | Operation::QueueMutationStatus
             | Operation::MessageStatus
@@ -85,8 +82,9 @@ pub(crate) fn operations() -> Vec<OperationSpec> {
             | Operation::GoalObserve
             | Operation::Jobs
             | Operation::IsHostOwner
+            | Operation::JobsObserve
             | Operation::ObserveBackgroundOutput
-            | Operation::StopBackgroundJob
+            | Operation::JobKill
             | Operation::PeekJob
             | Operation::AgentSubtree
             | Operation::Inspect

@@ -172,6 +172,33 @@ pub(super) async fn terminal_output(
     })
 }
 
+pub(super) fn job_roster(
+    operation: Operation,
+    rows: Vec<rsi_session_protocol::JobRosterRow>,
+) -> rsi_session_protocol::Result<Vec<rsi_session_protocol::JobRosterRow>> {
+    if rows.len() > rsi_session_protocol::MAXIMUM_BACKGROUND_JOBS
+        || rows.iter().any(|r| r.validate().is_err())
+    {
+        return Err(client::malformed(operation));
+    }
+    Ok(rows)
+}
+
+pub(super) async fn jobs(
+    handle: &Handle,
+) -> rsi_session_protocol::Result<rsi_session_protocol::BackgroundJobsStream> {
+    let operation = Operation::JobsObserve;
+    let (session, mut source) = open(handle, operation, ()).await?;
+    Ok(Box::pin(async_stream::try_stream! {
+        while let Some(message) = source.next().await {
+            let message = message.map_err(|error| stream_error(operation, error))?;
+            let rows = job_roster(operation, decode(&session.target, operation, &message)?)?;
+            drop(message);
+            yield rows;
+        }
+    }))
+}
+
 pub(super) async fn background_output(
     handle: &Handle,
     job: &rsi_session_protocol::BackgroundJobId,

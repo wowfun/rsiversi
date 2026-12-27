@@ -16,6 +16,7 @@ fn launch(size: Size) -> TerminalLaunch {
                 arguments: vec![],
                 cwd: workspace.clone(),
                 stamp: EnforcementStamp {
+                    extra_workspaces: vec![],
                     requested: SandboxMode::DangerFullAccess,
                     backend: SandboxBackend::Unconfined,
                     filesystem: SandboxFileSystem::Unconfined,

@@ -88,10 +88,6 @@ impl PluginFactory for SessionFactory {
                 context.lookup_local::<rsi_session_protocol::SessionProtectionContract>()
             })
         }))
-        .with_workflow(
-            plan.context()
-                .lookup_local::<rsi_session_protocol::WorkflowReadinessContract>(),
-        )
         .with_execution(plan.local::<rsi_execution::ExecutionResolverContract>()?)
         .with_terminals(
             plan.local::<rsi_pty_protocol::PtyProviderContract>()?,
@@ -147,6 +143,11 @@ impl PluginFactory for SessionFactory {
         let reads = plan
             .context()
             .provide_local::<SessionReadContract>(service.clone())?;
+        let environment = plan
+            .context()
+            .provide_local::<rsi_agent_turn_protocol::WorkspaceEnvironmentContract>(
+                service.clone(),
+            )?;
         let drafts = plan
             .context()
             .provide_local::<rsi_session_protocol::SessionDraftControlContract>(service)?;
@@ -159,6 +160,7 @@ impl PluginFactory for SessionFactory {
                     drop(turn_ingress);
                     drop(reads);
                     drop(drafts);
+                    drop(environment);
                     Ok(())
                 })
             }),

@@ -311,8 +311,8 @@ impl LocalSessionService {
             .cloned()
             .map(|id| (id, false))
             .collect();
-        for row in residents.entries {
-            selected.insert(row.session, row.running);
+        for row in &residents.entries {
+            selected.insert(row.session.clone(), row.running);
         }
         let visibility = self.visibility()?;
         let mut leases = Vec::new();
@@ -339,10 +339,12 @@ impl LocalSessionService {
                 session,
                 fact_seq,
                 status,
+                running_subagents: 0,
                 requests: Vec::new(),
                 truncated: false,
             });
         }
+        count_running_subagents(&mut entries, &residents.entries);
         self.activity_requests(&mut entries).await?;
         self.finish_activity(&leases)?;
         Ok(SessionActivityPage {
@@ -352,9 +354,52 @@ impl LocalSessionService {
     }
 }
 
+// The activity cut is in Session order. Charge only a visible, running child
+// to a visible root, without another Store lookup or a second identity map.
+fn count_running_subagents(
+    entries: &mut [SessionActivity],
+    residents: &[rsi_agent_turn_protocol::ResidentActivity],
+) {
+    for child in residents {
+        if let Some(root) = &child.root
+            && child.running
+            && let Ok(index) = entries.binary_search_by(|entry| entry.session.cmp(&child.session))
+            && entries[index].status == ActivityStatus::Running
+            && let Ok(parent) = entries.binary_search_by(|entry| entry.session.cmp(root))
+        {
+            entries[parent].running_subagents += 1;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn counts_only_running_subagents_in_the_authorized_cut() {
+        use rsi_agent_turn_protocol::ResidentActivity;
+        let id = |name: &str| SessionId::new(name).unwrap();
+        let mut entries = ["busy", "idle", "root", "unknown"].map(|name| SessionActivity {
+            session: id(name),
+            status: match name {
+                "busy" => ActivityStatus::Running,
+                "unknown" => ActivityStatus::Unknown,
+                _ => ActivityStatus::Idle,
+            },
+            fact_seq: 2,
+            running_subagents: 0,
+            requests: Vec::new(),
+            truncated: false,
+        });
+        let children = ["busy", "idle", "hidden", "unknown"].map(|name| ResidentActivity {
+            session: id(name),
+            root: Some(id("root")),
+            running: true,
+        });
+        count_running_subagents(&mut entries, &children);
+        assert_eq!(entries.map(|row| row.running_subagents), [0, 0, 1, 0]);
+    }
+
     #[test]
     fn managed_identities_are_bounded_and_opening_refreshes_recency_without_pinning() {
         let owner = Managed::default();
