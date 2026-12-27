@@ -21,10 +21,11 @@ Child lifecycle observation drains the currently ready subscription batch before
 publishing one aggregate snapshot. It rearms each child once after publication and
 yields between batches, with stop and membership changes taking precedence.
 Each publication samples each active child once; immutable target metadata is
-shared for the resolved target's lifetime. Resolved targets and active leaves
-share immutable evaluated configuration; observation and compensation clones
-do not copy the JSON payload. Group binding deltas are a binding-pass cache;
-only effective bindings and stable positions survive that pass.
+shared for the resolved target's lifetime. The ordered tree, enabled leaves,
+resolved targets and active leaves share immutable entries. A replacement changes
+only the compiled copy of that entry and leaves the frozen source intact.
+Compilation checks literal configuration before encoding it for source identity.
+Group binding deltas are a binding-pass cache. Only effective bindings and stable positions survive that pass.
 Compensation reconstructs surviving leaves from their retained effective bindings,
 including leaves from a failed replacement whose markers the accepted resolver
 does not know. Shutdown releases controller locks before destroying retained
@@ -154,7 +155,7 @@ include scripts or configuration values.
 The final tree admits `maximum_config_bytes` of encoded configuration. During
 ordered compilation, retained leaf and staged patch configurations together
 admit at most twice that budget. Replacing a configuration returns its previous
-charge. The final limit uses the accumulated size of the current leaf
+charge from its measured size. The final limit uses the accumulated size of the current leaf
 configurations, including disabled leaves. A single expression result may be materialized before admission, bounded
 by the per-value and Rhai limits; byte measurement streams into a bounded counter.
 Patches may shrink an intermediate tree above the final budget within this working

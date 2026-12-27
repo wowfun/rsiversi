@@ -36,8 +36,8 @@ impl ProfileCandidate {
             match node {
                 TreeNode::Plugin(plugin) => {
                     digest.update([0, u8::from(plugin.enabled)]);
-                    field(&mut digest, plugin.plugin.as_str());
-                    json_field(&mut digest, &plugin.config)?;
+                    field(&mut digest, plugin.entry.plugin().as_str());
+                    json_field(&mut digest, plugin.entry.config())?;
                 }
                 TreeNode::Group(group) => {
                     digest.update([1, u8::from(group.enabled)]);

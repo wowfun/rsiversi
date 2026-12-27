@@ -188,6 +188,88 @@ fn environment_admission_counts_the_outer_map_and_checks_nested_numbers() {
 }
 
 #[test]
+fn compiled_entries_share_the_source_until_a_patch_replaces_its_value() {
+    let source = ProfileEntry::new("leaf", "fixture", json!({"payload": "x".repeat(4096)}));
+    let program = ProfileProgram::from_profile(Profile::new([source.clone()]));
+    let compiler = ProfileCompiler::new(
+        ProfileEnvironment::without_paths("test", BTreeMap::new()).unwrap(),
+        ProfileLimits::default(),
+    );
+    let original = compiler.compile(&program).unwrap();
+    assert!(std::ptr::eq(original.leaves()[0].config(), source.config()));
+    let patched = compiler
+        .compile(&program.clone().with_launch_patches(vec![
+            ProfilePatch::ReplaceConfig {
+                target: "leaf".into(),
+                config: json!({"now": 1}),
+            },
+            ProfilePatch::ReplaceConfig {
+                target: "leaf".into(),
+                config: json!({"now": 2}),
+            },
+        ]))
+        .unwrap();
+    assert_eq!(patched.leaves()[0].config(), &json!({"now": 2}));
+    assert!(std::ptr::eq(
+        patched.leaves()[0].config(),
+        patched.clone().leaves()[0].config()
+    ));
+    assert_eq!(compiler.compile(&program).unwrap(), original);
+    assert_eq!(source.config()["payload"].as_str().unwrap().len(), 4096);
+}
+
+#[test]
+fn the_compiler_rejects_deep_literals_before_encoding_the_source() {
+    let mut literal = Value::Null;
+    for _ in 0..4_096 {
+        literal = Value::Array(vec![literal]);
+    }
+    let compiler = ProfileCompiler::new(
+        ProfileEnvironment::without_paths("test", BTreeMap::new()).unwrap(),
+        ProfileLimits::default(),
+    );
+    let entry = ProfileEntry::new("leaf", "fixture", literal);
+    let profile = Profile::new([entry.clone()]);
+    let linked = ProfileFragment::new("linked", [entry]);
+    for program in [
+        ProfileProgram::from_profile(profile),
+        ProfileProgram::from_profile(Profile::default()).with_linked_fragments(vec![linked]),
+    ] {
+        assert!(matches!(
+            compiler.compile(&program),
+            Err(ProfileError::InvalidProgram(error)) if error.contains("maximum JSON depth")
+        ));
+    }
+}
+
+#[test]
+fn null_entries_admit_exactly_four_encoded_bytes() {
+    let compile = |maximum_config_bytes| {
+        let program = ProfileProgram::from_profile(Profile::new([ProfileEntry::new(
+            "leaf",
+            "fixture",
+            Value::Null,
+        )]));
+        ProfileCompiler::new(
+            ProfileEnvironment::without_paths("test", BTreeMap::new()).unwrap(),
+            ProfileLimits {
+                maximum_config_bytes,
+                ..ProfileLimits::default()
+            },
+        )
+        .compile(&program)
+    };
+    assert_eq!(compile(4).unwrap().leaves()[0].config(), &Value::Null);
+    assert!(matches!(
+        compile(3),
+        Err(ProfileError::CapacityExceeded {
+            resource: "config bytes",
+            maximum: 3
+        })
+    ));
+}
+
+#[test]
 fn live_configuration_admission_bounds_expansion_and_returns_replaced_charges() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("profile.toml");

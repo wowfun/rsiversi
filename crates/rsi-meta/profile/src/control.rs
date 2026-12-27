@@ -2265,8 +2265,8 @@ fn snapshot_nodes(nodes: &[TreeNode]) -> Vec<SnapshotNode> {
                 children: snapshot_nodes(&group.children),
             },
             TreeNode::Plugin(plugin) => SnapshotNode {
-                id: plugin.id.as_str().to_owned(),
-                plugin: Some(plugin.plugin.clone()),
+                id: plugin.entry.id().as_str().to_owned(),
+                plugin: Some(plugin.entry.plugin().clone()),
                 enabled: plugin.enabled,
                 children: Vec::new(),
             },

@@ -190,13 +190,13 @@ fn changed_aspects(before: &Position<'_>, after: &Position<'_>) -> Vec<NodeChang
             }
         }
         (TreeNode::Plugin(before), TreeNode::Plugin(after)) => {
-            if before.plugin != after.plugin {
+            if before.entry.plugin() != after.entry.plugin() {
                 aspects.insert(A::Plugin);
             }
             if before.enabled != after.enabled {
                 aspects.insert(A::Enabled);
             }
-            if before.config != after.config {
+            if before.entry.config() != after.entry.config() {
                 aspects.insert(A::Configuration);
             }
         }

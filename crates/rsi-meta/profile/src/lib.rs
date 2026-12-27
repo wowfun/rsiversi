@@ -218,7 +218,10 @@ impl ProfileEnvironment {
 
 /// One programmatic desired plugin leaf.
 #[derive(Clone, Debug, PartialEq)]
-pub struct ProfileEntry {
+pub struct ProfileEntry(Arc<Entry>);
+
+#[derive(Debug, PartialEq)]
+struct Entry {
     id: InstanceId,
     plugin: PluginId,
     config: ConfigValue,
@@ -231,26 +234,35 @@ impl ProfileEntry {
         plugin: impl Into<PluginId>,
         config: ConfigValue,
     ) -> Self {
-        Self {
+        Self(Arc::new(Entry {
             id: id.into(),
             plugin: plugin.into(),
             config,
+        }))
+    }
+
+    fn replace_config(&mut self, config: ConfigValue) {
+        if let Some(entry) = Arc::get_mut(&mut self.0) {
+            entry.config = config;
+        } else {
+            // The source still owns this entry. Leave its previous payload there.
+            *self = Self::new(self.id().clone(), self.plugin().clone(), config);
         }
     }
 
     /// Stable application identity.
-    pub const fn id(&self) -> &InstanceId {
-        &self.id
+    pub fn id(&self) -> &InstanceId {
+        &self.0.id
     }
 
     /// Host catalog key.
-    pub const fn plugin(&self) -> &PluginId {
-        &self.plugin
+    pub fn plugin(&self) -> &PluginId {
+        &self.0.plugin
     }
 
     /// Complete literal desired configuration.
-    pub const fn config(&self) -> &ConfigValue {
-        &self.config
+    pub fn config(&self) -> &ConfigValue {
+        &self.0.config
     }
 }
 
@@ -639,27 +651,25 @@ impl IsolationSpec {
 /// One enabled leaf after source execution and pure expression evaluation.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CandidateLeaf {
-    id: InstanceId,
-    plugin: PluginId,
-    config: ConfigValue,
+    entry: ProfileEntry,
     groups: Vec<String>,
     isolations: Vec<IsolationSpec>,
 }
 
 impl CandidateLeaf {
     /// Stable all-tree instance identity.
-    pub const fn id(&self) -> &InstanceId {
-        &self.id
+    pub fn id(&self) -> &InstanceId {
+        self.entry.id()
     }
 
     /// Host catalog key.
-    pub const fn plugin(&self) -> &PluginId {
-        &self.plugin
+    pub fn plugin(&self) -> &PluginId {
+        self.entry.plugin()
     }
 
     /// Complete evaluated desired configuration.
-    pub const fn config(&self) -> &ConfigValue {
-        &self.config
+    pub fn config(&self) -> &ConfigValue {
+        self.entry.config()
     }
 
     /// Ordered enabled ancestor group IDs.
@@ -865,7 +875,6 @@ impl ProfileCompiler {
         }
         for fragment in program.linked.iter() {
             state.enter_layer(|| ProfileLayer::Fragment(fragment.id().to_owned()));
-            hash_fragment(&mut state.digest, fragment);
             state.charge_identifier("fragment", fragment.id())?;
             for entry in fragment.entries() {
                 state.charge_step()?;
@@ -876,6 +885,7 @@ impl ProfileCompiler {
                 state.charge_step()?;
                 state.execute_public_step(step)?;
             }
+            hash_fragment(&mut state.digest, fragment);
         }
         match &program.root {
             #[cfg(not(target_family = "wasm"))]
@@ -891,23 +901,23 @@ impl ProfileCompiler {
                 state.enter_layer(|| ProfileLayer::Memory);
                 hash_marker(&mut state.digest, b"root-memory");
                 for entry in &profile.entries {
-                    hash_entry(&mut state.digest, entry);
                     state.charge_step()?;
                     let node = state.compile_public_entry(entry)?;
                     state.execute_node(node)?;
+                    hash_entry(&mut state.digest, entry);
                 }
                 for step in &profile.steps {
-                    hash_step(&mut state.digest, step);
                     state.charge_step()?;
                     state.execute_public_step(step)?;
+                    hash_step(&mut state.digest, step);
                 }
             }
         }
         for (index, patch) in program.launch_patches.iter().enumerate() {
             state.enter_layer(|| ProfileLayer::LaunchPatch(index));
-            hash_patch(&mut state.digest, patch);
             state.charge_step()?;
             state.execute_public_patch(patch)?;
+            hash_patch(&mut state.digest, patch);
         }
         state.finish()
     }
@@ -1058,26 +1068,17 @@ enum TreeNode {
 }
 
 enum CompiledPatch {
-    Config(ConfigValue),
+    Config { value: ConfigValue, bytes: usize },
     Enabled(bool),
     Isolation(IsolationSpec),
     Append(Vec<TreeNode>),
 }
 
 impl TreeNode {
-    fn from_entry(entry: ProfileEntry) -> Self {
-        Self::Plugin(PluginNode {
-            id: entry.id,
-            plugin: entry.plugin,
-            enabled: true,
-            config: entry.config,
-        })
-    }
-
     fn id(&self) -> &str {
         match self {
             Self::Group(group) => &group.id,
-            Self::Plugin(plugin) => plugin.id.as_str(),
+            Self::Plugin(plugin) => plugin.entry.id().as_str(),
         }
     }
 }
@@ -1092,10 +1093,9 @@ struct GroupNode {
 
 #[derive(Clone, Debug, PartialEq)]
 struct PluginNode {
-    id: InstanceId,
-    plugin: PluginId,
+    entry: ProfileEntry,
     enabled: bool,
-    config: ConfigValue,
+    config_bytes: usize,
 }
 
 struct CompileState<'a> {
@@ -1144,12 +1144,15 @@ fn source_hasher(environment: &ProfileEnvironment) -> Sha256 {
         b"environment-platform",
         environment.platform.as_bytes(),
     );
-    digest_component(
-        &mut digest,
-        b"environment-defines",
-        &serde_json::to_vec(&environment.defines)
-            .expect("JSON-compatible defines always serialize"),
-    );
+    let defines;
+    let bytes = if environment.defines.is_empty() {
+        b"{}".as_slice()
+    } else {
+        defines = serde_json::to_vec(&environment.defines)
+            .expect("JSON-compatible defines always serialize");
+        &defines
+    };
+    digest_component(&mut digest, b"environment-defines", bytes);
     digest
 }
 
@@ -1171,14 +1174,19 @@ fn hash_fragment(digest: &mut Sha256, fragment: &ProfileFragment) {
 
 fn hash_entry(digest: &mut Sha256, entry: &ProfileEntry) {
     hash_marker(digest, b"plugin");
-    digest_component(digest, b"instance-id", entry.id.as_str().as_bytes());
-    digest_component(digest, b"plugin-id", entry.plugin.as_str().as_bytes());
-    digest_component(
-        digest,
-        b"plugin-config",
-        &serde_json::to_vec(&entry.config)
-            .expect("JSON-compatible Profile configs always serialize"),
-    );
+    digest_component(digest, b"instance-id", entry.id().as_str().as_bytes());
+    digest_component(digest, b"plugin-id", entry.plugin().as_str().as_bytes());
+    hash_config(digest, b"plugin-config", entry.config());
+}
+
+fn hash_config(digest: &mut Sha256, tag: &[u8], value: &Value) {
+    if value.is_null() {
+        digest_component(digest, tag, b"null");
+    } else {
+        let bytes =
+            serde_json::to_vec(value).expect("JSON-compatible Profile configs always serialize");
+        digest_component(digest, tag, &bytes);
+    }
 }
 
 fn hash_step(digest: &mut Sha256, step: &ProfileStep) {
@@ -1225,12 +1233,7 @@ fn hash_patch(digest: &mut Sha256, patch: &ProfilePatch) {
         ProfilePatch::ReplaceConfig { target, config } => {
             digest_component(digest, b"patch-kind", b"replace-config");
             digest_component(digest, b"patch-target", target.as_bytes());
-            digest_component(
-                digest,
-                b"patch-config",
-                &serde_json::to_vec(config)
-                    .expect("JSON-compatible Profile configs always serialize"),
-            );
+            hash_config(digest, b"patch-config", config);
         }
         ProfilePatch::SetEnabled { target, enabled } => {
             digest_component(digest, b"patch-kind", b"set-enabled");
@@ -1489,10 +1492,13 @@ impl<'a> CompileState<'a> {
     }
 
     fn compile_public_entry(&self, entry: &ProfileEntry) -> Result<TreeNode> {
-        self.validate_identifier("instance", entry.id.as_str())?;
-        self.validate_identifier("plugin", entry.plugin.as_str())?;
-        self.retain_config(&entry.config)?;
-        Ok(TreeNode::from_entry(entry.clone()))
+        self.validate_identifier("instance", entry.id().as_str())?;
+        self.validate_identifier("plugin", entry.plugin().as_str())?;
+        Ok(TreeNode::Plugin(PluginNode {
+            entry: entry.clone(),
+            enabled: true,
+            config_bytes: self.retain_config(entry.config())?,
+        }))
     }
 
     fn compile_public_node(&self, node: &ProfileNode) -> Result<TreeNode> {
@@ -1591,10 +1597,13 @@ impl<'a> CompileState<'a> {
                         .collect::<Result<Vec<_>>>()?,
                 ),
             ),
-            ProfilePatch::ReplaceConfig { target, config } => {
-                self.retain_config(config)?;
-                (target.as_str(), CompiledPatch::Config(config.clone()))
-            }
+            ProfilePatch::ReplaceConfig { target, config } => (
+                target.as_str(),
+                CompiledPatch::Config {
+                    bytes: self.retain_config(config)?,
+                    value: config.clone(),
+                },
+            ),
             ProfilePatch::SetEnabled { target, enabled } => {
                 (target.as_str(), CompiledPatch::Enabled(*enabled))
             }
@@ -1710,17 +1719,11 @@ impl<'a> CompileState<'a> {
             raw.config_rhai.as_deref(),
             raw.config_json.as_deref(),
         )?;
-        let config = if let Some(config) = config {
-            config
-        } else {
-            self.retain_config(&Value::Null)?;
-            Value::Null
-        };
+        let config = config.unwrap_or(Value::Null);
         Ok(PluginNode {
-            id: raw.id.into(),
-            plugin: raw.plugin.into(),
+            config_bytes: self.retain_config(&config)?,
+            entry: ProfileEntry::new(raw.id, raw.plugin, config),
             enabled,
-            config,
         })
     }
 
@@ -1786,7 +1789,10 @@ impl<'a> CompileState<'a> {
             (Some(_), Some(_)) => unreachable!("mutual exclusion checked above"),
         };
         let operation = if let Some(config) = config {
-            CompiledPatch::Config(config)
+            CompiledPatch::Config {
+                bytes: self.retain_config(&config)?,
+                value: config,
+            }
         } else if let Some(enabled) = enabled {
             CompiledPatch::Enabled(enabled)
         } else if let Some(isolation) = isolation {
@@ -1841,21 +1847,18 @@ impl<'a> CompileState<'a> {
                 .get_mut(target)
                 .expect("registered patch target");
             match &operation {
-                CompiledPatch::Config(_) => origin.config_from = Some(self.current_layer),
+                CompiledPatch::Config { .. } => origin.config_from = Some(self.current_layer),
                 CompiledPatch::Enabled(_) => origin.enabled_from = self.current_layer,
                 CompiledPatch::Isolation(_) | CompiledPatch::Append(_) => {}
             }
         }
         match node {
             TreeNode::Plugin(plugin) => match operation {
-                CompiledPatch::Config(config) => {
-                    let previous = bounded_json_bytes(
-                        &plugin.config,
-                        self.compiler.limits.maximum_config_bytes,
-                    )?;
+                CompiledPatch::Config { value, bytes } => {
                     self.live_config_bytes
-                        .set(self.live_config_bytes.get() - previous);
-                    plugin.config = config;
+                        .set(self.live_config_bytes.get() - plugin.config_bytes);
+                    plugin.entry.replace_config(value);
+                    plugin.config_bytes = bytes;
                 }
                 CompiledPatch::Enabled(enabled) => plugin.enabled = enabled,
                 CompiledPatch::Isolation(_) | CompiledPatch::Append(_) => {
@@ -1865,7 +1868,7 @@ impl<'a> CompileState<'a> {
                 }
             },
             TreeNode::Group(group) => match operation {
-                CompiledPatch::Config(_) => {
+                CompiledPatch::Config { .. } => {
                     return Err(ProfileError::InvalidProgram(format!(
                         "group patch `{target}` cannot replace config"
                     )));
@@ -1930,11 +1933,10 @@ impl<'a> CompileState<'a> {
         } else {
             return Ok(None);
         };
-        self.retain_config(&value)?;
         Ok(Some(value))
     }
 
-    fn retain_config(&self, value: &Value) -> Result<()> {
+    fn retain_config(&self, value: &Value) -> Result<usize> {
         let bytes = bounded_json_bytes(value, self.compiler.limits.maximum_config_bytes)?;
         let maximum = self.compiler.limits.maximum_config_bytes * 2;
         let next = self
@@ -1947,7 +1949,7 @@ impl<'a> CompileState<'a> {
                 maximum,
             })?;
         self.live_config_bytes.set(next);
-        Ok(())
+        Ok(bytes)
     }
 
     fn evaluate_config(&self, id: &str, expression: &str) -> Result<Value> {
@@ -2280,9 +2282,7 @@ fn flatten_nodes<'a>(
             }
             TreeNode::Plugin(plugin) if plugin.enabled => {
                 leaves.push(CandidateLeaf {
-                    id: plugin.id.clone(),
-                    plugin: plugin.plugin.clone(),
-                    config: plugin.config.clone(),
+                    entry: plugin.entry.clone(),
                     groups: ancestors.iter().map(|group| group.id.clone()).collect(),
                     isolations: ancestors
                         .iter()
@@ -2404,6 +2404,9 @@ fn contains_datetime(value: &toml::Value) -> bool {
 }
 
 fn bounded_json_bytes(value: &Value, maximum: usize) -> Result<usize> {
+    if value.is_null() && maximum >= b"null".len() {
+        return Ok(b"null".len());
+    }
     validate_json(value, 1, false)?;
     encoded_size(value, maximum)
 }
