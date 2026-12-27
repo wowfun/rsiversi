@@ -263,20 +263,30 @@ impl AgentMutationLease {
         kernel: &AgentKernel,
         caller: &AgentCallerAuthority,
     ) -> TurnResult<()> {
+        self.validated_state(kernel, caller).map(drop)
+    }
+
+    pub(super) fn validated_state<'a>(
+        &self,
+        kernel: &'a AgentKernel,
+        caller: &AgentCallerAuthority,
+    ) -> TurnResult<std::sync::MutexGuard<'a, KernelState>> {
         kernel.validate_issued_claim(caller.claim())?;
         let state = lock_state(&kernel.inner);
-        if self.session_id != *caller.session_id()
-            || self.turn_id != *caller.turn_id()
-            || !state
-                .sessions
-                .get(&self.session_id)
-                .and_then(|session| session.turns.get(&self.turn_id))
-                .and_then(|turn| turn.claim.as_ref())
-                .is_some_and(|owner| Arc::ptr_eq(&owner.mutations, &self.gate))
-        {
+        if !rsi_counters::observe!(
+            Verification,
+            self.session_id == *caller.session_id()
+                && self.turn_id == *caller.turn_id()
+                && state
+                    .sessions
+                    .get(&self.session_id)
+                    .and_then(|session| session.turns.get(&self.turn_id))
+                    .and_then(|turn| turn.claim.as_ref())
+                    .is_some_and(|owner| Arc::ptr_eq(&owner.mutations, &self.gate))
+        ) {
             return Err(TurnError::StaleClaim);
         }
-        Ok(())
+        Ok(state)
     }
 }
 
@@ -509,7 +519,7 @@ impl AgentKernel {
                 .sessions
                 .get(session_id)
                 .ok_or_else(|| TurnError::SessionNotFound(session_id.to_string()))?;
-            DurabilityWait::new(session, session.live_seq().map_err(turn_kernel_error)?)
+            DurabilityWait::tail(session)?
         };
         let live_seq = wait.through_seq;
         self.wait_for_durable(wait)

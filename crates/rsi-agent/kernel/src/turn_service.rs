@@ -1658,7 +1658,7 @@ impl AgentKernel {
                 .sessions
                 .get(&session_id)
                 .ok_or_else(|| TurnError::SessionNotFound(session_id.to_string()))?;
-            DurabilityWait::new(session, session.live_seq().map_err(turn_kernel_error)?)
+            DurabilityWait::tail(session)?
         };
         self.wait_for_durable(wait)
             .await

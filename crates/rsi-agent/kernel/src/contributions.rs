@@ -132,7 +132,7 @@ impl AgentKernel {
             .submission_admission
             .acquire(claim.session_id())
             .await?;
-        let snapshot = {
+        let (snapshot, wait) = {
             let state = lock_state(&self.inner);
             let turn = self.validate_contribution_claim(&state, claim, origin)?;
             let step_id = turn.current_step.clone().ok_or_else(|| {
@@ -142,16 +142,18 @@ impl AgentKernel {
             let pending_input_range = inputs
                 .next()
                 .map(|first| *first..=*inputs.next_back().unwrap_or(first));
-            StepSnapshot {
+            let wait = DurabilityWait::tail(&state.sessions[claim.session_id()])?;
+            let snapshot = StepSnapshot {
                 _admission: admission,
-                through: state.sessions[claim.session_id()]
-                    .live_seq()
-                    .map_err(turn_kernel_error)?,
+                through: wait.through_seq,
                 step_id,
                 pending_input_range,
-            }
+            };
+            (snapshot, wait)
         };
-        self.flush(claim, snapshot.through).await?;
+        self.wait_for_durable(wait)
+            .await
+            .map_err(turn_kernel_error)?;
         Ok(snapshot)
     }
 
@@ -227,13 +229,7 @@ impl AgentKernel {
             match self.publish(claim, bodies).await? {
                 PublishAttempt::Published(_) => return Ok(()),
                 PublishAttempt::FlushRequired { unpublished } => {
-                    let live = lock_state(&self.inner)
-                        .sessions
-                        .get(claim.session_id())
-                        .ok_or(TurnError::StaleClaim)?
-                        .live_seq()
-                        .map_err(turn_kernel_error)?;
-                    self.flush(claim, live).await?;
+                    self.flush_claim_tail(claim).await?;
                     bodies = unpublished;
                 }
             }

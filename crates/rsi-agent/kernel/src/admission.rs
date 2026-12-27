@@ -95,16 +95,7 @@ impl AgentKernel {
         }
 
         let parent_session_id = claim.header().completion_parent().cloned();
-        let live_seq = {
-            let state = lock_state(&self.inner);
-            state
-                .sessions
-                .get(claim.session_id())
-                .ok_or(TurnError::StaleClaim)?
-                .live_seq()
-                .map_err(turn_kernel_error)?
-        };
-        self.flush(claim, live_seq).await?;
+        let live_seq = self.flush_claim_tail(claim).await?;
         let read_reply =
             parent_session_id.is_some() && matches!(proposed_outcome, TurnOutcome::Completed) && {
                 let state = lock_state(&self.inner);
@@ -125,14 +116,7 @@ impl AgentKernel {
             .await?;
         // External cancellation remains admissible during reply I/O even though
         // the claim cannot publish more Conversation output. Fence that new tail.
-        let live_seq = {
-            let state = lock_state(&self.inner);
-            self.validate_claim(&state, claim)?;
-            state.sessions[claim.session_id()]
-                .live_seq()
-                .map_err(turn_kernel_error)?
-        };
-        self.flush(claim, live_seq).await?;
+        let live_seq = self.flush_claim_tail(claim).await?;
         let (expected_fact_seq, original) = {
             let state = lock_state(&self.inner);
             let turn = self.validate_claim(&state, claim)?;

@@ -478,17 +478,11 @@ impl AgentKernel {
     pub(super) async fn flush_resident_admitted(&self, id: &SessionId) -> TurnResult<()> {
         let wait = {
             let state = lock_state(&self.inner);
-            if let Some(session) = state.sessions.get(id) {
-                if let Some(error) = &session.permanent_flush_error {
-                    return Err(TurnError::Flush(error.clone()));
-                }
-                Some(DurabilityWait::new(
-                    session,
-                    session.live_seq().map_err(turn_kernel_error)?,
-                ))
-            } else {
-                None
-            }
+            state
+                .sessions
+                .get(id)
+                .map(DurabilityWait::tail)
+                .transpose()?
         };
         if let Some(wait) = wait {
             self.wait_for_durable(wait)
@@ -677,6 +671,9 @@ impl AgentKernel {
             state
                 .sessions
                 .iter()
+                .filter(|(_, session)| {
+                    !session.pending.is_empty() || session.permanent_flush_error.is_some()
+                })
                 .map(|(session_id, session)| {
                     session.live_seq().map(|seq| {
                         (
@@ -689,6 +686,9 @@ impl AgentKernel {
                 })
                 .collect::<Result<Vec<_>>>()?
         };
+        if targets.is_empty() {
+            return Ok(());
+        }
         self.inner.flush_requested.notify_one();
         let mut failures = Vec::new();
         for (session_id, status, through_seq, permanent_error) in targets {
@@ -696,7 +696,9 @@ impl AgentKernel {
                 failures.push(format!("{}: {error}", session_id.as_str()));
                 continue;
             }
-            if let Err(error) = self.wait_on_flush_status(status, through_seq).await {
+            if let Err(error) =
+                wait_on_flush_status(status, through_seq, &self.inner.stop_worker).await
+            {
                 failures.push(format!("{}: {error}", session_id.as_str()));
             }
         }
@@ -711,21 +713,11 @@ impl AgentKernel {
     }
 
     pub(super) async fn wait_for_durable(&self, wait: DurabilityWait) -> Result<u64> {
+        let Some(status) = wait.status else {
+            return Ok(wait.through_seq);
+        };
         self.inner.flush_requested.notify_one();
-        wait.wait(&self.inner.stop_worker).await
-    }
-
-    pub(super) async fn wait_on_flush_status(
-        &self,
-        status: watch::Receiver<FlushStatus>,
-        through_seq: u64,
-    ) -> Result<u64> {
-        DurabilityWait {
-            status,
-            through_seq,
-        }
-        .wait(&self.inner.stop_worker)
-        .await
+        wait_on_flush_status(status, wait.through_seq, &self.inner.stop_worker).await
     }
 
     /// Retries one atomic Agent commit after draining only resident, Fact-less
@@ -1571,30 +1563,34 @@ impl AgentKernel {
     }
 }
 
-impl DurabilityWait {
-    pub(super) async fn wait(mut self, stopping: &CancellationToken) -> Result<u64> {
-        let deadline = Instant::now() + DURABILITY_WAIT_TIMEOUT;
-        loop {
-            let current = self.status.borrow().clone();
-            if current.durable_seq >= self.through_seq {
+pub(super) async fn wait_on_flush_status(
+    mut status: watch::Receiver<FlushStatus>,
+    through_seq: u64,
+    stopping: &CancellationToken,
+) -> Result<u64> {
+    let deadline = Instant::now() + DURABILITY_WAIT_TIMEOUT;
+    loop {
+        {
+            let current = status.borrow_and_update();
+            if current.durable_seq >= through_seq {
                 return Ok(current.durable_seq);
             }
-            if let Some(error) = current.permanent_error {
-                return Err(KernelError::Flush(error));
+            if let Some(error) = &current.permanent_error {
+                return Err(KernelError::Flush(error.clone()));
             }
-            tokio::select! {
-                changed = self.status.changed() => {
-                    changed.map_err(|_| KernelError::Shutdown("flush status closed".into()))?;
-                }
-                () = stopping.cancelled() => {
-                    return Err(KernelError::Shutdown("flush worker stopped".into()));
-                }
-                () = tokio::time::sleep_until(deadline) => {
-                    return Err(KernelError::Flush(format!(
-                        "durability wait timed out after {} seconds",
-                        DURABILITY_WAIT_TIMEOUT.as_secs()
-                    )));
-                }
+        }
+        tokio::select! {
+            changed = status.changed() => {
+                changed.map_err(|_| KernelError::Shutdown("flush status closed".into()))?;
+            }
+            () = stopping.cancelled() => {
+                return Err(KernelError::Shutdown("flush worker stopped".into()));
+            }
+            () = tokio::time::sleep_until(deadline) => {
+                return Err(KernelError::Flush(format!(
+                    "durability wait timed out after {} seconds",
+                    DURABILITY_WAIT_TIMEOUT.as_secs()
+                )));
             }
         }
     }

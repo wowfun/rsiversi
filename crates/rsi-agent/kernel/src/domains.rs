@@ -39,7 +39,7 @@ struct Candidate {
     caller: AgentCallerAuthority,
     original_fact_seq: u64,
     original_control_seq: u64,
-    turn: TurnControl,
+    turn: Option<TurnControl>,
     facts: Vec<Arc<SessionFact>>,
 }
 
@@ -52,6 +52,7 @@ impl AgentKernel {
         tool_caller: Option<&AgentCallerAuthority>,
     ) -> TurnResult<DomainPublication> {
         execution::validate_executor_fact_ownership(&request.facts)?;
+        rsi_counters::observe!(Budgets);
         if request.proposals.is_empty()
             || request.proposals.len() > MAXIMUM_SESSION_DOMAINS
             || request.guards.len() > MAXIMUM_SESSION_DOMAINS
@@ -118,17 +119,7 @@ impl AgentKernel {
                     .map_err(|error| TurnError::Invalid(error.to_string()))?,
             );
         }
-        let live = {
-            let state = lock_state(&self.inner);
-            self.validate_claim(&state, claim)?;
-            if let Some(error) = &state.sessions[claim.session_id()].permanent_flush_error {
-                return Err(TurnError::Flush(error.clone()));
-            }
-            state.sessions[claim.session_id()]
-                .live_seq()
-                .map_err(turn_kernel_error)?
-        };
-        self.flush(claim, live).await?;
+        let live = self.flush_claim_tail(claim).await?;
         let now = self.inner.clock.now_ms().max(1);
         let facts = request
             .facts
@@ -197,7 +188,7 @@ impl AgentKernel {
             AgentControlRecordBody::DomainStateCommitted { commit },
         )
         .map_err(|error| TurnError::Invalid(error.to_string()))?;
-        let original = {
+        let mut staged = {
             let state = lock_state(&self.inner);
             let turn = self.validate_claim(&state, claim)?;
             if turn.terminal.is_some() || turn.conclusion.is_some() {
@@ -205,53 +196,34 @@ impl AgentKernel {
                     "domain work follows the Turn ending boundary".into(),
                 ));
             }
-            let session = &state.sessions[claim.session_id()];
-            for fact in &facts {
-                execution::validate_intent_price(&session.header, fact.body())?;
-            }
-            clone_turn_control(turn)
+            (!facts.is_empty()).then(|| clone_turn_control(turn))
         };
-        let mut staged = clone_turn_control(&original);
-        for fact in &facts {
-            execution::validate_tool_admission(
-                claim.header(),
-                &staged,
-                fact.body(),
-                Some(&staged.program_roles),
-            )?;
-            super::structured::validate_conclusion(claim.header(), &staged, fact.body())?;
-            apply_executor_body(&mut staged, fact.body(), fact.seq())?;
-            if let SessionFactBody::ToolResult {
-                conclusion: Some(conclusion),
-                ..
-            } = fact.body()
-            {
-                staged.conclusion = Some((fact.seq(), conclusion.clone()));
+        let mut bytes = control.encoded_len();
+        if let Some(turn) = &mut staged {
+            for fact in &facts {
+                execution::stage_executor_body(claim, turn, fact.body(), fact.seq())?;
+                bytes = bytes
+                    .checked_add(fact.encoded_len())
+                    .ok_or(TurnError::Capacity)?;
             }
         }
-        let bytes = facts
-            .iter()
-            .try_fold(control.encoded_len(), |bytes, fact| {
-                bytes.checked_add(fact.encoded_len())
-            })
-            .ok_or(TurnError::Capacity)?;
         let lease = self.admit_domain_or_agent_mutation(
             &caller,
             &CancellationToken::new(),
             tool_settlement && !request.require_uncancelled_turn,
         )?;
-        let candidate = Candidate {
-            caller,
-            original_fact_seq: live,
-            original_control_seq,
-            turn: staged,
-            facts: facts.into_iter().map(Arc::new).collect(),
-        };
         let kernel = self.clone();
         self.owned_commit(async move {
             let _admission = admission;
             // Quiescence waits for this tracked task before resetting the shared byte pool.
             let _retained = RetainedBytes::acquire(&kernel.inner, bytes)?;
+            let candidate = Candidate {
+                caller,
+                original_fact_seq: live,
+                original_control_seq,
+                turn: staged,
+                facts: facts.into_iter().map(Arc::new).collect(),
+            };
             kernel
                 .commit_domain_candidate(candidate, control, lease)
                 .await
@@ -307,6 +279,7 @@ impl AgentKernel {
                 quiescent_descendants_of: None,
             })
             .await;
+        let mut recovered = false;
         if let Err(error) = result {
             if matches!(error, StoreError::ValidationBusy | StoreError::ReadCapacity) {
                 return Err(TurnError::Capacity);
@@ -316,7 +289,7 @@ impl AgentKernel {
                 .request_id()
                 .expect("domain mutation has a request");
             match self.domain_request(receipt.session_id(), request_id).await {
-                Ok(Some(stored)) if stored == receipt => {}
+                Ok(Some(stored)) if stored == receipt => recovered = true,
                 Ok(Some(_)) => {
                     return Err(TurnError::DomainRequestConflict {
                         request_id: request_id.to_string(),
@@ -333,7 +306,7 @@ impl AgentKernel {
             }
         }
         let facts = self
-            .install_domain_candidate(candidate, &lease)
+            .install_domain_candidate(candidate, &lease, recovered)
             .inspect_err(|error| lease.fail_session(error))?;
         Ok(DomainPublication { receipt, facts })
     }
@@ -342,9 +315,9 @@ impl AgentKernel {
         &self,
         candidate: Candidate,
         lease: &mutation::AgentMutationLease,
+        recovered: bool,
     ) -> TurnResult<Vec<Arc<SessionFact>>> {
-        lease.validate(self, &candidate.caller)?;
-        let mut state = lock_state(&self.inner);
+        let mut state = lease.validated_state(self, &candidate.caller)?;
         let session = state
             .sessions
             .get_mut(candidate.caller.session_id())
@@ -354,27 +327,33 @@ impl AgentKernel {
                 "domain commit changed its resident predecessor".into(),
             ));
         }
-        let turn = session
-            .turns
-            .get_mut(candidate.caller.turn_id())
-            .ok_or(TurnError::StaleClaim)?;
-        install_staged_turn(turn, candidate.turn);
-        session.durable_seq = candidate
-            .facts
-            .last()
-            .map_or(candidate.original_fact_seq, |fact| fact.seq());
-        session.flush_status.send_replace(FlushStatus {
-            durable_seq: session.durable_seq,
-            permanent_error: session.permanent_flush_error.clone(),
-        });
-        publish_live_watermarks(session);
-        let fact_seq = session.durable_seq;
-        drop(state);
-        self.inner.session_changes.advanced(
-            candidate.caller.session_id(),
-            fact_seq,
-            candidate.original_control_seq + 1,
-        );
+        if let Some(staged) = candidate.turn {
+            let turn = session
+                .turns
+                .get_mut(candidate.caller.turn_id())
+                .ok_or(TurnError::StaleClaim)?;
+            install_staged_turn(turn, staged);
+            session.durable_seq = candidate
+                .facts
+                .last()
+                .expect("only Fact batches stage a Turn")
+                .seq();
+            session.flush_status.send_replace(FlushStatus {
+                durable_seq: session.durable_seq,
+                permanent_error: session.permanent_flush_error.clone(),
+            });
+            publish_live_watermarks(session);
+        }
+        // commit_agent already advanced the watch on acknowledgement.
+        if recovered {
+            let fact_seq = session.durable_seq;
+            drop(state);
+            self.inner.session_changes.advanced(
+                candidate.caller.session_id(),
+                fact_seq,
+                candidate.original_control_seq + 1,
+            );
+        }
         Ok(candidate.facts)
     }
 }

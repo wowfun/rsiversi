@@ -102,26 +102,35 @@ async fn claim_fact_page_keeps_captured_suffix_across_flush() {
         .await
         .unwrap();
     let mut session = SessionRuntime::new(header.clone(), pin, 0, true);
-    let fact = Arc::new(
-        SessionFact::new(
-            1,
-            1,
-            SessionFactBody::TurnAccepted {
-                reasoning_effort: None,
-                turn_id: turn_id.clone(),
-                text: "retained input".into(),
-                model: None,
-                sandbox: rsi_sandbox::SandboxMode::ReadOnly,
-                require_approval: false,
-            },
+    let accepted = |seq, turn: &TurnId| {
+        Arc::new(
+            SessionFact::new(
+                seq,
+                seq,
+                SessionFactBody::TurnAccepted {
+                    reasoning_effort: None,
+                    turn_id: turn.clone(),
+                    text: "retained input".into(),
+                    model: None,
+                    sandbox: rsi_sandbox::SandboxMode::ReadOnly,
+                    require_approval: false,
+                },
+            )
+            .unwrap(),
         )
-        .unwrap(),
-    );
-    session
-        .turns
-        .insert(turn_id.clone(), TurnControl::accepted(&fact));
-    session.turn_order.push(turn_id.clone());
-    push_pending(&kernel.inner, &mut session, Arc::clone(&fact)).unwrap();
+    };
+    let deferred = TurnId::new("queued-turn").unwrap();
+    let fact = accepted(1, &turn_id);
+    for (id, entry) in [
+        (&turn_id, Arc::clone(&fact)),
+        (&deferred, accepted(2, &deferred)),
+    ] {
+        session
+            .turns
+            .insert(id.clone(), TurnControl::accepted(&entry));
+        session.turn_order.push(id.clone());
+        push_pending(&kernel.inner, &mut session, entry).unwrap();
+    }
     {
         let mut state = lock_state(&kernel.inner);
         state.sessions.insert(session_id.clone(), session);
@@ -132,6 +141,13 @@ async fn claim_fact_page_keeps_captured_suffix_across_flush() {
         .await
         .unwrap()
         .unwrap();
+    let hidden = kernel.read_facts(&claim, 1, 1).await.unwrap();
+    assert_eq!(hidden.through_seq, 2);
+    assert!(hidden.facts.is_empty());
+    let mixed = kernel.read_facts(&claim, 0, 2).await.unwrap();
+    assert_eq!(mixed.through_seq, 2);
+    assert_eq!(mixed.facts.len(), 1);
+    assert!(Arc::ptr_eq(&mixed.facts[0], &fact));
     let read = execution::ClaimFactRead::capture(&kernel, &claim, 0, 1).unwrap();
     let workers = kernel.start_workers();
     kernel.flush_resident_admitted(&session_id).await.unwrap();
@@ -140,6 +156,10 @@ async fn claim_fact_page_keeps_captured_suffix_across_flush() {
         .finish_turn(&claim, &TurnOutcome::Completed)
         .await
         .unwrap();
+    assert!(matches!(
+        kernel.read_facts(&claim, 1, 1).await,
+        Err(TurnError::StaleClaim)
+    ));
     drop((claim, executor));
     kernel.shutdown(workers).await.unwrap();
 
@@ -631,15 +651,56 @@ fn tool_refusal_consumes_only_its_proven_call_while_a_sibling_effect_remains_act
 }
 
 #[tokio::test]
+async fn a_durable_prefix_does_not_request_another_worker_scan() {
+    let (kernel, claim, _) = claimed_model_effect().await;
+    let requested = kernel.inner.flush_requested.notified();
+    assert_eq!(kernel.flush(&claim, 1).await.unwrap(), 1);
+    for target in [0, 2] {
+        assert!(matches!(
+            kernel.flush(&claim, target).await,
+            Err(TurnError::Invalid(_))
+        ));
+    }
+    kernel
+        .flush_resident_admitted(claim.session_id())
+        .await
+        .unwrap();
+    kernel.flush_every_session().await.unwrap();
+    assert_eq!(kernel.flush_claim_tail(&claim).await.unwrap(), 1);
+    assert!(futures_util::poll!(std::pin::pin!(requested)).is_pending());
+}
+
+#[tokio::test]
+async fn a_later_error_does_not_erase_a_durable_receipt_or_allow_more_work() {
+    let (kernel, claim, _) = claimed_model_effect().await;
+    {
+        let mut state = lock_state(&kernel.inner);
+        let session = state.sessions.get_mut(claim.session_id()).unwrap();
+        session.durable_seq = 2;
+        session.permanent_flush_error = Some("write failed".into());
+        session.flush_status.send_replace(FlushStatus {
+            durable_seq: session.durable_seq,
+            permanent_error: session.permanent_flush_error.clone(),
+        });
+    }
+
+    assert_eq!(kernel.flush(&claim, 1).await.unwrap(), 2);
+    assert!(matches!(
+        kernel.flush_claim_tail(&claim).await,
+        Err(TurnError::Flush(_))
+    ));
+    assert!(matches!(
+        kernel.flush_every_session().await,
+        Err(KernelError::Shutdown(_))
+    ));
+}
+
+#[tokio::test]
 async fn captured_durability_survives_resident_sender_eviction() {
     let (status, receiver) = watch::channel(FlushStatus {
         durable_seq: 0,
         permanent_error: None,
     });
-    let wait = DurabilityWait {
-        status: receiver,
-        through_seq: 1,
-    };
     // A fast executor may finish and evict the resident Session before the
     // submitting caller first polls its durability barrier.
     status.send_replace(FlushStatus {
@@ -647,7 +708,12 @@ async fn captured_durability_survives_resident_sender_eviction() {
         permanent_error: None,
     });
     drop(status);
-    assert_eq!(wait.wait(&CancellationToken::new()).await.unwrap(), 2);
+    assert_eq!(
+        lifecycle::wait_on_flush_status(receiver, 1, &CancellationToken::new())
+            .await
+            .unwrap(),
+        2
+    );
 }
 
 #[tokio::test]
@@ -656,13 +722,9 @@ async fn closed_flush_owner_without_commit_still_fails() {
         durable_seq: 0,
         permanent_error: None,
     });
-    let wait = DurabilityWait {
-        status: receiver,
-        through_seq: 1,
-    };
     drop(status);
     assert!(matches!(
-        wait.wait(&CancellationToken::new()).await,
+        lifecycle::wait_on_flush_status(receiver, 1, &CancellationToken::new()).await,
         Err(KernelError::Shutdown(_))
     ));
 }

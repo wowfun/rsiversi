@@ -82,14 +82,7 @@ impl AgentKernel {
             .submission_admission
             .acquire(claim.session_id())
             .await?;
-        let live = {
-            let state = lock_state(&self.inner);
-            self.validate_claim(&state, claim)?;
-            state.sessions[claim.session_id()]
-                .live_seq()
-                .map_err(turn_kernel_error)?
-        };
-        self.flush(claim, live).await?;
+        let live = self.flush_claim_tail(claim).await?;
         let original = {
             let state = lock_state(&self.inner);
             let turn = self.validate_claim(&state, claim)?;

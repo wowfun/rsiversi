@@ -430,6 +430,12 @@ memory reservations bound admission; there is no cumulative Turn allowance.
 A receipt binds the source, replacements and accompanying Fact bodies.
 Same-ID changes conflict. A successful new submission hands the caller the
 same immutable Facts as the atomic append after installing their watermarks.
+A control-only update advances the durable control position without staging a
+Turn replacement or waking Fact observers. A mixed update stages one private
+Turn and prepares shared Facts only after reserving the whole batch. Each
+commit publishes one activity revision, including when an exact durable
+receipt resolves a lost acknowledgement. Retrying an existing receipt leaves
+that revision unchanged.
 For an already committed request the Kernel reads only its original span
 through the claim, including when the span crosses a Store page boundary.
 An exact single ToolResult may accompany settlement proposals after cancellation
@@ -533,9 +539,10 @@ alongside normalized configuration; activation consumes that value. Public
 recovery constructors still validate raw caller-supplied limits.
 
 Durable observers subscribe to Session changes before their first read.
-Submission, cancellation, and flush barriers capture their exact flush-status
-receiver under the same Kernel lock as the source sequence. Completed Session
-eviction may close the sender but cannot erase an already published durable
+Submission, cancellation, and flush barriers capture a durable watermark or
+subscribe to the exact flush status under the same Kernel lock as the source
+sequence. Only an outstanding prefix needs a worker wake and a timed wait.
+Completed Session eviction may close the sender but cannot erase a published
 watermark. Waiting never looks up that Session again to recover its receipt.
 Successful Store commit watermarks notify only touched Sessions. Publication
 of a new immutable Header also notifies that root's tree-membership watch.
@@ -645,7 +652,7 @@ demand. The write-behind worker parks without a periodic timer at zero
 reserved bytes. It subscribes to process-capacity changes before checking
 that counter. The first reservation from zero wakes it to arm a 200 ms
 deadline. Further reservations leave the deadline in place. Explicit
-durability barriers still request an immediate scan, and slow Store I/O
+barriers for pending Facts request an immediate scan, and slow Store I/O
 cannot cause back-to-back catch-up ticks. Permanent flush
 failure is sticky on the session and terminates both explicit durability waits
 and attached observations with `TurnError::Flush`; later submissions to that
@@ -672,8 +679,10 @@ Every page uses a fixed cursor; a second capacity refusal or an invalid reported
 size is Store corruption. The preparation lease remains pinned across this single
 fallback, never a held-permit upgrade. Returned pages must match their requested
 cursor, turn and effective count, including speculative Fact merging. A claim
-page appends its captured speculative suffix only after scanning through its
-captured durable watermark. A byte-limited Store page can contain fewer Facts
+page that starts at or beyond its durable watermark returns the captured
+resident suffix directly. Later Turns stay hidden but advance its scan
+cursor. Store-backed pages recheck the claim after I/O and append the
+speculative suffix only after scanning through the captured durable watermark. A byte-limited Store page can contain fewer Facts
 than the requested count while leaving durable Facts unread; its cursor must not
 jump over those Facts to the pending suffix. The indexed mailbox
 retains its fixed pending-prefix admission. Checkpoint reads use a one-shot

@@ -85,9 +85,8 @@ impl PreparedGeneration {
             .submission_admission
             .acquire(caller.session_id())
             .await?;
-        lease.validate(&kernel, &caller)?;
         {
-            let state = lock_state(&kernel.inner);
+            let state = lease.validated_state(&kernel, &caller)?;
             let turn = kernel.validate_claim(&state, caller.claim())?;
             settled(turn)?;
             let session = &state.sessions[caller.session_id()];
@@ -128,8 +127,7 @@ impl PreparedGeneration {
             }
         }
         let result = (|| {
-            lease.validate(&kernel, &caller)?;
-            let mut state = lock_state(&kernel.inner);
+            let mut state = lease.validated_state(&kernel, &caller)?;
             let session = state
                 .sessions
                 .get_mut(caller.session_id())
@@ -335,7 +333,7 @@ impl AgentKernel {
                     return Err(error);
                 }
             };
-            let live = {
+            let wait = {
                 let state = lock_state(&self.inner);
                 settled(self.validate_claim(&state, claim)?)?;
                 let session = &state.sessions[claim.session_id()];
@@ -347,9 +345,12 @@ impl AgentKernel {
                 }) {
                     return Ok(None);
                 }
-                session.live_seq().map_err(turn_kernel_error)?
+                DurabilityWait::tail(session)?
             };
-            self.flush(claim, live).await?;
+            let live = wait.through_seq;
+            self.wait_for_durable(wait)
+                .await
+                .map_err(turn_kernel_error)?;
             let admission = self
                 .inner
                 .submission_admission

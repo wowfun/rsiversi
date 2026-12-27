@@ -17,7 +17,7 @@ impl ClaimFactRead {
         after_seq: u64,
         limit: usize,
     ) -> TurnResult<Self> {
-        if limit == 0 || limit > MAXIMUM_FACTS_PER_READ {
+        if rsi_counters::observe!(Budgets, limit == 0 || limit > MAXIMUM_FACTS_PER_READ) {
             return Err(TurnError::Invalid(
                 "Fact read limit is out of bounds".into(),
             ));
@@ -34,7 +34,7 @@ impl ClaimFactRead {
             .position(|turn_id| turn_id == claim.turn_id())
             .ok_or_else(|| TurnError::Invariant("claimed turn is missing from order".into()))?;
         let live_seq = session.live_seq().map_err(turn_kernel_error)?;
-        if after_seq > live_seq {
+        if rsi_counters::observe!(Verification, after_seq > live_seq) {
             return Err(TurnError::Invalid("Fact cursor exceeds live tail".into()));
         }
         let durable_count =
@@ -68,37 +68,44 @@ impl ClaimFactRead {
     ) -> TurnResult<ClaimFactPage> {
         let Self {
             after_seq,
-            mut limit,
+            limit,
             durable_seq,
             live_seq,
             hidden_turns,
-            pending,
+            mut pending,
         } = self;
-        let mut facts = Vec::new();
-        let mut through_seq = after_seq;
-        let mut scanned = 0_usize;
-        if after_seq < durable_seq {
-            let (page, effective_limit) =
-                read_facts_bounded(&kernel.inner, claim.session_id(), after_seq, limit)
-                    .await
-                    .map_err(turn_store_error)?;
-            limit = effective_limit;
-            scanned = page.facts.len();
-            through_seq = page
-                .facts
-                .last()
-                .map_or(after_seq, SessionFact::seq)
-                .min(live_seq);
-            facts.extend(page.facts.into_iter().filter_map(|fact| {
-                (fact.seq() <= live_seq
-                    && fact
-                        .body()
-                        .turn_id()
-                        .is_none_or(|turn| !hidden_turns.contains(turn)))
-                .then(|| Arc::new(fact))
-            }));
+        let visible = |fact: &SessionFact| {
+            fact.body()
+                .turn_id()
+                .is_none_or(|turn| !hidden_turns.contains(turn))
+        };
+        if after_seq >= durable_seq {
+            let through_seq = pending.last().map_or(after_seq, |fact| fact.seq());
+            if !hidden_turns.is_empty() {
+                pending.retain(|fact| visible(fact));
+            }
+            return Ok(ClaimFactPage {
+                facts: pending,
+                through_seq,
+            });
         }
+
+        let (page, limit) = read_facts_bounded(&kernel.inner, claim.session_id(), after_seq, limit)
+            .await
+            .map_err(turn_store_error)?;
         kernel.validate_claim(&lock_state(&kernel.inner), claim)?;
+        let scanned = page.facts.len();
+        let mut through_seq = page
+            .facts
+            .last()
+            .map_or(after_seq, SessionFact::seq)
+            .min(live_seq);
+        let mut facts = Vec::with_capacity(scanned);
+        facts.extend(
+            page.facts.into_iter().filter_map(|fact| {
+                (fact.seq() <= live_seq && visible(&fact)).then(|| Arc::new(fact))
+            }),
+        );
         if scanned < limit && through_seq >= durable_seq && through_seq < live_seq {
             let pending_after = through_seq;
             for fact in pending
@@ -107,11 +114,7 @@ impl ClaimFactRead {
                 .take(limit - scanned)
             {
                 through_seq = fact.seq();
-                if fact
-                    .body()
-                    .turn_id()
-                    .is_none_or(|turn| !hidden_turns.contains(turn))
-                {
+                if visible(&fact) {
                     facts.push(fact);
                 }
             }
@@ -121,6 +124,20 @@ impl ClaimFactRead {
 }
 
 impl AgentKernel {
+    /// Return the captured tail even if later publications also became durable.
+    pub(super) async fn flush_claim_tail(&self, claim: &TurnClaim) -> TurnResult<u64> {
+        let wait = {
+            let state = lock_state(&self.inner);
+            self.validate_claim(&state, claim)?;
+            DurabilityWait::tail(&state.sessions[claim.session_id()])?
+        };
+        let live = wait.through_seq;
+        self.wait_for_durable(wait)
+            .await
+            .map_err(turn_kernel_error)?;
+        Ok(live)
+    }
+
     fn started_tool_authorities(
         &self,
         claim: &TurnClaim,
@@ -685,17 +702,7 @@ impl TurnExecution for AgentKernel {
         if pending.is_empty() {
             return Ok(0);
         }
-        let live_seq = {
-            let state = lock_state(&self.inner);
-            self.validate_claim(&state, claim)?;
-            state
-                .sessions
-                .get(claim.session_id())
-                .ok_or(TurnError::StaleClaim)?
-                .live_seq()
-                .map_err(turn_kernel_error)?
-        };
-        self.flush(claim, live_seq).await?;
+        self.flush_claim_tail(claim).await?;
         let (expected_fact_seq, activation_id, current_step, original) = {
             let state = lock_state(&self.inner);
             let turn = self.validate_claim(&state, claim)?;
@@ -878,13 +885,7 @@ impl TurnExecution for AgentKernel {
             match self.publish(claim, bodies).await? {
                 PublishAttempt::Published(_) => return Ok(()),
                 PublishAttempt::FlushRequired { unpublished } => {
-                    let live_seq = lock_state(&self.inner)
-                        .sessions
-                        .get(claim.session_id())
-                        .ok_or(TurnError::StaleClaim)?
-                        .live_seq()
-                        .map_err(turn_kernel_error)?;
-                    self.flush(claim, live_seq).await?;
+                    self.flush_claim_tail(claim).await?;
                     bodies = unpublished;
                 }
             }
@@ -1176,25 +1177,19 @@ impl TurnExecution for AgentKernel {
     }
 
     async fn flush(&self, claim: &TurnClaim, through_seq: u64) -> TurnResult<u64> {
-        let status = {
+        let wait = {
             let state = lock_state(&self.inner);
             self.validate_claim(&state, claim)?;
-            let session = state
-                .sessions
-                .get(claim.session_id())
-                .expect("validated claim session exists");
+            let session = &state.sessions[claim.session_id()];
             let live_seq = session.live_seq().map_err(turn_kernel_error)?;
-            if through_seq == 0 || through_seq > live_seq {
+            if rsi_counters::observe!(Verification, through_seq == 0 || through_seq > live_seq) {
                 return Err(TurnError::Invalid(
                     "flush target is zero or exceeds the live tail".into(),
                 ));
             }
-            session.flush_status.subscribe()
+            DurabilityWait::new(session, through_seq)
         };
-        self.inner.flush_requested.notify_one();
-        self.wait_on_flush_status(status, through_seq)
-            .await
-            .map_err(turn_kernel_error)
+        self.wait_for_durable(wait).await.map_err(turn_kernel_error)
     }
 
     fn cancellation(&self, claim: &TurnClaim) -> TurnResult<CancellationToken> {
@@ -1261,34 +1256,44 @@ pub(super) fn stage_execution_facts(
     let mut bytes = 0_usize;
     let mut next_seq = base_seq;
     for body in bodies {
-        validate_intent_price(claim.header(), &body)?;
         if body.turn_id() != Some(claim.turn_id()) {
             return Err(TurnError::Invalid(
                 "executor Fact changed the claimed turn identity".into(),
             ));
         }
         let body = canonicalize_terminal(body, turn.cancel_requested);
-        validate_tool_admission(claim.header(), &turn, &body, Some(&turn.program_roles))?;
-        super::structured::validate_conclusion(claim.header(), &turn, &body)?;
         next_seq = next_seq
             .checked_add(1)
             .ok_or_else(|| TurnError::Invariant("Fact sequence exhausted".into()))?;
-        apply_executor_body(&mut turn, &body, next_seq)?;
+        stage_executor_body(claim, &mut turn, &body, next_seq)?;
         let fact = SessionFact::new(next_seq, kernel.inner.clock.now_ms().max(1), body)
             .map_err(|error| TurnError::Invalid(error.to_string()))?;
-        if let SessionFactBody::ToolResult {
-            conclusion: Some(conclusion),
-            ..
-        } = fact.body()
-        {
-            turn.conclusion = Some((fact.seq(), conclusion.clone()));
-        }
         bytes = bytes
             .checked_add(fact.encoded_len())
             .ok_or_else(|| TurnError::Invalid("Fact bytes overflowed".into()))?;
         facts.push(fact);
     }
     Ok(StagedExecutionFacts { turn, facts, bytes })
+}
+
+pub(super) fn stage_executor_body(
+    claim: &TurnClaim,
+    turn: &mut TurnControl,
+    body: &SessionFactBody,
+    seq: u64,
+) -> TurnResult<()> {
+    validate_intent_price(claim.header(), body)?;
+    validate_tool_admission(claim.header(), turn, body, Some(&turn.program_roles))?;
+    super::structured::validate_conclusion(claim.header(), turn, body)?;
+    apply_executor_body(turn, body, seq)?;
+    if let SessionFactBody::ToolResult {
+        conclusion: Some(conclusion),
+        ..
+    } = body
+    {
+        turn.conclusion = Some((seq, conclusion.clone()));
+    }
+    Ok(())
 }
 
 pub(super) fn validate_executor_fact_ownership(bodies: &[SessionFactBody]) -> TurnResult<()> {

@@ -689,16 +689,26 @@ struct FlushStatus {
 }
 
 struct DurabilityWait {
-    status: watch::Receiver<FlushStatus>,
+    status: Option<watch::Receiver<FlushStatus>>,
     through_seq: u64,
 }
 
 impl DurabilityWait {
     fn new(session: &SessionRuntime, through_seq: u64) -> Self {
         Self {
-            status: session.flush_status.subscribe(),
-            through_seq,
+            status: (through_seq > session.durable_seq).then(|| session.flush_status.subscribe()),
+            through_seq: through_seq.max(session.durable_seq),
         }
+    }
+
+    fn tail(session: &SessionRuntime) -> TurnResult<Self> {
+        if let Some(error) = &session.permanent_flush_error {
+            return Err(TurnError::Flush(error.clone()));
+        }
+        Ok(Self::new(
+            session,
+            session.live_seq().map_err(turn_kernel_error)?,
+        ))
     }
 }
 
