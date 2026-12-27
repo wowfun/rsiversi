@@ -1806,7 +1806,7 @@ const bridge = {
   },
   async invoke(operation) {
     const field = document.activeElement;
-    window.__DesktopMenuTest = {operation, editor:field.name, selection:[field.selectionStart, field.selectionEnd]};
+    window.__DesktopMenuTest = {operation, composer:field.matches("[data-composer-input]"), selection:window.getSelection().toString()};
     if (operation.kind === "menu") return window.__DesktopChoice;
     return {};
   },
@@ -18553,13 +18553,13 @@ async function checkDesktopMenus(context, origin, locale, platform) {
     const editRect = await edit.boundingBox();
     const result = await page.evaluate(() => window.__DesktopMenuTest);
     assert.deepEqual(result, {operation:{kind:'menu',menu:'edit',x:Math.round(editRect.x),
-      y:Math.round(editRect.y + editRect.height),locale}, editor:'prompt',selection:[1,5]});
+      y:Math.round(editRect.y + editRect.height),locale}, composer:true, selection:'bc d'});
     await input.evaluate(el => el.setSelectionRange(2,6));
     await application.focus();
     await page.keyboard.press('End');
     await page.keyboard.press('Enter');
-    assert.deepEqual(await page.evaluate(() => [document.activeElement.name, ...window.__DesktopMenuTest.selection]),
-      ['prompt',2,6]);
+    assert.deepEqual(await input.evaluate(el => [document.activeElement === el, window.__DesktopMenuTest.selection]),
+      [true,'c de']);
     await page.setViewportSize({width:1440,height:900});
     await choose("settings");
     const settings = page.locator('.rsi-modal[open]');
@@ -19093,6 +19093,7 @@ async function checkSidebarWidth(browser,origin,locale,userAgent) {
     await page.locator("[data-action=open-inspector]").click();
     await start.locator("[data-guide=files]").press("Enter");
     await page.locator('[data-dock-strip-tab=files][aria-selected=true]').waitFor({timeout:2000});
+    await page.locator('.rsi-file-dir-summary').filter({hasText:"docs"}).waitFor({timeout:3000});
     assert.equal(await reads(),1);
     await page.locator("[data-dock-action=add-tab]").click();
     await start.locator("[data-guide=terminal]").click();
