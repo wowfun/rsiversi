@@ -271,22 +271,12 @@ async fn deadline_promotes_the_same_live_process_and_wakes_its_session_once() {
 
 async fn background_round_trip(explicit: bool) {
     let gate = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let command = format!(
-        "exec 3<>/dev/tcp/127.0.0.1/{}; printf ready >&3; IFS= read -r -u 3; printf 'progress' >&2; IFS= read -r -u 3; printf 'fixture complete'",
-        gate.local_addr().unwrap().port()
-    );
     let requests = Arc::new(Mutex::new(Vec::new()));
-    let mut arguments = serde_json::json!({
-        "command":command,
-        "description":"Track gated shell",
-        "hard_execution_limit_ms":30_000,
-    });
-    if explicit {
-        arguments["run_in_background"] = true.into();
-    } else {
-        arguments["foreground_wait_ms"] = 25.into();
-    }
-    let app = background_chat(arguments, requests.clone());
+    let app = background_chat(
+        gate.local_addr().unwrap().port(),
+        explicit,
+        requests.clone(),
+    );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let fixture = fixture(&format!(
         "http://localhost:{}",
@@ -298,17 +288,65 @@ async fn background_round_trip(explicit: bool) {
     let mut child = launch_background_bash(&handle, gate, explicit).await;
     assert_eq!(requests.lock().unwrap().len(), 2);
     let mut roster = handle.observe_background_jobs().await.unwrap();
-    let rows = futures_util::StreamExt::next(&mut roster)
-        .await
-        .unwrap()
-        .unwrap();
+    let mut rows = roster.next().await.unwrap().unwrap();
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].status, rsi_jobs::JobStatus::Running);
-    assert_eq!(rows[0].description.as_deref(), Some("Track gated shell"));
+    let row = rows.pop().unwrap();
+    assert_eq!(row.status, rsi_jobs::JobStatus::Running);
+    assert_eq!(row.description.as_deref(), Some("Track gated shell"));
     let identity = rsi_session_protocol::BackgroundJobId {
-        id: rows[0].id.clone(),
-        origin: rsi_agent_session_protocol::EffectId::new(rows[0].origin.clone().unwrap()).unwrap(),
+        id: row.id,
+        origin: rsi_agent_session_protocol::EffectId::new(row.origin.unwrap()).unwrap(),
     };
+    let mut reopened = follow_background_progress(handle.as_ref(), &identity, &mut child).await;
+    assert_job_control_access(&daemon.running, &handle, &identity).await;
+    drop(roster);
+    let before = handle.history_before(None, 128).await.unwrap();
+    assert_eq!(terminals(&before.facts), 1);
+    let receipt = before
+        .facts
+        .iter()
+        .find_map(|fact| match fact.body() {
+            SessionFactBody::ToolResult { result, .. } => Some(&result.value),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(receipt["job_id"], identity.id);
+    assert_eq!(
+        receipt["status"],
+        if explicit { "running" } else { "promoted" }
+    );
+    let cursor = ObservationCursor {
+        control_seq: before.durable_control_seq,
+        fact_seq: before.durable_seq,
+    };
+    drop(before);
+    child.write_all(b"finish\n").await.unwrap();
+    let final_output = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let frame = reopened.next().await.unwrap().unwrap();
+            if frame.status.is_terminal() {
+                break frame;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        final_output.stdout.bytes(8192).unwrap(),
+        b"fixture complete"
+    );
+    assert!(reopened.next().await.is_none());
+    assert_completion_wake(&handle, &requests, identity.origin.as_str(), cursor).await;
+    daemon.shutdown().await;
+    server.abort();
+    let _ = server.await;
+}
+
+async fn follow_background_progress(
+    handle: &dyn rsi_session_protocol::SessionHandle,
+    identity: &rsi_session_protocol::BackgroundJobId,
+    child: &mut tokio::net::TcpStream,
+) -> rsi_session_protocol::JobOutputStream {
     let mut output = handle
         .observe_job_output(rsi_session_protocol::JobOutputTarget::Background(
             identity.clone(),
@@ -338,49 +376,27 @@ async fn background_round_trip(explicit: bool) {
         .await
         .unwrap();
     assert_eq!(reopened.next().await.unwrap().unwrap(), progress);
-    assert_job_control_access(&daemon.running, &handle, &identity).await;
-    drop(roster);
-    let before = handle.history_before(None, 128).await.unwrap();
-    assert_eq!(terminals(&before.facts), 1);
-    let receipt = before
-        .facts
-        .iter()
-        .find_map(|fact| match fact.body() {
-            SessionFactBody::ToolResult { result, .. } => Some(&result.value),
-            _ => None,
-        })
-        .unwrap();
-    assert_eq!(receipt["job_id"], identity.id);
-    assert_eq!(
-        receipt["status"],
-        if explicit { "running" } else { "promoted" }
-    );
-    child.write_all(b"finish\n").await.unwrap();
-    let final_output = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            let frame = reopened.next().await.unwrap().unwrap();
-            if frame.status.is_terminal() {
-                break frame;
-            }
-        }
-    })
-    .await
-    .unwrap();
-    assert_eq!(
-        final_output.stdout.bytes(8192).unwrap(),
-        b"fixture complete"
-    );
-    assert!(reopened.next().await.is_none());
-    assert_completion_wake(&handle, &requests, identity.origin.as_str()).await;
-    daemon.shutdown().await;
-    server.abort();
-    let _ = server.await;
+    reopened
 }
 
 fn background_chat(
-    arguments: serde_json::Value,
+    port: u16,
+    explicit: bool,
     recorded: Arc<Mutex<Vec<serde_json::Value>>>,
 ) -> Router {
+    let command = format!(
+        "exec 3<>/dev/tcp/127.0.0.1/{port}; printf ready >&3; IFS= read -r -u 3; printf 'progress' >&2; IFS= read -r -u 3; printf 'fixture complete'"
+    );
+    let mut arguments = serde_json::json!({
+        "command":command,
+        "description":"Track gated shell",
+        "hard_execution_limit_ms":30_000,
+    });
+    if explicit {
+        arguments["run_in_background"] = true.into();
+    } else {
+        arguments["foreground_wait_ms"] = 25.into();
+    }
     Router::new().route("/v1/chat/completions", post(move |Json(body): Json<serde_json::Value>| {
         let mut recorded = recorded.lock().unwrap();
         let index = recorded.len();
@@ -509,26 +525,46 @@ async fn assert_completion_wake(
     handle: &Arc<dyn rsi_session_protocol::SessionHandle>,
     requests: &Mutex<Vec<serde_json::Value>>,
     origin: &str,
+    cursor: ObservationCursor,
 ) {
     tokio::time::timeout(std::time::Duration::from_secs(12), async {
-        let mut ticks = tokio::time::interval(std::time::Duration::from_millis(35));
+        let mut events = handle.observe(cursor).await.unwrap();
+        let mut announced = false;
         loop {
-            ticks.tick().await;
-            let history = handle.history_before(None, 128).await.unwrap();
-            if terminals(&history.facts) == 2 {
-                assert!(history.facts.iter().any(|fact| matches!(fact.body(),
-                    SessionFactBody::InputMessageClaimed {
-                        source: rsi_agent_session_protocol::InputMessageSource::Application {
-                            message_id, attribution: Some(source), ..
-                        }, ..
-                    } if message_id.as_str() == origin && source.id == origin
-                )));
-                break;
+            let SessionObservation::Fact { fact, .. } = events.next().await.unwrap().unwrap()
+            else {
+                continue;
+            };
+            match fact.body() {
+                SessionFactBody::InputMessageClaimed {
+                    source:
+                        rsi_agent_session_protocol::InputMessageSource::Application {
+                            message_id,
+                            attribution: Some(source),
+                            ..
+                        },
+                    ..
+                } => {
+                    assert!(!announced, "duplicate job notification");
+                    assert_eq!(message_id.as_str(), origin);
+                    assert_eq!(source.id, origin);
+                    announced = true;
+                }
+                SessionFactBody::TurnTerminal { outcome, .. } => {
+                    assert!(announced);
+                    assert_eq!(*outcome, rsi_agent_session_protocol::TurnOutcome::Completed);
+                    break;
+                }
+                _ => {}
             }
         }
     })
     .await
     .unwrap();
+    assert_eq!(
+        terminals(&handle.history_before(None, 128).await.unwrap().facts),
+        2
+    );
     let recorded = requests.lock().unwrap();
     assert_eq!(recorded.len(), 3);
     assert!(
