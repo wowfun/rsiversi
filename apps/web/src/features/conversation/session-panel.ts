@@ -10,7 +10,8 @@ import { directoryLabel } from "../../primitives/path-label.ts";
 import type { SlotAuthorityHandle, SlotRegistry } from "../../kernel/slots.ts";
 import { slotList } from "../../plugins/slot-list.ts";
 import { TRANSCRIPT_VIEWS, type TranscriptViewMode } from "../../models/client-preferences.ts";
-import type { SandboxMode, WorkspaceLocation, WorkbenchController } from "../../models/session-store.ts";
+import { displayWorkspaceName } from "../../models/navigation.ts";
+import type { SandboxMode, WorkspaceItem, WorkspaceLocation, WorkbenchController } from "../../models/session-store.ts";
 
 export const SESSION_PANEL_PINNED_KEY = "rsi.sessionPanel.pinned";
 export const SESSION_PANEL_DOCK_RESERVE = 348;
@@ -26,7 +27,7 @@ export interface SessionPanelViewData {
   sessionId: string | null;
   viewMode: "chat" | "trajectory";
   cwd?: string;
-  extraPaths?: readonly string[];
+  workspace?: WorkspaceItem;
   location?: WorkspaceLocation;
   workspacePluginCount: number;
   activeSessionRunning: boolean;
@@ -147,6 +148,7 @@ export interface SessionPanelOptions {
     "conversation.chat.aside"?: SlotAuthorityHandle;
     "conversation.session.panel.activity.icon"?: SlotAuthorityHandle;
   };
+  editWorkspace: (workspace: WorkspaceItem) => void;
   onSelectSubagent: (agent: Subagent) => void;
   onInspectSubagent?: (agent: Subagent) => void;
   onSelectFoldMode: (mode: TranscriptViewMode) => void;
@@ -334,10 +336,24 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     return () => { actions?.dispose(); unmount(); };
   }, {...list, arrangeWithSiblings:ordered.arrangeWithSiblings});
 
+  const identity = doc.createElement("div");
+  identity.className = "rsi-session-environment";
+  const project = doc.createElement("button");
+  project.type = "button";
+  project.dataset.action = "edit-workspace";
+  project.append(icon(doc, "settings"));
+  const projectRow = doc.createElement("span");
+  projectRow.className = "rsi-session-folder";
+  const projectName = doc.createElement("bdi");
+  projectRow.append(icon(doc, "cube"), projectName);
+  project.onclick = () => {
+    if (lastData.workspace) options.editWorkspace(lastData.workspace);
+  };
   const folder = doc.createElement("button");
   folder.type = "button";
   folder.dataset.action = "session-details";
-  folder.className = "rsi-session-folder";
+  const folderRow = doc.createElement("span");
+  folderRow.className = "rsi-session-folder";
   folder.setAttribute("aria-expanded", "false");
   const folderPath = doc.createElement("span");
   folderPath.className = "rsi-session-folder-path";
@@ -349,7 +365,9 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   locationLabel.dir = "ltr";
   origin.append(locationLabel);
   folderPath.append(name, origin);
-  folder.append(icon(doc, "folder"), folderPath, icon(doc, "chevron-down"));
+  folderRow.append(icon(doc, "folder"), folderPath, icon(doc, "chevron-down"));
+  folder.append(folderRow);
+  identity.append(folder);
   folder.addEventListener("click", toggleDetails);
   const extras = doc.createElement("div");
   extras.className = "rsi-session-folders";
@@ -604,7 +622,8 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   function renderPanelBody(): void {
     updateIndicators();
     if (!hasNativeBody()) return;
-    const {cwd, location, extraPaths} = lastData;
+    const {cwd, location, workspace} = lastData;
+    const extraPaths = workspace?.extraPaths;
     if (extraPaths !== renderedExtras) {
       renderedExtras = extraPaths;
       extras.replaceChildren();
@@ -621,7 +640,20 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     }
     heading.title.textContent = t("sessionPanel.environment");
     if (cwd && location) {
-      if (!folder.parentNode) envBody.insertBefore(folder, extras);
+      if (!identity.parentNode) envBody.insertBefore(identity, extras);
+      if (workspace) {
+        const label = displayWorkspaceName(workspace);
+        projectName.textContent = label;
+        project.title = t("workspace.edit");
+        project.setAttribute("aria-label", project.title + " " + label);
+        if (!project.parentNode) {
+          folder.insertBefore(projectRow, folderRow);
+          identity.append(project);
+        }
+      } else {
+        project.remove();
+        projectRow.remove();
+      }
       const label = directoryLabel(cwd);
       name.textContent = label.name;
       const parentText = location.kind === "ssh"
@@ -630,10 +662,10 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       origin.dir = location.kind === "ssh" ? "ltr" : "rtl";
       locationLabel.textContent = parentText;
       folder.title = t("sessionPanel.workingFolder") + " · " + cwd;
-      folder.setAttribute("aria-label", t("sessionPanel.details", {folder:cwd}) +
+      folder.setAttribute("aria-label", (workspace ? projectName.textContent + " · " : "") + t("sessionPanel.details", {folder:cwd}) +
         (location.kind === "ssh" ? " · " + parentText : ""));
     } else {
-      folder.remove();
+      identity.remove();
     }
     const agents = lastData.details?.subagents;
     if (agents?.byParent.size) {
@@ -861,7 +893,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
         if (changedLocale) renderFoldControls();
         else if (previous.foldMode !== data.foldMode) selectFold(data.foldMode);
       }
-      if (!remounted && (viewChanged || previous.cwd !== data.cwd || previous.extraPaths !== data.extraPaths || environmentChanged ||
+      if (!remounted && (viewChanged || previous.cwd !== data.cwd || previous.workspace !== data.workspace || environmentChanged ||
           previous.activeSessionRunning !== data.activeSessionRunning ||
           previous.waitingForInput !== data.waitingForInput ||
           previous.details !== data.details)) renderPanelBody();

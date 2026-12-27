@@ -11107,6 +11107,7 @@ async function checkRemoteEnvironment(context, origin, locale) {
       target:await target.getAttribute('data-session-target'), description:await target.innerText(),
     }, {pending:false,name:'packages',target:'ssh',description:'SSH build'});
     assert.match(await folder.getAttribute('aria-label'), /[/]repo[/]a[/]packages.*SSH build/);
+    assert.equal(await panel.locator("[data-action=edit-workspace]").count(),0);
     assert.equal(await page.evaluate(() => window.__E2E__.controller.localSessionWorkspace), undefined);
     await page.evaluate(() => window.__E2E__.controller.selectSession('sess_a'));
     await folder.click();
@@ -18270,10 +18271,32 @@ async function checkTeamBoard(context, origin, locale) {
       }});
     });
     assert.equal(await panel.locator(".rsi-session-folder.child.last").textContent(),"screenshots");
+    const edit=panel.getByRole("button",{name:locale==="en"?"Edit workspace…":"编辑工作区…"});
+    assert.match(await edit.getAttribute("aria-label"), /Repo A/);
+    await edit.click();
+    const editor=page.locator("dialog.rsi-edit-workspace");
+    await editor.waitFor();
+    assert.equal(await editor.locator("input").first().inputValue(),"Repo A");
+    assert.equal(await editor.locator("ol li").count(),3);
+    await page.keyboard.press("Escape");
+    await editor.waitFor({state:"detached"});
+    assert(await edit.evaluate(el=>document.activeElement===el));
     const rows = panel.locator(".rsi-shared-tasks li");
     await rows.first().waitFor();
     assert.deepEqual(await rows.locator("[data-activity-icon]").evaluateAll(nodes =>
       nodes.map(node => node.dataset.activityIcon)),["running","attention","waiting","done"]);
+    const collisions = await panel.evaluate(el=>{
+      const targets=[...el.querySelectorAll("[data-action=edit-workspace], [data-action=session-details], .rsi-shared-tasks li > button")];
+      const minimum=matchMedia("(pointer:coarse)").matches?44:24;
+      return targets.filter((target,i)=>{
+        const a=target.getBoundingClientRect();
+        return a.height<minimum || a.width<minimum || targets.slice(i+1).some(next=>{
+          const b=next.getBoundingClientRect();
+          return a.left<b.right && a.top<b.bottom && a.bottom>b.top && a.right>b.left;
+        });
+      }).map(el=>el.textContent);
+    });
+    assert.deepEqual(collisions,[]);
     const countReads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(({path}) =>
       path.endsWith("/session/team-tasks/2/read")).length);
     assert.equal(await countReads(),0);

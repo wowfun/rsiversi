@@ -2745,7 +2745,8 @@ An open panel or Trajectory keeps the list glyph. Completed work contributes
 no count. The Jobs action opens Tasks directly.
 
 The built-in panel initially shows the collapsible Environment section with the
-compact working folder row (`name · parent`), additional folders as connected
+registered workspace name and the same Edit workspace action used by navigation,
+a compact working folder row (`name · parent`), additional folders as connected
 child rows, any SSH target, current activity,
 shared tasks and background jobs. Environment stays first, and clicking any
 section header collapses or expands that section. When at least two other
@@ -2827,8 +2828,11 @@ all item outlets. With at least `348px` of end gutter and `32px`
 of start clearance the panel follows the [docking preference](persistence.md).
 The narrower presentation opens a `280px` overlay on request. Both presentations
 use the header toggle to show and hide the panel. Its expanded state identifies
-the open panel. A short Environment heading leaves room for a single working
-folder action. It identifies the attached Session's execution target and
+the open panel. The workspace and working folder together open Session
+details. The adjacent gear opens the workspace editor. The two targets and
+the shared-task rows never overlap, including on touch screens. A Session
+without a matching registration omits the workspace name and edit action.
+The working folder identifies the attached Session's execution target and
 uses the current working directory from navigation when available, falling
 back to the original directory. The folder and workspace labels use the
 last nonempty path segment with either separator. A local folder directly

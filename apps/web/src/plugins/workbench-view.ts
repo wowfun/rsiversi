@@ -238,6 +238,7 @@ import {
   isPublished, referencesReady,
   type ConversationEntry,
   type WorkbenchModelState,
+  type WorkspaceItem,
   canReference,
 } from "../models/session-store.ts";
 import { modelDisplayName, modelRouteKey, type ModelRefWire } from "../models/setup-store.ts";
@@ -799,6 +800,7 @@ export function mountWorkbenchApp(
     doc,
     slots,
     panelSlots: composition.handles,
+    editWorkspace,
     onSelectSubagent(agent) {
       openAgent({agent,root:controller.store.getSnapshot().activeSessionId!,tree:panelDetails!.subagents!.byParent});
     },
@@ -1178,7 +1180,7 @@ export function mountWorkbenchApp(
       sessionId: transcript.hidden ? null : state.activeSessionId,
       viewMode: state.viewMode,
       cwd: sessionCwd(state),
-      extraPaths: state.workspaces.find(ws => ws.id === state.activeWorkspaceId)?.extraPaths,
+      workspace: state.workspaces.find(ws => ws.id === state.activeWorkspaceId),
       location: state.activeWorkspace?.location,
       workspacePluginCount: state.mountedWorkspacePlugins.length,
       activeSessionRunning: state.activeSessionRunning && !waitingForInput,
@@ -1527,6 +1529,11 @@ export function mountWorkbenchApp(
       },
     }));
   }
+  function editWorkspace(ws: WorkspaceItem) {
+    void import("./workspace-dialogs.ts").then(m => m.openEditWorkspace(shell, controller, ws, isCompositionKey,
+      pickFolder => openWorkspacePicker(shell, controller, {location:ws.location, pickFolder}, bridge, slots,
+        composition.handles["workspace.picker.directoryFlow"], t("workspace.addFolder"))));
+  }
   const workspaceBrowser = createWorkspaceBrowser(doc, controller, navigateToConversation, archive,
     () => Boolean(panelArea.hidden), slots, composition.handles,
     id => { void import("./rename-session.ts").then(m => m.openRenameSession(shell, controller, id, isCompositionKey)); },
@@ -1535,11 +1542,7 @@ export function mountWorkbenchApp(
         const children = openInCommands(path);
         if (children.length) return {id:"open-in", label:t("openIn.menu"), children};
       },
-      editWorkspace: ws => {
-        void import("./workspace-dialogs.ts").then(m => m.openEditWorkspace(shell, controller, ws, isCompositionKey,
-          pickFolder => openWorkspacePicker(shell, controller, {location: ws.location, pickFolder}, bridge, slots,
-            composition.handles["workspace.picker.directoryFlow"], t("workspace.addFolder"))));
-      },
+      editWorkspace,
       deleteWorkspace: (ws, displayTitle) => { void import("./workspace-dialogs.ts").then(m => m.openDeleteWorkspace(shell, controller, ws, displayTitle)); },
       archiveWorkspace,
       canRevealWorkspace: async ws => {

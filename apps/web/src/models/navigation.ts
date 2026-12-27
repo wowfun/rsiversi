@@ -185,7 +185,7 @@ export function matchesTitle(title: string, query: string): boolean {
   return true;
 }
 
-function displayWorkspaceName(ws: WorkspaceItem, defaultName: string): string {
+export function displayWorkspaceName(ws: WorkspaceItem, defaultName = t("workspace.default")): string {
   if (
     ws.location.kind !== "ssh" &&
     ws.name === "default-workspace" &&

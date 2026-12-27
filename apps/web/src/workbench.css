@@ -13964,12 +13964,31 @@ button.rsi-history-notice { cursor: pointer; }
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
-.rsi-panel-env-body {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 0;
+.rsi-panel-env-body { padding: 0; }
+.rsi-session-environment {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) auto;
 }
+.rsi-session-environment > button {
+  min-width: 0;
+  border: 0;
+  border-radius: var(--rsi-radius-sm);
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.rsi-session-environment > button:hover { background: var(--rsi-hover-bg); }
+.rsi-session-environment > [data-action="edit-workspace"] {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  color: var(--rsi-text-tertiary);
+}
+.rsi-session-environment [data-action="edit-workspace"] svg { width: 16px; height: 16px; }
+.rsi-session-environment bdi { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rsi-session-panel-head {
   margin: 0;
   padding: 0;
@@ -13985,18 +14004,10 @@ button.rsi-history-notice { cursor: pointer; }
   width: 100%;
   min-height: 28px;
   padding: 3px 6px;
-  border: 0;
-  border-radius: var(--rsi-radius-sm);
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
-  font: inherit;
   font-size: 13px;
   line-height: 20px;
   text-align: start;
-  transition: background-color var(--rsi-transition-fast) ease;
 }
-button.rsi-session-folder:hover { background: var(--rsi-hover-bg); }
 .rsi-session-folders:empty { display: none; }
 .rsi-session-folder.child {
   position: relative;
@@ -14061,8 +14072,8 @@ button.rsi-session-folder:hover { background: var(--rsi-hover-bg); }
   opacity: 0.6;
   transition: transform var(--rsi-transition-fast) ease, opacity var(--rsi-transition-fast) ease;
 }
-.rsi-session-folder:is(:hover, [aria-expanded=true]) .rsi-icon:last-child { opacity: 1; }
-.rsi-session-folder[aria-expanded=true] .rsi-icon:last-child { transform: rotate(180deg); }
+.rsi-session-environment button:is(:hover, [aria-expanded=true]) .rsi-icon:last-child { opacity: 1; }
+.rsi-session-environment button[aria-expanded=true] .rsi-icon:last-child { transform: rotate(180deg); }
 .rsi-session-details:not([hidden]),
 .rsi-session-info {
   display: flex;
@@ -14071,13 +14082,7 @@ button.rsi-session-folder:hover { background: var(--rsi-hover-bg); }
 }
 .rsi-session-details { padding: 6px 6px 4px; }
 @media (pointer: coarse) {
-  .rsi-session-folder {
-    box-sizing: border-box;
-    min-height: 44px;
-    border-block: 8px solid transparent;
-    background-clip: padding-box;
-    margin-block: -8px;
-  }
+  .rsi-session-environment > button,
   .rsi-session-details button:is([data-action], [data-fold-mode]) {
     min-width: 44px;
     min-height: 44px;
@@ -14208,14 +14213,7 @@ button.rsi-session-folder:hover { background: var(--rsi-hover-bg); }
   text-decoration: underline;
 }
 @media (pointer: coarse) {
-  .rsi-session-panel .rsi-shared-tasks { padding-top: 1px; }
-  .rsi-session-panel .rsi-shared-tasks li > button {
-    min-width: 44px;
-    min-height: 44px;
-    padding-top: 6px;
-    padding-bottom: 18px;
-    margin-block: 0 -8px;
-  }
+  .rsi-session-panel .rsi-shared-tasks li > button { min-height: 44px; }
   .rsi-session-panel .rsi-panel-subagents button { min-width: 44px; min-height: 44px; }
 }
 .rsi-activity-fold {
