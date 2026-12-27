@@ -4979,7 +4979,7 @@ export function mountWorkbenchApp(
     else button.removeAttribute("aria-description");
   }
 
-  let reviewView: ReviewView = {mode:"unified", page:1};
+  const reviewView: ReviewView = {mode:"unified", page:1};
 
   let clearReviewHighlights: (() => void) | undefined;
   let reviewActions: (() => void) | undefined;
@@ -5776,7 +5776,8 @@ export function mountWorkbenchApp(
     observedModel = next;
     if (next.reviewHunks !== indexedHunks && next.reviewStatus !== "loading") {
       indexedHunks = next.reviewHunks;
-      reviewView = {mode:reviewView.mode, page:1};
+      reviewView.page = 1;
+      reviewView.pages = undefined;
     }
     const sessionChanged = next.activeSessionId !== prevModel.activeSessionId;
     if (firstEscape && (sessionChanged || next.lastTerminalTurn !== prevModel.lastTerminalTurn ||

@@ -7287,10 +7287,13 @@ async function checkReviewRows(context, origin, locale) {
       });
     }),"File paging controls must fit the toolbar and leave the evidence visible");
     if(process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"review-files-"+profile+".png")});
+    await wrap.click();
     await nextFile.click();
     await page.locator(".rsi-diff-add").filter({hasText:"five.txt"}).waitFor();
+    assert.equal(await wrap.getAttribute("aria-pressed"),"true","Wrap must survive a file change");
     await previousFile.click();
     await page.locator(".rsi-diff-add").filter({hasText:"three.txt"}).waitFor();
+    assert.equal(await wrap.getAttribute("aria-pressed"),"true");
   } finally { await page.close(); }
 }
 

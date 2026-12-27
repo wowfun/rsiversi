@@ -742,7 +742,8 @@ first enabled action receives focus when the menu opens. Escape returns focus
 to the button. Opening the inspector moves focus inside it. Closing it returns
 focus to the opener. Reselecting the active inspector tab keeps its contents
 and selection. The workbench remembers
-the Review layout for its lifetime and the visible diff page until the
+the Review layout and Wrap setting for its lifetime, including when
+selecting a different file. Retain the visible diff page until the
 loaded hunks change. Reopening hides the old patch during authorization.
 When the same parsed patch returns, its page and line index survive.
 Review keeps source text selectable and line numbers visible
