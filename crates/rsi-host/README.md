@@ -70,9 +70,11 @@ This is catalog name isolation, not a capability allowlist or a security sandbox
 Supply a parent Context exposing only authority intended for the child; inherited
 Portable services and uncatalogued Locals must be fenced explicitly by that caller.
 
-Because limits remain mutable until build, build revalidates every previously
-registered identifier, marker, fragment, define, and launch patch against the
-final limits before creating the Runtime.
+Registration checks the input and its own lane, so a temporary limit on an
+unrelated collection does not block a declaration. Build checks final limits,
+platform and environment before creating the Runtime. When the caller replaces
+the bounds, build also checks the registered collections and keys against the
+final policy. An unchanged default catalog needs no second walk.
 
 ## Frozen inputs
 

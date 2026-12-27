@@ -82,6 +82,7 @@ pub struct HostBuilder {
     platform: String,
     defines: BTreeMap<String, ConfigValue>,
     limits: HostLimits,
+    bounds_replaced: bool,
     runtime_limits: RuntimeLimits,
     execution: Option<rsi_meta::Execution>,
     factories: BTreeMap<PluginId, ResolvedFactory>,
@@ -167,6 +168,7 @@ impl HostBuilder {
             platform,
             defines: BTreeMap::new(),
             limits: HostLimits::default(),
+            bounds_replaced: false,
             runtime_limits: RuntimeLimits::default(),
             execution: None,
             factories: BTreeMap::new(),
@@ -184,6 +186,7 @@ impl HostBuilder {
     #[must_use]
     pub fn limits(mut self, limits: HostLimits) -> Self {
         self.limits = limits;
+        self.bounds_replaced = true;
         self
     }
 
@@ -253,20 +256,24 @@ impl HostBuilder {
                 inner: Some(implementation),
             }),
         );
-        validate_limits(&self.limits)?;
         let plugin = self.limits.validate_factory_identity(factory.identity())?;
-        if self.factories.contains_key(plugin) {
-            return Err(HostError::DuplicatePlugin {
-                plugin: plugin.clone(),
-            });
+        let full = self.factories.len() >= self.limits.maximum_factories;
+        match self.factories.entry(plugin.clone()) {
+            std::collections::btree_map::Entry::Occupied(entry) => {
+                return Err(HostError::DuplicatePlugin {
+                    plugin: entry.key().clone(),
+                });
+            }
+            std::collections::btree_map::Entry::Vacant(_) if full => {
+                return Err(HostError::CapacityExceeded {
+                    resource: "factories",
+                    maximum: self.limits.maximum_factories,
+                });
+            }
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(factory);
+            }
         }
-        if self.factories.len() >= self.limits.maximum_factories {
-            return Err(HostError::CapacityExceeded {
-                resource: "factories",
-                maximum: self.limits.maximum_factories,
-            });
-        }
-        self.factories.insert(plugin.clone(), factory);
         Ok(self)
     }
 
@@ -373,72 +380,69 @@ impl HostBuilder {
         Ok(self)
     }
 
-    /// Validates and freezes all inputs, then creates one generic Host.
-    pub fn build(self) -> Result<Host> {
-        validate_limits(&self.limits)?;
-        self.limits.profile.validate()?;
-        validate_collection(
-            "factories",
-            self.factories.len(),
-            self.limits.maximum_factories,
-        )?;
-        validate_collection(
-            "Profile fragments",
-            self.fragments.len(),
-            self.limits.maximum_fragments,
-        )?;
-        validate_collection(
-            "Local contracts",
-            self.local_contract_keys.len(),
-            self.limits.maximum_local_contracts,
-        )?;
-        validate_collection(
-            "Local events",
-            self.local_event_keys.len(),
-            self.limits.maximum_local_events,
-        )?;
-        validate_collection(
-            "launch patches",
-            self.launch_patches.len(),
-            self.limits.profile.maximum_steps,
-        )?;
-        validate_identifier(
-            "platform",
-            &self.platform,
-            self.limits.maximum_identifier_bytes,
-        )?;
+    fn check_replaced_bounds(&self) -> Result<()> {
+        let limits = &self.limits;
+        for (resource, count, maximum) in [
+            ("factories", self.factories.len(), limits.maximum_factories),
+            (
+                "Profile fragments",
+                self.fragments.len(),
+                limits.maximum_fragments,
+            ),
+            (
+                "Local contracts",
+                self.local_contract_keys.len(),
+                limits.maximum_local_contracts,
+            ),
+            (
+                "Local events",
+                self.local_event_keys.len(),
+                limits.maximum_local_events,
+            ),
+            ("identifier bytes", 0, limits.maximum_identifier_bytes),
+            (
+                "launch patches",
+                self.launch_patches.len(),
+                limits.profile.maximum_steps,
+            ),
+        ] {
+            if maximum == 0 || count > maximum {
+                return Err(HostError::CapacityExceeded { resource, maximum });
+            }
+        }
+        let maximum = limits.maximum_identifier_bytes;
         for key in self.defines.keys() {
-            validate_identifier("define", key, self.limits.maximum_identifier_bytes)?;
+            validate_identifier("define", key, maximum)?;
         }
         for factory in self.factories.values() {
-            self.limits.validate_factory_identity(factory.identity())?;
+            limits.validate_factory_identity(factory.identity())?;
         }
         for key in self.local_contract_keys.keys() {
-            validate_identifier(
-                "Local contract",
-                key.as_str(),
-                self.limits.maximum_identifier_bytes,
-            )?;
+            validate_identifier("Local contract", key.as_str(), maximum)?;
         }
         for key in self.local_event_keys.keys() {
-            validate_identifier(
-                "Local event",
-                key.as_str(),
-                self.limits.maximum_identifier_bytes,
-            )?;
+            validate_identifier("Local event", key.as_str(), maximum)?;
         }
         for fragment in &self.fragments {
             validate_identifier(
                 "fragment",
                 fragment.id(),
-                self.limits.maximum_identifier_bytes,
-            )?;
-            validate_identifier(
-                "fragment",
-                fragment.id(),
-                self.limits.profile.maximum_identifier_bytes,
+                maximum.min(limits.profile.maximum_identifier_bytes),
             )?;
         }
+        Ok(())
+    }
+
+    /// Validates and freezes all inputs, then creates one generic Host.
+    pub fn build(self) -> Result<Host> {
+        if self.bounds_replaced {
+            self.check_replaced_bounds()?;
+        }
+        validate_identifier(
+            "platform",
+            &self.platform,
+            self.limits.maximum_identifier_bytes,
+        )?;
         let environment = match &self.paths {
             Some(paths) => ProfileEnvironment::new(
                 paths.config(),
@@ -483,32 +487,6 @@ fn drop_contained<T>(value: T) {
 pub(crate) fn validate_identifier(kind: &'static str, value: &str, maximum: usize) -> Result<()> {
     if value.is_empty() || value.len() > maximum {
         Err(HostError::InvalidIdentifier { kind, maximum })
-    } else {
-        Ok(())
-    }
-}
-
-fn validate_limits(limits: &HostLimits) -> Result<()> {
-    for (resource, value) in [
-        ("factories", limits.maximum_factories),
-        ("Profile fragments", limits.maximum_fragments),
-        ("Local contracts", limits.maximum_local_contracts),
-        ("Local events", limits.maximum_local_events),
-        ("identifier bytes", limits.maximum_identifier_bytes),
-    ] {
-        if value == 0 {
-            return Err(HostError::CapacityExceeded {
-                resource,
-                maximum: 0,
-            });
-        }
-    }
-    Ok(())
-}
-
-fn validate_collection(resource: &'static str, actual: usize, maximum: usize) -> Result<()> {
-    if actual > maximum {
-        Err(HostError::CapacityExceeded { resource, maximum })
     } else {
         Ok(())
     }

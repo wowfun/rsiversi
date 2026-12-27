@@ -186,6 +186,61 @@ fn build_revalidates_registered_inputs_after_limits_are_lowered() {
 }
 
 #[test]
+fn factory_registration_is_independent_of_other_collection_limits() {
+    let mut builder = HostBuilder::without_paths("test").limits(HostLimits {
+        maximum_local_events: 0,
+        ..HostLimits::default()
+    });
+    builder
+        .register_linked("plugin", "1", UpdateMode::Replayable, Arc::new(Noop))
+        .unwrap();
+    assert!(matches!(
+        builder.build(),
+        Err(HostError::CapacityExceeded {
+            resource: "Local events",
+            maximum: 0
+        })
+    ));
+}
+
+#[test]
+fn build_checks_the_final_identifier_limits_even_after_restoring_defaults() {
+    let mut builder = HostBuilder::without_paths("test").limits(HostLimits {
+        maximum_identifier_bytes: 512,
+        ..HostLimits::default()
+    });
+    builder
+        .register_linked(
+            "plugin",
+            "a".repeat(257),
+            UpdateMode::Replayable,
+            Arc::new(Noop),
+        )
+        .unwrap();
+    assert!(matches!(
+        builder.limits(HostLimits::default()).build(),
+        Err(HostError::InvalidIdentifier {
+            kind: "revision",
+            maximum: 256
+        })
+    ));
+
+    let mut builder = HostBuilder::without_paths("t");
+    builder
+        .register_fragment(ProfileFragment::new("linked", []))
+        .unwrap();
+    let mut limits = HostLimits::default();
+    limits.profile.maximum_identifier_bytes = 3;
+    assert!(matches!(
+        builder.limits(limits).build(),
+        Err(HostError::InvalidIdentifier {
+            kind: "fragment",
+            maximum: 3
+        })
+    ));
+}
+
+#[test]
 fn profile_control_marker_is_reserved_for_the_bootstrap() {
     let mut builder = HostBuilder::new(paths());
     assert!(matches!(
