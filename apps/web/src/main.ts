@@ -5,6 +5,7 @@ import type { ClientPreferenceSnapshot } from "./models/client-preferences.ts";
 import { WorkbenchController } from "./models/session-store.ts";
 import { preloadMarkdownGrammar } from "./plugins/markdown.ts";
 import { mountWorkbenchApp } from "./plugins/workbench-view.ts";
+import { hostReleasePrompt } from "./plugins/service-status.ts";
 
 export interface WorkbenchBootPayload {
   endpoint_id?: string;
@@ -78,13 +79,14 @@ export async function bootOwnedWorkbench(bootstrap?: WorkbenchBootPayload | null
         },
       },
     });
+    const notifyRelease = hostReleasePrompt(root.ownerDocument, () => controller.hasUnsentDrafts());
     await Promise.all([
       controller.initialize(),
       bootManifest
-        ? loader.applyBootManifest(bootManifest, undefined, progress?.activating)
+        ? loader.applyBootManifest(bootManifest, notifyRelease, progress?.activating)
         : Promise.resolve(),
     ]);
-    const stopModuleObservation = loader.startLiveObservation(mux);
+    const stopModuleObservation = loader.startLiveObservation(mux, notifyRelease);
     app.bridge.onBeforeClose(async () => { stopModuleObservation(); });
   } catch (error) {
     if (mounted) mounted.dispose();

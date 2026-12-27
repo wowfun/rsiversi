@@ -805,9 +805,11 @@ save reply triggers a read of the current settings and status before another edi
 ## DeepSeek chat archives
 
 [General settings](presentation.md) exposes chat import to the current
-Host owner. Selecting a ZIP requests the [Session API](../../../crates/rsi/session-api/README.md)
+Host owner. The import dialog contains file drops so they do not reach
+the composer. Selecting a ZIP requests the [Session API](../../../crates/rsi/session-api/README.md)
 limits once for the mounted row. Replacements share the pending read or its
-successful result. Losing ownership releases the selection and stops further
+successful result. Closing the dialog cancels a pending read and drops
+the file. Losing ownership releases the selection and stops further
 imports. Each mutation still checks ownership at the Host. On confirmation
 a dedicated, same-origin worker reads the selected ZIP (up to 5 GiB) by range. The ZIP directory and
 each uncompressed entry must fit 256 MiB. Duplicate entry names, unreadable

@@ -234,6 +234,7 @@ import { renderSafeMarkdown, streamMarkdown } from "./markdown.ts";
 import { messageFeedbackActions, openFeedback } from "./message-feedback.ts";
 import { transcriptClocks } from "./message-clock.ts";
 import type { createSessionSurfacesCoordinator } from "./session-surfaces-view.ts";
+import { serviceIndicators } from "./service-status.ts";
 import { createSettingsDialogController } from "./settings-view.ts";
 import { installWorkbenchComposition } from "./core-factories.ts";
 
@@ -635,6 +636,9 @@ export function mountWorkbenchApp(
   const railSidebar = {wide:false};
   const onboarding = settingsOnboarding(shell, slots, openSettings, () => settingsDialog.close());
   const settingsSlot = createSettingsLauncher(doc, composition.handles, openSettings, onboarding.request, focusMain);
+  const service = serviceIndicators(controller, leftAside, settingsSlot.element, errorBanner, focusMain, button => {
+    openSettings("general", button);
+  });
   const pluginTabs = new Map<string, RegisteredSlotContribution>();
   const readPluginTabs = () => {
     pluginTabs.clear();
@@ -1650,8 +1654,12 @@ export function mountWorkbenchApp(
     slot:"settings.section", id:"general", order:0, titleKey:"settings.tab.general", icon:"settings",
     render:lazySection(() => import("./general-settings.ts"), (mod, host) => {
       removeGeneralSettings ??= mod.registerGeneralSettings(slots, shortcutButton, toggleShortcuts, controller,
-        bridge.isDesktop, () => browserFeatureEnabled);
-      return mod.renderGeneralSettings(host, slots);
+        bridge, () => browserFeatureEnabled, service.desktopUpdate);
+      const release = mod.renderGeneralSettings(host, slots);
+      if (typeof settingsOpener !== "string" && settingsOpener.dataset.action === "desktop-update-indicator") {
+        host.querySelector<HTMLElement>("#rsi-desktop-update")?.focus();
+      }
+      return release;
     }),
   });
   let remoteSectionImpl: ReturnType<typeof import("./remote-settings.ts")["createRemoteSettingsSection"]> | undefined;
@@ -1931,6 +1939,7 @@ export function mountWorkbenchApp(
     searchBtn.setAttribute("aria-label", t("history.title"));
     workspaceAdd.add.setAttribute("aria-label", t("workspace.add"));
     settingsSlot.localize();
+    service.localize();
     shortcuts.localizeButtons();
   }
   const sidebarScroll = doc.createElement("div");
@@ -2302,45 +2311,6 @@ export function mountWorkbenchApp(
   brand.className = "rsi-btn-ghost rsi-brand";
   brand.dataset.action = "brand-new-session";
   brand.onclick = startSession;
-  let connectionNotice: HTMLElement | undefined;
-  let connectionDelay: ReturnType<typeof setTimeout> | undefined;
-  function showConnection() {
-    clearTimeout(connectionDelay);
-    const {connected, signInRequired} = controller.store.getSnapshot();
-    if (signInRequired) {
-      connectionNotice?.remove();
-      connectionNotice = undefined;
-      return;
-    }
-    if (connected) {
-      if (!connectionNotice) return;
-      if (connectionNotice.contains(doc.activeElement)) promptInput.focus();
-      connectionNotice.textContent = t("status.connected");
-      connectionDelay = setTimeout(() => {
-        connectionNotice?.remove();
-        connectionNotice = undefined;
-      }, 1800);
-      return;
-    }
-    if (!connectionNotice) {
-      connectionNotice = doc.createElement("div");
-      connectionNotice.className = "rsi-connection";
-      connectionNotice.setAttribute("role", "status");
-      errorBanner.before(connectionNotice);
-    }
-    const retry = doc.createElement("button");
-    retry.type = "button";
-    retry.className = "rsi-btn-ghost";
-    retry.dataset.action = "reconnect";
-    retry.textContent = t("status.reconnect");
-    retry.onclick = async () => {
-      retry.disabled = true;
-      try { await controller.mux.connect(); }
-      catch { retry.disabled = false; } // The transport owns backoff and sign-in state.
-    };
-    connectionNotice.replaceChildren(t("status.reconnecting"),retry);
-  }
-  if (!controller.store.getSnapshot().connected) connectionDelay = setTimeout(showConnection, 1000);
   const newBtn = doc.createElement("button");
   newBtn.type = "button";
   newBtn.className = "rsi-btn rsi-new-session";
@@ -2538,6 +2508,7 @@ export function mountWorkbenchApp(
     else {
       const scrollTop = directory.scrollTop;
       renderSidebarFrame();
+      service.place();
       if (scrollTop) directory.scrollTop = scrollTop;
     }
     if (focused && focused !== doc.activeElement) {
@@ -5819,7 +5790,7 @@ export function mountWorkbenchApp(
     if (sessionChanged || next.activeWorkspaceId !== prevModel.activeWorkspaceId ||
         next.connected !== prevModel.connected) refreshHint(next);
     if (frameHero && next.connected !== prevModel.connected) onboarding.showHome(next.connected);
-    if (next.connected !== prevModel.connected || next.signInRequired !== prevModel.signInRequired) showConnection();
+    if (next.connected !== prevModel.connected || next.signInRequired !== prevModel.signInRequired) service.sync();
     if (
       next.workspaces !== prevModel.workspaces ||
       next.activeWorkspaceId !== prevModel.activeWorkspaceId ||
@@ -6569,7 +6540,7 @@ export function mountWorkbenchApp(
     openSettings,
     openPlugins,
     dispose() {
-      clearTimeout(connectionDelay);
+      service.dispose();
       clearTimeout(railSlideTimer);
       doc.title = t("app.title");
       clearChoices();

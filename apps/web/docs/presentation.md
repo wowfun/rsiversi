@@ -2374,9 +2374,11 @@ activation opens an admitted address in a fresh sidebar tab by default.
 Modified clicks, downloads, mail and workspace links keep their own actions.
 Without a sidebar browser, Web links use the external destination.
 
-The connection indicator reports a lost connection or a required sign-in,
-offers the corresponding recovery action and briefly confirms recovery.
-A healthy connection requires no persistent badge.
+The sidebar connection indicator offers an immediate retry during an
+outage, shows a pending attempt and briefly confirms recovery. If the
+navigation pane is hidden, the recovery control remains in the main pane.
+An expired sign-in replaces retry with a reload notice. A healthy
+connection requires no persistent badge.
 Closing Settings releases its navigation actions. Leaving General releases its
 preference controls. Retained controls cannot open another panel or change a
 preference after release. A save already sent can still complete.
@@ -3109,10 +3111,42 @@ ID at the catalog revision. Commands accepting files receive the staged file
 references in order. A failed submission preserves the command and its input.
 A successful receipt clears only the submitted attachments and untouched text.
 
+## Host release changes
+
+When the connected Host requires a different Web release, the open
+document stays on its displayed release. A modal identifies the page
+and the Host offer by their abbreviated revisions when available.
+It explains the effect of reloading on unsent drafts. Later receives
+initial focus, and Escape keeps the page. Dismissing a release suppresses
+repeat prompts for it in this document only. Reload is always explicit.
+
+## Desktop update channel
+
+General settings shows the Desktop version from the
+[native greeting](../../../crates/rsi/desktop-bridge/README.md).
+For a managed package the local owner can choose a configured or
+explicitly saved signed repository as its update channel. Check for
+updates reads that index only on request. A different digest is an
+available replacement regardless of version labels. Review shows the
+repository, key, current and proposed digests and dependencies before
+the owner can authorize installation. The package market owns admission,
+publication and recovery. Web keeps the pending choice in the open
+document only. The Host retains the selected package and trust receipts.
+
+A wide sidebar shows update status beside Settings. A connection notice
+takes priority. Opening the update status returns to the update controls.
+A completed change asks the user to reopen Desktop when ready. The
+running process and unsent drafts remain untouched. Direct builds provide
+manual installation guidance. Browsers have no Desktop update controls.
+
 ## Import from DeepSeek chat
 
-The owner can choose a version 3 ZIP and a registered Workspace in General
-settings under Data management. The [import](runtime.md#deepseek-chat-archives)
+The owner opens Import DeepSeek chats from Data management in General
+settings. A modal dialog accepts a version 3 ZIP by file picker or drop
+and offers a registered Workspace with its location. Cancel or Escape
+discards the pending selection and returns focus to the launcher. During
+import, Stop or Escape waits for an admitted save before showing the result.
+The [import](runtime.md#deepseek-chat-archives)
 identifies the destination, active-branch scope, attachment limitations and
 duplicate behavior before submission. Show the current import limit before
 enabling submission. A failed limit read offers a retry with the selection

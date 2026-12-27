@@ -1,3 +1,6 @@
+import type { DesktopBridgeClient } from "../kernel/desktop-bridge.ts";
+import type { DesktopUpdatePhase } from "./service-status.ts";
+import { desktopUpdates } from "./desktop-updates.ts";
 import { chatImportRow } from "./chat-import.ts";
 import { deviceLocale, localeStore, t, type LocaleCode } from "../kernel/i18n.ts";
 import type { SlotName, SlotRegistry } from "../kernel/slots.ts";
@@ -62,7 +65,8 @@ export function renderGeneralSettings(panel: HTMLElement, slots: SlotRegistry) {
 
 export function registerGeneralSettings(
   slots: SlotRegistry, shortcuts: HTMLButtonElement, openShortcuts: () => void,
-  controller: WorkbenchController, desktop: boolean, browserEnabled: () => boolean,
+  controller: WorkbenchController, bridge: DesktopBridgeClient, browserEnabled: () => boolean,
+  showUpdate: (phase?: DesktopUpdatePhase) => void,
 ) {
   const builtins = slots.forGeneration("rsi.settings.general", "rsi.settings.general");
   function group(id: string, order: number, label: string, items: SlotName) {
@@ -204,7 +208,7 @@ export function registerGeneralSettings(
         () => controller.preferences.setOption(key, toggle.checked));
     }});
   }
-  if (desktop) registrations.push(switchSetting("settings.general.item", "desktop_tray", 15, "settings.desktopTray"));
+  if (bridge.isDesktop) registrations.push(switchSetting("settings.general.item", "desktop_tray", 15, "settings.desktopTray"));
   registrations.push(
     switchSetting("settings.general.group.display.item", "coding_tools", 15, "settings.codingTools", "settings.codingToolsHelp"),
     switchSetting("settings.general.group.display.item", "action_cards_enabled", 20, "settings.actionCards", "settings.actionCardsHelp"),
@@ -219,16 +223,24 @@ export function registerGeneralSettings(
       });
     }}),
   );
-  let removeImport: (() => void) | undefined;
-  function syncImport() {
-    removeImport?.();
-    removeImport = controller.hostOwner.getSnapshot() ? builtins.register({
+  let removeOwnerRows: (() => void) | undefined;
+  function syncOwnerRows() {
+    removeOwnerRows?.();
+    removeOwnerRows = undefined;
+    if (!controller.hostOwner.getSnapshot()) return;
+    const removeImport = builtins.register({
       slot:"settings.general.group.data.item", id:"chat-import", order:0,
       render:host => chatImportRow(host, controller),
-    }) : undefined;
+    });
+    const updates = bridge.isDesktop && bridge.release
+      ? desktopUpdates(controller.mux, bridge.release, showUpdate) : undefined;
+    const removeUpdates = updates && builtins.register({
+      slot:"settings.general.group.updates.item", id:"desktop-update", order:100, render:updates.mount,
+    });
+    removeOwnerRows = () => { removeImport(); removeUpdates?.(); updates?.dispose(); };
   }
-  syncImport();
-  registrations.push(controller.hostOwner.subscribe(syncImport), () => removeImport?.());
+  syncOwnerRows();
+  registrations.push(controller.hostOwner.subscribe(syncOwnerRows), () => removeOwnerRows?.());
 
   const version = shortcuts.ownerDocument.documentElement.dataset.rsiVersion;
   if (version) registrations.push(builtins.register({

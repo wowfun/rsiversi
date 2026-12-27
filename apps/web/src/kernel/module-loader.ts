@@ -46,6 +46,9 @@ export interface ModuleGraphOfferWire {
   manifest: WebBootManifest;
 }
 
+export type ReleaseChange = { page: string | null; host: string | null };
+type NotifyRelease = (change: ReleaseChange) => void;
+
 export interface PluginSessionFacade {
   activeSessionId(): string | null;
   subscribe(listener: (sessionId: string | null) => void): () => void;
@@ -191,7 +194,7 @@ export class GovernedModuleLoader {
 
   applyBootManifest(
     manifest: WebBootManifest,
-    onReloadRequired: () => void = () => location.reload(),
+    onReloadRequired?: NotifyRelease,
     onActivate?: ActivationProgress,
   ): Promise<void> {
     const run = this.#queue.then(() => this.#applyManifestInternal(manifest, onReloadRequired, onActivate));
@@ -199,11 +202,27 @@ export class GovernedModuleLoader {
     return run;
   }
 
+  #requireReload(host: string | null, notify?: NotifyRelease) {
+    const displayed = this.state.getSnapshot();
+    if (!displayed.reloadRequired) this.state.setState({ ...displayed, reloadRequired: true });
+    notify?.({ page: displayed.revision, host });
+  }
+
   async #applyManifestInternal(
     manifest: WebBootManifest,
-    onReloadRequired: () => void,
+    onReloadRequired?: NotifyRelease,
     onActivate?: ActivationProgress,
   ): Promise<void> {
+    const previous = this.state.getSnapshot().revision;
+    const policyChanged = previous !== null && previous !== manifest.revision &&
+      (this.#bootedTrustedInlineStyles !== manifest.trusted_inline_styles ||
+        (this.#bootedCoreSha256 !== null && manifest.core_sha256 !== undefined &&
+          this.#bootedCoreSha256 !== manifest.core_sha256));
+    if (manifest.reload_required || policyChanged) {
+      this.#requireReload(manifest.revision, onReloadRequired);
+      return;
+    }
+
     const nextById = new Map<string, WebBootModuleEntry>();
     for (const mod of manifest.modules) {
       if (nextById.has(mod.id)) {
@@ -216,26 +235,6 @@ export class GovernedModuleLoader {
         throw new Error(`Invalid or missing v5 module_digest for '${mod.id}'`);
       }
       nextById.set(mod.id, mod);
-    }
-
-    const prevRevision = this.state.getSnapshot().revision;
-    if (prevRevision !== null && prevRevision !== manifest.revision) {
-      const corePolicyChanged =
-        manifest.reload_required ||
-        (this.#bootedTrustedInlineStyles !== null &&
-          this.#bootedTrustedInlineStyles !== manifest.trusted_inline_styles) ||
-        (this.#bootedCoreSha256 !== null &&
-          manifest.core_sha256 !== undefined &&
-          this.#bootedCoreSha256 !== manifest.core_sha256);
-      if (corePolicyChanged) {
-        this.state.setState(prev => ({ ...prev, reloadRequired: true }));
-        onReloadRequired();
-        return;
-      }
-    } else if (manifest.reload_required) {
-      this.state.setState(prev => ({ ...prev, reloadRequired: true }));
-      onReloadRequired();
-      return;
     }
 
     const candidates: CandidateActivation[] = [];
@@ -330,7 +329,7 @@ export class GovernedModuleLoader {
 
   startLiveObservation(
     mux: MuxClient,
-    onReloadRequired: () => void = () => location.reload(),
+    onReloadRequired?: NotifyRelease,
   ): () => void {
     let closed = false;
     let unsubStream: (() => void) | null = null;
@@ -377,9 +376,8 @@ export class GovernedModuleLoader {
             onItem: async offer => {
               if (closed) return;
               if (offer.reload_required) {
-                this.state.setState(prev => ({ ...prev, reloadRequired: true }));
                 stopCurrentStream();
-                onReloadRequired();
+                this.#requireReload(offer.revision, onReloadRequired);
                 return;
               }
               let accepted = false;
@@ -413,8 +411,7 @@ export class GovernedModuleLoader {
                 ? (err.detail as { code?: unknown } | null)?.code
                 : undefined);
               if (code === "protocol_mismatch") {
-                this.state.setState(prev => ({ ...prev, reloadRequired: true }));
-                onReloadRequired();
+                this.#requireReload(null, onReloadRequired);
                 return;
               }
               if (mux.connected && code !== "unavailable") {

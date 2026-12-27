@@ -798,15 +798,43 @@ pre,
 }
 
 .rsi-connection {
-  display: flex;
-  gap: 12px;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 44px;
-  color: var(--rsi-text-muted);
-  border-bottom: 1px solid var(--rsi-border-l2);
+  gap: 4px;
+  min-height: 28px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 10px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--rsi-warn-label);
+  background: transparent;
 }
-.rsi-connection button { color: var(--rsi-accent); min-height: 44px; }
+[data-action="desktop-update-indicator"]:not([data-phase="failed"]) { color: var(--rsi-accent); }
+.rsi-pane-left:not(.is-rail) .rsi-sidebar-footer .rsi-connection {
+  flex: 100 1 32px;
+  min-width: 28px;
+  max-width: fit-content;
+  gap: 4px;
+}
+.rsi-connection > span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rsi-connection[role="status"] { color: var(--rsi-success); }
+button.rsi-connection:hover { background: var(--rsi-hover-bg); }
+.rsi-connection[aria-busy] { cursor: progress; }
+.rsi-pane-main > .rsi-connection { align-self: center; }
+.rsi-connection > svg.rsi-icon { width: 14px; height: 14px; }
+.is-rail .rsi-connection > span { display: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .rsi-connection[aria-busy] .rsi-icon { animation: rsi-spin-rotor 1s linear infinite; }
+}
+@media (pointer: coarse) {
+  .rsi-connection { min-height: 44px; min-width: 44px; }
+}
 
 .rsi-session-scroll {
   flex: 1 1 auto;
@@ -6988,18 +7016,52 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary.is-incomplete {
 .rsi-preferences-group:not(:has(.rsi-preferences > :nth-child(1 of :not(:empty)), .rsi-preferences > * > *)) {
   display: none;
 }
+.rsi-preferences .rsi-desktop-update { flex-wrap: wrap; }
+.rsi-preferences .rsi-desktop-update .rsi-field-text { flex: 1 1 180px; padding-inline-end: 8px; overflow-wrap: anywhere; }
+.rsi-desktop-update .rsi-select-wrap { max-width: min(100%, 180px); }
+.rsi-desktop-update .rsi-select { max-width: 100%; text-overflow: ellipsis; }
 .rsi-client-version { padding-block: 16px; line-height: 22px; overflow-wrap: anywhere; }
 .rsi-chat-import button { min-height: 44px; }
 .rsi-chat-import .rsi-field button { flex-shrink: 0; }
 .rsi-chat-import .rsi-field .rsi-field-text { padding-inline-end: 0; }
-.rsi-chat-import .rsi-field:has(.rsi-field-text) { border-bottom: none; }
+.rsi-chat-import .rsi-field { border-bottom: none; }
+.rsi-chat-import .rsi-import-dialog {
+  width: min(480px, calc(100% - 32px));
+  padding: clamp(16px, 4vw, 24px);
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+}
+.rsi-import-dialog h2 { margin: 0 0 16px; font-size: 17px; line-height: 1.4; }
+.rsi-import-dialog > div[role=status] {
+  justify-content: start;
+  margin-bottom: 16px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+.rsi-import-dialog > div[role=status]:empty, .rsi-import-selection small:empty { display: none; }
 .rsi-import-selection:not([hidden]) {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   padding-bottom: 16px;
   gap: 6px;
 }
-.rsi-import-selection bdi { overflow-wrap: anywhere; margin-bottom: 8px; }
+.rsi-import-drop {
+  display: grid;
+  gap: 6px;
+  padding: 22px 12px;
+  border: 1px dashed var(--rsi-border);
+  border-radius: 12px;
+  background: var(--rsi-surface-muted);
+  color: inherit;
+  cursor: pointer;
+}
+.rsi-import-drop:not(:disabled):hover, .rsi-import-drop.is-dragging {
+  border-color: var(--rsi-accent);
+  background: color-mix(in srgb, var(--rsi-accent) 8%, transparent);
+}
+.rsi-import-drop span { color: var(--rsi-link); }
+.rsi-import-selection bdi { overflow-wrap: anywhere; }
+.rsi-import-selection label { margin-top: 12px; font-weight: 500; }
 .rsi-chat-import .rsi-import-selection .rsi-select {
   min-height: 44px;
   width: 100%;
@@ -7007,10 +7069,8 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary.is-incomplete {
   appearance: auto;
   text-overflow: ellipsis;
 }
-.rsi-import-selection #rsi-import-path { font-size: 12px; }
+.rsi-import-selection #rsi-import-path { margin-bottom: 8px; font-size: 12px; }
 .rsi-import-selection small { line-height: 18px; color: var(--rsi-text-muted); }
-.rsi-import-selection > div { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
-.rsi-chat-import [role=status]:not(:empty) { padding: 0 0 16px; line-height: 20px; }
 
 .rsi-modal-header [data-action="close-settings"] {
   color: var(--rsi-text-muted);

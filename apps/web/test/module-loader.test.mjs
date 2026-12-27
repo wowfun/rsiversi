@@ -230,7 +230,7 @@ test("GovernedModuleLoader rolls back register-then-throw slots and stylesheets 
     let subscribedPayload = null;
     let streamHandlers = null;
     const commits = [];
-    let reloads = 0;
+    const offers = [];
     const fakeMux = {
       connected: true,
       onStatusChange() {
@@ -249,9 +249,7 @@ test("GovernedModuleLoader rolls back register-then-throw slots and stylesheets 
       },
     };
 
-    const stop = loader.startLiveObservation(fakeMux, () => {
-      reloads += 1;
-    });
+    const stop = loader.startLiveObservation(fakeMux, offer => offers.push(offer));
     assert.equal(subscribedPayload.displayed_revision, DIGEST_A);
     assert.equal(subscribedPayload.displayed_core_sha256, CORE_1);
 
@@ -290,16 +288,18 @@ test("GovernedModuleLoader rolls back register-then-throw slots and stylesheets 
     assert.equal(headLinks.length, 1, "candidate <link> stylesheet must be removed on rollback");
     assert.ok(headLinks[0].href.includes(DIGEST_A));
 
-    // Deliver stale/core-changed offer (`reload_required: true`) -> triggers clean reload without committing!
+    // An incompatible release leaves the displayed revision in place until the user opts in.
     await streamHandlers.onItem({
       revision: DIGEST_C,
       core_sha256: CORE_2,
       reload_required: true,
       manifest: makeManifest(DIGEST_C, [], { core_sha256: CORE_2 }),
     });
-    assert.equal(reloads, 1);
+    assert.deepEqual(offers, [{page:DIGEST_A, host:DIGEST_C}]);
+    assert.equal(loader.state.getSnapshot().revision, DIGEST_A);
+    assert.equal(commits.length, 1);
 
-    // Also verify `protocol_mismatch` error triggers reload!
+    // A transport mismatch does not tell us the Host revision.
     const stop2 = loader.startLiveObservation(
       {
         ...fakeMux,
@@ -308,16 +308,29 @@ test("GovernedModuleLoader rolls back register-then-throw slots and stylesheets 
           return () => {};
         },
       },
-      () => {
-        reloads += 1;
-      },
+      offer => offers.push(offer),
     );
-    assert.equal(reloads, 2);
+    assert.deepEqual(offers[1], {page:DIGEST_A, host:null});
     stop();
     stop2();
   } finally {
     globalThis.document = origDoc;
   }
+});
+
+test("Host core and style changes ask before importing or validating a different module ABI", async () => {
+  const loader = new GovernedModuleLoader({slots:new SlotRegistry()}, {
+    importer:async () => assert.fail("a replacement core must load in a fresh document"),
+  });
+  await loader.applyBootManifest(makeManifest(DIGEST_A, []));
+  const offers = [];
+  for (const changes of [{core_sha256:CORE_2}, {trusted_inline_styles:true}]) {
+    await loader.applyBootManifest(makeManifest(DIGEST_B, [{id:"new", abi:"unknown"}], changes),
+      offer => offers.push(offer));
+  }
+  assert.deepEqual(offers, Array(2).fill({page:DIGEST_A, host:DIGEST_B}));
+  assert.equal(loader.state.getSnapshot().revision, DIGEST_A);
+  assert.equal(loader.state.getSnapshot().reloadRequired, true);
 });
 
 test("boot progress names only modules entering activation and rollback keeps the original error", async () => {

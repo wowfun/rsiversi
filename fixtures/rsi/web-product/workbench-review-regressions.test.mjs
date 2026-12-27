@@ -1854,6 +1854,7 @@ Object.assign(window.__E2E__, {
     await checkOnboarding(context, serverOrigin, locale);
     await checkSettingsNotice(context, serverOrigin, locale);
     await checkGeneralChoices(context, serverOrigin, locale);
+    await checkDesktopUpdates(context, serverOrigin, locale);
     await checkSettingsLauncher(context, serverOrigin, locale);
     await checkRemoteSections(context, serverOrigin, locale);
     await checkSectionFactory(context, serverOrigin, locale);
@@ -8071,6 +8072,100 @@ async function checkSettingsNotice(context,origin,locale) {
   } finally { await page.close(); }
 }
 
+async function checkDesktopUpdates(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:1440,height:900});
+    await page.goto(origin + "/workbench");
+    await page.waitForFunction(() => window.__E2E__?.controller.hostOwner.getSnapshot());
+    await page.evaluate(() => {
+      const env = window.__E2E__;
+      env.bridge.isDesktop = true;
+      const name = "desktop", old = "a".repeat(64), replacement = "b".repeat(64);
+      env.bridge.release = Promise.resolve({version:"2.0.1", package:{name,digest:old}});
+      const source = name => ({ name, url:"https://"+name+".invalid", public_key:"f".repeat(64) });
+      const initial = source("stable"), second = source("testing");
+      const {mux} = env.controller, call = mux.call.bind(mux);
+      env.updates = [];
+      let installed = old, listing;
+      mux.call = async (path,request,...args) => {
+        if (!path.includes("/package-market/")) return call(path,request,...args);
+        const operation = path.split("/").at(-3);
+        env.updates.push(operation);
+        if (operation === "discover") {
+          listing = {id:"list",source:request.source,packages:[{
+            name, selected:installed, digest:request.source.name === second.name ? replacement : old,
+          }]};
+        }
+        if (operation === "review") return {operation_id:"one",name,source_id:second.name,
+          manifest_sha256:replacement,dependency_closure_digests:{}};
+        if (operation === "cancel") return;
+        if (operation === "install") {
+          await new Promise(resolve => { env.finishInstall=resolve; });
+          installed = request.manifest_sha256;
+        }
+        return {installed:[{name,digest:installed}], default_source:initial, sources:[initial,second], more:false, listing};
+      };
+    });
+    assert.deepEqual(await page.evaluate(() => window.__E2E__.updates), []);
+    const settings = () => openSidebarSettings(page);
+    const close = () => page.locator('[data-action="close-settings"]').click();
+    await settings();
+    const channel = page.locator("#rsi-update-channel");
+    const action = page.locator('[data-action="check-desktop-update"]');
+    const indicator = page.locator('[data-action="desktop-update-indicator"]');
+    const modal = page.locator("dialog.rsi-market-review");
+    const capture = async name => {
+      if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,name+"-"+locale+".png")});
+    };
+    await action.waitFor();
+    assert.deepEqual(await channel.locator("option").allTextContents(), ["stable","testing"]);
+    assert.deepEqual(await page.evaluate(() => window.__E2E__.updates), ["status"]);
+    await action.click();
+    await page.getByText(/matches your installed release|已安装此渠道/).waitFor();
+    await channel.selectOption({label:"testing"});
+    await action.click();
+    await page.locator('[data-phase="available"]').waitFor();
+    await capture("available");
+    await action.click();
+    await modal.waitFor();
+    assert.match(await modal.innerText(),/testing\.invalid/);
+    assert.match(await modal.innerText(),/a{64}/);
+    assert.match(await modal.innerText(),/b{64}/);
+    await page.keyboard.press("Escape");
+    await modal.waitFor({state:"detached"});
+    await page.waitForFunction(() => window.__E2E__.updates.includes("cancel"));
+    assert.equal(await page.evaluate(() => window.__E2E__.updates.includes("install")),false);
+    await action.click();
+    await modal.locator('[data-action="confirm-card"]').click();
+    await page.waitForFunction(() => window.__E2E__.finishInstall !== undefined);
+    await close();
+    await page.locator('[data-action="desktop-update-indicator"][data-phase="installing"]').waitFor();
+    await page.evaluate(() => {
+      const {controller} = window.__E2E__;
+      controller.store.setState(s => ({...s,connected:false}));
+    });
+    assert.equal(await indicator.count(),0);
+    await page.locator('[data-action="reconnect"]').waitFor();
+    await page.evaluate(() => {
+      const env = window.__E2E__;
+      env.finishInstall();
+      env.controller.store.setState(s => ({...s,connected:true}));
+    });
+    await page.locator('[data-action="desktop-update-indicator"][data-phase="ready"]').waitFor();
+    await capture("installed");
+    await indicator.click();
+    await page.locator("#rsi-desktop-update:focus").waitFor();
+    await page.getByText(/Quit and reopen Desktop|退出并重新打开桌面端/).waitFor();
+    assert.equal(await action.isVisible(),false);
+    await capture("reopen");
+    await page.evaluate(() => { window.__E2E__.controller.hostOwner.setState(false); });
+    assert.equal(await indicator.count(),0);
+    assert.equal(await channel.count(),0);
+    assert.equal(await page.evaluate(() => window.__E2E__.updates.filter(op => op === "install").length),1);
+  } finally { await page.close(); }
+}
+
 async function checkGeneralChoices(context, origin, locale) {
   const page = await context.newPage();
   const problems = [];
@@ -8156,12 +8251,55 @@ async function checkGeneralChoices(context, origin, locale) {
     await page.frameLocator('iframe[title="guide.example"]').getByText("Guide").waitFor();
     await capture("sidebar-link");
     await page.locator("[data-close-browser-tab]").click();
+    await page.evaluate(async () => {
+      const env = window.__E2E__;
+      const {hostReleasePrompt} = await import("/document/assets/plugins/service-status.js");
+      const {GovernedModuleLoader} = await import("/document/assets/kernel/module-loader.js");
+      const loader = new GovernedModuleLoader({slots:env.app.slots});
+      const manifest = {revision:"a".repeat(64),core_sha256:"f".repeat(64),modules:[],trusted_inline_styles:false};
+      await loader.applyBootManifest(manifest);
+      const announce = hostReleasePrompt(document, () => true);
+      env.offer = letter => loader.applyBootManifest(
+        {...manifest, revision:letter.repeat(64), reload_required:true}, announce);
+      await env.offer("b");
+    });
+    const release = page.locator('dialog[aria-labelledby="rsi-reload-host-release-title"]');
+    assert.equal(await release.locator("button:focus").getAttribute("value"), "cancel");
+    assert.match(await release.innerText(), /unsent drafts|草稿/);
+    assert.match(await release.innerText(), /aaaaaaaaaaaa/);
+    assert.match(await release.innerText(), /bbbbbbbbbbbb/);
+    await capture("host-release");
+    await page.keyboard.press("Enter");
+    await release.waitFor({state:"detached"});
+    await page.evaluate(() => window.__E2E__.offer("b"));
+    assert.equal(await release.count(), 0);
+    await page.evaluate(() => window.__E2E__.offer("c"));
+    await release.waitFor();
+    await page.keyboard.press("Escape");
+    await release.waitFor({state:"detached"});
     await page.evaluate(() => {
-      const {controller} = window.__E2E__;
-      controller.mux.connect = async () => controller.store.setState(s => ({...s,connected:true}));
+      const env = window.__E2E__, {controller} = env;
+      env.attempts = 0;
+      controller.mux.connect = () => {
+        env.attempts++;
+        return new Promise(resolve => { env.recover = () => {
+          controller.store.setState(s => ({...s,connected:true}));
+          resolve();
+        }; });
+      };
       controller.store.setState(s => ({...s,connected:false}));
     });
-    await page.locator('[data-action="reconnect"]').click();
+    const reconnect = page.locator('.rsi-sidebar-footer [data-action="reconnect"]');
+    await reconnect.waitFor();
+    await capture("connection-outage");
+    await reconnect.click();
+    await reconnect.click();
+    assert.equal(await reconnect.getAttribute("aria-busy"), "true");
+    assert.equal(await page.evaluate(() => window.__E2E__.attempts), 1);
+    await page.setViewportSize({width:390,height:844});
+    await page.locator('.rsi-pane-main [data-action="reconnect"]').waitFor();
+    await capture("connection-retry");
+    await page.evaluate(() => window.__E2E__.recover());
     await page.locator(".rsi-connection").getByText(locale === "en" ? "Connected" : "已连接").waitFor();
     await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s,connected:false,signInRequired:true})));
     await page.locator(".rsi-error-banner button").waitFor();
@@ -11966,6 +12104,7 @@ async function checkImportSelection(context, origin) {
     await page.waitForFunction(() => Boolean(window.__E2E__));
     const owner = value => page.evaluate(value => window.__E2E__.controller.hostOwner.setState(value), value);
     const reads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c => c.path.includes('/chat-import-limits/')).length);
+    const open = page.locator('[data-action="open-chat-import"]');
     const choose = page.locator('[data-action="choose-chat-archive"]');
     const input = page.locator('.rsi-chat-import input');
     const submit = page.locator('[data-action="import-chat"]');
@@ -11973,6 +12112,10 @@ async function checkImportSelection(context, origin) {
     await owner(true);
     await openSidebarSettings(page);
     assert.equal(await reads(), 0, 'Opening General must not fetch archive limits');
+    assert.equal(await input.count(), 0, 'General does not construct the importer until requested');
+    await open.click();
+    assert.equal(await reads(), 0);
+    assert(await choose.evaluate(el => el === document.activeElement));
     await page.evaluate(() => { window.__E2E__.limits = Promise.withResolvers(); });
     await zip('first.zip');
     await zip('second.zip');
@@ -11991,8 +12134,9 @@ async function checkImportSelection(context, origin) {
       .evaluate(tab => tab === document.activeElement), 'Removing a focused import returns to General');
     await page.evaluate(() => window.__E2E__.limits.resolve({max_sessions:75}));
     await owner(true);
-    assert(await choose.isVisible());
+    assert(await open.isVisible());
     assert(await submit.isHidden());
+    await open.click();
     await zip('third.zip');
     await page.locator('.rsi-chat-import small').filter({hasText:'75'}).waitFor();
     assert(await submit.isEnabled());
