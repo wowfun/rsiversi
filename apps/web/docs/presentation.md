@@ -500,6 +500,10 @@ least 16 pixels of side clearance. Chat text sits 16 pixels inside each edge
 of the composer, allowing space for the scrollbar. With a docked Session
 panel the column shifts only as far as needed to clear the panel. The reply,
 composer, statistics and width handles follow the same horizontal position.
+User bubbles occupy at most 70.2% of the chosen reading width, capped at
+82% of the available column. Within a responsive layout, resizing the
+window or growing the composer reflows settled messages without resolving
+their styles again. Header controls respond to the local Session toggle.
 The composer and text-entry inputs across the workbench omit unnecessary focus
 borders and outlines while preserving validation borders and keyboard focus rings
 on non-text interactive controls. The message

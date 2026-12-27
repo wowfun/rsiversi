@@ -15113,6 +15113,50 @@ async function checkWorkDetails(page, locale) {
   }
 }
 
+async function checkSettledRowStyles(page) {
+  const cdp = await page.context().newCDPSession(page);
+  const settle = () => page.evaluate(() => new Promise(resolve =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  const nodes = new Set();
+  const record = (node, inside = false) => {
+    inside ||= node.attributes?.includes("data-entry-id");
+    if (inside) nodes.add(node.backendNodeId);
+    for (const child of node.children ?? []) record(child, inside);
+  };
+  await page.evaluate(() => document.fonts.ready);
+  await settle();
+  record((await cdp.send("DOM.getDocument", {depth:-1})).root);
+  const visible = await page.locator("[data-entry-id]").count();
+  assert(visible > 1 && nodes.size > visible, `Trace the mounted messages and their contents (${visible} rows, ${nodes.size} nodes)`);
+  let resolved = 0;
+  cdp.on("Tracing.dataCollected", ({value}) => {
+    for (const event of value) {
+      if (event.name === "StyleResolver::ResolveStyle" && nodes.has(event.args.data.nodeId)) resolved++;
+    }
+  });
+  async function trace(action) {
+    resolved = 0;
+    await cdp.send("Tracing.start", {categories:"-*,blink_style,disabled-by-default-devtools.timeline.invalidationTracking"});
+    await action();
+    await settle();
+    const done = new Promise(resolve => cdp.once("Tracing.tracingComplete", resolve));
+    await cdp.send("Tracing.end");
+    await done;
+    return resolved;
+  }
+  const viewport = await trace(() => page.setViewportSize({width:1180, height:710}));
+  const prompt = page.locator("[data-composer-input]");
+  const composer = await trace(() => prompt.fill("A longer draft\n".repeat(6)));
+  const last = page.locator('[data-entry-id="a89"]');
+  const control = await trace(() => last.evaluate(el => el.style.color = "purple"));
+  await cdp.detach();
+  assert(control > 0, "The trace must detect a style change inside a settled row");
+  assert.deepEqual({viewport, composer}, {viewport:0, composer:0});
+  await last.evaluate(el => el.style.removeProperty("color"));
+  await prompt.fill("");
+  await settle();
+}
+
 async function checkConversationScroll(context, origin, locale) {
   const page = await context.newPage();
   try {
@@ -15128,12 +15172,13 @@ async function checkConversationScroll(context, origin, locale) {
     await page.evaluate(() => {
       const entries = Array.from({length:90}, (_, i) => [
         {id:"q"+i, role:"user", text:"Question "+i, turnId:"t"+i},
-        {id:"a"+i, role:"assistant", text:"A paragraph for reply "+i, turnId:"t"+i},
+        {id:"a"+i, role:"assistant", text:"A **paragraph** for reply "+i+"\n\nThe next paragraph.", turnId:"t"+i},
       ]).flat();
       window.__E2E__.controller.store.setState(s => ({...s, entries, liveEntries:[]}));
     });
     await atEnd();
     assert.equal(await jump.count(), 0);
+    if (locale === 'en') await checkSettledRowStyles(page);
     const position = () => reader.evaluate(async el => {
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       const seat = el.querySelector(".rsi-composer-seat");

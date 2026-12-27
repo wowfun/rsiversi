@@ -409,6 +409,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       else if (!fits && overlay && !changedSession) layoutMode = "overlay";
     }
     if (layoutMode !== previousMode) {
+      toggleButton.dataset.mode = layoutMode;
       if (layoutMode === "overlay") doc.addEventListener("pointerdown", onPointerDown);
       else if (previousMode === "overlay") doc.removeEventListener("pointerdown", onPointerDown);
     }

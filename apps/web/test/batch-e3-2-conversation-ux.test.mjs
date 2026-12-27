@@ -763,12 +763,12 @@ test("reading-width #6: reopen persistence, blank/trajectory exclusion, and whee
   // Inactive (blank Hero / Trajectory): handles hidden & no inline override
   assert.equal(rw.leftHandle.hidden, true);
   assert.equal(rw.rightHandle.hidden, true);
-  assert.equal(stage.style.getPropertyValue("--rsi-reading-width"), "");
+  assert.equal(stage.style.getPropertyValue("--rsi-user-width"), "");
 
   // Active (Chat session): restored from storage
   rw.setActive(true);
   assert.equal(rw.leftHandle.hidden, false);
-  assert.equal(stage.style.getPropertyValue("--rsi-reading-width"), "1020px");
+  assert.equal(stage.style.getPropertyValue("--rsi-user-width"), "1020px");
 
   // Regular vertical wheel scrolls transcript
   const normalWheel = rw.rightHandle.dispatchEvent({ type: "wheel", deltaY: 120, deltaMode: 0, ctrlKey: false });

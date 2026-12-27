@@ -112,9 +112,9 @@ export function createReadingWidthController(options: ReadingWidthOptions): Read
     resolvedWidth = widthPx;
     const maxWidth = computeMaxReadingWidth(columnWidth);
     if (active && (savedPreference !== null || drag !== null)) {
-      stage.style.setProperty("--rsi-reading-width", `${widthPx}px`);
+      stage.style.setProperty("--rsi-user-width", `${widthPx}px`);
     } else {
-      stage.style.removeProperty("--rsi-reading-width");
+      stage.style.removeProperty("--rsi-user-width");
     }
     for (const handle of [leftHandle, rightHandle]) {
       handle.setAttribute("aria-valuemax", String(maxWidth));
