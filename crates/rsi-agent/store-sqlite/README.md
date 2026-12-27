@@ -61,6 +61,9 @@ answer per indexed Turn within the selected Fact budget. Tools, imports
 and older paged Turns can grow the result as needed.
 The durable index and frame readers check coordinate coverage and record lengths before
 delivering either a projection or a canonical window.
+Multi-source History scans reuse one open-tail decode buffer within the
+reader snapshot. Each decode remains limited to that row's declared raw
+length. Immutable sealed segments and index frames use their own buffers.
 Header reads and recent-session lists use the stored watermarks.
 The process reuses at most 2,048 immutable decoded headers with exact
 encoded keys of at most 4 KiB each (8 MiB of keys). Larger headers retain

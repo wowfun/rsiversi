@@ -754,7 +754,7 @@ pub(super) fn decompress_frame(frame: &[u8], expected_len: usize) -> Result<Vec<
 }
 
 fn decode_frame(frame: &[u8], expected_len: usize, append_len: usize) -> Result<Vec<u8>> {
-    decode_frame_with(frame, expected_len, append_len, None)
+    decode_frame_with(frame, expected_len, append_len, None, Vec::new())
 }
 
 fn decode_frame_with(
@@ -762,6 +762,7 @@ fn decode_frame_with(
     expected_len: usize,
     append_len: usize,
     scan: Option<&mut ScanDecoders>,
+    mut raw: Vec<u8>,
 ) -> Result<Vec<u8>> {
     if rsi_counters::observe!(Budgets, expected_len > MAXIMUM_SEGMENT_RAW_BYTES)
         || rsi_counters::observe!(Budgets, frame.len() > max_zstd_frame_bytes(expected_len))
@@ -771,8 +772,7 @@ fn decode_frame_with(
         ));
     }
     let plain = expected_len < SESSION_LOG_DICT_MIN_RAW_BYTES;
-    let mut raw = Vec::new();
-    raw.try_reserve_exact(expected_len + append_len)
+    raw.try_reserve_exact((expected_len + append_len).saturating_sub(raw.len()))
         .map_err(|error| StoreError::Io(format!("allocating session frame: {error}")))?;
     let error = |e| StoreError::Corrupt(format!("invalid Zstandard session frame: {e}"));
     let create = || {
@@ -785,9 +785,14 @@ fn decode_frame_with(
     };
     let decode = |decoder: &mut Decoder| {
         rsi_counters::observe!(Encoding);
-        let written = decoder
-            .decompress_to_buffer(frame, &mut raw)
-            .map_err(error)?;
+        let written = if raw.is_empty() {
+            decoder.decompress_to_buffer(frame, &mut raw)
+        } else {
+            // A larger predecessor must not expand the writable slice.
+            raw.resize(expected_len, 0);
+            decoder.decompress_to_buffer(frame, raw.as_mut_slice())
+        }
+        .map_err(error)?;
         if rsi_counters::observe!(Verification, written != expected_len) {
             return Err(StoreError::Corrupt(
                 "Zstandard session frame decoded length differs from metadata".into(),
@@ -915,7 +920,7 @@ fn read_session_index(blob: &[u8], scan: Option<&mut ScanDecoders>) -> Result<Ar
             "session_index uncompressed length out of bounds".into(),
         ));
     }
-    let decoded = decode_frame_with(&blob[4..], raw_len, 0, scan)?;
+    let decoded = decode_frame_with(&blob[4..], raw_len, 0, scan, Vec::new())?;
     rsi_counters::observe!(Serialization);
     rsi_counters::observe!(Verification);
     let index: SessionIndex = serde_json::from_slice(&decoded)
@@ -2292,6 +2297,7 @@ pub(super) struct FactReader<'a> {
 struct HistoryScan<'a> {
     statement: rusqlite::CachedStatement<'a>,
     decoders: ScanDecoders,
+    raw_tail: Vec<u8>,
 }
 
 impl<'a> FactReader<'a> {
@@ -2313,6 +2319,7 @@ impl<'a> FactReader<'a> {
             reader.scan = Some(HistoryScan {
                 statement: prepare_state_query(connection, true)?,
                 decoders: ScanDecoders::default(),
+                raw_tail: Vec::new(),
             });
         }
         Ok(reader)
@@ -2350,13 +2357,22 @@ fn read_decompressed_segment<'a>(
                 .as_ref()
                 .ok_or_else(|| StoreError::Corrupt("missing session tail_frame blob".into()))?;
             match frame {
-                TailFrame::Stored(bytes) => decode_frame_with(
-                    bytes,
-                    state.index.tail.raw_len as usize,
-                    0,
-                    reader.scan.as_mut().map(|scan| &mut scan.decoders),
-                )
-                .map(Cow::Owned),
+                TailFrame::Stored(bytes) => {
+                    let (decoders, scratch) = match reader.scan.as_mut() {
+                        Some(scan) => {
+                            (Some(&mut scan.decoders), std::mem::take(&mut scan.raw_tail))
+                        }
+                        None => (None, Vec::new()),
+                    };
+                    decode_frame_with(
+                        bytes,
+                        state.index.tail.raw_len as usize,
+                        0,
+                        decoders,
+                        scratch,
+                    )
+                    .map(Cow::Owned)
+                }
                 TailFrame::Active(tail) => Ok(Cow::Borrowed(&tail.buffers.raw)),
             }
         }
@@ -3008,6 +3024,11 @@ pub(super) fn read_facts_admitted_mode(
             return Err(StoreError::Corrupt(
                 "indexed Fact missing from segment frame".into(),
             ));
+        }
+        if group[0].source == SegmentSource::Tail
+            && let Some(scan) = &mut reader.scan
+        {
+            scan.raw_tail = raw;
         }
     }
     Ok(out)
@@ -4007,14 +4028,20 @@ mod frame_tests {
         for size in [128, SESSION_LOG_DICT_MIN_RAW_BYTES] {
             let raw = vec![b'x'; size];
             let frame = compress_frame(&raw).unwrap();
-            assert_eq!(
-                decode_frame_with(&frame, size, 0, Some(&mut scan)).unwrap(),
-                raw
-            );
+            let scratch = vec![b'y'; size * 2];
+            let original = scratch.as_ptr();
+            let decoded = decode_frame_with(&frame, size, 0, Some(&mut scan), scratch).unwrap();
+            assert_eq!(original, decoded.as_ptr());
+            assert_eq!(decoded, raw);
+            let longer = compress_frame(&vec![b'z'; size + 1]).unwrap();
+            assert!(matches!(
+                decode_frame_with(&longer, size, 0, Some(&mut scan), decoded),
+                Err(StoreError::Corrupt(_))
+            ));
             let mut damaged = frame.clone();
             *damaged.last_mut().unwrap() ^= 1;
             assert!(matches!(
-                decode_frame_with(&damaged, size, 0, Some(&mut scan)),
+                decode_frame_with(&damaged, size, 0, Some(&mut scan), Vec::new()),
                 Err(StoreError::Corrupt(_))
             ));
             let failed = if size < SESSION_LOG_DICT_MIN_RAW_BYTES {
@@ -4024,7 +4051,7 @@ mod frame_tests {
             };
             assert!(failed.is_none());
             assert_eq!(
-                decode_frame_with(&frame, size, 0, Some(&mut scan)).unwrap(),
+                decode_frame_with(&frame, size, 0, Some(&mut scan), Vec::new()).unwrap(),
                 raw
             );
         }
