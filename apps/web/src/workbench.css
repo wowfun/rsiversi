@@ -4888,8 +4888,6 @@ button[data-ref-chip]:hover { text-decoration: underline; }
 .rsi-message-action:is([aria-pressed="true"], [aria-expanded="true"]) { background: var(--rsi-surface-muted); color: var(--rsi-text); }
 .rsi-message-action[data-message-action^="thumb-"][aria-pressed="true"] svg { fill: currentColor; }
 .rsi-message-action:focus-visible { outline: 2px solid var(--rsi-accent); }
-.rsi-entry-actions [data-action="inspect-trajectory"] { order: 10; }
-.rsi-entry:not(:hover, :focus-within) [data-action="inspect-trajectory"] { opacity: 0; }
 @media (hover: hover) {
   .rsi-message-action:hover { background: var(--rsi-surface-muted); }
   [data-actions-reveal="hover"]:not(:hover, :focus-within)

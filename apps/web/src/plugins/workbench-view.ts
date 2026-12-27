@@ -3613,7 +3613,8 @@ export function mountWorkbenchApp(
           revealRecord({entry, inherited:!!row.inherited},true);
         });
         inspect.dataset.action = "inspect-trajectory";
-        row.actions.append(inspect);
+        if (entry.role === "user") row.actions.prepend(inspect);
+        else row.actions.append(inspect);
       }
       if (entry.role === "assistant") clocks.append(row.actions, entry.timestampMs);
     }

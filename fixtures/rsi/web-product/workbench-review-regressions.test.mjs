@@ -17450,7 +17450,8 @@ async function checkAnswerActions(page, locale, crossMidnight = false) {
   })), source);
   const old = page.locator('[data-entry-id="answer-one"]');
   const last = page.locator('[data-entry-id="answer-two"]');
-  const userTime = page.locator('[data-entry-id="question-two"] .rsi-entry-actions > time:first-child');
+  const question = page.locator('[data-entry-id="question-two"]');
+  const userTime = question.locator('.rsi-entry-actions > time:has(+ .rsi-copy-message)');
   const answerTime = last.locator('.rsi-entry-actions > time:last-child');
   assert.equal(await userTime.textContent(), '10:03');
   assert.equal(await answerTime.textContent(), '10:05');
@@ -17460,11 +17461,33 @@ async function checkAnswerActions(page, locale, crossMidnight = false) {
     assert.equal(await answerTime.textContent(), locale === 'en' ? '2026-12-31 10:05' : '2026年12月31日 10:05');
     const bubble = await page.locator('[data-entry-id="question-two"] .rsi-entry-body').boundingBox();
     const footer = await userTime.locator('..').boundingBox();
+    const jumpBounds = await last.locator('[data-action="inspect-trajectory"]').boundingBox();
+    const clockBounds = await answerTime.boundingBox();
+    assert(jumpBounds.y <= clockBounds.y, 'The timestamp can wrap after the actions');
     assert(bubble.width < footer.width && Math.abs(bubble.x + bubble.width - footer.x - footer.width) <= 1);
   }
   const opacity = row => row.locator('.rsi-entry-actions').evaluate(node => getComputedStyle(node).opacity);
   await page.mouse.move(0, 0);
   const hover = await page.evaluate(() => matchMedia('(hover: hover)').matches);
+  const jump = row => row.locator('[data-action="inspect-trajectory"]');
+  if (!hover) {
+    for (const row of [question, last]) {
+      const target = await jump(row).evaluate(node => {
+        const { x, y, width, height } = node.getBoundingClientRect();
+        return getComputedStyle(node).opacity === '1' && width >= 44 && height >= 44 &&
+          node.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+      });
+      assert(target, 'Jump to Trajectory must be visible and reachable on touch');
+    }
+  }
+  const userCopy = question.locator('.rsi-copy-message');
+  const bounds = await userCopy.boundingBox();
+  const body = await question.locator('.rsi-entry-body').boundingBox();
+  assert(Math.abs(body.x + body.width - bounds.x - bounds.width) <= 4, 'Copy aligns with the bubble');
+  await jump(question).focus();
+  assert.equal(await jump(question).evaluate(node => getComputedStyle(node).opacity), '1');
+  await page.keyboard.press('Tab');
+  assert(await userCopy.evaluate(node => node === document.activeElement));
   assert.equal(await opacity(old), hover ? '0' : '1');
   assert.equal(await opacity(last), '1');
   const earlierCopy = old.getByRole('button', { name: locale === 'en' ? 'Copy message' : '复制消息' });
