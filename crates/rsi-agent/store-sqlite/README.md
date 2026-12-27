@@ -63,6 +63,10 @@ The process reuses at most 2,048 immutable decoded headers with exact
 encoded keys of at most 4 KiB each (8 MiB of keys). Larger headers retain
 the full durable input limit and skip both the lookup and the retained key.
 Every projection still checks its own identity and metadata against the header.
+Only summaries and recent-session lists need to own the prompt title.
+Identity, access and History reads borrow unescaped titles while validating
+the same metadata. History continues from the last scanned row even when
+that row is blank and has no visible entry.
 Recent and History pages compare the bounded SQLite text keys byte for byte
 with the admitted Header ID and canonical execution coordinates. An exact
 match establishes their syntax and encoding. History must independently
@@ -319,7 +323,7 @@ their device and inode on Unix.
 
 The [current schema](../store-protocol/README.md#store-schema-version) stores
 recovery and scheduling state in five `STRICT` tables.
-- `sessions` (`7` cols): `(session_id, coordinates_key, created_at_ms, last_activity_ms, header_json, meta_json, log_blob)`. `coordinates_key` uses compact canonical JSON (`{"l":"L"|"S:<target>","p":"<path>"}`) to keep short keys inline on 512-byte SQLite pages. Longer paths can require overflow pages. `header_json` stays a direct bounded column for SQLite `BYTELENARG` size checks; `meta_json` (`<= 8 KiB`) stores compact JSON scalars (`fs`, `cs`, `lb`, `ls`, `p`, `t`, `ds`, `wd`, `ck`) so metadata, activity, readiness and checkpoint-head queries project only the data they use.
+- `sessions` (`7` cols): `(session_id, coordinates_key, created_at_ms, last_activity_ms, header_json, meta_json, log_blob)`. `coordinates_key` uses compact canonical JSON (`{"l":"L"|"S:<target>","p":"<path>"}`) to keep short keys inline on 512-byte SQLite pages. Longer paths can require overflow pages. `header_json` stays a direct bounded column for SQLite `BYTELENARG` size checks; `meta_json` (`<= 16 KiB`) stores compact JSON scalars (`fs`, `cs`, `lb`, `ls`, `p`, `t`, `ds`, `wd`, `ck`) so metadata, activity, readiness and checkpoint-head queries project only the data they use.
 - `session_index_pages` (`3` cols, `WITHOUT ROWID`): `(session_id, page_seq, page_blob)` with `FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE RESTRICT`. Each `page_blob` begins with a 32-byte little-endian `[first_fact_seq, end_fact_seq, first_control_seq, end_control_seq]` header mirrored in `SessionIndex.page_bounds` for historical Fact and control seeks. Catalog decoding checks the directory length against the stored page count once. A page read matches its header to the chosen directory entry. Binary search probes a logarithmic number of populated ranges. A stream with gaps also skips empty ranges encountered along the search path. Forward and backward Fact cursors begin on the covering page. Point and range reads in one snapshot share the last eight loaded pages in insertion order. Only a miss reads a bounded row by primary key.
 - `reference_edges` (`3` cols, `WITHOUT ROWID`): `(source_key, target_key, target_bytes)` plus `incoming_references(target_key, source_key)`. `source_key` encodes `{session_id}\x01{h|f|c}{seq:016x}` (using ASCII `0x01` / `char(1)` with `0x02` / `char(2)` exclusive upper bound so SQLite `substr()`/`instr()` never truncate on NUL); `target_key` encodes `0:{target_session_id}` (session) or `1:{sha256}` (CAS), preserving session-before-CAS lexical ordering and prefix-bounded session deletion.
 - `cas_objects` (`3` cols, `WITHOUT ROWID`): `(generation, sha256, byte_len)`. A digest identifies the current generation. Offline inspection streams this primary tree once in digest order and identifies malformed entries by their one-based position in that scan. SQLite checks `octet_length(sha256)` before returning a key. Inspection never uses a malformed digest as a file name or a paging key.

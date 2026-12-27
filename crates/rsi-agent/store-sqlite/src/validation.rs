@@ -312,7 +312,7 @@ pub(super) fn read_session_summary(
         )
     });
     let mut statement = connection.prepare_cached(&SQL).map_err(sql_error)?;
-    read_selected_header(&mut statement, session_id)
+    read_selected_header(&mut statement, session_id, HeaderFields::Summary)
 }
 
 pub(super) fn live_headers(connection: &Connection) -> Result<rusqlite::CachedStatement<'_>> {
@@ -326,9 +326,16 @@ pub(super) fn live_headers(connection: &Connection) -> Result<rusqlite::CachedSt
     connection.prepare_cached(&SQL).map_err(sql_error)
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum HeaderFields {
+    Identity,
+    Summary,
+}
+
 pub(super) fn read_selected_header(
     statement: &mut rusqlite::Statement<'_>,
     session_id: &SessionId,
+    fields: HeaderFields,
 ) -> Result<StoreRecentSession> {
     #[cfg(test)]
     HEADER_READS.set(HEADER_READS.get() + 1);
@@ -338,7 +345,7 @@ pub(super) fn read_selected_header(
         .map_err(sql_error)?
         .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?;
     let projected = read_header_projection(row, 0).map_err(sql_error)?;
-    decode_header_projection(session_id.as_str().as_bytes(), projected)
+    decode_header_projection(session_id.as_str().as_bytes(), projected, fields)
 }
 
 const MAXIMUM_CACHED_HEADER_BYTES: usize = 4 * 1024;
@@ -372,6 +379,7 @@ pub(super) fn decode_cached_session_header(header_json: Option<&[u8]>) -> Result
 pub(super) fn decode_header_projection(
     session_key: &[u8],
     row: HeaderRow<'_>,
+    fields: HeaderFields,
 ) -> Result<StoreRecentSession> {
     let HeaderRow {
         created_at_ms,
@@ -380,7 +388,7 @@ pub(super) fn decode_header_projection(
         last_activity_ms,
         meta_json,
     } = row;
-    let meta = catalog_records::SessionCatalogMeta::decode_bytes(meta_json)?;
+    let meta = catalog_records::ActivityMeta::decode_bytes(meta_json)?;
     let durable_seq = meta.fs;
     let control_seq = meta.cs;
     let directory_control_seq = i64::try_from(meta.ds)
@@ -406,12 +414,15 @@ pub(super) fn decode_header_projection(
         ));
     }
     Ok(StoreRecentSession {
-        prompt_title: meta.t,
+        prompt_title: match fields {
+            HeaderFields::Identity => None,
+            HeaderFields::Summary => meta.t.map(|title| title.0.into_owned()),
+        },
         working_directory: indexed_working_directory(
             header.coordinates(),
             control_seq,
             directory_control_seq,
-            meta.wd,
+            meta.wd.map(|path| path.0.into_owned()),
         )?,
         header,
         last_activity_ms,

@@ -25,14 +25,19 @@ static ALLOCATED: AtomicUsize = AtomicUsize::new(0);
 const OVERSIZED: usize = 4 * 1024 * 1024;
 const PROMPT_BYTES: usize = 262_147;
 const LONG_ID_BYTES: usize = 239;
+const TITLE_BYTES: usize = 37;
 static PROMPT_ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
 static LONG_ID_ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
+static TITLE_ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
 fn observe(size: usize) {
     if size == PROMPT_BYTES {
         PROMPT_ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
     }
     if size == LONG_ID_BYTES {
         LONG_ID_ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+    }
+    if size == TITLE_BYTES {
+        TITLE_ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
     }
     ALLOCATED.fetch_add(size, Ordering::Relaxed);
     let live = LIVE.fetch_add(size, Ordering::Relaxed) + size;
@@ -190,12 +195,13 @@ async fn projected_keys_reuse_the_admitted_header() {
     let store = SqliteStore::open(root.path()).unwrap();
     let header = test_header(&"s".repeat(LONG_ID_BYTES));
     let id = header.session_id().clone();
+    let prompt = "x".repeat(TITLE_BYTES);
     store
         .append(AppendBatch {
             session_id: id.clone(),
             expected_seq: 0,
             header: Some(header),
-            facts: vec![test_fact("one").into()],
+            facts: vec![text_fact("one", prompt.clone()).into()],
         })
         .await
         .unwrap();
@@ -206,19 +212,29 @@ async fn projected_keys_reuse_the_admitted_header() {
             .await
             .unwrap();
         assert_eq!(recent.sessions[0].header.session_id(), &id);
+        assert_eq!(
+            recent.sessions[0].prompt_title.as_deref(),
+            Some(prompt.as_str())
+        );
+        let before = TITLE_ALLOCATIONS.load(Ordering::Relaxed);
         let history = store.list_history_sources(None, 1).await.unwrap();
         assert_eq!(history.entries[0].0, id);
         assert_eq!(history.last_scanned.as_ref(), Some(&id));
+        TITLE_ALLOCATIONS.load(Ordering::Relaxed) - before
     };
     list().await;
     let before = LONG_ID_ALLOCATIONS.load(Ordering::Relaxed);
     let baseline = begin_peak();
+    let mut title_copies = 0;
     for _ in 0..16 {
-        list().await;
+        title_copies += list().await;
     }
     let (_, allocated) = end_peak(baseline);
     let copies = LONG_ID_ALLOCATIONS.load(Ordering::Relaxed) - before;
-    println!("projected_keys pairs=16 allocated={allocated} exact_key_allocations={copies}");
+    println!(
+        "projected_keys pairs=16 allocated={allocated} exact_key_allocations={copies} unused_title_allocations={title_copies}"
+    );
+    assert_eq!(title_copies, 0);
     assert_eq!(
         copies, 0,
         "a listing materialized the durable key as an owned string"

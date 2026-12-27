@@ -525,6 +525,7 @@ pub(super) fn validate_retirement_binding(
             let session = validation::decode_header_projection(
                 target.session_id.as_str().as_bytes(),
                 projection,
+                validation::HeaderFields::Identity,
             )?;
             if session.header.fingerprint() != target.header_sha256
                 || session.durable_fact_seq != target.fact_seq

@@ -133,6 +133,41 @@ async fn reopened_activity_keeps_inbox_pause_separate_from_header_protection() {
 }
 
 #[tokio::test]
+async fn history_cursor_advances_over_trailing_and_intermediate_blank_rows() {
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let first = seed_session(&store, "history-a").await;
+    let last = seed_session(&store, "history-c").await;
+    let blank = test_header("history-b");
+    {
+        let mut writer = store.test_catalog().writer.lock().unwrap();
+        let tx = writer.connection.as_mut().unwrap().transaction().unwrap();
+        let refs = reference_index::Writer::new(&tx, blank.session_id()).unwrap();
+        append::insert_session(&tx, &blank, &refs).unwrap();
+        tx.commit().unwrap();
+    }
+    let mixed = store.list_history_sources(None, 2).await.unwrap();
+    mixed.validate(None, 2).unwrap();
+    assert_eq!(mixed.entries.len(), 1);
+    assert_eq!(mixed.entries[0].0, first);
+    assert_eq!(mixed.last_scanned.as_ref(), Some(blank.session_id()));
+    assert!(mixed.has_more);
+
+    let empty = store.list_history_sources(Some(&first), 1).await.unwrap();
+    empty.validate(Some(&first), 1).unwrap();
+    assert!(empty.entries.is_empty());
+    assert_eq!(empty.last_scanned, mixed.last_scanned);
+    assert!(empty.has_more);
+
+    let all = store.list_history_sources(None, 3).await.unwrap();
+    all.validate(None, 3).unwrap();
+    assert_eq!(all.entries.len(), 2);
+    assert_eq!(all.entries[1].0, last);
+    assert_eq!(all.last_scanned.as_ref(), Some(&last));
+    assert!(!all.has_more);
+}
+
+#[tokio::test]
 async fn history_and_recent_bind_catalog_keys_to_the_immutable_header() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();

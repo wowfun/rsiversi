@@ -4,6 +4,7 @@ use super::session_index_pages::{
     visit_fact_metas_backward, visit_fact_metas_forward,
 };
 use super::session_log;
+use super::validation::HeaderFields;
 use super::*;
 use rsi_agent_session_protocol::{
     AgentMessageSource, AgentMessageSourceKind, MAXIMUM_PENDING_AGENT_MESSAGES, MessageDelivery,
@@ -259,14 +260,18 @@ impl SqliteStore {
         Ok(header)
     }
 
-    async fn read_summary_row(&self, session_id: &SessionId) -> Result<StoreRecentSession> {
+    async fn read_summary_row(
+        &self,
+        session_id: &SessionId,
+        fields: HeaderFields,
+    ) -> Result<StoreRecentSession> {
         if let Some(header) = self.blank_header(session_id)? {
             return Ok(super::blanks::blank_summary(header));
         }
         let session_id = session_id.clone();
         self.with_reader_named(StoreOperation::Header, move |connection| {
             let mut statement = validation::live_headers(connection)?;
-            validation::read_selected_header(&mut statement, &session_id)
+            validation::read_selected_header(&mut statement, &session_id, fields)
         })
         .await
     }
@@ -984,7 +989,11 @@ impl SessionStore for SqliteStore {
                     if let Some(header) = blanks.get(id) {
                         return Ok(StoreSessionAccess::at(header, 0));
                     }
-                    let row = validation::read_selected_header(&mut statement, id)?;
+                    let row = validation::read_selected_header(
+                        &mut statement,
+                        id,
+                        HeaderFields::Identity,
+                    )?;
                     Ok(StoreSessionAccess::at(&row.header, row.durable_fact_seq))
                 })
                 .collect();
@@ -1014,7 +1023,9 @@ impl SessionStore for SqliteStore {
     }
 
     async fn header(&self, session_id: &SessionId) -> Result<SessionHeader> {
-        let row = self.read_summary_row(session_id).await?;
+        let row = self
+            .read_summary_row(session_id, HeaderFields::Identity)
+            .await?;
         if row.is_blank() {
             return Err(StoreError::NotFound(session_id.to_string()));
         }
@@ -1022,7 +1033,8 @@ impl SessionStore for SqliteStore {
     }
 
     async fn session_summary(&self, session_id: &SessionId) -> Result<StoreRecentSession> {
-        self.read_summary_row(session_id).await
+        self.read_summary_row(session_id, HeaderFields::Summary)
+            .await
     }
 
     async fn read_domain_watermarks(
@@ -2127,7 +2139,7 @@ impl SessionStore for SqliteStore {
             }
             .map_err(sql_error)?;
             let mut raw_count = 0usize;
-            let mut last_scanned = None;
+            let mut trailing_blank = None;
             let mut entries = Vec::with_capacity(limit);
             let mut has_more = false;
             while let Some(row) = rows.next().map_err(sql_error)? {
@@ -2138,26 +2150,27 @@ impl SessionStore for SqliteStore {
                 }
                 let key = session_key_from_row(row)?;
                 let projected = validation::read_header_projection(row, 1).map_err(sql_error)?;
-                let result = validation::decode_header_projection(key, projected);
-                let session_id = match &result {
-                    Ok(summary) => summary.header.session_id().clone(),
-                    Err(_) => session_id_from_key(key)?,
-                };
-                last_scanned = Some(session_id.clone());
-                match result {
-                    Ok(summary) if !summary.is_blank() => {
-                        entries.push((
-                            session_id,
-                            Ok(rsi_agent_store_protocol::StoreHistorySource {
-                                header: summary.header,
-                                durable_fact_seq: summary.durable_fact_seq,
-                            }),
-                        ));
+                match validation::decode_header_projection(key, projected, HeaderFields::Identity) {
+                    Ok(summary) if summary.is_blank() => {
+                        trailing_blank = Some(summary.header);
+                        continue;
                     }
-                    Ok(_) => {}
-                    Err(error) => entries.push((session_id, Err(error))),
+                    Ok(summary) => entries.push((
+                        summary.header.session_id().clone(),
+                        Ok(rsi_agent_store_protocol::StoreHistorySource {
+                            header: summary.header,
+                            durable_fact_seq: summary.durable_fact_seq,
+                        }),
+                    )),
+                    Err(error) => entries.push((session_id_from_key(key)?, Err(error))),
                 }
+                trailing_blank = None;
             }
+            let last_scanned = trailing_blank
+                .as_ref()
+                .map(SessionHeader::session_id)
+                .or_else(|| entries.last().map(|(id, _)| id))
+                .cloned();
             Ok(rsi_agent_store_protocol::StoreHistorySourcePage {
                 last_scanned,
                 entries,
@@ -2183,8 +2196,12 @@ impl SessionStore for SqliteStore {
             let mut statement = validation::live_headers(&transaction)?;
             let result = sessions
                 .iter()
-                .map(
-                    |id| match validation::read_selected_header(&mut statement, id) {
+                .map(|id| {
+                    match validation::read_selected_header(
+                        &mut statement,
+                        id,
+                        HeaderFields::Identity,
+                    ) {
                         Ok(row) if !row.is_blank() => {
                             Ok(rsi_agent_store_protocol::StoreHistorySource {
                                 header: row.header,
@@ -2193,8 +2210,8 @@ impl SessionStore for SqliteStore {
                         }
                         Ok(_) => Err(StoreError::NotFound(id.to_string())),
                         Err(error) => Err(error),
-                    },
-                )
+                    }
+                })
                 .collect();
             drop(statement);
             transaction.commit().map_err(sql_error)?;
@@ -2303,6 +2320,7 @@ impl SessionStore for SqliteStore {
                     sessions.push(crate::validation::decode_header_projection(
                         session_key_from_row(current)?,
                         crate::validation::read_header_projection(current, 1).map_err(sql_error)?,
+                        HeaderFields::Summary,
                     )?);
                     row = rows.next().map_err(sql_error)?;
                 }
