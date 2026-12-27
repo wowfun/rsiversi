@@ -10123,6 +10123,9 @@ select.rsi-models-input {
   background: light-dark(rgb(0 0 0 / 24%), #00000080);
   overscroll-behavior: contain;
 }
+/* Blend the nested backdrop as a unit over Settings and its own backdrop. */
+.rsi-preset-document::backdrop { background: #000; opacity: .24; }
+:root[data-theme="dark"] .rsi-preset-document::backdrop { opacity: .5; }
 .rsi-shortcuts header {
   position: relative;
   flex: 0 0 46px;

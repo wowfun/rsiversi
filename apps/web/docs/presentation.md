@@ -680,9 +680,9 @@ keep the draft available for review without retrying. Closing a changed
 draft requires explicit discard. A pending write can outlive the dialog.
 Leaving it requires confirmation and refreshes the roster and selection.
 Confirmation keeps the editor inactive and initially focuses Cancel. The
-editor scrolls beneath its title. Both the source reader and the
-editor use Settings' theme-dependent backdrop, with 44 pixel button
-targets on touchscreens.
+editor scrolls beneath its title. The nested guide, source reader and editor
+dim Settings uniformly with a black backdrop at 24% opacity in light mode
+or 50% in dark mode. Buttons have 44 pixel targets on touchscreens.
 Escape first cancels a confirmation. Repeated Escape cannot discard a draft
 or dismiss a pending write. Only the current prompt can authorize an action.
 Cancelling a prompt, replacing the form or closing the editor retires the
