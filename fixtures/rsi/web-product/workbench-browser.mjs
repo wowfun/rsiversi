@@ -576,6 +576,17 @@ export function workspaceKey(workspace) {
   return createHash('sha256').update(workspace.coordinates.path, 'utf8').digest('hex');
 }
 
+export async function pickWorkspaceDirectory(picker, targetDir) {
+  await picker.waitFor({state:'visible'});
+  await picker.locator('.rsi-dir-edit-zone:not([disabled])').click();
+  const pathInput = picker.locator('input[name="directory"]');
+  await pathInput.fill(targetDir);
+  await pathInput.press('Enter');
+  await pathInput.waitFor({state:'detached'});
+  await picker.locator('.rsi-dir-footer-action.rsi-btn-primary:not([disabled])').click();
+  await picker.waitFor({state:'detached'});
+}
+
 export async function registerWorkspace(page, cwd) {
   const resp = await rsiApi(page, protocols.workspace, 'workspace', 'register', 7, 'mutation', {
     location: { kind: 'local' },

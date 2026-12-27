@@ -1,5 +1,5 @@
 import {closePaired} from './paired-env.mjs';
-import { openSidebarSettings, chooseConversationAction, selectBlankWorkspace, connectWithDeviceReceipt, fixtureDefaultWorkspace, launchBrowserOptions, protocols, rsiApi} from './workbench-browser.mjs';
+import { pickWorkspaceDirectory, openSidebarSettings, chooseConversationAction, selectBlankWorkspace, connectWithDeviceReceipt, fixtureDefaultWorkspace, launchBrowserOptions, protocols, rsiApi} from './workbench-browser.mjs';
 // Explicit opt-in only: no key is read by the deterministic suite.
 import assert from 'node:assert/strict';
 import {readFile,writeFile,mkdir,readdir,lstat} from 'node:fs/promises';
@@ -48,16 +48,6 @@ try {
   });
   await connectWithDeviceReceipt(page, service.origin, service.register('isolated live GUI'));
   await fixtureDefaultWorkspace(page, service.home);
-  async function pickWorkspaceDirectory(picker, targetDir) {
-    await picker.waitFor({state:'visible'});
-    await picker.locator('.rsi-dir-edit-zone:not([disabled])').click();
-    const pathInput = picker.locator('input[name="directory"]');
-    await pathInput.fill(targetDir);
-    await pathInput.press('Enter');
-    await pathInput.waitFor({state:'detached'});
-    await picker.locator('.rsi-dir-footer-action.rsi-btn-primary:not([disabled])').click();
-    await picker.waitFor({state:'detached'});
-  }
   const workspaceTools = page.getByRole('button', {name:'Workspace Inspector', exact:true});
   await workspaceTools.click();
   await page.locator('#rsi-inspector .rsi-inspector-start [data-guide="files"]').waitFor();

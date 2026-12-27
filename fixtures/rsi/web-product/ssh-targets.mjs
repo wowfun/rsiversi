@@ -1,13 +1,14 @@
-import { paired } from './paired-env.mjs';
+import { closePaired, paired } from './paired-env.mjs';
+import { cleanupAll } from './cleanup.mjs';
 import { verifyTargetIsolation } from './ssh-contention.mjs';
 import { assemble } from '../../../apps/devtools/packages.mjs';
-import { wireDescriptor } from '../../../apps/devtools/wire-descriptors.mjs';
 import { startService, waitUntil, boundedRun } from './service.mjs';
-import { connectWithDeviceReceipt, readCallerIdentity } from './workbench-browser.mjs';
+import { chooseConversationAction, connectWithDeviceReceipt, pickWorkspaceDirectory,
+  protocols, readCallerIdentity, rsiApi, writeBrowserResult } from './workbench-browser.mjs';
 import { chromium, request as requests } from 'playwright';
-import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile, rm, symlink } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { tmpdir } from 'node:os';
+import { tmpdir, userInfo } from 'node:os';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import net from 'node:net';
@@ -16,8 +17,7 @@ import assert from 'node:assert/strict';
 const report = process.env.RSI_REPORT_DIR;
 assert(report);
 await mkdir(report, { recursive: true });
-const configurationProtocol = wireDescriptor(new URL('../../../crates/rsi/configuration-api/wire-contract.json', import.meta.url));
-const pickerProtocol = wireDescriptor(new URL('../../../crates/rsi/directory-picker-api/wire-contract.json', import.meta.url));
+const { configuration: configurationProtocol, picker: pickerProtocol } = protocols;
 const required = name => { assert(process.env[name], `explicit ${name} required`); return process.env[name]; };
 const sshdBinary = required('RSI_TEST_SSHD');
 const sessionBinary = process.env.RSI_TEST_SSH_SESSION;
@@ -26,7 +26,7 @@ const user = required('RSI_TEST_SSH_USER');
 const fixtures = required('RSI_TEST_SSH_FIXTURES');
 const root = await mkdtemp(join(tmpdir(), 'rsi-product-ssh-'));
 const authorized = await mkdtemp(join(fixtures, 'product-'));
-let service, browser, sshd, page, deviceApi;
+let service, browser, sshd, page, deviceApi, helperCache;
 const checks = [], errors = [], screens = [];
 const probe = resolve(process.env.RSI_PROFILE_PROBE ?? 'target/debug/examples/profile-leaf-probe');
 
@@ -77,8 +77,18 @@ try {
     extraHTTPHeaders: { authorization: `Bearer ${registration.token}`, 'x-rsi-wire-version': '2' },
   });
 
+  const previews = [];
+  page.on('websocket', socket => socket.on('framesent', ({payload}) => {
+    if (typeof payload === 'string' && payload.startsWith('01:') && payload.includes('/files/read-lines/1/read\n')) {
+      previews.push(JSON.parse(payload.slice(payload.indexOf('\n') + 1)));
+    }
+  }));
   await connectWithDeviceReceipt(page, service.origin, registration);
-  const { deviceId: domainOwner } = await readCallerIdentity(page);
+  if (user === userInfo().username) {
+    const { body } = await rsiApi(page, protocols.api, 'connection', 'describe', 1, 'read', { wire_version: 2 });
+    assert.match(body.endpoint_id, /^[0-9a-f]{32}$/);
+    helperCache = join('/run/user', String(process.getuid()), 'rsi-ssh', body.endpoint_id);
+  }
 
   let catalog = local({ operation: 'ssh_catalog' });
   const remote = (operation, input) =>
@@ -118,14 +128,14 @@ try {
     },
   });
 
-  const grant = granted => {
-    for (const id of new Set([registration.id, domainOwner].filter(Boolean))) {
-      local({
-        operation: 'set_grant',
-        request: { expected: local({ operation: 'grants' }).revision, scope: { principal: { kind: 'device', id }, scope: { kind: 'ssh_use', target: target.candidate.target } }, granted },
-      });
-    }
-  };
+  const grant = granted => local({
+    operation: 'set_grant',
+    request: {
+      expected: local({ operation: 'grants' }).revision,
+      scope: { principal: { kind: 'device', id: registration.id }, scope: { kind: 'ssh_use', target: candidateId } },
+      granted,
+    },
+  });
   grant(true);
 
   const connectedResp = await remote('connect', {
@@ -160,9 +170,43 @@ try {
   };
   assert.equal((await remote('resolve-directory', currentRequest)).status(), 200);
 
-  grant(false);
-  assert([401, 403].includes((await remote('resolve-directory', currentRequest)).status()));
-  checks.push('same live HTTP directory request denied immediately after Use revocation');
+  const name = 'Remote notes.txt';
+  const text = 'Remote workspace · 目录';
+  await writeFile(join(service.workspace, name), text);
+  await page.locator('[data-action="add-workspace"]').click();
+  const dialog = page.locator('dialog.rsi-workspace-picker');
+  await dialog.locator('.rsi-dir-location-select').selectOption('ssh');
+  const targetPicker = dialog.locator('[name="sshTarget"]');
+  await targetPicker.selectOption(candidateId);
+  assert.equal(await targetPicker.locator('option:checked').textContent(), 'Isolated Linux SSH');
+  assert.equal(await targetPicker.getAttribute('title'), `${user}@127.0.0.1:${port}`);
+  await pickWorkspaceDirectory(dialog, service.workspace);
+  await page.locator('[data-action="new-session"]').click();
+  await page.locator('[data-session-id][aria-current="page"]').waitFor();
+  const selected = page.locator('[data-action="select-workspace"][aria-current]');
+  assert.match(await selected.textContent(), /Isolated Linux SSH/);
+  assert((await selected.getAttribute('aria-description')).includes(candidateId));
+  assert.match(await page.locator('.rsi-session-folder-parent:visible').first().textContent(), /Isolated Linux SSH/);
+  await page.screenshot({ path: join(report, 'ssh-sidebar.png') });
+  screens.push({ width: 1440, height: 900, file: 'ssh-sidebar.png' });
+  await chooseConversationAction(page, '[data-dock-tab="files"]');
+  const files = page.locator('#rsi-file-navigator');
+  await files.getByRole('button', { name: 'File actions: ' + name, exact: true }).click();
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.locator('[data-menu-action="download"]').click(),
+  ]);
+  assert.equal(download.suggestedFilename(), name);
+  assert.equal(await readFile(await download.path(), 'utf8'), text);
+  const fileUrl = new URL(download.url());
+  assert.equal(fileUrl.searchParams.get('device'), registration.id);
+  const { target: sessionId, input } = JSON.parse(fileUrl.searchParams.get('file'));
+  assert.deepEqual(input, { path: Buffer.from(name).toString('hex'), location: { kind: 'ssh', target: candidateId } });
+  await download.delete();
+  await files.getByRole('button', { name, exact: true }).click();
+  await page.locator('.rsi-file-viewer pre').getByText(text, { exact: true }).waitFor();
+  assert.deepEqual(previews, [{ target: sessionId, input }]);
+  checks.push('remote directory selected in the picker, matching SSH preview and download');
 
   for (const [width, height] of [[1440, 900], [390, 844]]) {
     await page.setViewportSize({ width, height });
@@ -170,6 +214,55 @@ try {
     await page.screenshot({ path: join(report, file) });
     screens.push({ width, height, file });
   }
+
+  const workspaces = async client => {
+    const { status, body } = await rsiApi(client, protocols.workspace, 'workspace', 'list', 7, 'read', { after: null, limit: 256 });
+    assert.equal(status, 200);
+    return body.records;
+  };
+  const visible = await workspaces(page);
+  const localId = visible.find(row => row.coordinates.location.kind === 'local').id;
+  const remoteId = visible.find(row => row.coordinates.location.target === candidateId).id;
+  const secondary = join(root, 'secondary');
+  const alias = join(root, 'second-link');
+  await mkdir(secondary);
+  await symlink(secondary, alias, 'dir');
+  const folders = [service.workspace, secondary];
+  const checked = await rsiApi(page, protocols.workspace, 'workspace', 'check-folders', 7, 'read', {
+    id: remoteId, folders: [...folders, join(service.workspace, name), join(root, 'missing'), alias],
+  });
+  assert.equal(checked.status, 200);
+  assert.deepEqual(checked.body, ['ok', 'ok', 'missing_directory', 'missing_directory', 'ok']);
+  const updated = await rsiApi(page, protocols.workspace, 'workspace', 'update', 7, 'mutation', { id: remoteId, folders });
+  assert.equal(updated.status, 200);
+  assert.deepEqual((await workspaces(page)).find(row => row.id === remoteId).extra_paths, [secondary]);
+  checks.push('checked remote folders in order and added an extra directory');
+
+  const assertDenied = async client => {
+    const access = await workspaces(client);
+    assert(access.some(row => row.id === localId), 'local workspaces stay visible');
+    assert(!access.some(row => row.id === remoteId), 'ungranted remote workspace hidden');
+    const body = await rsiApi(client, protocols.files, 'files', 'read-lines', 1, 'read', { target: sessionId, input });
+    assert([401, 403].includes(body.status), 'remote preview must require Use, received ' + body.status);
+    const request = new URL(fileUrl);
+    const { deviceId } = await readCallerIdentity(client);
+    request.searchParams.set('device', deviceId);
+    const status = await client.evaluate(async url => (await fetch(url)).status, request.href);
+    assert([401, 403].includes(status), 'remote download must require Use, received ' + status);
+    return deviceId;
+  };
+
+  const peer = await browser.newPage({ ignoreHTTPSErrors: true });
+  peer.on('pageerror', error => errors.push(error.message));
+  await connectWithDeviceReceipt(peer, service.origin, service.register('SSH peer without Use', { configuration: false }));
+  assert.notEqual(await assertDenied(peer), registration.id);
+  await peer.close();
+  checks.push('paired browser sees the same local workspace and cannot read the remote workspace or its files');
+
+  grant(false);
+  assert.equal(await assertDenied(page), registration.id);
+  assert([401, 403].includes((await remote('resolve-directory', currentRequest)).status()));
+  checks.push('same live HTTP directory request denied immediately after Use revocation');
 
   checks.push(
     await verifyTargetIsolation({
@@ -186,10 +279,7 @@ try {
   );
 
   assert.deepEqual(errors, []);
-  await writeFile(
-    join(report, 'result.json'),
-    JSON.stringify({ family: paired.receipt.family_sha256, browser: browser.version(), checks, screens, errors }, null, 2),
-  );
+  await writeBrowserResult(join(report, 'result.json'), browser, { family: paired.family, checks, screens, errors });
 } catch (error) {
   if (page) {
     await page.screenshot({ path: join(report, 'failure.png') }).catch(() => {});
@@ -197,13 +287,14 @@ try {
   }
   throw error;
 } finally {
-  if (deviceApi) await deviceApi.dispose();
-  if (browser) await browser.close();
-  if (service) await service.close();
-  if (sshd && sshd.exitCode === null) {
-    sshd.kill('SIGKILL');
-    await new Promise(resolve => sshd.once('exit', resolve));
+  try {
+    await cleanupAll(() => deviceApi?.dispose(), () => browser?.close(), () => service?.close());
+    if (helperCache) await rm(helperCache, { recursive: true, force: true });
+  } finally {
+    if (sshd && sshd.exitCode === null) {
+      sshd.kill('SIGKILL');
+      await new Promise(resolve => sshd.once('exit', resolve));
+    }
+    await cleanupAll(closePaired, ...[root,authorized].map(path => () => rm(path, {recursive:true,force:true})));
   }
-  await rm(root, { recursive: true, force: true });
-  await rm(authorized, { recursive: true, force: true });
 }
