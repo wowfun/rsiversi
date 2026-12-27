@@ -102,13 +102,12 @@ interface ScreenBuffer {
 
 function createBuffer(cols: number, capRows: number): ScreenBuffer {
   const size = cols * capRows;
-  const codes = new Uint32Array(size);
-  codes.fill(SPACE);
   return {
     capRows,
     dispTop: 0,
     sbCount: 0,
-    codes,
+    // C0 controls never become glyphs. Zero is an unwritten space.
+    codes: new Uint32Array(size),
     fgFlags: new Uint32Array(size),
     bg: new Uint32Array(size),
     rowFlags: new Uint8Array(capRows),
@@ -182,7 +181,6 @@ export class Vt100Screen {
     this.#primary = createBuffer(this.#cols, this.#maxScrollback + this.#rows);
     this.#scrollBottom = this.#rows - 1;
     this.#dirtyRows = new Uint8Array(this.#rows);
-    this.#dirtyRows.fill(1);
   }
 
   /** The PTY filter supplies complete display overrides, never raw control payloads. */
@@ -344,9 +342,9 @@ export class Vt100Screen {
         const start = source * oldCols;
         const continued = (flags & WRAP) !== 0 && row + 1 < cursor;
         let end = oldCols;
-        if ((flags & WRAP_PAD) && old.codes[start + end - 1] === SPACE) end--;
+        if ((flags & WRAP_PAD) && old.codes[start + end - 1]! <= SPACE) end--;
         if (!continued) {
-          while (end > 0 && old.codes[start + end - 1] === SPACE && !old.bg[start + end - 1]
+          while (end > 0 && old.codes[start + end - 1]! <= SPACE && !old.bg[start + end - 1]
             && !old.fgFlags[start + end - 1] && !old.graphemes?.[source]?.[end - 1]) end--;
         }
         let from = 0;
@@ -391,7 +389,7 @@ export class Vt100Screen {
     for (let i = 0; i < rows - visible; i++) {
       const dest = this.#physRow(buffer, visible + i);
       if (cursor + i >= this.#rows) {
-        this.#clearRowPhys(buffer, dest, 0, cols);
+        if (reuse || before + i >= capacity) this.#clearRowPhys(buffer, dest, 0, cols);
       } else if (!reuse) {
         if (before + i >= capacity) this.#clearRowPhys(buffer, dest, 0, cols);
         const src = this.#physRow(old, cursor + i);
@@ -808,7 +806,7 @@ export class Vt100Screen {
           idx--;
         }
         const base = buf.codes[idx]!;
-        if (base !== SPACE && base !== WIDE_TAIL) {
+        if (base > SPACE && base !== WIDE_TAIL) {
           const row = ((buf.graphemes ??= [])[phys] ??= []);
           const existing = row[c] ?? String.fromCodePoint(base);
           if (existing.length < 16) {
@@ -1024,10 +1022,8 @@ export class Vt100Screen {
   }
 
   #enterAltScreen(saveAndClear: boolean): void {
-    if (saveAndClear) this.#saveCursor();
     if (!this.#alt) this.#alt = createBuffer(this.#cols, this.#rows);
-    this.#altActive = true;
-    if (saveAndClear) {
+    else if (saveAndClear) {
       this.#alt.dispTop = 0;
       this.#alt.sbCount = 0;
       this.#alt.codes.fill(SPACE);
@@ -1035,10 +1031,14 @@ export class Vt100Screen {
       this.#alt.bg.fill(0);
       this.#alt.rowFlags.fill(0);
       this.#alt.graphemes = null;
+    }
+    if (saveAndClear) {
+      this.#saveCursor();
       this.#row = 0;
       this.#col = 0;
       this.#wrapPending = false;
     }
+    this.#altActive = true;
     this.#scrollTop = 0;
     this.#scrollBottom = this.#rows - 1;
     this.#markAllDirty();
@@ -1253,14 +1253,14 @@ export class Vt100Screen {
     const codes = buf.codes;
     const graphemes = buf.graphemes?.[phys];
     let end = cols;
-    while (end > 0 && codes[base + end - 1] === SPACE) {
+    while (end > 0 && codes[base + end - 1]! <= SPACE) {
       end--;
     }
     if (end === 0) return "";
     let out = "";
     for (let c = 0; c < end; c++) {
       const idx = base + c;
-      const cp = codes[idx]!;
+      const cp = codes[idx] || SPACE;
       if (cp === WIDE_TAIL) continue;
       const grapheme = graphemes?.[c];
       out += grapheme ?? (cp < 0x10000 ? String.fromCharCode(cp) : String.fromCodePoint(cp));
@@ -1346,7 +1346,7 @@ export class Vt100Screen {
       while (
         end > 0 &&
         !(showCursorHere && end - 1 === this.#col) &&
-        codes[base + end - 1] === SPACE &&
+        codes[base + end - 1]! <= SPACE &&
         bgArr[base + end - 1] === 0 &&
         (fgArr[base + end - 1]! & ATTR_INVERSE) === 0
       ) {
@@ -1370,7 +1370,7 @@ export class Vt100Screen {
             break;
           }
           const idx = base + nextC;
-          const cp = codes[idx]!;
+          const cp = codes[idx] || SPACE;
           if (cp !== WIDE_TAIL) {
             const grapheme = graphemes?.[nextC];
             run += grapheme ?? (cp < 0x10000 ? String.fromCharCode(cp) : String.fromCodePoint(cp));

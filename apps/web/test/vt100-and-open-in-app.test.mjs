@@ -187,6 +187,27 @@ test("VT100 reports the cursor at the query, across chunks, with no private or s
   }
 });
 
+test("unwritten cells stay blank across cursor movement, alternate screens and reflow", () => {
+  const screen = new Vt100Screen(10, 3);
+  const doc = createMockDocument();
+  const rows = Array.from({length:3}, () => doc.createElement("div"));
+  assert.deepEqual(screen.readScreenLines(), ["", "", ""]);
+  screen.writeText("\x1b[1;4H\u0301界\u0301\r\n\x1b[3GZ\r\n\x1b[5G");
+  const primary = ["   界\u0301", "  Z", ""];
+  assert.deepEqual(screen.readScreenLines(), primary);
+  screen.projectToDom(doc, rows);
+  assert.deepEqual(rows.map(row => row.textContent), [primary[0], primary[1], "     "]);
+  screen.writeText("\x1b[?1049h\x1b[3G!\x1b[?1049l");
+  assert.deepEqual(screen.readScreenLines(), primary);
+  screen.writeText("\x1b[?1049h");
+  assert.deepEqual(screen.readScreenLines(), ["", "", ""]);
+  screen.writeText("\x1b[?1049l");
+  screen.resize(4, 3);
+  screen.resize(12, 3);
+  assert.deepEqual(screen.readScreenLines(), primary);
+  assert.equal(screen.readTranscript(), "   界\u0301\n  Z");
+});
+
 test("shrinking the primary terminal keeps recent output and input, restoring height reveals retained rows", () => {
   const screen = new Vt100Screen(16, 4);
   screen.writeText("a\r\nb\r\nc\r\nd\r\n$ ");

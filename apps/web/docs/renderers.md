@@ -975,8 +975,10 @@ and enforce the complete client composition contract:
     codepoints + packed style attributes, `1..=500` cols × `1..=200` rows,
     `<= 1,000` scrollback + visible rows for O(1) full-screen scroll, alternate
     screen buffer, East Asian double-width CJK glyphs, CSI/SGR/DECSTBM, and
-    constant-space control string discard). Visible panes project dirty rows
-    once per animation frame. Hidden panes retain the screen but skip paint.
+    constant-space control string discard). The ring leaves unused history
+    pages untouched. Empty cells project as spaces in the DOM, selection and
+    copied transcript. Visible panes project dirty rows once per animation
+    frame. Hidden panes retain the screen but skip paint.
     Wheel and Shift+Page navigation address the same ring without copying
     history. Fresh input returns to the live cursor. Font changes remeasure
     the same line box and cell width used for rendering and pointer hits.
