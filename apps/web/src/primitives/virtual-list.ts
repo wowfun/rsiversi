@@ -11,6 +11,7 @@ export interface VirtualListUpdateOptions {
 type VirtualListOptions<T, M extends string> = {
   doc: Document;
   scrollPort: HTMLElement;
+  insetBottom?: () => number;
   host: HTMLElement;
   spacerTag?: "div" | "li";
   getKey: (item: T) => string;
@@ -54,8 +55,8 @@ function remainingScroll(port: HTMLElement): number {
   return port.scrollHeight - port.scrollTop - port.clientHeight;
 }
 
-export function nearListEnd(port: HTMLElement): boolean {
-  return remainingScroll(port) <= FOLLOW_DISTANCE;
+export function nearListEnd(port: HTMLElement, growth = 0): boolean {
+  return remainingScroll(port) - growth <= FOLLOW_DISTANCE;
 }
 
 export function createVirtualList<T, M extends string = string>(
@@ -556,7 +557,7 @@ export function createVirtualList<T, M extends string = string>(
       const hostTop = getHostTopOffset();
       const itemTop = hostTop + rowTop(target);
       const itemBottom = itemTop + rowHeight(target);
-      const viewportHeight = getViewportHeight();
+      const viewportHeight = getViewportHeight() - (options.insetBottom?.() ?? 0);
       if (alignStart) pinnedToEnd = false;
       if (alignStart || itemTop < scrollPort.scrollTop) {
         scrollPort.scrollTop = itemTop;
@@ -719,7 +720,7 @@ export function createVirtualList<T, M extends string = string>(
         if (anchorIdx !== undefined) {
           const clampMax = (y: number) =>
             scrollPort.clientHeight > 0
-              ? Math.min(y, Math.max(0, totalHeight - scrollPort.clientHeight))
+              ? Math.min(y, Math.max(0, totalHeight + (options.insetBottom?.() ?? 0) - scrollPort.clientHeight))
               : y;
           let target = clampMax(rowTop(anchorIdx) - opts.anchor.offsetFromViewportTop);
           let anchorWindow = computeWindow(false, Math.max(0, target));

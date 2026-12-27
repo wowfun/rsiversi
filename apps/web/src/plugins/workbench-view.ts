@@ -697,6 +697,20 @@ export function mountWorkbenchApp(
 
   const conversationBody = doc.createElement("div");
   conversationBody.className = "rsi-conversation-body";
+  const scrollBody = doc.createElement("div");
+  scrollBody.className = "rsi-scroll-body";
+  scrollBody.dataset.conversationScroll = "";
+  scrollBody.tabIndex = -1;
+  const toBottom = doc.createElement("button");
+  toBottom.type = "button";
+  toBottom.className = "rsi-to-bottom";
+  toBottom.hidden = true;
+  toBottom.dataset.action = "jump-to-latest";
+  toBottom.append(icon(doc, "chevron-down"));
+  toBottom.onclick = () => {
+    scrollBody.scrollTop = scrollBody.scrollHeight;
+    transcript.focus({preventScroll:true});
+  };
 
   function attachmentThumbnail(file: PublishedFileRef, className: string) {
     const url = controller.draftImageUrl(file);
@@ -727,7 +741,7 @@ export function mountWorkbenchApp(
   const readingWidth = createReadingWidthController({
     doc,
     stage: conversationBody,
-    scrollPort: transcript,
+    scrollPort: scrollBody,
     onWidthChange(width, reading) {
       sessionPanel.resize(width, reading);
       turnOutline.update(lastDurableTurns, width, displayedChat !== null);
@@ -847,13 +861,19 @@ export function mountWorkbenchApp(
       syncActiveTurnFromScroll();
     });
   };
-  transcript.addEventListener("scroll", scheduleActiveTurn, { passive: true });
+  function updateScrollPosition() {
+    const atEnd = displayedChat === null || nearListEnd(scrollBody);
+    if (toBottom.hidden !== atEnd) toBottom.hidden = atEnd;
+    scheduleActiveTurn();
+    scheduleReading();
+  }
+  scrollBody.addEventListener("scroll", updateScrollPosition, {passive:true});
 
   const quotePreview = createQuotePreviewController({
     doc,
     stage: conversationBody,
     input: promptInput,
-    transcript,
+    transcript: scrollBody,
     quotes: controller.store.getSnapshot().draft.quotes,
     interaction(trigger) {
       const name = "conversation.chat.text-interaction";
@@ -1114,8 +1134,20 @@ export function mountWorkbenchApp(
   sharedReading.hidden = sessionReading.hidden = true;
   const composerSeat = doc.createElement("div");
   composerSeat.className = "rsi-composer-seat";
-  transcriptArea.append(sharedReading, sessionReading, transcript, sessionPanel.panel);
-  conversationBody.append(transcriptArea, readingWidth.leftHandle, readingWidth.rightHandle, composerSeat);
+  scrollBody.append(sharedReading, sessionReading, transcript, composerSeat);
+  transcriptArea.append(sessionPanel.panel, toBottom);
+  conversationBody.append(scrollBody, transcriptArea, readingWidth.leftHandle, readingWidth.rightHandle);
+  let composerHeight = 0;
+  const seatSize = new doc.defaultView!.ResizeObserver(([seat]) => {
+    const height = seat!.borderBoxSize[0]!.blockSize;
+    if (height === composerHeight) return;
+    const wasFollowing = displayedChat !== null && nearListEnd(scrollBody, height - composerHeight);
+    composerHeight = height;
+    transcriptArea.style.bottom = height + "px";
+    scrollBody.style.scrollPaddingBottom = height + "px";
+    if (wasFollowing) scrollBody.scrollTop = scrollBody.scrollHeight;
+  });
+  seatSize.observe(composerSeat, {box:"border-box"});
   function syncStatistics() {
     if (composerCard.hidden) {
       statistics.dock.hidden = true;
@@ -2291,6 +2323,7 @@ export function mountWorkbenchApp(
     if (drawerScrim.hidden === !open) return;
     drawerScrim.hidden = !open;
     mainArea.inert = panelArea.inert = quota.element.inert = bottom.element.inert = open;
+    if (desktopMenu) desktopMenu.root.inert = open;
   };
 
   function focusNavigation() {
@@ -2479,6 +2512,7 @@ export function mountWorkbenchApp(
     (desktopMenu?.navigation ?? headerNavigation)?.setAttribute("aria-expanded", String(dockState.leftOpen));
     const drawer = dockState.sidebarMode === "drawer";
     const reuseDrawer = drawer && leftAside.classList.contains("is-drawer");
+    if (desktopMenu) desktopMenu.navigation.hidden = drawer && dockState.leftOpen;
     const rail = !desktopMenu && !drawer && !dockState.leftOpen;
     if (!dockState.leftOpen) {
       clearHistorySearch();
@@ -4109,7 +4143,8 @@ export function mountWorkbenchApp(
 
     const virtualList = createVirtualList<TranscriptItem, "chat" | "trajectory">({
       doc,
-      scrollPort: transcript,
+      scrollPort: scrollBody,
+      insetBottom: () => composerHeight,
       host: root,
       getKey: item => "kind" in item ? item.key : item.id,
       estimateHeight: (item, mode) => {
@@ -4357,7 +4392,7 @@ export function mountWorkbenchApp(
                 messages?.render(row);
               }
             }
-            if (layoutOpts?.anchorToEnd && virtualList.isVirtualized()) transcript.scrollTop = transcript.scrollHeight;
+            if (layoutOpts?.anchorToEnd && virtualList.isVirtualized()) scrollBody.scrollTop = scrollBody.scrollHeight;
             return historyItems.length + replies.length;
           }
           replies = shown.map(entry => ({
@@ -4504,7 +4539,7 @@ export function mountWorkbenchApp(
       const replaced = !!host;
       if (durableRows.root.hidden !== replaced) {
         restore ||= transcript.contains(doc.activeElement) && doc.activeElement !== earlierHistory;
-        if (replaced) nativeOffset = transcript.scrollTop;
+        if (replaced) nativeOffset = scrollBody.scrollTop;
         durableRows.root.hidden = replaced;
         if (inheritedHistory) {
           inheritedHistory.rows.root.hidden = replaced;
@@ -4538,9 +4573,9 @@ export function mountWorkbenchApp(
       const state = controller.store.getSnapshot();
       if (!displayedChat || displayedChat !== state.activeSessionId || !state.connected || !state.historyLoaded ||
           renderedThrough === undefined || flowSource || trajectoryQuery || transcript.hidden ||
-          doc.visibilityState !== "visible" || !doc.hasFocus() || !transcript.clientHeight ||
+          doc.visibilityState !== "visible" || !doc.hasFocus() || !scrollBody.clientHeight ||
           transcript.closest("[inert]") || doc.querySelector("dialog[open]") ||
-          transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight > 1) return;
+          scrollBody.scrollHeight - scrollBody.scrollTop - scrollBody.clientHeight > 1) return;
       void attention.acknowledge(displayedChat, renderedThrough)?.catch(attention.reportFailure);
     });
   }
@@ -4561,13 +4596,13 @@ export function mountWorkbenchApp(
   doc.defaultView?.addEventListener("focus", scheduleReading);
   doc.addEventListener("visibilitychange", scheduleReading);
   doc.addEventListener("close", scheduleReading, true);
-  transcript.addEventListener("scroll", scheduleReading, {passive:true});
 
   const renderTranscript = (prepended = false, controlsChanged = false, foldOnly = false) => {
     renderedThrough = undefined;
     const state = controller.store.getSnapshot();
     const sessionChanged = previousTranscriptSessionId !== state.activeSessionId;
     if (sessionChanged) {
+      toBottom.hidden = true;
       pendingReveal = undefined;
       pendingTrajectoryAnchor = undefined;
       trajectory?.dispose();
@@ -4588,16 +4623,17 @@ export function mountWorkbenchApp(
     if (sessionChanged) userTextRenderer.conceal();
     const localeChanged = previousTranscriptLocale !== locale;
     if (nativeOffset !== undefined && !flowSource) {
-      transcript.scrollTop = nativeOffset;
+      scrollBody.scrollTop = nativeOffset;
       nativeOffset = undefined;
+      updateScrollPosition();
     }
     const savedAnchor = state.viewMode === "trajectory" ? pendingTrajectoryAnchor : undefined;
     pendingTrajectoryAnchor = undefined;
     const nearEnd = (foldOnly || modeChanged) && durableRows.isVirtualized()
       ? durableRows.isPinnedToEnd()
       : modeChanged && state.viewMode === "trajectory"
-        ? transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight <= 96
-        : nearListEnd(transcript);
+        ? scrollBody.scrollHeight - scrollBody.scrollTop - scrollBody.clientHeight <= 96
+        : nearListEnd(scrollBody);
     const anchorToEnd = savedAnchor ? savedAnchor.anchorToEnd : !flowSource && !prepended && !trajectoryQuery && (
       pendingSessionOpenAnchor || nearEnd
     );
@@ -4646,6 +4682,8 @@ export function mountWorkbenchApp(
     if (controlsChanged) syncHistoryControls(state);
     if (localeChanged) {
       earlierHistory.textContent = t("history.earlier");
+      toBottom.title = t("history.latest");
+      toBottom.setAttribute("aria-label", toBottom.title);
     }
     if (empty) {
       if (localeChanged || !emptyPlaceholderEl.parentElement) {
@@ -4663,6 +4701,7 @@ export function mountWorkbenchApp(
     const changed = displayedChat !== chat;
     if (changed) {
       displayedChat = chat;
+      toBottom.hidden = true;
       if (!chat) durableRows.messages?.show(empty ? undefined : state.viewMode);
       chatFlow?.show(chat !== null);
       readingWidth.setActive(chat !== null);
@@ -4742,11 +4781,11 @@ export function mountWorkbenchApp(
         deferredHeavyScrollTimer = setTimeout(() => {
           deferredHeavyScrollTimer = undefined;
           if (!workbenchDisposed && !transcript.hidden && !durableRows.isVirtualized()) {
-            transcript.scrollTop = transcript.scrollHeight;
+            scrollBody.scrollTop = scrollBody.scrollHeight;
           }
         }, 0);
       } else {
-        transcript.scrollTop = transcript.scrollHeight;
+        scrollBody.scrollTop = scrollBody.scrollHeight;
       }
     }
     if (pendingReveal) {
@@ -4782,13 +4821,16 @@ export function mountWorkbenchApp(
     inheritedHistory = undefined;
   }
 
-  function syncNativeReading() {
+  function syncNativeReading(hidden: boolean) {
+    if (hidden && !transcript.hidden && !flowSource) nativeOffset = scrollBody.scrollTop;
+    transcript.hidden = hidden;
     syncStagePanels();
     if (!transcript.hidden) return renderTranscript(false, true);
     userTextRenderer.conceal();
     clearCommandView();
     quotePreview.dismiss();
     trajectoryTools.hidden = true;
+    toBottom.hidden = true;
     conversationBody.classList.remove("rsi-tracing");
     durableRows.messages?.show();
     if (displayedChat !== null) {
@@ -4821,10 +4863,9 @@ export function mountWorkbenchApp(
   function syncNativeVisibility() {
     if (views) views.syncVisibility();
     else {
-      const hidden = !!reading || mainArea.hidden;
+      const hidden = !!reading || !!mainArea.hidden;
       if (transcript.hidden === hidden) return;
-      transcript.hidden = hidden;
-      syncNativeReading();
+      syncNativeReading(hidden);
     }
   }
 
@@ -4849,7 +4890,7 @@ export function mountWorkbenchApp(
     const text = trajectoryFilter.value.trim();
     trajectoryQuery = text ? new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu") : undefined;
     renderTranscript();
-    transcript.scrollTop = 0;
+    scrollBody.scrollTop = 0;
   });
 
   function syncQuestionTakeover(state: WorkbenchModelState) {
@@ -6821,7 +6862,8 @@ export function mountWorkbenchApp(
       doc.defaultView?.removeEventListener("focus", scheduleReading);
       doc.removeEventListener("visibilitychange", scheduleReading);
       doc.removeEventListener("close", scheduleReading, true);
-      transcript.removeEventListener("scroll", scheduleReading);
+      scrollBody.removeEventListener("scroll", updateScrollPosition);
+      seatSize.disconnect();
       if (readDelayTimer !== undefined) clearTimeout(readDelayTimer);
       if (readFrame !== undefined) cancelAnimationFrame(readFrame);
       if (turnScrollRaf !== null && typeof cancelAnimationFrame === "function") {

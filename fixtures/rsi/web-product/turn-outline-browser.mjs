@@ -37,12 +37,12 @@ export async function checkTurnOutline(page, locale) {
     const tabStop = nav.locator('button[tabindex="0"]');
     const settle = () => page.evaluate(() => new Promise(resolve =>
       requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve)))));
-    await page.locator('.rsi-transcript').evaluate(el => { el.scrollTop = el.scrollHeight; });
+    await page.locator('[data-conversation-scroll]').evaluate(el => { el.scrollTop = el.scrollHeight; });
     await settle();
     for (const tab of ['trajectory', 'chat']) {
       await page.locator('#rsi-tab-' + tab).click();
       await settle();
-      const gap = await page.locator('.rsi-transcript').evaluate(el =>
+      const gap = await page.locator('[data-conversation-scroll]').evaluate(el =>
         el.scrollHeight - el.clientHeight - el.scrollTop);
       assert(Math.abs(gap) < 2, tab + ' left ' + gap + ' px below the viewport');
     }
@@ -57,7 +57,7 @@ export async function checkTurnOutline(page, locale) {
     assert.deepEqual(await current.evaluateAll(rows => rows.map(row => row.dataset.turnNumber)), [last]);
     assert.equal(await tabStop.getAttribute('data-turn-number'), last);
     await capture('restored');
-    const transcript = page.locator('.rsi-transcript');
+    const transcript = page.locator('[data-conversation-scroll]');
     await page.locator('#rsi-tab-trajectory').click();
     await transcript.evaluate(el => { el.scrollTop = (el.scrollHeight - el.clientHeight) * .75; });
     await settle();
@@ -97,7 +97,7 @@ export async function checkTurnOutline(page, locale) {
     const row = page.locator('.rsi-transcript [data-entry-id="question-27"]');
     await row.waitFor();
     const drift = await page.evaluate(async () => {
-      const list = document.querySelector('.rsi-transcript');
+      const list = document.querySelector('[data-conversation-scroll]');
       // Allow the initial ResizeObserver delivery, then require a stable landing.
       await new Promise(requestAnimationFrame);
       const offsets = [];

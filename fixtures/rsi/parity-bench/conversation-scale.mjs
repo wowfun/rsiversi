@@ -303,7 +303,7 @@ async function startScaleModelServer(turns, streamPayloads) {
 
 async function checkFoldBoundaries(page, turns) {
   const native = product === 'native';
-  const pane = page.locator(native ? '.rsi-transcript' : '[data-conversation-scroll]');
+  const pane = page.locator('[data-conversation-scroll]');
   if (native) {
     assert.equal(Number(await page.locator('.rsi-turn-rail').getAttribute('data-turn-count')), turns.length);
   } else {
@@ -330,7 +330,7 @@ async function checkFoldBoundaries(page, turns) {
 }
 
 async function settleFold(page) {
-  await page.locator(product === 'native' ? '.rsi-transcript' : '[data-conversation-scroll]').evaluate(async pane => {
+  await page.locator('[data-conversation-scroll]').evaluate(async pane => {
     pane.scrollTop = 0;
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   });
@@ -338,7 +338,7 @@ async function settleFold(page) {
 
 async function armFoldTimer(control, mode) {
   await control.evaluate((button, { mode, native }) => {
-    const pane = document.querySelector(native ? '.rsi-transcript' : '[data-conversation-scroll]');
+    const pane = document.querySelector('[data-conversation-scroll]');
     function laidOut() {
       const selector = native
         ? mode === 'verbose' ? '[data-turn-number="1"] .rsi-reasoning summary'

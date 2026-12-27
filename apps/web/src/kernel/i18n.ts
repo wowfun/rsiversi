@@ -354,6 +354,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "history.none": "No matching messages",
     "history.more": "More results",
     "history.moreTitles": "More conversations",
+    "history.latest": "Jump to latest",
     "history.earlier": "Load earlier messages",
     "history.inherited": "Inherited history above",
     "history.imported": "Imported from DeepSeek",

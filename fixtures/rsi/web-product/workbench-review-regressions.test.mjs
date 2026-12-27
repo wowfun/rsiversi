@@ -1794,6 +1794,7 @@ Object.assign(window.__E2E__, {
     await checkClosedReview(page, locale);
     await checkToolResults(page, locale);
     await checkWorkDetails(page, locale);
+    await checkConversationScroll(context, serverOrigin, locale);
     await checkUsageControls(context, serverOrigin, locale);
     await checkWorkspaceDockStyle(page, locale);
     await checkPromptRecall(page);
@@ -2225,12 +2226,14 @@ Object.assign(window.__E2E__, {
           ? {...ws, name:'default-workspace', path:'/home/user/RSIversi/default-workspace'} : ws)}));
       }, workspaces);
       const choices = touchPage.locator('.rsi-blank-choices button:is(.rsi-workspace-chip, .rsi-preset-trigger)');
-      assert.deepEqual(await choices.evaluateAll(buttons => buttons.map(b => getComputedStyle(b).fontSize)), ['16px','16px']);
+      assert.deepEqual(await choices.evaluateAll(buttons => buttons.map(b => getComputedStyle(b).fontSize)), ['13px','13px']);
       assert.deepEqual(await choices.locator('span').allTextContents(), locale === 'en'
         ? ['Default workspace', 'Default preset'] : ['默认工作区', '默认预设']);
       assert.deepEqual(await choices.evaluateAll(buttons => buttons.map(button => {
         const label = button.querySelector('span');
-        return button.offsetHeight >= 44 && button.offsetWidth >= 44 && label.scrollWidth <= label.clientWidth;
+        const {x,y,width,height} = button.getBoundingClientRect();
+        return width >= 44 && label.scrollWidth <= label.clientWidth &&
+          [-21,21].every(dy => button.contains(document.elementFromPoint(x + width/2, y + height/2 + dy)));
       })), [true, true]);
       assert.match(await prompt.getAttribute('placeholder'), locale === 'en'
         ? /(?:task|build).*\/.*@.*file.*session/i : /(?:任务|构建).*\/.*@.*文件.*(?:会话|对话)/);
@@ -3543,7 +3546,7 @@ Object.assign(window.__E2E__, {
       ? '3 changed files. 14 lines added, 6 removed' : '3 个变更文件，新增 14 行，删除 6 行');
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT, `turn-summary-${locale}.png`)});
     // Change the comparison while the original reply is outside the virtual window.
-    const replyScroll = page.locator('.rsi-transcript:visible').first();
+    const replyScroll = page.locator('[data-conversation-scroll]:visible').first();
     await page.evaluate(() => {
       const {store} = window.__E2E__.controller;
       store.setState(s => ({...s, entries:s.entries.concat(Array.from({length:180}, (_, i) => ({
@@ -9973,7 +9976,7 @@ async function checkFenceLayers(context, origin, locale) {
     assert.deepEqual(await size.allTextContents(),[title+"54",title+"4"]);
     const traces=()=>page.evaluate(()=>window.__E2E__.fences.map(c=>[c.isActionValid(),c.props.code.length]));
     assert.deepEqual(await traces(),[[true,54],[true,4]]);
-    await page.locator("#rsi-conversation-transcript").evaluate(el=>{el.scrollTop=0;});
+    await page.locator("[data-conversation-scroll]").evaluate(el=>{el.scrollTop=0;});
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"fences-"+locale+".png")});
     await size.first().focus();
     await page.evaluate(()=>window.__E2E__.slots.discardGeneration("snippet@1"));
@@ -10286,14 +10289,14 @@ async function checkMaskLifetime(context, origin, locale) {
       return [retained,exposed];
     });
     const start=async()=>{
-      await chat.evaluate(el=>{el.scrollTop=0;});
+      await page.locator("[data-conversation-scroll]").evaluate(el=>{el.scrollTop=0;});
       await reveal.waitFor();
       assert.equal(await reveal.getAttribute("aria-pressed"),"false");
     };
     await start();
     const first=await capture();
     await chat.focus();
-    await chat.evaluate(el=>{el.scrollTop=el.scrollHeight;});
+    await page.locator("[data-conversation-scroll]").evaluate(el=>{el.scrollTop=el.scrollHeight;});
     await row.waitFor({state:"detached"});
     const eviction=await test(first);
     assert.deepEqual(eviction,[false,false],"a detached message must conceal its value and ignore the old control");
@@ -10427,10 +10430,10 @@ async function checkReasoningBody(context, origin, locale) {
         id:"log"+i,role:"assistant",turnId:"t"+i,text:"Content "+i,
       }))]}));
     });
-    await chat.evaluate(el=>{el.scrollTop=el.scrollHeight;});
+    await page.locator("[data-conversation-scroll]").evaluate(el=>{el.scrollTop=el.scrollHeight;});
     await details.waitFor({state:"detached"});
     assert((await records()).every(row=>!row[2]));
-    await chat.evaluate(el=>{el.scrollTop=0;});
+    await page.locator("[data-conversation-scroll]").evaluate(el=>{el.scrollTop=0;});
     await control.waitFor();
     await page.evaluate(()=>window.__E2E__.controller.selectSession("sess_b"));
     const expired=await records();
@@ -10634,11 +10637,11 @@ async function checkMessageActions(context, origin, locale) {
       }));
     });
     const atStart=chat.locator('[data-extra="r0"]').first();
-    await chat.evaluate(el=>{el.scrollTop=0;});
+    await page.locator("[data-conversation-scroll]").evaluate(el=>{el.scrollTop=0;});
     await atStart.waitFor();
     const first=await counts();
     assert(first[1]>0 && first[1]<120 && first[2]===0);
-    await chat.evaluate(el=>{el.scrollTop=el.scrollHeight;});
+    await page.locator("[data-conversation-scroll]").evaluate(el=>{el.scrollTop=el.scrollHeight;});
     await chat.locator('[data-extra="r239"]').waitFor();
     await atStart.waitFor({state:"detached"});
     await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
@@ -10744,8 +10747,9 @@ async function checkChatFlow(context, origin, locale) {
         entries:transcript(Array.from({length:240},(_,i)=>({id:"q"+i,role:"user",text:"Question "+i}))),
       }));
     });
-    await chat.evaluate(el=>el.scrollTop=Math.floor(el.scrollHeight/3));
-    const position = () => chat.evaluate(async el=>{
+    const scroll = page.locator('[data-conversation-scroll]');
+    await scroll.evaluate(el=>el.scrollTop=Math.floor(el.scrollHeight/3));
+    const position = () => scroll.evaluate(async el=>{
       for (let i=0;i<4;i++) await new Promise(requestAnimationFrame);
       return el.scrollTop;
     });
@@ -14284,7 +14288,7 @@ async function checkWorkDetails(page, locale) {
         {role:'assistant',id:'reply-'+i,turnId:'work-'+i,text:'Reply '+i,reasoning:'Inspect '+i},
       ]).flat(),
     })));
-    const transcript = page.locator('.rsi-transcript');
+    const transcript = page.locator('[data-conversation-scroll]');
     const top = page.locator('button[data-turn-key="turn:work-0"]');
     const bottom = page.locator('button[data-turn-key="turn:work-199"]');
     await transcript.evaluate(el => el.scrollTop = 0);
@@ -14297,7 +14301,7 @@ async function checkWorkDetails(page, locale) {
     })), text);
     await update('Updated offscreen');
     assert(await top.isVisible());
-    await transcript.evaluate(el => { el.focus(); el.scrollTop = el.scrollHeight; });
+    await transcript.evaluate(el => { el.querySelector(".rsi-transcript").focus(); el.scrollTop = el.scrollHeight; });
     await bottom.waitFor();
     await reply.getByText('Updated offscreen').waitFor();
     const retained = await transcript.evaluate(async el => {
@@ -14314,13 +14318,13 @@ async function checkWorkDetails(page, locale) {
         return document.activeElement === copy;
       } finally {
         setLocale(original);
-        el.focus();
+        el.querySelector(".rsi-transcript").focus();
         el.scrollTop = el.scrollHeight;
       }
     });
     assert(retained, 'scrolling replaced a translated control in a mounted reply');
     const atEnd = () => page.waitForFunction(() => {
-      const el = document.querySelector('.rsi-transcript');
+      const el = document.querySelector('[data-conversation-scroll]');
       return el.scrollHeight - el.scrollTop - el.clientHeight <= 1;
     });
     await atEnd();
@@ -14347,6 +14351,61 @@ async function checkWorkDetails(page, locale) {
       store.setState(s => ({...s,...state}));
       for (const [key,value] of Object.entries(display)) preferences.setDisplay(key,value);
     }, previous);
+  }
+}
+
+async function checkConversationScroll(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:1120, height:670});
+    await page.goto(origin + "/workbench");
+    await page.waitForFunction(() => window.__E2E__?.controller.preferences.store.getSnapshot().version);
+    const reader = page.locator('[data-conversation-scroll]');
+    const jump = page.getByRole("button", {name:locale === "en" ? "Jump to latest" : "回到最新消息"});
+    const atEnd = () => page.waitForFunction(() => {
+      const el = document.querySelector("[data-conversation-scroll]");
+      return el.scrollHeight > el.clientHeight && el.scrollHeight - el.clientHeight - el.scrollTop <= 1;
+    });
+    await page.evaluate(() => {
+      const entries = Array.from({length:90}, (_, i) => [
+        {id:"q"+i, role:"user", text:"Question "+i, turnId:"t"+i},
+        {id:"a"+i, role:"assistant", text:"A paragraph for reply "+i, turnId:"t"+i},
+      ]).flat();
+      window.__E2E__.controller.store.setState(s => ({...s, entries, liveEntries:[]}));
+    });
+    await atEnd();
+    assert.equal(await jump.count(), 0);
+    const position = () => reader.evaluate(async el => {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const seat = el.querySelector(".rsi-composer-seat");
+      return {top:el.scrollTop, seat:seat.getBoundingClientRect().bottom, end:el.getBoundingClientRect().bottom};
+    });
+    await reader.evaluate(el => el.scrollTop = el.scrollHeight * .5);
+    await jump.waitFor();
+    const middle = await position();
+    assert(Math.abs(middle.seat - middle.end) <= 1 && middle.top > 0, JSON.stringify(middle));
+    const append = count => page.evaluate(n => {
+      window.__E2E__.controller.store.setState(s => ({...s, liveEntries:[
+        {id:"partial", role:"assistant", turnId:"next", text:"Still working.\n\n".repeat(n), streaming:true},
+      ]}));
+    },count);
+    await append(20);
+    assert.deepEqual(await position(), middle);
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"scroll-"+locale+".png")});
+    await jump.click();
+    await atEnd();
+    await jump.waitFor({state:"hidden"});
+    await append(50);
+    await atEnd();
+    const tail = await reader.evaluate(el => {
+      const reply = el.querySelector('[data-entry-id="partial"]').getBoundingClientRect();
+      const card = el.querySelector(".rsi-surface-strip").getBoundingClientRect();
+      const seat = el.querySelector(".rsi-composer-seat").getBoundingClientRect();
+      return card.height ? Math.min(card.top - reply.bottom, seat.top - card.bottom) : seat.top - reply.bottom;
+    });
+    assert(tail >= 0 && tail <= 64, "Reply ends behind the composer or too far above it: "+tail);
+  } finally {
+    await page.close();
   }
 }
 
@@ -14426,7 +14485,7 @@ async function checkUsageControls(context, origin, locale) {
     await cardClose.focus();
     assert(await cardClose.evaluate(el => {
       const box = el.getBoundingClientRect();
-      const reader = el.closest('.rsi-transcript');
+      const reader = el.closest('[data-conversation-scroll]');
       return reader?.clientHeight >= box.height && reader.scrollHeight > reader.clientHeight &&
         document.activeElement === el && el.contains(document.elementFromPoint(box.x + box.width/2, box.y + box.height/2));
     }), 'A keyboard user can reach the workspace card in the short transcript');
@@ -14452,7 +14511,7 @@ async function checkUsageControls(context, origin, locale) {
         await page.setViewportSize(size);
         await page.locator('[data-session-panel]').waitFor({state:size.width === 1440 ? 'visible' : 'hidden'});
         if (scrollTurn) await turn.evaluate(button => {
-          const transcript = button.closest(".rsi-transcript");
+          const transcript = button.closest("[data-conversation-scroll]");
           transcript.scrollTop = transcript.scrollHeight;
         });
         await checkReadings(true);
@@ -14605,7 +14664,7 @@ async function checkUsageControls(context, origin, locale) {
         ]).flat(), ...s.entries,
       ],
     })));
-    const transcript = page.locator(".rsi-transcript");
+    const transcript = page.locator("[data-conversation-scroll]");
     await transcript.evaluate(el => el.scrollTop = el.scrollHeight);
     await turn.press("Enter");
     await popup.waitFor();
@@ -14616,7 +14675,7 @@ async function checkUsageControls(context, origin, locale) {
     assert.equal(await popup.count(),0,"an unmounted Turn cannot retain its usage dialog");
     assert.equal(await page.locator(".rsi-stat-popup").evaluate(el => el.hasChildNodes()),false);
     assert.equal(await previousTurn.evaluate(el => el.ariaExpanded),"false");
-    assert(await transcript.evaluate(el => el === document.activeElement && el.scrollTop === 0));
+    assert(await transcript.evaluate(el => el.querySelector(".rsi-transcript") === document.activeElement && el.scrollTop === 0));
     await previousTurn.dispose();
     const landed = await transcript.evaluate(async el => {
       el.scrollTop = el.scrollHeight;
@@ -14950,7 +15009,7 @@ https://operator:${password}@example.invalid  `;
 async function checkTranscriptAnchor(page) {
   const offsets = await page.evaluate(() => {
     const store = window.__E2E__.controller.store;
-    const transcript = document.querySelector(".rsi-transcript");
+    const transcript = document.querySelector("[data-conversation-scroll]");
     const rows = prefix => Array.from({length:40}, (_, i) => ({
       id:prefix+i, role:"user", text:"Prompt " + i, turnId:prefix+i,
     }));
@@ -16306,12 +16365,13 @@ async function checkReadingArea(context, origin, locale) {
         entries:Array.from({length:240},(_,i)=>({id:"m"+i,role:"user",text:"Question "+i})),
       }));
     });
-    const position = () => transcript.evaluate(async el=>{
+    const scroll = page.locator('[data-conversation-scroll]');
+    const position = () => scroll.evaluate(async el=>{
       for (let i=0;i<3;i++) await new Promise(requestAnimationFrame);
       return el.scrollTop;
     });
     await position();
-    await transcript.evaluate(el=>el.scrollTop=Math.floor(el.scrollHeight*0.35));
+    await scroll.evaluate(el=>el.scrollTop=Math.floor(el.scrollHeight*0.35));
     await position();
     const offset = await position();
     assert(offset>0);

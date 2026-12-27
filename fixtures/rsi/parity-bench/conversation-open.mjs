@@ -150,7 +150,7 @@ export async function loadEarlierTurns(page, product) {
 
 export async function verifyChatBoundaries(page, product, prompts) {
   await page.getByRole('tab', { name: 'Chat', exact: true }).click();
-  const pane = page.locator(product === 'native' ? '.rsi-transcript' : '[data-conversation-scroll]');
+  const pane = page.locator('[data-conversation-scroll]');
   const first = pane.getByText(prompts[0], { exact: true }).filter({ visible: true }).first();
   const last = pane.getByText('Reviewed: ' + prompts.at(-1), { exact: true }).last();
   await last.waitFor();
@@ -249,7 +249,7 @@ export async function measureTrajectorySwitch(page, prompt, product, row) {
   const trajectory = page.getByRole('tab', {name:'Trajectory', exact:true});
   const answer = page.getByText('Reviewed: ' + prompt, {exact:true}).last();
   const selectors = product === 'native'
-    ? { viewport: '.rsi-transcript[aria-labelledby="rsi-tab-trajectory"]', row: 'article[data-entry-id]' }
+    ? { viewport: '[data-conversation-scroll]:has(.rsi-transcript[aria-labelledby="rsi-tab-trajectory"])', row: 'article[data-entry-id]' }
     : { viewport: '[data-trajectory-scroll]', row: 'tr[data-trajectory-row-key]' };
   const samples = [];
   for (let i = 0; i < 7; i++) {

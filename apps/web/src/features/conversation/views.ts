@@ -25,7 +25,7 @@ interface ViewOptions {
   transcript: HTMLElement;
   unpinned: Set<string>;
   covered(): boolean;
-  onVisibilityChange(): void;
+  onVisibilityChange(hidden: boolean): void;
   onPrewarm?(id: string): void;
 }
 
@@ -90,7 +90,7 @@ export function createConversationViews({controller, slots, actions, mainArea, t
     if (active?.entry === entry && transcript.hidden === hideTranscript) return;
     const restore = active?.panel.contains(doc.activeElement);
     closeView();
-    transcript.hidden = hideTranscript;
+    onVisibilityChange(hideTranscript);
     if (entry) {
       const panel = doc.createElement("section");
       panel.id = "rsi-session-view";
@@ -108,7 +108,6 @@ export function createConversationViews({controller, slots, actions, mainArea, t
       if (active !== view) { release(); return; }
       view.release = release;
     }
-    onVisibilityChange();
     if (restore && shown) (visible ? current.button : menu?.button)?.focus();
   }
 

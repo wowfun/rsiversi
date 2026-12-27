@@ -349,6 +349,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "history.none": "没有匹配的消息",
     "history.more": "更多结果",
     "history.moreTitles": "更多会话",
+    "history.latest": "回到最新消息",
     "history.earlier": "加载更早的消息",
     "history.inherited": "以上为继承的历史消息",
     "history.imported": "从 DeepSeek 导入",

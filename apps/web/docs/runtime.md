@@ -736,6 +736,12 @@ workspace when creating the draft.
 
 ## Shared reading positions
 
+The conversation host owns the scroll element marked `data-conversation-scroll`.
+Chat, its virtual rows, quote selection and Trajectory use this element for
+position and viewport geometry. The tabpanel holds content only. The sticky
+composer reports its block size on resize. Detached views and hidden sessions
+cannot mark a position as read.
+
 One connected workbench follows the [Host attention page](../../../crates/rsi/navigation-api/README.md)
 with `attention/follow` and a JSON null request. The initial frame and every
 replacement belong to the connected Host. Only that page supplies reminders

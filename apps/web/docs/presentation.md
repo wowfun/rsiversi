@@ -382,7 +382,9 @@ New Session centers its icon and label across the full button width in the
 expanded sidebar so revealing its current shortcut on hover or keyboard focus
 never shifts the centered icon and label. The rail keeps the named icon
 button and the same accessible keyboard shortcut.
-With the drawer closed, a compact Desktop conversation or blank page keeps
+While a Desktop drawer is open, its in-dialog close button takes over
+navigation and the caption controls are inert. With the drawer closed, a
+compact Desktop conversation or blank page keeps
 the same New Session control beside the navigation toggle in its header or
 window menu. Its new-chat glyph uses a single outline. Web keeps the action
 in the drawer. Starting a session from the
@@ -492,7 +494,18 @@ and falls back to its own icon when other actions need that space. The full
 model and effort stay in its accessible name. The model setup action retains
 its visible label. No extra model request is made to populate the caption.
 
+The same scroll area contains the conversation and composer in blank and
+active sessions. The header stays above the scroll area. In Chat the
+composer stays at the bottom with a 36px fade. Its height reserves space
+for the Session panel, turn navigation, keyboard scrolling and a floating
+Jump to latest control. The control appears above the composer when the
+reader leaves the end. New output follows an end-aligned reader without
+moving someone reading earlier history.
+
 A new conversation centers the workspace and composer in the same column.
+The workspace and preset controls use 13px text in a 28px row. On touch
+screens the active area extends 8px above and below each control. The
+editor spans the card to its leading edge and insets text by 14px.
 The initial editor keeps room for two lines on desktop. An active conversation
 can use a shorter composer until the input grows.
 The blank composer paints its rounded edge, shadows and contents as one surface.
