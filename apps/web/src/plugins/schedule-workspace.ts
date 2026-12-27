@@ -22,13 +22,13 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   const {mux} = controller;
   const owner = selectStore(controller.store, state => state.canArchive);
   const doc = root.ownerDocument;
-  const lifetime = new AbortController();
-  function button(action: string, callback: () => void, style = "rsi-btn") {
+  let disposed = false;
+  function button(action: string, callback: (() => void) | undefined, style = "rsi-btn") {
     const element = doc.createElement("button");
     element.type = "button";
     element.className = style;
     element.dataset.action = action;
-    element.addEventListener("click", callback, {signal: lifetime.signal});
+    if (callback) element.onclick = () => { if (root.contains(element)) callback(); };
     return element;
   }
   const pane = doc.createElement("div");
@@ -104,14 +104,14 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   });
   const list = doc.createElement("ul");
   list.className = "rsi-schedule-rows";
-  const suggestions = doc.createElement("div");
+  let suggestions: HTMLElement | undefined;
   const emptyBox = doc.createElement("div");
   emptyBox.className = "rsi-schedule-empty-box";
   const emptyGlyph = icon(doc, "reminders-empty");
   emptyGlyph.classList.add("rsi-schedule-empty-glyph");
   const setup = button("create-reminder", () => startEditor());
   function moreMenu(key:string, label:string) {
-    const trigger = button(key,()=>{},"rsi-schedule-more-btn");
+    const trigger = button(key,undefined,"rsi-schedule-more-btn");
     trigger.setAttribute("aria-label",t(label));
     trigger.append(icon(doc,"more"));
     const popover = doc.createElement("div");
@@ -139,7 +139,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   clearStatus.setAttribute("role", "status");
   clearStatus.hidden = true;
   emptyBox.append(emptyGlyph, notice, setup);
-  column.append(header, filters, searchTools, clearStatus, emptyBox, retry, list, suggestions);
+  column.append(header, filters, searchTools, clearStatus, emptyBox, retry, list);
   pane.append(column);
 
   const detail = doc.createElement("aside");
@@ -211,7 +211,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   const history = doc.createElement("section");
   history.className = "rsi-delivery-history";
   const historyTitle = doc.createElement("h3");
-  const retention = button("record-retention",()=>{},"rsi-btn-ghost");
+  const retention = button("record-retention",undefined,"rsi-btn-ghost");
   const retentionText=doc.createElement("p");
   retentionText.popover="auto";
   retentionText.className="rsi-retention-info";
@@ -299,7 +299,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
         else {mountEditor();syncActions();editor?.focus();}
       },
       settled(draft,id){
-        if(lifetime.signal.aborted || drafts.get(key)!==draft) return;
+        if(disposed || drafts.get(key)!==draft) return;
         const saved=draft.failure===undefined;
         if(saved) drafts.delete(key);
         if(key!==(creating?"new":selected?.key)) return;
@@ -404,15 +404,14 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   function syncActions(opening=false) {
     const before = (selected||creating) && !ready ? feedback : list;
     if (retry.parentNode !== before.parentNode) before.before( retry);
-    if (!offerPresetsRef && notice.parentNode !== before.parentNode) before.before(notice);
-    else if (offerPresetsRef && notice.parentNode !== emptyBox) emptyBox.insertBefore(notice, setup);
+    const anchor = emptyBox.hidden ? before : setup;
+    if (notice.parentNode !== anchor.parentNode) anchor.before(notice);
     const author = owner.getSnapshot();
     options.hidden = !author;
     cleanup.trigger.hidden=!author || filter==="active" || !canClear;
     clear.disabled = !ready || clearing || !canClear;
     manual.disabled = !ready;
-    setup.hidden = !author || emptyGlyph.hasAttribute("hidden");
-    emptyBox.hidden = emptyGlyph.hasAttribute("hidden") && (notice.parentNode !== emptyBox || notice.hidden);
+    setup.hidden = !author;
     if(!selected) {
       toggle.hidden=actionsMenu.trigger.hidden=true;
       editor?.setAvailable(author && ready);
@@ -462,7 +461,6 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     const view = {key, li, row, label, metadata, entry};
     return view;
   }
-  let offerPresetsRef = false;
   const rows = new Map<string, Row>();
   function* entries():Generator<Entry> {
     for(const workspace of workspaceTasks) yield {
@@ -521,12 +519,13 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     notice.hidden = !notice.textContent;
     retry.hidden = !failure;
     const offerPresets = ready && !needle && !list.childElementCount && (filter === "active" || filter === "all");
-    offerPresetsRef = offerPresets;
-    emptyGlyph.toggleAttribute("hidden", !offerPresets);
+    emptyBox.hidden = !offerPresets;
     syncActions();
     notice.classList.toggle("rsi-schedule-empty", offerPresets);
-    if (offerPresets && !suggestions.firstChild) suggestions.append(schedulePresets(doc, create, lifetime.signal));
-    if (!offerPresets && suggestions.firstChild) suggestions.replaceChildren();
+    if (offerPresets) {
+      suggestions ??= schedulePresets(doc, create);
+      if (!suggestions.parentNode) column.append(suggestions);
+    } else suggestions?.remove();
   }
   function resetHistory() {
     historyRequest?.abort();
@@ -558,10 +557,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
       historyStatus.hidden=true;
       for (const {delivery,manual,prompt} of results) {
         const li = doc.createElement("li");
-        const open = doc.createElement("button");
-        open.type = "button";
-        open.dataset.action = "open-delivery";
-        open.onclick = () => openSession(delivery.target_session_id ?? source!);
+        const open = button("open-delivery", () => openSession(delivery.target_session_id ?? source!), "");
         const label = !manual
           ? t("schedule.automatic") : t("schedule.manualRun");
         const stamp = date.format(delivery.delivered_ms);
@@ -613,7 +609,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
       message:t("schedule.clearEndedDesc"),confirm:t("schedule.clearEndedConfirm"),
     }, async confirmed => {
       clearDialog = undefined;
-      if (!confirmed || !ready || !owner.getSnapshot() || lifetime.signal.aborted) return;
+      if (!confirmed || !ready || !owner.getSnapshot() || disposed) return;
       clearing = true;
       clearStatus.hidden = true;
       syncActions();
@@ -623,13 +619,13 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
         if(tasks.length) deleted+=(await mux.call<{deleted:number}>(workspaceSchedule+"change/1/mutation",{action:"clear_ended",tasks})).deleted;
         clearStatus.textContent = t("schedule.cleared", {count: deleted});
       } catch {
-        if (lifetime.signal.aborted) return;
+        if (disposed) return;
         clearStatus.textContent = t("schedule.clearFailed");
         observe();
       } finally {
         clearing = false;
         clearStatus.hidden = false;
-        if (!lifetime.signal.aborted) {
+        if (!disposed) {
           syncActions();
           (clear.hidden ? search : clear).focus();
         }
@@ -723,7 +719,8 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     date = new Intl.DateTimeFormat(localeStore.getSnapshot(), {year: "numeric", month: "short", day: "numeric",
       hour: "numeric", minute: "2-digit", timeZoneName: "short"});
     units.clear();
-    suggestions.replaceChildren();
+    suggestions?.remove();
+    suggestions = undefined;
     title.textContent = t("tasks.schedules");
     back.setAttribute("aria-label", t("plugins.back"));
     start.replaceChildren(icon(doc, "plus-sm"), t("schedule.short"));
@@ -759,7 +756,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     observe();
   });
   return {dispose() {
-    lifetime.abort();
+    disposed = true;
     clearTimeout(runTimer);
     historyRequest?.abort();
     clearDialog?.close();

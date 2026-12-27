@@ -2910,9 +2910,12 @@ Object.assign(window.__E2E__, {
       });
       await searchReminders.fill('paused');
       assert.equal(await row.count(), 1, 'unpublished catalog pages do not affect search');
+      const staleTask = await row.elementHandle();
       await page.evaluate(() => [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/scheduled-tasks-observe/6/stream'))
         .handlers.onItem({kind:'complete',pages:0}));
       assert.equal(await row.count(), 0, 'completion truncates prior pages');
+      await staleTask.evaluate(button => button.click());
+      assert(await reminderDetail.isHidden(), 'a retired row cannot reopen a removed task');
       await page.evaluate(() => [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/scheduled-tasks-observe/6/stream'))
         .handlers.onError(new Error('Catalog disconnected')));
       await catalog.getByText('Catalog disconnected').waitFor();
@@ -2945,6 +2948,12 @@ Object.assign(window.__E2E__, {
       assert(await action('create-reminder').isHidden());
       const suggested = catalog.locator('[data-template="brief"]');
       const oldPreset = await suggested.elementHandle();
+      await action('filter-paused').click();
+      await oldPreset.evaluate(button => button.click());
+      assert(await catalog.isVisible(), 'a filtered template cannot start a draft');
+      await action('filter-active').click();
+      assert(await suggested.evaluate((button, previous) => button === previous, oldPreset),
+        'returning to the empty view reuses the localized suggestions');
       const oldNew = await action('new-reminder').elementHandle();
       await suggested.click();
       const seeded = await page.locator('[data-composer-input]').evaluate(field => field.value);

@@ -99,7 +99,7 @@ function createTileSvg(doc: Document, id: string): SVGSVGElement {
   return svg;
 }
 
-export function schedulePresets(doc: Document, create: (prompt: string) => void, signal: AbortSignal) {
+export function schedulePresets(doc: Document, create: (prompt: string) => void) {
   const section = doc.createElement("section");
   section.className = "rsi-schedule-presets";
   const heading = doc.createElement("h2");
@@ -131,8 +131,9 @@ export function schedulePresets(doc: Document, create: (prompt: string) => void,
     button.setAttribute("aria-label", label.textContent);
     button.setAttribute("aria-describedby", description.id + " " + when.id);
     button.append(tile, copy);
-    button.addEventListener("click", () =>
-      create(t("schedule.templatePrompt", {task: t(key + ".task"), when: t(key + ".when")})), {signal});
+    button.onclick = () => {
+      if (section.isConnected) create(t("schedule.templatePrompt", {task: t(key + ".task"), when: t(key + ".when")}));
+    };
     const row = doc.createElement("li");
     row.append(button);
     list.append(row);

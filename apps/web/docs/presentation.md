@@ -1865,6 +1865,9 @@ Unrelated page updates and reselecting the current filter keep the selected
 reminder, text and keyboard focus intact. Refreshing the Workspace catalog
 or changing execution status leaves the selected editor mounted while the
 task revision is unchanged.
+Reuse the current language's recommendation grid when returning to an
+empty list. Removed task rows and recommendations outside the active
+catalog cannot open a task or start a conversation.
 The list starts with active rules. Users can switch to paused, ended or all
 rules and search their prompts. Rows show the cadence, delivery state and next
 scheduled time in the reader’s labeled time zone. Paused rules show their

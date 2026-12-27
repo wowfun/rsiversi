@@ -109,6 +109,8 @@ itself negotiates the service connection.
   failures, keyboard focus through execution updates, restoring the
   original values, Run now becoming available
   in an open menu and retaining the list and detail while disconnected.
+  Filtering and catalog removal leave retired task and template controls
+  inert. Returning to the empty view reuses the same localized cards.
 
 - `plugin-settings-verify.mjs` exercises clearing unsaved credentials across
   disclosure, tab and page boundaries while retaining ordinary fields.
