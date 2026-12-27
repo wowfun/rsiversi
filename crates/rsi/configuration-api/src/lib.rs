@@ -202,7 +202,9 @@ pub use providers::{
     ProvidersOperation, ProvidersSnapshot,
 };
 mod credentials;
-pub use credentials::{CredentialOperation, CredentialReceipt, ProviderCredentialsClient};
+pub use credentials::{
+    CredentialOperation, CredentialReceipt, ProviderCredentialSet, ProviderCredentialsClient,
+};
 
 mod mcp;
 pub use mcp::*;

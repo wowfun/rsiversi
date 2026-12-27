@@ -694,6 +694,19 @@ async fn credential_configuration_uses_injected_store_and_grants_with_separate_r
     .await
     .unwrap();
     assert_eq!(status, before_grant);
+    let mut invalid = request.clone();
+    invalid["secret"] = json!("fixture-private-secret with spaces");
+    let failure = wire(
+        &running,
+        origin.clone(),
+        CredentialOperation::Set.spec(),
+        invalid,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(failure, ApiError::Invalid(_)));
+    assert!(!failure.to_string().contains("fixture-private-secret"));
+    assert!(store.0.lock().unwrap().is_empty());
     let receipt = wire(
         &running,
         origin.clone(),

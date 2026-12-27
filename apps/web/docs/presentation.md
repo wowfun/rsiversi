@@ -2292,7 +2292,14 @@ credentials nor restarts unrelated controls. A result for an old address cannot
 replace the current status. When a writable saved key exists, the API key row
 shows a masked preview with Replace and Clear icon actions; replacing opens a
 password field with a reveal toggle for non-empty drafts and clearing stages
-removal until Save (Cancel discards the staged removal). An environment
+removal until Save (Cancel discards the staged removal). The masked view
+uses a fixed placeholder. It distinguishes a pending replacement from a saved
+key without disclosing key characters or length. The editor trims surrounding
+whitespace before Save or discovery. An untouched empty field keeps the
+current credential. Whitespace-only input, quoted keys, pasted environment
+assignments and keys outside the [provider input contract](../../../crates/rsi/configuration-api/README.md)
+show a field error before any discovery or write, including a deployment write.
+Padded keys such as `ABCD==` remain valid. An environment
 fallback identifies the variable and cannot be cleared here. A removal receipt
 distinguishes an already absent key from a deletion.
 

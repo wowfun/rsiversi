@@ -7,6 +7,35 @@ use rsi_credentials_protocol::{
     CredentialRef, CredentialStatus, CredentialStoreFailure, SecretValue,
 };
 
+/// Wire input to a single provider key write.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderCredentialSet {
+    /// Provider owning the credential.
+    pub provider: ProviderKind,
+    /// Slot inside that provider.
+    pub slot: String,
+    /// A key ready for use in a provider request.
+    #[serde(deserialize_with = "decode_key")]
+    pub secret: SecretValue,
+}
+
+fn decode_key<'de, D: serde::Deserializer<'de>>(
+    decoder: D,
+) -> std::result::Result<SecretValue, D::Error> {
+    provider_key(String::deserialize(decoder)?).map_err(serde::de::Error::custom)
+}
+
+pub(super) fn provider_key(value: String) -> rsi_credentials_protocol::Result<SecretValue> {
+    let secret = SecretValue::new(value)?;
+    if !secret.expose_secret().bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(rsi_credentials_protocol::CredentialsError::InvalidInput(
+            "invalid provider API key characters".into(),
+        ));
+    }
+    Ok(secret)
+}
+
 /// Closed credential configuration operations; resolution is deliberately absent.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]

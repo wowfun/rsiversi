@@ -9,6 +9,7 @@ import {
   mountModelRow,
   mountRetryPolicyEditor,
   newProviderDraft,
+  providerKey,
   switchCustomRouteProtocol,
 } from "../src/plugins/provider-options.ts";
 import { modelDisplayName, modelRouteKey, SetupController } from "../src/models/setup-store.ts";
@@ -16,6 +17,17 @@ import { modelOption } from "../src/plugins/model-option.ts";
 import { filterModelCandidates } from "../src/features/composer/model-selection.ts";
 
 const wire = value => JSON.parse(JSON.stringify(value));
+
+test("provider key input distinguishes an untouched field from a malformed paste", () => {
+  assert.equal(providerKey(""), "");
+  for (const draft of [" ", "\t", "foo bar", "x\x7f", "x\n1", "xé", "x\u200b", "API_KEY=abc",
+    "'abc'", '"abc"', "`abc`", "x".repeat(65_537)]) {
+    assert.equal(providerKey(draft), undefined);
+  }
+  for (const key of ["ABCD==", "ABCD=", "a=b", "sk-key_1", "x".repeat(65_536)]) {
+    assert.equal(providerKey(" \t" + key + "\n"), key);
+  }
+});
 
 test("inherited optional fields stay omitted on save and image-only OpenAI deployments round-trip cleanly", () => {
   const imageOnly = {

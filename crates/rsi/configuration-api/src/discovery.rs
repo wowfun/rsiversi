@@ -19,7 +19,7 @@ fn discovery_secret<'de, D: serde::Deserializer<'de>>(
     decoder: D,
 ) -> std::result::Result<Option<rsi_credentials_protocol::SecretValue>, D::Error> {
     Option::<String>::deserialize(decoder)?
-        .map(rsi_credentials_protocol::SecretValue::new)
+        .map(super::credentials::provider_key)
         .transpose()
         .map_err(serde::de::Error::custom)
 }
@@ -89,11 +89,21 @@ impl ManagedProvidersClient {
         request: DiscoveryRequest,
         secret: Option<rsi_credentials_protocol::SecretValue>,
     ) -> Result<DiscoverySnapshot> {
+        #[derive(Serialize)]
+        struct Discover<'a> {
+            request: &'a DiscoveryRequest,
+            secret: Option<&'a str>,
+        }
         request.validate()?;
         let snapshot = match call_json::<_, DiscoverySnapshot, Never>(
             self.api.as_ref(),
             &ProvidersOperation::Discover.spec(),
-            &serde_json::json!({"request": &request, "secret": secret.as_ref().map(rsi_credentials_protocol::SecretValue::expose_secret)}),
+            &Discover {
+                request: &request,
+                secret: secret
+                    .as_ref()
+                    .map(rsi_credentials_protocol::SecretValue::expose_secret),
+            },
         )
         .await?
         {
@@ -108,6 +118,34 @@ impl ManagedProvidersClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transient_and_stored_provider_keys_share_the_same_wire_bounds() {
+        for (key, valid) in [
+            ("".to_owned(), false),
+            ("fixture-secret key".to_owned(), false),
+            ("fixture-secret\t".to_owned(), false),
+            ("fixture-secret€".to_owned(), false),
+            ("fixture-secret\u{7f}".to_owned(), false),
+            ("A".repeat(65_537), false),
+            ("A".repeat(65_536), true),
+            ("ABCD==".to_owned(), true),
+            ("UPPER=vendor-value".to_owned(), true),
+        ] {
+            let write = serde_json::from_value::<crate::ProviderCredentialSet>(serde_json::json!({
+                "provider":"openai","slot":"default","secret":key
+            }));
+            let read = serde_json::from_value::<DiscoveryInput>(serde_json::json!({
+                "request":{"provider":"openai","endpoint":"https://api.openai.com","slot":"default"},
+                "secret":key
+            }));
+            assert_eq!(write.is_ok(), valid);
+            assert_eq!(read.is_ok(), valid);
+            for err in [write.err(), read.err()].into_iter().flatten() {
+                assert!(!err.to_string().contains("fixture-secret"));
+            }
+        }
+    }
 
     #[test]
     fn discovery_input_debug_redacts_transient_credential() {

@@ -9088,8 +9088,30 @@ async function checkProviderLifetime(context, origin, locale) {
     assert.equal(await checks()-before,3);
     await slot.fill("default");
     await slot.press("Tab");
-    await page.locator('[data-action="replace-credential"]').click();
+    const mask = page.locator(".rsi-models-key-display-value");
+    const savedMask = await mask.textContent();
+    const replace = page.locator('[data-action="replace-credential"]');
+    const requests = () => page.evaluate(() => window.__E2E__.rpcLog
+      .filter(({path}) => /providers\/(discover|replace)|provider-credentials\/(set|unset)/.test(path)).length);
+    const priorRequests = await requests();
+    await replace.click();
+    for (const [action, paste] of [["discover-models", "API_KEY=fixture"], ["save-provider", '"fixture"']]) {
+      await secret.fill(paste);
+      assert.equal(await secret.getAttribute("aria-invalid"), null);
+      await page.locator(`[data-action="${action}"]`).click();
+      await keyHint.filter({ hasText: "ASCII" }).waitFor();
+      assert.deepEqual(await secret.evaluate(el => [
+        el === document.activeElement, el.type, el.getAttribute("aria-invalid"),
+        document.getElementById(el.getAttribute("aria-describedby"))?.getAttribute("role"),
+      ]), [true, "password", "true", "alert"]);
+      assert.equal(await requests(), priorRequests);
+    }
     await secret.fill("fixture-only");
+    await secret.press("Enter");
+    assert.equal(await mask.textContent(), savedMask);
+    assert(await keyHint.isVisible());
+    assert(!(await keyHint.textContent()).includes("fixture-only"));
+    await replace.click();
     const refresh=await secret.evaluate(input=>{
       const store=window.__E2E__.controller.setup.store;
       store.setState(s=>({...s,credentialByKey:{...s.credentialByKey}}));

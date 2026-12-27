@@ -17,6 +17,15 @@ import {
   type RetryPolicyWire,
 } from "../models/setup-store.ts";
 
+/** Empty keeps the saved key. A rejected paste must never start a provider write. */
+export function providerKey(draft: string): string | undefined {
+  if (!draft) return "";
+  const key = draft.trim();
+  if (key.length > 65_536 || !/^[\x21-\x7e]+$/.test(key) ||
+      /^[A-Z][A-Z0-9_]*=[^=]/.test(key) || /^(['"`]).*\1$/.test(key)) return;
+  return key;
+}
+
 export type ImageInputDraft = "inherit" | "enabled" | "disabled";
 export type ReasoningModeDraft = "inherit" | "none" | "custom";
 export type RetryModeDraft = "inherit" | "disabled" | "custom";

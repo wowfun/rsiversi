@@ -809,17 +809,8 @@ export class SetupController {
     });
   }
 
-  async saveCredential(provider: ProviderKind, slot: string, rawSecret: string): Promise<boolean> {
-    const trimmed = rawSecret.trim();
-    if (!trimmed || trimmed.length > 65_536 || /[\x00-\x1f\x7f]/.test(trimmed)) {
-      this.#pushReceipt(
-        "credential-set",
-        "failed",
-        ["settings.models.keyInvalid"],
-      );
-      return false;
-    }
-    return this.#writeCredential(provider, slot, trimmed);
+  saveCredential(provider: ProviderKind, slot: string, secret: string): Promise<boolean> {
+    return this.#writeCredential(provider, slot, secret);
   }
 
   unsetCredential(provider: ProviderKind, slot: string): Promise<boolean> {
@@ -868,7 +859,7 @@ export class SetupController {
       request: DiscoveryRequestWire;
       models: DiscoveredModelWire[];
     }>(`/api/v2/${CONFIG_API}/providers/discover/2/read`, {
-      request, secret: transientSecret.trim() || undefined,
+      request, secret: transientSecret || undefined,
     }, signal);
     if (
       reply.request.provider !== request.provider ||

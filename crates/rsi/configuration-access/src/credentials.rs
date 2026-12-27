@@ -1,11 +1,11 @@
 use super::{ApiError, Arc, ConfigurationAccess, Deserialize, Result, Serialize};
 use rsi_api_protocol::{ApiRegistrar, ApiRegistration, json_handler};
 use rsi_configuration_api::{
-    CredentialOperation, CredentialReceipt, MAXIMUM_PROVIDER_DEPLOYMENTS, ProviderKind,
+    CredentialOperation, CredentialReceipt, MAXIMUM_PROVIDER_DEPLOYMENTS, ProviderCredentialSet,
+    ProviderKind,
 };
 use rsi_credentials_protocol::{
     CredentialRef, CredentialStoreFailure, CredentialsAdmin, CredentialsError, CredentialsStatus,
-    SecretValue,
 };
 
 #[derive(Serialize)]
@@ -21,19 +21,6 @@ impl Reference {
         CredentialRef::new(self.provider.owner(), self.slot)
             .map_err(|_| ApiError::Invalid("invalid credential reference".into()))
     }
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Set {
-    provider: ProviderKind,
-    slot: String,
-    #[serde(deserialize_with = "secret")]
-    secret: SecretValue,
-}
-fn secret<'de, D: serde::Deserializer<'de>>(
-    decoder: D,
-) -> std::result::Result<SecretValue, D::Error> {
-    SecretValue::new(String::deserialize(decoder)?).map_err(serde::de::Error::custom)
 }
 fn mutation_result<T>(
     result: rsi_credentials_protocol::Result<T>,
@@ -82,7 +69,7 @@ pub(super) fn register(
     let credentials = admin.clone();
     let set = registrar.register(
         CredentialOperation::Set.spec(),
-        json_handler(move |context, input: Set| {
+        json_handler(move |context, input: ProviderCredentialSet| {
             let authority = authority.clone();
             let credentials = credentials.clone();
             async move {

@@ -83,8 +83,8 @@ itself negotiates the service connection.
   With two completed turns, check the most recent input against the context
   window and the cumulative counts under Session usage. Compare model attempts
   independently of turns, and distinguish an unknown cache rate from 0%.
-  After a live turn,
-  verify these scopes and the accessible context reading across restart.
+  After a live turn, verify these scopes and the accessible context reading
+  across restart.
 - After selecting the workspace, the Web smoke test creates a Session and
   waits for its conversation actions before testing permissions or attachments.
   Width and target measurements follow the workbench's switch between the
@@ -337,6 +337,9 @@ session paths in the [paired visual and operation checks](../parity-bench/README
   - `settings-module-verify.mjs` installs a portable Web module into an isolated Host. It checks the module and ABI in the device login response and verifies that the paired device cannot open the Host settings file. In both locales it opens the module's Settings page, checks its contributed heading and close label and restores the defaults. It activates footer and More menu actions by keyboard and edits a root dialog across a viewport change. The module opens the editor from the bottom row and verifies that the compact drawer isolates that row from keyboard input. It checks the automatic rail at 1,023 CSS pixels and the expanded sidebar at 1,024 pixels, then replaces the Settings launcher in both layouts.
   - `provider-edit-verify.mjs` opens one provider in two registered editors and exercises named key storage and removal against the isolated Host. A third authenticated device without configuration access reads redacted statuses but cannot change either key. One editor commits a change and the other refreshes and tries to submit a stale draft. The committed configuration must remain intact. Saving a new default in the
     provider editor must preserve the active session's model and revision.
+    The browser interaction check also tries a malformed paste before both
+    discovery and save. Both actions must focus the invalid key field without
+    sending the key or deployment. Saved and pending key masks stay the same size.
     The fixture reads back explicit model overrides and an image-only
     deployment, then checks that deleting a model drops its overrides.
     It also covers custom named Responses and compatible Chat routes with

@@ -237,7 +237,11 @@ retains duplicate positions and carries availability, editability, a bounded
 store location and closed failure categories. An unavailable status is
 distinct from a missing key. Authenticated callers may read this redacted
 status without a configuration grant. Editability describes the store.
-Set and unset require configuration authority and target one slot each. Determinate storage failures carry the closed
+Set and unset require configuration authority and target one slot each.
+Provider keys supplied to Set or transient discovery contain 1 to 65,536
+printable ASCII bytes excluding spaces. Both operations reject invalid keys
+before storage or provider I/O. They never return the submitted text.
+Determinate storage failures carry the closed
 `CredentialStoreFailure` domain payload. After decoding this known failure, the
 typed client reports `Backend` with only the category's safe diagnostic; the wire
 dispatcher never receives that `Backend` as a mutation result. Writer lock timeout

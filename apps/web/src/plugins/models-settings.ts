@@ -31,6 +31,7 @@ import {
   mountModelRow,
   mountRetryPolicyEditor,
   newProviderDraft,
+  providerKey,
   switchCustomRouteProtocol,
   type ProviderEditorDraft,
 } from "./provider-options.ts";
@@ -877,7 +878,7 @@ export function createModelsSettingsController(
 
       const keyControlHost = doc.createElement("div");
       const keyHintEl = doc.createElement("p");
-      keyHintEl.hidden = true;
+      keyHintEl.id = "rsi-prov-key-hint";
       keyFieldWrap.append(keyLabelEl, keyControlHost, keyHintEl);
 
       let keyEvents: AbortController | undefined;
@@ -901,12 +902,19 @@ export function createModelsSettingsController(
             : t("settings.models.keyPlaceholder");
         let hintText = "";
         let hintClass = "rsi-models-hint";
-        if (d.pendingKeyRemoval) {
+        const invalid = secretInput.hasAttribute("aria-invalid");
+        const wantDisplay = stored && !d.pendingKeyRemoval && d.keyEditMode !== "editing";
+        if (invalid) {
+          hintText = t("settings.models.keyInvalid");
+          hintClass = "rsi-models-error";
+        } else if (d.pendingKeyRemoval) {
           hintText = t("settings.models.keyRemovePending");
           hintClass = "rsi-models-notice";
         } else if (readOnlyKey) {
           hintText = t("settings.models.keyReadOnly");
           hintClass = "rsi-models-notice";
+        } else if (stored && secretInput.value) {
+          hintText = t("settings.models.keyReplacementPending");
         } else if (available?.kind === "configured" && available.source.kind === "environment") {
           hintText = t("settings.models.keyFallbackDetected", { hint: available.source.variable });
           hintClass = "rsi-models-saved-notice";
@@ -922,11 +930,13 @@ export function createModelsSettingsController(
             hintClass = "rsi-models-hint";
           }
         }
+        if (invalid) keyHintEl.setAttribute("role", "alert");
+        else keyHintEl.removeAttribute("role");
+        if (hintText) secretInput.setAttribute("aria-describedby", keyHintEl.id);
+        else secretInput.removeAttribute("aria-describedby");
         keyHintEl.className = hintClass;
         keyHintEl.textContent = hintText;
         keyHintEl.hidden = !hintText;
-
-        const wantDisplay = stored && !d.pendingKeyRemoval && d.keyEditMode !== "editing";
 
         // Fast in-place update when already mounted in input mode (avoids DOM churn / focus loss).
         if (!wantDisplay && keyModeRendered === "input" && keySyncVisual) {
@@ -954,10 +964,7 @@ export function createModelsSettingsController(
           displayRow.className = "rsi-models-key-display";
           const valSpan = doc.createElement("span");
           valSpan.className = "rsi-models-key-display-value";
-          const draftTrimmed = secretInput.value.trim();
-          valSpan.textContent = draftTrimmed
-            ? "•".repeat(Array.from(draftTrimmed).length)
-            : SAVED_KEY_MASK;
+          valSpan.textContent = SAVED_KEY_MASK;
           displayRow.append(valSpan);
 
           if (!readOnlyKey) {
@@ -1047,20 +1054,26 @@ export function createModelsSettingsController(
           updateDiscoverState?.();
         }, kListeners);
 
+        let hasDraftKey = Boolean(secretInput.value);
         secretInput.addEventListener("input", () => {
           abortDiscovery();
           d.keyRevealed = false;
-          if (d.pendingKeyRemoval && secretInput.value.trim().length > 0) {
+          const filled = Boolean(secretInput.value);
+          if (secretInput.hasAttribute("aria-invalid") || hasDraftKey !== filled) {
+            hasDraftKey = filled;
+            secretInput.removeAttribute("aria-invalid");
             d.pendingKeyRemoval = false;
-            keyHintEl.hidden = true;
+            renderKeyWidget();
+          } else {
+            syncSecretVisual();
           }
-          syncSecretVisual();
           updateDiscoverState?.();
         }, kListeners);
 
         secretInput.addEventListener("keydown", event => {
           if (
             event.key !== "Enter" ||
+            secretInput.hasAttribute("aria-invalid") ||
             event.isComposing ||
             event.ctrlKey ||
             event.metaKey ||
@@ -1077,7 +1090,7 @@ export function createModelsSettingsController(
         }, kListeners);
 
         keyWrap.addEventListener("focusout", event => {
-          if (!hasStoredFileOrKeyringKey(currentKeyStatus()) || d.pendingKeyRemoval) return;
+          if (secretInput.hasAttribute("aria-invalid") || d.pendingKeyRemoval || !hasStoredFileOrKeyringKey(currentKeyStatus())) return;
           if (typeof doc.hasFocus === "function" && !doc.hasFocus()) return;
           if (doc.querySelector("dialog.rsi-shortcuts[open]")) return;
           if (event.relatedTarget instanceof Node) {
@@ -1094,6 +1107,17 @@ export function createModelsSettingsController(
         keyWrap.append(secretInput, toggleBtn);
         keyControlHost.append(keyWrap);
         if (focusTarget === "input") queueMicrotask(() => secretInput.focus());
+      };
+
+      const readKey = () => {
+        const key = providerKey(secretInput.value);
+        if (key === undefined) {
+          d.keyRevealed = false;
+          d.keyEditMode = "editing";
+          secretInput.setAttribute("aria-invalid", "true");
+          renderKeyWidget("input");
+        }
+        return key;
       };
 
       const checkKey = async () => {
@@ -1177,7 +1201,7 @@ export function createModelsSettingsController(
         if (nextSlot !== d.slot) {
           d.slot = nextSlot;
           d.pendingKeyRemoval = false;
-          if (!secretInput.value.trim()) d.keyEditMode = "readOnly";
+          if (!secretInput.value) d.keyEditMode = "readOnly";
           if (d.lookup && d.lookup.slot !== nextSlot) delete d.lookup;
         }
         renderKeyWidget();
@@ -1395,9 +1419,10 @@ export function createModelsSettingsController(
 
       discoverBtn.addEventListener("click", async () => {
         if (isFetchingThis() || busy || !d.endpoint.trim()) return;
+        const transient = readKey();
+        if (transient === undefined) return;
         abortDiscovery();
         discoveryNoticeText = null;
-        const transient = secretInput.value;
         const request = { provider: d.provider, endpoint: d.endpoint.trim(), slot: d.slot };
         const abort = new AbortController();
         const run = { owner: d, controller: abort, pending: true, dialog: undefined as HTMLDialogElement | undefined };
@@ -1533,6 +1558,8 @@ export function createModelsSettingsController(
 
       submitBtn.addEventListener("click", () => {
         if (busy) return;
+        const key = readKey();
+        if (key === undefined) return;
         void (async () => {
           localValidationError = null;
           savedDeployment = null;
@@ -1560,15 +1587,13 @@ export function createModelsSettingsController(
 
           abortDiscovery();
           savingDraft = d;
-          opts.rerender();
-
-          const key = secretInput.value;
-          const shouldClearKey = d.pendingKeyRemoval && !key.trim();
+          const shouldClearKey = d.pendingKeyRemoval && !key;
           const slot = d.slot;
           const model = { deployment: built.definition.config.deployment, model: built.firstModelId };
           const setDefault = d.setAsDefault;
           secretInput.value = "";
           d.keyRevealed = false;
+          opts.rerender();
 
           let completed = false;
           try {
@@ -1581,7 +1606,7 @@ export function createModelsSettingsController(
             d.openedAt = saved.desired_revision;
             d.baseDefinition = built.definition;
 
-            if (key.trim()) {
+            if (key) {
               const keyOk = await controller.setup.saveCredential(d.provider, slot, key);
               if (!keyOk) return;
             } else if (shouldClearKey) {
