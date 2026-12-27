@@ -588,20 +588,19 @@ fn decoder_dict() -> &'static zstd::dict::DecoderDictionary<'static> {
     DICT.get_or_init(|| zstd::dict::DecoderDictionary::copy(SESSION_LOG_ZSTD_DICT))
 }
 
-const MAX_POOLED_DECOMPRESSORS: usize = 2;
 const INDEX_CACHE_CAPACITY: usize = 16;
 const SEGMENT_CACHE_CAPACITY: usize = 8;
 
 type FrameCache<T> = std::sync::OnceLock<rsi_counters::Mutex<T>>;
-type EncoderPool = FrameCache<Option<zstd::bulk::Compressor<'static>>>;
-type DecoderPool = FrameCache<Vec<zstd::bulk::Decompressor<'static>>>;
+type EncoderPool = [FrameCache<Option<zstd::bulk::Compressor<'static>>>; 1];
+type DecoderPool = [FrameCache<Option<zstd::bulk::Decompressor<'static>>>; 2];
 type SegmentCache = hashlink::LruCache<(PathBuf, u64, u32), Arc<[u8]>>;
 
-static PLAIN_COMPRESSORS: EncoderPool = EncoderPool::new();
-static DICT_COMPRESSORS: EncoderPool = EncoderPool::new();
-static SEALED_DICT_COMPRESSORS: EncoderPool = EncoderPool::new();
-static PLAIN_DECOMPRESSORS: DecoderPool = DecoderPool::new();
-static DICT_DECOMPRESSORS: DecoderPool = DecoderPool::new();
+static PLAIN_COMPRESSORS: EncoderPool = [FrameCache::new()];
+static DICT_COMPRESSORS: EncoderPool = [FrameCache::new()];
+static SEALED_DICT_COMPRESSORS: EncoderPool = [FrameCache::new()];
+static PLAIN_DECOMPRESSORS: DecoderPool = [const { FrameCache::new() }; 2];
+static DICT_DECOMPRESSORS: DecoderPool = [const { FrameCache::new() }; 2];
 static INDEX_CACHE: FrameCache<hashlink::LruCache<Box<[u8]>, Arc<SessionIndex>>> =
     FrameCache::new();
 static SEGMENT_CACHE: FrameCache<SegmentCache> = FrameCache::new();
@@ -622,11 +621,17 @@ pub fn trim_idle_caches() {
         &PLAIN_COMPRESSORS,
         &DICT_COMPRESSORS,
         &SEALED_DICT_COMPRESSORS,
-    ] {
+    ]
+    .into_iter()
+    .flatten()
+    {
         release_if_idle(pool, || None);
     }
-    for pool in [&PLAIN_DECOMPRESSORS, &DICT_DECOMPRESSORS] {
-        release_if_idle(pool, Vec::new);
+    for pool in [&PLAIN_DECOMPRESSORS, &DICT_DECOMPRESSORS]
+        .into_iter()
+        .flatten()
+    {
+        release_if_idle(pool, || None);
     }
     release_if_idle(&INDEX_CACHE, || {
         hashlink::LruCache::new(INDEX_CACHE_CAPACITY)
@@ -634,6 +639,30 @@ pub fn trim_idle_caches() {
     release_if_idle(&SEGMENT_CACHE, || {
         hashlink::LruCache::new(SEGMENT_CACHE_CAPACITY)
     });
+}
+
+fn with_codec<T>(
+    pool: &[FrameCache<Option<T>>],
+    create: impl FnOnce() -> Result<T>,
+    run: impl FnOnce(&mut T) -> Result<()>,
+) -> Result<()> {
+    use std::sync::TryLockError;
+    let mut slot =
+        pool.iter()
+            .find_map(|cell| match cell.get_or_init(Default::default).try_lock() {
+                Ok(slot) => Some(slot),
+                Err(TryLockError::WouldBlock) => None,
+                Err(TryLockError::Poisoned(error)) => Some(error.into_inner()),
+            });
+    let mut codec = match slot.as_deref_mut().and_then(Option::take) {
+        Some(codec) => codec,
+        None => create()?,
+    };
+    run(&mut codec)?;
+    if let Some(mut slot) = slot {
+        *slot = Some(codec);
+    }
+    Ok(())
 }
 
 pub(super) fn compress_frame(raw: &[u8]) -> Result<Vec<u8>> {
@@ -658,46 +687,35 @@ fn compress_into(raw: &[u8], sealed: bool, out: &mut Vec<u8>) -> Result<()> {
         &SEALED_DICT_COMPRESSORS
     } else {
         &DICT_COMPRESSORS
-    }
-    .get_or_init(Default::default);
-    let error = |e| StoreError::Io(format!("compressing session frame: {e}"));
-    let popped = pool
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .take();
-    let mut encoder = if let Some(current) = popped {
-        current
-    } else {
-        let mut encoder = if plain {
-            zstd::bulk::Compressor::new(1)
-        } else {
-            zstd::bulk::Compressor::with_prepared_dictionary(if sealed {
-                sealed_encoder_dict()
-            } else {
-                encoder_dict()
-            })
-        }
-        .map_err(error)?;
-        encoder.include_checksum(true).map_err(error)?;
-        encoder
     };
-    let position = out.len() as u64;
-    let mut cursor = std::io::Cursor::new(out);
-    cursor.set_position(position);
-    rsi_counters::observe!(Encoding);
-    let result = encoder
-        .compress_to_buffer(raw, &mut cursor)
-        .map(|_| ())
-        .map_err(error);
-    if result.is_ok() {
-        let mut guard = pool
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if guard.is_none() {
-            *guard = Some(encoder);
-        }
-    }
-    result
+    let error = |e| StoreError::Io(format!("compressing session frame: {e}"));
+    with_codec(
+        pool,
+        || {
+            let mut encoder = if plain {
+                zstd::bulk::Compressor::new(1)
+            } else {
+                zstd::bulk::Compressor::with_prepared_dictionary(if sealed {
+                    sealed_encoder_dict()
+                } else {
+                    encoder_dict()
+                })
+            }
+            .map_err(error)?;
+            encoder.include_checksum(true).map_err(error)?;
+            Ok(encoder)
+        },
+        |encoder| {
+            let position = out.len() as u64;
+            let mut cursor = std::io::Cursor::new(out);
+            cursor.set_position(position);
+            rsi_counters::observe!(Encoding);
+            encoder
+                .compress_to_buffer(raw, &mut cursor)
+                .map(|_| ())
+                .map_err(error)
+        },
+    )
 }
 
 pub(super) fn decompress_frame(frame: &[u8], expected_len: usize) -> Result<Vec<u8>> {
@@ -705,7 +723,8 @@ pub(super) fn decompress_frame(frame: &[u8], expected_len: usize) -> Result<Vec<
 }
 
 fn decode_frame(frame: &[u8], expected_len: usize, append_len: usize) -> Result<Vec<u8>> {
-    if expected_len > MAXIMUM_SEGMENT_RAW_BYTES || frame.len() > max_zstd_frame_bytes(expected_len)
+    if rsi_counters::observe!(Budgets, expected_len > MAXIMUM_SEGMENT_RAW_BYTES)
+        || rsi_counters::observe!(Budgets, frame.len() > max_zstd_frame_bytes(expected_len))
     {
         return Err(StoreError::Corrupt(
             "Zstandard session frame exceeds bounded allocation limit".into(),
@@ -716,38 +735,30 @@ fn decode_frame(frame: &[u8], expected_len: usize, append_len: usize) -> Result<
         &PLAIN_DECOMPRESSORS
     } else {
         &DICT_DECOMPRESSORS
-    }
-    .get_or_init(Default::default);
+    };
     let mut raw = Vec::new();
     raw.try_reserve_exact(expected_len + append_len)
         .map_err(|error| StoreError::Io(format!("allocating session frame: {error}")))?;
     let error = |e| StoreError::Corrupt(format!("invalid Zstandard session frame: {e}"));
-    let popped = pool
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .pop();
-    let mut decoder = if let Some(current) = popped {
-        current
-    } else {
-        if plain {
-            zstd::bulk::Decompressor::new()
-        } else {
-            zstd::bulk::Decompressor::with_prepared_dictionary(decoder_dict())
-        }
-        .map_err(error)?
-    };
-    rsi_counters::observe!(Encoding);
-    let result = decoder.decompress_to_buffer(frame, &mut raw).map_err(error);
-    if result.is_ok() {
-        let mut guard = pool
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if guard.len() < MAX_POOLED_DECOMPRESSORS {
-            guard.push(decoder);
-        }
-    }
-    result?;
-    if raw.len() != expected_len {
+    with_codec(
+        pool,
+        || {
+            if plain {
+                zstd::bulk::Decompressor::new()
+            } else {
+                zstd::bulk::Decompressor::with_prepared_dictionary(decoder_dict())
+            }
+            .map_err(error)
+        },
+        |decoder| {
+            rsi_counters::observe!(Encoding);
+            decoder
+                .decompress_to_buffer(frame, &mut raw)
+                .map(|_| ())
+                .map_err(error)
+        },
+    )?;
+    if rsi_counters::observe!(Verification, raw.len() != expected_len) {
         return Err(StoreError::Corrupt(
             "Zstandard session frame decoded length differs from metadata".into(),
         ));
@@ -756,7 +767,9 @@ fn decode_frame(frame: &[u8], expected_len: usize, append_len: usize) -> Result<
 }
 
 pub(super) fn append_index_frame(blob: &mut Vec<u8>, header: &[u8], json: &[u8]) -> Result<()> {
-    if json.is_empty() || json.len() > MAXIMUM_SESSION_INDEX_RAW_BYTES {
+    if json.is_empty()
+        || rsi_counters::observe!(Budgets, json.len() > MAXIMUM_SESSION_INDEX_RAW_BYTES)
+    {
         return Err(StoreError::Invalid(
             "session index exceeds 16 MiB uncompressed byte bound".into(),
         ));
@@ -767,7 +780,10 @@ pub(super) fn append_index_frame(blob: &mut Vec<u8>, header: &[u8], json: &[u8])
     let raw_len = u32::try_from(json.len()).expect("bounded session index");
     blob.extend_from_slice(&raw_len.to_le_bytes());
     compress_into(json, false, blob)?;
-    if blob.len() - start > MAXIMUM_SESSION_INDEX_BLOB_BYTES {
+    if rsi_counters::observe!(
+        Budgets,
+        blob.len() - start > MAXIMUM_SESSION_INDEX_BLOB_BYTES
+    ) {
         return Err(StoreError::Invalid(
             "session index exceeds 2 MiB compressed byte bound".into(),
         ));
@@ -3949,6 +3965,47 @@ mod frame_tests {
         drop(busy);
         release_if_idle(&cache, Vec::new);
         assert_eq!(pool.lock().unwrap().capacity(), 0);
+    }
+
+    #[test]
+    fn codecs_skip_busy_slots_and_discard_failed_or_overflow_instances() {
+        let slots = [FrameCache::new(), FrameCache::new()];
+        let first = slots[0].get_or_init(|| rsi_counters::Mutex::new(Some(1_u8)));
+        let active = first.lock().unwrap();
+        with_codec(
+            &slots,
+            || Ok(2),
+            |second| {
+                assert_eq!(*second, 2);
+                for slot in &slots {
+                    release_if_idle(slot, || None);
+                }
+                with_codec(
+                    &slots,
+                    || Ok(3),
+                    |temporary| {
+                        assert_eq!(*temporary, 3);
+                        Ok(())
+                    },
+                )
+            },
+        )
+        .unwrap();
+        let second = slots[1].get().unwrap();
+        assert_eq!(*active, Some(1));
+        assert_eq!(*second.lock().unwrap(), Some(2));
+        let failure = with_codec(
+            &slots,
+            || panic!("second slot must be reused"),
+            |_| Err(StoreError::Corrupt("bad frame".into())),
+        );
+        assert!(failure.is_err());
+        assert!(second.lock().unwrap().is_none());
+        with_codec(&slots, || Ok(4), |_| Ok(())).unwrap();
+        assert_eq!(*second.lock().unwrap(), Some(4));
+        drop(active);
+        release_if_idle(&slots[0], || None);
+        assert!(first.lock().unwrap().is_none());
     }
 
     #[test]

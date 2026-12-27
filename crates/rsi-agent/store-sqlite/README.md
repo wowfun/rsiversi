@@ -255,10 +255,11 @@ dedicated sealed frames.
 All frames use Zstandard with a checksum. Frames below 4 KiB raw use
 level 1. Larger frames use the static `session_log_dict.txt` dictionary
 with level 3 for the mutable suffix and indexes, level 4 for complete
-blocks and sealed frames. Process-wide bounded pools retain at most one
-compressor per compression tier and at most two decompressors per tier (matching
-writer and reader lane concurrency) rather than per-thread contexts, alongside a
-bounded `SessionId` hex-digest cache (`<= 256` entries). Sealed log
+blocks and sealed frames. Each tier retains at most one compressor and two
+decompressors across threads. A codec operation takes the first free slot
+without waiting and returns the codec there on success. If all slots are
+busy it uses a temporary codec. Idle reclamation skips active slots.
+The `SessionId` hex-digest cache holds at most 256 entries. Sealed log
 extensions and newly created checkpoints sync file data and newly created shard
 directory entries before their byte offsets or checkpoint generations commit in
 SQLite. On Unix, creation and update both use the retained shard directory.
