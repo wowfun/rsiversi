@@ -76,6 +76,11 @@ impl<T> AgentGenerationOwner for T where T: fmt::Debug + Send + Sync + 'static {
 /// Exact immutable process-local Agent generation capability.
 #[derive(Clone)]
 pub struct AgentCompositionPin {
+    binding: Arc<GenerationBinding>,
+}
+
+#[derive(Clone)]
+struct GenerationBinding {
     preset_id: AgentPresetId,
     creation_preset: Option<AgentPresetId>,
     source_digest: Arc<str>,
@@ -93,6 +98,13 @@ pub struct AgentCompositionPin {
     owner: Arc<dyn AgentGenerationOwner>,
     manifest: Option<Arc<CompositionManifest>>,
     output_contract: Option<rsi_agent_session_protocol::OutputContract>,
+}
+
+impl GenerationBinding {
+    fn set_tools(&mut self, tools: Arc<dyn ToolRuntime>) {
+        self.tools = tools;
+        self.catalog_admission = Arc::default();
+    }
 }
 
 impl AgentCompositionPin {
@@ -113,48 +125,53 @@ impl AgentCompositionPin {
     ) -> Result<Self> {
         let source_digest = source_digest.into();
         Ok(Self {
-            preset_id,
-            creation_preset: None,
-            selection: rsi_agent_session_protocol::GenerationSelection::new(Arc::clone(
-                &source_digest,
-            ))
-            .map_err(|error| AgentCompositionError::InvalidInput(error.to_string()))?,
-            source_digest,
-            tools,
-            application: None,
-            requires_local_application: false,
-            catalog_admission: Arc::default(),
-            context_builder,
-            prompt: None,
-            tool_order: None,
-            unrestricted_tools: None,
-            domains,
-            contributions,
-            owner,
-            manifest: None,
-            output_contract: None,
+            binding: Arc::new(GenerationBinding {
+                preset_id,
+                creation_preset: None,
+                selection: rsi_agent_session_protocol::GenerationSelection::new(Arc::clone(
+                    &source_digest,
+                ))
+                .map_err(|error| AgentCompositionError::InvalidInput(error.to_string()))?,
+                source_digest,
+                tools,
+                application: None,
+                requires_local_application: false,
+                catalog_admission: Arc::default(),
+                context_builder,
+                prompt: None,
+                tool_order: None,
+                unrestricted_tools: None,
+                domains,
+                contributions,
+                owner,
+                manifest: None,
+                output_contract: None,
+            }),
         })
     }
 
     /// Returns the durable logical preset identity.
-    pub const fn preset_id(&self) -> &AgentPresetId {
-        &self.preset_id
+    pub fn preset_id(&self) -> &AgentPresetId {
+        &self.binding.preset_id
     }
 
     fn header_preset_id(&self) -> &AgentPresetId {
-        self.creation_preset.as_ref().unwrap_or(&self.preset_id)
+        self.binding
+            .creation_preset
+            .as_ref()
+            .unwrap_or(&self.binding.preset_id)
     }
 
     /// Selects the Host-local application as the required model input owner.
     #[must_use]
-    pub const fn requiring_local_application(mut self) -> Self {
-        self.requires_local_application = true;
+    pub fn requiring_local_application(mut self) -> Self {
+        Arc::make_mut(&mut self.binding).requires_local_application = true;
         self
     }
 
     /// Whether this composition can execute only with its Host-local application.
-    pub const fn requires_local_application(&self) -> bool {
-        self.requires_local_application
+    pub fn requires_local_application(&self) -> bool {
+        self.binding.requires_local_application
     }
 
     /// Captures the composition owner's current executable identity.
@@ -163,36 +180,44 @@ impl AgentCompositionPin {
         mut self,
         selection: rsi_agent_session_protocol::GenerationSelection,
     ) -> Self {
-        self.selection = selection;
+        Arc::make_mut(&mut self.binding).selection = selection;
         self
     }
 
     /// Binds the selected logical preset to this Session's creation identity.
     #[must_use]
     pub fn for_session_preset(mut self, initial: &AgentPresetId) -> Self {
-        let changed = &self.preset_id != initial;
-        self.creation_preset = changed.then(|| initial.clone());
-        self.selection = self
-            .selection
-            .with_preset(changed.then(|| self.preset_id.clone()));
+        let changed = self.preset_id() != initial;
+        let creation = changed.then_some(initial);
+        let selected = changed.then_some(self.preset_id());
+        if self.binding.creation_preset.as_ref() != creation
+            || self.selection().preset() != selected
+        {
+            let binding = Arc::make_mut(&mut self.binding);
+            binding.creation_preset = creation.cloned();
+            binding.selection = binding
+                .selection
+                .clone()
+                .with_preset(changed.then(|| binding.preset_id.clone()));
+        }
         self
     }
 
     /// Diagnostic selection committed alongside Domain changes.
-    pub const fn selection(&self) -> &rsi_agent_session_protocol::GenerationSelection {
-        &self.selection
+    pub fn selection(&self) -> &rsi_agent_session_protocol::GenerationSelection {
+        &self.binding.selection
     }
 
     /// Captures the immutable redacted evidence built with this pin.
     #[must_use]
     pub fn with_manifest(mut self, manifest: Arc<CompositionManifest>) -> Self {
-        self.manifest = Some(manifest);
+        Arc::make_mut(&mut self.binding).manifest = Some(manifest);
         self
     }
 
     /// Returns captured evidence, absent for custom providers without manifests.
     pub fn manifest(&self) -> Option<Arc<CompositionManifest>> {
-        self.manifest.clone()
+        self.binding.manifest.clone()
     }
 
     /// Returns the effective source identity used to build this generation.
@@ -200,16 +225,16 @@ impl AgentCompositionPin {
     /// The standing builder combines the Profile program and frozen executable
     /// catalog. This process-local identity is not a persisted artifact locator.
     pub fn source_digest(&self) -> &str {
-        &self.source_digest
+        &self.binding.source_digest
     }
     /// Compares exact linked-generation ownership, not merely identical source bytes.
     pub fn same_generation(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.owner, &other.owner)
+        Arc::ptr_eq(&self.binding.owner, &other.binding.owner)
     }
 
     /// Returns the immutable Tool Runtime pinned by this generation.
     pub fn tools(&self) -> Arc<dyn ToolRuntime> {
-        Arc::clone(&self.tools)
+        Arc::clone(&self.binding.tools)
     }
 
     /// Checks the immutable catalog once across all clones of this pin.
@@ -218,11 +243,12 @@ impl AgentCompositionPin {
     /// Returns [`AgentCompositionError::InvalidInput`] if the catalog exceeds
     /// the AI count or combined schema and grammar allowance.
     pub fn validate_tool_catalog(&self) -> Result<()> {
-        self.catalog_admission
+        self.binding
+            .catalog_admission
             .get_or_init(|| {
                 let mut count = 0usize;
                 let mut schema_bytes = 0usize;
-                self.tools.visit_definitions(&mut |definition| {
+                self.binding.tools.visit_definitions(&mut |definition| {
                     count += 1;
                     schema_bytes = schema_bytes.saturating_add(definition.encoded_schema_bytes());
                 });
@@ -245,12 +271,12 @@ impl AgentCompositionPin {
         policy: Option<&rsi_agent_session_protocol::DelegationPolicy>,
     ) -> Self {
         if let Some(policy) = policy {
-            self.catalog_admission = Arc::default();
-            self.unrestricted_tools = Some(Arc::clone(&self.tools));
-            self.tools = Arc::new(scoped_tools::ScopedTools {
-                inner: self.tools,
+            let binding = Arc::make_mut(&mut self.binding);
+            binding.unrestricted_tools = Some(Arc::clone(&binding.tools));
+            binding.set_tools(Arc::new(scoped_tools::ScopedTools {
+                inner: Arc::clone(&binding.tools),
                 allowed: scoped_tools::ToolScope::Only(policy.tools().clone()),
-            });
+            }));
         }
         self
     }
@@ -262,11 +288,11 @@ impl AgentCompositionPin {
         names: Option<Arc<std::collections::BTreeSet<String>>>,
     ) -> Self {
         if let Some(names) = names {
-            self.catalog_admission = Arc::default();
-            self.tools = Arc::new(scoped_tools::ScopedTools {
-                inner: self.tools,
+            let binding = Arc::make_mut(&mut self.binding);
+            binding.set_tools(Arc::new(scoped_tools::ScopedTools {
+                inner: Arc::clone(&binding.tools),
                 allowed: scoped_tools::ToolScope::Except(names),
-            });
+            }));
         }
         self
     }
@@ -280,24 +306,21 @@ impl AgentCompositionPin {
         owner: &str,
         contract: rsi_agent_session_protocol::OutputContract,
     ) -> Result<Self> {
-        self.tools = Arc::new(report::ReportTools::new(
-            self.tools,
-            owner,
-            contract.clone(),
-        )?);
-        self.catalog_admission = Arc::default();
-        self.output_contract = Some(contract);
+        let tools = report::ReportTools::new(self.tools(), owner, contract.clone())?;
+        let binding = Arc::make_mut(&mut self.binding);
+        binding.set_tools(Arc::new(tools));
+        binding.output_contract = Some(contract);
         Ok(self)
     }
 
     /// Returns the output contract installed for this claim, absent on ordinary turns.
-    pub const fn output_contract(&self) -> Option<&rsi_agent_session_protocol::OutputContract> {
-        self.output_contract.as_ref()
+    pub fn output_contract(&self) -> Option<&rsi_agent_session_protocol::OutputContract> {
+        self.binding.output_contract.as_ref()
     }
 
     /// Returns the unique immutable context builder from this exact generation.
     pub fn context_builder(&self) -> Arc<dyn ModelContextBuilder> {
-        Arc::clone(&self.context_builder)
+        Arc::clone(&self.binding.context_builder)
     }
 
     /// Freezes native preparation with this generation's existing exact scope.
@@ -307,16 +330,17 @@ impl AgentCompositionPin {
         assembler: Option<Arc<dyn PromptAssembler>>,
         scope: rsi_meta_scope::ScopeKey,
     ) -> Self {
-        self.prompt = assembler.map(|assembler| (assembler, scope));
+        Arc::make_mut(&mut self.binding).prompt = assembler.map(|assembler| (assembler, scope));
         self
     }
 
     /// Returns the native prompt assembler unless a legacy non-merging application capture owns the prompt.
     pub fn prompt_assembler(&self) -> Option<(&dyn PromptAssembler, &rsi_meta_scope::ScopeKey)> {
-        if self.application.is_some() && !self.merges_named_prompt_sections() {
+        if self.binding.application.is_some() && !self.merges_named_prompt_sections() {
             return None;
         }
-        self.prompt
+        self.binding
+            .prompt
             .as_ref()
             .map(|(assembler, scope)| (assembler.as_ref(), scope))
     }
@@ -324,19 +348,19 @@ impl AgentCompositionPin {
     /// Retains presentation order for the admitted request series and its retries.
     #[must_use]
     pub fn with_tool_order(mut self, order: Vec<String>) -> Self {
-        self.tool_order = Some(order.into());
+        Arc::make_mut(&mut self.binding).tool_order = Some(order.into());
         self
     }
 
     /// Ordered admitted names, separate from durable execution-subset authority.
     pub fn tool_order(&self) -> Option<&[String]> {
-        self.tool_order.as_deref()
+        self.binding.tool_order.as_deref()
     }
 
     /// Names visible to this pin after delegation and application reservations.
     pub fn tool_names(&self) -> std::collections::BTreeSet<String> {
         let mut names = std::collections::BTreeSet::new();
-        self.tools.visit_definitions(&mut |tool| {
+        self.binding.tools.visit_definitions(&mut |tool| {
             names.insert(tool.name().to_owned());
         });
         names
@@ -344,7 +368,7 @@ impl AgentCompositionPin {
 
     /// Wider presentation vocabulary for delegated claims, including any reporting Tool.
     pub fn pre_delegation_tool_names(&self) -> Option<Vec<String>> {
-        let original = self.unrestricted_tools.as_ref()?;
+        let original = self.binding.unrestricted_tools.as_ref()?;
         let mut names = self.tool_names();
         original.visit_definitions(&mut |tool| {
             names.insert(tool.name().to_owned());
@@ -353,13 +377,13 @@ impl AgentCompositionPin {
     }
 
     /// Returns the exact immutable domain definitions frozen with this generation.
-    pub const fn domains(&self) -> &DomainCatalog {
-        &self.domains
+    pub fn domains(&self) -> &DomainCatalog {
+        &self.binding.domains
     }
 
     /// Returns callbacks captured and ordered with this exact generation.
-    pub const fn contributions(&self) -> &ContributionCatalog {
-        &self.contributions
+    pub fn contributions(&self) -> &ContributionCatalog {
+        &self.binding.contributions
     }
 }
 
@@ -367,10 +391,10 @@ impl fmt::Debug for AgentCompositionPin {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("AgentCompositionPin")
-            .field("preset_id", &self.preset_id)
-            .field("source_digest", &self.source_digest)
+            .field("preset_id", &self.binding.preset_id)
+            .field("source_digest", &self.binding.source_digest)
             .field("tools", &"<immutable Tool Runtime>")
-            .field("context_builder", self.context_builder.identity())
+            .field("context_builder", self.binding.context_builder.identity())
             .finish_non_exhaustive()
     }
 }

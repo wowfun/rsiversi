@@ -287,7 +287,7 @@ impl AgentCompositionPin {
         let mut owners = BTreeSet::new();
         let mut bind = |definition: &ToolDefinition| -> Result<()> {
             let name = definition.name();
-            if self.tools.scheduling(name).is_some()
+            if self.binding.tools.scheduling(name).is_some()
                 || header
                     .delegation_policy()
                     .is_some_and(|policy| !policy.tools().contains(name))
@@ -333,16 +333,16 @@ impl AgentCompositionPin {
         view.validate(&names)
             .map_err(|e| AgentCompositionError::InvalidInput(e.to_string()))?;
         if !names.is_empty() {
-            self.tools = Arc::new(RequestTools {
-                preset: self.tools,
+            let binding = Arc::make_mut(&mut self.binding);
+            binding.set_tools(Arc::new(RequestTools {
+                preset: Arc::clone(&binding.tools),
                 additional: catalog.runtime,
                 names: names.into_iter().collect(),
                 owners,
-            });
-            self.catalog_admission = Arc::default();
+            }));
         }
         self.validate_tool_catalog()?;
-        self.application = Some(Arc::new(RequestPreparation {
+        Arc::make_mut(&mut self.binding).application = Some(Arc::new(RequestPreparation {
             view,
             instruction,
             callbacks: catalog.callbacks,
@@ -364,7 +364,7 @@ impl AgentCompositionPin {
         if bounded.trim().is_empty() {
             bounded = "application tool source unavailable".into();
         }
-        self.application = Some(Arc::new(RequestPreparation {
+        Arc::make_mut(&mut self.binding).application = Some(Arc::new(RequestPreparation {
             view: ApplicationToolView::Unavailable { reason: bounded },
             instruction: None,
             callbacks: None,
@@ -376,19 +376,22 @@ impl AgentCompositionPin {
     /// Supplemental provenance for the current provider request series.
     #[must_use]
     pub fn request_tool_view(&self) -> Option<&ApplicationToolView> {
-        self.application.as_deref().map(|prepared| &prepared.view)
+        self.binding
+            .application
+            .as_deref()
+            .map(|prepared| &prepared.view)
     }
 
     /// Current application guidance captured alongside this request's Tools.
     #[must_use]
     pub fn request_instruction(&self) -> Option<&rsi_agent_session_protocol::StepInstruction> {
-        self.application.as_deref()?.instruction.as_ref()
+        self.binding.application.as_deref()?.instruction.as_ref()
     }
 
     /// Callbacks retained by the same application capture as its Tools.
     #[must_use]
     pub fn request_callbacks(&self) -> Option<&dyn RequestCallbacks> {
-        self.application.as_deref()?.callbacks.as_deref()
+        self.binding.application.as_deref()?.callbacks.as_deref()
     }
 
     /// Named external prompt sections captured alongside this request's Tools.
@@ -414,7 +417,7 @@ impl AgentCompositionPin {
     ) -> rsi_tools_protocol::ToolScheduling {
         use rsi_tools_protocol::ToolScheduling;
         if registered == ToolScheduling::Exclusive
-            && let Some(app) = &self.application
+            && let Some(app) = &self.binding.application
             && let Some(callbacks) = &app.callbacks
             && let Ok(index) = app
                 .view
@@ -433,7 +436,7 @@ impl AgentCompositionPin {
     /// Routes a prepared name within this request's collision-free catalog.
     #[must_use]
     pub fn request_tool_route(&self, name: &str) -> RequestToolRoute<'_> {
-        if let Some(application) = &self.application {
+        if let Some(application) = &self.binding.application {
             if application
                 .view
                 .bindings()

@@ -105,7 +105,7 @@ impl AgentCompositionPin {
             .any(|entry| matches!(entry.kind(), ContributionKind::ToolAround(_)))
         {
             *plan.continuation = Some(Box::new(NativeToolChain {
-                _generation: self.owner.clone(),
+                _generation: self.binding.owner.clone(),
                 name: plan.call.name.clone(),
                 catalog: self.contributions().clone(),
                 application: plan.continuation.take(),

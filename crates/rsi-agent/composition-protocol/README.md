@@ -22,8 +22,11 @@ codec and reference checks. A change of generation alone shares the original
 immutable commit. Any added domains contribute their validated defaults in
 name order and the expanded commit must fit the publication bounds.
 
-A pin shares the immutable generation across drafts, callbacks, projections
-and running requests. The generation's validated source digest is also the
+A pin holds a single shared binding across drafts, callbacks, projections
+and running requests. Cloning it retains one handle regardless of the number
+of providers. A request that changes its preset, Tool view or prompt detaches
+its binding on the first change and retains the exact generation owner.
+The generation's validated source digest is also the
 default executable selection. An explicit selection can differ without
 changing the source or the generation owner. A Session's creation preset and
 Tool restrictions stay local to its binding. Only the opaque owner determines

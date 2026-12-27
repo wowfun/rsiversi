@@ -604,6 +604,21 @@ fn catalog_pin(definitions: Vec<ToolDefinition>) -> (AgentCompositionPin, Arc<Em
 }
 
 #[test]
+fn retaining_a_pin_shares_one_binding_until_the_request_changes_it() {
+    let (pin, tools) = catalog_pin(Vec::new());
+    let owners = Arc::strong_count(&tools);
+    let copy = pin.clone().for_session_preset(pin.preset_id());
+    assert_eq!(Arc::strong_count(&tools), owners);
+    let requested = copy.with_tool_order(Vec::new());
+    assert!(requested.same_generation(&pin));
+    assert_eq!(requested.tool_order(), Some([].as_slice()));
+    assert_eq!(pin.tool_order(), None);
+    requested.validate_tool_catalog().unwrap();
+    pin.validate_tool_catalog().unwrap();
+    assert_eq!(tools.visits.load(std::sync::atomic::Ordering::Relaxed), 1);
+}
+
+#[test]
 fn cloned_pins_admit_the_borrowed_catalog_only_once() {
     let (pin, tools) = catalog_pin(Vec::new());
     assert!(pin.pre_delegation_tool_names().is_none());
