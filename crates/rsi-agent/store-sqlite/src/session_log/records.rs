@@ -111,7 +111,12 @@ pub(super) struct FrameRecord<'a> {
 
 fn field_number(input: &mut &[u8]) -> Option<u64> {
     let comma = memchr::memchr(b',', &input[..input.len().min(21)])?;
-    let digits = &input[..comma];
+    let value = decimal(&input[..comma])?;
+    *input = &input[comma + 1..];
+    Some(value)
+}
+
+pub(super) fn decimal(digits: &[u8]) -> Option<u64> {
     let (&first, rest) = digits.split_first()?;
     if !first.is_ascii_digit() || (!rest.is_empty() && first == b'0') {
         return None;
@@ -123,11 +128,31 @@ fn field_number(input: &mut &[u8]) -> Option<u64> {
         }
         value = value.checked_mul(10)?.checked_add(u64::from(byte - b'0'))?;
     }
-    *input = &input[comma + 1..];
     Some(value)
 }
 
+// Both envelopes retain the same digits. The compact keys and LF account
+// for the exact difference from the flattened protocol Fact.
+pub(super) const FACT_LINE_OVERHEAD: usize =
+    br#"{"k":"f","s":,"ms":,"d":}"#.len() + 1 - br#""seq":,"timestamp_ms":,"#.len();
+
 impl<'a> FrameRecord<'a> {
+    pub(super) fn check_direct_length(self, logical: usize) -> Result<()> {
+        if self.line_bytes != logical + FACT_LINE_OVERHEAD {
+            return Err(StoreError::Corrupt(
+                "indexed Fact length differs from its frame".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn expected_claim_bytes(self, logical: usize) -> Result<usize> {
+        let envelope = self.line_bytes - self.body.len() - FACT_LINE_OVERHEAD;
+        logical
+            .checked_sub(envelope)
+            .ok_or_else(|| StoreError::Corrupt("indexed claim is shorter than its envelope".into()))
+    }
+
     fn parse(line: &'a [u8]) -> Option<Self> {
         let (mut rest, control) = if let Some(rest) = line.strip_prefix(br#"{"k":"f","s":"#) {
             (rest, false)
@@ -213,6 +238,13 @@ mod tests {
         write_body(&mut expected, fact.body()).unwrap();
         assert_eq!(fact_line(&fact, None).unwrap(), expected);
         let length = fact.encoded_len();
+        let record = FrameRecord::parse(expected.strip_suffix(b"\n").unwrap()).unwrap();
+        record.check_direct_length(length).unwrap();
+        assert_eq!(
+            record.expected_claim_bytes(length).unwrap(),
+            record.body.len()
+        );
+        assert!(record.expected_claim_bytes(1).is_err());
         let replay =
             SessionFact::from_durable_parts(9, u64::MAX, fact.into_body(), length).unwrap();
         assert_eq!(fact_line(&replay, None).unwrap(), expected);

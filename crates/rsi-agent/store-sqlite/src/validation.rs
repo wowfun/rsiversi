@@ -517,11 +517,7 @@ fn validate_turn_index(
         .chain(state.index.tail.facts.iter())
     {
         seq += 1;
-        if meta.logical_bytes() == 0 || meta.logical_bytes() > MAXIMUM_SESSION_FACT_BYTES {
-            return Err(StoreError::Corrupt(
-                "Fact metadata logical_bytes out of bounds".into(),
-            ));
-        }
+        meta.checked_logical_bytes()?;
         if let Some(acc) = meta.acceptance_control_seq()
             && acc > state.control_seq
         {

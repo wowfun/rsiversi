@@ -209,9 +209,16 @@ order so readers can locate records while skipping unselected bodies. Trusted
 durable Fact reads check the frame length, sequence coordinates and Turn
 ordinal against the committed SQLite index. They use the same
 [attempt decoder](../session-protocol/README.md) as wire reads. A frame
-checksum cannot establish model stream grammar. Direct frames reuse their
-indexed Fact length without encoding the entire Fact again. A referenced claim stores its acceptance sequence in its body. The Fact index
-counts reconstructed protocol bytes. The control index counts stored bytes
+checksum cannot establish model stream grammar. A direct Fact line is three
+bytes longer than its flattened protocol value, including the final LF.
+The reader compares those lengths without encoding the Fact again.
+A referenced claim stores its acceptance sequence in place of the original
+message. Its index counts reconstructed protocol bytes. The reader subtracts
+the actual envelope width from the bounded index length, then requires the
+reconstructed body to fit that exact remainder. Unattributed human text
+uses the protocol's escaped UTF-8 widths and literal ASCII identifiers.
+Other message shapes use a compact writer bounded by that same remainder.
+The control index counts stored bytes
 excluding compact envelope overhead, including any JSON body whitespace used
 by the reader's page and replay limits.
 The writer owns one active Session tail. At most 2 MiB, including buffer
@@ -449,10 +456,10 @@ out-of-order selected Fact is corruption. The reader groups required acceptances
 by frame and decompresses each touched segment once per batch. The acceptance
 may physically follow its claim in a shared append. The reader selects it by
 control sequence and decodes the message projection for that claim.
-Canonical control replay
-validates its routing and options. Each decoded Fact must match its indexed
-logical length and Turn. The reader compares the decoded Turn directly with
-the hot or paged index entry when admitting the Fact to the result.
+Canonical control replay validates its routing and options. Both indexed
+selection and canonical validation reject out-of-range logical lengths
+before decoding Fact bodies. The reader compares the decoded Turn directly
+with the hot or paged index entry when admitting the Fact to the result.
 Verification compares the stored outgoing edges with the other Sessions and CAS
 objects referenced by each typed record and checks that every indexed edge has a canonical source.
 Offline verification checks those edges during its existing canonical scan.

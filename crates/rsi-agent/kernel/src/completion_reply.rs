@@ -1,6 +1,8 @@
 //! Bounded public reply projection for an exact child's ordinary completion.
 use super::*;
-use rsi_ai_protocol::{ContentBlock, FinishReason, LanguageAssembler, LanguageEvent};
+use rsi_ai_protocol::{
+    ContentBlock, FinishReason, LanguageAssembler, LanguageEvent, json_escaped_char_len,
+};
 const SCAN_BYTES: usize = 4 * 1024 * 1024;
 const REPLY_BYTES: usize = rsi_agent_session_protocol::MAXIMUM_COMPLETION_MESSAGE_BYTES;
 const SCAN_PAGES: usize = 128;
@@ -115,7 +117,7 @@ pub(super) fn bound_message(message: &mut AgentMessage) -> TurnResult<()> {
         let mut keep = 0;
         rsi_counters::observe!(Counting);
         for (offset, character) in safe.char_indices() {
-            used += json_character_bytes(character);
+            used += json_escaped_char_len(character);
             if used + marker <= maximum {
                 keep = offset + character.len_utf8();
             } else if used > maximum {
@@ -133,13 +135,7 @@ pub(super) fn bound_message(message: &mut AgentMessage) -> TurnResult<()> {
     message.content[0] = AgentMessageContent::Text { text: safe };
     Ok(())
 }
-fn json_character_bytes(character: char) -> usize {
-    match character {
-        '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
-        '\u{0}'..='\u{1f}' => 6,
-        _ => character.len_utf8(),
-    }
-}
+
 #[derive(Default)]
 struct Reply {
     active: Option<(EffectId, LanguageAssembler)>,
@@ -378,7 +374,7 @@ mod tests {
             .chain("界🦀\u{2028}".chars())
             .collect::<String>();
         assert_eq!(
-            sample.chars().map(json_character_bytes).sum::<usize>() + 2,
+            sample.chars().map(json_escaped_char_len).sum::<usize>() + 2,
             serde_json::to_string(&sample).unwrap().len()
         );
         for text in [

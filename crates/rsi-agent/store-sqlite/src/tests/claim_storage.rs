@@ -527,7 +527,7 @@ async fn normalized_claim_preserves_selected_fork_history_after_reopen() {
 
 #[tokio::test]
 async fn normalized_claim_rejects_broken_references_and_false_byte_projections() {
-    for case in 0..7_u8 {
+    for case in 0..10_u8 {
         let root = private_tempdir();
         let store = SqliteStore::open(root.path()).unwrap();
         let (header, _) = seed(&store, true).await;
@@ -536,44 +536,36 @@ async fn normalized_claim_rejects_broken_references_and_false_byte_projections()
         let db = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
         let (mut facts, mut controls) = load_raw_records(root.path(), &db, id);
         match case {
-            0 => {
-                facts[2].acceptance = 2;
-                rewrite_raw_records(root.path(), &db, id, true, facts, controls);
-            }
-            1 => {
-                facts[2].logical_bytes -= 1;
-                rewrite_raw_records(root.path(), &db, id, true, facts, controls);
-            }
+            0 => facts[2].acceptance = 2,
+            1 => facts[2].logical_bytes -= 1,
             2 => {
                 let mut f3: serde_json::Value = serde_json::from_str(&facts[2].json).unwrap();
                 f3["accepted_control_seq"] = serde_json::json!(2);
                 facts[2].json = serde_json::to_string(&f3).unwrap();
-                rewrite_raw_records(root.path(), &db, id, true, facts, controls);
             }
             3 => {
                 controls.remove(0);
-                rewrite_raw_records(root.path(), &db, id, true, facts, controls);
             }
-            4 => {
-                controls[0].json = "\0".repeat(controls[0].json.len());
-                rewrite_raw_records(root.path(), &db, id, true, facts, controls);
-            }
-            5 => {
-                rewrite_raw_records(root.path(), &db, id, true, facts, controls);
-                mutate_index(&db, id, |idx| {
-                    for seg in &mut idx.segments {
-                        if seg.first_control_seq == 1 {
-                            seg.raw_len += 1;
-                        }
-                    }
-                });
-            }
-            _ => {
+            4 => controls[0].json = "\0".repeat(controls[0].json.len()),
+            5 => facts[2].logical_bytes = 1, // shorter than the envelope
+            6 => {
                 let mut c1: serde_json::Value = serde_json::from_str(&controls[0].json).unwrap();
                 c1["wake_required"] = serde_json::json!(false);
                 controls[0].replace_json(serde_json::to_string(&c1).unwrap());
-                rewrite_raw_records(root.path(), &db, id, true, facts, controls);
             }
+            7 => facts[2].logical_bytes = 0,
+            8 => facts[2].logical_bytes += 1,
+            _ => {} // Damage the segment metadata after rebuilding the frames.
+        }
+        rewrite_raw_records(root.path(), &db, id, true, facts, controls);
+        if case == 9 {
+            mutate_index(&db, id, |idx| {
+                for seg in &mut idx.segments {
+                    if seg.first_control_seq == 1 {
+                        seg.raw_len += 1;
+                    }
+                }
+            });
         }
         drop(db);
         assert!(

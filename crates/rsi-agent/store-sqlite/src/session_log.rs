@@ -16,10 +16,11 @@ use super::{
     SessionFact, SessionFactBody, SessionId, StepId, StoreError, TurnId, cas, fs, io_error, params,
     sql_error,
 };
-use records::{FrameRecord, iter_frame_records};
+use records::{FACT_LINE_OVERHEAD, FrameRecord, iter_frame_records};
 pub(super) use records::{RawLogRecord, fact_line};
 use rsi_agent_session_protocol::{
     AgentMessageContent, InputMessageSource, MessageDiscardReason, MessageTarget, QueueSlot,
+    json_escaped_str_len,
 };
 use rsi_files_native_fs::{Directory, DirectoryCreationError, EntryKind};
 use serde::{Deserialize, Serialize};
@@ -82,6 +83,16 @@ impl FactEntryMeta {
 
     pub const fn logical_bytes(self) -> usize {
         self.0 as usize
+    }
+
+    pub(super) fn checked_logical_bytes(self) -> Result<usize> {
+        let len = self.logical_bytes();
+        if !(1..=MAXIMUM_SESSION_FACT_BYTES).contains(&len) {
+            return Err(StoreError::Corrupt(
+                "indexed length exceeds the session Fact byte bound".into(),
+            ));
+        }
+        Ok(len)
     }
 
     pub const fn turn_ord(self) -> Option<usize> {
@@ -533,19 +544,14 @@ fn validate_record_extents(
     let mut minimum = 0_usize;
     let mut maximum = 0_usize;
     for fact in facts {
-        let len = fact.logical_bytes();
-        if len == 0 || len > MAXIMUM_SESSION_FACT_BYTES {
-            return Err(StoreError::Corrupt(
-                "indexed length exceeds the session Fact byte bound".into(),
-            ));
-        }
+        let len = fact.checked_logical_bytes()?;
         if fact.acceptance_control_seq().is_some() {
             // References replace the claimed content and include two bounded IDs.
             minimum = minimum.saturating_add(br#"{"k":"f","s":1,"ms":1,"d":{}}"#.len() + 1);
-            maximum = maximum.saturating_add(len.max(2048) + 3);
+            maximum = maximum.saturating_add(len.max(2048) + FACT_LINE_OVERHEAD);
         } else {
-            minimum = minimum.saturating_add(len + 3);
-            maximum = maximum.saturating_add(len + 3);
+            minimum = minimum.saturating_add(len + FACT_LINE_OVERHEAD);
+            maximum = maximum.saturating_add(len + FACT_LINE_OVERHEAD);
         }
     }
     for control in controls {
@@ -2486,45 +2492,17 @@ fn parse_fast_referenced_claim(body: &[u8]) -> Option<(TurnId, StepId, u64)> {
         .strip_suffix(b"}")?;
     let q1 = memchr::memchr(b'"', rest)?;
     let turn_raw = &rest[..q1];
-    if turn_raw.contains(&b'\\') {
-        return None;
-    }
     let rest = rest[q1 + 1..].strip_prefix(br#","step_id":""#)?;
     let q2 = memchr::memchr(b'"', rest)?;
     let step_raw = &rest[..q2];
-    if step_raw.contains(&b'\\') {
-        return None;
-    }
     let digits = rest[q2 + 1..].strip_prefix(br#","accepted_control_seq":"#)?;
-    if digits.is_empty() || (digits.len() > 1 && digits[0] == b'0') {
-        return None;
-    }
-    let mut seq = 0_u64;
-    for &d in digits {
-        if !d.is_ascii_digit() {
-            return None;
-        }
-        seq = seq.checked_mul(10)?.checked_add(u64::from(d - b'0'))?;
-    }
+    let seq = records::decimal(digits)?;
     let turn_id = TurnId::new(std::str::from_utf8(turn_raw).ok()?).ok()?;
     let step_id = StepId::new(std::str::from_utf8(step_raw).ok()?).ok()?;
     Some((turn_id, step_id, seq))
 }
 
-fn json_escaped_len(s: &str) -> usize {
-    let mut len = 2; // quotes
-    for b in s.bytes() {
-        len += match b {
-            b'"' | b'\\' | b'\x08' | b'\x0c' | b'\n' | b'\r' | b'\t' => 2,
-            0x00..=0x1f => 6,
-            _ => 1,
-        };
-    }
-    len
-}
-
 fn fast_claimed_body_json_len(body: &SessionFactBody) -> Option<usize> {
-    use rsi_agent_session_protocol::{AgentMessageContent, InputMessageSource};
     let SessionFactBody::InputMessageClaimed {
         turn_id,
         step_id,
@@ -2543,12 +2521,14 @@ fn fast_claimed_body_json_len(body: &SessionFactBody) -> Option<usize> {
         let AgentMessageContent::Text { text } = item else {
             return None;
         };
-        items_len += 23 + json_escaped_len(text);
+        items_len += br#"{"type":"text","text":}"#.len() + json_escaped_str_len(text);
     }
+    // Turn, Step and Message identifiers contain only unescaped ASCII.
+    const BASE: usize = br#"{"type":"input_message_claimed","turn_id":"","step_id":"","source":{"type":"human","message_id":""},"content":[]}"#.len();
     Some(
-        107 + json_escaped_len(turn_id.as_str())
-            + json_escaped_len(step_id.as_str())
-            + json_escaped_len(message_id.as_str())
+        BASE + turn_id.as_str().len()
+            + step_id.as_str().len()
+            + message_id.as_str().len()
             + items_len,
     )
 }
@@ -2560,21 +2540,19 @@ fn decode_logical_fact(
     cache: &mut PagedIndexCache,
     meta: FactEntryMeta,
     record: FrameRecord<'_>,
-    claim: Option<Claim>,
+    claim: Option<(u64, Claim)>,
 ) -> Result<SessionFact> {
     #[cfg(test)]
     FACT_BODY_DECODES.set(FACT_BODY_DECODES.get() + 1);
 
+    // Both indexed selection and canonical replay have admitted the logical length.
     let length = meta.logical_bytes();
-    if length == 0
-        || length > MAXIMUM_SESSION_FACT_BYTES
-        || record.body.len() > MAXIMUM_SESSION_FACT_BYTES
-    {
-        return Err(StoreError::Corrupt(
-            "session Fact exceeds byte bound".into(),
-        ));
-    }
-    let (body, direct_frame) = if let Some(expected_acceptance) = meta.acceptance_control_seq() {
+    let body = if let Some((expected_acceptance, (source, content))) = claim {
+        if record.body.len() > MAXIMUM_SESSION_FACT_BYTES {
+            return Err(StoreError::Corrupt(
+                "session Fact exceeds byte bound".into(),
+            ));
+        }
         let (turn_id, step_id, accepted_control_seq) =
             if let Some(parsed) = parse_fast_referenced_claim(record.body) {
                 parsed
@@ -2591,68 +2569,42 @@ fn decode_logical_fact(
                 "claim acceptance coordinate differs".into(),
             ));
         }
-        let (source, content) = claim
-            .ok_or_else(|| StoreError::Corrupt("claim acceptance control is absent".into()))?;
-        (
-            SessionFactBody::InputMessageClaimed {
-                turn_id,
-                step_id,
-                source,
-                content,
-            },
-            false,
-        )
-    } else {
-        if record.line_bytes != length + 3 {
-            return Err(StoreError::Corrupt(
-                "indexed Fact length differs from its frame".into(),
-            ));
-        }
-        (
-            rsi_agent_session_protocol::with_trusted_durable_digest(|| decode_body(record.body))?,
-            true,
-        )
-    };
-    let fact = if direct_frame {
-        SessionFact::from_durable_parts(record.seq, record.ms, body, length)
-            .map_err(|error| StoreError::Corrupt(error.to_string()))?
-    } else {
-        let extra = br#""seq":,"timestamp_ms":,"#.len()
-            + (record.seq.max(1).ilog10() + record.ms.max(1).ilog10() + 2) as usize;
-        let max_body = MAXIMUM_SESSION_FACT_BYTES.saturating_sub(extra);
-        let body_bytes = if let Some(fast_len) = fast_claimed_body_json_len(&body) {
-            if fast_len > max_body {
-                return Err(StoreError::Corrupt(
-                    "session Fact exceeds byte bound".into(),
-                ));
-            }
+        let body = SessionFactBody::InputMessageClaimed {
+            turn_id,
+            step_id,
+            source,
+            content,
+        };
+        let expected = record.expected_claim_bytes(length)?;
+        let actual = if let Some(fast_len) = fast_claimed_body_json_len(&body) {
             fast_len
         } else {
-            rsi_agent_session_protocol::write_bounded_compact_json(std::io::sink(), &body, max_body)
+            rsi_agent_session_protocol::bounded_compact_json_len(&body, expected)
                 .map_err(|error| StoreError::Corrupt(error.to_string()))?
         };
-        if body_bytes + extra != length {
+        if actual != expected {
             return Err(StoreError::Corrupt(
                 "indexed Fact differs from its stored projection".into(),
             ));
         }
-        SessionFact::from_durable_parts(record.seq, record.ms, body, length)
-            .map_err(|error| StoreError::Corrupt(error.to_string()))?
+        body
+    } else {
+        record.check_direct_length(length)?;
+        rsi_agent_session_protocol::with_trusted_durable_digest(|| decode_body(record.body))?
     };
-    if fact.encoded_len() != length
-        || !cache.fact_turn_matches(
-            connection,
-            session_id,
-            index,
-            meta.turn_ord(),
-            fact.body().turn_id(),
-        )?
-    {
+    if !cache.fact_turn_matches(
+        connection,
+        session_id,
+        index,
+        meta.turn_ord(),
+        body.turn_id(),
+    )? {
         return Err(StoreError::Corrupt(
             "indexed Fact differs from its stored projection".into(),
         ));
     }
-    Ok(fact)
+    SessionFact::from_durable_parts(record.seq, record.ms, body, length)
+        .map_err(|error| StoreError::Corrupt(error.to_string()))
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -2808,11 +2760,7 @@ pub(super) fn read_facts_admitted_mode(
 
     for &seq in seqs {
         let (meta, source) = cache.locate_fact(connection, session_id, &state.index, seq)?;
-        if meta.logical_bytes() == 0 || meta.logical_bytes() > MAXIMUM_SESSION_FACT_BYTES {
-            return Err(StoreError::Corrupt(
-                "session Fact exceeds its byte bound".into(),
-            ));
-        }
+        meta.checked_logical_bytes()?;
         if let Some(acc_seq) = meta.acceptance_control_seq() {
             let (ctrl_meta, ctrl_source) =
                 cache.locate_control(connection, session_id, &state.index, acc_seq)?;
@@ -2863,19 +2811,18 @@ pub(super) fn read_facts_admitted_mode(
             }
             if let Some(position) = wanted.next_if(|p| p.seq == record.seq) {
                 let meta = position.meta;
-                if meta.acceptance_control_seq().is_none() && !mode.includes(record.body) {
-                    if record.line_bytes != meta.logical_bytes() + 3 {
-                        return Err(StoreError::Corrupt(
-                            "indexed Fact length differs from its frame".into(),
-                        ));
-                    }
-                    return Ok(());
-                }
                 let claim = match meta.acceptance_control_seq() {
-                    Some(seq) => Some(match claims.remove(&seq) {
-                        Some(claim) => claim,
-                        None => decode_claim(controls.acceptance(&raw, seq)?)?,
-                    }),
+                    Some(seq) => {
+                        let claim = match claims.remove(&seq) {
+                            Some(claim) => claim,
+                            None => decode_claim(controls.acceptance(&raw, seq)?)?,
+                        };
+                        Some((seq, claim))
+                    }
+                    None if !mode.includes(record.body) => {
+                        record.check_direct_length(meta.logical_bytes())?;
+                        return Ok(());
+                    }
                     None => None,
                 };
                 let fact = decode_logical_fact(
@@ -3300,7 +3247,7 @@ fn decode_streamed_fact_frame(
                     "indexed Fact sequence differs from its durable row".into(),
                 ));
             }
-            let acceptance_json = if let Some(acc_seq) = meta.acceptance_control_seq() {
+            let claim = if let Some(acc_seq) = meta.acceptance_control_seq() {
                 let (ctrl_meta, ctrl_source) =
                     cache.locate_control(connection, session_id, &state.index, acc_seq)?;
                 if ctrl_meta.encoded_bytes() > MAXIMUM_SESSION_FACT_BYTES {
@@ -3308,7 +3255,7 @@ fn decode_streamed_fact_frame(
                         "claim acceptance control exceeds byte bound".into(),
                     ));
                 }
-                Some(if ctrl_source == source {
+                let body = if ctrl_source == source {
                     controls.acceptance(raw, acc_seq)?
                 } else {
                     ctrl_lru.acceptance(
@@ -3321,7 +3268,8 @@ fn decode_streamed_fact_frame(
                         acc_seq,
                         log_file,
                     )?
-                })
+                };
+                Some((acc_seq, decode_claim(body)?))
             } else {
                 None
             };
@@ -3332,7 +3280,7 @@ fn decode_streamed_fact_frame(
                 cache,
                 meta,
                 record,
-                acceptance_json.map(decode_claim).transpose()?,
+                claim,
             )?;
             visit(fact, meta.turn_ord())?;
         }
@@ -3929,13 +3877,39 @@ mod frame_tests {
     }
 
     #[test]
+    fn referenced_claim_coordinates_use_the_frame_decimal_grammar() {
+        let raw = |seq: &str| {
+            format!(
+                r#"{{"type":"input_message_claimed","turn_id":"t:1","step_id":"s-2","accepted_control_seq":{seq}}}"#
+            )
+        };
+        let valid = raw(&u64::MAX.to_string());
+        let (_, _, sequence) = parse_fast_referenced_claim(valid.as_bytes()).unwrap();
+        assert_eq!(sequence, u64::MAX);
+        for seq in ["", "00", "012", "-1", "1.0", "18446744073709551616"] {
+            assert!(
+                parse_fast_referenced_claim(raw(seq).as_bytes()).is_none(),
+                "{seq}"
+            );
+        }
+        let escaped = valid.replace("t:1", r"t\u003a1");
+        assert!(parse_fast_referenced_claim(escaped.as_bytes()).is_none());
+        let ReferencedFact::InputMessageClaimed { turn_id, .. }: ReferencedFact =
+            decode_body(escaped.as_bytes()).unwrap();
+        assert_eq!(turn_id.as_str(), "t:1");
+    }
+
+    #[test]
     fn arithmetic_claimed_body_json_len_matches_serde_json() {
         use rsi_agent_session_protocol::{
             AgentMessageContent, InputMessageSource, MessageId, StepId, TurnId,
         };
         let body = SessionFactBody::InputMessageClaimed {
-            turn_id: TurnId::new("turn_01").unwrap(),
-            step_id: StepId::new("step_01").unwrap(),
+            turn_id: TurnId::new("turn_01:xy-3.a").unwrap(),
+            step_id: StepId::new(
+                "s".repeat(rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES),
+            )
+            .unwrap(),
             source: InputMessageSource::Human {
                 message_id: MessageId::new("msg_01").unwrap(),
                 attribution: None,
