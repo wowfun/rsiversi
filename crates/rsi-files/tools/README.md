@@ -54,7 +54,9 @@ and 50 KiB of UTF-8 output) in a single pass while rejecting binary samples
 upfront. `glob` and `grep` walk bounded workspace directory snapshots (`<= 20,000`
 entries, `<= 32` depth) preserving exact entry path bytes while skipping ignored
 build/VCS directories; `glob` compiles brace-expanded patterns once with
-polynomial segment matching, and `grep` explicitly reports skipped files and
+polynomial matching over borrowed path components. Within a component `*`
+accepts zero or more characters, and `?` accepts one Unicode scalar. A separate
+`**` component accepts zero or more directories. `grep` explicitly reports skipped files and
 scan-budget truncation so partial coverage is never mistaken for zero matches.
 `write` and `edit` require Local execution with `SandboxMode::WorkspaceWrite` or
 `DangerFullAccess`, enforce `<= 16 MiB` output bounds before allocation, confine

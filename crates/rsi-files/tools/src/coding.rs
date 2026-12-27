@@ -414,29 +414,31 @@ fn expand_braces(pattern: &str) -> Vec<String> {
     expanded
 }
 
-fn segment_matches(pat: &[char], text: &[char]) -> bool {
-    let (mut pi, mut ti) = (0, 0);
-    let (mut star_pi, mut star_ti) = (None, 0);
-    while ti < text.len() {
-        if pi < pat.len() && (pat[pi] == '?' || pat[pi] == text[ti]) {
-            pi += 1;
-            ti += 1;
-        } else if pi < pat.len() && pat[pi] == '*' {
-            star_pi = Some(pi);
-            pi += 1;
-            star_ti = ti;
-        } else if let Some(sp) = star_pi {
-            pi = sp + 1;
-            star_ti += 1;
-            ti = star_ti;
-        } else {
-            return false;
+fn segment_matches(pattern: &[char], text: &str) -> bool {
+    let mut remaining = text.chars();
+    let mut index = 0;
+    let mut star = None;
+    while let Some(ch) = remaining.clone().next() {
+        match pattern.get(index) {
+            Some('*') => {
+                index += 1;
+                star = Some((index, remaining.clone()));
+            }
+            Some(&p) if p == '?' || p == ch => {
+                remaining.next();
+                index += 1;
+            }
+            _ => {
+                let Some((resume, suffix)) = star.as_mut() else {
+                    return false;
+                };
+                suffix.next();
+                remaining = suffix.clone();
+                index = *resume;
+            }
         }
     }
-    while pi < pat.len() && pat[pi] == '*' {
-        pi += 1;
-    }
-    pi == pat.len()
+    pattern[index..].iter().all(|&p| p == '*')
 }
 
 #[derive(Debug)]
@@ -446,9 +448,9 @@ enum GlobSegment {
 }
 
 #[derive(Debug)]
-struct GlobBranch {
-    basename_only: Option<Vec<char>>,
-    segments: Vec<GlobSegment>,
+enum GlobBranch {
+    Basename(Vec<char>),
+    Path(Vec<GlobSegment>),
 }
 
 #[derive(Debug)]
@@ -459,76 +461,63 @@ struct CompiledGlob {
 impl CompiledGlob {
     fn new(pattern: &str) -> Result<Self, &'static str> {
         let mut branches = Vec::new();
-        for raw_branch in expand_braces(pattern) {
-            let norm = raw_branch.trim_start_matches("./").replace('\\', "/");
-            let raw_segs: Vec<&str> = norm.split('/').filter(|s| !s.is_empty()).collect();
-            if raw_segs.len() > MAX_GLOB_SEGMENTS {
-                return Err("glob pattern exceeds 64 path segments");
+        for branch in expand_braces(pattern) {
+            let path = branch.trim_start_matches("./");
+            if !path.is_empty() && path != "**" && !path.contains(['/', '\\']) {
+                branches.push(GlobBranch::Basename(path.chars().collect()));
+                continue;
             }
-            let basename_only = (!norm.contains('/') && raw_segs.len() == 1 && raw_segs[0] != "**")
-                .then(|| raw_segs[0].chars().collect());
-            let mut segments = Vec::with_capacity(raw_segs.len());
-            for seg in raw_segs {
-                if seg == "**" {
-                    // Collapse consecutive `**/**` into a single `AnyTree`.
+            let mut segments = Vec::new();
+            for (index, segment) in path
+                .split(['/', '\\'])
+                .filter(|s| !s.is_empty())
+                .enumerate()
+            {
+                if index >= MAX_GLOB_SEGMENTS {
+                    return Err("glob pattern exceeds 64 path segments");
+                }
+                if segment == "**" {
                     if !matches!(segments.last(), Some(GlobSegment::AnyTree)) {
                         segments.push(GlobSegment::AnyTree);
                     }
                 } else {
-                    segments.push(GlobSegment::Pattern(seg.chars().collect()));
+                    segments.push(GlobSegment::Pattern(segment.chars().collect()));
                 }
             }
-            branches.push(GlobBranch {
-                basename_only,
-                segments,
-            });
+            branches.push(GlobBranch::Path(segments));
         }
         Ok(Self { branches })
     }
 
     fn matches(&self, rel_path: &str) -> bool {
-        let normalized_path = rel_path.trim_start_matches("./").replace('\\', "/");
-        let path_segs: Vec<Vec<char>> = normalized_path
-            .split('/')
-            .filter(|s| !s.is_empty())
-            .map(|s| s.chars().collect())
-            .collect();
-        let n = path_segs.len();
-        for branch in &self.branches {
-            if let Some(base_pat) = &branch.basename_only
-                && let Some(last) = path_segs.last()
-                && segment_matches(base_pat, last)
-            {
-                return true;
-            }
-            // R41: Polynomial `O(P * S)` iterative DP over path segments (immune to `**` backtracking blowups).
-            let m = branch.segments.len();
-            let mut dp = vec![false; n + 1];
-            dp[0] = true;
-            for pat_seg in &branch.segments {
-                match pat_seg {
-                    GlobSegment::AnyTree => {
-                        for j in 1..=n {
-                            dp[j] = dp[j] || dp[j - 1];
-                        }
-                    }
-                    GlobSegment::Pattern(pat_chars) => {
-                        let mut next_dp = vec![false; n + 1];
-                        for j in 0..n {
-                            if dp[j] && segment_matches(pat_chars, &path_segs[j]) {
-                                next_dp[j + 1] = true;
-                            }
-                        }
-                        dp = next_dp;
+        let path = rel_path.trim_start_matches("./");
+        let parts = path.split(['/', '\\']).filter(|s| !s.is_empty());
+        self.branches.iter().any(|branch| match branch {
+            GlobBranch::Basename(pattern) => parts
+                .clone()
+                .next_back()
+                .is_some_and(|name| segment_matches(pattern, name)),
+            GlobBranch::Path(segments) => {
+                // matched[i] accepts the path seen so far with the first i pattern
+                // components. ** consumes one more component or matches none.
+                let mut matched = [false; MAX_GLOB_SEGMENTS + 1];
+                matched[0] = true;
+                matched[1] = matches!(segments.first(), Some(GlobSegment::AnyTree));
+                for part in parts.clone() {
+                    let mut previous = matched[0];
+                    matched[0] = false;
+                    for (index, segment) in segments.iter().enumerate() {
+                        let prior = matched[index + 1];
+                        matched[index + 1] = match segment {
+                            GlobSegment::AnyTree => matched[index] || prior,
+                            GlobSegment::Pattern(p) => previous && segment_matches(p, part),
+                        };
+                        previous = prior;
                     }
                 }
+                matched[segments.len()]
             }
-            let _ = m;
-            if dp[n] {
-                return true;
-            }
-        }
-        false
+        })
     }
 }
 
@@ -1695,7 +1684,31 @@ impl ToolExecutor for EditTool {
 
 #[cfg(test)]
 mod tests {
-    use super::apply_bounded_edit;
+    use super::{CompiledGlob, apply_bounded_edit};
+
+    #[test]
+    fn wildcards_accept_literal_stars_and_count_unicode_scalars() {
+        for (pattern, name, hit) in [
+            ("*a", "*ba", true),
+            ("?a", "目录/🍎a", true),
+            ("?a", "书页a", false),
+            ("a*b?c", "a🍎b跳c", true),
+            ("a*b?c", "abc", false),
+            ("src/**/lib.{rs,ts}", "src/lib.ts", true),
+            ("src/**/lib.{rs,ts}", "src/lib.js", false),
+            ("src/**/**/lib.rs", "src/子/src/lib.rs", true),
+            ("src/*/lib.rs", "src/子/src/lib.rs", false),
+            ("src/**/lib.rs", "src\\子\\lib.rs", true),
+            ("**/a/**/b/**", "a/b", true),
+            ("**/a/**/b/**", "a/c", false),
+        ] {
+            assert_eq!(
+                CompiledGlob::new(pattern).unwrap().matches(name),
+                hit,
+                "{pattern} {name}"
+            );
+        }
+    }
 
     #[test]
     fn literal_hits_take_priority_over_normalized_ones() {
