@@ -180,11 +180,9 @@ test("TerminalBlock and Bash tool disclosure omit zero exit badge and hydrate sh
     command: "printf 'ok\\n'",
     cwd: "/work/default-workspace",
     streams: ["ok\n"],
-    exitCode: 0,
   });
   assert.equal(clean.element.dataset.terminal, "");
   assert.equal(clean.element.find(n => n.className === "rsi-terminal-cwd")?.textContent, "default-workspace");
-  assert.equal(clean.element.find(n => n.className === "rsi-terminal-status"), null);
   assert.ok(clean.element.find(n => n.className === "rsi-terminal-copy"));
 
   let resolveIntent;
@@ -252,10 +250,14 @@ test("command details distinguish missing status from explicit null exit and bac
     assert.match(result.textContent,/Check types/);
     assert.doesNotMatch(result.textContent,/cargo check/);
   }
-  const terminal = createTerminalBlock(doc,{command:"cargo check",exitCode:null});
-  assert.equal(terminal.element.find(n => n.className === "rsi-terminal-status").textContent,"No exit code");
-  terminal.update({running:true});
-  assert.equal(terminal.element.find(n => n.className === "rsi-terminal-status"),null);
+  const disclosure = createToolDisclosure(doc,{
+    id:"failed",role:"tool",toolName:"bash",text:"",
+    toolResult:{value:{stdout:{text:"ready"},stderr:{text:"failed"},exit_code:2}},
+  });
+  disclosure.element.open = true;
+  disclosure.setMounted(true);
+  assert.equal(disclosure.element.textContent.match(/Exit code 2/g)?.length,1);
+  assert.equal(disclosure.element.find(n => n.className === "rsi-terminal-dot").dataset.state,"error");
 });
 
 test("terminal folds the middle after ANSI replay and preserves complete output on demand", () => {
@@ -278,4 +280,65 @@ test("agent count excludes the recorded root and does not assume an unmarked fir
   const records = [{task_name:"check",parent_session_id:"s"},{task_name:"write",parent_session_id:"s"}];
   assert.match(create(records).textContent,/2 agents/);
   assert.match(create([...records,{session_id:"s",parent_session_id:null,task_name:null}]).textContent,/2 agents/);
+});
+
+test("coordinator details load source on demand and discard it when closed", async () => {
+  const doc = mockDoc();
+  let reads = 0;
+  const row = createToolDisclosure(doc, {
+    id:"request", role:"tool",toolName:"run_code", intentSeq:8, text:"",
+    toolMeta:{description:"Read both files"},toolResult:{value:42},
+  }, {sourceTitle:"Source and result",readIntent:async () => {
+    reads++;
+    return {code:"return 42"};
+  }});
+  row.setMounted(true);
+  assert.equal(row.element.textContent,"Source and result");
+  assert.equal(reads,0);
+  row.element.open = true;
+  row.element.ontoggle();
+  await Promise.resolve();
+  assert.equal(reads,1);
+  assert.equal(row.element.find(n=>n.className === "rsi-program-source").textContent,"return 42");
+  row.element.open = false;
+  row.element.ontoggle();
+  assert.equal(row.element.textContent,"Source and result");
+});
+
+test("document links point to recorded inputs and skill rows use their captured name", () => {
+  const doc = mockDoc();
+  const opened = [];
+  const row = (toolName,path) => createToolDisclosure(doc,{
+    id:"call",role:"tool",toolName, text:"", toolMeta:{path},
+    toolResult:{value:{path:"temporary/output.pdf"}},
+  }, {files:{root:"/repo",open:path=>opened.push(path)}}).element;
+  for (const name of ["document_render","document_convert","document_recalculate"]) {
+    const link = row(name,"/repo/notes.odt").find(n=>n.dataset.action==="open-tool-file");
+    assert.equal(link.textContent,"notes.odt");
+    link.onclick({preventDefault(){},stopPropagation(){}});
+  }
+  assert.deepEqual(opened,["notes.odt","notes.odt","notes.odt"]);
+  assert.equal(row("document_convert","/other/file").find(n=>n.dataset.action==="open-tool-file"),null);
+  const skill = createToolDisclosure(doc, {id:"call",role:"tool",toolName:"skill",text:"",
+    toolMeta:{description:"Test documents"},toolResult:{content:[{type:"text",text:"Inspect output and stop."}]},
+  });
+  assert.match(skill.element.textContent,/Use skill.*Test documents/);
+  skill.element.open = true;
+  skill.setMounted(true);
+  assert.match(skill.element.textContent,/Inspect output and stop\./);
+});
+
+test("a present row opens the workspace path and preserves its recorded description", () => {
+  const doc = mockDoc();
+  let opened;
+  const declaration = {version:1,files:[{path_hex:"612e6d64",description:"Handoff"}]};
+  const row = createToolDisclosure(doc, {id:"call",role:"tool",toolName:"present",text:"",
+    toolResult:{value:{presented:declaration}},
+  },{files:{root:"/repo",open:path=>opened=path}});
+  assert.match(row.element.textContent,/Present files.*a\.md/);
+  row.element.open = true;
+  row.setMounted(true);
+  assert.match(row.element.textContent,/Handoff/);
+  row.element.find(n=>n.dataset.action==="open-tool-file").onclick();
+  assert.equal(opened,"a.md");
 });

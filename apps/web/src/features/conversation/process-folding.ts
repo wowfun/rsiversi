@@ -556,7 +556,8 @@ export function projectFoldedChatItems(
         if (!expanded) return;
       }
       items.push({kind:"entry", key:entry.id, turnNumber:turn.turnNumber, entry,
-        nested:depth, showReasoning:Boolean(entry.reasoning)});
+        nested:depth, displayText:children ? t("tool.sourceResult") : undefined,
+        showReasoning:Boolean(entry.reasoning)});
       if (!children) return;
       const more = "more:" + key;
       const limit = children.length <= 24 ? children.length : Number(manualDisclosures.get(more) ?? 20);

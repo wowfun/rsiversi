@@ -7,8 +7,7 @@ export interface TerminalBlockOptions {
   home?: string | undefined;
   output?: string | undefined;
   streams?: readonly string[] | undefined;
-  exitCode?: number | null | undefined;
-  signal?: string | number | undefined;
+  failed?: boolean;
   running?: boolean | undefined;
   background?: boolean | undefined;
   copyText?: string | undefined;
@@ -29,12 +28,6 @@ export function terminalPromptLabel(cwd: string | undefined, home?: string): str
   if (home !== undefined && trimmed === home.replace(/[/\\]+$/, "")) return "~";
   const segment = trimmed.split(/[/\\]/).pop();
   return !segment ? cwd : segment;
-}
-
-export function terminalStatus(exitCode:unknown, signal:unknown) {
-  if ((typeof signal === "number" || typeof signal === "string") && signal !== "") return t("tool.signal", {signal});
-  if (exitCode === null) return t("tool.noExit");
-  if (typeof exitCode === "number" && exitCode !== 0) return t("tool.exit", {code:exitCode});
 }
 
 // Locate eight rows at each edge without splitting or counting the middle.
@@ -118,9 +111,6 @@ export function createTerminalBlock(doc: Document, initial: TerminalBlockOptions
   const prompt = doc.createElement("div");
   prompt.className = "rsi-terminal-prompt";
 
-  const statusPill = doc.createElement("span");
-  statusPill.className = "rsi-terminal-status";
-
   const copyBtn = doc.createElement("button");
   copyBtn.type = "button";
   copyBtn.className = "rsi-terminal-copy";
@@ -182,8 +172,7 @@ export function createTerminalBlock(doc: Document, initial: TerminalBlockOptions
       } else if (state.output) visibleOutput = renderStream(outputBox,state.output,expanded,expand);
     }
 
-    const status = background || running ? undefined : terminalStatus(state.exitCode, state.signal);
-    const dotState = running ? "ongoing" : status !== undefined ? "error" : "done";
+    const dotState = running ? "ongoing" : state.failed ? "error" : "done";
     const showState = runStateDot && (!background || running);
 
     if (
@@ -231,13 +220,6 @@ export function createTerminalBlock(doc: Document, initial: TerminalBlockOptions
         row.append(cwdEl, codeEl);
         prompt.append(row);
       }
-    }
-
-    if (status !== undefined) {
-      statusPill.textContent = status;
-      if (statusPill.parentNode !== header) header.insertBefore(statusPill, copyBtn.parentNode === header ? copyBtn : null);
-    } else if (statusPill.parentNode === header) {
-      statusPill.remove();
     }
 
     const showCopy = state.copyText !== undefined || (!background && !running && visibleOutput);

@@ -1508,6 +1508,7 @@ test("nested calls follow their coordinator and admission order across folds", (
   assert.deepEqual(visible(folded), ["unloaded"]);
   const open = projectFoldedChatItems(turns, policy, new Map([[group.key, true]]));
   assert.deepEqual(visible(open), ["unloaded", "root", "first", "second"]);
+  assert.deepEqual(open.filter(item => item.displayText === "Source and result").map(item => item.key), ["root"]);
   assert.deepEqual(open.filter(item => item.nested).map(item => item.key), ["first", "second"]);
   const verbose = projectFoldedChatItems(turns, {...policy, viewMode:"verbose"}, new Map([[group.key,false]]));
   assert.deepEqual(visible(verbose), visible(open));

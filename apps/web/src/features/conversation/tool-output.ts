@@ -5,7 +5,7 @@ import { collectPresentedFiles } from "./presented-files.ts";
 import { workspacePathText, workspaceRelative } from "../files/file-path.ts";
 import { activityIcon, inspectButton, toolActivity } from "./tool-activity.ts";
 import { recordedCode } from "../../primitives/syntax-highlight.ts";
-import { createTerminalBlock, terminalStatus, type TerminalBlockHandle } from "../../primitives/terminal-block.ts";
+import { createTerminalBlock, type TerminalBlockHandle } from "../../primitives/terminal-block.ts";
 import type { Todo } from "../../models/session-observations.ts";
 import { renderTodoResult } from "../composer/todo-dock.ts";
 import { t } from "../../kernel/i18n.ts";
@@ -13,6 +13,12 @@ import type { SlotAuthorityHandle, SlotOutletController } from "../../kernel/slo
 import { toolIntentMeta } from "../../models/tool-preview.ts";
 import type { ConversationEntry } from "../../models/session-store.ts";
 import { sanitizeLinkHref, type MarkdownFiles } from "../../plugins/markdown.ts";
+
+function terminalStatus(exitCode:unknown, signal:unknown) {
+  if ((typeof signal === "number" || typeof signal === "string") && signal !== "") return t("tool.signal", {signal});
+  if (exitCode === null) return t("tool.noExit");
+  if (typeof exitCode === "number" && exitCode !== 0) return t("tool.exit", {code:exitCode});
+}
 
 function resolveShellCwd(workdir: string | undefined, sessionCwd: string | undefined): string | undefined {
   if (!workdir) return sessionCwd;
@@ -127,12 +133,13 @@ type RecordedImage = {id:string; mime:string; width:number; height:number; bytes
 export function renderToolOutput(
   doc: Document,
   entry: Pick<ConversationEntry, "toolName" | "toolMeta" | "toolResult" | "isError" | "text">,
-  {gallery,baseline,onOpenSubagent,sessionCwd,onTerminal,files}: {
+  {gallery,baseline,onOpenSubagent,sessionCwd,onTerminal,files,commandFailed}: {
     gallery?: (parent: HTMLElement, images: RecordedImage[]) => void;
     baseline?: () => Todo[] | null | undefined;
     onOpenSubagent?: OpenSubagentFromTool;
     sessionCwd?: string;
     onTerminal?: (handle: TerminalBlockHandle) => void;
+    commandFailed?: boolean;
     files?: MarkdownFiles;
   } = {},
 ): HTMLElement {
@@ -206,8 +213,7 @@ export function renderToolOutput(
         command: entry.toolMeta?.command ?? "",
         cwd: resolveShellCwd(entry.toolMeta?.workdir, sessionCwd),
         streams,
-        exitCode: typeof value.exit_code === "number" || value.exit_code === null ? value.exit_code : undefined,
-        signal: typeof value.signal === "number" || typeof value.signal === "string" ? value.signal : undefined,
+        failed: !!commandFailed,
         background: entry.toolMeta?.background === true,
         className: "rsi-tool-terminal",
       });
@@ -485,6 +491,7 @@ export function renderToolOutput(
 
 interface DisclosureOptions {
   owner?: SlotAuthorityHandle;
+  sourceTitle?: string;
   files?: MarkdownFiles;
   imageView?: SlotAuthorityHandle;
   baseline?: () => Todo[] | null | undefined;
@@ -498,7 +505,7 @@ interface DisclosureOptions {
 export function createToolDisclosure(
   doc: Document,
   entry: ConversationEntry,
-  {owner,files,imageView,baseline,onOpenSubagent,getCwd,readIntent,onInspect,live}: DisclosureOptions = {},
+  {owner,files,imageView,baseline,onOpenSubagent,getCwd,readIntent,onInspect,live,sourceTitle}: DisclosureOptions = {},
 ) {
   const element = doc.createElement("details");
   element.className = "rsi-tool-result";
@@ -530,13 +537,14 @@ export function createToolDisclosure(
   const relative = file && files ? workspaceRelative(file, files.root) : undefined;
   const url = meta?.url && sanitizeLinkHref(meta.url);
   let summaryText = meta?.description ?? (isShellTool ? firstCommandLine(meta?.command)
-    : file ?? meta?.pattern ?? meta?.query ?? meta?.url ?? (activity === "call" ? name : undefined));
+    : relative ?? file ?? meta?.pattern ?? meta?.query ?? meta?.url ?? (activity === "call" ? name : undefined));
 
   if (name === "present") {
     const targets = collectPresentedFiles(entry);
     if (targets) summaryText = Array.from(targets.keys(), path => workspacePathText(path) ?? "path_hex:" + path).join(", ");
-  } else if (hasProgramSource && !phase && !meta?.description) {
-    summaryText = t("tool.sourceResult");
+  } else if (sourceTitle && hasProgramSource && !phase) {
+    titleText = sourceTitle;
+    summaryText = undefined;
   } else if (name === "subagent" || name === "subagent_fork") {
     titleText = t(name === "subagent" ? "tool.subagent.spawn" : "tool.subagent.fork");
     summaryText = entry.toolMeta?.taskName ?? lastPathSegment(value?.path) ?? str(value?.session_id);
@@ -629,7 +637,7 @@ export function createToolDisclosure(
     fail.textContent = t("tool.failed");
     summary.append(fail);
   }
-  const inspect = onInspect && !phase ? inspectButton(doc,onInspect) : undefined;
+  const inspect = onInspect && !phase && !sourceTitle ? inspectButton(doc,onInspect) : undefined;
   if (inspect) summary.append(inspect);
   const output = doc.createElement("div");
   element.append(summary, output);
@@ -661,7 +669,7 @@ export function createToolDisclosure(
       if (outlet || output.childNodes.length) return;
       const cwd = getCwd?.();
       const presentation = {
-        baseline, onOpenSubagent, sessionCwd:cwd, files,
+        baseline, onOpenSubagent, sessionCwd:cwd, files, commandFailed:!!(status || entry.isError),
         onTerminal(handle: TerminalBlockHandle) { terminalHandle = handle; },
       };
       if (phase === "running") {

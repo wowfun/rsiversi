@@ -64,15 +64,18 @@ export function workDisclosures(
         btn.prepend(glyph);
       }
       btn.disabled = locked;
+      const description = entry.toolMeta?.description;
       let detail = btn.querySelector<HTMLElement>(".rsi-process-summary");
-      if (!detail) {
-        detail = doc.createElement("span");
+      if (description && !detail) {
+        const sep = doc.createElement("span");
+        sep.className = "rsi-process-sep";
+        sep.setAttribute("aria-hidden","true");
+        detail = doc.createElement("bdi");
         detail.className = "rsi-process-summary";
-        labelEl.after(detail);
+        labelEl.after(sep,detail);
       }
-      detail.textContent = entry.toolMeta?.description || "";
-      detail.hidden = !detail.textContent;
-      if (inspect && entry.factSeq && !el.querySelector(".rsi-tool-inspect")) {
+      if (description && detail && detail.textContent !== description) detail.textContent = description;
+      if (inspect && !entry.toolPhase && entry.factSeq && !el.querySelector(".rsi-tool-inspect")) {
         el.append(inspectButton(doc, () => inspect(entry)));
       }
     }
