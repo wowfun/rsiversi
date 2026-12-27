@@ -280,13 +280,15 @@ pub(super) fn decode_log_blob(blob: &[u8]) -> Result<(Option<&[u8]>, &[u8])> {
     if blob.is_empty() {
         return Ok((None, &[]));
     }
-    if blob.len() < 4 || blob.len() > MAXIMUM_LOG_BLOB_BYTES {
+    if blob.len() < 4 || rsi_counters::observe!(Budgets, blob.len() > MAXIMUM_LOG_BLOB_BYTES) {
         return Err(StoreError::Corrupt(
             "sessions.log_blob size out of bounds".into(),
         ));
     }
     let tail_len = u32::from_le_bytes([blob[0], blob[1], blob[2], blob[3]]) as usize;
-    if tail_len > MAXIMUM_TAIL_FRAME_BLOB_BYTES || 4 + tail_len > blob.len() {
+    if rsi_counters::observe!(Budgets, tail_len > MAXIMUM_TAIL_FRAME_BLOB_BYTES)
+        || 4 + tail_len > blob.len()
+    {
         return Err(StoreError::Corrupt(
             "sessions.log_blob tail_frame length out of bounds".into(),
         ));
@@ -297,7 +299,7 @@ pub(super) fn decode_log_blob(blob: &[u8]) -> Result<(Option<&[u8]>, &[u8])> {
         Some(&blob[4..4 + tail_len])
     };
     let index = &blob[4 + tail_len..];
-    if index.len() > MAXIMUM_SESSION_INDEX_BLOB_BYTES {
+    if rsi_counters::observe!(Budgets, index.len() > MAXIMUM_SESSION_INDEX_BLOB_BYTES) {
         return Err(StoreError::Corrupt(
             "sessions.log_blob session_index length out of bounds".into(),
         ));

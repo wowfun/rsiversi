@@ -72,18 +72,24 @@ fn fact_window_in_tx(
             durable_seq.min(after_seq.saturating_add(request.facts as u64)),
             |seq, meta| {
                 let length = meta.logical_bytes();
-                if length == 0 || length > MAXIMUM_SESSION_FACT_BYTES {
+                if rsi_counters::observe!(
+                    Budgets,
+                    length == 0 || length > MAXIMUM_SESSION_FACT_BYTES
+                ) {
                     return Err(StoreError::Corrupt(
                         "Fact exceeds durable byte bound".into(),
                     ));
                 }
-                if length > request.original_bytes {
+                if rsi_counters::observe!(Budgets, length > request.original_bytes) {
                     window.omitted.push(StoreFactOmission {
                         seq,
                         encoded_bytes: length,
                     });
                 } else {
-                    if length > request.available_bytes - window.encoded_bytes {
+                    if rsi_counters::observe!(
+                        Budgets,
+                        length > request.available_bytes - window.encoded_bytes
+                    ) {
                         return Ok(ControlFlow::Break(()));
                     }
                     window.encoded_bytes += length;

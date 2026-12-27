@@ -58,4 +58,51 @@ fn length_passes_and_domain_admission_count_attempted_operations_only() {
     assert_eq!(counts[Verification as usize], 1);
     assert_eq!(counts[Counting as usize], 1);
     assert_eq!(counts[Budgets as usize], 2);
+
+    model_prefix_reuses_complete_run_lengths();
+}
+
+fn model_prefix_reuses_complete_run_lengths() {
+    use rsi_agent_session_protocol::ModelAttemptBuilder;
+    use rsi_ai_protocol::{ContentDelta, ContentStart, LanguageEvent};
+    use rsi_counters::Category::{Budgets, Counting, Serialization};
+
+    let mut builder = ModelAttemptBuilder::new();
+    builder
+        .push(
+            0,
+            LanguageEvent::ContentStarted {
+                index: 0,
+                content: ContentStart::Text,
+            },
+        )
+        .unwrap();
+    for delta in ["a", "树"] {
+        builder
+            .push(
+                0,
+                LanguageEvent::ContentDelta {
+                    index: 0,
+                    delta: ContentDelta::Text(delta.into()),
+                },
+            )
+            .unwrap();
+    }
+    let prefix = builder.prefix();
+    let counts = rsi_counters::snapshot(true);
+    assert_eq!(counts[Serialization as usize], 0);
+    assert_eq!(counts[Counting as usize], 3);
+    // One stream capacity per input, then byte and fragment caps per delta.
+    assert_eq!(counts[Budgets as usize], 7);
+
+    assert_eq!(prefix.live_pages_after(0)[0].len(), 2);
+    let counts = rsi_counters::snapshot(true);
+    assert_eq!(counts[Counting as usize], 0);
+    // Two whole-record fit decisions and one page continuation.
+    assert_eq!(counts[Budgets as usize], 3);
+
+    assert_eq!(prefix.live_pages_after(2)[0].len(), 1);
+    let counts = rsi_counters::snapshot(true);
+    assert_eq!(counts[Counting as usize], 1);
+    assert_eq!(counts[Budgets as usize], 1);
 }

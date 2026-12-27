@@ -1293,7 +1293,10 @@ impl SessionStore for SqliteStore {
                         durable_seq.min(after_seq + limit as u64),
                         |seq, meta| {
                             let encoded_len = meta.logical_bytes();
-                            if encoded_len == 0 || encoded_len > MAXIMUM_SESSION_FACT_BYTES {
+                            if rsi_counters::observe!(
+                                Budgets,
+                                encoded_len == 0 || encoded_len > MAXIMUM_SESSION_FACT_BYTES
+                            ) {
                                 return Err(StoreError::Corrupt(
                                     "session Fact exceeds its byte bound".into(),
                                 ));
@@ -1504,7 +1507,10 @@ impl SessionStore for SqliteStore {
                     before_seq - 1,
                     |seq, meta| {
                         let encoded_len = meta.logical_bytes();
-                        if encoded_len == 0 || encoded_len > MAXIMUM_SESSION_FACT_BYTES {
+                        if rsi_counters::observe!(
+                            Budgets,
+                            encoded_len == 0 || encoded_len > MAXIMUM_SESSION_FACT_BYTES
+                        ) {
                             return Err(StoreError::Corrupt(
                                 "session Fact exceeds its byte bound".into(),
                             ));
@@ -1622,7 +1628,10 @@ impl SessionStore for SqliteStore {
                     before_seq - 1,
                     |seq, meta| {
                         let encoded_len = meta.logical_bytes();
-                        if encoded_len == 0 || encoded_len > MAXIMUM_SESSION_FACT_BYTES {
+                        if rsi_counters::observe!(
+                            Budgets,
+                            encoded_len == 0 || encoded_len > MAXIMUM_SESSION_FACT_BYTES
+                        ) {
                             return Err(StoreError::Corrupt(
                                 "session Fact exceeds its byte bound".into(),
                             ));
@@ -1773,7 +1782,10 @@ impl SessionStore for SqliteStore {
                             return Ok(ControlFlow::Continue(()));
                         }
                         let encoded_len = meta.logical_bytes();
-                        if encoded_len == 0 || encoded_len > MAXIMUM_SESSION_FACT_BYTES {
+                        if rsi_counters::observe!(
+                            Budgets,
+                            encoded_len == 0 || encoded_len > MAXIMUM_SESSION_FACT_BYTES
+                        ) {
                             return Err(StoreError::Corrupt(
                                 "session Fact exceeds its byte bound".into(),
                             ));

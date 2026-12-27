@@ -42,7 +42,7 @@ pub(super) struct Encoded {
 
 impl Encoded {
     pub(super) fn indexed(kind: &'static str, len: usize, maximum: usize) -> Result<Self> {
-        if len == 0 || len > maximum {
+        if rsi_counters::observe!(Budgets, len == 0 || len > maximum) {
             return Err(SessionError::TooLarge {
                 kind,
                 maximum,
@@ -61,6 +61,7 @@ impl Encoded {
         body_limit: Option<usize>,
     ) -> Result<Self> {
         // Flattening adds two scalar fields inside the existing braces.
+        rsi_counters::observe!(Budgets);
         let extra = br#""seq":,"timestamp_ms":,"#.len()
             + (seq.ilog10() + timestamp_ms.ilog10() + 2) as usize;
         let mut writer = BoundedVecWriter {

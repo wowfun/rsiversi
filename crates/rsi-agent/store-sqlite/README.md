@@ -212,8 +212,14 @@ Offline verification compares that frame with the exact catalog bytes. A Fact ca
 `k` ("c"), `s`, `fs` (its Fact watermark), `ms` and `d`. Writers use this key
 order so readers can locate records while skipping unselected bodies. Trusted
 durable Fact reads check the frame length, sequence coordinates and Turn
-ordinal against the committed SQLite index. They use the same
-[attempt decoder](../session-protocol/README.md) as wire reads. A frame
+ordinal against the committed SQLite index. [Operation counts](../../../fixtures/rsi/parity-bench/ceremony-spec.md)
+include the compact JSON envelope parser for each line attempted, even a
+malformed line. It decodes and admits the sequence, clock and optional watermark.
+The payload decoder runs separately for selected bodies. Copying already
+encoded payload bytes into an envelope requires no second payload encoding.
+Each applied SQL byte bound and each separate frame or page limit is
+counted at the owner. Durable and wire reads share the same
+[attempt decoder](../session-protocol/README.md). A frame
 checksum cannot establish model stream grammar. A direct Fact line is three
 bytes longer than its flattened protocol value, including the final LF.
 The reader compares those lengths without encoding the Fact again.

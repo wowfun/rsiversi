@@ -355,7 +355,7 @@ pub(super) fn decode_cached_session_header(header_json: Option<&[u8]>) -> Result
             "session header exceeds {MAXIMUM_SESSION_HEADER_BYTES} encoded bytes"
         ))
     })?;
-    let cacheable = bytes.len() <= MAXIMUM_CACHED_HEADER_BYTES;
+    let cacheable = rsi_counters::observe!(Budgets, bytes.len() <= MAXIMUM_CACHED_HEADER_BYTES);
     if cacheable
         && let Ok(mut cache) = HEADER_CACHE.lock()
         && let Some(cached) = cache.get(bytes)

@@ -87,7 +87,7 @@ impl FactEntryMeta {
 
     pub(super) fn checked_logical_bytes(self) -> Result<usize> {
         let len = self.logical_bytes();
-        if !(1..=MAXIMUM_SESSION_FACT_BYTES).contains(&len) {
+        if rsi_counters::observe!(Budgets, !(1..=MAXIMUM_SESSION_FACT_BYTES).contains(&len)) {
             return Err(StoreError::Corrupt(
                 "indexed length exceeds the session Fact byte bound".into(),
             ));
@@ -494,7 +494,10 @@ fn control_line_overhead(fact_seq: u64) -> usize {
 pub(super) fn validate_segment_meta(seg: &LogSegmentMeta) -> Result<()> {
     let byte_len = seg.byte_len as usize;
     let raw_len = seg.raw_len as usize;
-    if byte_len == 0 || raw_len == 0 || raw_len > MAXIMUM_SEGMENT_RAW_BYTES {
+    if byte_len == 0
+        || raw_len == 0
+        || rsi_counters::observe!(Budgets, raw_len > MAXIMUM_SEGMENT_RAW_BYTES)
+    {
         return Err(StoreError::Corrupt(
             "session log segment length out of bounds".into(),
         ));
@@ -509,6 +512,7 @@ pub(super) fn validate_segment_meta(seg: &LogSegmentMeta) -> Result<()> {
 }
 
 fn validate_tail_meta(tail: &TailMeta, tail_frame: Option<&[u8]>) -> Result<()> {
+    rsi_counters::observe!(Verification);
     if tail.is_empty() {
         if tail.first_fact_seq != 0 || tail.first_control_seq != 0 || tail_frame.is_some() {
             return Err(StoreError::Corrupt(
@@ -520,14 +524,14 @@ fn validate_tail_meta(tail: &TailMeta, tail_frame: Option<&[u8]>) -> Result<()> 
     let frame = tail_frame
         .ok_or_else(|| StoreError::Corrupt("non-empty tail metadata lacks tail_frame".into()))?;
     let raw_len = tail.raw_len as usize;
-    if raw_len == 0 || raw_len > SESSION_LOG_SEAL_BYTES {
+    if rsi_counters::observe!(Budgets, raw_len == 0 || raw_len > SESSION_LOG_SEAL_BYTES) {
         return Err(StoreError::Corrupt(
             "session tail raw_len outside the open tail bound".into(),
         ));
     }
     if frame.is_empty()
-        || frame.len() > MAXIMUM_TAIL_FRAME_BLOB_BYTES
-        || frame.len() > max_zstd_frame_bytes(raw_len)
+        || rsi_counters::observe!(Budgets, frame.len() > MAXIMUM_TAIL_FRAME_BLOB_BYTES)
+        || rsi_counters::observe!(Budgets, frame.len() > max_zstd_frame_bytes(raw_len))
     {
         return Err(StoreError::Corrupt(
             "session tail_frame compressed size out of bounds".into(),
@@ -556,7 +560,7 @@ fn validate_record_extents(
     }
     for control in controls {
         let len = control.encoded_bytes();
-        if len == 0 || len > MAXIMUM_STORE_CONTROL_PAGE_BYTES {
+        if rsi_counters::observe!(Budgets, len == 0 || len > MAXIMUM_STORE_CONTROL_PAGE_BYTES) {
             return Err(StoreError::Corrupt(
                 "indexed control exceeds byte bound".into(),
             ));
@@ -827,7 +831,7 @@ impl TailBuffers {
             }
         }
         let compressed = self.log.len() - 4;
-        if compressed > MAXIMUM_TAIL_FRAME_BLOB_BYTES {
+        if rsi_counters::observe!(Budgets, compressed > MAXIMUM_TAIL_FRAME_BLOB_BYTES) {
             return Err(StoreError::Invalid("tail_frame exceeds byte bound".into()));
         }
         let len = u32::try_from(compressed).expect("bounded tail frame");
@@ -1596,10 +1600,16 @@ pub(super) fn query_session_log_state(
     let mut rows = statement
         .query(params![
             session_id.as_str(),
-            i64::try_from(super::catalog_records::MAXIMUM_SESSION_META_BYTES)
-                .expect("bounded session meta"),
-            i64::try_from(super::catalog_records::MAXIMUM_LOG_BLOB_BYTES)
-                .expect("bounded log blob"),
+            i64::try_from(rsi_counters::observe!(
+                Budgets,
+                super::catalog_records::MAXIMUM_SESSION_META_BYTES
+            ))
+            .expect("bounded session meta"),
+            i64::try_from(rsi_counters::observe!(
+                Budgets,
+                super::catalog_records::MAXIMUM_LOG_BLOB_BYTES
+            ))
+            .expect("bounded log blob"),
         ])
         .map_err(sql_error)?;
     let Some(row) = rows.next().map_err(sql_error)? else {
@@ -2421,7 +2431,7 @@ impl FrameControls {
             Err(error) => return Err(error),
         };
         let body = &raw[range];
-        if body.len() > MAXIMUM_SESSION_FACT_BYTES {
+        if rsi_counters::observe!(Budgets, body.len() > MAXIMUM_SESSION_FACT_BYTES) {
             return Err(StoreError::Corrupt(
                 "claim acceptance control exceeds byte bound".into(),
             ));
@@ -2457,6 +2467,7 @@ impl Drop for AdmittedControlObserver {
 }
 
 fn decode_body<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T> {
+    rsi_counters::observe!(Verification);
     rsi_counters::observe!(Serialization);
     serde_json::from_slice(body)
         .map_err(|error| StoreError::Corrupt(format!("invalid session record body: {error}")))
@@ -2487,6 +2498,8 @@ fn decode_claim(body: &[u8]) -> Result<Claim> {
 }
 
 fn parse_fast_referenced_claim(body: &[u8]) -> Option<(TurnId, StepId, u64)> {
+    rsi_counters::observe!(Serialization);
+    rsi_counters::observe!(Verification);
     let rest = body
         .strip_prefix(br#"{"type":"input_message_claimed","turn_id":""#)?
         .strip_suffix(b"}")?;
@@ -2497,8 +2510,10 @@ fn parse_fast_referenced_claim(body: &[u8]) -> Option<(TurnId, StepId, u64)> {
     let step_raw = &rest[..q2];
     let digits = rest[q2 + 1..].strip_prefix(br#","accepted_control_seq":"#)?;
     let seq = records::decimal(digits)?;
-    let turn_id = TurnId::new(std::str::from_utf8(turn_raw).ok()?).ok()?;
-    let step_id = StepId::new(std::str::from_utf8(step_raw).ok()?).ok()?;
+    let turn_id =
+        TurnId::new(rsi_counters::observe!(Encoding, std::str::from_utf8(turn_raw)).ok()?).ok()?;
+    let step_id =
+        StepId::new(rsi_counters::observe!(Encoding, std::str::from_utf8(step_raw)).ok()?).ok()?;
     Some((turn_id, step_id, seq))
 }
 
@@ -2515,6 +2530,7 @@ fn text_claim_layout(body: &SessionFactBody) -> Option<(usize, &InputMessageSour
     else {
         return None;
     };
+    rsi_counters::observe!(Counting);
     let mut items_len = content.len().saturating_sub(1);
     for item in content {
         let AgentMessageContent::Text { text } = item else {
@@ -2563,7 +2579,7 @@ fn decode_logical_fact(
     // Both indexed selection and canonical replay have admitted the logical length.
     let length = meta.logical_bytes();
     let body = if let Some((expected_acceptance, (source, content))) = claim {
-        if record.body.len() > MAXIMUM_SESSION_FACT_BYTES {
+        if rsi_counters::observe!(Budgets, record.body.len() > MAXIMUM_SESSION_FACT_BYTES) {
             return Err(StoreError::Corrupt(
                 "session Fact exceeds byte bound".into(),
             ));
@@ -2775,7 +2791,10 @@ pub(super) fn read_facts_admitted_mode(
         if let Some(acc_seq) = meta.acceptance_control_seq() {
             let (ctrl_meta, ctrl_source) =
                 cache.locate_control(connection, session_id, &state.index, acc_seq)?;
-            if ctrl_meta.encoded_bytes() > MAXIMUM_SESSION_FACT_BYTES {
+            if rsi_counters::observe!(
+                Budgets,
+                ctrl_meta.encoded_bytes() > MAXIMUM_SESSION_FACT_BYTES
+            ) {
                 return Err(StoreError::Corrupt(
                     "claim acceptance control exceeds byte bound".into(),
                 ));
@@ -3261,7 +3280,10 @@ fn decode_streamed_fact_frame(
             let claim = if let Some(acc_seq) = meta.acceptance_control_seq() {
                 let (ctrl_meta, ctrl_source) =
                     cache.locate_control(connection, session_id, &state.index, acc_seq)?;
-                if ctrl_meta.encoded_bytes() > MAXIMUM_SESSION_FACT_BYTES {
+                if rsi_counters::observe!(
+                    Budgets,
+                    ctrl_meta.encoded_bytes() > MAXIMUM_SESSION_FACT_BYTES
+                ) {
                     return Err(StoreError::Corrupt(
                         "claim acceptance control exceeds byte bound".into(),
                     ));

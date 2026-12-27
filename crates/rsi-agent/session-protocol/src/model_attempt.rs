@@ -8,7 +8,7 @@ use rsi_ai_protocol::{
 };
 use serde::{Deserialize, Serialize};
 use smol_str::SmolStr;
-use std::{io, sync::Arc};
+use std::sync::Arc;
 
 /// Complete encoded settlement body ceiling, including identities and terminal reserve.
 pub const MAXIMUM_MODEL_ATTEMPT_BYTES: usize = 32 * 1024 * 1024;
@@ -64,29 +64,6 @@ impl ModelLiveRecord {
     }
 }
 
-struct CountingWriter(usize);
-
-impl io::Write for CountingWriter {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0 = self
-            .0
-            .checked_add(buf.len())
-            .ok_or_else(|| io::Error::other("json length overflow"))?;
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-fn compact_json_len<T: Serialize>(value: &T) -> Result<usize> {
-    let mut counter = CountingWriter(0);
-    rsi_counters::observe!(Serialization);
-    serde_json::to_writer(&mut counter, value).map_err(|error| invalid(error.to_string()))?;
-    Ok(counter.0)
-}
-
 const fn u64_decimal_len(value: u64) -> usize {
     if value == 0 {
         1
@@ -96,6 +73,7 @@ const fn u64_decimal_len(value: u64) -> usize {
 }
 
 fn delta_run_json_len(kind: DeltaKind, index: u32, t0: u64, dt: &[u64], s: &[SmolStr]) -> usize {
+    rsi_counters::observe!(Counting);
     let mut len = run_prefix_len(kind)
         + u64_decimal_len(u64::from(index))
         + 6 // `,"t0":`
@@ -119,7 +97,7 @@ fn opt_u64_json_len(value: Option<u64>) -> usize {
 
 fn language_event_json_len(event: &LanguageEvent) -> Result<usize> {
     use rsi_ai_protocol::{ContentStart, FinishReason, ToolCallKind};
-    match event {
+    let bytes = match event {
         LanguageEvent::ContentStarted { index, content } => {
             let content_len = match content {
                 ContentStart::Text => 15,
@@ -131,15 +109,16 @@ fn language_event_json_len(event: &LanguageEvent) -> Result<usize> {
                     42 + json_escaped_str_len(id) + json_escaped_str_len(name) + kind_len
                 }
             };
-            Ok(46 + u64_decimal_len(u64::from(*index)) + content_len)
+            46 + u64_decimal_len(u64::from(*index)) + content_len
         }
-        LanguageEvent::ContentFinished { index } => Ok(36 + u64_decimal_len(u64::from(*index))),
-        LanguageEvent::Usage { usage } => Ok(122
-            + u64_decimal_len(usage.input_tokens())
-            + u64_decimal_len(usage.output_tokens())
-            + opt_u64_json_len(usage.cache_read_tokens())
-            + opt_u64_json_len(usage.cache_write_tokens())
-            + opt_u64_json_len(usage.reasoning_tokens())),
+        LanguageEvent::ContentFinished { index } => 36 + u64_decimal_len(u64::from(*index)),
+        LanguageEvent::Usage { usage } => {
+            122 + u64_decimal_len(usage.input_tokens())
+                + u64_decimal_len(usage.output_tokens())
+                + opt_u64_json_len(usage.cache_read_tokens())
+                + opt_u64_json_len(usage.cache_write_tokens())
+                + opt_u64_json_len(usage.reasoning_tokens())
+        }
         LanguageEvent::Finished { reason, replay } => {
             let reason_len = match reason {
                 FinishReason::Stop => 6,
@@ -150,10 +129,11 @@ fn language_event_json_len(event: &LanguageEvent) -> Result<usize> {
             let replay_len = replay
                 .as_ref()
                 .map_or(4, rsi_ai_protocol::ProviderExtension::encoded_len);
-            Ok(39 + reason_len + replay_len)
+            39 + reason_len + replay_len
         }
-        _ => compact_json_len(event),
-    }
+        _ => return crate::compact_json_len(event),
+    };
+    Ok(rsi_counters::observe!(Counting, bytes))
 }
 
 fn event_record_json_len(t: u64, event: &LanguageEvent) -> Result<usize> {
@@ -389,6 +369,7 @@ impl Serialize for ModelAttemptLog {
 
 impl<'de> Deserialize<'de> for ModelAttemptLog {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        rsi_counters::observe!(Verification);
         Self::validate_data(StreamData::deserialize(d)?).map_err(serde::de::Error::custom)
     }
 }
@@ -408,7 +389,7 @@ impl ModelAttemptLog {
 
         for record in &data.records {
             encoded += usize::from(!starts.is_empty()) + record.json_len()?;
-            if encoded > STREAM_BYTES {
+            if rsi_counters::observe!(Budgets, encoded > STREAM_BYTES) {
                 return Err(invalid("encoded evidence exceeds 32 MiB"));
             }
             starts.push(event_total);
@@ -509,7 +490,10 @@ impl ModelAttemptLog {
                     let call = &mut calls[positions[*i as usize]];
                     for fragment in s {
                         let actual = call.arguments.len() + fragment.len();
-                        if actual > rsi_tools_protocol::MAXIMUM_TOOL_JSON_BYTES {
+                        if rsi_counters::observe!(
+                            Budgets,
+                            actual > rsi_tools_protocol::MAXIMUM_TOOL_JSON_BYTES
+                        ) {
                             return Err(SessionError::TooLarge {
                                 kind: "model Tool arguments",
                                 actual,
@@ -850,7 +834,9 @@ struct LivePages {
 
 impl LivePages {
     fn push(&mut self, record: ModelLiveRecord, bytes: usize) {
-        if self.pages.is_empty() || self.used + 1 + bytes > MAX_LIVE_PAGE_RECORD_BYTES {
+        if self.pages.is_empty()
+            || rsi_counters::observe!(Budgets, self.used + 1 + bytes > MAX_LIVE_PAGE_RECORD_BYTES)
+        {
             self.pages.push(Vec::new());
             self.used = 2; // JSON array delimiters
         }
@@ -862,6 +848,7 @@ impl LivePages {
     fn parts(&mut self, text: &str, make: impl Fn(String, bool) -> ModelLiveRecord) {
         // The longest header has a 10-digit block index and 20-digit time.
         const HEADER: usize = 96;
+        rsi_counters::observe!(Budgets);
         let mut start = 0;
         let mut bytes = 0;
         for (i, ch) in text.char_indices() {
@@ -877,7 +864,8 @@ impl LivePages {
     }
 
     fn append(&mut self, sealed: &PrefixRecord, offset: usize) {
-        let whole_fits = sealed.json_bytes + 2 <= MAX_LIVE_PAGE_RECORD_BYTES;
+        let whole_fits =
+            rsi_counters::observe!(Budgets, sealed.json_bytes + 2 <= MAX_LIVE_PAGE_RECORD_BYTES);
         if let ModelStreamRecord::Event { t, e } = &sealed.record {
             if whole_fits {
                 self.push(
@@ -1075,7 +1063,10 @@ impl ModelPrefixDecoder {
             return Err(invalid("empty live part"));
         }
         let received = self.partial.as_ref().map_or(0, |part| part.text.len()) + slice.len();
-        if self.builder.encoded_len() + received > max_encoded_bytes.min(STREAM_BYTES) {
+        if rsi_counters::observe!(
+            Budgets,
+            self.builder.encoded_len() + received > max_encoded_bytes.min(STREAM_BYTES)
+        ) {
             return Err(invalid("prefix capacity exceeded"));
         }
         let text = if let Some(mut pending) = self.partial.take() {
@@ -1175,7 +1166,7 @@ pub struct ModelAttemptBuilder {
 }
 
 fn check_capacity(actual: usize, maximum: usize) -> Result<()> {
-    if actual > maximum {
+    if rsi_counters::observe!(Budgets, actual > maximum) {
         return Err(SessionError::TooLarge {
             kind: "model_output.capacity",
             maximum,
@@ -1246,7 +1237,7 @@ impl ModelAttemptBuilder {
         let gap = self.gap(elapsed_ms)?;
         let encoded = self.encoded_len();
         let separator = usize::from(self.events != 0);
-        let fragment = json_escaped_str_len(&text);
+        let fragment = rsi_counters::observe!(Counting, json_escaped_str_len(&text));
         let open = self
             .open
             .as_mut()
@@ -1291,7 +1282,8 @@ impl ModelAttemptBuilder {
         self.elapsed_ms = elapsed_ms;
         self.events += 1;
         if self.open.as_ref().is_some_and(|run| {
-            run.json_bytes >= MAX_OPEN_RUN_BYTES || run.s.len() == MAX_OPEN_RUN_FRAGMENTS
+            rsi_counters::observe!(Budgets, run.json_bytes >= MAX_OPEN_RUN_BYTES)
+                || rsi_counters::observe!(Budgets, run.s.len() == MAX_OPEN_RUN_FRAGMENTS)
         }) {
             self.seal_open();
         }

@@ -36,6 +36,7 @@ impl RawLogRecord {
 }
 
 fn start_line(seq: u64, fact_seq: Option<u64>, ms: u64, reserve: usize) -> Vec<u8> {
+    rsi_counters::observe!(Serialization);
     let mut line = Vec::with_capacity(reserve + 32);
     if let Some(fs) = fact_seq {
         write!(line, r#"{{"k":"c","s":{seq},"fs":{fs},"ms":{ms},"d":"#)
@@ -138,6 +139,7 @@ pub(super) const FACT_LINE_OVERHEAD: usize =
 
 impl<'a> FrameRecord<'a> {
     pub(super) fn check_direct_length(self, logical: usize) -> Result<()> {
+        rsi_counters::observe!(Verification);
         if self.line_bytes != logical + FACT_LINE_OVERHEAD {
             return Err(StoreError::Corrupt(
                 "indexed Fact length differs from its frame".into(),
@@ -147,6 +149,7 @@ impl<'a> FrameRecord<'a> {
     }
 
     pub(super) fn expected_claim_bytes(self, logical: usize) -> Result<usize> {
+        rsi_counters::observe!(Verification);
         let envelope = self.line_bytes - self.body.len() - FACT_LINE_OVERHEAD;
         logical
             .checked_sub(envelope)
@@ -154,6 +157,8 @@ impl<'a> FrameRecord<'a> {
     }
 
     fn parse(line: &'a [u8]) -> Option<Self> {
+        rsi_counters::observe!(Serialization);
+        rsi_counters::observe!(Verification);
         let (mut rest, control) = if let Some(rest) = line.strip_prefix(br#"{"k":"f","s":"#) {
             (rest, false)
         } else {
@@ -308,6 +313,18 @@ mod tests {
             hex::encode(&head),
             hex::encode(&body)
         );
+    }
+
+    #[cfg(feature = "parity-counters")]
+    #[test]
+    fn malformed_envelope_counts_as_an_attempt_without_a_body() {
+        use rsi_counters::Category::{Serialization, Verification};
+        let start = rsi_counters::snapshot(false);
+        assert!(FrameRecord::parse(br#"{"k":"f","s":00,"ms":8,"d":{}}"#).is_none());
+        let end = rsi_counters::snapshot(false);
+        for category in [Serialization, Verification] {
+            assert!(end[category as usize] > start[category as usize]);
+        }
     }
 
     #[test]
