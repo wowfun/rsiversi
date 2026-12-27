@@ -71,7 +71,7 @@ fn discovery_checks_cursor_progress_count_binding_and_default_bounds() {
             scope_id: SettingsScopeId::parse("a".repeat(32)).unwrap(),
             revision: 0,
         },
-        defaults: json!({}),
+        value: json!({}).try_into().unwrap(),
         overridden: Vec::new(),
         writable: false,
         metadata: metadata(),
@@ -81,6 +81,7 @@ fn discovery_checks_cursor_progress_count_binding_and_default_bounds() {
     assert!(description.validate("ui").is_err());
     description.overridden.clear();
     assert!(description.validate("foreign").is_err());
-    description.defaults = json!("x".repeat(MAXIMUM_SETTINGS_SECTION_BYTES));
-    assert!(description.validate("ui").is_err());
+    let mut wire = serde_json::to_value(description).unwrap();
+    wire["value"] = json!("x".repeat(MAXIMUM_SETTINGS_SECTION_BYTES));
+    assert!(serde_json::from_value::<SettingsDescription>(wire).is_err());
 }

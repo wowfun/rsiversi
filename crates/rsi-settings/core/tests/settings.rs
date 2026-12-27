@@ -612,7 +612,7 @@ async fn discovery_is_bounded_to_active_names_and_registration_metadata() {
     );
     assert!(last.next.is_none());
     let description = access.describe("test-00").await.unwrap();
-    assert_eq!(description.defaults, spec().defaults);
+    assert_eq!(*description.value, spec().defaults);
     assert_eq!(description.metadata, spec().metadata);
     assert!(description.writable);
     assert_eq!(description.version.revision, 0);

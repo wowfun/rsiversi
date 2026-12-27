@@ -1,4 +1,4 @@
-use crate::{Result, SettingsError, SettingsVersion, validate_namespace, validate_section};
+use crate::{Result, SettingsError, SettingsSection, SettingsVersion, validate_namespace};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -99,8 +99,8 @@ pub struct SettingsDescription {
     pub namespace: String,
     /// Registration identity and current committed revision at capture.
     pub version: SettingsVersion,
-    /// Schema-owned default layer, before composition and user overlays.
-    pub defaults: Value,
+    /// Resolved section shared with reads of this version.
+    pub value: SettingsSection,
     /// Declared top-level properties explicitly present in the user layer.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overridden: Vec<String>,
@@ -118,7 +118,6 @@ impl SettingsDescription {
                 "Settings description namespace mismatch".into(),
             ));
         }
-        validate_section(&self.defaults)?;
         self.metadata.validate()?;
         let properties = self
             .metadata

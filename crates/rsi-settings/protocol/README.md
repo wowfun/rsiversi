@@ -82,7 +82,8 @@ counts bounded JSON before allocating an encoded payload.
 A description reports `overridden` only for declared top-level schema
 properties present in the current raw user object, in lexical order at the
 captured revision. An explicit value equal to a default is still an override.
-No custom keys, raw values or override state accompany ordinary observations.
+The list excludes undeclared keys. Ordinary observations carry the resolved
+section without the override list or raw layers.
 
 A namespace whose owner exposes a more restrictive protocol can register it
 privately. Its scope and lease have the same validation, persistence, recovery
@@ -94,7 +95,7 @@ and mutations, even when the caller knows the current version.
 Discovery lists only active public names in lexical order, at most 64 per
 page. An exclusive namespace cursor continues enumeration; concurrent registration
 may change later pages. Describe atomically captures the registration version,
-default layer, provider writability and the owner's declaration: a bounded JSON
+resolved section, provider writability and the owner's declaration of a bounded JSON
 Schema, application timing (live, new Session or restart), explanation and
 sensitive field paths. The complete declaration is limited to 64 KiB. It contains
 no executable validator or raw provider sections. Sensitive markers guide display;

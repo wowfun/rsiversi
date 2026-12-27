@@ -154,14 +154,11 @@ test("shell settings shows Overridden badge and resets one field without disturb
   const mux = {
     async call(path, input) {
       calls.push([path, input]);
-      if (path.endsWith("/settings/read/1/read")) {
-        return { scope_id: "s1", revision: rev, value: { ...state } };
-      }
-      if (path.endsWith("/settings/describe/2/read")) {
+      if (path.endsWith("/settings/describe/3/read")) {
         return {
           namespace: input.namespace,
           version: { scope_id: "s1", revision: rev },
-          defaults: { timeout_ms: 120000, output_bytes: 65536 },
+          value: structuredClone(state),
           overridden: [...overridden],
           writable: true,
         };
@@ -181,6 +178,8 @@ test("shell settings shows Overridden badge and resets one field without disturb
   const view = mountPluginSettings(host, "shell", mux, new SlotRegistry());
   await flush();
 
+  assert.equal(calls.length, 1);
+  assert.match(calls[0][0], /settings\/describe\/3\/read$/);
   const timeoutBadge = host.find(el => el.dataset.overriddenField === "timeout_ms");
   const outputBadge = host.find(el => el.dataset.overriddenField === "output_bytes");
   const timeoutReset = host.find(el => el.dataset.action === "reset-field-timeout_ms");
@@ -229,14 +228,11 @@ test("subagent settings saves default_model and allowed_models and resets them c
           has_more: false,
         };
       }
-      if (path.endsWith("/settings/read/1/read")) {
-        return { scope_id: "sub1", revision: rev, value: structuredClone(state) };
-      }
-      if (path.endsWith("/settings/describe/2/read")) {
+      if (path.endsWith("/settings/describe/3/read")) {
         return {
           namespace: "rsi.subagent",
           version: { scope_id: "sub1", revision: rev },
-          defaults: { max_depth: 8, max_live: 4095 },
+          value: structuredClone(state),
           overridden: [...overridden],
           writable: true,
         };
@@ -326,14 +322,11 @@ test("web search settings loads retrieval/providers/1 dynamically, retries after
           fetch: [{ id: "local", title: "Local HTTP/S Fetch", description: "Direct fetch", requires_credential: false }],
         };
       }
-      if (path.endsWith("/settings/read/1/read")) {
-        return { scope_id: "r1", revision: rev, value: { ...state } };
-      }
-      if (path.endsWith("/settings/describe/2/read")) {
+      if (path.endsWith("/settings/describe/3/read")) {
         return {
           namespace: "rsi.retrieval",
           version: { scope_id: "r1", revision: rev },
-          defaults: { web_fetch: false, web_search: false },
+          value: structuredClone(state),
           overridden: [...overridden],
           writable: true,
         };

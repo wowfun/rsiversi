@@ -57,10 +57,10 @@ impl Operation {
             id: OperationId::new(
                 "settings",
                 name,
-                if matches!(self, Self::SetFields | Self::Describe) {
-                    2
-                } else {
-                    1
+                match self {
+                    Self::Describe => 3,
+                    Self::SetFields => 2,
+                    _ => 1,
                 },
             )
             .expect("constant operation"),

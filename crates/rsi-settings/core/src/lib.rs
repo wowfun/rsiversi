@@ -250,61 +250,40 @@ impl SettingsAccess for Service {
         Ok(SettingsPage { namespaces, next })
     }
     async fn describe(&self, namespace: &str) -> Result<SettingsDescription> {
-        validate_namespace(namespace)?;
-        let state = self
-            .state
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let entry = public_entry(&state, namespace)?;
-        let mut overridden = Vec::new();
-        if let Some(properties) = entry
-            .spec
-            .metadata
-            .schema
-            .get("properties")
-            .and_then(Value::as_object)
-            && let Some(user) = state.raw.get(namespace).and_then(|value| value.as_object())
-        {
-            overridden.extend(
-                properties
-                    .keys()
-                    .filter(|key| user.contains_key(*key))
-                    .cloned(),
-            );
-            overridden.sort_unstable();
-        }
-        Ok(SettingsDescription {
-            overridden,
-            namespace: namespace.into(),
-            version: SettingsVersion {
-                scope_id: entry.scope_id.clone(),
-                revision: entry.revision,
-            },
-            defaults: entry.spec.defaults.clone(),
-            metadata: entry.spec.metadata.clone(),
-            writable: self.provider.writable(),
+        self.project(namespace, |state, entry| {
+            let mut overridden = Vec::new();
+            if let Some(properties) = entry
+                .spec
+                .metadata
+                .schema
+                .get("properties")
+                .and_then(Value::as_object)
+                && let Some(user) = state.raw.get(namespace).and_then(|value| value.as_object())
+            {
+                overridden.extend(
+                    properties
+                        .keys()
+                        .filter(|key| user.contains_key(*key))
+                        .cloned(),
+                );
+                overridden.sort_unstable();
+            }
+            SettingsDescription {
+                overridden,
+                namespace: namespace.into(),
+                version: SettingsVersion {
+                    scope_id: entry.scope_id.clone(),
+                    revision: entry.revision,
+                },
+                value: entry.resolved.clone(),
+                metadata: entry.spec.metadata.clone(),
+                writable: self.provider.writable(),
+            }
         })
+        .await
     }
     async fn read(&self, namespace: &str) -> Result<SettingsSnapshot> {
-        validate_namespace(namespace)?;
-        let snapshot = || {
-            let inner = self
-                .state
-                .inner
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let entry = public_entry(&inner, namespace)?;
-            Ok(entry.snapshot())
-        };
-        match snapshot() {
-            Err(SettingsError::RecoveryRequired(_)) => {
-                let _write = self.state.write_lock.lock().await;
-                reconcile(&self.state, self.provider.as_ref(), namespace).await?;
-                snapshot()
-            }
-            result => result,
-        }
+        self.project(namespace, |_, entry| entry.snapshot()).await
     }
     async fn replace(
         &self,
@@ -394,6 +373,30 @@ impl SettingsAccess for Service {
 }
 
 impl Service {
+    async fn project<T>(
+        &self,
+        namespace: &str,
+        project: impl Fn(&ServiceInner, &NamespaceState) -> T,
+    ) -> Result<T> {
+        validate_namespace(namespace)?;
+        let snapshot = || {
+            let inner = self
+                .state
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let entry = public_entry(&inner, namespace)?;
+            Ok(project(&inner, entry))
+        };
+        match snapshot() {
+            Err(SettingsError::RecoveryRequired(_)) => {
+                let _write = self.state.write_lock.lock().await;
+                reconcile(&self.state, self.provider.as_ref(), namespace).await?;
+                snapshot()
+            }
+            result => result,
+        }
+    }
     fn resolve_scope(
         &self,
         namespace: &str,

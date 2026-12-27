@@ -11,12 +11,10 @@ import {
   pluginControls,
   readModelRoutes,
   readRetrievalProviders,
-  readSettings,
   resetSettingField,
   settingsError,
   type Configuration,
   type RetrievalProviders,
-  type SettingsDescription,
 } from "./plugin-configuration.ts";
 
 export const pluginPages = ["subagent", "search", "loop", "shell", "titles", "mcp", "diagnostics"] as const;
@@ -114,26 +112,6 @@ function sameModelList(a: readonly ModelRefWire[] | undefined, b: readonly Model
   if (a.length !== b.length) return false;
   const set = new Set(b.map(routeKey));
   return a.every(item => set.has(routeKey(item)));
-}
-
-async function readConsistentSettings<T>(
-  mux: MuxClient,
-  namespace: string,
-  signal: AbortSignal,
-): Promise<{ snapshot: Configuration<T>; description?: SettingsDescription<T> }> {
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const [snapshot, description] = await Promise.all([
-      readSettings<T>(mux, namespace, signal),
-      describeSettings<T>(mux, namespace, signal).catch(() => undefined),
-    ]);
-    if (signal.aborted || !description) return { snapshot, description };
-    if (description.version.scope_id === snapshot.scope_id &&
-        description.version.revision === snapshot.revision) {
-      return { snapshot, description };
-    }
-  }
-  const snapshot = await readSettings<T>(mux, namespace, signal);
-  return { snapshot, description: undefined };
 }
 
 function options(
@@ -658,12 +636,8 @@ function options(
     renderSubagentModelControls();
   }
 
-  function show(snapshot: Configuration<Fields>, desc?: SettingsDescription<Fields>) {
+  function show(snapshot: Configuration<Fields>) {
     accepted = snapshot;
-    if (desc) {
-      overridden = new Set(desc.overridden ?? []);
-      writable = desc.writable !== false;
-    }
     for (const input of inputs) {
       writeScalar(input, snapshot.value[input.name]);
     }
@@ -724,12 +698,13 @@ function options(
     syncOverrideMeta();
     notice.textContent = t("plugin.state.loading");
     try {
-      const { snapshot, description } = await readConsistentSettings<Fields>(mux, namespace, signal);
+      const response = await describeSettings<Fields>(mux, namespace, signal);
       if (signal.aborted) return;
-      if (!snapshot?.value) throw new Error("Missing settings snapshot");
+      overridden = new Set(response.overridden);
+      writable = response.writable;
       busy = false;
       notice.textContent = "";
-      show(snapshot, description);
+      show({...response.version, value:response.value});
     } catch (error) {
       if (signal.aborted) return;
       busy = false;

@@ -16,13 +16,11 @@ pub struct SettingsApi {
     registrations: Vec<ApiRegistration>,
 }
 impl SettingsApi {
-    /// Registers domain handlers using projection authority only.
-    pub fn register(
+    fn queries(
         registrar: &dyn ApiRegistrar,
-        settings: Arc<dyn SettingsAccess>,
-        policy: Arc<dyn crate::SettingsMutationPolicy>,
-    ) -> rsi_api_protocol::Result<Self> {
-        let mut registrations = Vec::new();
+        settings: &Arc<dyn SettingsAccess>,
+    ) -> rsi_api_protocol::Result<Vec<ApiRegistration>> {
+        let mut registrations = Vec::with_capacity(Operation::ALL.len());
         let service = settings.clone();
         registrations.push(registrar.register(
             Operation::List.spec(),
@@ -50,6 +48,16 @@ impl SettingsApi {
         let service = settings.clone();
         registrations
             .push(registrar.register(Operation::Observe.spec(), Arc::new(Observe(service)))?);
+        Ok(registrations)
+    }
+
+    /// Registers domain handlers using projection authority only.
+    pub fn register(
+        registrar: &dyn ApiRegistrar,
+        settings: Arc<dyn SettingsAccess>,
+        policy: Arc<dyn crate::SettingsMutationPolicy>,
+    ) -> rsi_api_protocol::Result<Self> {
+        let mut registrations = Self::queries(registrar, &settings)?;
         let service = settings.clone();
         let replace_policy = policy.clone();
         registrations.push(registrar.register(

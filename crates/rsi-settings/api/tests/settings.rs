@@ -202,7 +202,7 @@ async fn assert_discovery(access: &dyn SettingsAccess) -> SettingsDescription {
     ));
     let description = access.describe("ui").await.unwrap();
     assert_eq!(description.metadata, spec().metadata);
-    assert_eq!(description.defaults, spec().defaults);
+    assert_eq!(description.value, access.read("ui").await.unwrap().value);
     assert!(description.writable);
     description
 }
@@ -285,6 +285,7 @@ async fn field_assignment_preserves_inheritance_and_replaces_one_user_property()
     let description = access.describe("ui").await.unwrap();
     assert_eq!(description.overridden, ["optional", "selected"]);
     assert_eq!(description.version, created.version());
+    assert_eq!(description.value, created.value);
     let reset = access
         .reset_field("ui", &description.version, "optional")
         .await
@@ -297,18 +298,13 @@ async fn field_assignment_preserves_inheritance_and_replaces_one_user_property()
             .await,
         Err(SettingsError::Conflict { .. })
     ));
-    let reset = access
-        .reset_field("ui", &reset.version(), "new.group")
-        .await
-        .unwrap();
-    let reset = access
-        .reset_field("ui", &reset.version(), "selected")
-        .await
-        .unwrap();
-    let reset = access
-        .reset_field("ui", &reset.version(), "keep")
-        .await
-        .unwrap();
+    let mut reset = reset;
+    for field in ["new.group", "selected", "keep"] {
+        reset = access
+            .reset_field("ui", &reset.version(), field)
+            .await
+            .unwrap();
+    }
     assert_eq!(*reset.value, json!({"enabled":true}));
     let durable: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     assert!(durable.get("ui").is_none());

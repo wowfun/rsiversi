@@ -2,8 +2,8 @@
 
 The wire distinguishes namespace `recovery_required` from ordinary
 failures. An uncertain mutation maps to API `OutcomeUnknown`; prepublication I/O
-maps to `Unavailable`. Refresh uses the existing read operation to reconcile
-visible state; it does not acknowledge the failed mutation as durable.
+maps to `Unavailable`. Read and describe reconcile visible state after an uncertain outcome.
+Neither acknowledges the failed mutation as durable.
 
 The [Settings contract](../protocol/README.md) owns the shared domain types and semantics.
 
@@ -21,15 +21,17 @@ responses must retain that identity and advance the revision exactly once.
 The `settings/set_fields/2` request can name the parent object of its fields.
 The `settings/reset_field/1` request takes the namespace, expected version
 and one literal top-level `field`. The application mutation policy receives
-the exact assignment or reset. `settings/describe/2` includes the names
-of overridden schema properties as defined by the Settings protocol.
+the exact assignment or reset. `settings/describe/3` returns the resolved `value`,
+the names of overridden schema properties and the exact `version` for
+conditional edits in one capture. It uses the same bounded, non-secret
+section and public namespace policy as `settings/read/1`.
 Retired scope identities and stale revisions remain distinct domain failures.
 Malformed mutation responses and uncertain native publication/commit-task failures preserve unknown
 outcomes; clients never replay writes. Connection failures retain their API
 classification. No secret or raw-document access is introduced by this interface.
 
 List and describe require authenticated access. Clients validate page count,
-lexical order, cursor progress, exact namespace binding, metadata and default
+lexical order, cursor progress, exact namespace binding, metadata and section
 value bounds before exposing descriptions. Discovery carries no authority to
 register namespaces or to bypass the existing write scope and revision checks.
 

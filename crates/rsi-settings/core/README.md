@@ -30,8 +30,8 @@ one provider read, bounded to five seconds, and validates the observed section
 against the namespace spec. Success replaces that section and advances its
 reserved revision even when the value is unchanged. This observation does not
 turn the original failure into a durability receipt. Failed reconciliation
-leaves synchronous reads, descriptions and writes returning `RecoveryRequired`;
-an explicit asynchronous read makes one further attempt. Other namespaces remain
+leaves synchronous reads and writes returning `RecoveryRequired`.
+An explicit asynchronous read or description makes one further attempt. Other namespaces remain
 usable. Recovery markers survive registration retirement; an unregistered read
 may repair the raw cache but still returns `UnknownNamespace`. Registration must
 wait for recovery; asynchronous registration may perform that recovery first.
@@ -60,8 +60,8 @@ cannot reuse an earlier client's revision-zero authority.
 The namespace owner supplies validated descriptive metadata at registration.
 Discovery omits retiring entries, private registrations and unregistered provider sections. Listing
 retains only the requested page plus one lookahead name; describing one namespace
-captures its version, defaults, metadata and provider writability under the same
-registry lock. It neither acquires a registration lease nor changes a revision.
+captures its version, shared resolved section, declared overrides, metadata
+and provider writability under the same registry lock. It neither acquires a registration lease nor changes a revision.
 
 Registration reads the existing section without writing it. If validation fails,
 the namespace stays unpublished and the raw section remains untouched. Only

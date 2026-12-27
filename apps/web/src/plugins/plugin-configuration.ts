@@ -8,17 +8,13 @@ export type Configuration<T> = SettingsVersionWire & { value: T };
 export interface SettingsDescription<T = Record<string, unknown>> {
   namespace: string;
   version: SettingsVersionWire;
-  defaults: T;
+  value: T;
   overridden?: string[];
   writable: boolean;
 }
 
-export function readSettings<T>(mux: MuxClient, namespace: string, signal: AbortSignal) {
-  return mux.call<Configuration<T>>(`/api/v2/${SETTINGS_API}/settings/read/1/read`, { namespace }, signal);
-}
-
 export function describeSettings<T>(mux: MuxClient, namespace: string, signal: AbortSignal) {
-  return mux.call<SettingsDescription<T>>(`/api/v2/${SETTINGS_API}/settings/describe/2/read`, { namespace }, signal);
+  return mux.call<SettingsDescription<T>>(`/api/v2/${SETTINGS_API}/settings/describe/3/read`, { namespace }, signal);
 }
 
 export function changeSettings<T>(mux: MuxClient, namespace: string,
