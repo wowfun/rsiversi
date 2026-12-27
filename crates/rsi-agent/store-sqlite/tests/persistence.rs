@@ -507,20 +507,28 @@ async fn compressed_model_events_reopen_and_reject_wrong_coordinates_or_damaged_
         )
         .await
         .unwrap();
-    let mut attempts = Vec::new();
+    let mut stages = Vec::new();
     for fact in &window.facts {
-        match fact.body() {
+        let (effect, stage) = match fact.body() {
+            SessionFactBody::ModelIntent { effect_id, .. }
+            | SessionFactBody::ToolIntent { effect_id, .. } => (effect_id, "intent"),
             SessionFactBody::ModelStarted { effect_id, .. }
-            | SessionFactBody::ModelAttemptSettled { effect_id, .. } => {
-                attempts.push(effect_id.as_str())
+            | SessionFactBody::ToolStarted { effect_id, .. } => (effect_id, "start"),
+            SessionFactBody::ModelAttemptSettled { effect_id, .. }
+            | SessionFactBody::ToolResult { effect_id, .. } => (effect_id, "settle"),
+            SessionFactBody::StepStarted { .. } => {
+                panic!("conversation materialized a step marker")
             }
-            SessionFactBody::ModelIntent { .. } => {
-                panic!("conversation materialized a preparation snapshot")
-            }
-            _ => {}
-        }
+            _ => continue,
+        };
+        stages.push((effect.as_str(), stage));
     }
-    assert_eq!(attempts, ["model-1", "model-1", "model-2", "model-2"]);
+    assert_eq!(
+        stages,
+        ["model-1", "tool-1", "model-2"]
+            .map(|id| [(id, "intent"), (id, "start"), (id, "settle")])
+            .as_flattened()
+    );
     drop(store);
 
     // A well-framed, re-compressed record can still assign arguments to a closed text block.
