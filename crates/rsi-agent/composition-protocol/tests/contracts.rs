@@ -628,6 +628,19 @@ fn cloned_pins_admit_the_borrowed_catalog_only_once() {
 }
 
 #[test]
+fn filtering_an_admitted_catalog_does_not_recount_the_remaining_schema() {
+    let (pin, tools) = catalog_pin(vec![
+        ToolDefinition::new("first", "", serde_json::json!(true)).unwrap(),
+        ToolDefinition::new("second", "", serde_json::json!(true)).unwrap(),
+    ]);
+    pin.validate_tool_catalog().unwrap();
+    let restricted = pin.without_preset_tools(Some(Arc::new(["first".to_owned()].into())));
+    restricted.validate_tool_catalog().unwrap();
+    assert_eq!(tools.visits.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert_eq!(restricted.tool_names(), ["second".to_owned()].into());
+}
+
+#[test]
 fn catalog_rechecks_schema_limit_when_membership_changes() {
     let schema = serde_json::json!({"type":"object", "description":"x".repeat(rsi_ai_protocol::MAX_TOOL_SCHEMA_BYTES / 2)});
     let (pin, tools) = catalog_pin(
@@ -636,12 +649,16 @@ fn catalog_rechecks_schema_limit_when_membership_changes() {
             .map(|name| ToolDefinition::new(name, "test", schema.clone()).unwrap())
             .collect(),
     );
+    pin.clone()
+        .without_preset_tools(Some(Arc::new(["first".to_owned()].into())))
+        .validate_tool_catalog()
+        .unwrap();
     assert!(matches!(
         pin.validate_tool_catalog(),
         Err(AgentCompositionError::InvalidInput(_))
     ));
     assert!(pin.clone().validate_tool_catalog().is_err());
-    assert_eq!(tools.visits.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert_eq!(tools.visits.load(std::sync::atomic::Ordering::Relaxed), 2);
     pin.clone()
         .without_preset_tools(Some(Arc::new(["first".to_owned()].into())))
         .validate_tool_catalog()

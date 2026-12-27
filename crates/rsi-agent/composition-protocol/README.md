@@ -577,10 +577,12 @@ The process-free reporting Tool requires explicit execution preparation before
 start, so its review participates in the same approval binding as other Tools.
 
 A pin admits its immutable Tool catalog against the AI count and combined
-schema and grammar limits. Clones share this result. Changing membership
-through delegation, private reporting or additional request Tools requires
-a new admission. The catalog can
-include tools omitted by a Step. The [executor](../executor/README.md)
+schema and grammar limits. Clones share this result. Delegation and
+reservation can only hide definitions, so a subset of an admitted catalog
+inherits its admission. An unchecked or rejected parent gives no such proof.
+The subset then gets an independent check. Private reporting and additional
+request Tools always require fresh admission. The catalog can include tools
+omitted by a Step. The [executor](../executor/README.md)
 owns the Context charge for its selected options.
 
 ## Staged BeforeStep contributions

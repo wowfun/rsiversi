@@ -101,6 +101,16 @@ struct GenerationBinding {
 }
 
 impl GenerationBinding {
+    fn restrict_tools(&mut self, allowed: scoped_tools::ToolScope) {
+        self.tools = Arc::new(scoped_tools::ScopedTools {
+            inner: Arc::clone(&self.tools),
+            allowed,
+        });
+        if !matches!(self.catalog_admission.get(), Some(Ok(()))) {
+            self.catalog_admission = Arc::default();
+        }
+    }
+
     fn set_tools(&mut self, tools: Arc<dyn ToolRuntime>) {
         self.tools = tools;
         self.catalog_admission = Arc::default();
@@ -273,10 +283,7 @@ impl AgentCompositionPin {
         if let Some(policy) = policy {
             let binding = Arc::make_mut(&mut self.binding);
             binding.unrestricted_tools = Some(Arc::clone(&binding.tools));
-            binding.set_tools(Arc::new(scoped_tools::ScopedTools {
-                inner: Arc::clone(&binding.tools),
-                allowed: scoped_tools::ToolScope::Only(policy.tools().clone()),
-            }));
+            binding.restrict_tools(scoped_tools::ToolScope::Only(policy.tools().clone()));
         }
         self
     }
@@ -287,12 +294,10 @@ impl AgentCompositionPin {
         mut self,
         names: Option<Arc<std::collections::BTreeSet<String>>>,
     ) -> Self {
-        if let Some(names) = names {
-            let binding = Arc::make_mut(&mut self.binding);
-            binding.set_tools(Arc::new(scoped_tools::ScopedTools {
-                inner: Arc::clone(&binding.tools),
-                allowed: scoped_tools::ToolScope::Except(names),
-            }));
+        if let Some(names) = names
+            && !names.is_empty()
+        {
+            Arc::make_mut(&mut self.binding).restrict_tools(scoped_tools::ToolScope::Except(names));
         }
         self
     }
