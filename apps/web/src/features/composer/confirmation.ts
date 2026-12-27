@@ -8,6 +8,7 @@ export function showConfirmation(
     message: string;
     items?: readonly string[];
     confirm: string;
+    acknowledge?: string;
     danger?: boolean;
   },
   onClose: (confirmed: boolean) => void,
@@ -38,7 +39,7 @@ export function showConfirmation(
   actions.method = "dialog";
   const cancel = doc.createElement("button");
   cancel.value = "cancel";
-  cancel.autofocus = true;
+  cancel.autofocus = !options.acknowledge;
   cancel.className = "rsi-btn-ghost";
   cancel.textContent = t("common.cancel");
   const confirm = doc.createElement("button");
@@ -47,10 +48,26 @@ export function showConfirmation(
   confirm.className = options.danger ? "rsi-btn rsi-btn-danger" : "rsi-btn";
   confirm.textContent = options.confirm;
   actions.append(cancel, confirm);
-  if (list) dialog.append(title, message, list, actions);
-  else dialog.append(title, message, actions);
+  dialog.append(title, message);
+  if (list) dialog.append(list);
+  let acknowledgement: HTMLInputElement | undefined;
+  if (options.acknowledge) {
+    const label = doc.createElement("label");
+    label.className = "rsi-risk-acknowledgement";
+    const check = doc.createElement("input");
+    check.type = "checkbox";
+    check.autofocus = true;
+    confirm.disabled = true;
+    check.addEventListener("change", () => { confirm.disabled = !check.checked; });
+    const description = doc.createElement("span");
+    description.textContent = options.acknowledge;
+    label.append(check, description);
+    dialog.append(label);
+    acknowledgement = check;
+  }
+  dialog.append(actions);
   dialog.addEventListener("close", () => {
-    const confirmed = dialog.returnValue === "confirm";
+    const confirmed = dialog.returnValue === "confirm" && (!acknowledgement || acknowledgement.checked);
     dialog.remove();
     onClose(confirmed);
   }, {once:true});

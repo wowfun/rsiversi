@@ -18,6 +18,7 @@ export function confirmFullAccess(doc: Document, future: boolean, onClose: (conf
     title: t(future ? "settings.permission.riskTitle" : "composer.permission.riskTitle"),
     message: t(future ? "settings.permission.riskBody" : "composer.permission.riskBody"),
     confirm: t("composer.permission.riskConfirm"),
+    acknowledge: t("composer.permission.riskAcknowledge"),
     danger: true,
   }, onClose);
 }
@@ -84,6 +85,7 @@ export function createPermissionPresets(
     const dialog = edit === true ? showConfirmation(doc, {
       action:"confirm-auto-review", title:t("composer.permission.autoTitle"),
       message:t("composer.permission.autoBody"), confirm:t("composer.permission.autoEnable"),
+      acknowledge:t("composer.permission.autoAcknowledge"),
     }, finish) : confirmFullAccess(doc, false, finish);
     confirming = {dialog, policy:current};
   }

@@ -32,7 +32,8 @@ async function confirmDialog(tab, title, screenshot) {
     const note = el.querySelector('p').getBoundingClientRect();
     return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight &&
       el.querySelector('h2').getBoundingClientRect().bottom <= note.top &&
-      document.activeElement === el.querySelector('[value=cancel]') &&
+      document.activeElement === el.querySelector('input[type=checkbox]') &&
+      !document.activeElement.checked && el.querySelector('[value=confirm]').disabled &&
       Array.from(el.querySelectorAll('button')).every(button => {
         const b = button.getBoundingClientRect();
         return b.top >= note.bottom && button.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2));
@@ -208,6 +209,7 @@ try {
   await page.getByText('Default permission saved.',{exact:true}).waitFor();
   assert.equal(await owner.inputValue(),'read-only');
   await other.selectOption('danger-full-access');
+  await second.locator('.rsi-risk-acknowledgement input').check();
   await second.locator('[data-action=confirm-full-access]').click();
   await second.getByText('The default changed elsewhere.',{exact:false}).waitFor();
   assert.equal(await other.inputValue(),'read-only');
@@ -229,10 +231,12 @@ try {
   await trigger.click();
   await auto.click();
   const review = await confirmDialog(page,'Enable Auto-Review for this session?', 'review-confirm');
+  await page.keyboard.press('Space');
   await review.locator('[data-action=confirm-auto-review]').click();
   await page.locator(accessButton + '[aria-label*="Auto-Review"]').waitFor();
   await trigger.click();
   await page.locator(permission('danger-full-access')).click();
+  await page.locator('.rsi-risk-acknowledgement').click();
   await page.locator('[data-action=confirm-full-access]').click();
   await selected(page,'danger-full-access');
   await page.locator('[data-action=new-session]').click();
@@ -327,18 +331,23 @@ try {
   await lastAction.focus();
   await lastAction.scrollIntoViewIfNeeded();
   assert.ok(await lastAction.evaluate(node => {
-    const scroll = node.closest('.rsi-transcript');
+    const scroll = node.closest('.rsi-scroll-body');
     const viewport = scroll.getBoundingClientRect();
+    const seat = scroll.querySelector('.rsi-composer-seat').getBoundingClientRect();
     const box = node.getBoundingClientRect();
     return scroll.scrollHeight > scroll.clientHeight && box.y >= viewport.y &&
-      box.bottom <= viewport.bottom - 15 && node.contains(document.elementFromPoint(box.x+box.width/2,box.y+2));
+      box.bottom <= Math.min(viewport.bottom, seat.top) && [box.top+2,box.bottom-2]
+        .every(y => node.contains(document.elementFromPoint(box.x+box.width/2,y)));
   }), 'keyboard can reach the final action above the fade with a full editor');
   assert.ok(await send.evaluate(node => node.getBoundingClientRect().bottom <= innerHeight));
   await page.screenshot({path:join(report,'composer-short.png')});
   await prompt.fill('');
   await page.setViewportSize({width:1440,height:900});
   assert.equal(await trigger.innerText(),'Full access');
-  if (await meter.getAttribute('aria-expanded') === 'false') await meter.click();
+  const panel = page.locator('[data-action=toggle-session-panel]');
+  if (await panel.getAttribute('aria-expanded') === 'false') await panel.click();
+  const details = page.locator('[data-action=session-details]');
+  if (await details.getAttribute('aria-expanded') === 'false') await details.click();
   await page.locator('[data-session-sandbox=danger-full-access]').waitFor();
   await page.screenshot({path:join(report,'restored.png')});
   await page.keyboard.press('Escape');
