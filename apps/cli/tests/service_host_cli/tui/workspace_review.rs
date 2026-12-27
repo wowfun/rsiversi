@@ -68,6 +68,14 @@ async fn workspace_review_tui_opens_dirty_baseline_diff_without_model_work() {
     let pending = terminal.screen.lock().unwrap().screen().contents();
     assert!(pending.contains("Complete"));
     assert!(!pending.contains(complete_field));
+    terminal.send(b"\r");
+    terminal.select_menu("Browse changed turns").await;
+    terminal
+        .until("No workspace comparison is available.")
+        .await;
+    terminal.send(b"\r");
+    terminal.select_menu("Review workspace changes").await;
+    terminal.until("Pending; work or capture not settled").await;
     finish.notify_one();
     terminal.until_idle().await;
     let end = Instant::now() + Duration::from_secs(15);

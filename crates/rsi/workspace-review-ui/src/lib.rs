@@ -8,7 +8,6 @@ use rsi_client::SessionControllerContract;
 use rsi_meta::{
     ActivationPlan, ConfigValue, Context, MetaError, PluginFactory, PreparedActivation,
 };
-use rsi_session_protocol::SessionContract;
 use rsi_ui::{
     ActionContribution, ActionInput, ActionTarget, Contributions, PresentationBinding,
     PresentationBindingOwner, PresentationIdentity, Result, SurfaceContribution, SurfaceRenderer,
@@ -74,6 +73,7 @@ impl PluginFactory for Factory {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Operation {
+    Latest,
     List {
         after: Option<String>,
     },
@@ -97,8 +97,11 @@ fn button(label: impl Into<String>, operation: Operation) -> UiElement {
 fn text(value: impl Into<String>) -> UiElement {
     UiElement::Text { text: value.into() }
 }
-fn home() -> UiElement {
-    button("Review workspace changes", Operation::List { after: None })
+fn latest() -> UiElement {
+    button("Review workspace changes", Operation::Latest)
+}
+fn history() -> UiElement {
+    button("Browse changed turns", Operation::List { after: None })
 }
 fn view(elements: Vec<UiElement>) -> UiView {
     UiView {
@@ -124,7 +127,8 @@ fn cover(context: &Context) -> Result<UiView> {
         text(
             "Scope: Git tracked and non-ignored untracked text files. Ignored files and nested repository contents are outside coverage; omissions are reported per interval.",
         ),
-        home(),
+        latest(),
+        history(),
     ]))
 }
 fn record_selection(
@@ -251,22 +255,16 @@ async fn read(context: &Context, operation: Operation) -> Result<UiView> {
     let controller = context
         .lookup_local::<SessionControllerContract>()
         .ok_or(UiError::Retired)?;
-    let session = context
-        .lookup_local::<SessionContract>()
-        .ok_or(UiError::Retired)?;
     let api = context
         .lookup_local::<ApiClientContract>()
         .ok_or_else(|| error("Workspace review API unavailable"))?;
-    let handle = session
-        .attach(controller.session_id())
-        .await
-        .map_err(error)?;
-    let header = handle.header().await.map_err(error)?;
+    let header = controller.session_handle().header().await.map_err(error)?;
     let scope = Scope {
         workspace: rsi_workspace_protocol::WorkspaceKey::from_coordinates(header.coordinates()),
         conversation: ConversationIdentity::Native(controller.session_id().clone()),
     };
     let request = match operation {
+        Operation::Latest => Request::Latest { scope, turn: None },
         Operation::List { after } => Request::List { scope, after },
         Operation::Files { id, offset } => Request::Files { scope, id, offset },
         Operation::Diff { id, path, offset } => Request::Diff {
@@ -281,7 +279,7 @@ async fn read(context: &Context, operation: Operation) -> Result<UiView> {
     ))
 }
 fn present(reply: Reply) -> UiView {
-    let mut elements = vec![home()];
+    let mut elements = vec![latest(), history()];
     match reply {
         Reply::Preview {
             path, text: patch, ..
@@ -474,12 +472,33 @@ mod tests {
     use super::*;
     use rsi_workspace_review_api::FileChange;
     #[test]
-    fn empty_panel_reports_missing_comparison() {
-        let result = present(Reply::Summaries {
+    fn empty_panel_distinguishes_latest_and_saved_reviews() {
+        let view = present(Reply::Summaries {
             items: vec![],
             next: None,
         });
-        assert!(result.elements.iter().any(|element| matches!(element, UiElement::Text { text } if text == "No workspace comparison is available.")));
+        assert!(view.elements.iter().any(|item| matches!(item, UiElement::Text { text } if text == "No workspace comparison is available.")));
+        let mut actions = view
+            .elements
+            .into_iter()
+            .filter_map(|element| match element {
+                UiElement::Button { label, value, .. } => {
+                    Some((label, serde_json::from_value::<Operation>(value).unwrap()))
+                }
+                _ => None,
+            });
+        assert_eq!(
+            actions.next(),
+            Some(("Review workspace changes".into(), Operation::Latest))
+        );
+        assert_eq!(
+            actions.next(),
+            Some((
+                "Browse changed turns".into(),
+                Operation::List { after: None }
+            ))
+        );
+        assert_eq!(actions.next(), None);
     }
     #[test]
     fn review_rows_show_only_observed_counts_and_available_actions() {

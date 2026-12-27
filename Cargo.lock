@@ -9074,7 +9074,6 @@ dependencies = [
  "rsi-api-protocol",
  "rsi-client",
  "rsi-meta",
- "rsi-session-protocol",
  "rsi-ui",
  "rsi-workspace-protocol",
  "rsi-workspace-review-api",
