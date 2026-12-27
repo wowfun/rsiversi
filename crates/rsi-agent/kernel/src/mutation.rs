@@ -47,6 +47,7 @@ pub(super) struct ClaimMutationGate {
     drained: Notify,
     stopping: CancellationToken,
     pub(super) live_fence: Arc<AtomicBool>,
+    terminal_drainer: AtomicBool,
 }
 
 impl Default for ClaimMutationGate {
@@ -68,7 +69,6 @@ enum MutationAdmission {
 #[derive(Default)]
 struct ClaimMutationState {
     admission: MutationAdmission,
-    terminal_drainer: bool,
     waiting: bool,
     // Only a coordinator can contain multiple waits inside one root call.
     program_wait: Option<Box<(EffectId, BTreeSet<MessageId>)>>,
@@ -82,6 +82,7 @@ impl ClaimMutationGate {
             drained: Notify::new(),
             stopping: CancellationToken::new(),
             live_fence,
+            terminal_drainer: AtomicBool::new(false),
         }
     }
 
@@ -113,7 +114,7 @@ impl ClaimMutationGate {
     }
 
     pub(super) fn is_ending(&self) -> bool {
-        self.lock().terminal_drainer
+        self.terminal_drainer.load(Ordering::Acquire)
     }
 
     pub(super) fn is_retiring(&self) -> bool {
@@ -185,7 +186,7 @@ impl Drop for TerminalMutationDrain {
         let mut kernel_state = inner.as_ref().map(|inner| lock_state(inner));
         let reopen = {
             let mut state = self.gate.lock();
-            state.terminal_drainer = false;
+            self.gate.terminal_drainer.store(false, Ordering::Release);
             if !matches!(
                 state.admission,
                 MutationAdmission::TerminalAdmitted | MutationAdmission::Failed
@@ -207,9 +208,7 @@ impl Drop for TerminalMutationDrain {
 
 impl ClaimMutationState {
     fn can_reopen(&self) -> bool {
-        self.admission == MutationAdmission::ReopenPending
-            && !self.terminal_drainer
-            && self.active == 0
+        self.admission == MutationAdmission::ReopenPending && self.active == 0
     }
 }
 
@@ -444,10 +443,10 @@ impl AgentKernel {
             );
             {
                 let mut admission = gate.lock();
-                if admission.terminal_drainer || admission.admission == MutationAdmission::Failed {
+                if gate.is_ending() || admission.admission == MutationAdmission::Failed {
                     return Err(TurnError::StaleClaim);
                 }
-                admission.terminal_drainer = true;
+                gate.terminal_drainer.store(true, Ordering::Release);
                 if admission.admission != MutationAdmission::TerminalAdmitted {
                     admission.admission = MutationAdmission::Closed;
                 }
@@ -462,9 +461,8 @@ impl AgentKernel {
         };
         tokio::time::timeout(DURABILITY_WAIT_TIMEOUT, async {
             loop {
+                // notify_waiters reaches every Notified created before the check.
                 let notified = drain.gate.drained.notified();
-                tokio::pin!(notified);
-                notified.as_mut().enable();
                 if drain.gate.lock().active == 0 {
                     break;
                 }

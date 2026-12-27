@@ -11,7 +11,7 @@ struct RetainedBytes {
 
 impl RetainedBytes {
     fn acquire(inner: &Arc<KernelInner>, bytes: usize) -> TurnResult<Self> {
-        if bytes > MAXIMUM_PENDING_FACT_BYTES {
+        if rsi_counters::observe!(Budgets, bytes > MAXIMUM_PENDING_FACT_BYTES) {
             return Err(TurnError::Invalid(
                 "mixed domain request exceeds its byte bound".into(),
             ));

@@ -976,26 +976,24 @@ fn apply_committed_flush(
     commit: AppendCommit,
     process_pending_bytes: &AtomicUsize,
 ) -> Vec<TurnId> {
-    let committed_cancellations = session
-        .pending
-        .iter()
-        .take_while(|fact| fact.seq() <= commit.durable_seq)
-        .filter_map(|fact| match fact.body() {
-            SessionFactBody::CancelRequested { turn_id, .. } => session
-                .turns
-                .get(turn_id)
-                .map(|turn| turn.cancellation.clone()),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
+    let mut committed_cancellations = Vec::new();
+    let mut released = 0;
     while session
         .pending
         .front()
         .is_some_and(|fact| fact.seq() <= commit.durable_seq)
     {
         let fact = session.pending.pop_front().expect("front existed");
-        session.pending_bytes = session.pending_bytes.saturating_sub(fact.encoded_len());
-        process_pending_bytes.fetch_sub(fact.encoded_len(), Ordering::AcqRel);
+        released += fact.encoded_len();
+        if let SessionFactBody::CancelRequested { turn_id, .. } = fact.body()
+            && let Some(turn) = session.turns.get(turn_id)
+        {
+            committed_cancellations.push(&turn.cancellation);
+        }
+    }
+    if released != 0 {
+        session.pending_bytes -= released;
+        process_pending_bytes.fetch_sub(released, Ordering::AcqRel);
     }
     session.durable_seq = commit.durable_seq;
     session.header_pending = false;

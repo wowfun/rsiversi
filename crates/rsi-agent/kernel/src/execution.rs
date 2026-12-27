@@ -1110,16 +1110,26 @@ impl TurnExecution for AgentKernel {
         claim: &TurnClaim,
         mut bodies: Vec<SessionFactBody>,
     ) -> TurnResult<PublishAttempt> {
+        rsi_counters::observe!(Budgets);
         if bodies.is_empty() || bodies.len() > MAXIMUM_STORE_BATCH_FACTS {
             return Err(TurnError::Invalid(
                 "Fact publication batch is empty or too large".into(),
             ));
         }
+        let terminal_publication = bodies
+            .iter()
+            .any(|body| matches!(body, SessionFactBody::TurnTerminal { .. }));
         {
             let state = lock_state(&self.inner);
             let turn = self.validate_claim(&state, claim)?;
-            validate_publication_gate(turn, &bodies)?;
+            validate_publication_gate(turn, terminal_publication)?;
+            if terminal_publication && turn.activation_id.is_some() {
+                return Err(TurnError::Invalid(
+                    "activation terminal requires finish_turn".into(),
+                ));
+            }
         }
+        validate_executor_fact_ownership(&bodies)?;
         for body in &bodies {
             evidence::validate_references(
                 self.inner.store.as_ref(),
@@ -1129,34 +1139,22 @@ impl TurnExecution for AgentKernel {
             )
             .await?;
         }
-        let _terminal_drain = if bodies
-            .iter()
-            .any(|body| matches!(body, SessionFactBody::TurnTerminal { .. }))
-        {
-            {
-                let state = lock_state(&self.inner);
-                if self.validate_claim(&state, claim)?.activation_id.is_some() {
-                    return Err(TurnError::Invalid(
-                        "activation terminal requires finish_turn".into(),
-                    ));
-                }
-            }
+        let _terminal_drain = if terminal_publication {
             Some(self.drain_agent_mutations(claim).await?)
         } else {
             None
         };
         let deadline = Instant::now() + DURABILITY_WAIT_TIMEOUT;
         loop {
+            // notify_waiters observes creation even if the first poll follows a flush.
             let process_capacity_changed = self.inner.process_pending_changed.notified();
-            tokio::pin!(process_capacity_changed);
-            let _enabled = process_capacity_changed.as_mut().enable();
             let admission = self
                 .inner
                 .submission_admission
                 .acquire(claim.session_id())
                 .await?;
             validate_model_identities(self, claim, &bodies).await?;
-            let attempted = try_publish_once(self, claim, bodies)?;
+            let attempted = try_publish_once(self, claim, bodies, terminal_publication)?;
             drop(admission);
             match attempted {
                 PublishAdmission::Complete(result) => return Ok(result),
@@ -1164,7 +1162,7 @@ impl TurnExecution for AgentKernel {
                     bodies = unpublished;
                     self.inner.flush_requested.notify_one();
                     tokio::select! {
-                        () = &mut process_capacity_changed => {}
+                        () = process_capacity_changed => {}
                         () = self.inner.stop_worker.cancelled() => {
                             return Err(TurnError::ShuttingDown);
                         }
@@ -1234,12 +1232,8 @@ fn turn_is_ending(turn: &TurnControl) -> bool {
         .is_some_and(|claim| claim.mutations.is_ending())
 }
 
-fn validate_publication_gate(turn: &TurnControl, bodies: &[SessionFactBody]) -> TurnResult<()> {
-    if turn_is_ending(turn)
-        && !bodies
-            .iter()
-            .any(|body| matches!(body, SessionFactBody::TurnTerminal { .. }))
-    {
+fn validate_publication_gate(turn: &TurnControl, terminal_publication: bool) -> TurnResult<()> {
+    if !terminal_publication && turn_is_ending(turn) {
         return Err(TurnError::Invalid("Turn is finishing".into()));
     }
     Ok(())
@@ -1362,17 +1356,16 @@ async fn validate_model_identities(
     Ok(())
 }
 
-#[allow(clippy::too_many_lines)] // Staging keeps budget, intent fences, and speculative suffix mutation all-or-nothing.
-pub(super) fn try_publish_once(
+fn try_publish_once(
     kernel: &AgentKernel,
     claim: &TurnClaim,
     bodies: Vec<SessionFactBody>,
+    terminal_publication: bool,
 ) -> TurnResult<PublishAdmission> {
-    validate_executor_fact_ownership(&bodies)?;
     let (original, base_seq) = {
         let state = lock_state(&kernel.inner);
         let original = kernel.validate_claim(&state, claim)?;
-        validate_publication_gate(original, &bodies)?;
+        validate_publication_gate(original, terminal_publication)?;
         if !state.accepting {
             return Err(TurnError::ShuttingDown);
         }
@@ -1380,17 +1373,11 @@ pub(super) fn try_publish_once(
         if let Some(error) = &session.permanent_flush_error {
             return Err(TurnError::Flush(error.clone()));
         }
-        for body in &bodies {
-            validate_intent_price(&session.header, body)?;
-        }
         (
             clone_turn_control(original),
             session.live_seq().map_err(turn_kernel_error)?,
         )
     };
-    let terminal_publication = bodies
-        .iter()
-        .any(|body| matches!(body, SessionFactBody::TurnTerminal { .. }));
     let StagedExecutionFacts {
         turn: mut staged,
         facts,
@@ -1398,9 +1385,7 @@ pub(super) fn try_publish_once(
     } = stage_execution_facts(kernel, claim, original, base_seq, bodies)?;
     let mut state = lock_state(&kernel.inner);
     let turn = kernel.validate_claim(&state, claim)?;
-    if !terminal_publication && turn_is_ending(turn) {
-        return Err(TurnError::Invalid("Turn is finishing".into()));
-    }
+    validate_publication_gate(turn, terminal_publication)?;
     if !state.accepting {
         return Err(TurnError::ShuttingDown);
     }
@@ -1420,24 +1405,18 @@ pub(super) fn try_publish_once(
         .pending_bytes
         .checked_add(added_bytes)
         .ok_or_else(|| TurnError::Invariant("pending Fact bytes overflowed".into()))?;
-    if added_bytes > MAXIMUM_PENDING_FACT_BYTES
-        || added_bytes > kernel.inner.limits.maximum_process_pending_fact_bytes
-    {
+    let pending_limit =
+        MAXIMUM_PENDING_FACT_BYTES.min(kernel.inner.limits.maximum_process_pending_fact_bytes);
+    if rsi_counters::observe!(Budgets, added_bytes > pending_limit) {
         return Err(TurnError::Invalid(
             "Fact publication batch exceeds an empty pending-byte budget".into(),
         ));
     }
-    if projected_pending_bytes > MAXIMUM_PENDING_FACT_BYTES
-        || projected_pending_bytes > kernel.inner.limits.maximum_process_pending_fact_bytes
-    {
+    if rsi_counters::observe!(Budgets, projected_pending_bytes > pending_limit) {
         return Ok(PublishAdmission::Complete(PublishAttempt::FlushRequired {
             unpublished: facts.into_iter().map(SessionFact::into_body).collect(),
         }));
     }
-    let receipt = kernel
-        .inner
-        .claim_issuer
-        .published(claim, facts.into_iter().map(Arc::new).collect())?;
     match reserve_atomic_capacity(
         &kernel.inner.process_pending_bytes,
         added_bytes,
@@ -1446,15 +1425,17 @@ pub(super) fn try_publish_once(
         Ok(()) => {}
         Err(KernelError::Capacity(_)) => {
             return Ok(PublishAdmission::ProcessPressure(
-                receipt
-                    .into_facts()
-                    .into_iter()
-                    .map(|fact| Arc::unwrap_or_clone(fact).into_body())
-                    .collect(),
+                facts.into_iter().map(SessionFact::into_body).collect(),
             ));
         }
         Err(error) => return Err(turn_kernel_error(error)),
     }
+    rsi_counters::observe!(Verification);
+    let receipt = kernel
+        .inner
+        .claim_issuer
+        .published(claim, facts.into_iter().map(Arc::new).collect())
+        .expect("validate_claim checked this immutable issuer seal");
     let facts = receipt.facts();
     if staged.terminal.is_some() {
         staged.terminal_seq = facts.last().map(|fact| fact.seq());
@@ -1466,13 +1447,8 @@ pub(super) fn try_publish_once(
             .expect("validated claim turn exists"),
         staged,
     );
-    for fact in facts {
-        session.pending_bytes = session
-            .pending_bytes
-            .checked_add(fact.encoded_len())
-            .expect("the complete batch pending-byte projection was validated");
-        session.pending.push_back(fact.clone());
-    }
+    session.pending_bytes = projected_pending_bytes;
+    session.pending.extend(facts.iter().cloned());
     publish_live_watermarks(session);
     Ok(PublishAdmission::Complete(PublishAttempt::Published(
         receipt,
@@ -1488,7 +1464,10 @@ pub(super) fn validate_intent_price(
         price_quote,
         ..
     } = body
-        && price_quote.as_ref() != header.settings().pricing().resolve(snapshot)
+        && rsi_counters::observe!(
+            Verification,
+            price_quote.as_ref() != header.settings().pricing().resolve(snapshot)
+        )
     {
         return Err(TurnError::Invalid(
             "model price quote differs from frozen Session pricing".into(),

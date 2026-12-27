@@ -1193,6 +1193,51 @@ async fn claimed_model_effect() -> (AgentKernel, TurnClaim, EffectId) {
     (kernel, claim, effect_id)
 }
 
+#[tokio::test]
+async fn flush_releases_and_cancels_only_the_committed_prefix() {
+    let (kernel, claim, _) = claimed_model_effect().await;
+    let mut state = lock_state(&kernel.inner);
+    let session = state.sessions.get_mut(claim.session_id()).unwrap();
+    let next = TurnId::new("second").unwrap();
+    let bodies = [
+        SessionFactBody::CancelRequested {
+            turn_id: claim.turn_id().clone(),
+            reason: None,
+        },
+        SessionFactBody::TurnAccepted {
+            reasoning_effort: None,
+            turn_id: next.clone(),
+            text: "next".into(),
+            model: None,
+            sandbox: rsi_sandbox::SandboxMode::ReadOnly,
+            require_approval: false,
+        },
+        SessionFactBody::CancelRequested {
+            turn_id: next.clone(),
+            reason: None,
+        },
+    ];
+    session.turns.insert(next.clone(), TurnControl::new(3, 3));
+    let pending = &kernel.inner.process_pending_bytes;
+    let unrelated = 11;
+    reserve_atomic_capacity(pending, unrelated, MAXIMUM_PENDING_FACT_BYTES).unwrap();
+    for body in bodies {
+        let fact = next_fact(&kernel.inner, session, body).unwrap();
+        push_pending(&kernel.inner, session, fact).unwrap();
+    }
+    let retained = session.pending.back().unwrap().encoded_len();
+    apply_committed_flush(session, AppendCommit { durable_seq: 3 }, pending);
+    assert!(session.turns[claim.turn_id()].cancellation.is_cancelled());
+    assert!(!session.turns[&next].cancellation.is_cancelled());
+    assert_eq!(session.pending.len(), 1);
+    assert_eq!(session.pending_bytes, retained);
+    assert_eq!(pending.load(Ordering::Acquire), unrelated + retained);
+    apply_committed_flush(session, AppendCommit { durable_seq: 4 }, pending);
+    assert!(session.turns[&next].cancellation.is_cancelled());
+    assert_eq!(session.pending_bytes, 0);
+    assert_eq!(pending.load(Ordering::Acquire), unrelated);
+}
+
 fn claimed_turn_mut<'a>(state: &'a mut KernelState, claim: &TurnClaim) -> &'a mut TurnControl {
     state
         .sessions

@@ -516,11 +516,14 @@ Claim validation checks the private issuer and exact resident Header once.
 It reads the same atomic claim fence as live model publication. Reopening a
 drained mutation gate preserves that fence, so retiring the claim closes all
 prior live leases. One mutex owns the gate's admission phase (`Open`, `Closed`,
-`ReopenPending`, `TerminalAdmitted`, or `Failed`), terminal drainer, retained
-wait, and active lease count. Retirement and draining are independent. Lock
-order is Kernel state then gate state; a gate guard never survives an await or
-an attempt to acquire Kernel state. The last lease release and drainer drop
-use the same reopening rule, and an admitted terminal never reopens.
+`ReopenPending`, `TerminalAdmitted`, or `Failed`), retained wait and active
+lease count. The terminal drainer flag changes only under that mutex. A
+publisher checking just that flag under Kernel state reads it atomically.
+Retirement and draining are independent. Lock order is Kernel state then
+gate state. A gate guard never survives an await or an attempt to acquire
+Kernel state. Only drainer release can mark the gate `ReopenPending`.
+The last lease release and drainer drop use the same reopening rule, and an
+admitted terminal never reopens.
 An indeterminate retained mutation fails business admission while preserving
 explicit claim release. Once Store reads recover, domain receipts and terminal
 outcomes remain queryable from canonical history; failed resident state cannot
@@ -734,8 +737,13 @@ waits, within the durability bound, for a global commit notification. A Session
 that latches a permanent flush failure also wakes its own publication waiting
 on that global capacity signal, so the publication observes `TurnError::Flush`
 instead of expiring as generic capacity pressure.
-Only a successful commit creates shared Fact handles, so a retry neither clones
-payloads nor leaves partial live state.
+Publication checks intent pricing against the claim's immutable Header during
+staging. Only an admitted batch creates shared Fact handles and installs its
+projected byte total. A flush releases the bytes of its committed prefix
+together before waking observers. Cancellation tokens in that prefix fire
+after watermark publication. Both pending capacity and retained mutation
+drain use broadcast notifications captured before the operation or check that
+could leave a caller waiting.
 Observation consumes
 watch watermarks with `borrow_and_update`, preserving durability advances that
 arrive while the stream is not being polled. Durable observation reads bounded

@@ -901,6 +901,7 @@ pub(super) fn reserve_atomic_capacity(
     amount: usize,
     limit: usize,
 ) -> Result<()> {
+    rsi_counters::observe!(Budgets);
     let mut current = counter.load(Ordering::Acquire);
     loop {
         let projected = current

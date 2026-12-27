@@ -405,6 +405,10 @@ async fn cancelled_terminal_drain_reopens_only_after_the_last_mutation_finishes(
     observed.wait_until_agent_commit_is_before_apply().await;
     let mut terminal = Box::pin(kernel.finish_turn(&claim, &TurnOutcome::Completed));
     assert!(futures_util::poll!(&mut terminal).is_pending());
+    assert!(matches!(
+        kernel.finish_turn(&claim, &TurnOutcome::Completed).await,
+        Err(TurnError::StaleClaim)
+    ));
     drop(terminal);
     observed.release_agent_commit_before_apply();
     send.await.unwrap().unwrap();
