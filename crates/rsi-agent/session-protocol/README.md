@@ -459,7 +459,9 @@ Children that inherit the parent's Agent preset use its active selection at
 creation. A Tool-owned child also inherits the invoking Turn's file-access
 ceiling. Subsequent selection changes leave the child's creation evidence intact.
 The Header freezes optional `DelegationPolicy` in child Headers: selected role,
-persona, normalized role digest and at most 64 ordered effective Tool names.
+persona, normalized role digest and at most 1,024 ordered effective Tool names.
+The root-only `ask_user` is absent from every delegated catalog. Role selection
+cannot grant it and a persisted policy containing it is invalid.
 This records a monotone restriction, not a permission grant or an executable
 generation pin. Initial structured-output contracts are optional;
 follow-up activations do not inherit their schema. Headers carry the selected

@@ -81,7 +81,7 @@ impl DelegationPolicy {
     /// Unknown configured names are rejected before any child admission.
     pub fn freeze(
         role: Option<&DelegationRole>,
-        current: BTreeSet<String>,
+        mut current: BTreeSet<String>,
         parent: Option<&Self>,
     ) -> Result<Self> {
         validate_names(&current)?;
@@ -99,24 +99,22 @@ impl DelegationPolicy {
                 ));
             }
         }
-        let tools = current
-            .into_iter()
-            .filter(|name| {
+        current.remove("ask_user");
+        if parent.is_some() || role.is_some() {
+            current.retain(|name| {
                 parent.is_none_or(|policy| policy.tools.contains(name))
                     && role.is_none_or(|role| {
                         role.allow.as_ref().is_none_or(|allow| allow.contains(name))
                             && !role.deny.contains(name)
                     })
-            })
-            .collect();
-        let value = Self {
+            });
+        }
+        Ok(Self {
             role: role.map(|role| role.name.clone()),
             persona: role.and_then(|role| role.persona.clone()),
             role_sha256: role_digest(role)?,
-            tools,
-        };
-        value.validate()?;
-        Ok(value)
+            tools: current,
+        })
     }
     /// Checks durable shape and aggregate limits.
     pub fn validate(&self) -> Result<()> {
@@ -137,6 +135,9 @@ impl DelegationPolicy {
         }
         if self.role.is_none() && self.persona.is_some() {
             return Err(invalid("persona requires a selected role"));
+        }
+        if self.tools.contains("ask_user") {
+            return Err(invalid("only a root Agent may ask the user"));
         }
         validate_names(&self.tools)
     }
@@ -172,10 +173,9 @@ fn role_digest(role: Option<&DelegationRole>) -> Result<String> {
         .map_err(|e| SessionError::Encoding(e.to_string()))
 }
 fn validate_persona(persona: Option<&str>) -> Result<()> {
-    if persona.is_some_and(|text| {
-        text.len() > MAXIMUM_DELEGATION_PERSONA_BYTES
-            || text.contains('\0')
-    }) {
+    if persona
+        .is_some_and(|text| text.len() > MAXIMUM_DELEGATION_PERSONA_BYTES || text.contains('\0'))
+    {
         return Err(invalid("invalid delegation persona"));
     }
     Ok(())
@@ -201,6 +201,24 @@ mod tests {
     fn names(values: &[&str]) -> BTreeSet<String> {
         values.iter().map(|name| (*name).into()).collect()
     }
+    #[test]
+    fn root_questions_never_enter_a_child_catalog_or_reopen_through_a_role() {
+        let tools = names(&["ask_user", "read"]);
+        let role = DelegationRole {
+            name: "inspector".into(),
+            persona: None,
+            allow: Some(tools.clone()),
+            deny: BTreeSet::new(),
+        };
+        for selection in [None, Some(&role)] {
+            let child = DelegationPolicy::freeze(selection, tools.clone(), None).unwrap();
+            assert_eq!(child.tools(), &names(&["read"]));
+            let mut stored = serde_json::to_value(child).unwrap();
+            stored["tools"] = serde_json::json!(["ask_user", "read"]);
+            assert!(serde_json::from_value::<DelegationPolicy>(stored).is_err());
+        }
+    }
+
     #[test]
     fn ancestor_intersection_and_exact_retry_preserve_frozen_meaning() {
         let role = DelegationRole {

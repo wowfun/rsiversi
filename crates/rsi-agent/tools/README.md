@@ -43,8 +43,8 @@ constructs a [bounded request](../../rsi-user-questions/protocol/README.md)
 before parking through the Kernel's human-wait seam
 and invokes the Host-generation User Questions contract until answer or
 cancellation. It requires exclusive-final scheduling, so no Tool siblings
-remain active when its executor and tree admission are released. Child Agents
-receive a model-visible error and must communicate their question to the root.
+remain active when its executor and tree admission are released. The [delegation policy](../session-protocol/README.md)
+omits this Tool for children. They send questions to their parent.
 Malformed question arguments are invalid input; broker capacity and identity
 conflicts are execution failures. A delivered live answer does not authorize
 Tool-result publication before the Kernel confirms durable wait resumption.
