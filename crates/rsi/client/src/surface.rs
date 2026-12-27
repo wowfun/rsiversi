@@ -4,7 +4,6 @@ use crate::{
     observation::{Retry, delivered_cursor},
 };
 use futures_util::{StreamExt, future::BoxFuture};
-use rsi_agent_turn_protocol::SessionObservation;
 use rsi_session_protocol::{SessionError, SurfaceSource, SurfaceUpdate, SurfaceView};
 use std::sync::Arc;
 
@@ -14,14 +13,9 @@ fn sink_kind(source: SurfaceSource) -> Option<ObservationKind> {
         SurfaceSource::Model => Some(ObservationKind::Models),
         SurfaceSource::Interactions => Some(ObservationKind::Interactions),
         SurfaceSource::Projections => Some(ObservationKind::Projections),
-        SurfaceSource::Goal => None,
+        SurfaceSource::Goal | SurfaceSource::AgentTerminals => None,
         SurfaceSource::BackgroundJobs => Some(ObservationKind::BackgroundJobs),
     }
-}
-
-fn workflow_update(record: &SessionObservation) -> bool {
-    matches!(record, SessionObservation::Control { record, .. }
-        if matches!(record.body(), rsi_agent_session_protocol::AgentControlRecordBody::ProgramRun { .. }))
 }
 
 impl SessionController {
@@ -129,7 +123,7 @@ impl SessionController {
                             return Err((kind, error.into()));
                         }
                         self.spawn_feed(view.one(source), Some((kind, error.into())));
-                    } else {
+                    } else if source == SurfaceSource::Goal {
                         self.goal_failure(error);
                     }
                     let Some(remaining) = remaining else {
@@ -140,16 +134,11 @@ impl SessionController {
                 }
                 SurfaceUpdate::History(record) => {
                     let cursor = delivered_cursor(view.cursor(), &record);
-                    let workflow = workflow_update(&record);
                     self.sink
                         .observation(record)
                         .await
                         .map_err(|error| (ObservationKind::Facts, error))?;
                     *view = view.resume(cursor);
-                    if workflow {
-                        self.workflow_changed
-                            .send_modify(|rev| *rev = rev.wrapping_add(1));
-                    }
                     Ok(())
                 }
                 SurfaceUpdate::Model(model) => self
@@ -170,6 +159,7 @@ impl SessionController {
                     self.projections.send_replace(Some(snapshot));
                     Ok(())
                 }
+                SurfaceUpdate::AgentTerminals(_) => Ok(()),
                 SurfaceUpdate::BackgroundJobs(rows) => self
                     .sink
                     .background_jobs(rows)

@@ -101,12 +101,7 @@ facets; observation delivery invalidates only this binding's target through a
 private weak registration lease, attached after target activation. Before that
 activation no presentation exists; an early notice needs no retained replay.
 Session details shows the fixed Session ID. Its export attaches the controller
-without opening live feeds. The Workflows export also defers controller feeds.
-After the controller attaches under the actual caller it subscribes to the
-Kernel's coalesced change hints for that Session before reading the first view.
-Each change rereads canonical Workflow data. Neither a live Goal baseline nor
-an initial projection can invalidate its displayed input ticket. Other exports
-use the ordinary controller feeds.
+without opening live feeds. Other exports use the ordinary controller feeds.
 The controller publishes the latest projection once its sink accepts it. This
 publication alone invalidates projection readers, so they see the new value.
 The export sink does not invalidate readers before the cache update. Presentations never retain
@@ -139,38 +134,5 @@ for the controller's exact Header, retains finite read activity, and never infer
 Local authority from the absence of a caller. The capability is not serialized or
 exported to browser code. Each source request rechecks the same origin's Use grant.
 
-Only a Host owner sees actions to cancel an automatic round or a running Workflow.
+Only a Host owner sees actions to cancel an automatic round.
 Pausing a Goal lets the admitted round finish.
-
-Workflows is a shared Session surface for Web, native Desktop and TUI (`/workflows`).
-The local controller watches ProgramRun invalidations on the existing Session observer
-and rereads Kernel snapshots; there is no client lifecycle reducer. Latest history
-captures a new server watermark in its history request; older pages retain their
-seed. A list entry shows the state, any named phase and child settlement when
-there are children. Each Open action identifies its row within the page and
-carries the exact run ID. Detail exposes that ID. Control positions stay in
-typed navigation and cancellation data.
-One bounded pane selection retains only the current list cursor, setup view,
-detail request or admitted child identity.
-Each render captures that selection once before I/O. Child actions carry the
-displayed canonical revision, so navigation needs only its selected child page
-and rejects a stale snapshot instead of silently recapturing a newer revision.
-The setup action and empty history show coarse Host readiness separately
-from captured Session tools and plan state. Opening a populated page, inspecting
-a run or displaying a lifecycle update to either requests only its own data.
-Run detail includes finite child receipts, frozen script/result pages and user
-cancel. Refresh reads an unpinned first page once. Refreshing a pinned fragment
-first obtains the latest revision for the selected run.
-A fragment request omits child rows and keeps navigation back to the children
-at the displayed revision.
-Orphaned runs require startup recovery. The cancellation receipt confirms acceptance;
-the current run snapshot alone labels cleanup as pending until its canonical
-terminal outcome. Child navigation reuses the Session
-tree's existing read-only history inspector and does not open an interactive branch.
-Detached run_workflow cards describe the returned invocation and offer Open workflow;
-they never label that returned Tool result as completion of the background run.
-
-Refresh current view rereads readiness and the selected page without navigation or
-execution. Detail refresh recaptures the current canonical revision; history refresh
-keeps its fixed-watermark cursor. Host readiness is observed on reads, independently
-of the Session Program and projection invalidations.

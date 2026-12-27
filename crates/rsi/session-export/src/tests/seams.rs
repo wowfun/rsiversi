@@ -210,8 +210,8 @@ async fn unpublished_fork_exports_its_captured_prefix_without_creating_the_child
                 parent_header_fingerprint: parent.fingerprint().to_owned(),
                 point,
                 resolved_after_seq: boundary.resolved_after_seq,
-                resolved_terminal_seq: boundary.resolved_terminal_seq,
-                resolved_terminal_control_seq: boundary.resolved_terminal_control_seq,
+                resolved_fact_seq: boundary.resolved_fact_seq,
+                resolved_control_seq: boundary.resolved_control_seq,
                 requested_turns: ForkTurnSelection::All,
                 effective_turns: boundary.effective_turns,
             },
@@ -279,8 +279,8 @@ async fn producer_rejects_each_changed_inherited_binding_before_emitting_start()
                     turn_id: invoking.clone(),
                 },
                 resolved_after_seq: boundary.resolved_after_seq,
-                resolved_terminal_seq: boundary.resolved_terminal_seq,
-                resolved_terminal_control_seq: boundary.resolved_terminal_control_seq,
+                resolved_fact_seq: boundary.resolved_fact_seq,
+                resolved_control_seq: boundary.resolved_control_seq,
                 requested_turns: ForkTurnSelection::All,
                 effective_turns: boundary.effective_turns,
             }
@@ -295,8 +295,8 @@ async fn producer_rejects_each_changed_inherited_binding_before_emitting_start()
         match field {
             0 => history.parent_header_fingerprint = "b".repeat(64),
             1 => history.resolved_after_seq += 1,
-            2 => history.resolved_terminal_seq += 1,
-            3 => history.resolved_terminal_control_seq += 1,
+            2 => history.resolved_fact_seq += 1,
+            3 => history.resolved_control_seq += 1,
             _ => history.effective_turns += 1,
         }
         let child = parent
@@ -396,48 +396,6 @@ impl SessionStore for PausedStore {
         coordinates: Option<&rsi_agent_session_protocol::ExecutionCoordinates>,
     ) -> rsi_agent_store_protocol::Result<rsi_agent_store_protocol::StoreOrderSeed> {
         self.inner.session_order_seed(locations, coordinates).await
-    }
-
-    async fn list_program_notices(
-        &self,
-        after: Option<&rsi_agent_store_protocol::StoreProgramNotice>,
-        limit: usize,
-    ) -> rsi_agent_store_protocol::Result<rsi_agent_store_protocol::StoreProgramNoticePage> {
-        self.inner.list_program_notices(after, limit).await
-    }
-
-    async fn read_program_records(
-        &self,
-        session: &SessionId,
-        run: &rsi_agent_session_protocol::ProgramRunId,
-    ) -> rsi_agent_store_protocol::Result<Option<rsi_agent_store_protocol::StoreProgramRecords>>
-    {
-        self.inner.read_program_records(session, run).await
-    }
-    async fn program_run_for_creator(
-        &self,
-        session: &SessionId,
-        turn: &TurnId,
-    ) -> rsi_agent_store_protocol::Result<Option<rsi_agent_session_protocol::ProgramRunId>> {
-        self.inner.program_run_for_creator(session, turn).await
-    }
-    async fn read_program_records_after(
-        &self,
-        session: &SessionId,
-        run: &rsi_agent_session_protocol::ProgramRunId,
-        after: u64,
-    ) -> rsi_agent_store_protocol::Result<Option<rsi_agent_store_protocol::StoreProgramRecords>>
-    {
-        self.inner
-            .read_program_records_after(session, run, after)
-            .await
-    }
-    async fn list_active_program_runs(
-        &self,
-        after: Option<&rsi_agent_store_protocol::StoreProgramCursor>,
-        limit: usize,
-    ) -> rsi_agent_store_protocol::Result<rsi_agent_store_protocol::StoreProgramPage> {
-        self.inner.list_active_program_runs(after, limit).await
     }
 
     async fn prepare_session(&self, session_id: &SessionId) -> StoreResult<SessionValidationLease> {

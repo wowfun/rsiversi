@@ -43,7 +43,7 @@ impl<'a> Interval<'a> {
         Self {
             header: &row.parent,
             after: origin.resolved_after_seq,
-            through: origin.resolved_terminal_seq,
+            through: origin.resolved_fact_seq,
         }
     }
 }

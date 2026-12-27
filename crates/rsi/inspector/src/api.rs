@@ -73,19 +73,11 @@ impl InspectorApi {
                 Ok::<_, ApiError>(Ok::<_, Never>(json!({ "total": values.len(), "next_offset": (next < values.len()).then_some(next), "factories": rows })))
             }
         }))?;
-        let native = source.clone();
         let native_registration = registrar.register(
             operation("native"),
             json_handler(move |_, _: Empty| {
-                let source = native.clone();
-                async move { Ok::<_, ApiError>(Ok::<_, Never>(source.native()?)) }
-            }),
-        )?;
-        let workflow_registration = registrar.register(
-            operation("workflows"),
-            json_handler(move |_, _: Empty| {
                 let source = source.clone();
-                async move { Ok::<_, ApiError>(Ok::<_, Never>(source.workflows().await?)) }
+                async move { Ok::<_, ApiError>(Ok::<_, Never>(source.native()?)) }
             }),
         )?;
         Ok(Self(vec![
@@ -93,7 +85,6 @@ impl InspectorApi {
             profile_registration,
             factories_registration,
             native_registration,
-            workflow_registration,
         ]))
     }
     /// Withdraws discovery/invocation and drains already admitted reads.
@@ -133,19 +124,6 @@ impl InspectorClient {
     pub async fn factories(&self, request: &PageRequest) -> Result<Value> {
         request.validate()?;
         self.call("factories", request).await
-    }
-    /// Reads bounded Local restart impact, including orphaned runs.
-    pub async fn workflows(&self) -> Result<crate::WorkflowImpact> {
-        let value = self.call("workflows", &Empty {}).await?;
-        let impact: crate::WorkflowImpact = serde_json::from_value(value)
-            .map_err(|_| ApiError::Invalid("invalid workflow impact".into()))?;
-        // A truncated impact must have filled the bounded source page.
-        if impact.unfinished > crate::MAXIMUM_WORKFLOW_IMPACT_RUNS
-            || (impact.truncated && impact.unfinished != crate::MAXIMUM_WORKFLOW_IMPACT_RUNS)
-        {
-            return Err(ApiError::Invalid("invalid workflow impact count".into()));
-        }
-        Ok(impact)
     }
     /// Reads native selection, resources and retained failure state.
     pub async fn native(&self) -> Result<Value> {

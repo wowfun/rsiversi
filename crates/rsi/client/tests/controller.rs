@@ -109,11 +109,6 @@ async fn exact_source_reads_cancel_and_retire_under_shared_bounded_admission() {
 }
 
 #[tokio::test]
-async fn workflow_latest_captures_seed_without_inspection_round_trip() {
-    support::latest_workflows_need_no_inspection(execution()).await;
-}
-
-#[tokio::test]
 async fn final_inputs_preserve_order_detail_coordinates_and_read_only_missing_claims() {
     use rsi_agent_session_protocol::SessionFact;
     use rsi_conversation::{FactField, InputPart};

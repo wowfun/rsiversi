@@ -40,17 +40,11 @@ struct Target {
 #[async_trait]
 impl PluginFactory for Target {
     fn prepare(&self, config: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let prepared = super::no_config(config)?
+        Ok(super::no_config(config)?
             .requiring_local::<UiContract>()
             .requiring_local::<SessionControllerContract>()
             .requiring_local::<ApiDispatchContract>()
-            .requiring_local::<ConnectionDescriptionContract>();
-        Ok(match self.feed {
-            Feed::Workflow => {
-                prepared.requiring_local::<rsi_agent_turn_protocol::SessionProjectionsContract>()
-            }
-            _ => prepared,
-        })
+            .requiring_local::<ConnectionDescriptionContract>())
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let session = plan
@@ -355,7 +349,6 @@ impl UiTargetBinder for Binding {
             .map_err(|_| ApiError::Capacity)?;
         let feed = match (bundle, surface) {
             (super::BUNDLE, super::SESSION) => Feed::Fixed,
-            (super::BUNDLE, super::WORKFLOW) => Feed::Workflow,
             _ => Feed::Controller,
         };
         let binder = self.0.clone();

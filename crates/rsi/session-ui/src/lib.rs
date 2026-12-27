@@ -11,11 +11,10 @@ mod references;
 mod retrieval;
 mod tasks;
 mod tool_contract;
-mod workflow;
 pub use binding::SessionUiBinderFactory;
 
 use async_trait::async_trait;
-use futures_util::{StreamExt as _, future::BoxFuture};
+use futures_util::future::BoxFuture;
 use rsi_client::{SessionController, SessionControllerContract};
 use rsi_conversation::{FieldWindow, SourceRef};
 use rsi_meta::{
@@ -87,12 +86,10 @@ impl PluginFactory for SessionUiTargetFactory {
 }
 const BUNDLE: &str = "rsi.session.inspection";
 const SESSION: &str = "session";
-const WORKFLOW: &str = "workflow";
 
 #[derive(Clone, Copy, Debug)]
 enum Feed {
     Fixed,
-    Workflow,
     Controller,
 }
 
@@ -112,33 +109,14 @@ fn watch_target(
     let exec = plan.context().runtime().execution().clone();
     let task = match feed {
         Feed::Fixed => return Ok(Box::pin(async { Ok(()) })),
-        Feed::Workflow => {
-            // Subscribe after caller-scoped attach, before the first canonical read.
-            let mut changes = plan
-                .local::<rsi_agent_turn_protocol::SessionProjectionsContract>()?
-                .watch_projection_changes(controller.session_id())
-                .map_err(meta)?;
-            exec.spawn(async move {
-                loop {
-                    tokio::select! {
-                        () = stopping.cancelled() => break,
-                        item = changes.next() => {
-                            if item.is_none() || !invalidate() { break; }
-                        }
-                    }
-                }
-            })
-        }
         Feed::Controller => {
             let mut projections = controller.projection_changes();
-            let mut workflow = controller.workflow_changes();
             let mut goal = controller.goal_changes();
             let mut control = controller.goal_control_changes();
             exec.spawn(async move {
                 loop {
                     tokio::select! {
                         () = stopping.cancelled() => break,
-                        result = workflow.changed() => { if result.is_err() { break; } },
                         result = projections.changed() => { if result.is_err() { break; } },
                         result = goal.changed() => { if result.is_err() { break; } },
                         result = control.changed() => { if result.is_err() { break; } },
@@ -176,12 +154,6 @@ impl PluginFactory for SessionUiFactory {
                     name: BUNDLE.into(),
                     surfaces: vec![
                         SurfaceContribution {
-                            name: WORKFLOW.into(),
-                            title: "Workflows".into(),
-                            target: TargetKind::Surface,
-                            renderer: Arc::new(workflow::Card),
-                        },
-                        SurfaceContribution {
                             name: SESSION.into(),
                             title: "Session details".into(),
                             target: TargetKind::Surface,
@@ -205,11 +177,6 @@ impl PluginFactory for SessionUiFactory {
                             name: "read".into(),
                             target: TargetKind::Surface,
                             handler: rsi_session_tree_ui::history_action(),
-                        },
-                        ActionContribution {
-                            name: WORKFLOW.into(),
-                            target: TargetKind::Surface,
-                            handler: Arc::new(workflow::Action),
                         },
                         ActionContribution {
                             name: "retrieval".into(),
@@ -313,9 +280,6 @@ impl BlockRenderer for ToolCard {
         _: &Context,
         block: &BlockInput<'_>,
     ) -> Result<Option<Arc<dyn SurfaceRenderer>>> {
-        if let Some(run) = block.tool.and_then(|tool| tool.workflow_run.as_ref()) {
-            return Ok(Some(Arc::new(workflow::Link(run.clone()))));
-        }
         let Some(tool) = block
             .tool
             .filter(|tool| tool.name.as_deref() == Some("apply_patch"))
@@ -375,9 +339,6 @@ impl BlockRenderer for ToolCard {
             if let Some(source) = source {
                 elements.push(source_button(label, source, 0));
             }
-        }
-        if let Some(run) = &tool.workflow_run {
-            elements.push(workflow::run_button(run.clone()));
         }
         output::buttons(target, tool, &mut elements);
         if let (Some(intent), Some(result)) = (tool.arguments, tool.result) {

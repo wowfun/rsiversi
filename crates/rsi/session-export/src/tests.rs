@@ -677,8 +677,8 @@ async fn inherits_frozen_ancestor_intervals_only_for_full_selections() {
                 turn_id: TurnId::new("spawn").unwrap(),
             },
             resolved_after_seq: boundary.resolved_after_seq,
-            resolved_terminal_seq: boundary.resolved_terminal_seq,
-            resolved_terminal_control_seq: boundary.resolved_terminal_control_seq,
+            resolved_fact_seq: boundary.resolved_fact_seq,
+            resolved_control_seq: boundary.resolved_control_seq,
             requested_turns: ForkTurnSelection::All,
             effective_turns: boundary.effective_turns,
         }
@@ -771,8 +771,8 @@ async fn inherits_frozen_ancestor_intervals_only_for_full_selections() {
                 requested_turns: selection,
                 effective_turns: boundary.effective_turns,
                 resolved_after_seq: boundary.resolved_after_seq,
-                resolved_terminal_seq: boundary.resolved_terminal_seq,
-                resolved_terminal_control_seq: boundary.resolved_terminal_control_seq,
+                resolved_fact_seq: boundary.resolved_fact_seq,
+                resolved_control_seq: boundary.resolved_control_seq,
             }
             .into(),
             root_session_id: parent.session_id().clone(),
@@ -882,8 +882,8 @@ async fn inherited_last_request_does_not_replay_before_the_selected_interval() {
                 turn_id: TurnId::new("spawn").unwrap(),
             },
             resolved_after_seq: boundary.resolved_after_seq,
-            resolved_terminal_seq: boundary.resolved_terminal_seq,
-            resolved_terminal_control_seq: boundary.resolved_terminal_control_seq,
+            resolved_fact_seq: boundary.resolved_fact_seq,
+            resolved_control_seq: boundary.resolved_control_seq,
             requested_turns: selection,
             effective_turns: boundary.effective_turns,
         }
@@ -1563,48 +1563,6 @@ async fn tool_context_messages_follow_the_selected_batch_ordinals() {
             ])
         );
     }
-}
-
-#[tokio::test]
-async fn workflow_completion_notice_is_visible_in_transcript_and_markdown() {
-    let source = rsi_agent_session_protocol::InputMessageSource::Program {
-        message_id: rsi_agent_session_protocol::MessageId::new("notice").unwrap(),
-        source: rsi_agent_session_protocol::ProgramCompletionSource {
-            run_id: rsi_agent_session_protocol::ProgramRunId::new("workflow").unwrap(),
-            generation: "a".repeat(64),
-            terminal_control_seq: 7,
-        },
-    };
-    let fact = SessionFact::new(
-        2,
-        1,
-        SessionFactBody::InputMessageClaimed {
-            turn_id: turn(),
-            step_id: rsi_agent_session_protocol::StepId::new("step").unwrap(),
-            source: source.clone(),
-            content: vec![rsi_agent_session_protocol::AgentMessageContent::Text {
-                text: "Workflow completed".into(),
-            }],
-        },
-    )
-    .unwrap();
-    let store = Arc::new(MemoryStore::new());
-    let header = header();
-    append(
-        &store,
-        &header,
-        0,
-        vec![accepted("Wake"), fact.into_body(), prepared(turn(), &[2])],
-    )
-    .await;
-    let text = collect(store, header, options("m", ExportFormat::Json)).await;
-    let document: Value = serde_json::from_str(&text).unwrap();
-    let record = &document["messages"][0];
-    assert_eq!(record["source"], serde_json::to_value(source).unwrap());
-    let markdown = projection::Markdown::default()
-        .record(record.clone())
-        .unwrap();
-    assert!(markdown.contains("Workflow completed") && markdown.contains("workflow"));
 }
 
 #[tokio::test]
