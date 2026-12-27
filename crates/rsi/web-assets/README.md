@@ -210,11 +210,11 @@ installed `PackageLease`'s `workbench` `web_assets` export (or legacy
 archive file—together with explicitly enabled `HostProfile` `web_module`
 package exports (`abi: "rsi-esm-v1"`), admitting all regular
 module files, stylesheets, chunks, and static assets under each export
-directory. Staging bounds visited entries and nesting depth. The staging
-worker opens files relative to their retained directories, rejects symlinks
-and reserves `ByteBudget` capacity from file metadata before reading into
-memory. It shares large directory reads with up to three scoped helpers
-and joins them before publication. Installed packages that are not
+directory. Staging checks the tree's entry count, nesting depth, paths and
+symlink policy before reading payloads. The staging worker opens files
+serially relative to their retained directories and reserves `ByteBudget`
+capacity from file metadata before reading into memory.
+Installed packages that are not
 enabled in the active `HostProfile` are never loaded or leased.
 
 Each admitted file has one SHA-256 of its exact bytes. The receipt, renderer

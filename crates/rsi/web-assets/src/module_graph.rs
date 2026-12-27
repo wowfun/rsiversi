@@ -480,7 +480,6 @@ fn collect_directory_assets(
     shared_pool: &SharedAssetPool,
     workbench_inline_styles: Option<bool>,
 ) -> AssetResult<WorkbenchFiles> {
-    use std::sync::atomic::{AtomicUsize, Ordering};
     let mut entries = Vec::new();
     let mut visited = 0;
     collect_directory_entries(
@@ -492,7 +491,7 @@ fn collect_directory_assets(
         &mut entries,
     )?;
     let mut out = BTreeMap::new();
-    let load = |item: &PendingDirectoryAsset| -> AssetResult<StoredAsset> {
+    for item in entries {
         let file = super::AssetFile::open(
             &item.dir_handle,
             item.rel.rsplit('/').next().expect("file name"),
@@ -503,53 +502,14 @@ fn collect_directory_assets(
         let policy = workbench_inline_styles
             .map(|inline| super::workbench_policy(&item.rel, inline))
             .unwrap_or_default();
-        Ok(StoredAsset {
-            kind: item.kind,
-            file,
-            policy,
-        })
-    };
-    let workers = if entries.len() < 16 {
-        1
-    } else {
-        std::thread::available_parallelism().map_or(1, |n| n.get().min(4))
-    };
-    if workers == 1 {
-        for item in entries {
-            let asset = load(&item)?;
-            out.insert(item.rel, asset);
-        }
-        return Ok(out);
-    }
-    // Let readers claim the next file as they finish. Large maps and small
-    // lazy chunks can differ by several orders of magnitude in one directory.
-    let next = AtomicUsize::new(0);
-    let batch = || {
-        let mut ready = Vec::new();
-        loop {
-            let index = next.fetch_add(1, Ordering::Relaxed);
-            let Some(item) = entries.get(index) else {
-                break;
-            };
-            let asset = load(item).inspect_err(|_| next.store(entries.len(), Ordering::Relaxed))?;
-            ready.push((index, asset));
-        }
-        Ok::<_, AssetError>(ready)
-    };
-    let batches = std::thread::scope(|scope| {
-        let helpers: Vec<_> = (1..workers).map(|_| scope.spawn(batch)).collect();
-        let mut batches = vec![batch()?];
-        for helper in helpers {
-            batches.push(
-                helper
-                    .join()
-                    .map_err(|_| AssetError::Invalid("web asset reader panicked".into()))??,
-            );
-        }
-        Ok::<_, AssetError>(batches)
-    })?;
-    for (index, asset) in batches.into_iter().flatten() {
-        out.insert(std::mem::take(&mut entries[index].rel), asset);
+        out.insert(
+            item.rel,
+            StoredAsset {
+                kind: item.kind,
+                file,
+                policy,
+            },
+        );
     }
     Ok(out)
 }
