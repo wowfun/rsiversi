@@ -687,7 +687,6 @@ export interface WorkbenchModelState {
   reviewHunks: ParsedDiffHunk[];
   terminalCatalog: TerminalCatalogView | null;
   terminalTabs: TerminalTabView[];
-  activeTerminalKey: string | null;
   lastError: string | null;
 }
 
@@ -1903,7 +1902,6 @@ export class WorkbenchController {
     reviewHunks: [],
     terminalCatalog: null,
     terminalTabs: [],
-    activeTerminalKey: null,
     lastError: null,
   });
 
@@ -1951,7 +1949,7 @@ export class WorkbenchController {
   #stopNavigationObserve?: () => void;
   #lastObservedNavRevision: string | null = null;
   #terminals: ActiveTerminalBinding[] = [];
-  #activeTerminalKey: string | null = null;
+  #selectedTerminal?: ActiveTerminalBinding;
   #firstTerminal: Promise<boolean> | null = null;
   #terminalCatalogRead: Promise<TerminalCatalogView | null> | null = null;
   #terminalScreenListeners = new Map<string, () => void>();
@@ -2556,7 +2554,6 @@ export class WorkbenchController {
       activeSummary: undefined,
       terminalCatalog: null,
       terminalTabs: [],
-      activeTerminalKey: null,
       draft,
       lastError: draft.error,
       historyLoaded: false,
@@ -3153,7 +3150,6 @@ export class WorkbenchController {
       liveEntries: [], liveSurfaces: [], approvals: [], questions: [],
       terminalCatalog: sameSession ? s.terminalCatalog : null,
       terminalTabs: sameSession ? s.terminalTabs : [],
-      activeTerminalKey: this.#activeTerminalKey,
     }));
     if (workspace.activeWorkspaceId !== snap.activeWorkspaceId) this.#watchWorkspacePlugins();
 
@@ -4070,7 +4066,7 @@ export class WorkbenchController {
     }
     this.#terminals = [];
     this.#terminalAttachments = Promise.resolve();
-    this.#activeTerminalKey = null;
+    this.#selectedTerminal = undefined;
     this.#terminalCatalogRead = null;
     this.#firstTerminal = null;
   }
@@ -4084,13 +4080,12 @@ export class WorkbenchController {
     }).catch(() => { /* A retired attachment cannot be reused. */ });
   }
 
+  get activeTerminalKey(): string | null {
+    return this.#selectedTerminal?.key ?? null;
+  }
+
   #activeTerminal(key?: string): ActiveTerminalBinding | null {
-    if (key) return this.#terminals.find(tab => tab.key === key) ?? null;
-    if (this.#activeTerminalKey) {
-      const exact = this.#terminals.find(tab => tab.key === this.#activeTerminalKey);
-      if (exact) return exact;
-    }
-    return this.#terminals[0] ?? null;
+    return (key ? this.#terminals.find(tab => tab.key === key) : this.#selectedTerminal) ?? null;
   }
 
   #snapshotTerminalTabs(): TerminalTabView[] {
@@ -4109,14 +4104,11 @@ export class WorkbenchController {
   }
 
   #syncTerminalState(catalog = this.store.getSnapshot().terminalCatalog): void {
-    const active = this.#activeTerminal();
-    this.#activeTerminalKey = active?.key ?? null;
     const tabs = this.#snapshotTerminalTabs();
     this.store.setState(s => ({
       ...s,
       terminalCatalog: catalog,
       terminalTabs: tabs,
-      activeTerminalKey: this.#activeTerminalKey,
     }));
   }
 
@@ -4168,7 +4160,7 @@ export class WorkbenchController {
     const count = tabs.length;
     await this.#attachMissing(target, rows.map(row => ({...row,terminal:{id:row.id}})));
     if (tabs !== this.#terminals || tabs.length === count) return;
-    this.#activeTerminalKey = tabs[tabs.length - 1]!.key;
+    this.#selectedTerminal = tabs.at(-1);
     this.#syncTerminalState();
   }
 
@@ -4189,6 +4181,7 @@ export class WorkbenchController {
           this.#detachTerminal(result.value);
         } else {
           tabs.push(result.value);
+          this.#selectedTerminal ??= result.value;
           this.#observeTerminal(result.value);
         }
       }
@@ -4300,7 +4293,7 @@ export class WorkbenchController {
         return false;
       }
       tabs.push(binding);
-      this.#activeTerminalKey = binding.key;
+      this.#selectedTerminal = binding;
       this.#syncTerminalState();
       this.#observeTerminal(binding);
       return true;
@@ -4311,10 +4304,8 @@ export class WorkbenchController {
   }
 
   selectTerminalTab(key: string): void {
-    const found = this.#terminals.find(tab => tab.key === key);
-    if (!found || this.#activeTerminalKey === key) return;
-    this.#activeTerminalKey = key;
-    this.#syncTerminalState();
+    if (this.#selectedTerminal?.key === key) return;
+    this.#selectedTerminal = this.#activeTerminal(key) ?? this.#selectedTerminal;
   }
 
   async renameTerminalTab(key: string, title: string): Promise<boolean> {
@@ -4660,9 +4651,7 @@ export class WorkbenchController {
     if (index < 0) return;
     this.#terminals.splice(index, 1);
     tab.stopObserving?.();
-    if (this.#activeTerminalKey === key) {
-      this.#activeTerminalKey = (this.#terminals[index] ?? this.#terminals[index - 1])?.key ?? null;
-    }
+    if (this.#selectedTerminal === tab) this.#selectedTerminal = this.#terminals[index] ?? this.#terminals[index - 1];
     this.#syncTerminalState();
   }
 

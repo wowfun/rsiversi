@@ -4720,7 +4720,7 @@ export function mountWorkbenchApp(
     });
     if (!opened || workbenchDisposed) return;
     if (shell) selectedShell = shell;
-    const key = controller.store.getSnapshot().activeTerminalKey;
+    const key = controller.activeTerminalKey;
     if (key) dock.selectRightTab({kind:"terminal",id:key},{replaceGuide:true});
   }
   async function terminalShells() {
@@ -6001,11 +6001,10 @@ export function mountWorkbenchApp(
     } else if (reviewChanged && reviewHost?.content && !reviewHost.custom && dockTabs) {
       renderReviewPane(reviewHost.content,dockTabs.closeBtn,next);
     }
-    if (next.terminalCatalog !== prevModel.terminalCatalog || next.terminalTabs !== prevModel.terminalTabs ||
-        next.activeTerminalKey !== prevModel.activeTerminalKey) {
+    if (next.terminalCatalog !== prevModel.terminalCatalog || next.terminalTabs !== prevModel.terminalTabs) {
       if (!sessionChanged && (next.terminalTabs.length !== prevModel.terminalTabs.length ||
           next.terminalCatalog !== prevModel.terminalCatalog)) {
-        const opened = next.terminalTabs.find(tab => tab.key === next.activeTerminalKey && tab.agentControlled &&
+        const opened = next.terminalTabs.find(tab => tab.key === controller.activeTerminalKey && tab.agentControlled &&
           !prevModel.terminalTabs.some(other => other.key === tab.key));
         dock.syncTerminalTabs(next.terminalTabs.map(tab => tab.key),opened?.key);
       }

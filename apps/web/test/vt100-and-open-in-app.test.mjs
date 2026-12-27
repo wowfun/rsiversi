@@ -393,7 +393,10 @@ test("Terminal IME shows only active preedit and commits once to its original sc
 test("Terminal focus traversal sends no bytes and active input keeps completion and interrupt", () => {
   const doc = createMockDocument();
   const writes = [];
-  const viewport = createTerminalViewport({ doc, ...terminalLabels, onInput: data => writes.push(...data) });
+  let searches = 0;
+  const viewport = createTerminalViewport({
+    doc, ...terminalLabels, onInput: data => writes.push(...data), onFind: () => searches++,
+  });
   const screen = new Vt100Screen(80, 24);
   const root = viewport.element.find(el => el.className === "rsi-terminal-view");
   const key = (key, flags = {}) => {
@@ -408,6 +411,12 @@ test("Terminal focus traversal sends no bytes and active input keeps completion 
   assert.equal(input.getAttribute("aria-description"), terminalLabels.inputHint);
   assert.deepEqual([root.tabIndex, input.tabIndex], [-1, 0]);
   assert.equal(key("x", {defaultPrevented:true}), false);
+  assert.equal(key("f", {ctrlKey:true, isComposing:true}), false);
+  assert.equal(key("PageUp", {shiftKey:true, keyCode:229}), false);
+  assert.equal(key("f", {ctrlKey:true, altKey:true}), false);
+  assert.equal(searches, 0);
+  assert.equal(key("f", {ctrlKey:true}), true);
+  assert.equal(searches, 1);
   assert.equal(key("C", {ctrlKey:true, shiftKey:true}), false);
   assert.equal(key("V", {ctrlKey:true, shiftKey:true}), false);
   assert.equal(key("v", {ctrlKey:true}), false);
@@ -612,9 +621,9 @@ test("a close needs the Host receipt, and a late receipt cannot retire a new att
   });
   await controller.selectSession("one");
   await controller.openTerminal();
-  const key = controller.store.getSnapshot().activeTerminalKey;
+  const key = controller.activeTerminalKey;
   await controller.closeTerminalTab(key);
-  assert.equal(controller.store.getSnapshot().activeTerminalKey, key);
+  assert.equal(controller.activeTerminalKey, key);
   assert.match(controller.store.getSnapshot().lastError, /Host unavailable/);
   await controller.closeTerminalTab(key);
   assert.deepEqual([...streams], ["view-first"]);
@@ -624,12 +633,12 @@ test("a close needs the Host receipt, and a late receipt cannot retire a new att
   await controller.openTerminal();
   delayed.resolve({target:"one", body:{type:"done"}});
   await pending;
-  assert.equal(controller.store.getSnapshot().activeTerminalKey, key);
+  assert.equal(controller.activeTerminalKey, key);
   assert.deepEqual([...streams], ["view-first"]);
   await controller.closeTerminalTab(key);
   assert.deepEqual(keys, Array(4).fill(key));
   assert.equal(streams.size, 0);
-  assert.equal(controller.store.getSnapshot().activeTerminalKey, null);
+  assert.equal(controller.activeTerminalKey, null);
   controller.dispose();
 });
 
@@ -691,7 +700,7 @@ test("switching Session while attaching drops the late follower without closing 
   assert.equal(await opening, false);
   assert.deepEqual(calls, ["catalog","attach","detach"]);
   assert.equal(streams.size, 0);
-  assert.equal(controller.store.getSnapshot().activeTerminalKey, null);
+  assert.equal(controller.activeTerminalKey, null);
   controller.dispose();
 });
 
@@ -826,9 +835,19 @@ test("WorkbenchController terminal handles multi-tab create/rename/close, partia
   assert.equal(await controller.openTerminal(80, 24, { shell: "zsh", title: "Logs", createNew: true }), true);
   let snap = controller.store.getSnapshot();
   assert.equal(snap.terminalTabs.length, 2);
-  const tab2Key = snap.activeTerminalKey;
+  const tab2Key = controller.activeTerminalKey;
   assert.equal(snap.terminalTabs[1].shell, "zsh");
   assert.equal(snap.terminalTabs[1].title, "Logs");
+
+  const focused = controller.store.version;
+  for (const tab of snap.terminalTabs) {
+    controller.selectTerminalTab(tab.key);
+    assert.equal(controller.activeTerminalKey, tab.key);
+    assert.equal(controller.getActiveTerminalScreen(), controller.getActiveTerminalScreen(tab.key));
+  }
+  controller.selectTerminalTab("missing");
+  assert.equal(controller.activeTerminalKey, tab2Key);
+  assert.equal(controller.store.version, focused, "changing only the keyboard target keeps the workbench snapshot");
 
   assert.equal(await controller.renameTerminalTab(tab2Key, "  Server Logs  "), true);
   assert.equal(controller.store.getSnapshot().terminalTabs[1].title, "Server Logs");
@@ -977,9 +996,10 @@ test("WorkbenchController terminal handles multi-tab create/rename/close, partia
 
   await controller.closeTerminalTab(tab2Key);
   assert.equal(controller.store.getSnapshot().terminalTabs.length, 1);
-  await controller.closeTerminalTab(controller.store.getSnapshot().activeTerminalKey);
+  assert.equal(controller.activeTerminalKey, snap.terminalTabs[0].key);
+  await controller.closeTerminalTab(controller.activeTerminalKey);
   assert.equal(controller.store.getSnapshot().terminalTabs.length, 0);
-  assert.equal(controller.store.getSnapshot().activeTerminalKey, null);
+  assert.equal(controller.activeTerminalKey, null);
   const closed = calls.length;
   assert.equal(await controller.sendTerminalBytes(bytes), false);
   assert.equal(calls.length, closed);
@@ -1343,7 +1363,7 @@ test("WorkbenchController terminal skips redundant resize RPCs and serializes co
   assert.deepEqual(ops.slice(-3).map(op=>op.size?.columns ?? op.text), [90,"stty size\r",94]);
   await controller.resizeTerminal(102,38);
   assert.equal(controller.getActiveTerminalScreen().cols,94);
-  await controller.closeTerminalTab(controller.store.getSnapshot().activeTerminalKey);
+  await controller.closeTerminalTab(controller.activeTerminalKey);
 });
 
 test("terminal appearance overrides repaint existing indexed cells and reset to the current defaults", async () => {

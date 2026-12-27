@@ -1120,7 +1120,7 @@ test("WorkbenchController parses rsi_pty_protocol Reply::Attached / Reply::Outpu
     stream_epoch:2, reset:false, cursor:17, next_cursor:20}};
   subscription.handlers.onItem(later, new TextEncoder().encode("界"));
   assert.equal(controller.getActiveTerminalScreen().readVisibleText(), "isolated-pty-ok\n界");
-  await controller.closeTerminalTab(controller.store.getSnapshot().activeTerminalKey);
+  await controller.closeTerminalTab(controller.activeTerminalKey);
   fakeMux.call = async () => {
     throw new MuxCallError("domain", "Domain operation failed: terminal", {
       code: "terminal", error: {type:"unavailable", message:"terminal shell is unavailable on its target"},

@@ -591,6 +591,9 @@ and feeds the attachment directly to the [VT100 screen](renderers.md).
 A terminal updates only its own title and palette from the optional
 appearance snapshot. An explicit rename takes precedence over a shell title.
 A metadata-only event consumes no terminal byte cursor.
+The controller keeps the keyboard target as a reference to an attached
+shell. Switching focus between panes does not publish a workbench update.
+A keyed operation still addresses its own attachment.
 Only the attachment holding the matching controller epoch answers live
 cursor position queries. It uses the shell's own serialized input path,
 including when another tab is selected. A page waits for its batched

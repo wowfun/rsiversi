@@ -1768,7 +1768,10 @@ cells to the viewport on selection, takeover, font or container resize.
 The character probe and painted rows use the same line box. A read-only
 or settled tab preserves its Host grid and scrolls when space runs out.
 Each shell has its own Dockkit tab, including on compact screens. Two shells
-can remain visible in a split or floating pane. When a shell reports only
+can remain visible in a split or floating pane. Focusing a shell chooses
+the default input target. Both visible tabs remain selected within their
+own strips, with stable status labels and named tab panels.
+When a shell reports only
 its executable path, use the short shell name and tab number. A custom
 OSC title replaces that default. An explicit rename takes precedence.
 The title shows Agent control
@@ -1798,8 +1801,11 @@ resize. Replacing or clipping either half of a wide character removes its
 whole glyph. Find, copy and the viewport use the same resulting text.
 Drag to select text, copy with the system shortcut, follow HTTP(S) links or
 use Find (primary modifier + F) to search the screen and retained scrollback.
-Escape closes Find and returns focus to the viewport. Reconnect follows the
-existing terminal after output is interrupted. When the Host declines an
+While composing text, the input method owns the keys, including Find and
+scrollback shortcuts. Printable Ctrl+Alt combinations remain available to
+international keyboard layouts. Escape closes Find and returns focus to
+the viewport. Reconnect follows the existing terminal after output is
+interrupted. When the Host declines an
 operation, the pane reports its typed reason. Show read-only and exit status
 in the pane. A running writer keeps connection details behind the shield.
 The named Terminal region participates in ordinary Tab traversal. Clicking

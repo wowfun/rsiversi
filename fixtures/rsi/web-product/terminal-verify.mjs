@@ -254,6 +254,28 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     const otherOutput = page.locator('[data-terminal-pane="' + second + '"] [data-testid=terminal-output]');
     await firstOutput.waitFor();
     await otherOutput.waitFor();
+    const focus = await page.evaluate(() => {
+      const updates = new MutationObserver(() => {});
+      const labels = document.querySelectorAll(".rsi-terminal-status[aria-label]");
+      for (const button of labels) {
+        updates.observe(button, {attributeFilter:["aria-label"]});
+      }
+      const targets = [];
+      for (const tab of document.querySelectorAll('[data-terminal-tab][aria-selected=true]')) {
+        const panel = document.getElementById(tab.getAttribute("aria-controls"));
+        const input = panel.querySelector(".rsi-term-ime");
+        input.focus();
+        if (document.activeElement === input && panel.getAttribute("role") === "tabpanel" &&
+            panel.getAttribute("aria-labelledby") === tab.id) {
+          targets.push(panel.dataset.terminalPane);
+        }
+      }
+      const rewrites = updates.takeRecords().length;
+      updates.disconnect();
+      return {targets, labels: labels.length, rewrites};
+    });
+    terminal.splitFocus = {panels:focus.targets.length, labels:focus.labels, rewrites:focus.rewrites};
+    assert.deepEqual(focus, {targets:[second, identity], labels:2, rewrites:0});
     await otherOutput.pressSequentially(windows ? "echo 'other-shell'" : "echo other-shell");
     await otherOutput.press("Enter");
     await waitUntil(async () => (await otherOutput.textContent()).includes("other-shell"), "second shell receives input");

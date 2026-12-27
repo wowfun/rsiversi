@@ -1415,8 +1415,7 @@ function appendRun(doc: Document, parent: Node, text: string): void {
 
 const sharedEncoder = new TextEncoder();
 
-export function encodeTerminalKeyEvent(ev: KeyboardEvent, applicationCursor = false): Uint8Array | null {
-  if (ev.isComposing || ev.keyCode === 229) return null;
+function encodeTerminalKeyEvent(ev: KeyboardEvent, applicationCursor = false): Uint8Array | null {
   const key = ev.key;
   if ((ev.metaKey || (ev.ctrlKey && ev.shiftKey)) &&
       (key === "c" || key === "C" || key === "v" || key === "V")) return null;
@@ -1551,8 +1550,9 @@ export function createTerminalViewport(options: TerminalViewportOptions): Termin
   };
 
   const onKeyDown = (ev: KeyboardEvent) => {
-    if (ev.defaultPrevented || (ev.target as Element | null)?.closest?.("a")) return;
-    if (ev.ctrlKey || ev.metaKey) {
+    if (ev.defaultPrevented || ev.isComposing || ev.keyCode === 229 ||
+        (ev.target as Element | null)?.closest?.("a")) return;
+    if ((ev.ctrlKey || ev.metaKey) && !ev.altKey) {
       const key = ev.key.toLowerCase();
       if (key === "f" && options.onFind) {
         ev.preventDefault();
