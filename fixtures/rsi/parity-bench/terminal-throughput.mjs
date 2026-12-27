@@ -324,7 +324,7 @@ async function runNative(page) {
     if (captureScreenshots) await page.screenshot({ path: join(report, 'terminal.png') });
     if (ceremonyOnly) {
       await page.locator('button[data-action="close-terminal"]').click();
-      await page.locator('button[data-action="open-terminal"]').waitFor({ state: 'visible' });
+      await page.locator('[data-terminal-tab]').waitFor({ state: 'detached' });
       result.lifecycle_totals = { terminal: collector.totals([await collector.sample(page, service)]) };
     }
     return result;
