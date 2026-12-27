@@ -73,7 +73,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
             terminal.inputBytes += data.length - header;
           }
         }
-        if (path?.endsWith('/session/terminal-output/5/stream')) {
+        if (path?.endsWith('/session/terminal-output/6/stream')) {
           outputId = muxId;
           terminal.subscriptions++;
         }

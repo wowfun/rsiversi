@@ -12,8 +12,11 @@ const ATTR_UNDERLINE = 0x2000_0000;
 export const ATTR_INVERSE = 0x4000_0000;
 const ATTR_STRIKE = 0x8000_0000;
 
-function indexedColor(n: number): number {
-  if (n < 16) return INDEXED | n;
+function resolve(color: number, palette?: Uint32Array) {
+  if (!(color & INDEXED)) return color;
+  const n = color & 255;
+  if (palette?.[n]) return palette[n];
+  if (n < 16) return color;
   if (n >= 232) return RGB | (8 + 10 * (n - 232)) * 0x010101;
   const cube = n - 16;
   return RGB | cubeChannel(Math.floor(cube / 36)) << 16
@@ -76,7 +79,7 @@ export class AnsiStyle {
         const isFg = p === 38;
         const mode = i + 1 < count ? params[i + 1]! : -1;
         if (mode === 5 && i + 2 < count) {
-          const color = indexedColor(Math.max(0, Math.min(255, params[i + 2]!)));
+          const color = INDEXED | Math.max(0, Math.min(255, params[i + 2]!));
           if (isFg) this.fgFlags = ((this.fgFlags & ~COLOR_MASK) | color) >>> 0;
           else this.bg = color;
           i += 2;
@@ -94,18 +97,26 @@ export class AnsiStyle {
   }
 }
 
-function cellColor(side: "fg" | "bg", color: number): string {
+export function packedRgb(rgb: readonly number[]): number {
+  if (!Array.isArray(rgb) || rgb.length !== 3 || rgb.some(n => !Number.isInteger(n) || n < 0 || n > 255)) {
+    throw new Error("Invalid terminal color");
+  }
+  return RGB | rgb[0]! << 16 | rgb[1]! << 8 | rgb[2]!;
+}
+
+export function cellColor(side: "fg" | "bg" | "cursor", color: number): string {
   if (color === 0) return "";
   if (color & INDEXED) return " rsi-term-" + side + "-" + (color & 15);
   // Each hex digit selects one fixed channel contribution in the stylesheet.
   const hex = color.toString(16);
-  const prefix = side === "fg" ? "tf" : "tb";
+  const prefix = side === "fg" ? "tf" : side === "bg" ? "tb" : "tc";
   return ` rsi-term-${side}-rgb ${prefix}0${hex[1]} ${prefix}1${hex[2]} ${prefix}2${hex[3]}` +
     ` ${prefix}3${hex[4]} ${prefix}4${hex[5]} ${prefix}5${hex[6]}`;
 }
 
-export function classNamesFor(flags: number, bg: number, cursor: boolean): string {
-  const fg = flags & COLOR_MASK;
+export function classNamesFor(flags: number, bg: number, cursor: boolean, palette?: Uint32Array): string {
+  const fg = resolve(flags & COLOR_MASK, palette);
+  bg = resolve(bg, palette);
   let classes = !bg && (fg & INDEXED) ? ` rsi-term-ink-${fg & 15}` : cellColor("fg", fg);
   if (bg) {
     classes += cellColor("bg", bg);

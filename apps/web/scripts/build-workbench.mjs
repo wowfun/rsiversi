@@ -51,8 +51,7 @@ function terminalColors() {
     css += `.rsi-term-bg-${i}{--rsi-term-bg:#${base}}`;
     css += `.rsi-term-ink-${i}{--rsi-term-fg:light-dark(#${light},#${dark})}`;
   }
-  for (const side of ["fg", "bg"]) {
-    const prefix = side === "fg" ? "tf" : "tb";
+  for (const [side, prefix] of [["fg","tf"], ["bg","tb"], ["cursor","tc"]]) {
     const channels = [];
     for (let i = 0; i < 6; i++) {
       const digit = prefix + i;

@@ -535,11 +535,11 @@ test("WorkbenchController terminal handles multi-tab create/rename/close, partia
     onStatusChange: () => () => {},
     close: () => {},
     subscribe: (path, payload, handlers) => {
-      if (path.includes("terminal-output/5/stream")) {
+      if (path.includes("terminal-output/6/stream")) {
         streams.set(payload.input.terminal, { payload, handlers });
       }
       return () => {
-        if (path.includes("terminal-output/5/stream")) {
+        if (path.includes("terminal-output/6/stream")) {
           streams.delete(payload.input.terminal);
         }
       };
@@ -1130,4 +1130,33 @@ test("WorkbenchController terminal skips redundant resize RPCs and serializes co
   await controller.sendTerminalBytes(new Uint8Array(65537).fill(97));
   assert.deepEqual(ops.slice(-2).map(op => [op.sequence,op.text.length]), [[3,65536],[4,1]]);
   await controller.closeTerminalTab(controller.store.getSnapshot().activeTerminalKey);
+});
+
+test("terminal appearance overrides repaint existing indexed cells and reset to the current defaults", async () => {
+  const screen = new Vt100Screen(24,3);
+  screen.writeText("\x1b[31mA\x1b[38;5;200mB\x1b[0mC");
+  const viewport = createTerminalViewport({doc:createMockDocument(), ...terminalLabels});
+  viewport.setScreen(screen,true);
+  await Promise.resolve();
+  const run = text => viewport.element.walkElements().find(el => el.tagName === "SPAN" && el.textContent === text);
+  const original = run("B").className;
+  assert.match(run("A").className,/rsi-term-ink-1/);
+  screen.setAppearance({title:"Docs",palette:{1:[10,20,30],200:[255,0,0]},background:[10,10,10],cursor:[22,23,24]});
+  viewport.schedulePaint();
+  await Promise.resolve();
+  assert.equal(screen.shellTitle,"Docs");
+  assert.match(screen.viewportClass,/rsi-term-bg-rgb/);
+  assert.match(screen.viewportClass,/rsi-term-cursor-rgb/);
+  assert.match(run("A").className,/rsi-term-fg-rgb/);
+  assert.match(run("B").className,/tf0f tf1f/);
+  assert.throws(() => screen.setAppearance({title:"Injected\nTitle"}),/Invalid terminal/);
+  assert.throws(() => screen.setAppearance({cursor:[123,50,256]}),/Invalid terminal/);
+  assert.equal(screen.shellTitle,"Docs");
+  screen.setAppearance({});
+  viewport.schedulePaint();
+  await Promise.resolve();
+  assert.equal(run("B").className,original);
+  assert.equal(screen.viewportClass,"rsi-terminal-view");
+  assert.equal(screen.shellTitle,undefined);
+  viewport.dispose();
 });

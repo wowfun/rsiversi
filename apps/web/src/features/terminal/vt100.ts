@@ -2,7 +2,7 @@
 // Zero third-party dependencies; bounded to 1..=500 cols, 1..=200 rows, <= 1,000 scrollback lines,
 // and constant-space OSC/DCS/APC/PM/SOS discard.
 
-import { AnsiStyle, ATTR_INVERSE, classNamesFor, MAX_CSI_PARAMS } from "../../primitives/ansi.ts";
+import { AnsiStyle, ATTR_INVERSE, cellColor, classNamesFor, packedRgb, MAX_CSI_PARAMS } from "../../primitives/ansi.ts";
 
 export const MIN_COLS = 1;
 export const MAX_COLS = 500;
@@ -111,7 +111,18 @@ function createBuffer(cols: number, capRows: number): ScreenBuffer {
   };
 }
 
+export interface TerminalAppearance {
+  title?: string;
+  foreground?: number[];
+  background?: number[];
+  cursor?: number[];
+  palette?: Record<string,number[]>;
+}
+
 export class Vt100Screen {
+  shellTitle?: string;
+  viewportClass = "rsi-terminal-view";
+  #palette?: Uint32Array;
   #cols: number;
   #rows: number;
   #maxScrollback: number;
@@ -163,6 +174,28 @@ export class Vt100Screen {
     this.#scrollBottom = this.#rows - 1;
     this.#dirtyRows = new Uint8Array(this.#rows);
     this.#dirtyRows.fill(1);
+  }
+
+  /** The PTY filter supplies complete display overrides, never raw control payloads. */
+  setAppearance({title, foreground, background, cursor, palette}: TerminalAppearance) {
+    if (title !== undefined && (typeof title !== "string" || title.length > 240 ||
+      /[\x00-\x1f\x7f-\x9f]/.test(title) || [...title].length > 120)) throw Error("Invalid terminal title");
+    let colors: Uint32Array | undefined;
+    if (palette) {
+      colors = new Uint32Array(256);
+      for (const key in palette) {
+        const index = Number(key);
+        if (!Number.isInteger(index) || index < 0 || index > 255) throw Error("Invalid terminal palette index");
+        colors[index] = packedRgb(palette[key]!);
+      }
+    }
+    this.viewportClass = "rsi-terminal-view" +
+      (foreground ? cellColor("fg", packedRgb(foreground)) : "") +
+      (background ? cellColor("bg", packedRgb(background)) : "") +
+      (cursor ? cellColor("cursor", packedRgb(cursor)) : "");
+    this.shellTitle = title;
+    if (this.#palette || colors) this.#markAllDirty();
+    this.#palette = colors;
   }
 
   get cols(): number { return this.#cols; }
@@ -1301,7 +1334,7 @@ export class Vt100Screen {
           appendRun(doc, frag, run);
         } else {
           const span = doc.createElement("span");
-          span.className = classNamesFor(fg, bg, isCursor);
+          span.className = classNamesFor(fg, bg, isCursor, this.#palette);
           appendRun(doc, span, run);
           frag.appendChild(span);
         }
@@ -1438,6 +1471,8 @@ export function createTerminalViewport(options: TerminalViewportOptions): Termin
     if (disposed) return;
     paintQueued = false;
     const rows = screen?.rows ?? 0;
+    const classes = screen?.viewportClass ?? "rsi-terminal-view";
+    if (root.className !== classes) root.className = classes;
     while (rowElements.length < rows) {
       const rowEl = doc.createElement("div");
       rowEl.className = "rsi-term-row";
