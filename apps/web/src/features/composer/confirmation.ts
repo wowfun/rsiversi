@@ -8,6 +8,7 @@ export function showConfirmation(
     message: string;
     items?: readonly string[];
     confirm: string;
+    cancel?: string;
     acknowledge?: string;
     danger?: boolean;
   },
@@ -41,7 +42,7 @@ export function showConfirmation(
   cancel.value = "cancel";
   cancel.autofocus = !options.acknowledge;
   cancel.className = "rsi-btn-ghost";
-  cancel.textContent = t("common.cancel");
+  cancel.textContent = options.cancel ?? t("common.cancel");
   const confirm = doc.createElement("button");
   confirm.value = "confirm";
   confirm.dataset.action = options.action;
