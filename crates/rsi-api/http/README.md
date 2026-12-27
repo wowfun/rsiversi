@@ -56,6 +56,11 @@ pass the public Host/Origin policy and the resource's own authorization rules.
 A browser credential is never copied to the application process.
 WebSocket upgrades require the listener's exact Origin and device cookie.
 If the client sends Fetch Metadata, its site must also be same-origin.
+Each connection binds its flush state to one activity owner at creation.
+A stream keeps its activity lease through body delivery, so frame and deadline
+updates only lock the connection state. Final delivery moves that lease and
+the admission into the same flush queue.
+
 After authentication and application callback admission, delivery replaces its
 unclassified permit with the callback lease before waiting for endpoint publication
 or upstream headers. The lease survives response buffering and final flush;

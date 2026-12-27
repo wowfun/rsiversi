@@ -20,6 +20,7 @@ pub struct ByteBudget(Arc<Budget>);
 impl Default for ByteBudget {
     /// Creates the standard 64 MiB retention pool without a fallible configuration.
     fn default() -> Self {
+        rsi_counters::observe!(Budgets);
         Self(Arc::new(Budget {
             limit: MAXIMUM_API_BYTES,
             used: AtomicUsize::new(0),
@@ -49,20 +50,40 @@ impl ByteBudget {
     }
     /// Acquires ownership before allocation; it never waits while holding input.
     pub fn reserve(&self, bytes: usize) -> Result<ByteReservation> {
-        if bytes != 0 {
-            self.0
-                .used
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
-                    used.checked_add(bytes)
-                        .filter(|next| *next <= self.0.limit)
-                })
-                .map_err(|_| ApiError::Capacity)?;
-        }
+        self.reserve_capacity(bytes, bytes)
+    }
+    fn reserve_capacity(&self, required: usize, preferred: usize) -> Result<ByteReservation> {
+        let bytes = self.charge(required, preferred)?;
         Ok(ByteReservation {
             budget: Some(self.clone()),
             bytes,
             retention: None,
         })
+    }
+    // An exact allocation and a growth request share the same atomic admission.
+    // Contention can change whether spare capacity fits, so choose it inside the update.
+    fn charge(&self, required: usize, preferred: usize) -> Result<usize> {
+        rsi_counters::observe!(Budgets);
+        if required == 0 {
+            return Ok(0);
+        }
+        let mut grant = required;
+        self.0
+            .used
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+                let available = self.0.limit - used;
+                if required > available {
+                    return None;
+                }
+                grant = if preferred <= available {
+                    preferred
+                } else {
+                    required
+                };
+                Some(used + grant)
+            })
+            .map_err(|_| ApiError::Capacity)?;
+        Ok(grant)
     }
     /// Reserves then copies a bounded external payload.
     pub fn copy(&self, source: &[u8]) -> Result<RetainedBytes> {
@@ -192,15 +213,12 @@ impl ByteReservation {
             .push(Arc::new(guard));
         self
     }
-    fn grow(&mut self, bytes: usize) -> Result<()> {
-        // Only ByteAccumulator calls grow; its private constructor always uses a pool.
-        let mut additional = self
+    fn grow(&mut self, required: usize, preferred: usize) -> Result<()> {
+        let pool = self
             .budget
             .as_ref()
-            .expect("accumulator has pool admission")
-            .reserve(bytes - self.bytes)?;
-        self.bytes = bytes;
-        additional.bytes = 0;
+            .expect("accumulator has pool admission");
+        self.bytes += pool.charge(required - self.bytes, preferred - self.bytes)?;
         Ok(())
     }
     /// Returns the admitted byte ceiling.
@@ -364,11 +382,7 @@ impl ByteAccumulator {
                 .next_power_of_two()
                 .min(self.maximum)
                 .min(self.pool_limit);
-            // Spare capacity is an optimization, never a reason to reject bytes
-            // that still fit the shared receiving pool.
-            if preferred < required || receiver.reservation.grow(preferred).is_err() {
-                receiver.reservation.grow(required)?;
-            }
+            receiver.reservation.grow(required, preferred)?;
             receiver
                 .data
                 .try_reserve_exact(receiver.reservation.bytes - receiver.data.len())
@@ -427,17 +441,11 @@ impl ByteReceiver {
     pub fn finish_into(mut self, destination: &ByteBudget) -> Result<RetainedBytes> {
         compact(&mut self.data);
         let capacity = self.data.capacity();
-        let mut reservation = match destination.reserve(capacity) {
-            Ok(reservation) => reservation,
-            Err(ApiError::Capacity) if capacity > self.data.len() => {
-                // A smaller receiving pool can still accept the exact payload.
-                let mut exact = destination.reserve(self.data.len())?;
-                exact.retention = self.reservation.retention.take();
-                return exact.copy(&self.data);
-            }
-            Err(error) => return Err(error),
-        };
+        let mut reservation = destination.reserve_capacity(self.data.len(), capacity)?;
         reservation.retention = self.reservation.retention.take();
+        if reservation.bytes < capacity {
+            return reservation.copy(&self.data);
+        }
         self.reservation = reservation;
         Ok(self.finish())
     }
@@ -701,21 +709,20 @@ struct Encoder {
     maximum: usize,
 }
 impl Encoder {
-    fn push_vec(&mut self, chunk: &[u8]) {
-        let spare = self.bytes.capacity() - self.bytes.len();
+    fn push_vec(bytes: &mut Vec<u8>, maximum: usize, chunk: &[u8]) {
+        let spare = bytes.capacity() - bytes.len();
         if spare < chunk.len() {
-            let needed = self.bytes.len() + chunk.len();
-            let target_cap = self
-                .bytes
+            let needed = bytes.len() + chunk.len();
+            let target_cap = bytes
                 .capacity()
                 .max(64)
                 .saturating_mul(2)
                 .max(needed)
-                .min(self.maximum);
-            self.bytes.reserve_exact(target_cap - self.bytes.len());
+                .min(maximum);
+            bytes.reserve_exact(target_cap - bytes.len());
         }
-        self.bytes.extend_from_slice(chunk);
-        debug_assert!(self.bytes.capacity() <= self.maximum);
+        bytes.extend_from_slice(chunk);
+        debug_assert!(bytes.capacity() <= maximum);
     }
     fn finish(mut self) -> Vec<u8> {
         if self.bytes.is_empty() {
@@ -725,8 +732,7 @@ impl Encoder {
             return exact;
         }
         if self.buffered > 0 {
-            let chunk = self.stack;
-            self.push_vec(&chunk[..self.buffered]);
+            Self::push_vec(&mut self.bytes, self.maximum, &self.stack[..self.buffered]);
         }
         compact(&mut self.bytes);
         self.bytes
@@ -746,16 +752,14 @@ impl Encoder {
             return Ok(bytes.len());
         }
         if self.buffered > 0 {
-            let chunk = self.stack;
-            let len = self.buffered;
+            Self::push_vec(&mut self.bytes, self.maximum, &self.stack[..self.buffered]);
             self.buffered = 0;
-            self.push_vec(&chunk[..len]);
         }
         if bytes.len() <= ENCODE_STACK_BUFFER_BYTES {
             self.stack[..bytes.len()].copy_from_slice(bytes);
             self.buffered = bytes.len();
         } else {
-            self.push_vec(bytes);
+            Self::push_vec(&mut self.bytes, self.maximum, bytes);
         }
         Ok(bytes.len())
     }

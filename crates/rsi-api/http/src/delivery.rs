@@ -3,10 +3,11 @@ use bytes::Bytes;
 use futures_util::task::AtomicWaker;
 use http_body_util::BodyExt;
 use rsi_api_protocol::ApiAdmission;
+use rsi_counters::Mutex;
 use std::{
     io,
     pin::Pin,
-    sync::{Arc, Mutex},
+    sync::Arc,
     task::{Context, Poll},
 };
 use tokio::{
@@ -17,47 +18,41 @@ use tokio::{
 // Admission and connection activity survive codec buffering together. The permit
 // drops first so the last active stream can transfer it back to idle ownership.
 struct Retained {
-    admission: Admission,
-    activity: Option<ActivityLease>,
+    _admission: Admission,
+    _activity: Option<ActivityLease>,
 }
 enum Admission {
     Handshake { _permit: OwnedSemaphorePermit },
     Operation { _lease: ApiAdmission },
 }
 pub(crate) struct Delivery {
-    admission: Mutex<Option<Retained>>,
+    admission: Mutex<Option<Admission>>,
+    activity: Option<ActivityLease>,
     flush: Option<Arc<Flush>>,
 }
 impl Delivery {
     #[cfg(test)]
     pub fn new(permit: OwnedSemaphorePermit, flush: Option<Arc<Flush>>) -> Arc<Self> {
         Arc::new(Self {
-            admission: Mutex::new(Some(Retained {
-                admission: Admission::Handshake { _permit: permit },
-                activity: None,
-            })),
+            admission: Mutex::new(Some(Admission::Handshake { _permit: permit })),
+            activity: None,
             flush,
         })
     }
     pub fn for_stream(activity: &Arc<Activity>, flush: Arc<Flush>) -> Option<Arc<Self>> {
         let (permit, lease) = activity.start()?;
         Some(Arc::new(Self {
-            admission: Mutex::new(Some(Retained {
-                admission: Admission::Handshake { _permit: permit },
-                activity: Some(lease),
-            })),
+            admission: Mutex::new(Some(Admission::Handshake { _permit: permit })),
+            activity: Some(lease),
             flush: Some(flush),
         }))
     }
     pub fn admit(&self, admission: ApiAdmission) {
-        if let Some(retained) = self
+        *self
             .admission
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_mut()
-        {
-            retained.admission = Admission::Operation { _lease: admission };
-        }
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some(Admission::Operation { _lease: admission });
     }
     pub fn begin_body(&self, streaming: bool) {
         self.update_activity(|stream| {
@@ -67,11 +62,7 @@ impl Delivery {
         });
     }
     fn update_activity(&self, change: impl FnOnce(&mut StreamDelivery)) {
-        let retained = self
-            .admission
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(lease) = retained.as_ref().and_then(|r| r.activity.as_ref()) {
+        if let Some(lease) = &self.activity {
             lease.update(change);
         }
     }
@@ -103,7 +94,10 @@ impl Drop for Delivery {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
         if let (Some(flush), Some(admission)) = (&self.flush, admission) {
-            flush.defer(admission);
+            flush.defer(Retained {
+                _admission: admission,
+                _activity: self.activity.take(),
+            });
         }
     }
 }
@@ -126,7 +120,7 @@ impl AsRef<[u8]> for FrameOwner {
 pub(crate) struct Flush {
     state: Mutex<FlushState>,
     changed: AtomicWaker,
-    activity: Mutex<std::sync::Weak<Activity>>,
+    activity: std::sync::Weak<Activity>,
 }
 #[derive(Default)]
 struct FlushState {
@@ -135,6 +129,12 @@ struct FlushState {
     upgraded: Option<Arc<Delivery>>,
 }
 impl Flush {
+    pub fn new(activity: &Arc<Activity>) -> Arc<Self> {
+        Arc::new(Self {
+            activity: Arc::downgrade(activity),
+            ..Self::default()
+        })
+    }
     pub fn retain_until_close(&self, delivery: Arc<Delivery>) {
         let mut state = self
             .state
@@ -168,13 +168,7 @@ impl Flush {
             (std::mem::take(&mut state.pending), upgraded)
         };
         drop((pending, upgraded));
-        if !close
-            && let Some(activity) = self
-                .activity
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .upgrade()
-        {
+        if !close && let Some(activity) = self.activity.upgrade() {
             activity.flushed();
         }
     }
@@ -277,12 +271,6 @@ impl Activity {
             idle: watch::channel(Some(deadline)).0,
             closed: tokio_util::sync::CancellationToken::new(),
         })
-    }
-    pub fn track_flush(self: &Arc<Self>, flush: &Flush) {
-        *flush
-            .activity
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::downgrade(self);
     }
     fn publish_deadline(&self, state: &ActivityState) {
         let earliest = state
@@ -526,8 +514,7 @@ mod tests {
     async fn unpublished_bytes_and_idle_subscriptions_have_distinct_deadlines() {
         let slots = Arc::new(Semaphore::new(2));
         let activity = Activity::new(slots.clone(), slots.clone().try_acquire_owned().unwrap());
-        let flush = Arc::new(Flush::default());
-        activity.track_flush(&flush);
+        let flush = Flush::new(&activity);
         let delivery = Delivery::for_stream(&activity, flush.clone()).unwrap();
         delivery.begin_body(true);
         let mut deadlines = activity.idle.subscribe();

@@ -615,3 +615,24 @@ fn compaction_requires_more_than_four_kib_and_one_quarter_of_the_payload() {
         assert_eq!(bytes.allocation_weight(), budget.used());
     }
 }
+
+#[test]
+fn accumulator_retries_only_after_room_returns_and_never_overflows_the_pool() {
+    let budget = ByteBudget::new(5).unwrap();
+    let hold = budget.reserve(2).unwrap();
+    let mut accumulator = ByteAccumulator::new(&budget, 9).unwrap();
+    accumulator.append(b"abc").unwrap();
+    assert_eq!(budget.used(), 5);
+    assert_eq!(accumulator.append(b"d").unwrap_err(), ApiError::Capacity);
+    assert_eq!(budget.reserve(usize::MAX).unwrap_err(), ApiError::Capacity);
+    assert_eq!(budget.used(), 5);
+    drop(hold);
+    accumulator.append(b"de").unwrap();
+    assert_eq!(budget.used(), 5);
+    assert_eq!(accumulator.append(b"f").unwrap_err(), ApiError::Capacity);
+    let payload = accumulator.finish_compact().unwrap();
+    assert_eq!(payload.as_bytes(), b"abcde");
+    assert_eq!(budget.used(), 5);
+    drop(payload);
+    assert_eq!(budget.used(), 0);
+}

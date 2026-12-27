@@ -270,11 +270,7 @@ pub trait ApplicationHandler: std::fmt::Debug + Send + Sync + 'static {
     }
 
     /// Atomically resolves and binds an unauthenticated public route ONCE at ingress before body collection.
-    fn bind_public_route(
-        &self,
-        _method: &Method,
-        _path: &str,
-    ) -> Option<BoundApplicationRoute> {
+    fn bind_public_route(&self, _method: &Method, _path: &str) -> Option<BoundApplicationRoute> {
         None
     }
 
@@ -326,12 +322,12 @@ enum EndpointTarget {
 
 /// Resident listeners select one concrete process per incoming request.
 #[derive(Debug)]
-pub struct ApplicationRoutes(std::sync::Mutex<Arc<ApplicationUpstream>>);
+pub struct ApplicationRoutes(rsi_counters::Mutex<Arc<ApplicationUpstream>>);
 
 impl ApplicationRoutes {
     /// Starts with the selected process, which may still be preparing.
     pub fn new(process: Arc<ApplicationUpstream>) -> Self {
-        Self(std::sync::Mutex::new(process))
+        Self(rsi_counters::Mutex::new(process))
     }
 
     pub(crate) fn current(&self) -> Arc<ApplicationUpstream> {
@@ -426,7 +422,7 @@ pub struct ApplicationUpstream {
     requests: Requests,
     client: client::DeviceClient,
 }
-type Requests = Arc<std::sync::Mutex<std::collections::BTreeMap<String, AppRequest>>>;
+type Requests = Arc<rsi_counters::Mutex<std::collections::BTreeMap<String, AppRequest>>>;
 #[derive(Debug)]
 struct AppRequest {
     device: AuthenticatedDevice,
@@ -495,8 +491,7 @@ impl ApplicationUpstream {
     pub fn retire(&self) {
         self.retired.cancel();
         let resources = std::mem::take(
-            &mut *(self.requests.lock())
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            &mut *(self.requests.lock()).unwrap_or_else(std::sync::PoisonError::into_inner),
         );
         drop(resources);
     }
@@ -523,9 +518,7 @@ impl ApplicationUpstream {
     }
     /// Allows declared application requests to wait while an in-process handler prepares.
     pub fn preparing_in_process(prefixes: Vec<String>, retired: CancellationToken) -> Result<Self> {
-        if prefixes.len() > 64
-            || prefixes.iter().any(|p| !valid_prefix(p))
-        {
+        if prefixes.len() > 64 || prefixes.iter().any(|p| !valid_prefix(p)) {
             return Err(ApiError::Invalid(
                 "invalid in-process application routes".into(),
             ));
@@ -618,9 +611,7 @@ impl ApplicationUpstream {
             .get_mut(id)
             .filter(|r| !r.device.revoked.is_cancelled() && !self.retired.is_cancelled())
             .ok_or(ApiError::Unauthorized)?;
-        if request.resources.len() >= 64
-            || request.resources.contains_key(&key)
-        {
+        if request.resources.len() >= 64 || request.resources.contains_key(&key) {
             return Err(ApiError::Capacity);
         }
         request.resources.insert(

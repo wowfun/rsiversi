@@ -100,10 +100,12 @@ Retained slices never release capacity still allocated.
 For payloads whose length is not declared, ByteAccumulator admits storage as
 fragments arrive, before copying or growing its allocation. Each accumulator has
 an operation maximum; all partial accumulators share their receiving budget.
-Growth may reserve spare capacity within those bounds and falls back to the exact
-required capacity when the shared pool cannot admit that spare space. Completion
-retains storage in its receiving budget or transfers it to an explicit retention budget. These bounds
-account storage capacity, not allocator-internal reallocation peaks.
+Growth chooses spare or exact capacity in one shared-pool acquisition.
+The existing owner absorbs the charge. A failed acquisition leaves both the
+owner's charge and all earlier bytes intact. In-place completion retains the
+charge. An ownership transfer acquires spare or exact capacity once before
+releasing the previous charge, even for a shared pool. Bounds apply to
+storage capacity and exclude allocator-internal reallocation peaks.
 
 Operation identity is a validated domain/name pair and positive version. It does
 not encode an executable build hash or a running Host epoch. Those are separate

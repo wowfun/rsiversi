@@ -376,16 +376,15 @@ pub(crate) async fn serve_connection<T: AsyncRead + AsyncWrite + Unpin + Send + 
     keep_alive: bool,
 ) {
     let diagnostics = state.diagnostics.clone();
-    let flush = Arc::new(Flush::default());
+    let activity = crate::delivery::Activity::new(state.unclassified.clone(), idle_permit);
+    let flush = Flush::new(&activity);
     let socket = FlushIo::new(
         crate::bounded_io::WriteBound::new(socket, state.execution.clone()),
         flush.clone(),
     );
-    let activity = crate::delivery::Activity::new(state.unclassified.clone(), idle_permit);
-    activity.track_flush(&flush);
     let requests = activity.clone();
-    let upgraded: Arc<std::sync::Mutex<Option<PendingUpgrade>>> =
-        Arc::new(std::sync::Mutex::new(None));
+    let upgraded: Arc<rsi_counters::Mutex<Option<PendingUpgrade>>> =
+        Arc::new(rsi_counters::Mutex::new(None));
     let pending = upgraded.clone();
     let owner = state.clone();
     let service = service_fn(move |request| {
@@ -487,14 +486,13 @@ async fn serve_h2<T: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     peer: SocketAddr,
 ) {
     let diagnostics = state.diagnostics.clone();
-    let flush = Arc::new(Flush::default());
+    let activity = crate::delivery::Activity::new(state.unclassified.clone(), idle_permit);
+    let flush = Flush::new(&activity);
     let socket = FlushIo::new(
         crate::bounded_io::WriteBound::new(socket, state.execution.clone()),
         flush.clone(),
     );
     let tasks = crate::h2_tasks::Tasks::new(state.execution.clone());
-    let activity = crate::delivery::Activity::new(state.unclassified.clone(), idle_permit);
-    activity.track_flush(&flush);
     let requests = activity.clone();
     let stop_for_streams = stop.clone();
     let service = service_fn(move |request: Request<Incoming>| {
