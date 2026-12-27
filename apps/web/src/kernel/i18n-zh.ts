@@ -2013,7 +2013,6 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "sessionPanel.tokensInput": "输入",
     "sessionPanel.tokensOutput": "输出",
     "sessionPanel.tokensReasoning": "推理",
-    "sessionPanel.activity": "活动状态",
     "sessionPanel.activeTurns": "轮次运行中",
     "sessionPanel.subagents": "子智能体",
     "sessionPanel.showAll": "显示全部 {count} 个子智能体",

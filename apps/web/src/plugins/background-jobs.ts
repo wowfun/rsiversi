@@ -2,7 +2,7 @@ import { isActiveJob, type Job, type SessionObservations } from "../models/sessi
 import { t } from "../kernel/i18n.ts";
 import type { MuxClient } from "../kernel/mux-client.ts";
 import { observeJobOutput } from "../features/conversation/job-output.ts";
-import { activityStatusIcon, ACTIVE_ROW_LIMIT, createPanelDetails } from "../features/conversation/panel-activity.ts";
+import { activityStatusIcon, ACTIVE_ROW_LIMIT, createPanelDetails, panelHeading } from "../features/conversation/panel-activity.ts";
 import { durationLabel } from "../primitives/duration.ts";
 import { icon } from "../primitives/icon.ts";
 import { createTerminalBlock } from "../primitives/terminal-block.ts";
@@ -46,13 +46,14 @@ function openOutput(row: Row, mux: MuxClient, target: string) {
   };
 }
 
-export function createBackgroundJobs(doc: Document, mux: MuxClient, roster: SessionObservations) {
+export function createBackgroundJobs(doc: Document, mux: MuxClient, roster: SessionObservations, onPanelToggle: () => void) {
   const { target } = roster;
   const region = doc.createElement("section");
   region.className = "rsi-tasks-section";
   region.dataset.section = "background-jobs";
   region.tabIndex = -1;
   const title = doc.createElement("h3");
+  let panelHead: HTMLElement | undefined;
   const titleText = doc.createTextNode(t("tasks.jobs"));
   const countBadge = doc.createElement("span");
   countBadge.className = "rsi-tasks-count";
@@ -312,14 +313,15 @@ export function createBackgroundJobs(doc: Document, mux: MuxClient, roster: Sess
     finished.hidden = !settled.length;
     if (firstFinished && settled.length) finished.open = !activeJobs.length;
     summary.textContent = t("tasks.finishedJobs", { count: settled.length });
-    setActive(activeJobs);
-    setFinished(settled);
+    const collapsed = region.hasAttribute("data-section-collapsed");
+    setActive(collapsed ? [] : activeJobs);
+    setFinished(collapsed ? [] : settled);
     releaseHidden();
     region.hidden = !snapshot?.error && !activeJobs.length && !settled.length;
     region.setAttribute("aria-busy", String(snapshot === null));
     retry.hidden = !snapshot?.error;
     if (snapshot?.error) notice.textContent = snapshot.error;
-    if (activeJobs.some(job => job.status === "running" && job.origin)) roster.requestOwner();
+    if (!collapsed && activeJobs.some(job => job.status === "running" && job.origin)) roster.requestOwner();
   }
   retry.onclick = () => {
     notice.textContent = "";
@@ -332,6 +334,17 @@ export function createBackgroundJobs(doc: Document, mux: MuxClient, roster: Sess
     refresh,
     fold(next?: boolean) {
       if (folded === next) return;
+      if (next === undefined) {
+        region.removeAttribute("data-section-collapsed");
+        title.append(titleText, countBadge);
+        panelHead!.replaceWith(title);
+        panelHead = undefined;
+      } else if (!panelHead) {
+        const heading = panelHeading(region, "background-jobs", onPanelToggle);
+        heading.title.append(titleText, countBadge);
+        panelHead = heading.head;
+        title.replaceWith(panelHead);
+      }
       folded = next;
       if (folded) finished.open = false;
       refresh();

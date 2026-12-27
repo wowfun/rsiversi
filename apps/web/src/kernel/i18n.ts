@@ -2020,7 +2020,6 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "sessionPanel.tokensInput": "Input",
     "sessionPanel.tokensOutput": "Output",
     "sessionPanel.tokensReasoning": "Reasoning",
-    "sessionPanel.activity": "Activity",
     "sessionPanel.activeTurns": "Turn in progress",
     "sessionPanel.subagents": "Subagents",
     "sessionPanel.showAll": "Show all {count} subagents",

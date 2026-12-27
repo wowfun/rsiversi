@@ -2075,7 +2075,10 @@ and reflects the saved projection. It never clears tasks or interrupts Agents.
 Session activity shows Shared tasks with a task-count pill below Subagents when
 the board is enabled and nonempty. Tasks identify state in text, including
 pending work blocked by dependencies. Each row toggles its description and owner
-attribution by pointer, Enter or Space. Fetch requested task descriptions
+attribution by pointer, Enter or Space. A collapsed task announces its state
+and owner. When expanded, it shows the state beside the task and names its
+owner once in the detail. A roster change refreshes that name or link without
+rereading the description. Fetch requested task descriptions
 together at the displayed revisions and discard stale replies. When the owner is a live subagent, its
 owner control opens that subagent's side chat. One row expands at a time,
 keeping its control and the start of the description in view. The focus ring
@@ -3075,7 +3078,9 @@ can supply the panel body. The built-in details action and its meter give
 way to that body while it is visible. Panel buttons provide at least
 44 by 44 pixels on touch screens. Keep the Environment heading visible
 above the workspace and folder in a touch overlay. The two lines share
-one details button beside Edit workspace. The Session island groups the
+one details button beside Edit workspace. On touch screens the heading and
+activity controls provide their own vertical spacing. Keep the divider below
+the Environment rows and omit extra space above and below the panel. The Session island groups the
 panel toggle with the Jobs shortcut while
 work runs. Its border glows for running activity and respects reduced motion.
 In closed Chat it summarizes ongoing work with the source icon and count.
@@ -3088,9 +3093,14 @@ The built-in panel initially shows the collapsible Environment section with the
 registered workspace name and the same Edit workspace action used by navigation,
 a compact working folder row (`name · parent`), additional folders as connected
 child rows, any SSH target, current activity,
-shared tasks and background jobs. Environment stays first, and clicking any
-section header collapses or expands that section. When at least two other
-sections have content, use their handles to drag them, press Up or Down on a
+shared tasks and background jobs. Environment stays first. Every section has a button in its heading that
+collapses and expands the section, keeping its title and count visible.
+Subagents, Shared tasks and Jobs use the same heading treatment as Environment.
+Collapsed groups do not count toward the ten-row limit. Collapsing a group
+closes its open details and releases outstanding description reads or job
+output streams. Reopening Jobs in the Tasks tab keeps that list visible.
+When at least two other sections have content, use their separate handles
+to drag them, press Up or Down on a
 focused handle, or open the handle's move menu.
 A line marks the insertion point. Escape cancels the gesture. The
 [section order](persistence.md) applies to every Session. Extensions can

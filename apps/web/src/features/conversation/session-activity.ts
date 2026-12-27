@@ -1,7 +1,7 @@
 import { localeStore, t } from "../../kernel/i18n.ts";
 import { icon } from "../../primitives/icon.ts";
 import type { SlotAuthorityHandle, SlotOutletController, SlotRegistry } from "../../kernel/slots.ts";
-import { activityStatusIcon, ACTIVE_ROW_LIMIT, PANEL_ROW_LIMIT } from "./panel-activity.ts";
+import { activityStatusIcon, ACTIVE_ROW_LIMIT, PANEL_ROW_LIMIT, panelHeading } from "./panel-activity.ts";
 
 import type { Subagent, SubagentCatalog } from "../../models/session-observations.ts";
 
@@ -170,15 +170,26 @@ function subagentRow(doc: Document, registry: SlotRegistry, slots: ActivitySlots
 }
 
 export function createSessionActivity(doc: Document, registry: SlotRegistry, slots: ActivitySlots, select: (item: Subagent) => void,
-  dismissOverlay: () => void, inspect?: (agent: Subagent) => void) {
+  dismissOverlay: () => void, onToggle: () => void, inspect?: (agent: Subagent) => void) {
   const element = doc.createElement("section");
-  element.className = "rsi-session-panel-section";
   element.dataset.panelSection = "activity";
-  const title = doc.createElement("h3");
-  const subagents = doc.createElement("h4");
+  const {head, title} = panelHeading(element, "activity", collapsed => {
+    onToggle();
+    if (collapsed) {
+      root?.dispose();
+      root = undefined;
+    } else if (session) {
+      root = mountLevel(list, session);
+      root.update();
+    }
+  });
+  const subagents = doc.createElement("span");
+  const count = doc.createElement("span");
+  count.className = "rsi-tasks-count";
+  title.append(subagents, count);
   const list = doc.createElement("ul");
   list.className = "rsi-panel-subagents";
-  element.append(title, subagents, list);
+  element.append(head, list);
   let session: string | null = null;
   let catalog: SubagentCatalog | undefined;
   let root: ActivityLevel | undefined;
@@ -265,8 +276,9 @@ export function createSessionActivity(doc: Document, registry: SlotRegistry, slo
       session = sessionId;
       catalog = next;
       previousLocale = locale;
-      title.textContent = t("sessionPanel.activity");
       subagents.textContent = t("sessionPanel.subagents");
+      count.textContent = String(next.byParent.get(session)!.length);
+      if (element.hasAttribute("data-section-collapsed")) return;
       if (!root) {
         folded = next.byParent.get(session)!.length > PANEL_ROW_LIMIT;
         root = mountLevel(list, session);

@@ -1,7 +1,7 @@
 import { contextReading, formatGroupedCount } from "./usage-labels.ts";
 import type { SessionMetrics } from "../../models/usage.ts";
 import type { TeamSummary, SessionPanelDetails, McpSummary, Subagent } from "../../models/session-observations.ts";
-import { foldPanelGroups } from "./panel-activity.ts";
+import { foldPanelGroups, panelHeading } from "./panel-activity.ts";
 import { createPanelSections } from "./section-order.ts";
 import { createSharedTasks } from "./shared-tasks.ts";
 import { createSessionActivity, type ActivitySlots } from "./session-activity.ts";
@@ -170,7 +170,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       sharedTasks?.clear();
       return;
     }
-    sharedTasks ??= createSharedTasks(doc, options.readTeamTasks, options.onInspectSubagent);
+    sharedTasks ??= createSharedTasks(doc, options.readTeamTasks, foldGroups, options.onInspectSubagent);
     sharedTasks.update(teamSession, board, lastData.details?.subagents);
     ordered.append(sharedTasks.element, t("team.shared"));
   }
@@ -184,30 +184,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   const focusOnRemoval = () => toggleButton.focus({preventScroll:true});
   function sectionHeading(section: HTMLElement, id: string, visible = true) {
     section.dataset.panelSection = id;
-    const head = doc.createElement("div");
-    head.className = "rsi-panel-heading";
-    const headingEl = doc.createElement("h2");
-    headingEl.className = "rsi-session-panel-head";
-    const collapseBtn = doc.createElement("button");
-    collapseBtn.type = "button";
-    collapseBtn.className = "rsi-panel-head-toggle";
-    collapseBtn.dataset.sectionCollapse = id;
-    collapseBtn.setAttribute("aria-expanded", "true");
-    const title = doc.createElement("span");
-    title.className = "rsi-panel-head-title";
-    const foldIcon = doc.createElement("span");
-    foldIcon.className = "rsi-panel-head-chevron";
-    foldIcon.setAttribute("aria-hidden", "true");
-    foldIcon.append(icon(doc, "chevron-down"));
-    collapseBtn.append(title, foldIcon);
-    headingEl.append(collapseBtn);
-    collapseBtn.onclick = () => {
-      const nextCollapsed = !section.hasAttribute("data-section-collapsed");
-      section.toggleAttribute("data-section-collapsed", nextCollapsed);
-      collapseBtn.setAttribute("aria-expanded", String(!nextCollapsed));
-      foldIcon.replaceChildren(icon(doc, nextCollapsed ? "chevron-right" : "chevron-down"));
-    };
-    head.append(headingEl);
+    const {head, title} = panelHeading(section, id, section === environment ? closeDetails : undefined);
     section.append(head);
     const actions = options.panelSlots?.["conversation.session.panel.section.actions"]
       ?.mountOutlet(doc.createElement("div"), {entryKey:id, visible, focusOnRemoval});
@@ -226,6 +203,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   function foldGroups() {
     const groups = [];
     for (const section of sections.children) {
+      if (section.hasAttribute("data-section-collapsed")) continue;
       if (section === jobs?.region) {
         groups.push(jobs);
       } else if (section === sharedTasks?.element && board) {
@@ -589,8 +567,8 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     const agents = lastData.details?.subagents;
     if (sessionId && agents?.byParent.has(sessionId)) {
       if (!activity) {
-        activity = createSessionActivity(doc, slots, options.panelSlots ?? {}, options.onSelectSubagent, dismissOverlay, options.onInspectSubagent);
-        ordered.append(activity.element, t("sessionPanel.activity"));
+        activity = createSessionActivity(doc, slots, options.panelSlots ?? {}, options.onSelectSubagent, dismissOverlay, foldGroups, options.onInspectSubagent);
+        ordered.append(activity.element, t("sessionPanel.subagents"));
       }
       activity.update(sessionId, agents);
     } else {

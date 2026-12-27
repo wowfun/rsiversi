@@ -11,6 +11,36 @@ export function activityStatusIcon(doc: Document, status: ActivityStatus) {
   return node;
 }
 
+export function panelHeading(section: HTMLElement, id: string, onToggle?: (collapsed: boolean) => void) {
+  const doc = section.ownerDocument;
+  const head = doc.createElement("div");
+  head.className = "rsi-panel-heading";
+  const headingEl = doc.createElement("h2");
+  headingEl.className = "rsi-session-panel-head";
+  const collapseBtn = doc.createElement("button");
+  collapseBtn.type = "button";
+  collapseBtn.className = "rsi-panel-head-toggle";
+  collapseBtn.dataset.sectionCollapse = id;
+  collapseBtn.setAttribute("aria-expanded", "true");
+  const title = doc.createElement("span");
+  title.className = "rsi-panel-head-title";
+  const foldIcon = doc.createElement("span");
+  foldIcon.className = "rsi-panel-head-chevron";
+  foldIcon.setAttribute("aria-hidden", "true");
+  foldIcon.append(icon(doc, "chevron-down"));
+  collapseBtn.append(title, foldIcon);
+  headingEl.append(collapseBtn);
+  collapseBtn.onclick = () => {
+    const nextCollapsed = !section.hasAttribute("data-section-collapsed");
+    if (nextCollapsed) section.setAttribute("data-section-collapsed", "");
+    else section.removeAttribute("data-section-collapsed");
+    collapseBtn.setAttribute("aria-expanded", String(!nextCollapsed));
+    onToggle?.(nextCollapsed);
+  };
+  head.append(headingEl);
+  return {head, title};
+}
+
 export const ACTIVE_ROW_LIMIT = 4;
 export const PANEL_ROW_LIMIT = 10;
 

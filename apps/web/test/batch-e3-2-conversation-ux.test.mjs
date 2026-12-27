@@ -1179,8 +1179,16 @@ test("shared tasks read one expanded revision, abort on retirement and ignore la
   assert(reads[6].signal.aborted);
   panel.update(data);
   button().click();
-  panel.dispose();
+  const collapse = section.querySelector('[data-section-collapse="shared-tasks"]');
+  collapse.click();
   assert(reads[7].signal.aborted);
+  update({...first,revision:3,subject:"New release"});
+  assert.equal(section.querySelectorAll("li").length,0);
+  collapse.click();
+  assert.match(button().textContent,/New release/);
+  button().click();
+  panel.dispose();
+  assert(reads[8].signal.aborted);
 });
 
 test("shared tasks show owner names, disclose a partial view and reset on a Session change", () => {
@@ -1210,6 +1218,39 @@ test("shared tasks show owner names, disclose a partial view and reset on a Sess
   assert.equal(section.querySelectorAll("li").length, 4);
   panel.setTeam("child",undefined);
   assert.equal(panel.panel.querySelector('[data-panel-section="shared-tasks"]'),null);
+  panel.dispose();
+});
+
+test("collapsed groups release the ten-row budget and owner links follow the roster without another read", async () => {
+  setLocale("en");
+  const {doc} = createFakeDoc();
+  let reads = 0;
+  const panel = createSessionPanel({doc, slots:new SlotRegistry(), storage:null, onSelectSubagent() {}, onSelectFoldMode() {},
+    onInspectSubagent() {}, readTeamTasks: async () => { reads++; return ["Review the notes"]; }});
+  doc.body.append(panel.panel);
+  panel.resize(1600,700);
+  const refresh = name => panel.update({sessionId:"parent", viewMode:"chat", foldMode:"standard", activeSessionRunning:false,
+    location:{kind:"local"}, cwd:"/", workspacePluginCount:0, details:{subagents:{activeCount:1,
+      byParent:new Map([["parent", [{sessionId:"agent", taskName:name, status:"running"}]]])}}});
+  refresh("Reviewer");
+  const tasks = Array.from({length:10}, (_,i) => ({id:i+1,revision:1,subject:"Inspect " + i,status:"pending",owner:"agent"}));
+  panel.setTeam("parent",{total:10,completed:0,tasks,enabled:true});
+  const group = panel.panel.querySelector('[data-section-collapse="activity"]');
+  const section = panel.panel.querySelector('[data-panel-section="shared-tasks"]');
+  assert.equal(section.querySelectorAll("li").length,4);
+  group.click();
+  assert.equal(section.querySelectorAll("li").length,10);
+  section.querySelector("li").querySelector("button").click();
+  await new Promise(setImmediate);
+  const owner = section.querySelector(".rsi-team-owner-link");
+  assert.equal(owner.textContent,"Reviewer");
+  owner.focus();
+  refresh("Author");
+  assert.equal(doc.activeElement,owner);
+  assert.equal(owner.textContent,"Author");
+  assert.equal(reads,1);
+  group.click();
+  assert.equal(section.querySelectorAll("li").length,4);
   panel.dispose();
 });
 
@@ -1275,6 +1316,13 @@ test("long subagent lists mount active rows and retire folded actions independen
   assert.equal(panel.panel.querySelectorAll("li").length,11);
   assert.ok(doc.activeElement === panel.panel.querySelector("li").querySelector("button"),"focus leaves a retired fold control");
   assert.equal(fold.isConnected,false);
+  const collapse = panel.panel.querySelector('[data-section-collapse="activity"]');
+  collapse.click();
+  assert.equal(actions.size,0);
+  refresh();
+  assert.equal(actions.size,0);
+  collapse.click();
+  assert.equal(actions.size,10);
   panel.dispose();
   composition.dispose();
   assert.equal(actions.size,0);

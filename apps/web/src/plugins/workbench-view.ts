@@ -2721,7 +2721,7 @@ export function mountWorkbenchApp(
     if (tasksHost || !host) sessionPanel.showJobs();
     if (!observations || !host) return;
     if (!jobList) {
-      jobList = createBackgroundJobs(doc, controller.mux, observations);
+      jobList = createBackgroundJobs(doc, controller.mux, observations, () => syncJobList(true));
       refresh = true;
     }
     if (refresh) jobList.refresh();

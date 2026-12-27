@@ -20144,6 +20144,13 @@ async function checkTeamBoard(context, origin, locale) {
       }).map(el=>el.textContent);
     });
     assert.deepEqual(collisions,[]);
+    const heading=panel.locator('[data-section-collapse="shared-tasks"]');
+    await heading.press("Enter");
+    await rows.first().waitFor({state:"hidden"});
+    assert.equal(await heading.getAttribute("aria-expanded"),"false");
+    assert.equal(await heading.locator(".rsi-tasks-count").textContent(),"4");
+    await heading.press("Space");
+    await rows.first().waitFor();
     const countReads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(({path}) =>
       path.endsWith("/session/team-tasks/2/read")).length);
     assert.equal(await countReads(),0);
@@ -20163,6 +20170,12 @@ async function checkTeamBoard(context, origin, locale) {
     await page.keyboard.press("Escape");
     await page.locator("#rsi-team-hover").waitFor({state:"hidden"});
     assert.equal(await countReads(),2);
+    await next.press("Enter");
+    await rows.nth(1).locator(".rsi-team-detail").waitFor();
+    await heading.click();
+    assert.equal(await panel.locator(".rsi-team-detail").count(),0);
+    await heading.click();
+    assert.equal(await next.getAttribute("aria-expanded"),"false");
   } finally {
     await page.close();
   }
@@ -20288,6 +20301,17 @@ async function checkPanelJobs(context, origin, locale) {
     await panel.locator('.rsi-job-heading').waitFor();
     assert.equal(await region.locator('.rsi-job-output').count(),0);
     assert.equal(await page.evaluate(() => [...window.__E2E__.streams.values()].filter(s => s.path.includes('/session/job-output/')).length),0);
+    const toggle=panel.locator('[data-section-collapse="background-jobs"]');
+    await heading.press("Enter");
+    await region.locator('.rsi-job-output').waitFor();
+    await toggle.click();
+    await heading.waitFor({state:"hidden"});
+    await page.waitForFunction(()=>![...window.__E2E__.streams.values()].some(s=>s.path.includes('/session/job-output/')));
+    await page.locator('[data-action=open-session-jobs]').click();
+    await page.locator('#rsi-inspector .rsi-job-heading').waitFor();
+    assert.equal(await region.locator('[data-section-collapse]').count(),0);
+    await page.locator('#rsi-inspector [data-action=close-inspector]').click();
+    await panel.locator('.rsi-job-heading').waitFor();
     await emit('completed',70000);
     assert.equal(await clock.textContent(),locale === 'en' ? '1m10s' : '1 分 10 秒');
     await page.locator('[data-action=toggle-session-panel]').click();
@@ -20339,6 +20363,10 @@ async function checkSectionOrder(context, origin, locale) {
     const grip = id => panel.locator('[data-panel-section='+id+'] .rsi-panel-grip');
     const tests = grip('tests');
     const release = grip('release');
+    const minimum=await page.evaluate(()=>matchMedia("(pointer:coarse)").matches?44:24);
+    const hit=await tests.boundingBox(), heading=await panel.locator('[data-section-collapse="tests"]').boundingBox();
+    assert(hit.width>=minimum && hit.height>=minimum && heading.height>=minimum);
+    assert(heading.x+heading.width<=hit.x);
     await tests.focus();
     await tests.press('ArrowUp');
     assert.deepEqual(await writes(),[]);

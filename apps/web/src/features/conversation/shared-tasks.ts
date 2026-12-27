@@ -1,18 +1,23 @@
 import { localeStore, t } from "../../kernel/i18n.ts";
 import type { Subagent, SubagentCatalog, TeamSummary, TeamTask } from "../../models/session-observations.ts";
 import type { WorkbenchController } from "../../models/session-store.ts";
-import { activityStatusIcon, ACTIVE_ROW_LIMIT, PANEL_ROW_LIMIT, createPanelDetails } from "./panel-activity.ts";
+import { activityStatusIcon, ACTIVE_ROW_LIMIT, PANEL_ROW_LIMIT, createPanelDetails, panelHeading } from "./panel-activity.ts";
 import { icon } from "../../primitives/icon.ts";
 
 export function createSharedTasks(
   doc: Document,
   read: WorkbenchController["readTeamTasks"],
+  onToggle: () => void,
   onInspectSubagent?: (agent: Subagent) => void,
 ) {
   const section = doc.createElement("section");
   section.dataset.panelSection = "shared-tasks";
-  const heading = doc.createElement("h3");
-  heading.className = "rsi-session-panel-head rsi-shared-tasks-head";
+  const {head, title: heading} = panelHeading(section, "shared-tasks", collapsed => {
+    if (collapsed) releaseRows();
+    const wasFolded = folded;
+    onToggle();
+    if (!collapsed && wasFolded === folded) render();
+  });
   const headingTitle = doc.createElement("span");
   const headingCount = doc.createElement("span");
   headingCount.className = "rsi-tasks-count";
@@ -27,7 +32,7 @@ export function createSharedTasks(
   expand.className = "rsi-btn-ghost";
   const remainder = doc.createElement("p");
   remainder.className = "rsi-session-panel-note";
-  section.append(heading, list, expand, remainder);
+  section.append(head, list, expand, remainder);
 
   let session: string;
   let board: TeamSummary | undefined;
@@ -86,13 +91,14 @@ export function createSharedTasks(
     const resolved = ownerName(id);
     const subagent = id && id !== session ? (ensureRosterIndex(), agentsById?.get(id)) : undefined;
     if (subagent && onInspectSubagent) {
-      const link = doc.createElement("button");
+      const link = ownerValue.querySelector("button") ?? doc.createElement("button");
       link.type = "button";
       link.className = "rsi-team-owner-link";
       link.textContent = resolved;
       link.onclick = () => onInspectSubagent(subagent);
-      ownerValue.replaceChildren(link);
+      if (!link.parentNode) ownerValue.replaceChildren(link);
     } else {
+      if (ownerValue.contains(doc.activeElement)) selected?.button.focus();
       ownerValue.textContent = resolved;
     }
   }
@@ -138,9 +144,10 @@ export function createSharedTasks(
     button.setAttribute("aria-expanded", "false");
     const subject = doc.createElement("span");
     const info = doc.createElement("small");
+    const owner = doc.createElement("span");
     button.append(subject, info, icon(doc, "chevron-down"));
     element.append(button);
-    const row = {element, button, subject, info, task};
+    const row = {element, button, subject, info, owner, task};
     hover.bind(button, card => {
       if (selected) return;
       const title = doc.createElement("strong");
@@ -171,6 +178,7 @@ export function createSharedTasks(
     const progressText = t("team.progress", {completed:board.completed, total:board.total});
     headingProgress.textContent = ` · ${progressText}`;
     heading.title = progressText;
+    if (section.hasAttribute("data-section-collapsed")) return;
     const tasks = board.tasks;
     let count = 0;
     const previous = rows;
@@ -190,7 +198,9 @@ export function createSharedTasks(
       if (!existing || refreshLabels || task.revision !== row.task.revision || task.blocked !== row.task.blocked) {
         row.task = task;
         const state = task.blocked ? "blocked" : task.status;
-        row.info.textContent = t("team." + state) + " · " + ownerName(task.owner);
+        row.owner.textContent = " · " + ownerName(task.owner);
+        row.info.replaceChildren(t("team." + state), row.owner);
+        if (refreshLabels && selected === row) renderOwnerRow(task.owner);
         if (!existing || state !== row.element.dataset.status) {
           row.element.dataset.status = state;
           const symbol = activityStatusIcon(doc, state === "completed" ? "done" : state === "blocked" ? "attention" :
@@ -217,14 +227,18 @@ export function createSharedTasks(
     render();
   };
 
+  function releaseRows() {
+    close();
+    rows.clear();
+    list.replaceChildren();
+  }
+
   function clear() {
     if (!board) return;
-    close();
+    releaseRows();
     board = undefined;
     roster = undefined;
     agentsById = undefined;
-    rows.clear();
-    list.replaceChildren();
     section.remove();
   }
   return {
