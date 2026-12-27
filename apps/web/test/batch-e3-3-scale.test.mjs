@@ -293,6 +293,11 @@ class FakeElement extends FakeNode {
   hasAttribute(name) {
     return this.getAttribute(name) !== null;
   }
+  toggleAttribute(name, force = !this.hasAttribute(name)) {
+    if (force) this.setAttribute(name, "");
+    else this.removeAttribute(name);
+    return force;
+  }
   showPopover() {
     this._popoverOpen = true;
     this.dispatchEvent({ type: "beforetoggle", newState: "open" });

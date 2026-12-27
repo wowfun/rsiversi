@@ -235,7 +235,7 @@ function place(s: DockLayoutState, tab: RightDockTab, options: OpenTabOptions = 
       secondaryTab = tab;
     }
   }
-  const leftOpen = s.leftOpen && s.sidebarMode === "wide";
+  const leftOpen = s.leftOpen && (s.sidebarMode === "wide" || s.rightOpen);
   if (s.rightOpen && s.leftOpen === leftOpen && s.rightAutoOpenedByPlugin === autoOpened &&
       s.rightTab === rightTab && s.secondaryTab === secondaryTab && s.openTabs === openTabs) return s;
   return {...s, leftOpen, rightOpen:true, rightTab, secondaryTab, floating, openTabs, eagerTab:undefined,

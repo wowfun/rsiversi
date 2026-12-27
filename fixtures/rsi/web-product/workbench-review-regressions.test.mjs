@@ -238,6 +238,124 @@ async function checkFilePrompts(browser, origin, locale) {
   }
 }
 
+async function checkDocumentSourceAndGfm(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:1200,height:700});
+    await page.goto(origin + "/workbench");
+    await page.evaluate(async locale=>{
+      const {createLocalPreviewRenderer} = await import("/document/assets/vendor/local-preview.js");
+      const {renderPatch} = await import("/document/assets/plugins/review-lines.js");
+      const area = document.createElement("section");
+      area.className = "rsi-file-viewer";
+      area.style.cssText = "position:fixed;inset:0;display:flex;flex-direction:row;z-index:9999";
+      const panes = [0,1].map(i=>{
+        const el = document.createElement("div");
+        el.id = "source-"+i;
+        el.className = "rsi-inline-preview";
+        el.style.minWidth = "0";
+        area.append(el);
+        return createLocalPreviewRenderer(el);
+      });
+      document.body.append(area);
+      window.showTestDocument = (pane,name,text,line) => panes[pane].render({name,mime:"text/plain",bytes:new TextEncoder().encode(text),line,locale,renderPatch});
+      window.showTestDocument(0,"long.ts","/*\n"+"const let var\n".repeat(10005)+"*/\nconst final = 1;",10001);
+      window.showTestDocument(1,"plain.ts","const two = 2;");
+    },locale);
+    const left = page.locator("#source-0"), right = page.locator("#source-1");
+    const source = left.locator("pre");
+    await left.locator('.code-line.is-target[data-line="10001"]').waitFor();
+    assert.deepEqual(await source.evaluate(pre=>[
+      pre.querySelectorAll(".code-line").length < 1400,
+      [...CSS.highlights.get("rsi-tok-cmt")].some(range=>range.startContainer.parentElement.dataset.line==="10001"),
+      [...CSS.highlights.get("rsi-tok-kw")].some(range=>range.startContainer.parentElement.closest("#source-1")),
+    ]),[true,true,true]);
+    await source.press("Control+f");
+    const find = left.locator('[role="search"] input');
+    await find.fill("let");
+    assert.equal(await left.locator("output").textContent(),"1 / 10000+");
+    await find.press("Shift+Enter");
+    assert.equal(await left.locator("output").textContent(),"10005 / 10000+");
+    assert.equal(await find.evaluate(()=>[...CSS.highlights.get("source-match")][0].startContainer.parentElement.dataset.line),"10006");
+    await left.locator(".source-find button").nth(2).click();
+    await find.fill("var\\nconst");
+    assert.equal(await find.evaluate(()=>[...CSS.highlights.get("source-match")][0].toString()),"var\nconst");
+    await find.fill("[");
+    assert.equal(await find.getAttribute("aria-invalid"),"true");
+    await find.press("Escape");
+    assert.equal(await source.evaluate(el=>document.activeElement===el),true);
+    await page.evaluate(()=>{
+      window.showTestDocument(0,"note.md","---\ntitle: 'Release notes'\nlabels: &tags\n  - qa\n  - dev\ncopy: *tags\n---\n# Ready\n\n- [x] one\n- [ ] two\n\n| abc | status |\n|---|---|\n| 1 | ~~fixed~~ |\n\n<em>raw</em>\n\n```ts\nconst x = 1;\n```");
+      const edits = ("-"+"const old = 1;".repeat(20)+"\n").repeat(80)+("+"+"const data = 2;".repeat(20)+"\n").repeat(80);
+      window.showTestDocument(1,"compare.patch","--- a/index.ts\n+++ b/index.ts\n@@ -1,80 +1,80 @@\n"+edits);
+    });
+    await left.locator(".md-frontmatter table").waitFor();
+    assert.deepEqual(await left.locator(".md-frontmatter td").allTextContents(),["Release notes","- qa\n- dev","*tags"]);
+    assert.deepEqual(await left.locator("input[type=checkbox]").evaluateAll(boxes=>boxes.map(box=>box.disabled&&box.checked)),[true,false]);
+    assert.equal(await left.locator("tbody del").textContent(),"fixed");
+    assert.equal(await left.locator(".md-body em").count(),0);
+    assert.equal(await right.evaluate(()=>CSS.highlights.get("rsi-diff-old").size>0),true);
+    await right.locator('[data-diff-mode="split"]').click();
+    await right.locator('[data-diff-side="left"]').evaluate(el=>{ el.scrollLeft=100; el.scrollTop=380; });
+    await page.waitForFunction(()=>{
+      const pane=document.querySelector('#source-1 [data-diff-side="right"]');
+      return pane?.scrollLeft===100 && pane.scrollTop===380;
+    });
+    if(process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"document-code-"+locale+".png")});
+  } finally { await page.close(); }
+}
+
+async function checkGuestChords(context,origin) {
+  const page = await context.newPage();
+  try {
+    await page.goto(origin+"/preview-local.html");
+    await page.setContent('<iframe id="plugin" sandbox="allow-scripts" src="/plugin-sandbox.html#instance=t&nonce='+"a".repeat(32)+'"></iframe>' +
+        '<iframe id="preview" sandbox="allow-scripts" src="/preview-local.html"></iframe>');
+    await page.evaluate(async () => {
+      const {ShortcutRegistry} = await import("/document/assets/kernel/shortcuts.js");
+      const keys = new ShortcutRegistry({runtime:"desktop",platform:"linux"});
+      const hits = [];
+      for (const [id,combo] of [["sidebar.left.toggle","Mod+KeyB"],["tool-approve","Mod+Enter"],["file-save","Mod+KeyS"]]) {
+        keys.register({id,combo,allowInInput:true,label:()=>id,handler:()=>hits.push(id)});
+      }
+      keys.connect(new AbortController().signal);
+      window.guestTest = {keys,hits};
+    });
+    const plugin = page.frames().find(f=>f.url().includes("/plugin-sandbox.html"));
+    const preview = page.frames().find(f=>f.parentFrame() && f.url().endsWith("/preview-local.html"));
+    await page.locator("#plugin").focus();
+    await plugin.evaluate(() => {
+      for (const code of ["Enter","KeyS"]) parent.postMessage(["rsi.ui.chord",code,true,false,false,false],"*");
+      parent.postMessage({type:"rsi.ui.chord",command:"tool-approve"},"*");
+    });
+    await preview.evaluate(() => parent.postMessage(["rsi.ui.chord","KeyB",true,false,false,false],"*"));
+    await page.keyboard.press("Control+b");
+    await page.waitForFunction(() => window.guestTest.hits.length > 0);
+    const hits = () => page.evaluate(()=>window.guestTest.hits);
+    assert.deepEqual(await hits(),["sidebar.left.toggle"],"only the active plugin's UI shortcut can run");
+    await page.evaluate(() => window.guestTest.keys.setRecording(true));
+    await page.locator("#preview").focus();
+    await page.keyboard.press("Control+b");
+    await page.evaluate(() => {
+      window.guestTest.fence = new Promise(resolve=>{
+        function seen(event) {
+          if (event.data !== "done") return;
+          removeEventListener("message",seen);
+          resolve();
+        }
+        addEventListener("message",seen);
+      });
+    });
+    await preview.evaluate(() => parent.postMessage("done","*"));
+    await page.evaluate(() => window.guestTest.fence);
+    assert.deepEqual(await hits(),["sidebar.left.toggle"]);
+    await page.evaluate(() => window.guestTest.keys.setRecording(false));
+    await page.keyboard.press("Control+b");
+    await page.waitForFunction(() => window.guestTest.hits.length >= 2);
+    assert.deepEqual(await hits(),["sidebar.left.toggle","sidebar.left.toggle"]);
+  } finally {await page.close();}
+}
+
 async function checkLocalFrameIsolation(context, origin, locale) {
   const page = await context.newPage();
   try {
@@ -537,8 +655,6 @@ async function checkSidebarBrowser(browser, origin, locale) {
   try {
     await page.goto(origin + "/workbench");
     await page.waitForFunction(() => Boolean(window.__E2E__));
-    assert.equal(await page.locator('[data-action="new-browser-tab"]').count(), 0);
-    await toggle();
     await open();
     assert.equal(await address.evaluate(el => el === document.activeElement), true);
     for (const site of ["one.example","blocked.example"]) {
@@ -896,7 +1012,7 @@ const mockMux = {
       return {target:req.target, body:{command:req.input.command,request_id:req.input.request_id,
         invocation_sha256:"e".repeat(64),outcome:{kind:"committed",control_seq:43}}};
     }
-    if (path.endsWith("/session/stop-background-job/1/mutation")) return {target:req.target, body:null};
+    if (path.endsWith("/session/job-kill/1/mutation")) return {target:req.target, body:null};
     if (path.endsWith("/session/team-tasks/2/read")) {
       return {target:req.target, body:req.input.map(({id,revision}) => "Read proposal " + id + "/" + revision)};
     }
@@ -1050,7 +1166,7 @@ const mockMux = {
       if (req.length !== 1 || req[0].session_id !== "sess_a" || req[0].ids.join() !== "once") throw new Error("Wrong cleanup selection");
       if (window.__E2E__.rejectClear) { window.__E2E__.rejectClear = false; throw Error("Conflict"); }
       scheduleGroup.reminders = scheduleGroup.reminders.filter(({rule}) => rule.id !== "once");
-      const stream = [...streams.values()].find(s => s.path.endsWith("/scheduled-tasks-observe/5/stream"));
+      const stream = [...streams.values()].find(s => s.path.endsWith("/scheduled-tasks-observe/6/stream"));
       stream.handlers.onItem({kind:"page", index:0, sessions:[scheduleGroup]});
       stream.handlers.onItem({kind:"complete", pages:1});
       return 1;
@@ -1063,7 +1179,7 @@ const mockMux = {
     if (path.endsWith("/session/delete-scheduled-task/1/mutation")) {
       if (req.session_id !== "sess_a" || req.id !== "review") throw new Error("Wrong reminder");
       scheduleGroup.reminders = scheduleGroup.reminders.filter(({rule}) => rule.id !== req.id);
-      const stream = [...streams.values()].find(s => s.path.endsWith("/scheduled-tasks-observe/5/stream"));
+      const stream = [...streams.values()].find(s => s.path.endsWith("/scheduled-tasks-observe/6/stream"));
       stream.handlers.onItem({kind:"page", index:0, sessions:[scheduleGroup]});
       stream.handlers.onItem({kind:"complete", pages:1});
       return true;
@@ -1468,7 +1584,10 @@ const mockMux = {
         ? \`surf:\${req.session_id}\`
         : \`\${path}:\${JSON.stringify(req)}\`;
     streams.set(key, { path, req, handlers });
-    if (path.endsWith("/session/scheduled-tasks-observe/5/stream")) {
+    if (path.endsWith("/schedule/observe/1/stream")) {
+      queueMicrotask(()=>handlers.onItem([]));
+    }
+    if (path.endsWith("/session/scheduled-tasks-observe/6/stream")) {
       const publish = () => {
         handlers.onItem({kind:"page",index:0,sessions:[scheduleGroup]});
         handlers.onItem({kind:"complete",pages:1});
@@ -1616,6 +1735,7 @@ Object.assign(window.__E2E__, {
     const context = await browser.newContext({ locale, userAgent: webWinUa, viewport: { width: 390, height: 844 } });
     await checkImageViewer(context, serverOrigin, locale);
     await checkLocalFrameIsolation(context, serverOrigin, locale);
+    await checkDocumentSourceAndGfm(context, serverOrigin, locale);
     for (const compact of [true,false]) {
       const owner = await browser.newContext({locale,hasTouch:compact,isMobile:compact,viewport:compact?{width:390,height:844}:{width:1440,height:900}});
       const tab = await owner.newPage();
@@ -1635,6 +1755,7 @@ Object.assign(window.__E2E__, {
     await checkFilePrompts(browser,serverOrigin,locale);
     await checkMenuHover(context,serverOrigin);
     await checkSidebarBrowser(browser,serverOrigin,locale);
+    await checkGuestChords(context,serverOrigin);
     await checkActionCards(context,serverOrigin,locale,false);
     await checkCompactMacLayout(context,serverOrigin,locale);
     for (const platform of ['windows', 'linux']) await checkDesktopMenus(context,serverOrigin,locale,platform);
@@ -1713,6 +1834,7 @@ Object.assign(window.__E2E__, {
     await checkDirectoryColumns(context, serverOrigin, locale);
     await checkDirectoryRouter(context, serverOrigin, locale);
     await checkScheduleDelivery(context, serverOrigin, locale);
+    await checkWorkspaceSchedule(context, serverOrigin, locale);
     await checkWorkspacePicker(context, serverOrigin, locale);
     await checkActivityFold(context, serverOrigin, locale);
     await checkChildFollowUp(context, serverOrigin, locale);
@@ -1767,6 +1889,7 @@ Object.assign(window.__E2E__, {
     await checkPanelSections(context, serverOrigin, locale);
     await checkTeamBoard(context, serverOrigin, locale);
     await checkPanelJobs(context, serverOrigin, locale);
+    await checkResume(context, serverOrigin, locale);
     await checkSectionOrder(context, serverOrigin, locale);
     await checkConnectorTabs(context, serverOrigin, locale);
     await checkEmptySessionLayout(context, serverOrigin, locale);
@@ -1814,7 +1937,7 @@ Object.assign(window.__E2E__, {
         '[data-action=add-workspace]', '[data-action=footer-menu]',
       ].join(',')), 6);
       await nav.locator('[data-action=footer-menu]').tap();
-      await touchTargets(nav.locator('.rsi-footer-menu button'), 3);
+      await touchTargets(nav.locator('.rsi-footer-menu button'), 2);
       await nav.locator('[data-action=logout]').tap();
       const warning = touchPage.getByRole('dialog', {name:locale === 'en' ? 'Sign out?' : '退出登录？'});
       await warning.waitFor();
@@ -1859,7 +1982,6 @@ Object.assign(window.__E2E__, {
       await dialog.locator('.rsi-shortcuts-close').tap();
       await dialog.waitFor({state:'detached'});
       await touchPage.locator('[data-action=toggle-navigation]:visible').tap();
-      await nav.locator('[data-action=footer-menu]').tap();
       await nav.locator('[data-action=open-settings]').tap();
       await touchTargets(touchPage.locator('#rsi-setting-lang'), 1);
       const timing = touchPage.locator('#rsi-setting-display-collapse_timing');
@@ -2420,7 +2542,7 @@ Object.assign(window.__E2E__, {
       const stable = await row.evaluate(el => {
         const observer = new MutationObserver(() => {});
         observer.observe(el, {subtree:true, characterData:true, childList:true});
-        const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/scheduled-tasks-observe/5/stream'));
+        const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/scheduled-tasks-observe/6/stream'));
         const group = {position:{session_id:'other'},archived:false,exhausted:false,reminders:[{executing:false,
           rule:{id:'review',active:true,consumed:false,prompt:'Other conversation',due_ms:1885554000000,recurrence:{kind:'once'}}}]};
         stream.handlers.onItem({kind:'page',index:1,sessions:[group]});
@@ -2438,7 +2560,7 @@ Object.assign(window.__E2E__, {
       const textWrites = await reminderDetail.evaluate(el => {
         const observer = new MutationObserver(() => {});
         observer.observe(el, {subtree:true, characterData:true, childList:true});
-        const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/scheduled-tasks-observe/5/stream'));
+        const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/scheduled-tasks-observe/6/stream'));
         stream.handlers.onItem({kind:'page',index:1,sessions:[{position:{session_id:'other'},reminders:[
           {executing:false,rule:{id:'more',active:true,prompt:'Other task',recurrence:{kind:'once'}}}
         ]}]});
@@ -2450,20 +2572,23 @@ Object.assign(window.__E2E__, {
       });
       assert.equal(textWrites, 0, 'other pages leave the selected text alone');
 
-      const editor = catalog.locator('dialog.rsi-schedule-editor[open]');
+      const editor = catalog.locator('aside .rsi-schedule-editor');
       const task = editor.locator('textarea[name="task"]');
       const savedChanges = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c =>
         c.path.includes('/execute-command/') && c.req.input.command === 'rsi.schedule.change').map(c => c.req));
-      await action('edit-reminder').press('Enter');
+      await task.focus();
       assert(await task.evaluate(el => el === document.activeElement));
       assert(await action('save-reminder').isDisabled(), 'unchanged edits preserve the deadline');
       await task.press('Escape');
       await editor.waitFor({state:'detached'});
-      assert(await action('edit-reminder').evaluate(el => el === document.activeElement));
-      await action('edit-reminder').click();
+      assert(await row.evaluate(el=>el===document.activeElement));
+      await row.click();
       await task.fill('New text for review');
+      await task.press("Escape");
+      await row.click();
+      assert.equal(await task.inputValue(),"New text for review");
       await action('save-reminder').click();
-      await editor.waitFor({state:'detached'});
+      await page.waitForFunction(()=>window.__E2E__.rpcLog.some(c=>c.req?.input?.arguments?.prompt==="New text for review"));
       const [editRequest] = await savedChanges();
       assert.equal(editRequest.target, 'sess_a');
       const patch = editRequest.input.arguments;
@@ -2486,16 +2611,17 @@ Object.assign(window.__E2E__, {
       await page.setViewportSize({width:390,height:844});
       await row.press('Enter');
       assert(await reminderDetail.getByRole('heading').evaluate(el => el === document.activeElement));
+      await action('reminder-actions').click();
       await action('delete-reminder').click();
       await page.evaluate(() => {
         window.holdCatalog = true;
-        const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/scheduled-tasks-observe/5/stream'));
+        const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/scheduled-tasks-observe/6/stream'));
         stream.handlers.onError(new Error('Disconnected in detail'));
       });
       assert(await reminderDetail.getByText('Disconnected in detail').isVisible());
       const reconnect = action('retry-schedules');
       assert(await reconnect.isVisible());
-      assert(await action('edit-reminder').isDisabled());
+      assert(await action('save-reminder').isDisabled());
       assert(await action('toggle-reminder').isDisabled());
       assert(await action('confirm-delete-reminder').isDisabled());
       await reconnect.press('Enter');
@@ -2506,21 +2632,24 @@ Object.assign(window.__E2E__, {
       assert(await action('confirm-delete-reminder').isHidden());
       await page.evaluate(() => {window.holdCatalog = false; window.publishCatalog();});
       assert(await action('run-reminder').isEnabled());
+      await action('reminder-actions').click();
       await action('run-reminder').click();
       await reminderDetail.getByText(locale === 'en' ? 'Queued in the linked conversation.' : '已加入关联对话的队列。').waitFor();
+      await action('reminder-actions').click();
       await action('delete-reminder').click();
       await action('cancel-delete-reminder').press('Escape');
-      assert(await action('delete-reminder').evaluate(el => el === document.activeElement));
+      assert(await action('reminder-actions').evaluate(el => el === document.activeElement));
       if (process.env.RSI_WEB_REPORT) {
         await mkdir(process.env.RSI_WEB_REPORT,{recursive:true});
         await page.screenshot({path:join(process.env.RSI_WEB_REPORT, 'reminder-detail-' + locale + '.png')});
       }
-      await action('delete-reminder').press('Escape');
+      await action('reminder-actions').press('Escape');
       assert(await row.evaluate(el => el === document.activeElement));
       await searchReminders.fill('');
       await page.setViewportSize({width:1200,height:844});
       await row.filter({hasText:'Send the review notes'}).click();
       await page.evaluate(() => {window.holdReminder = true;});
+      await action('reminder-actions').click();
       await action('run-reminder').click();
       assert(await action('delete-reminder').isDisabled());
       await row.filter({hasText:'Paused review'}).click();
@@ -2530,20 +2659,21 @@ Object.assign(window.__E2E__, {
       await page.evaluate(() => window.releaseReminder());
       await page.waitForFunction(() => !document.querySelector('[data-action="run-reminder"]').disabled);
       if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT, 'reminder-workspace-' + locale + '.png')});
+      await action('reminder-actions').click();
       await action('delete-reminder').click();
       await action('confirm-delete-reminder').click();
       assert(await reminderDetail.isHidden());
       assert.equal(await row.count(), 2);
       await page.evaluate(() => {
-        const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/scheduled-tasks-observe/5/stream'));
+        const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/scheduled-tasks-observe/6/stream'));
         stream.handlers.onItem({kind:'page',index:0,sessions:[]});
       });
       await searchReminders.fill('paused');
       assert.equal(await row.count(), 1, 'unpublished catalog pages do not affect search');
-      await page.evaluate(() => [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/scheduled-tasks-observe/5/stream'))
+      await page.evaluate(() => [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/scheduled-tasks-observe/6/stream'))
         .handlers.onItem({kind:'complete',pages:0}));
       assert.equal(await row.count(), 0, 'completion truncates prior pages');
-      await page.evaluate(() => [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/scheduled-tasks-observe/5/stream'))
+      await page.evaluate(() => [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/scheduled-tasks-observe/6/stream'))
         .handlers.onError(new Error('Catalog disconnected')));
       await catalog.getByText('Catalog disconnected').waitFor();
       await action('retry-schedules').click();
@@ -2552,9 +2682,11 @@ Object.assign(window.__E2E__, {
       await action('filter-active').click();
       await action('reminder-options').press('Enter');
       await action('manual-reminder').press('Enter');
+      await editor.locator('[name=title]').fill('Briefing');
       await task.fill('Daily briefing');
+      await editor.locator('[name=delivery]').selectOption("linked");
       await editor.locator('[name="destination"]').selectOption('sess_b');
-      await editor.locator('[name="frequency"]').selectOption('weekdays');
+      await editor.locator('[name="frequency"]').selectOption('weekly');
       await editor.locator('[name="time"]').fill('08:45');
       await editor.locator('[name="zone"]').fill('Asia/Shanghai');
       await page.evaluate(() => { window.__E2E__.unknownReminder = true; });
@@ -2567,8 +2699,8 @@ Object.assign(window.__E2E__, {
       assert.deepEqual(retryRequest, first);
       assert.equal(first.target, 'sess_b');
       assert.deepEqual(first.input.expected_revision,{kind:'durable',control_seq:42});
-      assert.deepEqual(first.input.arguments,{action:'create',prompt:'Daily briefing',
-        rule:{kind:'cron',expression:'45 8 * * 1-5',time_zone:'Asia/Shanghai'}});
+      assert.deepEqual(first.input.arguments,{action:'create',title:'Briefing',prompt:'Daily briefing',
+        rule:{kind:'weekly',time:'08:45',weekdays_mask:31,time_zone:'Asia/Shanghai'}});
       await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s,canArchive:false})));
       assert(await action('create-reminder').isHidden());
       const suggested = catalog.locator('[data-template="brief"]');
@@ -3311,7 +3443,7 @@ Object.assign(window.__E2E__, {
     await stopJob.press('Enter');
     assert.equal(await stopJob.isDisabled(), true);
     assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog.filter(({path}) =>
-      path.endsWith('/session/stop-background-job/1/mutation')).map(({req}) => req)), [
+      path.endsWith('/session/job-kill/1/mutation')).map(({req}) => req)), [
       {target:'sess_a',input:{id:'job-progress',origin:'effect-1'}},
     ]);
     await emitJobs([{...runningJob,status:'stopping'},savedJob]);
@@ -4042,7 +4174,7 @@ Object.assign(window.__E2E__, {
     const closeFile = preview.getByRole('button', {name: locale === 'en' ? 'Close file preview' : '关闭文件预览'});
     const divider = page.getByRole('separator', {name: locale === 'en' ? 'Resize inspector' : '调整检查器宽度'});
     const fileReads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c =>
-      /\/files\/(workspace-image|document|tree)\//.test(c.path)).length);
+      /\/files\/(workspace-image|read-lines|read-bytes|tree)\//.test(c.path)).length);
     const firstReads = await fileReads();
     assert.deepEqual(await watchPaths(), ['', 'docs', 'docs/notes.txt']);
     const chooseApp = preview.locator('[data-action="open-in-app-menu"]');
@@ -4138,6 +4270,11 @@ Object.assign(window.__E2E__, {
     const wideViewer = await viewer.boundingBox();
     const wideTree = await navigator.boundingBox();
     assert(wideViewer && wideTree && wideViewer.x + wideViewer.width <= wideTree.x);
+    const resizeFiles = preview.locator(".rsi-file-divider");
+    await resizeFiles.press("ArrowLeft");
+    assert.equal((await navigator.boundingBox()).width,wideTree.width + 16);
+    await resizeFiles.press("ArrowRight");
+    assert.equal((await navigator.boundingBox()).width,wideTree.width);
     if (process.env.RSI_WEB_REPORT) {
       await page.screenshot({path:join(process.env.RSI_WEB_REPORT, `files-beside-${locale}.png`)});
     }
@@ -4260,7 +4397,7 @@ Object.assign(window.__E2E__, {
     const oldFiles = await preview.evaluateHandle(pane => ({
       pane,
       reveal: pane.querySelector('.rsi-file-nav-header button:last-child'),
-      toggle: pane.querySelector('header [aria-controls^="rsi-file-navigator"]'),
+      toggle: pane.querySelector('header button[aria-controls^="rsi-file-navigator"]'),
       back: pane.querySelector('header button:last-child'),
     }));
     const beforeClose = await revealCalls();
@@ -4469,7 +4606,7 @@ Object.assign(window.__E2E__, {
     await page.keyboard.press('Escape');
     assert.equal(await page.locator('dialog.rsi-modal[open]').isHidden(), true, 'Escape must close Settings modal');
     const restoredOpener = await page.evaluate(
-      () => document.activeElement?.getAttribute('data-action') === 'footer-menu',
+      () => document.activeElement?.getAttribute('data-action') === 'open-settings',
     );
     assert.equal(restoredOpener, true, 'closing Settings must restore focus to opener button');
 
@@ -4477,7 +4614,7 @@ Object.assign(window.__E2E__, {
     await page.locator('#rsi-setting-fontSize').press('Control+Comma');
     assert.equal(await page.locator('dialog.rsi-modal[open]').isVisible(), false,
       'the Settings binding must dismiss Settings from an editable control');
-    assert.equal(await page.evaluate(() => document.activeElement?.dataset.action), 'footer-menu');
+    assert.equal(await page.evaluate(() => document.activeElement?.dataset.action), 'open-settings');
 
     await checkTeamIndicator(page, locale, false);
     await checkPlugins(page, locale, false);
@@ -5252,7 +5389,13 @@ async function checkContributedViews(context, origin, locale) {
     assert(await page.evaluate(() => !window.__jump.isActionValid()));
     await page.evaluate(() => window.__removeJump());
     assert.equal(await page.evaluate(() => window.__views.length), 0);
-    assert(!(await more.isVisible()));
+    assert(await more.isVisible());
+    await more.click();
+    const browse = page.locator('.rsi-view-choices [data-action="browse-plugins"]');
+    await browse.click();
+    await page.locator('#rsi-plugins-title').waitFor({state:"attached"});
+    await page.locator('[data-action="close-plugins"]').click();
+    assert.equal(await prompt.inputValue(), "Unsent notes");
     const validTargets = () => page.locator('.rsi-view-navigation [aria-controls]').evaluateAll(controls =>
       controls.every(button => document.getElementById(button.getAttribute('aria-controls')) !== null));
     assert(await validTargets(), 'a hidden view has no mounted panel');
@@ -5273,19 +5416,16 @@ async function checkContributedViews(context, origin, locale) {
         slot:'conversation.session.header.views.actions', id:'pin', order:0,
         render(host, ctx) {
           window.__menuContext = ctx;
-          const {entries, onOpen, onPinnedChange} = ctx.props;
+          const {entries, onPinnedChange} = ctx.props;
           for (const {id,label,pinned} of entries) {
-            const button = document.createElement('button');
-            button.textContent = label;
-            button.onclick = () => onOpen(id);
             const pin = document.createElement('button');
             pin.textContent = (pinned ? 'Hide ' : 'Show ') + label;
             pin.onclick = () => onPinnedChange(id, !pinned);
             const row = document.createElement('div');
             row.style.display = 'flex';
             row.style.justifyContent = 'space-between';
-            button.className = pin.className = 'rsi-btn-ghost';
-            row.append(button, pin);
+            pin.className = 'rsi-btn-ghost';
+            row.append(pin);
             host.append(row);
           }
         },
@@ -5330,7 +5470,11 @@ async function checkContributedViews(context, origin, locale) {
       window.__retireTitle();
       window.__retireMore();
     });
-    assert(!(await more.isVisible()));
+    assert(await more.isVisible());
+    await more.click();
+    await page.locator('.rsi-view-choices [data-action="draft-plugin"]').click();
+    assert.equal(await page.evaluate(() => window.__E2E__.controller.store.getSnapshot().draft.preset.id), "creator");
+    assert((await prompt.inputValue()).includes(locale === 'en' ? "conversation view" : "对话视图"));
     assert(await page.evaluate(() => !window.__titleContext.isActionValid()));
   } finally {
     await page.close();
@@ -5820,6 +5964,46 @@ async function checkSidebarPanels(context, origin, locale, touch = false) {
     assert.equal(await wrap.count(),0);
     assert.equal(await page.evaluate(() => window.__sessionWrap.isActionValid() || window.__panelGlyph.isActionValid()), false);
     if (touch) return;
+    await page.evaluate(() => {
+      const {slots} = window.__E2E__.app;
+      const launcher = slots.forGeneration("notes@1", "notes");
+      launcher.register({slot:"sidebar.panellist", id:"notes", title:"Notebook", order:0,
+        render(host) { host.textContent = "✎"; }});
+      slots.forGeneration("notes@2", "notes").register({slot:"main.panel", id:"unrelated", key:"notes", order:0,
+        render() { throw Error("wrong generation"); }});
+      window.__addPanelBody = () => launcher.register({slot:"main.panel", id:"notes-body", key:"notes", order:0,
+        render(host, ctx) {
+          host.textContent = "Personal notes";
+          window.__notes = ctx;
+          return () => { window.__notesReleased = true; };
+        }});
+    });
+    const notes = page.locator('[data-panel-open="notes"]');
+    assert.equal(await notes.count(), 0, "A title and a different generation's body do not form a panel");
+    await page.evaluate(() => { window.__removePanelBody = window.__addPanelBody(); });
+    await notes.click();
+    assert(await focused(page.getByRole("heading", {name:"Notebook"})));
+    assert.equal(await notes.getAttribute("aria-current"), "page");
+    assert(await page.getByText("Personal notes", {exact:true}).isVisible());
+    const previousNotes = await page.evaluateHandle(() => window.__notes);
+    await page.evaluate(() => window.__removePanelBody());
+    assert.equal(await page.evaluate(() => window.__notesReleased), true);
+    assert.equal(await notes.count(), 0);
+    assert(await focused(more));
+    await page.evaluate(() => { window.__addPanelBody(); });
+    await page.locator('[data-panel-pin="notes"]').click();
+    await more.click();
+    await notes.click();
+    await previousNotes.evaluate(ctx => ctx.props.close());
+    await previousNotes.dispose();
+    assert(await page.getByText("Personal notes", {exact:true}).isVisible(), "Retired body cannot dismiss a replacement");
+    await page.evaluate(() => window.__notes.props.close());
+    assert(await focused(more));
+    await more.click();
+    await page.locator('[data-panel-pin="notes"]').click();
+    assert(await focused(notes));
+    await page.evaluate(() => window.__E2E__.app.slots.discardGeneration("notes@1"));
+    assert(await focused(more));
     await pin.focus();
     await pin.press('Enter');
     assert(await focused(more));
@@ -5888,6 +6072,9 @@ async function checkSidebarPanels(context, origin, locale, touch = false) {
     const opener = await nav.elementHandle();
     await nav.click();
     const drawer = page.locator('#rsi-navigation');
+    await drawer.evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)));
+    assert.equal(await drawer.getAttribute("aria-modal"), "true");
+    const drawerBrand = await drawer.locator('[data-action=brand-new-session]').elementHandle();
     assert.equal((await drawer.boundingBox()).width, 280);
     await page.setViewportSize({width:300, height:844});
     assert.equal((await drawer.boundingBox()).width, 252);
@@ -5920,6 +6107,8 @@ async function checkSidebarPanels(context, origin, locale, touch = false) {
     assert(await panel.evaluate(el => el.inert));
     await drawer.locator('[data-action="toggle-navigation"]').click();
     assert(await focused(panelNav));
+    assert(await drawer.evaluate(el => el.inert));
+    assert(await drawerBrand.evaluate(el => el.isConnected && el.closest("aside").inert));
     assert.equal(await panel.getByRole('searchbox').inputValue(), 'unmatched');
     assert.equal(await action('filter-paused').getAttribute('aria-pressed'), 'true');
     await action('close-schedules').click();
@@ -5947,11 +6136,16 @@ async function checkSidebarPanels(context, origin, locale, touch = false) {
     await page.keyboard.press('Tab');
     assert(await focused(prompt));
     assert.equal(await prompt.inputValue(), 'Existing draft\n\n' + (locale === 'en'
-      ? 'Create an RSIversi workspace plugin.' : '创建一个 RSIversi 工作区插件。'));
+      ? 'Create an RSIversi workspace plugin for the sidebar.' : '创建一个 RSIversi 工作区侧边栏插件。'));
     await page.reload();
     await page.waitForFunction(() => Boolean(window.__E2E__));
     await nav.click();
+    assert(await schedule.isHidden());
+    assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('rsi.sidebar.pinnedPanels'))), ['tasks']);
+    await more.click();
+    await pin.click();
     assert(await schedule.isVisible());
+    assert.equal(await page.evaluate(() => localStorage.getItem('rsi.sidebar.pinnedPanels')), null);
     const pinName = locale === 'en' ? 'Move reminders' : '移动提醒';
     await page.evaluate(pinName => {
       const slots = window.__E2E__.app.slots;
@@ -6062,7 +6256,10 @@ async function checkSidebarPanels(context, origin, locale, touch = false) {
     assert(await focused(menu.getByRole('menuitem', {name:'Open reminders'})));
     await page.keyboard.press('Enter');
     assert(await focused(page.locator('#rsi-schedules-title')));
-    await page.evaluate(() => window.__panelAction.removePeer());
+    await page.evaluate(() => {
+      window.__panelAction.removePeer();
+      localStorage.removeItem("rsi.sidebar.pinnedPanels");
+    });
   } finally {
     await page.close();
   }
@@ -6710,7 +6907,7 @@ async function checkWorkspacePicker(context,origin,locale) {
     await page.goto(origin+"/workbench");
     await page.waitForFunction(()=>Boolean(window.__E2E__));
     const action=name=>page.locator('[data-action="'+name+'"]:visible').first();
-    const editor=page.locator("dialog.rsi-schedule-editor");
+    const editor=page.locator("aside .rsi-schedule-editor");
     await page.evaluate(()=>{
       const env=window.__E2E__;
       const plugin=env.slots.forGeneration("schedule@1","schedule");
@@ -6727,15 +6924,13 @@ async function checkWorkspacePicker(context,origin,locale) {
     await action("manual-reminder").click();
     await editor.waitFor();
     await page.setViewportSize(size);
-    const destination=editor.locator("select[name=destination]");
+    const destination=editor.locator("select[name=workspace]");
     const add=action("schedule-workspace");
     const before=[await add.count(),await page.evaluate(()=>window.__E2E__.pickViews.length)];
-    console.log("task picker",JSON.stringify(before));
     assert.deepEqual(before,[1,1]);
-    const text=editor.locator("textarea");
+    const text=editor.locator("[name=task]");
     await text.fill(locale==="en"?"Weekly summary":"每周小结");
-    await destination.selectOption("sess_b");
-    assert(await page.evaluate(()=>window.__E2E__.pickViews[0].props.selectedId===undefined));
+    assert(await page.evaluate(()=>window.__E2E__.pickViews[0].props.selectedId===window.__E2E__.wsA));
     await destination.evaluate(el=>{window.destination=el;});
     const count=await destination.locator("option").count();
     for (let i=0;i<2;i++) {
@@ -6759,7 +6954,6 @@ async function checkWorkspacePicker(context,origin,locale) {
       return [document.activeElement===window.destination,env.controller.store.getSnapshot().activeWorkspaceId===env.wsA,
         env.pickViews.length,env.pickViews[0].isActionValid(),window.destination.value];
     });
-    console.log("task selection",JSON.stringify(result));
     assert.deepEqual(result,[true,true,1,false,"ws_extra"]);
     assert.equal(await text.inputValue(),locale==="en"?"Weekly summary":"每周小结");
     await page.keyboard.press("Escape");
@@ -7853,6 +8047,10 @@ async function checkGeneralChoices(context, origin, locale) {
     const toggle = option => page.locator("#rsi-setting-"+option);
     const links = toggle("display-link-opening");
     await open();
+    await links.waitFor();
+    await close();
+    await chooseConversationAction(page,'[data-action="toggle-web-browser"]');
+    await open();
     assert.equal(await links.count(),0);
     await close();
     await chooseConversationAction(page,'[data-action="toggle-web-browser"]');
@@ -7937,7 +8135,6 @@ async function checkSettingsLauncher(context,origin,locale) {
     await page.setViewportSize({width:1120,height:840});
     await page.goto(origin+"/workbench");
     const builtin=page.locator('[data-action="open-settings"]');
-    await page.locator('[data-action="footer-menu"]').click();
     await builtin.waitFor();
     await page.evaluate(()=>{
       const env=window.__E2E__;
@@ -7952,7 +8149,7 @@ async function checkSettingsLauncher(context,origin,locale) {
         if (!trigger) {
           item.className="rsi-btn-ghost";
           item.setAttribute("aria-label","Preferences");
-          item.onclick=()=>ctx.props.openSettings("remote");
+          item.onclick=()=>ctx.props.openSettings("remote-connection");
         }
         host.append(item);
       }});
@@ -7975,7 +8172,7 @@ async function checkSettingsLauncher(context,origin,locale) {
     const launcher=page.locator('[data-entrance="settings.launcher"]');
     assert.deepEqual(await visible(),[["settings.launcher",true]]);
     await launcher.click();
-    const selected=page.locator('[data-settings-tab="remote"][aria-selected="true"]');
+    const selected=page.locator('[data-settings-tab="remote-connection"][aria-selected="true"]');
     await selected.waitFor();
     const launched=await page.evaluate(()=>{
       const {props}=window.__E2E__.entrances.at(-1).ctx;
@@ -8004,7 +8201,6 @@ async function checkSettingsLauncher(context,origin,locale) {
     await builtin.waitFor({state:"detached"});
     assert.deepEqual(await visible(),[]);
     await page.locator('[data-action="toggle-navigation"]:visible').click();
-    await page.locator('[data-action="footer-menu"]').click();
     await builtin.waitFor();
     assert.deepEqual(await visible(),[["settings.trigger",true]]);
     await page.evaluate(()=>window.__E2E__.slots.discardGeneration("launch@1"));
@@ -8037,7 +8233,7 @@ async function checkRemoteSections(context, origin, locale) {
       env.removeEnd=env.remotePart("extensions","end");
     },locale);
     assert.equal(await streams(),0);
-    const remote=page.locator('[data-settings-tab="remote"]');
+    const remote=page.locator('[data-settings-tab="remote-connection"]');
     await remote.click();
     const covered=await streams();
     console.info("covered devices",covered);
@@ -8051,7 +8247,7 @@ async function checkRemoteSections(context, origin, locale) {
     assert.equal(await streams(),1);
     const dialog=page.locator("dialog.rsi-modal");
     await checkRemoteRecovery(page,dialog);
-    const field=dialog.locator(".rsi-remote form input");
+    const field=dialog.locator('.rsi-remote [data-action="create-qr"]');
     const form=await field.elementHandle();
     await end.focus();
     await page.evaluate(()=>{
@@ -8060,7 +8256,7 @@ async function checkRemoteSections(context, origin, locale) {
       env.parts[0].props.close();
     });
     assert(await remote.evaluate(el=>el===document.activeElement));
-    assert(await form.evaluate(el=>el.isConnected&&el.value==="New device"));
+    assert(await form.evaluate(el=>el.isConnected&&!el.disabled));
     assert.equal(await streams(),1);
     await page.evaluate(()=>{const env=window.__E2E__;env.remotePart("extensions","end");});
     const spacing=await end.evaluate(button=>{
@@ -8754,7 +8950,7 @@ async function checkDocumentBodies(context, origin, locale) {
     await frame.waitFor();
     const opened=await work();
     assert.deepEqual(opened,[1,1,1]);
-    assert(await page.locator('#rsi-inspector-content [aria-controls^="rsi-file-navigator"]').evaluate(el=>el===document.activeElement));
+    assert(await page.locator('#rsi-inspector-content button[aria-controls^="rsi-file-navigator"]').evaluate(el=>el===document.activeElement));
     assert.deepEqual(await pane.locator('[data-slot="sidebar.right.tab.document"]').evaluate(el=>[el.hidden,el.childElementCount]),[true,0]);
     await page.evaluate(()=>{const env=window.__E2E__;env.remove=env.addView("late","","text");});
     await button("late").waitFor();
@@ -8810,7 +9006,7 @@ async function checkDocumentActions(context, origin, locale) {
     const retry=page.locator('[data-doc="unpreviewable"]');
     const locate=page.locator('[data-doc="actions"]');
     const text=page.locator('[data-doc="text"]');
-    const toggle=page.locator('#rsi-inspector-content [aria-controls^="rsi-file-navigator"]');
+    const toggle=page.locator('#rsi-inspector-content button[aria-controls^="rsi-file-navigator"]');
     await retry.waitFor();
     assert(await locate.isVisible());
     const retryHeight=(await retry.boundingBox()).height;
@@ -9028,7 +9224,7 @@ async function checkNavigatorParts(context, origin, locale) {
     const folder=nav.locator(".rsi-file-dir-summary");
     const action=nav.locator('[data-slot="sidebar.right.tab.files.actions"] button');
     const note=page.getByRole("button",{name:"notes.txt",exact:true});
-    const toggle=page.locator('#rsi-inspector-content [aria-controls^="rsi-file-navigator"]');
+    const toggle=page.locator('#rsi-inspector-content button[aria-controls^="rsi-file-navigator"]');
     const reads=()=>page.evaluate(()=>window.__E2E__.rpcLog.filter(c=>c.path.endsWith("/files/tree/1/read")).length);
     await folder.press("Enter");
     await note.waitFor();
@@ -11022,7 +11218,7 @@ async function checkDirectoryFlows(context, origin, locale) {
     await activator('open-schedules').click();
     await page.waitForFunction(() => Boolean(window.publishCatalog));
     await page.evaluate(() => {
-      const catalog = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/scheduled-tasks-observe/5/stream'));
+      const catalog = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/scheduled-tasks-observe/6/stream'));
       catalog.handlers.onItem({kind:'complete',pages:0});
     });
     await activator('reminder-options').click();
@@ -11030,7 +11226,7 @@ async function checkDirectoryFlows(context, origin, locale) {
     await activator('schedule-workspace').click();
     await dialog.getByRole('button',{name:'Schedule folder'}).click();
     await dialog.waitFor({state:'detached'});
-    assert.equal(await page.locator('select[name=destination]').inputValue(),'ws_extra');
+    assert.equal(await page.locator('select[name=workspace]').inputValue(),'ws_extra');
     assert(await activator('schedule-workspace').isEnabled());
     assert.equal(await page.evaluate(() => window.__E2E__.controller.store.getSnapshot().activeWorkspaceId),null);
     assert.deepEqual(await requests(),['/shared','/denied','/new','/new']);
@@ -11561,7 +11757,7 @@ async function checkDirectoryOwner(browser, origin, locale, userAgent) {
     await nav.click();
     assert(await middle.isVisible(), "expanding from the rail must retain the flat-list anchor");
     await page.setViewportSize({width:390,height:780});
-    await page.locator('#rsi-navigation.is-drawer[hidden]').waitFor({state:"attached"});
+    await page.locator('#rsi-navigation.is-drawer[inert]').waitFor({state:"attached"});
     await nav.click();
     await middle.waitFor();
     await page.setViewportSize({width:1440,height:900});
@@ -12322,7 +12518,7 @@ async function checkBrandSlots(context, origin, locale) {
     assert.equal(await hero.locator('img').getAttribute('src'), '/logo.svg');
     assert.equal(await page.evaluate(() => window.__brandMounts.get('conversation.hero.brand.mark').isActionValid()), false);
     await page.locator('main:visible [data-action="toggle-navigation"]').click();
-    const fallback = sidebar.locator('[data-action="footer-menu"]');
+    const fallback = sidebar.locator('[data-action="open-settings"]');
     await openSidebarSettings(page);
     await settings.waitFor();
     await page.keyboard.press('Escape');
@@ -12332,23 +12528,22 @@ async function checkBrandSlots(context, origin, locale) {
 
 async function checkRemoteRecovery(page, dialog) {
   const remote = dialog.locator('.rsi-remote');
-  const remoteForm = await remote.locator('form').elementHandle();
+  const input = remote.locator('[data-action="create-qr"]');
+  const remoteForm = await input.elementHandle();
   const refresh = remote.getByRole('button',{name:/^(Refresh|刷新)$/});
   const publish = () => page.evaluate(() => {
     const observer = [...window.__E2E__.streams.values()].find(s => s.path.includes('/browser-pairing/'));
-    observer.handlers.onItem({listeners:[{id:1,origin:"https://example.test",invitation:null}],devices:[]});
+    observer.handlers.onItem({listeners:[{id:1,origin:"https://example.test",invitation:null,requests:[]}],devices:[]});
   });
   await publish();
   assert.equal(await refresh.count(), 0, 'a live device list needs no resubscribe control');
-  const input = remote.locator('form input');
-  await input.fill('New device');
   await input.press('Enter');
   await refresh.waitFor();
   assert(await refresh.evaluate(el => document.activeElement === el));
   await refresh.press('Enter');
   await publish();
   assert.equal(await refresh.count(), 0);
-  assert.equal(await input.inputValue(), 'New device');
+  assert(await input.isEnabled());
   await input.focus();
   await page.evaluate(() => {
     const { streams } = window.__E2E__;
@@ -12375,13 +12570,13 @@ async function checkSettingsSections(page, name) {
     })));
   });
   assert.equal(zoomConsumed, false, "the browser keeps its own zoom keys");
-  const opener = page.locator('button[data-action="footer-menu"]');
+  const opener = page.locator('button[data-action="open-settings"]');
   await openSidebarSettings(page);
   const dialog = page.getByRole('dialog');
   const general = dialog.getByRole('tab').first();
   const close = dialog.locator('[data-action="close-settings"]');
   assert(await general.evaluate(el => el === document.activeElement), 'opening Settings focuses its selected tab');
-  const retiredTab = await dialog.locator('[data-settings-tab="remote"]').elementHandle();
+  const retiredTab = await dialog.locator('[data-settings-tab="remote-connection"]').elementHandle();
   const retiredClose = await close.elementHandle();
   await retiredTab.click();
   const { resubscribe, remoteForm } = await checkRemoteRecovery(page, dialog);
@@ -12392,7 +12587,7 @@ async function checkSettingsSections(page, name) {
     const count = () => [...streams.values()].filter(s => s.path.includes('/browser-pairing/')).length;
     const closed = count();
     refresh.click();
-    form.dispatchEvent(new Event('submit', {bubbles:true, cancelable:true}));
+    form.click();
     const resumed = count();
     const invited = rpcLog.filter(c => c.path.includes('/browser-pairing/invite/')).length;
     tab.click();
@@ -13867,7 +14062,7 @@ async function checkToolResults(page, locale) {
     await page.locator('#rsi-inspector .rsi-file-viewer .rsi-inline-preview:not([hidden])').waitFor();
     const watching = () => page.evaluate(() => Array.from(window.__E2E__.fileWatches, r => r.input.path));
     assert.deepEqual(await watching(), ['Notes/笔记 1.txt']);
-    await page.locator('#rsi-inspector [aria-controls^="rsi-file-navigator"]').click();
+    await page.locator('#rsi-inspector button[aria-controls^="rsi-file-navigator"]').click();
     assert.deepEqual(await watching(), ['Notes/笔记 1.txt','']);
     await page.locator('#rsi-inspector [data-action="close-inspector"]').click();
     assert.deepEqual(await watching(), []);
@@ -17825,6 +18020,56 @@ async function checkTeamBoard(context, origin, locale) {
   }
 }
 
+async function checkResume(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.goto(origin + '/workbench');
+    await page.waitForFunction(() => !!window.__E2E__);
+    await page.evaluate(async () => {
+      const {controller} = window.__E2E__;
+      await controller.selectSession('usage-fixture');
+      const {mux} = controller;
+      const call = mux.call.bind(mux);
+      window.resumes = [];
+      mux.call = async (path, req, ...args) => {
+        if (!path.endsWith('/session/resume-queue/1/mutation')) return call(path, req, ...args);
+        const {input, target} = req;
+        const number = window.resumes.push({target, ...input});
+        return {target, body:{...input, operation_id:number === 1 ? 'unmatched' : input.operation_id,
+          control_seq:input.expected_control_seq + 1}};
+      };
+    });
+    const snapshot = pausedAt => page.evaluate(pausedAt => {
+      const item = {slot_id:'item', accepted_control_seq:2, message_id:'queued', preview:'Run the integration tests'};
+      window.__E2E__.controller.store.setState(s => ({...s, queue:{items:[item],pausedAt}}));
+    }, pausedAt);
+    const button = page.locator('[data-action="queue.resume"]');
+    const resume = locale === 'en' ? 'Resume queue' : '继续队列';
+    await snapshot(3);
+    await button.click();
+    assert.equal(await button.textContent(),locale === 'en' ? 'Retry resume' : '重试继续');
+    await snapshot(5);
+    await button.click();
+    assert.equal(await button.textContent(),resume);
+    assert(await button.isEnabled());
+    if (process.env.RSI_WEB_REPORT) await page.locator('.rsi-input-queue').screenshot({
+      path:join(process.env.RSI_WEB_REPORT,'resume-'+locale+'.png'),
+    });
+    await button.click();
+    assert(await button.isDisabled());
+    await snapshot(7);
+    assert(await button.isEnabled());
+    await button.click();
+    const [original, retry, fresh, newer] = await page.evaluate(() => window.resumes);
+    assert.deepEqual(retry, original);
+    assert.equal(original.target,'usage-fixture');
+    assert.deepEqual([original,fresh,newer].map(r => r.expected_control_seq), [3,5,7]);
+    assert.equal(new Set([original,fresh,newer].map(r => r.operation_id)).size,3);
+    await snapshot(undefined);
+    await button.waitFor({state:'detached'});
+  } finally { await page.close(); }
+}
+
 async function checkPanelJobs(context, origin, locale) {
   const page = await context.newPage();
   try {
@@ -17847,8 +18092,9 @@ async function checkPanelJobs(context, origin, locale) {
     const heading = region.locator('.rsi-job-heading');
     await heading.hover();
     const card = page.locator("#rsi-job-hover");
+    assert.equal(await heading.locator(".rsi-job-name").textContent(),"Validating the package");
     await card.getByText("Validating the package").waitFor();
-    assert.equal(await card.locator("strong").textContent(),command);
+    assert.equal(await card.locator("code").textContent(),command);
     await page.keyboard.press("Escape");
     await card.waitFor({state:"hidden"});
     const clock = region.locator('time');
@@ -17874,6 +18120,12 @@ async function checkPanelJobs(context, origin, locale) {
     });
     await page.locator('[data-action=open-session-jobs]').click();
     await page.locator('#rsi-inspector .rsi-job-output').waitFor();
+    const taskLabel = page.locator('#rsi-inspector [data-dock-strip-tab="tasks"] .rsi-dock-tab-label');
+    assert(await taskLabel.evaluate(el=>el.clientWidth >= el.scrollWidth &&
+      getComputedStyle(el.parentElement).maskImage === "none" &&
+      el.getBoundingClientRect().right <= el.closest('[role=tab]').querySelector("button").getBoundingClientRect().left));
+    if (process.env.RSI_WEB_REPORT) await page.locator("#rsi-inspector .rsi-dock-header").screenshot({
+      path:join(process.env.RSI_WEB_REPORT,"task-label-"+locale+".png")});
     assert.equal(await region.count(),1);
     assert(await retained.evaluate(el => el.isConnected));
     assert(await same());
@@ -18151,6 +18403,111 @@ async function checkTerminalReturn(page,locale,compact) {
   assert.deepEqual(await page.evaluate(()=>window.__E2E__.agentShell.returned),[2]);
 }
 
+async function checkWorkspaceSchedule(context, origin, locale) {
+  const page=await context.newPage();
+  try {
+    await page.setViewportSize({width:1280,height:900});
+    await page.goto(origin+"/workbench");
+    await page.waitForFunction(()=>Boolean(window.__E2E__));
+    const action=name=>page.locator('[data-action="'+name+'"]:visible').first();
+    const shot=async name=>{
+      if(process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"schedule-"+name+"-"+locale+".png")});
+    };
+    await action("open-schedules").click();
+    await action("select-reminder").waitFor();
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      const mux=env.controller.mux;
+      const call=mux.call.bind(mux);
+      const source=[...env.streams.values()].find(s=>s.path.endsWith("/schedule/observe/1/stream"));
+      let task;
+      const due_ms=Date.parse("2030-06-18T10:00:00Z");
+      const delivery={message_id:"first",target_session_id:"sess_b",occurrence_ms:due_ms-120000,delivered_ms:due_ms-120000,available_ms:due_ms-60000};
+      window.workspaceChanges=[];
+      mux.call=async (path,request,...rest)=>{
+        if(path.endsWith("/schedule/history/1/read")) return {
+          prompt:task.reminder.prompt,limit:20,prompts:["Prior status"],records:[{delivery,prompt:0,manual:true}],
+        };
+        if(!path.endsWith("/schedule/change/1/mutation")) return call(path,request,...rest);
+        window.workspaceChanges.push(request);
+        if(request.action==="create"){
+          task={workspace_id:request.workspace_id,target:request.target,revision:1,pending:false,running:false,
+            reminder:{id:"task-1",title:request.title,prompt:request.prompt,active:true,consumed:false,due_ms,recurrence:request.rule}};
+        }else{
+          if(request.revision!==task.revision) throw new Error("Stale workspace edit");
+          if(request.action==="edit"){
+            const {rule,...patch}=request.patch;
+            task={...task,revision:task.revision+1,reminder:{...task.reminder,...patch,...(rule && {recurrence:rule})}};
+          }else if(request.action==="run"){
+            task={...task,revision:task.revision+1,reused_session_id:"sess_b",last_delivery:delivery};
+          }else task=undefined;
+        }
+        source.handlers.onItem(task?[task]:[]);
+        return {id:"task-1",revision:task?.revision,deleted:task?0:1};
+      };
+    });
+    await action("reminder-options").click();
+    await action("manual-reminder").click();
+    const editor=page.locator("aside .rsi-schedule-editor");
+    const field=name=>editor.locator('[name="'+name+'"]');
+    await field("title").fill("Weekly status");
+    await field("task").fill("Send status");
+    assert.equal(await field("delivery").inputValue(),"new_once");
+    await field("frequency").selectOption("once");
+    await action("pick-date").click();
+    await editor.locator(".rsi-schedule-calendar").waitFor();
+    await shot("calendar");
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("Enter");
+    await action("pick-time").click();
+    const clock=editor.locator(".rsi-schedule-clock select");
+    await clock.first().selectOption("12");
+    await clock.last().selectOption("15");
+    await shot("clock");
+    await clock.last().press("Enter");
+    assert.equal(await field("time").inputValue(),"12:15");
+    await action("pick-zone").click();
+    const search=editor.locator(".rsi-schedule-zones input");
+    await search.fill("New York");
+    await shot("zones");
+    await search.press("Enter");
+    assert.equal(await field("zone").inputValue(),"America/New_York");
+    await field("frequency").selectOption("weekly");
+    await editor.locator(".rsi-rule-week button").last().click();
+    await shot("weekly");
+    await action("save-reminder").click();
+    await page.locator('[data-task-id="task-1"]').waitFor();
+    const first=await page.evaluate(()=>window.workspaceChanges[0]);
+    assert.deepEqual(first.rule,{kind:"weekly",weekdays_mask:95,time:"12:15",time_zone:"America/New_York"});
+    await field("frequency").selectOption("monthly");
+    await field("day").fill("27");
+    await action("save-reminder").click();
+    await page.waitForFunction(()=>window.workspaceChanges.length===2);
+    await field("frequency").selectOption("rrule");
+    await field("rrule").fill("DTSTART:20300101T090000Z\nRRULE:FREQ=MONTHLY;BYDAY=1MO");
+    await shot("rrule");
+    await action("save-reminder").click();
+    await page.waitForFunction(()=>window.workspaceChanges.length===3);
+    await action("reminder-actions").click();
+    await action("run-reminder").click();
+    await page.locator("#rsi-task-records-tab").click();
+    await page.locator(".rsi-delivery-history details summary").click();
+    await page.getByText("Prior status",{exact:true}).waitFor();
+    await shot("saved-prompt");
+    assert.equal(await page.evaluate(()=>window.__E2E__.controller.store.getSnapshot().sessions.find(s=>s.sessionId==="sess_b").schedule?.id),"task-1");
+    await action("reminder-actions").click();
+    await action("delete-reminder").click();
+    await action("confirm-delete-reminder").click();
+    await page.locator('[data-task-id="task-1"]').waitFor({state:"detached"});
+    const changes=await page.evaluate(()=>window.workspaceChanges);
+    assert.deepEqual(changes.slice(1).map(c=>[c.action,c.revision]),[["edit",1],["edit",2],["run",3],["delete",4]]);
+    assert.equal(changes[1].patch.rule.day,27);
+    assert.equal(changes[2].patch.rule.kind,"rrule");
+  } finally {
+    await page.close();
+  }
+}
+
 async function checkScheduleDelivery(context, origin, locale) {
   const page = await context.newPage();
   try {
@@ -18164,11 +18521,10 @@ async function checkScheduleDelivery(context, origin, locale) {
     };
     await action("open-schedules").click();
     await action("select-reminder").click();
-    await action("edit-reminder").click();
-    const editor = page.locator("dialog.rsi-schedule-editor[open]");
+    const editor = page.locator("aside .rsi-schedule-editor");
     const gap = editor.locator("[name=gap]");
     assert(await gap.isHidden());
-    await editor.locator("[name=delivery]").selectOption("fresh");
+    await editor.locator("[name=delivery]").selectOption("new");
     assert.equal(await gap.inputValue(),"60");
     await gap.fill("59");
     await action("save-reminder").click();
@@ -18179,7 +18535,7 @@ async function checkScheduleDelivery(context, origin, locale) {
     await shot("edit-phone");
     assert(await editor.evaluate(el=>el.scrollWidth <= el.clientWidth));
     await action("save-reminder").click();
-    await editor.waitFor({state:"hidden"});
+    await page.waitForFunction(()=>window.__E2E__.rpcLog.some(c=>c.req?.input?.command==="rsi.schedule.change"));
     const change = await page.evaluate(()=>window.__E2E__.rpcLog.find(c=>c.req?.input?.command==="rsi.schedule.change").req.input.arguments);
     assert.deepEqual(change,{action:"edit",expected:change.expected,new_session_interval_secs:120});
     await action("close-reminder").click();
@@ -18188,7 +18544,7 @@ async function checkScheduleDelivery(context, origin, locale) {
     assert.equal(await historyCalls(),0);
     const history = page.locator(".rsi-delivery-history");
     await page.evaluate(()=>{window.__E2E__.rejectHistory=true;});
-    await history.locator("summary").press("Enter");
+    await page.locator("#rsi-task-records-tab").press("Enter");
     await history.getByText("History unavailable").waitFor();
     await action("retry-history").click();
     const results = history.locator("li button");
@@ -18196,22 +18552,25 @@ async function checkScheduleDelivery(context, origin, locale) {
     assert.match(await results.first().innerText(),locale==="en"?/Scheduled run/:/定时运行/);
     assert.match(await results.last().innerText(),locale==="en"?/Manual run/:/手动运行/);
     assert(await history.evaluate(el=>el.scrollWidth <= el.clientWidth));
-    await history.locator("summary").press("Enter");
-    await history.locator("summary").press("Enter");
+    await page.locator("#rsi-task-rules-tab").press("Enter");
+    await page.locator("#rsi-task-records-tab").press("Enter");
     await results.first().waitFor();
     assert.equal(await historyCalls(),2);
     await shot("history-phone");
     await page.setViewportSize({width:1280,height:900});
     await shot("history");
+    await action("schedule-actions").click();
     await action("clear-completed").click();
     const confirm = page.locator("dialog.rsi-risk-dialog");
     assert(await confirm.locator("[value=cancel]").evaluate(el=>el===document.activeElement));
     await page.keyboard.press("Escape");
     await confirm.waitFor({state:"hidden"});
     await page.evaluate(()=>{window.__E2E__.rejectClear=true;});
+    await action("schedule-actions").click();
     await action("clear-completed").click();
     await action("confirm-clear-completed").click();
     await page.getByText(locale==="en"?/Couldn’t finish clearing/:/未能全部清除/).waitFor();
+    await action("schedule-actions").click();
     await action("clear-completed").click();
     await action("confirm-clear-completed").click();
     await action("select-reminder").waitFor({state:"hidden"});

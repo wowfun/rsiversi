@@ -1,3 +1,4 @@
+import type { ScheduleMark } from "./schedule.ts";
 import { appendEntry, flatEntries, prependEntries, transcript, type EntryList } from "./conversation-entries.ts";
 import { questionDrafts } from "./question-drafts.ts";
 import { AttentionStore } from "./attention-store.ts";
@@ -138,6 +139,7 @@ function emptyWorkspacePlugins(workspace?: WorkspaceItem) {
 }
 
 export interface SessionSummaryItem {
+  schedule?: ScheduleMark;
   sessionId: string;
   title: string | null;
   draftKind?: DraftKind;
@@ -2413,6 +2415,7 @@ export class WorkbenchController {
         const parsedActivity = entry.last_activity_ms ? Number(entry.last_activity_ms) : 0;
         rows.set(entry.session, {
           sessionId: entry.session,
+          schedule: entry.schedule,
           title: entry.metadata.title,
           draftKind: entry.blank && entry.session !== published ? "shared" : undefined,
           cwd: entry.working_directory ?? entry.path,

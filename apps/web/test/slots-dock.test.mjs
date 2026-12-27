@@ -282,6 +282,11 @@ test("Web navigation collapses below 1024px and becomes a drawer below 768px", (
   dock.selectRightTab({ kind: "builtin", tab: "files" });
   assert.equal(dock.store.getSnapshot().leftOpen, false);
 
+  dock.toggleLeft();
+  dock.selectRightTab({kind:"builtin",tab:"tasks"});
+  assert.equal(dock.store.getSnapshot().leftOpen, true, "switching tabs retains a later user expansion");
+  dock.selectRightTab({kind:"builtin",tab:"files"});
+
   // The current inspector becomes the drawer at compact widths.
   dock.syncViewportWidth(769);
   assert.equal(dock.store.getSnapshot().sidebarMode, "narrow");

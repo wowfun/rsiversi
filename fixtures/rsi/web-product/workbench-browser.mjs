@@ -17,6 +17,7 @@ export const protocols = Object.freeze({
   automation: wireDescriptor(new URL('../../../crates/rsi/deploy-check-api/wire-contract.json', import.meta.url)),
   acp: wireDescriptor(new URL('../../../crates/rsi-acp/api/wire-contract.json', import.meta.url)),
   ui: wireDescriptor(new URL('../../../crates/rsi/ui-api/wire-contract.json', import.meta.url)),
+  schedule: wireDescriptor(new URL('../../../crates/rsi/schedule/wire-contract.json', import.meta.url)),
   history: wireDescriptor(new URL('../../../crates/rsi/history-api/wire-contract.json', import.meta.url)),
   navigation: wireDescriptor(new URL('../../../crates/rsi/navigation-api/wire-contract.json', import.meta.url)),
   review: wireDescriptor(new URL('../../../crates/rsi/workspace-review-api/wire-contract.json', import.meta.url)),
@@ -243,11 +244,9 @@ export async function openBrowserPage(
 }
 
 export async function openSidebarSettings(page) {
-  const menu = page.locator('[data-action="footer-menu"]');
   const direct = page.locator('[data-action="open-settings"]');
-  if (!await direct.isVisible()) {
-    if (!await menu.isVisible()) await page.locator('main:visible [data-action="toggle-navigation"]').first().click();
-    await menu.click();
+  if (await page.locator('#rsi-navigation[inert]').count()) {
+    await page.locator('main:visible [data-action="toggle-navigation"]').first().click();
   }
   await direct.click();
 }

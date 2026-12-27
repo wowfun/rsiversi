@@ -302,7 +302,7 @@ export function createSettingsDialogController(
         tabBtn.dataset.settingsTab = typeof id === "string" ? id : id.id;
         if (typeof id === "string") tabBtn.append(icon(doc, id === "general" ? "settings" : "models"));
         else if (id.id === "agent-presets") tabBtn.append(icon(doc, "presets"));
-        else if (id.id === "remote") tabBtn.append(icon(doc, "remote"));
+        else if (id.id === "remote-connection") tabBtn.append(icon(doc, "remote"));
         tabBtn.append(title);
         tabBtn.addEventListener("click", () => {
           if (id === activeTab || tabBtn.parentElement !== view?.tabsBarEl) return;

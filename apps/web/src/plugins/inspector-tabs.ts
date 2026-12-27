@@ -2,6 +2,7 @@ import {
   isGuideTab, isTabClosable, rightDockTabDatasetValue, rightDockTabEquals, truncateDockTabTitle,
   type DockLayoutState, type RightDockTab,
 } from "../kernel/dockkit.ts";
+import type { EntryMenu } from "../features/entry-menu.ts";
 import { t } from "../kernel/i18n.ts";
 import type { RegisteredSlotContribution, SlotOutletController, SlotRegistry } from "../kernel/slots.ts";
 import { createContextMenu, isMenuKey, type ContextAction } from "../primitives/context-menu.ts";
@@ -65,6 +66,7 @@ type TabRow = {
 };
 
 export interface InspectorStartOptions {
+  readonly entryMenu?: EntryMenu;
   readonly host: HTMLElement;
   readonly plugins: ReadonlyMap<string, RegisteredSlotContribution>;
   readonly handles?: InstalledWorkbenchComposition["handles"];
@@ -200,6 +202,10 @@ export function mountInspectorStart(options: InspectorStartOptions) {
           label: t(browserEnabled() ? "dock.disableBrowser" : "dock.enableBrowser"),
           onSelect: toggleWebBrowser,
         });
+      }
+      if (options.entryMenu) {
+        const [browse, create] = options.entryMenu("guide");
+        actions.push({...browse, separatorBefore: true}, create);
       }
       (moreMenu ??= createContextMenu(doc)).open(more, actions);
     };

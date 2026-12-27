@@ -257,7 +257,7 @@ test("client slots and factories preserve their rendering contracts", () => {
   assert.equal(clientSlots.length, 144);
   const nativeSlots = Object.keys(NATIVE_SURFACE_SLOT_CATALOG);
   assert.deepEqual(nativeSlots.sort(), [
-    "conversation.composer.toolbar", "settings.navigation.action", "sidebar.right.tab",
+    "conversation.composer.toolbar", "main.panel", "settings.navigation.action", "sidebar.right.tab",
   ]);
   assert.equal(Object.keys(ALL_SLOT_CATALOG).length, clientSlots.length + nativeSlots.length);
   assert.equal(Object.keys(CLIENT_FACTORY_CATALOG).length, 23);

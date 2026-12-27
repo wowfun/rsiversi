@@ -76,8 +76,9 @@ icon controls with 44-pixel touch targets). A
 replacement for the whole inspector keeps Collapse available. Returning from
 that presentation restores the selected view. The built-in inspector's
 scrollable WAI-ARIA `tablist` shows open tab chips with leading icons and
-overlaid close controls beside the New tab (`+`) control (shown while the pane
-holds no Start tab), Split, Fullscreen and Collapse. When Start is the sole
+overlaid close controls with a reserved inset so short labels remain whole.
+Only overflowing labels show an ellipsis. The New tab (`+`) control appears while the pane
+holds no Start tab, beside Split, Fullscreen and Collapse. When Start is the sole
 docked tab, it sits quiet with no close control. Closing the sole non-Start
 tab closes it and collapses the dock so the next expansion opens freshly on
 Start. Left, Right, Home and End move focus between tabs. Enter or Space
@@ -222,13 +223,11 @@ with a temporary mark, including when the same file is already open.
 The preview's [HTML modes](renderers.md) open with Static Safe selected.
 
 The right-dock `Browser` is independent of restricted Agent browser automation
-(`crates/rsi/browser`): it is disabled by default on Web (explicitly enableable via a
-local client preference toggle without Host SQLite schema changes) and enabled by
-default on Desktop (`readDesktopBridge() !== null`). Its `browser.new` shortcut
+(`crates/rsi/browser`). Web and Desktop both offer it by default. Web users
+can turn it off in More tools. Its `browser.new` shortcut
 defaults to `Mod+T` on Desktop, `Mod+Alt+T` on Windows/macOS Web, and unbound on
-Linux Web. Its address parser accepts `http:` and `https:` URLs (bare hostnames
-default to `https://`) and rejects `file:`, `javascript:`, `data:`, `blob:`,
-embedded credentials, and the application's own `location.origin`. Each tab provides
+Linux Web. Bare hostnames default to `https://`. Both platforms apply the
+[guest address rules](../../desktop/README.md) before opening a tab. Each tab provides
 Back, Forward, Reload, Go, Open in system browser and
 [explicit restoration of saved pages](runtime.md). Web frames have a
 temporary per-tab sandbox toggle, an amber warning and guidance for sites
@@ -301,6 +300,18 @@ Pipe tables use column headers and delimiter alignment. Rows accept the same
 inline content as paragraphs. Tables with four or more columns scroll horizontally
 inside the message and can be reached by keyboard.
 
+The active conversation supplies the browser tab title followed by an em dash
+and the product name. Blank conversations and global panels use the product
+name alone. The expanded sidebar brand starts a new conversation with the
+same draft and workspace behavior as New Session.
+
+Layout widths and scrollbar colors belong to the elements that consume them.
+Changing a divider or scrolling a menu must not broadcast a custom property
+change through settled conversation rows. A sidebar's temporary narrow
+expansion never changes the wide preference. The first opening of the
+inspector dismisses that expansion. Replacing a tab inside an open inspector
+keeps the user's current sidebar choice.
+
 The primary sidebar defaults to 280 CSS pixels. Its divider resizes the
 expanded column from 264 to 420 pixels by drag, arrow keys, Home and End.
 Remember the user's expanded width on this browser after a completed drag
@@ -311,8 +322,7 @@ Keep the 240-pixel minimum for the adjacent workspace. With an inline
 inspector, leave at least 400 pixels for the center and 300 for the inspector.
 The narrower window only limits the current width. The drawer and rail
 have no divider. Navigation starts collapsed below
-1024 pixels. Opening the inspector or crossing a navigation breakpoint clears
-a temporary expansion and preserves the wide-window preference.
+1024 pixels. Crossing a navigation breakpoint clears the temporary expansion.
 
 Web keeps a 56-pixel rail when collapsed and uses a drawer below 768 pixels.
 Collapsing or expanding the sidebar on a user toggle runs a two-phase 150ms +
@@ -327,7 +337,10 @@ sidebar takes no space. From 520 pixels up the sidebar opens beside the
 conversation with at least 240 pixels left for the main pane. Smaller windows
 use a drawer. The inspector uses a drawer below 768 pixels on all three
 surfaces. Crossing that threshold alone keeps an inline Desktop sidebar open.
-The navigation drawer keeps its expanded width where possible and leaves
+The navigation drawer stays mounted between uses. A closed drawer is inert,
+out of view and excluded from the accessibility tree. Opening it makes the
+underlying panes inert, focuses the drawer toggle and announces a modal
+navigation dialog. The drawer keeps its expanded width where possible and leaves
 at least 48 pixels for dismissing it from the backdrop. Dismissing the navigation
 drawer with Escape or the backdrop returns focus to its toggle in
 the current header or window menu.
@@ -391,10 +404,10 @@ on one line with a 44 pixel touch target. Each registered workspace has one
 disclosure. Its actions are available
 on hover, keyboard focus and touch. On coarse pointers the disclosure stays
 visible beside the name and row controls in both groupings have separate hit areas of
-at least 44 × 44 CSS pixels. The sidebar shows connection trouble only while disconnected.
-One compact More button at the foot of the expanded sidebar opens
-Settings, keyboard shortcuts and Sign Out. The rail has direct access
-to Settings. The popover supports Tab, Escape and outside dismissal.
+at least 44 × 44 CSS pixels. A compact connection indicator offers Reconnect while
+disconnected and reports a successful reconnection briefly. Settings opens
+directly from the sidebar footer at either width. More beside it opens
+keyboard shortcuts and Sign Out. The popover supports Tab, Escape and outside dismissal.
 Closing a command returns focus to the visible launcher. On coarse pointers
 the navigation toggle, New Session, workspace toolbar and footer actions each
 have at least 44 × 44 CSS pixels. Sign Out confirms the loss of
@@ -410,10 +423,10 @@ make room for row actions while the pointer or focus is in the row.
 Blank Sessions show neither contributed marks nor actions. A launcher
 can show a count after its label or a compact mark over its rail icon.
 
-Plugins stays in the sidebar. Automation tasks can move into More from
+Plugins stays in the sidebar. Automation tasks and live plugin launchers can move into More from
 the expanded sidebar or drawer. More also opens from the rail. Pinning a
 hidden launcher restores its sidebar button and keyboard focus. Unpinning
-moves focus to More. The choice lasts for this workbench mount. The menu
+moves focus to More. The [device](persistence.md) remembers the choice. The menu
 opens on its first action. Up and Down wrap through visible actions, including
 pinning a hidden launcher. Home and End focus the first and last action.
 Tab activates the focused menu action. Shift+Tab and Escape close the menu
@@ -432,9 +445,10 @@ panel launchers and `More` menu rows use full-width 32 and 34 CSS
 pixel rows with a fine pointer. Touch rows, pin and unpin offer at least
 44 CSS pixels in each dimension. Neither action overlaps the
 launcher beside it or the rows above and below.
-More opens the plugin catalog or prepares an editable plugin request in the
-workspace's private composer. Preparing the request preserves existing draft
-text and attachments and leaves submission to the user.
+More in the sidebar, the conversation view bar and the inspector guide opens
+the plugin catalog or prepares a Creator request for that part of the UI in
+the workspace's private composer. The request appends to existing draft
+text, keeps attachments and leaves submission to the user.
 The resizable inspector first opens at 45% of the frame width. It keeps its
 preferred pixel width across close and reopen in the same workbench. Resizing
 allows at least 300 pixels, caps the inspector at 70% of the frame and reserves
@@ -600,8 +614,8 @@ The opener appears while the inspector is closed and expands it directly,
 restoring the open tabs just like the inspector shortcut. Restoring a tab does
 not start a new terminal or reset a review. The second row keeps Chat and
 Trajectory (对话 and 轨迹 in Chinese) visible without an inline Open in split
-button. Session plugins can add views. In a workbench with a More views menu,
-narrow rows keep Chat and fold additional tabs into that menu. Opening a view
+button. Session plugins can add views. Narrow rows keep Chat and fold
+additional tabs into More views. The current folded view has a check mark. Opening a view
 leaves its pin unchanged. Removing the active view returns to the built-in
 transcript and preserves the composer. The More views button names the active
 view when its tab is folded. A tab only references a mounted panel. The two
@@ -711,7 +725,9 @@ Escape handling.
 A paused queue offers **Resume queue** next to the retained inputs.
 The action binds the displayed Session and Control cursor. A lost reply
 keeps that operation available for an identical retry. A newer Stop never
-inherits the earlier operation. Activating a queued item reads
+inherits the earlier operation. A newer paused snapshot offers a fresh
+Resume action even if the successful reply arrives out of order or the
+intervening running snapshot never reached the view. Activating a queued item reads
 that exact message. A single text block can be edited in place. Mixed
 content remains intact and can be withdrawn as a unit. An edit preserves the
 original delivery and invocation settings. Editing or removing a pending
@@ -755,9 +771,19 @@ text or an attached file and all its uploads have finished. A pending upload
 keeps the draft editable and explains the wait beside the attachment controls. Once
 a conversation has entries, the transcript scrolls above the composer.
 Chat and Trajectory share durable conversation entries and a live tail.
-Chat groups settled Program subcalls beneath their recorded coordinator in
-admission order. Outside Verbose the coordinator exposes a keyboard-operable disclosure. A
-subcall whose coordinator has not arrived remains visible in settlement order.
+A named streaming Tool starts as a preparation row. Only a recorded Tool
+start enables the running disclosure. The result supplies its settled view.
+Keep the ordinary glyph through all phases. A usable path opens its file
+independently of the disclosure. A hovered or focused local row offers
+Inspect to reveal the original call in Trajectory. The same controls work
+for nested calls.
+Chat groups Program subcalls beneath their coordinator in admission
+order. Its header starts with the description and then leads with the
+common activity or Tool call for mixed actions. Append a count for
+several calls. A keyboard-operable disclosure shows source and result,
+then up to 24 children. For larger groups start with 20 and double the
+visible count on each Show more. Verbose keeps the group open.
+A subcall without its coordinator stays visible in settlement order.
 Trajectory retains the original Fact order. Backward paging or reopening uses
 the same parent effect identity as the live Turn.
 When a model attempt commits, its last visible text and reasoning stay mounted
@@ -794,21 +820,26 @@ in pages. Never stringify a record just to show its collapsed preview. Inspectin
 the arguments of a local program reads the original intent on demand. For
 `run_code`, show the highlighted TypeScript body and the original arguments
 as alternative views. Chat shows the program's returned JSON or a concise
-failure. The recorded-result disclosure retains enforcement evidence. An inherited row cannot use its coordinates to read
+failure. Inspect opens the matching Trajectory record. An inherited row cannot use its coordinates to read
 the current Session. Expanded tool results use recorded output. Shell results
 render a rounded terminal card (`[data-terminal]`) with a run-state dot, working
 directory prompt label and authored command lines (`[data-terminal-banner]`), a
-sticky Copy action, non-zero exit or signal status badge (omitting badges on clean
-zero exits), and scrollable ANSI-replayed output (`[data-terminal-output]`) or a
-localized no-output placeholder. A collapsed
-file read names the path from its result. Byte reads use the recorded page
+sticky Copy action and scrollable ANSI-replayed output
+(`[data-terminal-output]`) or a localized no-output placeholder. Prefer the
+authored description in its row. Show a compact error dot and recorded
+code, signal or explicit missing exit code for a failed foreground command.
+Promoted, spilled and background receipts without a foreground outcome
+stay statusless. The open running command previews its current output.
+A long completed block folds its middle while preserving the first and
+last lines and full Copy content.
+A collapsed file read names the path from its result. Byte reads use the recorded page
 heading, including its byte range. Expanding either read shows the returned
 page. Searches keep their coverage notes, patch results
 display only the recorded hunks, Web results show the recorded sources, and
 Todo results list their declared states. [Subagent tools](../../../crates/rsi-agent/tools/README.md)
 use the leading agents glyph and localized titles. A summary distinguishes
 fresh and forked tasks, availability of input, tree size or message target.
-The tree includes the root. A recorded child Session ID can open in the
+The tree displays the root and counts only its descendants. A recorded child Session ID can open in the
 sidebar. Details show the recorded fields, states and task text. The model
 catalog shows deployment and model names. A successful `report_result` disclosure
 shows the submitted JSON object. An external Agent start, follow-up, cancel
@@ -819,12 +850,10 @@ receipts retain their original output. An unknown tool retains its textual
 or structured result. For Tool images, the [recorded gallery](renderers.md)
 keeps the media information readable alongside text or structured output.
 These recorded outputs require no follow-up read.
-For a paired local Tool, opening Raw result requests a literal preview and
-the declaration that applied at invocation time. The view marks truncated
-output and shows contract mismatches. A successful disclosure temporarily
-replaces the generic preview to avoid showing the same JSON twice. Tool-specific
-views and plugin output stay in place. A failed lookup leaves the ordinary
-result readable. Closing the disclosure or changing Sessions releases the read. The session-scoped `tool.call.toolview` outlet selects by recorded tool
+Changed files use the recorded comparison for that Turn. When available
+the row shows additions and deletions and a hover or focus preview of
+the recorded patch. Opening the file is a separate action.
+The session-scoped `tool.call.toolview` outlet selects by recorded tool
 name while the disclosure is expanded and mounted. Closing or unmounting the
 row releases the view. Assistant summaries use the visible Markdown text, including
 link labels and code, in one line. A user-message summary ends at its first masked value.
@@ -1637,8 +1666,9 @@ both dimensions. The new-task button and its options own adjacent targets.
 Wrapped filter rows do not overlap. The options menu opens with focus on
 its first action. Up, Down, Home and End move between enabled actions.
 Escape dismisses the menu and restores its trigger without leaving the page.
-One caller-scoped catalog subscription
-publishes changed pages together on completion and closes when the user leaves.
+The linked Session catalog publishes changed pages together on completion.
+A Workspace catalog adds tasks with creating destinations. Both subscriptions
+close when the user leaves.
 Unrelated page updates and reselecting the current filter keep the selected
 reminder, text and keyboard focus intact.
 The list starts with active rules. Users can switch to paused, ended or all
@@ -1657,25 +1687,23 @@ scheduling request to its existing draft. The user supplies the task and
 timing before sending. The adjacent creation menu
 and the empty list also offer manual setup to the Host owner. The creation
 button has square inner corners only while the menu button is visible.
-Manual setup
-uses the chosen conversation or a new one in the chosen workspace, without
-submitting the composer or calling a model. A new reminder can target
-a recent conversation or one already linked to a reminder, even before
-its first Turn. When the list is empty the workspace picker opens over
-the editor and preserves the prompt. Editing keeps the source conversation.
-Each run can deliver there or start a new conversation. For a fresh
-conversation the editor exposes the minimum interval between deliveries
-separately from the cadence. The task opens a newest-first history with a
-link to each receiving conversation. A pending delivery disables conflicting
-changes. Clearing completed tasks asks for confirmation and preserves paused
-tasks and outstanding deliveries.
-The editor shows the prompt and timing. A one-time local date, a repeating interval or a
-five-field calendar with its time zone can be set directly. The Host owner
-can also edit, pause or resume an existing reminder. Text-only edits
-preserve the timing. Closing the editor leaves the composer unchanged.
-A stale save keeps the local text for review. A save with no confirmed
-receipt can retry the same request. Esc closes the editor and returns focus
-to its launcher when available.
+Manual setup opens the inline detail aside. Rules and Records share a
+selection. Each selected task keeps its unsaved title, instruction,
+destination and timing while switching rows. Discard restores the last
+observed rule. Choose an existing conversation, Create and reuse, or Create
+each time. Creating modes select a Workspace and save before the first
+conversation exists. The Workspace picker preserves the current draft.
+The editor provides date, clock and time-zone pickers, intervals,
+weekday selection, monthly dates, five-field Cron and two-line RRULE.
+A text-only edit preserves the existing schedule. Escape returns focus
+to the launcher. A stale save leaves the local text available for review.
+
+Records list the receiving conversation, time, saved prompt when available
+and retention information. A pending delivery disables conflicting changes.
+Clear all ended tasks confirms the observed selection and preserves paused
+tasks and outstanding deliveries. The Session row and hover details, creation
+Tool and settled Turn card expose the same task identity. A creation card
+opens the task by source conversation and request ID without sending input.
 When the active or all list is empty, suggested reminders prefill the same draft with the selected task and cadence. Search and status-specific empty results keep the filters in view. Closing the workspace restores focus to its visible launcher or the composer.
 
 A settled Turn with a successful `present` call shows its declared files below
@@ -1793,8 +1821,8 @@ The open Session panel shows background jobs from the attached Session.
 Opening Tasks moves this section into the inspector for more space. Closing
 Tasks returns it to a visible panel. Live jobs appear first. Finished jobs share a disclosure that starts
 folded while work is running. An empty roster occupies no space. A visible
-job shows elapsed time up to now or settlement. Hover or focus reveals its
-description. The preview preserves ANSI color and emphasis. Stop requires
+job shows the description or command and elapsed time up to now or
+settlement. Hover or focus reveals the command and status. The preview preserves ANSI color and emphasis. Stop requires
 a second press on the same live job. Losing focus or pressing Escape disarms it. A failed subscription
 offers Retry. A live job with an originating Tool or a finished job with
 retained output opens a bounded terminal preview (`[data-terminal]`, omitting the
@@ -1806,8 +1834,8 @@ last presentation leaves the screen.
 
 Spreadsheet previews open CSV, TSV, XLSX and XLS files as read-only grids.
 The first row and row numbers stay visible during scrolling. Data columns
-fit the space beside the row numbers so the last page shows complete columns
-when space permits. Preview zoom, page and rotation buttons have localized
+honor workbook widths and merged spans. Columns without explicit widths
+fit the remaining space. Bottom tabs switch sheets and support arrow keys. Preview zoom, page and rotation buttons have localized
 names. Touch users can change zoom without selecting a cell.
 Selecting a cell shows its full
 text or its stored formula. The grid displays and copies the saved value,
@@ -2169,14 +2197,17 @@ While Settings is open, the background workbench cannot take focus. Opening
 Keyboard shortcuts from Settings gives the foreground dialog focus and
 closing it restores the active Settings control. Tab and Shift+Tab wrap
 between visible controls, including a collapsed disclosure's summary.
-Remote connection explains address reachability before asking for a device
-name. A single address is selectable text. Several addresses use a selector.
-Copy address writes only the displayed Web origin through the workbench
-clipboard. The invitation code and local QR image stay separate. A loopback
-notice explains which browsers can use the address and how to reach another
-device. A Pairing requests card explains how another device requests pairing
-and displays active pairing invitations or pending comparisons, while an owner
-invitation form below Device management creates new invitations.
+Remote connection shows address reachability above the address, QR and
+Pairing requests cards. Copy address writes only the selected Web origin.
+A single click creates a locally rendered QR invitation. Copy invitation
+uses the same fragment link. Opening it prefills a six-digit invitation
+code on the sign-in page. A browser without an invitation uses Request to
+pair and receives an eight-character comparison code. Both paths display the
+comparison on the requesting device and in Settings. The owner must check
+that it matches before approving the corresponding row. Pairing requests
+and the owner's QR invitation remain independent. The requesting browser
+supplies the automatic family and platform label. No sign-in credential
+appears in either link.
 The device management list identifies the current local device (with its
 platform/browser label, live status badge, and current-device badge) separately
 from paired browser registrations. Only paired registrations offer revocation.

@@ -189,6 +189,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     item: SessionSummaryItem;
     row: HTMLButtonElement;
     labelEl: HTMLSpanElement;
+    clock?:HTMLSpanElement;
     title: Text;
     titleText?: string;
     active: boolean;
@@ -747,7 +748,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       row.draggable = isDraggable;
     }
     const renamed = changed || previous.title !== item.title;
-    if (preview.active && (renamed || previous?.cwd !== item.cwd || previous?.draftKind !== item.draftKind)) preview.retire(row);
+    if (preview.active && (renamed || previous?.cwd !== item.cwd || previous?.draftKind !== item.draftKind || previous?.schedule !== item.schedule)) preview.retire(row);
     if (renamed) {
       row.title = item.title ?? item.sessionId;
       if (item.title === null) row.setAttribute("aria-description", item.sessionId);
@@ -772,6 +773,19 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
         row.style.removeProperty("--rsi-marquee-range");
         row.style.removeProperty("--rsi-marquee-duration");
       }
+    }
+    if (item.schedule) {
+      if(!binding.clock) {
+        const clock=binding.clock=doc.createElement("span");
+        clock.className="rsi-session-clock";
+        clock.setAttribute("role","img");
+        clock.append(icon(doc,"clock"));
+        row.append(clock);
+      }
+      binding.clock.setAttribute("aria-label",item.schedule.title || t("schedule.fromSchedule"));
+    } else if (binding.clock) {
+      binding.clock.remove();
+      binding.clock=undefined;
     }
     syncStatus(binding);
 

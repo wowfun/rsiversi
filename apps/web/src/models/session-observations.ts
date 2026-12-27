@@ -1,3 +1,4 @@
+import { reflectLinkedSchedule, type Reminder } from "./schedule.ts";
 import type { DirectoryListing } from "./directory-listing.ts";
 import type { PermissionPolicy } from "./setup-store.ts";
 import { t } from "../kernel/i18n.ts";
@@ -89,6 +90,7 @@ type ProjectionFrame = {
     | Projection<"rsi.permission.view", SessionPermission>
     | Projection<"rsi.team.view", TeamSummary>
     | Projection<"rsi.todo.view", Todo[]>
+    | Projection<"rsi.schedule.projection", {reminders:Reminder[]}>
     | Projection<"rsi.goal.view", {goal?:SessionGoal | null}>
     | Projection<"rsi.plan-policy.view", {enabled:boolean}>
   )[];
@@ -129,6 +131,7 @@ export function observeSession(controller: WorkbenchController, target: string) 
   function connect() {
     disconnect();
     if (!scope) return;
+    let observedReminders=false;
     // SurfaceSource::Projections (3) and SurfaceSource::BackgroundJobs (5).
     const sources = (1 << 3) | (scope === "published" ? 1 << 5 : 0);
     function failed(error: string) {
@@ -156,6 +159,11 @@ export function observeSession(controller: WorkbenchController, target: string) 
                   preset.setState({preset_id:selected_preset, revision:editable});
                 }
               } else preset.setState(null);
+              const schedule = entries.find(item=>item.producer==="rsi.schedule.projection")?.content;
+              if(schedule?.kind==="value" && schedule.value && (observedReminders || schedule.value.reminders.length)) {
+                reflectLinkedSchedule(controller,target,schedule.value.reminders);
+                observedReminders=!!schedule.value.reminders.length;
+              }
               const access = entries.find(item => item.producer === "rsi.permission.view")?.content;
               if (access?.kind !== "value" || !access.value) permission.setState(null);
               else if (!sameCommandRevision(permission.getSnapshot()?.revision ?? null, revision)) {

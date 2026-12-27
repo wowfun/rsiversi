@@ -107,7 +107,7 @@ and enforce the complete client composition contract:
   render inline.
 - The `sidebar.panel.icon` and `sidebar.panel.trailing` factories select
   non-interactive inline contributions for the matching launcher `id`
-  (`plugins` or `tasks`). `sidebar.panellist` receives `size` (16 in rows,
+  (`plugins`, `tasks` or a plugin panel ID). `sidebar.panellist` receives `size` (16 in rows,
   18 on the rail) and `active`. The launcher supplies its reusable icon
   as the factory’s `fallback` node.
   `sidebar.panellist.trailing` receives `wide` and `active` and describes
@@ -454,6 +454,8 @@ and enforce the complete client composition contract:
   recorded order and `align: "start"`. The renderer receives Media
   references, with no authority to resolve an ID to bytes. The recorded
   dimensions, MIME type and byte count remain visible with any gallery.
+  Nested calls use the same keyed outlet. The running disclosure and its
+  live command preview are native. Only a result can mount a result outlet.
   Tool disclosure summaries have a minimum 44 px touch target in both
   transcript views. Replacing the Tool view, closing the result or hiding the native
   transcript releases its children and returns to the default on removal.
@@ -510,8 +512,9 @@ and enforce the complete client composition contract:
   Session or switching away from its view retires its controls before
   the new view is interactive. Hiding the conversation releases the active
   view. Returning to that Session mounts its selected view again.
-- `conversation.session.header.views.actions` supplies a More views
-  menu. This root list receives the folded `entries` in view order, with
+- `conversation.session.header.views.actions` extends More views. The built-in
+  entry menu renders folded views, Browse and Create. This root list
+  receives the folded `entries` in view order, with
   `id`, `label`, `pinned` and `active`, plus `onOpen(id)`,
   `onPinnedChange(id, pinned)` and `onDismiss()`. These callbacks expire
   on close or replacement of their menu. Chat remains pinned. Pin choices
@@ -851,22 +854,21 @@ and enforce the complete client composition contract:
     Authored HTML and paper surfaces keep their own content colors.
     The pane removes the viewer on
     dispose or session switch, supports [file drag](runtime.md)
-    and runs zero-WASM binary parsing (`.pdf` with O(1) `xref`
-    byte-offset indexing, header-window `stream` probing, and lazy on-demand
-    per-page `/FlateDecode` stream decoding; `.docx`; `.pptx`; `.xlsx` with
-    namespace-aware streaming XML parsing) directly in-DOM inside
-    `.rsi-file-viewer > .rsi-inline-preview`, lazily importing format-specific
-    parser chunks (`pdf-parser.js`, `openxml-doc.js`, `openxml-sheet.js`,
-    `delimited-sheet.js`) only when those formats open while isolating untrusted
-    `.html`/`.htm` (`dompurify`) and legacy `.xls` inside the opaque-origin
-    sandboxed `/preview-local.html` document. Legacy XLS uses
-    `assets/preview-xls.js`; each Files pane fetches that script on first use
-    and reuses its Blob for subsequent disposable workers.
-    The local viewer reads CSV, TSV, XLSX, DOCX, PPTX and PDF without a worker.
-    `local-preview.js` renders a scroll-virtualized PDF
-    page track onto a pooled opaque (`alpha: false`) primary `<canvas>` with
-    detached-DOM batched-rect rasterization +
-    coalesced selectable text layers, virtualized
+    and renders zero-WASM previews directly in the document. A shared
+    layout worker receives ownership of PDF and XLSX input bytes from
+    mounted preview tabs. It loads PDF pages on demand from xref offsets
+    and returns rasterized ImageBitmaps plus selectable text. Quarter-turn
+    changes preserve the reading point. For browsers without an offscreen
+    2D context the worker supplies the display list for local painting.
+    Limit the raster backing store to 16 megapixels per visible page while
+    preserving CSS scale. A damaged page retires its own raster and offers a
+    notice. Workbook parsing returns the layout of every visible sheet.
+    Dispose pages and sheets on document retirement. The first PDF or
+    XLSX opens the worker. Closing the last Files navigator stops it. Delimited text and paginated OOXML load their local
+    parsers on first use. Files navigators share the legacy XLS parser
+    Blob until the last tab closes. Each XLS tab runs that parser in its
+    own opaque-origin `/preview-local.html` frame. HTML stays in that frame too.
+    `local-preview.js` displays virtualized
     spreadsheets that keep the mounted cells while scrolling within the same
     row and column window, paginated OOXML, progressive viewport-first
     `content-visibility: auto` chunked GitHub-flavored Markdown (`32` eager blocks),
@@ -883,8 +885,10 @@ and enforce the complete client composition contract:
     and CSS Custom Highlight ranges owned by each mounted viewer. Find
     handles case-sensitive, whole-word and regex options. It stores 10,001
     offset pairs in a Uint32Array, steps beyond the prefix on demand and
-    labels larger sets 10,000+. Unified and split diffs
-    share inner-line comparison and synchronize column scrolling. Revoke all `Blob` URLs when resetting
+    labels larger sets 10,000+. Standalone .diff and .patch files keep
+    preambles and inter-file headers. They share the Review parser,
+    paged line layout, inner-line comparison, and synchronized columns.
+    The document and review tabs own the lifetime of their highlights. Revoke all `Blob` URLs when resetting
     or retiring a document and on `pagehide`.
     The viewer passes the exact image byte view directly to the Blob constructor.
     Image zoom uses intrinsic width and a scrollable, non-shrinking surface.
@@ -908,7 +912,10 @@ and enforce the complete client composition contract:
   - `apps/web/src/features/sidebar-browser/` implements the platform-conditioned
     right-dock `Browser` controller (`parseBrowserAddress`, `BrowserNavigation`
     `empty | loading | known | unknown` state machine, temporary per-tab
-    sandbox toggle, and explicit post-restart Restore checkpoints).
+    sandbox toggle, and explicit post-restart Restore checkpoints). The
+    active local document and plugin frame can forward physical key chords
+    only from the mounted frame window. The parent applies the same
+    [command allowlist](../../../crates/rsi/desktop-bridge/README.md) as a native guest.
 - **Zero-dependency VT100 terminal screen renderer (`apps/web/src/features/terminal/vt100.ts`)**:
   - Parses streaming UTF-8 and ANSI/VT100 byte/text output directly into a
     typed-array unified circular primary+scrollback row ring (`Uint32Array`
@@ -938,8 +945,8 @@ and enforce the complete client composition contract:
     Native selection, IME input and bracketed paste share one input owner.
 The single root slot `sidebar.settings` shows the winning settings
 launcher below the footer actions. It receives `{wide}` and remounts when the
-sidebar switches between expanded and rail width. Closing the compact drawer
-releases the launcher. The Settings keyboard command remains available.
+sidebar switches between expanded and rail width. The drawer keeps its native frame mounted and
+releases plugin launchers and subscriptions while closed. The Settings keyboard command remains available.
 The default sidebar content hosts the single root `settings.launcher`.
 It receives `wide`, live `settingsOpen`, the current `settingsShortcut`
 when bound, and `openSettings(sectionId?)`. The built-in tab IDs take
@@ -984,8 +991,8 @@ child and pending injections. A stale action cannot advance another step
 or open Settings.
 
 With no launcher override, `settings.trigger` can replace the decorative
-inline content of the Settings button for its current width. The expanded
-sidebar hosts the built-in button in the footer popover. Notices and
+inline content of the Settings button for its current width. The built-in
+button opens Settings directly from the footer. Notices and
 custom launchers keep their own visible position. The native
 button owns its accessible name, dialog state and keyboard hint. A
 replacement higher in this hierarchy retires the lower controls and their
@@ -1029,10 +1036,11 @@ General, Models and contributed sections share this lifetime. Models reads
 providers only when its content is placed. Data refreshes leave its outer
 factory mounted. The factory receives no provider draft or credential data.
 
-While Remote connections is selected, `settings.remoteConnection.content`
+The standard Settings sections use `general`, `models`, `agent-presets`
+and `remote-connection`. While Remote connections is selected, `settings.remoteConnection.content`
 can replace device pairing. Only the native body observes devices.
 The ordered list `settings.remoteConnection.extensions` follows either
-body. Changing the list leaves a live invitation form and its subscription
+body. Changing the list leaves a live invitation and its subscription
 alone. Both slots receive only `close()` for this mount. Withdrawing focused
 content returns focus to the selected Settings tab. The extension rows
 use the same spacing as Settings sections. Touch controls in either
@@ -1123,12 +1131,19 @@ remounts the actions with the new props. Closing the drawer unmounts them.
 Changing Sessions leaves visible root actions mounted. Each contribution owns
 the accessible label and keyboard behavior of its control.
 
+A titled `sidebar.panellist` entry outside the built-in IDs is a launcher
+when the same plugin generation also contributes `main.panel` keyed by
+that ID. The first matching launcher in registration order wins. A selected
+panel mounts with a localized title, a return control and a generation-bound
+`close()` callback. Withdrawing either contribution while open releases
+its body and restores the conversation. Icons alone never create empty pages.
+
 The root list slot `sidebar.panellist.actions` adds ordered actions to the
 sidebar More menu after its built-in actions. It is mounted only while the
 menu is open. Each contribution renders a named, focusable `role="menuitem"`
 control. The menu provides arrow-key navigation. When a plugin removes a
 focused action, focus moves to the first built-in menu action. Owner props expose the
-customizable panel `entries` (`id`, localized `label`, `pinned`) and
+customizable panel `entries` (`id`, localized `label`, `pinned`, `active`) and
 `onOpen(id)`, `onPinnedChange(id, pinned)`, and `onDismiss()`. The scheduled
 reminders panel has ID `tasks`. Opening a panel preserves its pin state.
 A contribution can call `onDismiss()` followed immediately by `onOpen`

@@ -1,3 +1,4 @@
+import { createdTask, type CreatedTask } from "./schedule-card.ts";
 import { sharedEntryCount, type EntryList } from "../../models/conversation-entries.ts";
 import { durationLabel } from "../../primitives/duration.ts";
 import { isCount, type TurnUsagePart, type TokenCounts } from "../../models/usage.ts";
@@ -28,6 +29,7 @@ export interface AssembledTurn {
   interleaved: boolean;
   compare: boolean;
   presentedFiles?: readonly PresentedFile[];
+  schedules?: readonly CreatedTask[];
   plan?: ReturnType<typeof writtenPlan>;
   edits?: Edits;
   hasNotice?: boolean;
@@ -50,6 +52,7 @@ export interface TurnTail {
   turnNumber: number;
   tokens?: TokenCounts;
   files?: readonly PresentedFile[];
+  schedules?: readonly CreatedTask[];
   plan?: ReturnType<typeof writtenPlan>;
   edits?: Edits;
   compare: boolean;
@@ -173,6 +176,7 @@ export function assembleConversationTurns(
     let interleaved = false;
     let compare = false;
     let presented: Map<string, PresentedFile> | undefined;
+    let schedules: CreatedTask[] | undefined;
     let subcallsByEffect: Map<string, ConversationEntry[]> | undefined;
     let plan:AssembledTurn["plan"];
     let edits:Edits | undefined;
@@ -193,6 +197,10 @@ export function assembleConversationTurns(
       if (item.role === "tool") {
         compare = coding;
         if (item.toolName === "present") presented = collectPresentedFiles(item, presented);
+        else if (item.toolName === "schedule_create") {
+          const task=createdTask(item);
+          if (task) (schedules??=[]).push(task);
+        }
         else if (item.toolName === "plan_write") plan = writtenPlan(item) ?? plan;
         else if (coding && (item.toolName === "write" || item.toolName === "edit" || item.toolName === "apply_patch")) {
           edits = collectEdits(item, edits);
@@ -285,6 +293,7 @@ export function assembleConversationTurns(
         interleaved: prev.interleaved || interleaved,
         compare: prev.compare || compare,
         presentedFiles: mergedFiles,
+        schedules: prev.schedules && schedules ? [...prev.schedules,...schedules] : prev.schedules ?? schedules,
         plan: plan ?? prev.plan,
         edits: edits ?? prev.edits,
         hasNotice: Boolean(prev.hasNotice || hasNotice),
@@ -312,6 +321,7 @@ export function assembleConversationTurns(
       interleaved,
       compare,
       presentedFiles: presented && Array.from(presented.values()),
+      schedules,
       plan, edits, hasNotice,
       card,
       reasoningPreview: preview,
@@ -519,10 +529,10 @@ export function projectFoldedChatItems(
       ? turn.finalAssistantEntry ?? turn.body.at(-1) ?? turn.userEntries.at(-1)
       : undefined;
     const seq = closing?.imported ? undefined : closing?.factSeq;
-    if (!tokens && !turn.compare && !turn.presentedFiles && !turn.plan && !seq) continue;
+    if (!tokens && !turn.compare && !turn.presentedFiles && !turn.schedules && !turn.plan && !seq) continue;
     const tail: TurnTail = {
       turnId:turn.turnId, turnNumber:turn.turnNumber, compare:turn.compare,
-      files:turn.presentedFiles, plan:turn.plan, edits:turn.edits, tokens,
+      files:turn.presentedFiles, schedules:turn.schedules, plan:turn.plan, edits:turn.edits, tokens,
     };
     if (seq) tail.seq = seq;
     const last = items.at(-1);

@@ -166,6 +166,7 @@ export const CLIENT_SLOT_CATALOG = Object.freeze({
 /** Native RSIversi SessionSurfaces and navigation outlets kept alongside the client slots. */
 export const NATIVE_SURFACE_SLOT_CATALOG = Object.freeze({
   "conversation.composer.toolbar": slot("list", "session"),
+  "main.panel": slot("keyed", "root"),
   "sidebar.right.tab": slot("list", "session"),
   "settings.navigation.action": slot("list", "root"),
 } as const satisfies Record<string, SlotSpec>);

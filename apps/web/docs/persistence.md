@@ -31,7 +31,8 @@ two distinct physical codes in ascending order after the modifiers, joined
 with `+`. Only a completed, changed binding modifies the file. Partial
 input, held keys and the Escape sequence stay in memory. The
 [Desktop guest](../../../crates/rsi/desktop-bridge/README.md) receives
-only application bindings, scoped to the open view. It writes no copy.
+only the UI-safe subset of application bindings, scoped to the open view.
+Recording suppresses forwarding. The guest writes no copy.
 On Linux and Windows, Ctrl+L focuses a browser address and Ctrl+R reloads
 its page. Ctrl+W closes the active browser or document tab, falling back
 to the window's close action when neither is open.
@@ -120,6 +121,10 @@ Device layout and Files search choices live in browser-local
   keep their places when empty. New sections follow their predecessor in
   the default order. Only a completed move saves a change. Returning to
   the default removes the preference. Invalid data uses registered order.
+- `rsi.sidebar.pinnedPanels` stores the exceptional panel IDs hidden from the
+  sidebar in a JSON array. Plugins is fixed. New and returning panels are
+  pinned unless listed. Entries survive temporary plugin withdrawal. Saving
+  the default removes the key. The workbench writes only on a pin edit.
 - `rsi.workspace.view`: optional JSON object storing non-default sidebar
   workspace view options (`groupBy`: `"workspace"` | `"workspace-tree"` | `"flat"`,
   `orderBy`: `"updated"` | `"manual"`, `archivedFilter`: `"default"` | `"show"` |
@@ -127,7 +132,8 @@ Device layout and Files search choices live in browser-local
   `{ groupBy: "workspace", orderBy: "updated", archivedFilter: "default" }`
   (`+0 B` Host disk, zero writes on boot or in the default view), and removed
   via `removeItem` when restored to defaults.
-- `rsi.web.sidebarBrowserEnabled` stores Web opt-in. Only enabled profiles
+- `rsi.web.sidebarBrowserEnabled` stores only explicit Web opt-out (`0`).
+  Returning to the default removes that key. Only enabled profiles
   read `rsi.sidebarBrowser.tabs.v1`, an ordered list of up to 24 local
   `{ title, url }` checkpoints. Restoring assigns fresh window-local tab IDs.
   Address changes and closing a saved tab update the list. Closing the last

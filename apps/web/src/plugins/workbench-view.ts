@@ -1,3 +1,5 @@
+import { createdTask, scheduleCard } from "../features/conversation/schedule-card.ts";
+import type { ScheduleLink } from "../models/schedule.ts";
 import { flatEntries, type EntryList } from "../models/conversation-entries.ts";
 import type { createTrajectoryView, mountRecord } from "../features/conversation/trajectory-view.ts";
 import { copyButton } from "../features/conversation/copy-button.ts";
@@ -18,6 +20,7 @@ import { workspaceSwitcher } from "./workspace-switcher.ts";
 import { agentPresetPicker, mountPresetLabel } from "./agent-preset-picker.ts";
 import { createReadingWidthController } from "../features/conversation/reading-width.ts";
 import { createMessageSlots, focusCopy, releaseGallery, releaseMessage, releaseUser, type MessageRow } from "../features/conversation/message-slots.ts";
+import { entryMenu, registerConversationMenu } from "../features/entry-menu.ts";
 import { createConversationViews } from "../features/conversation/views.ts";
 import { agentBreadcrumb, renderTurnTrigger, type AgentLocation } from "../features/conversation/session-activity.ts";
 import type { createSideChat } from "../features/conversation/side-chat.ts";
@@ -45,7 +48,7 @@ import { createModelMenu, createSearchableModelPicker, mountModelLabel } from ".
 import { showConfirmation } from "../features/composer/confirmation.ts";
 import { createPermissionPresets } from "../features/composer/permission-presets.ts";
 import { createWorkspaceBrowser, findSidebarControl } from "./workspace-browser.ts";
-import { sidebarPanels } from "./sidebar-panels.ts";
+import { sidebarPanels, mountPluginPanel, type PluginPanel } from "./sidebar-panels.ts";
 import { createActionCards } from "./action-cards.ts";
 import { slotList } from "./slot-list.ts";
 import { createTeamCommandRow, createTeamMode } from "../features/composer/team-mode.ts";
@@ -319,15 +322,7 @@ export function mountWorkbenchApp(
   leftAside.id = "rsi-navigation";
   leftAside.className = "rsi-pane-left quiet-scrollbars";
   leftAside.setAttribute("aria-label", t("nav.primaryNavigation"));
-  const syncLeftScrollbar = (event: PointerEvent) => {
-    const r = leftAside.getBoundingClientRect();
-    const inside = r.width > 0 && r.height > 0 &&
-      event.clientX >= r.left && event.clientX <= r.right &&
-      event.clientY >= r.top && event.clientY <= r.bottom;
-    leftAside.classList.toggle("quiet-scrollbars", !inside);
-  };
-  leftAside.addEventListener("pointerenter", syncLeftScrollbar);
-  leftAside.addEventListener("pointermove", syncLeftScrollbar);
+  leftAside.addEventListener("pointerenter", () => leftAside.classList.remove("quiet-scrollbars"));
   leftAside.addEventListener("pointerleave", () => leftAside.classList.add("quiet-scrollbars"));
 
   const mainArea = doc.createElement("main");
@@ -347,7 +342,10 @@ export function mountWorkbenchApp(
   const inspectorDrag = createPanelDrag(doc,dock);
   const inspectorSize = createWidthDivider(rightAside, inspectorDrag.bind, {
     className: "rsi-inspector-divider", edge: "left", minimum: RIGHTBAR_MIN,
-    resize: width => shell.style.setProperty("--rsi-inspector-width", width + "px"),
+    resize(width) {
+      rightAside.style.setProperty("--rsi-inspector-width", width + "px");
+      inspectorSize.divider.style.right = width - 4 + "px";
+    },
   });
   let sidebarWidth = readSidebarWidth();
   const sidebarSize = createWidthDivider(leftAside, inspectorDrag.bind, {
@@ -355,7 +353,8 @@ export function mountWorkbenchApp(
     commit:saveSidebarWidth,
     resize(width) {
       sidebarWidth = width;
-      shell.style.setProperty("--rsi-sidebar-width",width + "px");
+      leftAside.style.setProperty("--rsi-sidebar-width", width + "px");
+      sidebarSize.divider.style.left = width - 4 + "px";
       syncInspectorWidth();
     },
   });
@@ -430,7 +429,15 @@ export function mountWorkbenchApp(
     void controller.selectSession(agent.sessionId);
   }
 
+  function syncDocumentTitle() {
+    const name = t("app.title");
+    const summary = panelArea.hidden && controller.store.getSnapshot().activeSessionId ? activeSummary() : undefined;
+    const title = summary?.title && !summary.draftKind ? summary.title + " — " + name : name;
+    if (doc.title !== title) doc.title = title;
+  }
+
   function renderConversationTitle() {
+    syncDocumentTitle();
     const summary = activeSummary();
     const title = conversationTitle(summary?.title ?? null, summary?.draftKind);
     if (agentLocation) {
@@ -1615,7 +1622,7 @@ export function mountWorkbenchApp(
   function registerLazyRemoteSettings() {
     const unregister = slots.forGeneration("rsi.remote", "rsi.remote").register({
       slot: "settings.section",
-      id: "remote",
+      id: "remote-connection",
       order: 30,
       title: t("remote.title"),
       render(host, ctx) {
@@ -1692,7 +1699,6 @@ export function mountWorkbenchApp(
   const warmSettingsBundle = () => { void loadSettingsDialogBundle(); };
   settingsSlot.button.addEventListener("pointerenter", warmSettingsBundle, { once: true, passive: true });
   settingsSlot.button.addEventListener("focus", warmSettingsBundle, { once: true, passive: true });
-  settingsSlot.more.addEventListener("pointerenter", warmSettingsBundle, { once: true, passive: true });
   let resolvedSettingsDialog: SettingsDialogController | undefined;
   let settingsDialogClosed = false;
   let pendingSettingsSection: string | null | undefined;
@@ -1759,6 +1765,8 @@ export function mountWorkbenchApp(
     if (code === "provider.quota") quota.show(controller.setup.store.getSnapshot().allowed);
   };
 
+  const pluginMenu = entryMenu(() => openPanel("plugins"), prompt => startDraftWith(prompt, true));
+  const removeConversationMenu = registerConversationMenu(slots, pluginMenu);
   const removePluginSettingsLink = registerPluginSettingsLink(slots, () => {
     settingsDialog.close();
     openPanel("plugins");
@@ -1784,6 +1792,7 @@ export function mountWorkbenchApp(
     syncHeaderEdges(dock.store.getSnapshot());
     opener.removeAttribute("aria-current");
     panelArea.hidden = true;
+    syncDocumentTitle();
     mainArea.hidden = false;
     syncReadingVisibility();
     panels.syncMarks();
@@ -1791,12 +1800,11 @@ export function mountWorkbenchApp(
     renderRightDock();
     if (focus) (opener.checkVisibility() ? opener : panels.more.checkVisibility() ? panels.more : promptInput).focus();
   }
-  function openPanel(kind: "plugins" | "schedules") {
+  function openPanel(kind: "plugins" | "schedules" | PluginPanel, task?: ScheduleLink) {
     actionCards.closePage();
-    const opener = panels[kind];
+    const opener = typeof kind === "string" ? panels[kind] : kind.opener;
     dock.closeCompactDrawers();
     clearHistorySearch();
-    let focusHeading = false;
     let pendingView: "installed" | "profile" | undefined;
     let disposed = false;
     let resolved: {dispose(): void; showInstalled?(): void; showProfile?(): void} | undefined;
@@ -1809,10 +1817,12 @@ export function mountWorkbenchApp(
     activePanel?.opener.removeAttribute("aria-current");
     mainArea.hidden = true;
     syncReadingVisibility();
-    panelArea.className = "rsi-pane-main rsi-" + kind;
-    panelArea.setAttribute("aria-labelledby", "rsi-" + kind + "-title");
+    const panelKind = typeof kind === "string" ? kind : "contributed-panel";
+    panelArea.className = "rsi-pane-main rsi-" + panelKind;
+    panelArea.setAttribute("aria-labelledby", "rsi-" + panelKind + "-title");
     resetComposerDrop();
     panelArea.hidden = false;
+    syncDocumentTitle();
     opener.setAttribute("aria-current", "page");
     panels.syncMarks();
     workspaceBrowser.updateSelection();
@@ -1835,13 +1845,14 @@ export function mountWorkbenchApp(
       },
     };
     activePanel = proxy;
-    if (kind === "plugins") {
+    if (typeof kind !== "string") {
+      resolved = mountPluginPanel(slots, panelArea, toggle, kind, close);
+    } else if (kind === "plugins") {
       void loadPluginWorkspaceModule().then(({ mountPluginWorkspace }) => {
         if (disposed || activePanel !== proxy) return;
         resolved = mountPluginWorkspace(panelArea, controller, toggle, close, slots, composition.handles);
         if (pendingView === "installed") resolved.showInstalled?.();
         else if (pendingView === "profile") resolved.showProfile?.();
-        if (focusHeading) panelArea.querySelector("h1")?.focus();
       });
     } else {
       void loadScheduleWorkspaceModule().then(({ mountScheduleWorkspace }) => {
@@ -1851,17 +1862,20 @@ export function mountWorkbenchApp(
           void controller.selectSession(id);
           promptInput.focus();
         }, pick => openWorkspacePicker(panelArea, controller, pick, bridge, slots, composition.handles["workspace.picker.directoryFlow"],
-          t("workspace.scheduleDirectory")));
-        if (focusHeading) panelArea.querySelector("h1")?.focus();
+          t("workspace.scheduleDirectory")),task);
       });
     }
   }
-  function startDraftWith(prompt: string) {
+  function startDraftWith(prompt: string, creator = false) {
     navigateToConversation();
     const state = controller.store.getSnapshot();
     if (state.activeSessionId) controller.selectWorkspace(state.activeWorkspaceId, "blank");
-    const draft = controller.store.getSnapshot().draft.text;
-    setDraft((draft ? draft + "\n\n" : "") + prompt);
+    const draft = controller.store.getSnapshot().draft;
+    if (creator) {
+      draft.preset = {id:"creator", name:t("preset.creator.name"), source:"system"};
+      preset.sync();
+    }
+    setDraft((draft.text ? draft.text + "\n\n" : "") + prompt);
     promptInput.focus();
   }
   function navigateToConversation() {
@@ -2280,25 +2294,21 @@ export function mountWorkbenchApp(
   };
 
   function focusNavigation() {
-    const button = desktopMenu?.navigation ?? (leftAside.hidden
-      ? leading?.element.querySelector("button")
-      : leftAside.querySelector<HTMLButtonElement>('[data-action="toggle-navigation"]'));
-    button?.focus();
+    const button = leftAside.inert || leftAside.hidden
+      ? desktopMenu?.navigation ?? leading?.element.querySelector("button")
+      : leftAside.querySelector<HTMLButtonElement>('[data-action="toggle-navigation"]') ?? desktopMenu?.navigation;
+    button?.focus({preventScroll:true});
   }
+
   let railSlideTimer: ReturnType<typeof setTimeout> | undefined;
   function toggleNavigation() {
-    const wasOpen = dock.store.getSnapshot().leftOpen;
-    dock.toggleLeft();
-    const next = dock.store.getSnapshot();
-    const becameRail = wasOpen && !next.leftOpen && !desktopMenu && next.sidebarMode !== "drawer";
-    if (becameRail && !doc.defaultView?.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) {
+    const layout = dock.store.getSnapshot();
+    if (layout.sidebarMode !== "drawer" && !doc.defaultView?.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) {
       clearTimeout(railSlideTimer);
-      leftAside.classList.add("is-sliding");
-      railSlideTimer = setTimeout(() => leftAside.classList.remove("is-sliding"), 160);
-    } else {
-      clearTimeout(railSlideTimer);
-      leftAside.classList.remove("is-sliding");
+      leftAside.dataset.animating = layout.leftOpen ? "collapse" : "expand";
+      railSlideTimer = setTimeout(() => { delete leftAside.dataset.animating; }, 300);
     }
+    dock.toggleLeft();
     focusNavigation();
   }
   const navigationToggle = (expanded: boolean) => {
@@ -2325,9 +2335,14 @@ export function mountWorkbenchApp(
   dragTarget.dataset.rsiDragRegion = "deep";
   const unsubTitlebarDrag = bridge.isDesktop ? bridge.bindTitlebarDrag?.(dragTarget) : undefined;
   const panels = sidebarPanels(doc, slots, () => openPanel("plugins"), () => openPanel("schedules"),
-    () => startDraftWith(t("nav.pluginPrompt")), panelArea.id);
+    pluginMenu, panelArea.id, openPanel, () => showConversation(true));
   const brandBar = doc.createElement("div");
   brandBar.className = "rsi-brand-bar";
+  const brand = doc.createElement("button");
+  brand.type = "button";
+  brand.className = "rsi-btn-ghost rsi-brand";
+  brand.dataset.action = "brand-new-session";
+  brand.onclick = startSession;
   let connectionNotice: HTMLElement | undefined;
   let connectionDelay: ReturnType<typeof setTimeout> | undefined;
   function showConnection() {
@@ -2398,6 +2413,8 @@ export function mountWorkbenchApp(
   logoutBtn.className = "rsi-btn-ghost rsi-full";
   logoutBtn.dataset.action = "logout";
   settingsSlot.menu.append(footerShortcuts, logoutBtn);
+  const footer = doc.createElement("div");
+  footer.className = "rsi-sidebar-footer";
   const logoutStatus = doc.createElement("p");
   logoutStatus.className = "rsi-muted-note";
   logoutStatus.setAttribute("role", "alert");
@@ -2453,33 +2470,46 @@ export function mountWorkbenchApp(
   let railToggle: HTMLButtonElement | undefined;
   let sidebarToggle: HTMLButtonElement | undefined;
   function placeHeaderSessionButton() {
-    if (!bridge.isDesktop || !leftAside.hidden) return;
+    if (!bridge.isDesktop || (!leftAside.hidden && !leftAside.inert)) return;
     const toggle = desktopMenu?.navigation ?? leading?.element;
     if (toggle && toggle.nextElementSibling !== newBtn) toggle.after(newBtn);
   }
   const renderSidebarFrame = () => {
     const dockState = dock.store.getSnapshot();
     (desktopMenu?.navigation ?? headerNavigation)?.setAttribute("aria-expanded", String(dockState.leftOpen));
-    const rail = !desktopMenu && dockState.sidebarMode !== "drawer" && !dockState.leftOpen;
+    const drawer = dockState.sidebarMode === "drawer";
+    const reuseDrawer = drawer && leftAside.classList.contains("is-drawer");
+    const rail = !desktopMenu && !drawer && !dockState.leftOpen;
     if (!dockState.leftOpen) {
       clearHistorySearch();
-      // Capture the current rows while the directory still has a viewport.
+      // Suspend the virtual directory while the drawer is closed.
       showDirectory(rail, false);
     }
     sidebarSize.divider.setAttribute("aria-label", t("dock.resizeNavigation"));
-    leftAside.classList.toggle("is-drawer", dockState.sidebarMode === "drawer");
-    leftAside.hidden = !dockState.leftOpen && !rail;
+    leftAside.classList.toggle("is-drawer", drawer);
+    leftAside.inert = drawer && !dockState.leftOpen;
+    if (drawer) {
+      leftAside.setAttribute("role", "dialog");
+      if (dockState.leftOpen) leftAside.setAttribute("aria-modal", "true");
+      else leftAside.removeAttribute("aria-modal");
+    } else {
+      leftAside.removeAttribute("role");
+      leftAside.removeAttribute("aria-modal");
+    }
+    leftAside.hidden = !dockState.leftOpen && !rail && !drawer;
     leftAside.classList.toggle("is-rail", rail);
-    panels.setLayout(leftAside.hidden ? undefined : !rail);
-    leftAside.replaceChildren();
+    const visible = !leftAside.inert && !leftAside.hidden;
+    panels.setLayout(visible ? !rail : undefined);
     badge.show(rail);
-    newAction?.show(!leftAside.hidden, rail ? railSidebar : expandedSidebar);
+    newAction?.show(visible, rail ? railSidebar : expandedSidebar);
     renderDrawerScrim();
     const newSession = t("nav.newSession");
     newSessionLabel.textContent = newSession;
     newBtn.title = newSession;
     newBtn.setAttribute("aria-label", newSession);
+    brand.setAttribute("aria-label", t("app.title") + " · " + newSession);
 
+    if (!reuseDrawer) leftAside.replaceChildren();
     if (leftAside.hidden) {
       placeHeaderSessionButton();
       showFooterSlots(undefined);
@@ -2489,9 +2519,7 @@ export function mountWorkbenchApp(
       return;
     }
 
-    const footer = doc.createElement("div");
-    footer.className = "rsi-sidebar-footer";
-    footer.append(footerOutlet, settingsSlot.element);
+    if (!reuseDrawer) footer.replaceChildren(footerOutlet, settingsSlot.element);
     if (rail) {
       if (!railToggle) {
         railToggle = navigationToggle(false);
@@ -2507,8 +2535,11 @@ export function mountWorkbenchApp(
       return;
     }
 
-    brandBar.replaceChildren(sidebarMark.element, sidebarName.element);
-    if (!desktopMenu) brandBar.append(sidebarToggle ??= navigationToggle(true));
+    if (!reuseDrawer) {
+      brand.replaceChildren(sidebarMark.element, sidebarName.element);
+      brandBar.replaceChildren(brand);
+      if (!desktopMenu || drawer) brandBar.append(sidebarToggle ??= navigationToggle(true));
+    }
 
     const disconnectLabel = t("nav.disconnect");
     logoutBtn.title = disconnectLabel;
@@ -2516,11 +2547,23 @@ export function mountWorkbenchApp(
     logoutBtn.replaceChildren(icon(doc, "sign-out"), disconnectLabel);
     footerShortcuts.replaceChildren(icon(doc, "keyboard"), t("shortcuts.title"));
     logoutStatus.textContent = t("nav.logoutFailed");
-    footer.append(settingsSlot.more, settingsSlot.menu, logoutStatus);
-    if (directoryHost.parentElement !== directorySection) directorySection.prepend(directoryHost);
-    sidebarScroll.replaceChildren(panels.root, directorySection, sidebarScrollFade);
-    leftAside.append(brandBar, newAction?.element ?? newBtn, sidebarScroll, footer);
-    showDirectory(!historySearch);
+    if (!reuseDrawer) {
+      footer.append(settingsSlot.more, settingsSlot.menu, logoutStatus);
+      if (directoryHost.parentElement !== directorySection) directorySection.prepend(directoryHost);
+      sidebarScroll.replaceChildren(panels.root, directorySection, sidebarScrollFade);
+      leftAside.append(brandBar, newAction?.element ?? newBtn, sidebarScroll, footer);
+    }
+    if (drawer && !dockState.leftOpen) {
+      placeHeaderSessionButton();
+      settingsSlot.show();
+      showFooterSlots(undefined);
+      sidebarMark.show(false);
+      sidebarName.show(false);
+      return;
+    } else {
+      if (bridge.isDesktop && !newAction && newBtn.parentNode !== leftAside) brandBar.after(newBtn);
+      showDirectory(!historySearch);
+    }
     settingsSlot.show(true);
     showFooterSlots(true);
     sidebarMark.show(true);
@@ -2960,6 +3003,7 @@ export function mountWorkbenchApp(
       transcript.tabIndex = 0;
       topbar.append(dockToggles);
     } else {
+      syncDocumentTitle();
       mainArea.removeAttribute("aria-labelledby");
       transcript.removeAttribute("role");
       transcript.removeAttribute("aria-labelledby");
@@ -3665,6 +3709,11 @@ export function mountWorkbenchApp(
         });
       }
       row.tool.element.open = toolWasOpen || expandedOnEviction.delete(entry);
+      const task = !row.inherited && entry.toolName==="schedule_create" && createdTask(entry);
+      if (task) {
+        const session=controller.store.getSnapshot().activeSessionId;
+        if (session) body.append(scheduleCard(doc,task,id=>openPanel("schedules",{id,session})));
+      }
       body.append(row.tool.element);
       if (toolSummaryFocused) row.tool.element.querySelector("summary")?.focus({ preventScroll: true });
     } else if (entry.imported && entry.isError) {
@@ -3781,7 +3830,7 @@ export function mountWorkbenchApp(
     let activeQuery: RegExp | undefined;
     let filtering = false;
     let lastRunning = false;
-    const tails = new WeakMap<HTMLElement, {plan?: HTMLElement; edits?: HTMLElement; tail: TurnTail; session: string | null; locale: LocaleCode; deliveries?: PresentedFilesView}>();
+    const tails = new WeakMap<HTMLElement, {plan?: HTMLElement; edits?: HTMLElement; tail: TurnTail; session: string | null; locale: LocaleCode; schedules?:HTMLElement; deliveries?: PresentedFilesView}>();
 
     function renderTurnTail(actions: HTMLElement, tail?: TurnTail) {
       const previous = tails.get(actions);
@@ -3804,6 +3853,19 @@ export function mountWorkbenchApp(
         plan = tail?.plan && planCard(doc, tail.plan, openHistoryDocument);
         if (plan) actions.before(plan);
       }
+      let schedules=previous?.schedules;
+      if (ownHistory && (!sameTurn || old?.schedules!==tail?.schedules)) {
+        schedules?.remove();
+        schedules=undefined;
+        if (tail?.schedules && session) {
+          schedules=doc.createElement("div");
+          schedules.className="rsi-turn-schedules";
+          for (const task of tail.schedules) {
+            schedules.append(scheduleCard(doc,task,id=>openPanel("schedules",{id,session})));
+          }
+          actions.before(schedules);
+        }
+      }
       const files = tail?.files;
       let deliveries = previous?.deliveries;
       const sameFiles = sameTurn && (files === old?.files || (files && old?.files && files.length === old.files.length
@@ -3825,6 +3887,7 @@ export function mountWorkbenchApp(
       if (sameTurn && old.tokens === tail.tokens && old.compare === tail.compare) {
         if (tail.compare && !actions.isConnected) updateTurnComparison(actions.querySelector(".rsi-turn-changes")!, state);
         if (old !== tail) previous.tail = tail;
+        previous.schedules = schedules;
         previous.deliveries = deliveries;
         previous.plan = plan;
         previous.edits = edits;
@@ -3850,7 +3913,7 @@ export function mountWorkbenchApp(
         updateTurnComparison(button, state);
         actions.insertBefore(button, clock);
       }
-      tails.set(actions, {tail, session, locale:activeLocale, deliveries, plan, edits});
+      tails.set(actions, {tail, session, locale:activeLocale, deliveries, plan, edits,schedules});
       return deliveries;
     }
 
@@ -4053,7 +4116,7 @@ export function mountWorkbenchApp(
         if (mode === "trajectory" || !("kind" in item)) return 30;
         if (item.kind === "action-card") return 150;
         if (item.kind === "turn-trigger") return 48;
-        if (item.kind === "turn-tail") return item.tail.files ? 100 : 32;
+        if (item.kind === "turn-tail") return item.tail.files || item.tail.schedules ? 100 : 32;
         if (item.kind === "tool-fold") return 34;
         if (item.kind === "turn-fold") return item.reasoningPreview && !item.expanded ? 56 : 36;
         return item.entry.role === "user"
@@ -5627,6 +5690,15 @@ export function mountWorkbenchApp(
             desktop: controller.desktopBridge,
             shortcuts,
             workspace: activeWorkspaceId,
+            onOpenTab: url => {
+              if (activeWorkspaceId && activeWorkspaceId === controller.store.getSnapshot().activeWorkspaceId) {
+                mountedBrowsers.get(dock.openBrowserTab())?.handle.loadUrl(url);
+              }
+            },
+            onRelease: () => {
+              tabHosts.release(dockState.rightTab);
+              syncInspectorPanes(dock.store.getSnapshot());
+            },
             onNavigate: target => {
               if (dock.navigateBrowserTab(tabId, target)) saveBrowserCheckpoints(dock.store.getSnapshot().browserTabs);
             },
@@ -5680,6 +5752,7 @@ export function mountWorkbenchApp(
       entryHost.controls = {
         tab: "guide",
         dispose: mountInspectorStart({
+          entryMenu: pluginMenu,
           host: content,
           plugins: pluginTabs,
           handles: state.activeSessionId ? composition.handles : undefined,
@@ -6401,7 +6474,7 @@ export function mountWorkbenchApp(
       handler: startSession,
     });
     shortcuts.register({
-      id: "toggle-left",
+      id: "sidebar.left.toggle",
       group: "application",
       label: () => t("shortcuts.left"),
       alias: () => t("shortcuts.leftAlias"),
@@ -6476,7 +6549,7 @@ export function mountWorkbenchApp(
       handler: openLocalSessionWorkspace,
     });
     shortcuts.register({
-      id: "toggle-right",
+      id: "sidebar.right.toggle",
       group: "application",
       label: () => t("shortcuts.right"),
       alias: () => t("shortcuts.rightAlias"),
@@ -6495,8 +6568,24 @@ export function mountWorkbenchApp(
         addBrowserTab();
       },
     });
+    for (const [id,label,handler] of [
+      ["pane.split","dock.split",dock.toggleSplit],
+      ["pane.fullscreen.toggle","dock.fullscreen",dock.toggleFullscreen],
+    ] as const) {
+      shortcuts.register({
+        id,label:() => t(label), allowInInput:true,
+        available:() => panelArea.hidden && dock.store.getSnapshot().rightOpen && !dock.store.getSnapshot().isCompactViewport,
+        handler,
+      });
+    }
     shortcuts.register({
-      id: "find-workspace-file",
+      id:"escape.focus", label:() => t("shortcuts.focusComposer"),
+      combo:"Escape", fixed:"exact", allowInInput:true,
+      available:event => !event.target && panelArea.hidden === true,
+      handler:() => promptInput.focus({preventScroll:true}),
+    });
+    shortcuts.register({
+      id: "find.open",
       group: "application",
       label: () => t("files.find"),
       alias: () => t("files.navigator"),
@@ -6723,6 +6812,8 @@ export function mountWorkbenchApp(
     bridge,
     dispose() {
       clearTimeout(connectionDelay);
+      clearTimeout(railSlideTimer);
+      doc.title = t("app.title");
       clearChoices();
       inspectorDrag.cancel();
       logoutConfirmation?.remove();
@@ -6764,6 +6855,7 @@ export function mountWorkbenchApp(
       settingsSlot.dispose();
       onboarding.dispose();
       removePluginSettingsLink();
+      removeConversationMenu();
       removePresetSettings?.();
       sideChat.close();
       actionCards.reset();

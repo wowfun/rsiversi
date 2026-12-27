@@ -338,7 +338,7 @@ createInterface({input: process.stdin}).on('line', line => {
     const draft = await input.inputValue();
     await close.press('Enter');
     assert(await dialog.isHidden());
-    assert(await page.locator('[data-action="footer-menu"]').evaluate(el => el === document.activeElement));
+    assert(await page.locator('[data-action="open-settings"]').evaluate(el => el === document.activeElement));
     const sidebar = page.locator('.rsi-pane-left');
     const action = sidebar.getByRole('button', {name:title, exact:true});
     const expandedLabel = await action.innerText();

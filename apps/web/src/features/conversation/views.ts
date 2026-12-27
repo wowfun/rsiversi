@@ -197,7 +197,7 @@ export function createConversationViews({controller, slots, actions, mainArea, t
     panel.ontoggle = () => {
       if (panel.matches(":popover-open")) panel.querySelector<HTMLElement>("button:enabled")?.focus();
     };
-    const resize = new ResizeObserver(([entry]) => {
+    const resize = new doc.defaultView!.ResizeObserver(([entry]) => {
       const next = Math.max(1, Math.floor((entry!.contentRect.width - 48) / 120));
       if (limit === next) return;
       limit = next;

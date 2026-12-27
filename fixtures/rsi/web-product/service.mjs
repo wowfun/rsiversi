@@ -173,7 +173,7 @@ async function startProvider(onRequest, scriptedTurn) {
           ? {description:"Wait for cancellation", code:"await tools.read({path:'ptc.txt'}); await new Promise(()=>{})"}
           : {description:"Count the input lines", code:"const data = await tools.read({path:'ptc.txt'}); const rows: number = data.value.total_lines; ({total: rows * 21})"};
       } else if (!completedTool && prompt.includes("delegate to Markdown reviewer")) {
-        name="spawn_agent"; argumentsValue={role:"reviewer",task_name:`reviewer-${requests.length}`,message:"Review the isolated sample and return a concise finding."};
+        name="subagent"; argumentsValue={role:"reviewer",task_name:`reviewer-${requests.length}`,message:"Review the isolated sample and return a concise finding."};
       } else if (!completedTool && prompt.includes("start an external delegation")) {
         name = "external_agent"; argumentsValue = { operation: "start", endpoint: "sdk-agent" };
       } else if (!completedTool && prompt.includes("record a typed addon result")) {
@@ -203,7 +203,7 @@ async function startProvider(onRequest, scriptedTurn) {
           : "printf 'job-ready\\n'; while [ ! -f job-release ]; do sleep 0.1; done; printf 'job-done\\n'";
         argumentsValue = { command, run_in_background: true };
       } else if (!completedTool && prompt.includes("inspect a child task")) {
-        name = "spawn_agent"; argumentsValue = { task_name: "inspect-child", message: "Child inspector evidence", fork_turns: "none" };
+        name = "subagent"; argumentsValue = { task_name: "inspect-child", message: "Child inspector evidence" };
       } else if (!completedTool && prompt.includes("ask a question")) {
         name = "ask_user"; argumentsValue = { questions: [{ id: "color", prompt: "Which accent should the workspace use?", options: ["Teal", "Blue"] }, { id: "reason", prompt: "What matters for this change?", options: [] }] };
       } else if (!completedTool && prompt.includes("run the failing command")) {

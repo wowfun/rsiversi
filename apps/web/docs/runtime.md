@@ -179,8 +179,12 @@ Live model pages and settled attempts share the [packed JSON stream format](../.
 Live model updates travel as pure JSON `ModelLivePage` envelopes (`records`, no binary
 attachments) over `rsi-mux-v2` WebSocket Text frames, eliminating browser `TextDecoder`,
 Base64, and varint parsing while appending UTF-8 text and reasoning directly
-to indexed blocks. Tool argument fragments advance the live cursor without
-retaining a second copy for display. Streaming, settlement and history replay derive the same reply ID
+to indexed blocks. A named streaming tool keeps only a compact preview of
+its top-level display fields. The transcript text never includes argument
+fragments. Nested data, program source and write bodies stay out of the
+preview. A recorded intent replaces preparation metadata and its recorded
+start enables the running view. Only an open, visible running command
+reads the matching job and a bounded preview. Closing it releases that work. Streaming, settlement and history replay derive the same reply ID
 `assistant-<turn_id>/<effect_id>`. The separator is outside the Agent
 identity alphabet. A [history row](../../../crates/rsi/session-protocol/README.md)
 for a user, Tool or imported reply uses `user-`, `tool-` or `imported-`
@@ -253,7 +257,7 @@ only on demand. Replacement and withdrawal compare the operation, slot,
 expected message and independently computed request fingerprint against
 the receipt, including a receipt recovered by status lookup. Pagination follows the server's `next_before_seq` even
 across a fully filtered page. A tool intent can precede
-that cut or a backward page boundary. Its name and historical surface summary
+that cut or a backward page boundary. Its name, display fields and historical surface summary
 follow the matching Turn and effect into its result. Earlier pages can
 complete an unpaired result. Settled results keep their original intent.
 Terminal Turns retain no pending intents in the live attachment. No tool argument
@@ -402,6 +406,11 @@ owner-only control requests the indication from Session. This result is shared
 across conversations until disconnect and cannot enable navigation actions.
 Each command still checks authority on the Host.
 
+The sidebar uses the [attention feed](../../../crates/rsi/navigation-api/README.md)
+to distinguish approvals from questions and show visible running subagents.
+Session and workspace confirmations name the scheduled tasks that will pause.
+Restoring the Session resumes future deliveries.
+
 The first archive request names a Session. If work is running,
 the operator can review what would stop and confirm that same Session. Archiving
 the selected conversation returns to its workspace. Archived conversations are
@@ -463,12 +472,13 @@ resolved. The Host owns authorization and round allocation.
 The reminders workspace uses the managed owner indication from navigation
 to offer manual authoring in the standard workbench. The Host checks the
 caller on every [Schedule command](../../../crates/rsi-agent/schedule/README.md).
-The editor offers retained conversations and creates a new target only on
-Save. It never publishes another composer's draft. Setting up a new target
-publishes its own command baseline. A retry keeps that target. An edit
-submits the original catalog reminder and the changed fields. The catalog
-stream owns the saved result. A pending independent delivery remains visible
-through recovery. History loads only for the selected task and does not
+Existing destinations use Session commands. Creating destinations use
+the [Workspace schedule API](../../../crates/rsi/schedule/README.md) and
+reserve identity without opening another Session. A retry keeps the same
+logical request. Edits submit the observed revision or original Session rule
+and changed fields. The corresponding catalog stream owns the saved result.
+A pending independent delivery remains visible through recovery.
+History loads only for the selected task and does not
 subscribe to each receiving conversation. Clearing completed tasks submits
 the observed IDs grouped by conversation. After a failed or interrupted
 clear, refresh the catalog because some groups may already have committed. Lost acknowledgements follow the Session
@@ -666,7 +676,11 @@ The right-dock Browser validates [saved addresses](persistence.md) when
 enabled. Each saved page waits for **Restore** or **Reload** before framing
 its target. Opening a new tab always starts with an empty address.
 Desktop creates a [native guest](../../desktop/README.md) on the
-first navigation and withdraws it when covered. Closing the panel,
+first navigation and withdraws it when covered. At most two child views
+can remain live. Each one is bound to the current workspace. A native
+popup suggestion must still belong to a visible guest before it can open
+another tab. Web cannot inspect a cross-origin redirect chain. The Host
+refuses embedding through its framing policy. Closing the panel,
 changing workspaces or leaving the document releases native guests.
 Address checkpoints grant no access to the previous workspace's data.
 
@@ -825,3 +839,9 @@ retains one subscription while its query is current. Edits, selecting a result
 and closing the sidebar cancel the subscription. Later callbacks for an older
 query are discarded. A revoked stream clears the affected results. Neither
 queries nor highlights are persisted by the document.
+
+Conversation rows read their clock mark from the authorized navigation
+entry. Hovering or focusing a row never starts a task catalog scan. The
+reminders workspace applies observed task changes to loaded rows and
+reconciles tool-created tasks on the ordinary Session update. A task link
+includes its owning conversation identity for Session-local request IDs.

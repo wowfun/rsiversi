@@ -16,8 +16,7 @@ export function createSettingsLauncher(doc: Document, handles: InstalledWorkbenc
   more.dataset.action = "footer-menu";
   more.popoverTargetElement = menu;
   more.setAttribute("aria-expanded", "false");
-  const moreLabel = doc.createTextNode("");
-  more.append(icon(doc, "more"), moreLabel);
+  more.append(icon(doc, "more"));
   menu.addEventListener("beforetoggle", event => {
     more.setAttribute("aria-expanded", String(event.newState === "open"));
   });
@@ -47,8 +46,7 @@ export function createSettingsLauncher(doc: Document, handles: InstalledWorkbenc
   let wide: boolean | undefined;
 
   function mountButton(host: HTMLElement) {
-    if (wide) menu.prepend(button);
-    else host.append(button);
+    host.append(button);
     button.onclick = () => open();
     const content = handles["settings.trigger"]?.mountOutlet(trigger, {props:{wide}, fallback});
     if (!content) trigger.append(fallback);
@@ -90,7 +88,7 @@ export function createSettingsLauncher(doc: Document, handles: InstalledWorkbenc
     visible:false, mountFallback:mountLauncher, focusOnRemoval:focusMain,
   });
   function localize() {
-    moreLabel.data = t("nav.footerMenu");
+    more.title = t("nav.footerMenu");
     more.ariaLabel = menu.ariaLabel = t("nav.accountMenu");
     button.ariaLabel = t("nav.settings");
     label.data = wide ? button.ariaLabel : "";

@@ -1,10 +1,29 @@
+import type { EntryMenu } from "../features/entry-menu.ts";
 import { t } from "../kernel/i18n.ts";
-import type { SlotRegistry } from "../kernel/slots.ts";
+import { createSlotRefresh, type RegisteredSlotContribution, type SlotRegistry } from "../kernel/slots.ts";
 import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
 import { slotList } from "./slot-list.ts";
 
+const PANEL_PINS = "rsi.sidebar.pinnedPanels";
+function getUnpinned() {
+  try {
+    const raw = localStorage.getItem(PANEL_PINS);
+    if (raw) {
+      const ids = JSON.parse(raw);
+      if (Array.isArray(ids) && ids.every(id => typeof id === "string" && id && id !== "plugins")) return new Set<string>(ids);
+    }
+  } catch { /* The default order also works with storage disabled. */ }
+  return new Set<string>();
+}
+
+export interface PluginPanel {
+  opener: HTMLButtonElement;
+  body: RegisteredSlotContribution;
+}
+
 export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: () => void, openSchedules: () => void,
-  createPluginDraft: () => void, panelId: string) {
+  menu: EntryMenu, panelId: string, openPlugin: (panel: PluginPanel) => void, onWithdraw: () => void) {
+  const unpinned = getUnpinned();
   const root = doc.createElement("div");
   root.className = "rsi-panel-list";
   const choices = doc.createElement("div");
@@ -26,7 +45,7 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
     more.setAttribute("aria-expanded", "false");
     detachChoices?.();
     detachChoices = undefined;
-    if (reminderRow.parentElement !== root) taskMark(undefined);
+    for (const entry of entries.values()) if (!entry.pinned) entry.sync(undefined);
     showActions(undefined);
     choicesScroll.remove();
     choices.remove();
@@ -53,41 +72,26 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
     button.children[1]!.textContent = name;
   }
   const {button:plugins, sync:pluginMark} = panel("open-plugins", "plugins", "plugins", openPlugins);
-  const {button:schedule, sync:taskMark} = panel("open-schedules", "tasks", "clock", openSchedules);
   const more = action("more-panels", "apps-add");
   more.setAttribute("aria-haspopup", "menu");
   more.setAttribute("aria-expanded", "false");
-  const browse = action("browse-plugins", "plugins", openPlugins);
-  const create = action("draft-plugin", "add", createPluginDraft);
+  const [catalog, draft] = menu("sidebar");
+  const browse = action(catalog.id, catalog.icon, catalog.onSelect);
+  const create = action(draft.id, draft.icon, draft.onSelect);
   browse.setAttribute("role", "menuitem");
   create.setAttribute("role", "menuitem");
-  const reminderRow = doc.createElement("div");
-  reminderRow.className = "rsi-panel-row";
-  const pin = doc.createElement("button");
-  pin.type = "button";
-  pin.className = "rsi-btn-ghost";
-  pin.dataset.action = "pin-schedules";
-  pin.append(icon(doc, "pin-fill"));
-  reminderRow.append(schedule, pin);
   const divider = doc.createElement("hr");
   const contributions = doc.createElement("div");
   function restoreMenuFocus() {
     if (contributions.contains(doc.activeElement)) more.focus();
   }
   const actions = (isActionValid: () => boolean) => ({
-    entries: [{
-      id: "tasks",
-      get label() { return schedule.title; },
-      get pinned() { return reminderRow.parentElement === root; },
-    }],
+    entries: [...entries.values()].map(({id, button, pinned, active}) => ({id, label: button.title, pinned, active})),
     onOpen(id: string) {
-      if (id === "tasks" && isActionValid()) {
-        closeChoices();
-        openSchedules();
-      }
+      if (isActionValid()) entries.get(id)?.button.click();
     },
     onPinnedChange(id: string, pinned: boolean) {
-      if (id === "tasks" && isActionValid() && pinned !== (reminderRow.parentElement === root)) setPinned(pinned);
+      if (isActionValid()) setPinned(id, pinned);
     },
     onDismiss() {
       if (!isActionValid()) return;
@@ -99,12 +103,12 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
   });
   const showActions = slotList<true>(contributions, slots, "sidebar.panellist.actions", (item, host) =>
     slots.mountContribution(item, host, `panel-action:${item.pluginId}:${item.id}`, actions, "root"),
-    {focusOnRemoval: () => (schedule.autofocus ? schedule : browse).focus()});
+    {focusOnRemoval: () => firstChoice().focus()});
   const choicesScroll = doc.createElement("div");
   choicesScroll.className = "rsi-panel-choices-scroll";
   choicesScroll.append(browse, create, contributions);
   choices.append(material);
-  root.append(plugins, reminderRow, more);
+  root.append(plugins, more);
   function panel(command: string, id: string, iconName: WorkbenchIcon, open: () => void) {
     const fallback = icon(doc, iconName);
     const glyph = doc.createElement("span");
@@ -138,7 +142,7 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
   let wide: boolean | undefined;
   function syncMarks() {
     pluginMark(wide);
-    taskMark(reminderRow.parentElement === root ? wide : isChoicesOpen() ? true : undefined);
+    for (const entry of entries.values()) entry.sync(entry.pinned ? wide : isChoicesOpen() ? true : undefined);
   }
   choices.addEventListener("keydown", event => {
     if (event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
@@ -168,7 +172,7 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
     const host = root.closest("#rsi-navigation") ?? doc.body;
     if (choices.parentNode !== host) host.append(choices);
     if (!choicesScroll.parentNode) choices.append(choicesScroll);
-    if (reminderRow.parentElement !== root) taskMark(true);
+    for (const entry of entries.values()) if (!entry.pinned) entry.sync(true);
     showActions(true);
     if (!anchored) {
       const bounds = more.getBoundingClientRect();
@@ -177,8 +181,7 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
     }
     choices.hidden = false;
     more.setAttribute("aria-expanded", "true");
-    const target = schedule.autofocus ? schedule : browse;
-    target.focus({ preventScroll: true });
+    firstChoice().focus({ preventScroll: true });
     const onPointerDown = (event: PointerEvent) => {
       const node = event.target as Node | null;
       if (node && (choices.contains(node) || more.contains(node))) return;
@@ -202,46 +205,115 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
     else openChoices();
   };
 
-  function labelPin() {
-    const pinned = reminderRow.parentElement === root;
-    const pinKind = pinned ? "pin-fill" : "pin";
-    if (pin.firstElementChild?.getAttribute("data-icon") !== pinKind) {
-      pin.replaceChildren(icon(doc, pinKind));
+  function launcher(id: string, item?: RegisteredSlotContribution, body?: RegisteredSlotContribution) {
+    const row = doc.createElement("div");
+    row.className = "rsi-panel-row";
+    const command = item ? "panel" : "schedules";
+    const {button, sync} = panel("open-" + command, id, item?.icon ?? (item ? "plugins" : "clock"),
+      () => body ? openPlugin({opener: button, body}) : openSchedules());
+    button.dataset.panelOpen = id;
+    const pin = doc.createElement("button");
+    pin.type = "button";
+    pin.className = "rsi-btn-ghost";
+    pin.dataset.action = "pin-" + command;
+    pin.dataset.panelPin = id;
+    pin.onclick = () => setPinned(id, unpinned.has(id));
+    row.append(button, pin);
+    function rename(name: string) {
+      label(button, name);
+      const pinned = !unpinned.has(id);
+      const glyph = pinned ? "pin-fill" : "pin";
+      if (pin.firstElementChild?.getAttribute("data-icon") !== glyph) pin.replaceChildren(icon(doc, glyph));
+      for (const control of [button, pin]) {
+        if (pinned) control.removeAttribute("role");
+        else control.setAttribute("role", "menuitem");
+      }
+      pin.title = t(pinned ? "nav.unpinPanel" : "nav.pinPanel", {name});
+      pin.setAttribute("aria-label", pin.title);
     }
-    for (const button of [schedule, pin]) {
-      if (pinned) button.removeAttribute("role");
-      else button.setAttribute("role", "menuitem");
-    }
-    const name = t(pinned ? "nav.unpinPanel" : "nav.pinPanel", {name: t("tasks.schedules")});
-    pin.title = name;
-    pin.setAttribute("aria-label", name);
-    browse.autofocus = pinned;
-    schedule.autofocus = !pinned;
+    if (item?.title) rename(item.title);
+    return {id, item, body, button, row, rename, sync,
+      get pinned() { return !unpinned.has(id); },
+      get active() { return button.getAttribute("aria-current") === "page"; },
+    };
   }
-  function setPinned(pinning: boolean) {
-    closeChoices(false);
-    if (pinning) {
-      divider.remove();
-      more.before(reminderRow);
-    } else choicesScroll.prepend(reminderRow, divider);
-    if (root.parentElement) root.parentElement.scrollLeft = 0;
-    labelPin();
+  const tasks = launcher("tasks");
+  let entries = new Map([[tasks.id, tasks]]);
+  function firstChoice() {
+    for (const entry of entries.values()) if (!entry.pinned) return entry.button;
+    return browse;
+  }
+  function arrange() {
+    let pinned: Element = plugins;
+    let hidden: Element | null = null;
+    for (const entry of entries.values()) {
+      const {row} = entry;
+      if (entry.pinned) {
+        if (pinned.nextElementSibling !== row) pinned.after(row);
+        pinned = row;
+      } else {
+        const next: Element | null = hidden ? hidden.nextElementSibling : choicesScroll.firstElementChild;
+        if (next !== row) choicesScroll.insertBefore(row, next);
+        hidden = row;
+      }
+    }
+    if (hidden) hidden.after(divider);
+    else divider.remove();
     syncMarks();
-    (pinning ? schedule : more).focus({ preventScroll: true });
   }
-  pin.onclick = () => setPinned(reminderRow.parentElement !== root);
+  function setPinned(id: string, pinning: boolean) {
+    const entry = entries.get(id);
+    if (!entry || pinning === entry.pinned) return;
+    closeChoices(false);
+    if (pinning) unpinned.delete(id);
+    else unpinned.add(id);
+    try {
+      if (unpinned.size) localStorage.setItem(PANEL_PINS, JSON.stringify([...unpinned]));
+      else localStorage.removeItem(PANEL_PINS);
+    } catch { /* Keep this window's selection. */ }
+    entry.rename(entry.button.title);
+    arrange();
+    if (root.parentElement) root.parentElement.scrollLeft = 0;
+    (pinning ? entry.button : more).focus({ preventScroll: true });
+  }
+  const refresh = createSlotRefresh(() => {
+    const bodies = slots.contributionsFor("main.panel");
+    const next = new Map([[tasks.id, tasks]]);
+    for (const item of slots.contributionsFor("sidebar.panellist")) {
+      if (!item.title?.trim() || item.id === "plugins" || next.has(item.id)) continue;
+      const body = bodies.find(candidate => candidate.key === item.id && candidate.pluginId === item.pluginId &&
+        candidate.pluginGenerationId === item.pluginGenerationId);
+      if (!body) continue;
+      const old = entries.get(item.id);
+      next.set(item.id, old?.item === item && old.body === body ? old : launcher(item.id, item, body));
+    }
+    if (isChoicesOpen()) closeChoices(true);
+    const previous = entries;
+    entries = next;
+    for (const entry of previous.values()) {
+      if (entry === next.get(entry.id)) continue;
+      if (entry.row.contains(doc.activeElement)) more.focus();
+      entry.row.remove();
+      entry.sync(undefined);
+      entry.button.onclick = null;
+      if (entry.active) onWithdraw();
+    }
+    arrange();
+  });
+  const stopLaunchers = slots.subscribe("sidebar.panellist", refresh);
+  const stopBodies = slots.subscribe("main.panel", refresh);
+  refresh();
   function localize() {
     label(plugins, t("nav.plugins"));
-    label(schedule, t("tasks.schedules"));
+    tasks.rename(t("tasks.schedules"));
     label(more, t("nav.morePanels"));
-    label(browse, t("nav.browsePlugins"));
-    label(create, t("nav.createPlugin"));
+    label(browse, catalog.label);
+    label(create, draft.label);
     choices.setAttribute("aria-label", more.title);
-    labelPin();
   }
   localize();
   return {
-    root, plugins, schedules: schedule, more, localize, syncMarks,
+    root, plugins, schedules: tasks.button, more, localize, syncMarks,
     setLayout(expanded: boolean | undefined) {
       closeChoices(false);
       showActions(undefined);
@@ -249,8 +321,42 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
       syncMarks();
     },
     dispose() {
+      stopLaunchers();
+      stopBodies();
       closeChoices(false);
-      choices.remove();
+      pluginMark(undefined);
+      for (const entry of entries.values()) entry.sync(undefined);
     },
   };
+}
+
+export function mountPluginPanel(slots: SlotRegistry, root: HTMLElement, leading: HTMLElement | null,
+  {opener, body}: PluginPanel, close: () => void) {
+  const doc = root.ownerDocument;
+  const bar = doc.createElement("header");
+  bar.className = "rsi-topbar";
+  const title = doc.createElement("h1");
+  title.id = "rsi-contributed-panel-title";
+  title.tabIndex = -1;
+  title.textContent = opener.title;
+  const back = doc.createElement("button");
+  back.type = "button";
+  back.className = "rsi-btn-ghost";
+  back.title = t("plugins.back");
+  back.setAttribute("aria-label", back.title);
+  back.append(icon(doc, "close"));
+  back.onclick = close;
+  if (leading) bar.append(leading);
+  bar.append(title, back);
+  const host = doc.createElement("div");
+  host.className = "rsi-panel-body";
+  root.replaceChildren(bar, host);
+  title.focus();
+  const dispose = slots.mountContribution(body, host, "panel:" + body.key,
+    valid => ({close() { if (valid()) close(); }}), "root");
+  return {dispose() {
+    dispose();
+    bar.remove();
+    host.remove();
+  }};
 }
