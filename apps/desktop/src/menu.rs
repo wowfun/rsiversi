@@ -4,39 +4,160 @@ use rsi_desktop_bridge::{MenuKind, MenuLocale};
 use tauri::Webview;
 use tokio::sync::oneshot;
 
-type Item = (&'static str, &'static str, &'static str);
+type Labels = [&'static str; 8];
+type Item = (&'static str, Labels);
 type Choice = Option<&'static str>;
+
+const COPY: Labels = [
+    "Copy",
+    "复制",
+    "コピー",
+    "Copiar",
+    "Copier",
+    "Kopieren",
+    "Копировать",
+    "Copiar",
+];
+const PASTE: Labels = [
+    "Paste",
+    "粘贴",
+    "貼り付け",
+    "Pegar",
+    "Coller",
+    "Einfügen",
+    "Вставить",
+    "Colar",
+];
+const ALL: Labels = [
+    "Select All",
+    "全选",
+    "すべて選択",
+    "Seleccionar todo",
+    "Tout sélectionner",
+    "Alles auswählen",
+    "Выделить всё",
+    "Selecionar tudo",
+];
 
 fn items(kind: MenuKind) -> &'static [Item] {
     match kind {
         MenuKind::Application => &[
-            ("new", "New Session", "新建会话"),
-            ("settings", "Settings", "设置"),
-            ("shortcuts", "Keyboard shortcuts", "快捷键"),
-            ("quit", "Quit", "退出"),
+            (
+                "new",
+                [
+                    "New Session",
+                    "新建会话",
+                    "新規セッション",
+                    "Nueva sesión",
+                    "Nouvelle session",
+                    "Neue Sitzung",
+                    "Новый сеанс",
+                    "Nova sessão",
+                ],
+            ),
+            (
+                "settings",
+                [
+                    "Settings",
+                    "设置",
+                    "設定",
+                    "Configuración",
+                    "Paramètres",
+                    "Einstellungen",
+                    "Настройки",
+                    "Configurações",
+                ],
+            ),
+            (
+                "shortcuts",
+                [
+                    "Keyboard shortcuts",
+                    "快捷键",
+                    "キーボードショートカット",
+                    "Atajos de teclado",
+                    "Raccourcis clavier",
+                    "Tastenkürzel",
+                    "Сочетания клавиш",
+                    "Atalhos de teclado",
+                ],
+            ),
+            (
+                "quit",
+                [
+                    "Quit",
+                    "退出",
+                    "終了",
+                    "Salir",
+                    "Quitter",
+                    "Beenden",
+                    "Выйти",
+                    "Sair",
+                ],
+            ),
         ],
-        MenuKind::Terminal => &[
-            ("copy", "Copy", "复制"),
-            ("paste", "Paste", "粘贴"),
-            ("select_all", "Select All", "全选"),
-        ],
+        MenuKind::Terminal => &[("copy", COPY), ("paste", PASTE), ("select_all", ALL)],
         MenuKind::Edit => &[
-            ("Undo", "Undo", "撤销"),
-            ("Redo", "Redo", "重做"),
-            ("Cut", "Cut", "剪切"),
-            ("Copy", "Copy", "复制"),
-            ("Paste", "Paste", "粘贴"),
-            ("Delete", "Delete", "删除"),
-            ("SelectAll", "Select All", "全选"),
+            (
+                "Undo",
+                [
+                    "Undo",
+                    "撤销",
+                    "元に戻す",
+                    "Deshacer",
+                    "Annuler",
+                    "Rückgängig",
+                    "Отменить",
+                    "Desfazer",
+                ],
+            ),
+            (
+                "Redo",
+                [
+                    "Redo",
+                    "重做",
+                    "やり直す",
+                    "Rehacer",
+                    "Rétablir",
+                    "Wiederholen",
+                    "Повторить",
+                    "Refazer",
+                ],
+            ),
+            (
+                "Cut",
+                [
+                    "Cut",
+                    "剪切",
+                    "切り取り",
+                    "Cortar",
+                    "Couper",
+                    "Ausschneiden",
+                    "Вырезать",
+                    "Recortar",
+                ],
+            ),
+            ("Copy", COPY),
+            ("Paste", PASTE),
+            (
+                "Delete",
+                [
+                    "Delete",
+                    "删除",
+                    "削除",
+                    "Eliminar",
+                    "Supprimer",
+                    "Löschen",
+                    "Удалить",
+                    "Excluir",
+                ],
+            ),
+            ("SelectAll", ALL),
         ],
     }
 }
 
-fn label(locale: MenuLocale, (_, en, zh): Item) -> &'static str {
-    match locale {
-        MenuLocale::English => en,
-        MenuLocale::Chinese => zh,
-    }
+fn label(locale: MenuLocale, item: &Item) -> &'static str {
+    item.1[locale as usize]
 }
 
 #[cfg(target_os = "linux")]
@@ -62,7 +183,7 @@ pub(super) async fn show(
             let anchor = gdk::Rectangle::new(i32::from(x) / scale, i32::from(y) / scale, 1, 1);
             let popup = gtk::Menu::builder().attach_widget(&view).build();
             let choice = Rc::new(Cell::new(None));
-            for &item in items(menu) {
+            for item in items(menu) {
                 let command = item.0;
                 if matches!(command, "Cut" | "SelectAll" | "quit") {
                     popup.append(&gtk::SeparatorMenuItem::new());
@@ -118,7 +239,7 @@ pub(super) async fn show(
         .run_on_main_thread(move || {
             let result = if menu == MenuKind::Edit {
                 use tauri::{PhysicalPosition, menu::MenuBuilder};
-                let text = |index: usize| label(locale, items(menu)[index]);
+                let text = |index: usize| label(locale, &items(menu)[index]);
                 let point = PhysicalPosition::new(i32::from(x), i32::from(y));
                 MenuBuilder::new(&window)
                     .undo_with_text(text(0))
@@ -177,7 +298,7 @@ fn popup(
             .map_err(crate::error)?;
         let handle = CreatePopupMenu().map_err(crate::error)?;
         let selected = (|| -> windows::core::Result<Choice> {
-            for (index, &item) in items(menu).iter().enumerate() {
+            for (index, item) in items(menu).iter().enumerate() {
                 if item.0 == "quit" {
                     AppendMenuW(handle, MF_SEPARATOR, 0, PCWSTR::null())?;
                 }
@@ -210,6 +331,25 @@ fn popup(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn menus_follow_the_eight_wire_locales() {
+        use super::*;
+        let settings = &items(MenuKind::Application)[1];
+        for (language, text) in [
+            ("en", "Settings"),
+            ("zh-CN", "设置"),
+            ("ja", "設定"),
+            ("es", "Configuración"),
+            ("fr", "Paramètres"),
+            ("de", "Einstellungen"),
+            ("ru", "Настройки"),
+            ("pt", "Configurações"),
+        ] {
+            let locale = serde_json::from_value(serde_json::json!(language)).unwrap();
+            assert_eq!(label(locale, settings), text);
+        }
+    }
+
     #[test]
     fn terminal_actions_never_trigger_editing_keys() {
         let keys: Vec<_> = super::items(super::MenuKind::Terminal)

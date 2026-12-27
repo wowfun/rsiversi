@@ -10,6 +10,8 @@ publish = false
 parity-counters = ["rsi-counters/enabled", "rsi-service-host/parity-counters"]
 
 [dependencies]
+rsi-api-http = { path = "../../crates/rsi-api/http" }
+reqwest.workspace = true
 rsi-counters.workspace = true
 rsi-desktop-bridge = { path = "../../crates/rsi/desktop-bridge" }
 rsi-packages = { path = "../../crates/rsi/packages" }
@@ -27,7 +29,7 @@ tauri-plugin-clipboard-manager = "=2.3.3"
 rsi-host = { path = "../../crates/rsi-host/core" }
 serde_json.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "time", "sync", "signal"] }
+tokio = { workspace = true, features = ["fs", "rt-multi-thread", "time", "sync", "signal"] }
 tokio-util.workspace = true
 tao = { version = "=0.35.3", default-features = false }
 tauri = { version = "=2.11.5", features = ["tray-icon"] }

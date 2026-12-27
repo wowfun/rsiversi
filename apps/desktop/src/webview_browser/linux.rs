@@ -1,15 +1,16 @@
 //! An ephemeral `WebKit` context shared by open tabs of one workspace.
 #![allow(unsafe_code)]
 
-use super::{BrowserAction, BrowserBounds, Load, Rc, Tab, Url, admits_sidebar_browser_navigation};
+use super::{BrowserAction, BrowserBounds, Load, Rc, Tab, Url, guest_url};
 use crate::error;
 use gtk::{gio, glib, prelude::*};
 use std::{cell::Cell, ptr, rc::Weak};
 use webkit2gtk::{
     AuthenticationRequestExt as _, CacheModel, DownloadExt as _, FileChooserRequestExt as _,
     LoadEvent, NavigationPolicyDecision, NavigationPolicyDecisionExt, PermissionRequestExt as _,
-    PolicyDecisionExt as _, PolicyDecisionType, URIRequestExt as _, WebContext, WebContextExt as _,
-    WebView, WebViewExt as _, ffi,
+    PolicyDecisionExt as _, PolicyDecisionType, ResponsePolicyDecision,
+    ResponsePolicyDecisionExt as _, URIRequestExt as _, WebContext, WebContextExt as _, WebView,
+    WebViewExt as _, ffi,
 };
 
 pub(super) type Profile = WebContext;
@@ -79,6 +80,22 @@ impl View {
     }
 }
 
+// WebKitGTK asynchronously retries an unhandled guest key against the
+// focused widget. That widget may now be the workbench. GDK timestamps
+// are serial 32-bit milliseconds shared by both widgets on this UI thread.
+thread_local! {
+    static GUEST_KEY_TIME: Cell<Option<u32>> = const {Cell::new(None)};
+}
+
+fn reject_guest_replay(_: &WebView, event: &gtk::gdk::EventKey) -> glib::Propagation {
+    let time = event.time();
+    (time != 0
+        && GUEST_KEY_TIME
+            .get()
+            .is_some_and(|last| last.wrapping_sub(time) < (1 << 31)))
+    .into()
+}
+
 fn overlay(main: &WebView) -> Result<gtk::Overlay, String> {
     let parent = main.parent().ok_or("No workbench container")?;
     if let Ok(overlay) = parent.clone().downcast::<gtk::Overlay>() {
@@ -87,6 +104,8 @@ fn overlay(main: &WebView) -> Result<gtk::Overlay, String> {
     let container = parent
         .downcast::<gtk::Box>()
         .map_err(|_| "Missing workbench layout")?;
+    main.connect_key_press_event(reject_guest_replay);
+    main.connect_key_release_event(reject_guest_replay);
     let overlay = gtk::Overlay::new();
     container.remove(main);
     overlay.add(main);
@@ -100,6 +119,7 @@ fn shortcuts(view: &WebView, tab: &Rc<Tab>) {
     use tao::keyboard::ModifiersState as Mods;
     let target = Rc::downgrade(tab);
     view.connect_key_press_event(move |_, event| {
+        GUEST_KEY_TIME.set(Some(event.time()));
         let Some(tab) = target.upgrade() else {
             return glib::Propagation::Proceed;
         };
@@ -124,6 +144,7 @@ fn shortcuts(view: &WebView, tab: &Rc<Tab>) {
     });
     let target = Rc::downgrade(tab);
     view.connect_key_release_event(move |_, event| {
+        GUEST_KEY_TIME.set(Some(event.time()));
         target
             .upgrade()
             .is_some_and(|tab| {
@@ -144,23 +165,32 @@ fn shortcuts(view: &WebView, tab: &Rc<Tab>) {
 
 fn secure(view: &WebView, tab: &Rc<Tab>) {
     shortcuts(view, tab);
-    let origin = tab.origin.clone();
+    let current = Rc::downgrade(tab);
     view.connect_decide_policy(move |_, decision, kind| {
-        match kind {
-            PolicyDecisionType::NewWindowAction => {}
-            PolicyDecisionType::NavigationAction => {
-                let allowed = decision
-                    .dynamic_cast_ref::<NavigationPolicyDecision>()
-                    .and_then(NavigationPolicyDecisionExt::navigation_action)
-                    .and_then(|action| action.request())
-                    .and_then(|request| request.uri())
-                    .and_then(|uri| Url::parse(&uri).ok())
-                    .is_some_and(|url| admits_sidebar_browser_navigation(&origin, &url));
-                if allowed {
+        let request = match kind {
+            PolicyDecisionType::NewWindowAction | PolicyDecisionType::NavigationAction => decision
+                .dynamic_cast_ref::<NavigationPolicyDecision>()
+                .and_then(NavigationPolicyDecisionExt::navigation_action)
+                .and_then(|action| action.request()),
+            PolicyDecisionType::Response => {
+                let Some(response) = decision
+                    .dynamic_cast_ref::<ResponsePolicyDecision>()
+                    .filter(|response| response.is_main_frame_main_resource())
+                else {
                     return false;
-                }
+                };
+                response.request()
             }
             _ => return false,
+        };
+        if let Some(tab) = current.upgrade()
+            && let Some(uri) = request.and_then(|request| request.uri())
+        {
+            if kind == PolicyDecisionType::NewWindowAction {
+                tab.popup(&uri);
+            } else if guest_url(&tab.origin, &uri).is_some() {
+                return false;
+            }
         }
         decision.ignore();
         true
@@ -220,11 +250,14 @@ fn secure(view: &WebView, tab: &Rc<Tab>) {
 // network content rule before the first load, including for Fetch and XHR.
 fn host_rules(port: u16) -> glib::Bytes {
     let rules = [
-        r"127\.0\.0\.1",
+        r"127\.[0-9]+\.[0-9]+\.[0-9]+",
+        r"0\.0\.0\.0",
+        r"\[::\]",
         r"localhost\.?",
         r"[^/]*\.localhost\.?",
         r"\[::1\]",
-        r"\[::ffff:7f00:1\]",
+        r"\[::ffff:7f[0-9a-f][0-9a-f]:[0-9a-f]+\]",
+        r"\[::ffff:0:0\]",
     ]
     .map(|host| {
         serde_json::json!({

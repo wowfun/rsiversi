@@ -1,0 +1,41 @@
+{
+  "origin": "http://127.0.0.1:8787",
+  "allowed": [
+    "https://example.com/",
+    "https://example.org/path?q=%E4%B8%AD",
+    "http://127.0.0.1:5173/app",
+    "http://localhost:8080/docs",
+    "http://[::1]:8080/",
+    "https://192.168.10.12:5443/",
+    "https://[2001:db8::1]/"
+  ],
+  "blocked": [
+    "http://127.0.0.1:8787/document/",
+    "http://127.1:8787/",
+    "https://localhost.:8787/",
+    "http://work.localhost:8787/",
+    "http://127.255.2.3:8787/",
+    "http://[::1]:8787/",
+    "http://[::ffff:127.0.0.1]:8787/",
+    "http://[::ffff:127.97.5.4]/",
+    "http://127.10.20.30:9090/",
+    "https://127.0.0.1/",
+    "https://localhost/",
+    "https://test.localhost/",
+    "https://[::1]/",
+    "https://[::]/",
+    "https://0.0.0.0/",
+    "http://[fe80::5]/",
+    "https://[febf::f]:8080/",
+    "https://169.254.169.254/",
+    "https://[::ffff:169.254.1.2]/",
+    "https://u:p@example.com/",
+    "http://user@example.com/",
+    "https://example.com/中文",
+    "https://bad\nname.example/",
+    "file:///tmp/test",
+    "data:text/html,test",
+    "blob:https://example.com/x",
+    "javascript:alert(1)"
+  ]
+}

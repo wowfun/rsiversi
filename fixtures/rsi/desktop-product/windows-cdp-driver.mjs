@@ -209,6 +209,10 @@ async function verifySession(page) {
     const hit = async visible => JSON.parse((await dialog('browser',JSON.stringify([viewport,visible]))).stdout);
     observed.viewport = [await hit(true)];
     await guest.screenshot({path:join(reportDir,'browser-child.png')});
+    for (let i = 0; i < 3; i++) await guest.getByLabel('Popup policy check').click();
+    await page.waitForFunction(()=>window.popupHints.length > 0);
+    observed.popupHints = await page.evaluate(()=>window.popupHints);
+    assert.deepEqual(observed.popupHints,[`http://127.0.0.1:${opts.nativeBrowser}/guest-page?case=popup`]);
     await page.screenshot({path:join(reportDir,'browser-workbench.png')});
     await openSidebarSettings(page);
     observed.viewport.push(await hit(false));

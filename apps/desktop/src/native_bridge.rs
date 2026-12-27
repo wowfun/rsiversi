@@ -21,9 +21,10 @@ pub(super) struct Bridge {
     pub stop: CancellationToken,
     pub finished: CancellationToken,
     pub failed: AtomicBool,
+    #[cfg(target_os = "linux")]
+    pub tray_requested: AtomicBool,
     pub tasks: TaskTracker,
     pub exports: Arc<crate::save::Exports>,
-    selection: crate::save::SaveAs,
     runtime: tokio::runtime::Handle,
     close: Mutex<CloseState>,
     slots: tokio::sync::Semaphore,
@@ -79,9 +80,10 @@ impl Bridge {
             stop: CancellationToken::new(),
             finished: CancellationToken::new(),
             failed: AtomicBool::new(false),
+            #[cfg(target_os = "linux")]
+            tray_requested: AtomicBool::new(false),
             tasks: TaskTracker::new(),
             exports: Arc::new(crate::save::Exports::default()),
-            selection: crate::save::SaveAs::default(),
             runtime,
             close: Mutex::default(),
             slots: tokio::sync::Semaphore::new(8),
@@ -97,15 +99,8 @@ impl Bridge {
                 const options = {{ headers: {{ 'x-rsi-bridge': '{}' }} }};
                 Object.defineProperty(window, '__RSI_DESKTOP__', {{ value: true }});
                 Object.defineProperty(window, '__RSI_DESKTOP_INVOKE__', {{
-                    value(payload, file) {{
-                        const json = encoder.encode(payload);
-                        if (file === undefined) return invoke('rsi_bridge', json, options);
-                        const body = new Uint8Array(json.length + file.byteLength);
-                        body.set(json);
-                        body.set(file, json.length);
-                        return invoke('rsi_bridge', body, {{
-                            headers: {{ ...options.headers, 'x-rsi-head-bytes': String(json.length) }}
-                        }});
+                    value(payload) {{
+                        return invoke('rsi_bridge', encoder.encode(payload), options);
                     }}
                 }});
             }}
@@ -177,16 +172,6 @@ impl Bridge {
             &self.runtime,
         );
     }
-    fn write_file(&self, write: impl FnOnce() -> std::io::Result<()>) -> Result<(), String> {
-        let _writing = self.tasks.token();
-        if self.stop.is_cancelled() {
-            return Err("Desktop is closing".into());
-        }
-        // The Tauri request owns the file bytes for this call. Borrow them
-        // on the multithread runtime without another full-size allocation.
-        tokio::task::block_in_place(write).map_err(crate::error)
-    }
-
     pub async fn drain(&self) {
         {
             let _close = self.close.lock().expect("close state");
@@ -225,28 +210,6 @@ pub(super) fn admits_navigation(expected: &Url, actual: &Url) -> bool {
         && actual.password().is_none()
 }
 
-#[cfg(any(windows, target_os = "linux", test))]
-pub(super) fn admits_sidebar_browser_navigation(expected: &Url, actual: &Url) -> bool {
-    matches!(actual.scheme(), "http" | "https")
-        && actual.username().is_empty()
-        && actual.password().is_none()
-        && !is_host_endpoint(expected, actual)
-}
-
-#[cfg(any(windows, target_os = "linux", test))]
-pub(super) fn is_host_endpoint(expected: &Url, actual: &Url) -> bool {
-    if expected.port_or_known_default() != actual.port_or_known_default() {
-        return false;
-    }
-    let host = actual.host_str().unwrap_or_default().trim_end_matches('.');
-    host == expected.host_str().unwrap_or_default()
-        || matches!(
-            host,
-            "localhost" | "127.0.0.1" | "[::1]" | "[::ffff:7f00:1]"
-        )
-        || host.ends_with(".localhost")
-}
-
 #[tauri::command]
 #[expect(
     clippy::too_many_lines,
@@ -273,18 +236,7 @@ pub(super) async fn rsi_bridge(
     let tauri::ipc::InvokeBody::Raw(payload) = request.body() else {
         return Err("Desktop bridge requires raw request bytes".into());
     };
-    let head = request
-        .headers()
-        .get("x-rsi-head-bytes")
-        .map(|value| {
-            value
-                .to_str()
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .ok_or("Invalid Desktop attachment")
-        })
-        .transpose()?;
-    let (operation, file) = rsi_desktop_bridge::decode(payload, head).map_err(str::to_owned)?;
+    let operation = rsi_desktop_bridge::decode(payload).map_err(str::to_owned)?;
     let _slot = owner
         .slots
         .try_acquire()
@@ -295,6 +247,10 @@ pub(super) async fn rsi_bridge(
     let app = webview.app_handle();
     match operation {
         Operation::Hello {} => {
+            if webview.window().is_fullscreen().unwrap_or(false) {
+                let _ = webview
+                    .eval("document.documentElement.toggleAttribute('data-fullscreen',true)");
+            }
             let (reopen, attempt) = owner.close.lock().expect("close state").ready();
             if let Some(attempt) = attempt {
                 owner.deliver_close(app, attempt);
@@ -310,34 +266,33 @@ pub(super) async fn rsi_bridge(
                 return Err("Native browser is unavailable".into());
             }
         }
-        Operation::FileSave {
-            name,
-            mode: rsi_desktop_bridge::FileSaveMode::SaveAs,
-        } => {
-            return owner.selection.pick(app, &name, &owner.stop).await;
+        Operation::FileSave { name, mode, source } => {
+            return crate::save::save_file(&owner, &webview, &name, mode, &source).await;
         }
-        Operation::FileSave {
-            name,
-            mode: rsi_desktop_bridge::FileSaveMode::Download,
-        } => {
-            let directory = app.path().download_dir();
-            #[cfg(target_os = "linux")]
-            let directory =
-                directory.or_else(|_| app.path().home_dir().map(|home| home.join("Downloads")));
-            let directory = directory.map_err(crate::error)?;
-            owner.write_file(|| {
-                crate::save::download(&directory, &name, file.expect("download bytes"))
-            })?;
+        Operation::FileDragOut { name, source } => {
+            return crate::drag_out::start(&owner, &webview, &name, &source).await;
         }
-        Operation::FileSaveFinish { token } => {
-            let path = owner.selection.take(&token)?;
-            if let Some(file) = file {
-                owner.write_file(|| crate::save::replace(&path, file))?;
-            }
-        }
-        Operation::FileDragOut { name } => {
-            return crate::drag_out::start(&owner, &webview, &name, file.expect("drag bytes"))
-                .await;
+        Operation::PickLocalFiles {} => {
+            let window = webview.window();
+            let (selected, selection) = oneshot::channel();
+            app.dialog()
+                .file()
+                .set_parent(&window)
+                .pick_files(move |paths| {
+                    let _ = selected.send(paths);
+                });
+            let paths = tokio::select! {
+                biased;
+                () = owner.stop.cancelled() => return Err("Desktop is closing".into()),
+                paths = selection => paths.map_err(|_| "Native file dialog closed")?,
+            };
+            let paths = paths
+                .unwrap_or_default()
+                .into_iter()
+                .take(MAX_DROPPED_FILES)
+                .map(|path| path.into_path().map_err(crate::error))
+                .collect::<Result<Vec<_>, _>>()?;
+            return Ok(serde_json::Value::Array(collect_entries(&paths)));
         }
         Operation::DeviceInfo {} => {
             return Ok(serde_json::Value::String(crate::device_info::read()));
@@ -345,7 +300,11 @@ pub(super) async fn rsi_bridge(
         Operation::RequestClose {} => owner.request_close(app),
         Operation::CloseWindow {} => webview.window().close().map_err(crate::error)?,
         Operation::Minimize {} => webview.window().minimize().map_err(crate::error)?,
-        Operation::SetTray { enabled, locale } => crate::tray::set(app, enabled, locale).await?,
+        Operation::SetTray { enabled, locale } => {
+            #[cfg(target_os = "linux")]
+            owner.tray_requested.store(enabled, Ordering::Relaxed);
+            crate::tray::set(app, enabled, locale).await?;
+        }
         Operation::SetTheme { theme } => {
             use rsi_desktop_bridge::WindowTheme;
             webview
@@ -497,26 +456,27 @@ pub(super) fn dispatch_file_drop(owner: &Bridge, app: &AppHandle, event: &DragDr
     let _ = window.eval(script);
 }
 
+fn collect_entries(paths: &[std::path::PathBuf]) -> Vec<serde_json::Value> {
+    paths
+        .iter()
+        .take(MAX_DROPPED_FILES)
+        .filter_map(|path| {
+            let utf8 = path.to_str()?;
+            let name = path
+                .file_name()
+                .and_then(|value| value.to_str())
+                .unwrap_or(utf8);
+            let is_directory = std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir());
+            Some(serde_json::json!({
+                "path": utf8,
+                "name": name,
+                "is_directory": is_directory,
+            }))
+        })
+        .collect()
+}
+
 fn project_drag_drop_event(event: &DragDropEvent) -> serde_json::Value {
-    let collect_entries = |paths: &[std::path::PathBuf]| -> Vec<serde_json::Value> {
-        paths
-            .iter()
-            .take(MAX_DROPPED_FILES)
-            .filter_map(|path| {
-                let utf8 = path.to_str()?;
-                let name = path
-                    .file_name()
-                    .and_then(|value| value.to_str())
-                    .unwrap_or(utf8);
-                let is_directory = std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir());
-                Some(serde_json::json!({
-                    "path": utf8,
-                    "name": name,
-                    "is_directory": is_directory,
-                }))
-            })
-            .collect()
-    };
     match event {
         DragDropEvent::Enter { paths, position } => serde_json::json!({
             "phase": "enter",
@@ -577,9 +537,7 @@ pub(super) fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Result<Ve
         .checked_mul(height as usize)
         .and_then(|pixels| pixels.checked_mul(4))
         .ok_or_else(|| "Clipboard image size overflow".to_owned())?;
-    if expected > MAX_CLIPBOARD_RGBA_BYTES
-        || rgba.len() != expected
-    {
+    if expected > MAX_CLIPBOARD_RGBA_BYTES || rgba.len() != expected {
         return Err("Clipboard image buffer exceeds bounds or mismatches dimensions".into());
     }
     let row_bytes = (width as usize) * 4;
@@ -675,39 +633,6 @@ mod tests {
             assert!(
                 !admits_navigation(&root, &Url::parse(url).unwrap()),
                 "{url}"
-            );
-        }
-    }
-    #[test]
-    fn sidebar_browser_child_navigation_admits_only_non_app_http_and_https_without_credentials() {
-        let root = Url::parse("http://127.0.0.1:1234/").unwrap();
-        for url in [
-            "http://127.0.0.1:5173/",
-            "http://localhost:8080/docs",
-            "https://example.com/path?q=1",
-        ] {
-            assert!(
-                admits_sidebar_browser_navigation(&root, &Url::parse(url).unwrap()),
-                "expected allowed: {url}"
-            );
-        }
-        for url in [
-            "http://127.0.0.1:1234/",
-            "http://127.0.0.1:1234/document/",
-            "http://127.1:1234/",
-            "https://LOCALHOST.:1234/",
-            "http://foo.localhost:1234/",
-            "http://[::1]:1234/",
-            "about:blank",
-            "https://user:pass@example.com/",
-            "http://user@127.0.0.1:5173/",
-            "file:///etc/passwd",
-            "data:text/html,<h1>x</h1>",
-            "javascript:alert(1)",
-        ] {
-            assert!(
-                !admits_sidebar_browser_navigation(&root, &Url::parse(url).unwrap()),
-                "expected rejected: {url}"
             );
         }
     }

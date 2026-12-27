@@ -7,9 +7,12 @@ license.workspace = true
 publish = false
 
 [dependencies]
+rsi-execution-protocol = { path = "../../rsi-execution/protocol" }
 rsi-api-protocol = { path = "../../rsi-api/protocol" }
 rsi-files-protocol = { path = "../../rsi-files/protocol" }
 rsi-session-protocol = { path = "../session-protocol" }
+rsi-workspace-protocol = { path = "../../rsi-workspace/protocol" }
+url.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

@@ -35,13 +35,13 @@ without synthesizing control characters. Only a native Terminal Paste
 choice returns clipboard text and the client applies normal terminal
 paste framing and write authority. Select All stays within the viewport.
 The anchor uses physical client pixels (`x`, `y` as unsigned 16-bit coordinates).
-The locale is `en` or `zh-CN`. Only a user choosing a native item can activate
+Native menus support `en`, `zh-CN`, `ja`, `es`, `fr`, `de`, `ru` and `pt`. Only a user choosing a native item can activate
 Undo, Redo, Cut, Copy, Paste, Delete or Select All. On Linux, GTK dispatches the
 chosen command directly to the invoking WebKit view. The document supplies
 no command, clipboard value or selection. The request completes when the
 popup closes. Other platforms reject the operation.
 
-Web and native builds read the owner's explicit wire-contract.json declaration (`rsi.desktop.bridge` v12) and top-frame documents declare `<meta name="rsi-desktop-bridge" content="rsi.desktop.bridge/12">`, invoked exclusively through the native host's top-frame CSPRNG token closure (`window.__RSI_DESKTOP_INVOKE__`).
+Web and native builds read the owner's explicit wire-contract.json declaration (`rsi.desktop.bridge` v13) and top-frame documents declare `<meta name="rsi-desktop-bridge" content="rsi.desktop.bridge/13">`, invoked exclusively through the native host's top-frame CSPRNG token closure (`window.__RSI_DESKTOP_INVOKE__`).
 Before window creation and listener readiness, Host Web control and Desktop check the descriptor retained with the actual
 Web bundle or reported by its supervised frontend and reject incompatible bundles or clients with an explicit reinstall diagnostic. Each call also checks both the token and protocol version.
 The shared conformance corpus exercises JavaScript encoding and Rust decoding.
@@ -55,34 +55,39 @@ Desktop can synchronize its tray and theme, act on its own window, report
 platform information and show application or terminal menus. Browser
 operations address a workspace and the visible panel's client rectangle.
 The `browser` operation identifies a tab in the current document. `open`
-takes a workspace identity, HTTP(S) URL and optional rectangle in physical
+takes a required workspace identity, HTTP(S) URL and optional rectangle in physical
 client pixels. `layout` updates the rectangle or hides a covered view.
 `back`, `forward` and `reload` use native history. Only `external` asks the
 system browser to open a validated destination. `close` and main document
 replacement release the child. Navigation events carry tab, address, busy,
-error and history availability to the main document. External pages never
-receive the main document's invocation function.
+error and history availability to the main document. When opening another
+guest would exceed the two-view limit, a hidden guest's `released` event
+returns its tab to the checkpoint Restore screen. External pages never
+receive the main document's invocation function. A denied native popup may
+emit a validated `rsi-browser-open-requested` event for its source tab. The
+[Desktop policy](../../../apps/desktop/README.md) governs every URL and
+partition.
 
 `open` carries the active application shortcuts as physical key bindings.
-`shortcuts` replaces those bindings when the user edits them. A focused
+`shortcuts` replaces those bindings when the user edits them. Both carry
+`recording`, which suppresses forwarding while a shortcut editor is active. A focused
 guest sends only a matched binding and its tab number to the workbench.
 Hiding, losing focus or changing the bindings clears held keys. The
-workbench resolves the binding again before calling a handler.
+workbench resolves the binding again before calling a handler. Guest and
+sandbox frame chords can invoke only `find.open`, `sidebar.left.toggle`,
+`sidebar.right.toggle`, `pane.split`, `pane.fullscreen.toggle` and
+`escape.focus`. Frame messages must come from the mounted frame window.
+Only a physical chord crosses this boundary. No frame supplies a command or
+arguments.
 
-`file_save` and `file_drag_out` operate only on bytes the document has
-already obtained through its normal file authority. Rust owns the Downloads
-destination or system Save As selection. A download reserves a fresh name
-without overwriting an existing file. A file drag offers a private staged
-file to the native drag service. Neither operation accepts a local path
-from the document. With a file attachment, `x-rsi-head-bytes` splits the
-bounded JSON envelope from at most one [whole file](../../rsi-files/protocol/README.md)
-of raw bytes. No attachment and a zero-byte file have distinct meanings.
-
-`file_save` in `download` mode takes the file name and bytes. In `save_as`
-mode it accepts the suggested name alone and returns either null or an
-opaque single-use selection. Only the current selection can receive
-`file_save_finish`. Finishing without an attachment releases it.
-`file_drag_out` takes the name and bytes. The staging area holds at most
-64 MiB across drags. A successful handoff keeps the staged copy available
-for up to one minute or Desktop exit, whichever comes first.
-`device_info` returns a short local platform description on request.
+The main document sends `file_save` and `file_drag_out` a suggested name
+and a Session file selector pinned to the current device. Native code obtains
+the source bytes directly from the [authenticated file route](../../rsi-api/http/README.md).
+Neither operation accepts a source URL, local input path or bytes. Save
+uses the Downloads directory and an unused name. Save As uses only the
+system dialog selection. The result is `{status:"saved",path}` or
+`{status:"cancelled",path:null}`. Drag offers only a private staged copy.
+A successful handoff retains it up to one minute or Desktop exit.
+`pick_local_files` returns selected files as native drop entries, or an empty
+list on cancellation. The native owner chooses all filesystem destinations.
+`device_info` returns named local platform fields separated by `; ` on request.

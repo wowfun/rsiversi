@@ -1,3 +1,4 @@
+import type { WorkspaceLocation } from "../models/session-store.ts";
 import { decodeBase64Strict } from "./base64.ts";
 
 import descriptor from "../../../../crates/rsi/desktop-bridge/wire-contract.json" with { type: "json" };
@@ -39,6 +40,15 @@ export interface ClipboardImagePayload {
   height: number;
 }
 
+interface SessionFile {
+  target: string;
+  location: WorkspaceLocation;
+  path: string;
+  device: string | null;
+}
+
+type FileSaveResult = {status:"saved";path:string} | {status:"cancelled";path:null};
+
 export interface NativeFileDropEntry {
   path: string;
   name: string;
@@ -53,7 +63,7 @@ export interface NativeFileDropDetail {
 
 declare global {
   interface Window {
-    __RSI_DESKTOP_INVOKE__?: (payload: string, file?: Uint8Array) => Promise<unknown>;
+    __RSI_DESKTOP_INVOKE__?: (payload: string) => Promise<unknown>;
   }
 }
 
@@ -149,34 +159,30 @@ export class DesktopBridgeClient {
     };
   }
 
-  async invoke(operation: Record<string, unknown>, file?: Uint8Array): Promise<unknown> {
+  async invoke(operation: Record<string, unknown>): Promise<unknown> {
     if (!this.isDesktop || typeof window === "undefined") return null;
     if (typeof window.__RSI_DESKTOP_INVOKE__ !== "function") return null;
     const payload = JSON.stringify({
       protocol: DESKTOP_BRIDGE_PROTOCOL,
       operation,
     });
-    return window.__RSI_DESKTOP_INVOKE__(payload, file);
+    return window.__RSI_DESKTOP_INVOKE__(payload);
   }
 
-  async saveFile(name: string, mode: "download" | "save_as", read: () => Promise<Uint8Array>) {
-    const operation = {kind: "file_save", name, mode};
-    if (mode === "download") {
-      await this.invoke(operation, await read());
-      return;
-    }
-    const token = await this.invoke(operation);
-    if (token === null) return;
-    if (typeof token !== "string" || !NATIVE_TOKEN_RE.test(token)) throw new Error("Invalid file selection");
-    const finish = {kind: "file_save_finish", token};
-    let bytes: Uint8Array;
-    try {
-      bytes = await read();
-    } catch (error) {
-      await this.invoke(finish).catch(() => {});
-      throw error;
-    }
-    await this.invoke(finish, bytes);
+  async saveFile(name: string, mode: "download" | "save_as", source: SessionFile): Promise<FileSaveResult> {
+    const result = await this.invoke({kind:"file_save", name, mode, source}) as FileSaveResult | null;
+    if ((result?.status === "saved" && typeof result.path === "string") ||
+        (result?.status === "cancelled" && result.path === null)) return result;
+    throw new Error("Invalid native save result");
+  }
+
+  async dragFile(name: string, source: SessionFile): Promise<boolean> {
+    return await this.invoke({kind:"file_drag_out", name, source}) === true;
+  }
+
+  async pickLocalFiles(): Promise<NativeFileDropEntry[]> {
+    const entries = await this.invoke({kind:"pick_local_files"});
+    return parseNativeFileDrop({phase:"drop", entries})?.entries ?? [];
   }
 
   #theme?: string;

@@ -6,12 +6,15 @@ export async function inspectBrowser({protocol, port}) {
   };
   const act = (tab, action) => call({kind:"browser", tab, action});
   const details = await call({kind:"device_info"});
-  if (typeof details !== "string" || !details.length) throw new Error("Missing device details");
+  if (!/^platform=\w+; app_arch=\w+/u.test(details)) throw new Error("Missing device details");
   await refuse({kind:"device_info"}, {...protocol, version:protocol.version-1});
-  for (const host of ["127.0.0.1","localhost","[::1]"]) {
+  const hosts = ["127.0.0.1","127.1","127.12.1.2","localhost","sub.localhost","[::1]","[::ffff:127.0.0.1]"];
+  const open = (workspace,url) => ({kind:"open",workspace:workspace.repeat(64),url,bounds:null,shortcuts:[],recording:false});
+  for (const host of hosts) {
     const url = `http://${host}:${location.port}/`;
-    await refuse({kind:"browser", tab:700, action:{kind:"open", workspace:"a", url, shortcuts:[]}});
+    await refuse({kind:"browser",tab:700,action:open("a",url)});
   }
+  await refuse({kind:"browser",tab:700,action:{...open("a",address("missing")),workspace:null}});
   const seen = [];
   const onGuest = ({detail}) => { seen.push(detail); };
   addEventListener("rsi-browser", onGuest);
@@ -28,7 +31,9 @@ export async function inspectBrowser({protocol, port}) {
         if (query.get("previous") !== expected || query.get("isolated") !== "true") {
           throw new Error(`Guest isolation failed for ${name}`);
         }
-        return {name, previous:expected, isolated:true, probe:query.get("probe")};
+        const redirect = query.get("redirect");
+        if (name === "guards" && redirect !== "blocked") throw new Error("Host navigation escaped guest");
+        return {name, previous:expected, isolated:true, probe:query.get("probe"),redirect};
       }
       await new Promise(resolve => setTimeout(resolve, 30));
     } while (performance.now() - start < 12000);
@@ -38,16 +43,26 @@ export async function inspectBrowser({protocol, port}) {
   try {
     for (const [tab, workspace, previous] of [[701,"a","empty"],[702,"a","present"],[703,"b","empty"]]) {
       const name = String(tab);
-      await act(tab,{kind:"open", workspace, url:address(name), bounds:null, shortcuts:[]});
+      await act(tab,open(workspace,address(name)));
       reports.push(await check(name, previous));
     }
-    for (const tab of [701,702,703]) await act(tab,{kind:"close"});
+    if (!seen.some(state => state.tab === 701 && state.released)) throw new Error("Hidden guest not released");
+    await refuse({kind:"browser",tab:701,action:{kind:"reload"}});
+    await refuse({kind:"browser",tab:702,action:open("b",address("reuse"))});
+    await act(703,open("b",address("guards")));
+    reports.push(await check("guards","present"));
+    for (const tab of [702,703]) await act(tab,{kind:"close"});
+    window.popupHints = [];
+    addEventListener("rsi-browser-open-requested",event=>{
+      event.stopImmediatePropagation();
+      window.popupHints.push(event.detail.url);
+    },{capture:true});
     const input = document.querySelector(".rsi-browser-address");
     input.value = address("visible");
     input.form.requestSubmit();
     reports.push(await check("visible","empty"));
     if (document.querySelector(".rsi-browser-viewport iframe")) throw new Error("Unexpected workbench child frame");
-    return {reports, hostRefusals:3, versionRefused:true, deviceInfo:true};
+    return {reports, hostRefusals:hosts.length,versionRefused:true,deviceInfo:true,released:701};
   } finally {
     removeEventListener("rsi-browser", onGuest);
   }

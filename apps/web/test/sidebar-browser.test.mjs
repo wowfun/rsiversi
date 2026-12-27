@@ -1,3 +1,4 @@
+import cases from "../../../crates/rsi/desktop-bridge/guest-addresses.json" with {type:"json"};
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
@@ -91,7 +92,7 @@ test("BrowserNavigation transitions loading -> known -> unknown and bounds histo
 
 test("Sidebar Browser platform defaults, shortcut bindings, and restart checkpoints", () => {
   const storage = memoryStorage();
-  assert.equal(isSidebarBrowserEnabled(false, storage), false);
+  assert.equal(isSidebarBrowserEnabled(false, storage), true);
   assert.equal(isSidebarBrowserEnabled(true, storage), true);
 
   writeWebSidebarBrowserEnabled(true, storage);
@@ -123,7 +124,7 @@ test("blocked Web storage leaves the optional browser usable without persistence
   const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
   Object.defineProperty(globalThis, "localStorage", {configurable:true, get() { throw new Error("blocked"); }});
   try {
-    assert.equal(isSidebarBrowserEnabled(false), false);
+    assert.equal(isSidebarBrowserEnabled(false), true);
     assert.equal(isSidebarBrowserEnabled(true), true);
     writeWebSidebarBrowserEnabled(true);
     assert.deepEqual(loadBrowserCheckpoints(), []);
@@ -132,4 +133,12 @@ test("blocked Web storage leaves the optional browser usable without persistence
     if (previous) Object.defineProperty(globalThis, "localStorage", previous);
     else delete globalThis.localStorage;
   }
+});
+
+test("guest addresses obey the same origin, link-local and byte rules as Desktop", () => {
+  for (const url of cases.allowed) assert.equal(parseBrowserAddress(url,cases.origin).ok,true,url);
+  for (const url of cases.blocked) assert.equal(parseBrowserAddress(url,cases.origin).ok,false,url);
+  const max = "https://example.com/".padEnd(2048,"a");
+  assert.equal(parseBrowserAddress(max,cases.origin).ok,true);
+  assert.equal(parseBrowserAddress(max+"a",cases.origin).ok,false);
 });

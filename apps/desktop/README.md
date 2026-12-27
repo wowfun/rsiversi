@@ -25,6 +25,9 @@ export. Direct invocation requires all five absolute roots and an existing
 Host. The Host validates its native peer and Web control descriptor, then owns a
 loopback listener for the lifetime of this Desktop connection. Closing the
 application releases that listener and leaves the shared Host running.
+Host stop, restart and core update report interrupted work through the
+[active-work summary](../../crates/rsi/host-control/README.md). Closing only the
+Desktop window requires no Host inspection.
 A repeated launch through the same home and Host epoch restores and
 focuses the first window over its [control connection](../../crates/rsi/web-control/README.md).
 This also handles `rsi://open` and `rsi://open/`. No URI carries arguments,
@@ -58,11 +61,17 @@ The top document receives `__RSI_DESKTOP_INVOKE__` in a private closure.
 Rust checks the `main` WebView label, current root URL, 256-bit random
 token and declared interface at every call. Tauri's global API is disabled.
 
-The external Browser uses a separate WebKitGTK or WebView2 child only
-while the Browser panel is active. Its data partition belongs to its
-workspace. Closing the panel destroys the view. External documents
-receive no Desktop bridge. Requests to the Host Origin, including
-loopback aliases, are blocked independently of workbench navigation.
+Browser tabs use dedicated WebKitGTK or WebView2 guest views with no Desktop
+bridge. A window can keep at most two native guest views. A guest needs a
+workspace identity. Its storage partition is keyed by that identity and
+shared only with peers in that workspace. Closing the panel destroys the
+view. The Web address parser and native policy apply the same rules to
+initial URLs, guest navigations, redirects and popup suggestions. Admit
+only HTTP(S) addresses of at most 2,048 ASCII bytes without user information.
+Reject the Host origin, its loopback aliases, unspecified addresses and
+link-local addresses. Loopback is reserved for explicit fixture destinations
+on distinct non-Host ports. Popups never create engine-owned windows.
+An accepted popup can only request a new tab in the same workspace.
 The [browser presentation](../web/docs/presentation.md) belongs to the
 workbench. Dialogs and menus hide the child without navigating it.
 On Windows each guest has its own native child window above the
@@ -89,11 +98,16 @@ diagnostic before admission, including export chunks.
 Dialog and clipboard plugins grant no document-accessible plugin commands.
 
 Workspace Download and Save As use the [native file bridge](../../crates/rsi/desktop-bridge/README.md).
-Both stage in the target directory. Download publishes without replacing
+Rust streams the pinned Session file from the trusted application origin
+with the current main WebView cookie. It accepts no redirect or client URL.
+Both stage privately in the target directory and discard incomplete downloads.
+Cancelling Save As opens no source. Pick Local Files uses the native chooser
+and returns the same metadata as a native file drop. Download publishes without replacing
 a name, adding a numeric suffix on collision. On a Linux desktop with
 no configured Downloads location, it uses `Downloads` under the user's home.
 Save As flushes the staged data before replacing only the chosen destination. Drag offers a private copy using GTK or Windows OLE.
-System details can be added to a feedback note for review before submission.
+The local device summary uses `; ` between its named fields. System details
+can be added to a feedback note for review before submission.
 
 Native export consumes bounded export chunks from the workbench bridge. Rust owns
 the save dialog and destination; JavaScript never supplies an output path.
@@ -112,8 +126,9 @@ enabled, the window close button hides the main window after the tray
 is available. Linux requires an AppIndicator runtime and a registered
 StatusNotifier host. Window close checks for this process's visible entry
 before hiding. Turning the tray off restores a hidden window. The tray
-can show the window or quit Desktop. If no tray can
-be created, window close still quits. Quitting, losing the connection
+can show the window or quit Desktop. Linux probes the StatusNotifierWatcher
+before hiding the window and minimizes instead when its host or item is
+unavailable. Other platforms quit if no tray can be created. Quitting, losing the connection
 and explicitly closing from the document always drain pending native work.
 A close requested before the document registers its listener is retained and
 delivered when its authenticated bridge Hello arrives, under the original
@@ -126,7 +141,9 @@ The [Desktop bridge](../../crates/rsi/desktop-bridge/README.md) confines
 native operations to the admitted top frame. The folder picker, window commands
 and Edit menu target the window hosting that same WebView.
 Linux and Windows use workbench title-bar controls and a synchronized
-native theme. WebView2 runs without extensions, page prerendering or
+native theme. The document follows native fullscreen changes through
+`<html data-fullscreen>`. Double-click on a non-interactive title bar toggles
+maximize. WebView2 runs without extensions, page prerendering or
 a back-forward page cache. Its HTTP cache target is 16 MiB. The
 workbench uses a single document and keeps browser state in its own
 workspace partitions.
@@ -134,8 +151,11 @@ The application, editing and terminal menus route commands to the focused
 surface. Main-document shortcuts use the workbench registry. WebView2's
 browser accelerators are disabled so they cannot preempt the workbench.
 A focused external view gets native shortcut arbitration. Only matches
-from the current application bindings reach the main document. Ordinary
-guest input, IME composition and editing stay in the guest. After a renderer failure, the native shell drops external guests
+from the [UI-only shortcut allowlist](../../crates/rsi/desktop-bridge/README.md)
+reach the main document. Recording a shortcut suspends forwarding. Ordinary
+guest input, IME composition and editing stay in the guest. GTK may
+redispatch an unhandled guest key after native focus moves. The main
+WebView suppresses those earlier events by their original GDK timestamps. After a renderer failure, the native shell drops external guests
 and loads a script-free, local recovery page. It has no bridge authority.
 Reopen navigates to the ticket-free root and requests one check of the
 existing session cookie. A missing or revoked cookie leaves the sign-in

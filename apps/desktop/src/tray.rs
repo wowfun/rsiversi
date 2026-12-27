@@ -25,6 +25,12 @@ fn install(app: &AppHandle, locale: MenuLocale) -> Result<(), String> {
     let (open, exit) = match locale {
         MenuLocale::English => ("Show RSIversi", "Quit RSIversi"),
         MenuLocale::Chinese => ("显示 RSIversi", "退出 RSIversi"),
+        MenuLocale::Japanese => ("RSIversi を表示", "RSIversi を終了"),
+        MenuLocale::Spanish => ("Mostrar RSIversi", "Salir de RSIversi"),
+        MenuLocale::French => ("Afficher RSIversi", "Quitter RSIversi"),
+        MenuLocale::German => ("RSIversi anzeigen", "RSIversi beenden"),
+        MenuLocale::Russian => ("Показать RSIversi", "Выйти из RSIversi"),
+        MenuLocale::Portuguese => ("Mostrar RSIversi", "Sair do RSIversi"),
     };
     let show = MenuItem::with_id(app, SHOW, open, true, None::<&str>).map_err(error)?;
     let quit = MenuItem::with_id(app, QUIT, exit, true, None::<&str>).map_err(error)?;
@@ -87,6 +93,14 @@ pub(super) async fn set(app: &AppHandle, enabled: bool, locale: MenuLocale) -> R
 
 pub(super) fn close_window(app: &AppHandle, owner: &Arc<Bridge>) {
     if app.tray_by_id(ID).is_none() {
+        #[cfg(target_os = "linux")]
+        if owner
+            .tray_requested
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            minimize(app, owner);
+            return;
+        }
         owner.request_close(app);
         return;
     }
@@ -98,12 +112,22 @@ pub(super) fn close_window(app: &AppHandle, owner: &Arc<Bridge>) {
             if linux::available(true) && app.tray_by_id(ID).is_some() {
                 hide(&app, &owner);
             } else {
-                owner.request_close(&app);
+                minimize(&app, &owner);
             }
         });
     }
     #[cfg(not(target_os = "linux"))]
     hide(app, owner);
+}
+
+#[cfg(target_os = "linux")]
+fn minimize(app: &AppHandle, owner: &Arc<Bridge>) {
+    if app
+        .get_webview_window("main")
+        .is_none_or(|window| window.minimize().is_err())
+    {
+        owner.request_close(app);
+    }
 }
 
 fn hide(app: &AppHandle, owner: &Arc<Bridge>) {

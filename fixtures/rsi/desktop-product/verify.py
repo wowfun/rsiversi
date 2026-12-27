@@ -185,7 +185,7 @@ for key in ('HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME', 'XDG_
     env[key] = str(path.resolve())
 runtime_directory = tempfile.TemporaryDirectory(prefix='rsi-desktop-')
 env['XDG_RUNTIME_DIR'] = runtime_directory.name
-if args.idle_memory or active_workspace:
+if args.idle_memory or active_workspace or args.native_browser:
     (Path(env['HOME']) / 'Documents').mkdir()
     (Path(env['XDG_CONFIG_HOME']) / 'user-dirs.dirs').write_text('XDG_DOCUMENTS_DIR="$HOME/Documents"\n')
 config = Path(env['XDG_CONFIG_HOME']) / 'rsiversi'
@@ -1405,6 +1405,8 @@ while True:
     if args.native_browser:
         from PIL import ImageGrab
         phase = 'native-browser'
+        until(lambda: script("return Boolean(document.querySelector('[data-action=select-blank-workspace]')?.value)"))
+        click('textarea[name="prompt"]')
         chord('\ue009', 't')
         element('.rsi-browser-address')
         inspect_guest = Path(__file__).with_name('browser-guest.mjs').read_text().removeprefix('export ')
@@ -1421,28 +1423,37 @@ while True:
         from native_pointer import drag
         x, y = script("""
             window.guestKeys = [];
+            window.unexpectedKeys = [];
+            addEventListener('keydown', e => window.unexpectedKeys.push(e.code),{capture:true});
             addEventListener('rsi-browser-shortcut', e => window.guestKeys.push(e.detail.binding));
             const rect = document.querySelector('.rsi-browser-viewport').getBoundingClientRect();
             return [screenX + rect.x + rect.width/2, screenY + outerHeight - innerHeight + rect.y + rect.height/2];
         """)
         with closing(XDisplay()) as keys:
             assert keys.focus(b'RSIversi')
-            drag(x, y, 0, 0)
+            for _ in range(3):
+                drag(x,y,0,0)
+                painted()
+            result['popupHints'] = until(lambda: script("return window.popupHints.length ? window.popupHints : null"), 5)
+            assert result['popupHints'] == [f'http://127.0.0.1:{provider.server_port}/guest-page?case=popup'], result
+            # The final UI chord transfers focus before WebKit can finish earlier keys.
             keys.chord('m')
             keys.chord('Control_L', 'comma')
-            until(lambda: script("return Boolean(document.querySelector('dialog[open]'))"), 5)
-            painted()
-            ImageGrab.grab(xdisplay=env['DISPLAY']).save(args.report / 'guest-settings.png')
-            keys.chord('Escape')
-            until(lambda: script("return !document.querySelector('dialog[open]')"), 5)
-            painted()
-            drag(x, y, 0, 0)
             keys.chord('Control_L', 'l')
-            until(lambda: script("return document.activeElement.matches('.rsi-browser-address') && document.hasFocus()"), 5)
+            keys.chord('Control_L', 'b')
+            until(lambda: script("return window.guestKeys.length > 0"),5)
+            painted()
+            result['unexpectedKeys'] = script("return window.unexpectedKeys")
+            result['settings'] = script("return Boolean(document.querySelector('dialog[open]'))")
         result['shortcuts'] = script("return window.guestKeys")
-        assert result['shortcuts'] == ['Mod+Comma', 'Mod+KeyL'], result
+        assert not result['settings'] and not result['unexpectedKeys'],result
+        assert result['shortcuts'] == ['Mod+KeyB'], result
         (args.report / 'browser-guest.json').write_text(json.dumps(result, indent=2))
+        until(lambda: script("return !!document.querySelector('#rsi-navigation[hidden]')"))
         click('[data-action="close-inspector"]')
+        click('textarea[name="prompt"]')
+        chord('\ue009', 'b')
+        until(lambda: script("return !!document.querySelector('#rsi-navigation:not([hidden])')"))
 
     # Verify retired legacy Worker routes remain rejected at the authenticated HTTP boundary.
     admission = async_script(

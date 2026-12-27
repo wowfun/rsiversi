@@ -102,7 +102,23 @@ fn run() -> Result<i32, String> {
         .transpose()
         .map_err(error)?;
     let events = owner.clone();
+    let mut fullscreen = false;
     let exit = app.run_return(move |app, event| match event {
+        tauri::RunEvent::WindowEvent {
+            label,
+            event: tauri::WindowEvent::Resized(_),
+            ..
+        } if label == "main" => {
+            if let Some(window) = app.get_webview_window("main")
+                && let Ok(now) = window.is_fullscreen()
+                && now != fullscreen
+            {
+                fullscreen = now;
+                let _ = window.eval(format!(
+                    "document.documentElement.toggleAttribute('data-fullscreen',{now})"
+                ));
+            }
+        }
         tauri::RunEvent::WindowEvent {
             label,
             event: tauri::WindowEvent::CloseRequested { api, .. },

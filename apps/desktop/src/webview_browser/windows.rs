@@ -2,8 +2,9 @@
 //! The child is a raw controller. It never installs Wry's initialization scripts.
 #![allow(unsafe_code)]
 
-use super::{BrowserAction, BrowserBounds, Load, Rc, Tab, Url, admits_sidebar_browser_navigation};
-use crate::{error, native_bridge::is_host_endpoint};
+use super::{BrowserAction, BrowserBounds, Load, Rc, Tab, Url, guest_url};
+use crate::error;
+use rsi_desktop_bridge::is_host_endpoint;
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, BasicAuthenticationRequestedEventHandler,
     CreateCoreWebView2ControllerCompletedHandler, DownloadStartingEventHandler,
@@ -243,10 +244,17 @@ fn configure(
         settings.SetAreBrowserAcceleratorKeysEnabled(false)?;
         shortcuts(&view.controller, tab)?;
         let mut token = 0;
+        let current = Rc::downgrade(tab);
         web.add_NewWindowRequested(
-            &NewWindowRequestedEventHandler::create(Box::new(|_, args| {
+            &NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
                 if let Some(a) = args {
                     a.SetHandled(true)?;
+                    if let Some(tab) = current.upgrade() {
+                        let mut uri = PWSTR::null();
+                        // WebView2 owns the callback, and transfers this PWSTR exactly once.
+                        a.Uri(&mut uri)?;
+                        tab.popup(&take_pwstr(uri));
+                    }
                 }
                 Ok(())
             })),
@@ -408,9 +416,7 @@ fn observe(web: &ICoreWebView2, tab: &Rc<Tab>) -> ComResult<()> {
                     let mut uri = PWSTR::null();
                     args.Uri(&mut uri)?;
                     let value = take_pwstr(uri);
-                    let allowed = Url::parse(&value)
-                        .is_ok_and(|url| admits_sidebar_browser_navigation(&origin, &url));
-                    if !allowed {
+                    if guest_url(&origin, &value).is_none() {
                         args.SetCancel(true)?;
                     } else if let Some(tab) = current.upgrade() {
                         tab.notify(Some(&value), false, false, Load::Started);

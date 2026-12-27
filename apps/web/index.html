@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <meta name="rsi-desktop-bridge" content="rsi.desktop.bridge/12">
+  <meta name="rsi-desktop-bridge" content="rsi.desktop.bridge/13">
   <title>RSIversi</title>
   <link rel="icon" type="image/svg+xml" href="/logo.svg">
   <link rel="stylesheet" href="/assets/workbench.css">
@@ -34,11 +34,11 @@
     </div>
     <section id="login-panel" aria-labelledby="status" hidden>
       <form id="pair-form">
-        <label for="pair-code">Six-digit invitation code</label>
+        <label for="pair-code">Invitation code (optional)</label>
         <div class="button-row">
           <input id="pair-code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6"
-            autocomplete="off" spellcheck="false" required>
-          <button type="submit" class="primary">Request access</button>
+            autocomplete="off" spellcheck="false">
+          <button type="submit" class="primary">Request to pair</button>
         </div>
       </form>
       <div id="pair-request" hidden>

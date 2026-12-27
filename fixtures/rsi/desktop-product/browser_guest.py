@@ -15,10 +15,20 @@ h1{font-weight:550;letter-spacing:-1px}small{color:#b2dfd2}</style>
   report.searchParams.set('previous', previous);
   report.searchParams.set('isolated', String(isolated));
   report.searchParams.set('case', query.get('case'));
+  report.searchParams.set('host',query.get('port'));
   try {
     const response = await fetch('http://127.0.0.1:' + query.get('port') + '/guest-probe', {mode:'no-cors'});
     report.searchParams.set('probe', response.type);
   } catch { report.searchParams.set('probe', 'blocked'); }
+  if (query.get("case") === "guards") {
+    // A blocked navigation keeps the current document and its timer alive.
+    setTimeout(() => {
+      report.searchParams.set("redirect","blocked");
+      location.replace(report);
+    }, 600);
+    location.href = 'http://127.0.0.1:' + query.get('port') + '/guest-redirect';
+    return;
+  }
   location.replace(report);
 })();
 </script>"""
@@ -28,7 +38,20 @@ def serve_guest(request):
     if request.path.startswith('/guest-page?'):
         data = PAGE
     elif request.path.startswith('/guest-ready?'):
-        data = PAGE.split(b'<script>')[0]
+        data = PAGE.split(b'<script>')[0] + b"""<script>
+        const args = new URLSearchParams(location.search);
+        if (args.get("case")==="visible") {
+          const target = document.createElement("a");
+          target.target="_blank";
+          target.style="position:fixed;inset:0";
+          target.setAttribute("aria-label","Popup policy check");
+          let count = 0;
+          target.onclick = () => {
+            target.href = ["javascript:alert(1)", "http://127.0.0.1:" + args.get("host") + "/guest-popup", location.origin + "/guest-page?case=popup"][count++];
+          };
+          document.body.append(target);
+        }
+        </script>"""
     else:
         request.send_error(404)
         return

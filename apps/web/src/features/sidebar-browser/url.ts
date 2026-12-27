@@ -2,7 +2,7 @@
 
 import type { BrowserTarget } from "../../kernel/dockkit.ts";
 
-export const MAX_BROWSER_URL_LENGTH = 16 * 1024;
+export const MAX_BROWSER_URL_LENGTH = 2_048;
 export const WEB_BROWSER_ENABLED_STORAGE_KEY = "rsi.web.sidebarBrowserEnabled";
 
 export type BrowserAddressFailure =
@@ -26,13 +26,28 @@ export const SIDEBAR_BROWSER_SHORTCUT_DEFAULTS = {
   "web:linux": "",
 } as const;
 
+function deniedAddress(url: URL, applicationOrigin?: string): boolean {
+  const host = url.hostname.replace(/\.+$/u,"");
+  const app = applicationOrigin && URL.canParse(applicationOrigin) ? new URL(applicationOrigin) : undefined;
+  const port = (value: URL) => value.port || (value.protocol === "https:" ? "443" : "80");
+  const local = host === "localhost" || host.endsWith(".localhost") ||
+    /^127\.\d+\.\d+\.\d+$/u.test(host) || host === "[::1]" || /^\[::ffff:7f[0-9a-f]{2}:/u.test(host);
+  if (app && port(url) === port(app) && (local || host === app.hostname.replace(/\.+$/u,""))) return true;
+  if (local) {
+    // Only the three explicit loopback spellings on a distinct fixture port.
+    return !app || !url.port || !["127.0.0.1","[::1]","localhost"].includes(url.hostname);
+  }
+  return host === "0.0.0.0" || host === "[::]" || host === "[::ffff:0:0]" ||
+    /^169\.254\.\d+\.\d+$/u.test(host) || /^\[::ffff:a9fe:/u.test(host) || /^\[fe[89ab][0-9a-f]:/u.test(host);
+}
+
 export function parseBrowserAddress(
   input: string,
   applicationOrigin?: string,
 ): BrowserAddressResult {
   const trimmed = input.trim();
   if (trimmed === "") return { ok: false, reason: "empty" };
-  if (trimmed.length > MAX_BROWSER_URL_LENGTH) return { ok: false, reason: "invalid" };
+  if (trimmed.length > MAX_BROWSER_URL_LENGTH || /[^\x20-\x7e]/u.test(trimmed)) return { ok: false, reason: "invalid" };
   const explicitScheme = /^[A-Za-z][A-Za-z\d+.-]*:(?!\d+(?:[/?#]|$))/u.test(trimmed);
   const candidate = explicitScheme ? trimmed : `https://${trimmed}`;
   let url: URL;
@@ -45,18 +60,8 @@ export function parseBrowserAddress(
     return { ok: false, reason: "credentials" };
   }
   if (url.protocol === "https:" || url.protocol === "http:") {
-    if (applicationOrigin !== undefined && applicationOrigin !== "null") {
-      if (url.origin === applicationOrigin) {
-        return { ok: false, reason: "application-origin" };
-      }
-      try {
-        if (url.origin === new URL(applicationOrigin).origin) {
-          return { ok: false, reason: "application-origin" };
-        }
-      } catch {
-        // An unavailable application origin cannot grant access to a target.
-      }
-    }
+    if (url.href.length > MAX_BROWSER_URL_LENGTH) return {ok:false,reason:"invalid"};
+    if (deniedAddress(url,applicationOrigin)) return {ok:false,reason:"application-origin"};
     return {
       ok: true,
       target: {
@@ -73,9 +78,9 @@ export function readWebSidebarBrowserEnabled(
   storage?: Pick<Storage, "getItem"> | null,
 ): boolean {
   try {
-    return (storage === undefined ? globalThis.localStorage : storage)?.getItem(WEB_BROWSER_ENABLED_STORAGE_KEY) === "1";
+    return (storage === undefined ? globalThis.localStorage : storage)?.getItem(WEB_BROWSER_ENABLED_STORAGE_KEY) !== "0";
   } catch {
-    return false;
+    return true;
   }
 }
 
@@ -86,8 +91,8 @@ export function writeWebSidebarBrowserEnabled(
   try {
     if (storage === undefined) storage = globalThis.localStorage;
     if (!storage) return;
-    if (enabled) storage.setItem(WEB_BROWSER_ENABLED_STORAGE_KEY, "1");
-    else storage.removeItem(WEB_BROWSER_ENABLED_STORAGE_KEY);
+    if (enabled) storage.removeItem(WEB_BROWSER_ENABLED_STORAGE_KEY);
+    else storage.setItem(WEB_BROWSER_ENABLED_STORAGE_KEY, "0");
   } catch {
     // Storage quota or private browsing restriction; runtime flag still applies.
   }

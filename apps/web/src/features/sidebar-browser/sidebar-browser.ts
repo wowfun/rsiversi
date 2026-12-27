@@ -23,6 +23,8 @@ export interface SidebarBrowserPaneOptions {
   readonly restoreCheckpoint?: BrowserTarget;
   readonly applicationOrigin?: string;
   readonly onNavigate: (target: BrowserTarget) => void;
+  readonly onOpenTab?: (url:string) => void;
+  readonly onRelease?: () => void;
 }
 
 export interface SidebarBrowserPaneHandle {
@@ -145,7 +147,7 @@ export function mountSidebarBrowserPane(
   }, () => {
     loadFailed = true;
     syncUi();
-  });
+  }, options.onOpenTab, options.onRelease);
   if (native) sandboxBtn.remove();
 
   if (restoreTarget) {

@@ -13,6 +13,15 @@ fn scan(code: &str) -> Option<u32> {
     let key = match code {
         "Equal" => KeyCode::Equal,
         "Minus" => KeyCode::Minus,
+        "Backquote" => KeyCode::Backquote,
+        "BracketLeft" => KeyCode::BracketLeft,
+        "BracketRight" => KeyCode::BracketRight,
+        "Backslash" => KeyCode::Backslash,
+        "Semicolon" => KeyCode::Semicolon,
+        "Quote" => KeyCode::Quote,
+        "Comma" => KeyCode::Comma,
+        "Period" => KeyCode::Period,
+        "Slash" => KeyCode::Slash,
         code => code
             .strip_prefix("Key")
             .or_else(|| code.strip_prefix("Digit"))
@@ -60,7 +69,10 @@ pub(super) struct Keyboard {
 }
 
 impl Keyboard {
-    pub(super) fn new(bindings: Vec<String>) -> Self {
+    pub(super) fn new(bindings: Vec<String>, recording: bool) -> Self {
+        if recording {
+            return Self::default();
+        }
         Self {
             bindings: bindings.into_iter().filter_map(Binding::parse).collect(),
             ..Self::default()
@@ -140,9 +152,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn physical_punctuation_is_distinct_and_recording_does_not_consume_keys() {
+        let keys = [
+            "Equal",
+            "Minus",
+            "Backquote",
+            "BracketLeft",
+            "BracketRight",
+            "Backslash",
+            "Semicolon",
+            "Quote",
+            "Comma",
+            "Period",
+            "Slash",
+        ];
+        let codes = keys.map(|code| scan(code).expect("punctuation scan code"));
+        assert_eq!(
+            codes
+                .into_iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            keys.len()
+        );
+        let mut recording = Keyboard::new(vec!["Mod+Slash".into()], true);
+        assert_eq!(recording.press(scan("Slash").unwrap(), Mods::CONTROL), None);
+    }
+
+    #[test]
     fn match_only_registered_physical_keys_and_drop_partial_chords_on_blur() {
         let ctrl = Mods::CONTROL;
-        let mut keys = Keyboard::new(vec!["Mod+Comma".into(), "Mod+Digit3+KeyK".into()]);
+        let mut keys = Keyboard::new(vec!["Mod+Comma".into(), "Mod+Digit3+KeyK".into()], false);
         let comma = KeyCode::Comma.to_scancode().unwrap();
         let k = KeyCode::KeyK.to_scancode().unwrap();
         let three = KeyCode::Digit3.to_scancode().unwrap();

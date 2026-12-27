@@ -2,8 +2,11 @@
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
 
+mod guest;
+pub use guest::{guest_url, is_host_endpoint};
 use rsi_api_protocol::ProtocolDescriptor;
 use rsi_session_protocol::export::ExportEvent;
+pub use rsi_workspace_protocol::WorkspaceId;
 use serde::{Deserialize, Serialize};
 
 /// Maximum JSON request payload over the Desktop native bridge.
@@ -78,6 +81,24 @@ pub enum MenuLocale {
     /// Simplified Chinese.
     #[serde(rename = "zh-CN")]
     Chinese,
+    /// Japanese.
+    #[serde(rename = "ja")]
+    Japanese,
+    /// Spanish.
+    #[serde(rename = "es")]
+    Spanish,
+    /// French.
+    #[serde(rename = "fr")]
+    French,
+    /// German.
+    #[serde(rename = "de")]
+    German,
+    /// Russian.
+    #[serde(rename = "ru")]
+    Russian,
+    /// Portuguese.
+    #[serde(rename = "pt")]
+    Portuguese,
 }
 
 /// Selection of the destination authority for an original file.
@@ -88,6 +109,20 @@ pub enum FileSaveMode {
     Download,
     /// Pick the destination before requesting the source file.
     SaveAs,
+}
+
+/// Read selector only. The native host supplies the origin and browser cookie.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionFile {
+    /// Session being viewed.
+    pub target: rsi_session_protocol::SessionId,
+    /// Exact relative path from the Files view.
+    pub path: rsi_files_protocol::RelativePath,
+    /// Host pinned by the Session.
+    pub location: rsi_execution_protocol::ExecutionLocation,
+    /// Expected connected browser device.
+    pub device: rsi_api_protocol::DeviceId,
 }
 
 /// Physical bounds in the workbench's client area.
@@ -111,18 +146,22 @@ pub enum BrowserAction {
     /// Load a URL, creating the guest on demand.
     Open {
         /// Opaque data partition identity, never a native path.
-        workspace: Option<String>,
+        workspace: WorkspaceId,
         /// Destination subject to the same policy as later navigations.
         url: String,
         /// Absent while obscured.
         bounds: Option<BrowserBounds>,
         /// Active application bindings from the main document.
         shortcuts: Vec<String>,
+        /// Shortcut capture in the main document suspends guest forwarding.
+        recording: bool,
     },
     /// Replace accelerators for the open guest.
     Shortcuts {
         /// Current physical key bindings.
         bindings: Vec<String>,
+        /// Current recording state of the shortcut editor.
+        recording: bool,
     },
     /// Reposition the child, or hide it while the viewport is covered.
     Layout {
@@ -169,23 +208,24 @@ pub enum Operation {
         /// Accepted workbench theme.
         theme: WindowTheme,
     },
-    /// Download the attached bytes or ask for an opaque destination selection.
+    /// Stream a Session file to Downloads or a native chooser destination.
     FileSave {
-        /// A single workspace file name.
+        /// A single suggested leaf name.
         name: String,
         /// Where the native shell should save the file.
         mode: FileSaveMode,
+        /// Session object to read after choosing a destination.
+        source: SessionFile,
     },
-    /// Consume a prior Save As selection. An absent attachment cancels it.
-    FileSaveFinish {
-        /// Opaque chooser result.
-        token: String,
-    },
-    /// Offer a temporary copy of the attached bytes to a native drop target.
+    /// Offer an isolated copy of a Session file to a native drop target.
     FileDragOut {
-        /// A single workspace file name.
+        /// A single suggested leaf name.
         name: String,
+        /// The file to stage privately before native handoff.
+        source: SessionFile,
     },
+    /// Ask the operating system to select local files.
+    PickLocalFiles {},
     /// Obtain system details for an editable feedback note.
     DeviceInfo {},
     /// Minimize the main window.
@@ -253,21 +293,7 @@ pub enum Operation {
 ///
 /// # Errors
 /// Returns a non-secret categorical validation failure.
-pub fn decode(
-    source: &[u8],
-    head: Option<usize>,
-) -> Result<(Operation, Option<&[u8]>), &'static str> {
-    let (source, file) = if let Some(length) = head {
-        let (json, bytes) = source
-            .split_at_checked(length)
-            .ok_or("Truncated Desktop envelope")?;
-        if bytes.len() > rsi_files_protocol::MAXIMUM_FILE_BODY_BYTES {
-            return Err("Desktop file exceeds its bound");
-        }
-        (json, Some(bytes))
-    } else {
-        (source, None)
-    };
+pub fn decode(source: &[u8]) -> Result<Operation, &'static str> {
     if source.len() > MAX_REQUEST {
         return Err("Desktop request exceeds its bound");
     }
@@ -276,43 +302,27 @@ pub fn decode(
         return Err("Desktop bridge interface mismatch");
     }
     match &request.operation {
-        Operation::FileDragOut { name } | Operation::FileSave { name, .. } => {
-            if name.is_empty()
+        Operation::FileDragOut { name, source } | Operation::FileSave { name, source, .. }
+            if source.path.as_bytes().is_empty()
+                || name.is_empty()
                 || name.len() > rsi_files_protocol::MAXIMUM_FILE_PATH_BYTES
                 || (cfg!(windows) && name.contains(':'))
                 || name.contains(['/', '\\', '\0'])
-                || matches!(name.as_str(), "." | "..")
-            {
-                return Err("Invalid Desktop file name");
-            }
-            let needs_file = !matches!(
-                request.operation,
-                Operation::FileSave {
-                    mode: FileSaveMode::SaveAs,
-                    ..
-                }
-            );
-            if needs_file != file.is_some() {
-                return Err("Expected Desktop file payload does not match request");
-            }
+                || matches!(name.as_str(), "." | "..") =>
+        {
+            Err("Invalid Desktop file name")
         }
-        Operation::FileSaveFinish { .. } => {}
-        _ if file.is_some() => return Err("Unexpected Desktop file attachment"),
-        _ => {}
-    }
-    match &request.operation {
         Operation::Clipboard { text } if text.len() > MAX_CLIPBOARD => {
             Err("Clipboard text exceeds 16 MiB")
         }
-        Operation::FileSaveFinish { token }
-        | Operation::ExportWrite { token, .. }
+        Operation::ExportWrite { token, .. }
         | Operation::ExportFinish { token }
         | Operation::ExportCancel { token }
             if token.len() != 64 || !token.bytes().all(|c| c.is_ascii_hexdigit()) =>
         {
             Err("Invalid native file token")
         }
-        _ => Ok((request.operation, file)),
+        _ => Ok(request.operation),
     }
 }
 
@@ -325,21 +335,14 @@ mod tests {
             serde_json::from_str(include_str!("../conformance.json")).unwrap();
         for case in cases {
             let source = serde_json::json!({"protocol":protocol_descriptor(), "operation":case["operation"]}).to_string();
-            let mut payload = source.into_bytes();
-            let head = case["file"].as_str().map(|text| {
-                let size = payload.len();
-                payload.extend_from_slice(text.as_bytes());
-                size
-            });
-            let decoded = decode(&payload, head);
+            let decoded = decode(source.as_bytes());
             assert_eq!(
                 decoded.is_ok(),
                 case["valid"].as_bool().unwrap(),
                 "{}",
                 case["name"]
             );
-            if let Ok((operation, file)) = decoded {
-                assert_eq!(file, case["file"].as_str().map(str::as_bytes));
+            if let Ok(operation) = decoded {
                 assert_eq!(serde_json::to_value(operation).unwrap(), case["operation"]);
             }
         }
@@ -362,10 +365,10 @@ mod tests {
         })
         .unwrap();
         request["operation"]["extra"] = true.into();
-        assert!(decode(request.to_string().as_bytes(), None).is_err());
+        assert!(decode(request.to_string().as_bytes()).is_err());
         request["operation"] = serde_json::json!({"kind":"hello"});
         request["protocol"]["version"] = 999.into();
-        assert!(decode(request.to_string().as_bytes(), None).is_err());
-        assert!(decode(&vec![b' '; MAX_REQUEST + 1], None).is_err());
+        assert!(decode(request.to_string().as_bytes()).is_err());
+        assert!(decode(&vec![b' '; MAX_REQUEST + 1]).is_err());
     }
 }

@@ -1,5 +1,6 @@
 import type { DesktopBridgeClient } from "../../kernel/desktop-bridge.ts";
 import type { ShortcutRegistry } from "../../kernel/shortcuts.ts";
+import { parseBrowserAddress } from "./url.ts";
 
 interface GuestState {
   tab: number;
@@ -8,6 +9,7 @@ interface GuestState {
   forward: boolean;
   busy: boolean;
   failed: boolean;
+  released?:boolean;
 }
 
 let nextTab = 1;
@@ -16,6 +18,7 @@ let nextTab = 1;
 export function nativeBrowser(
   bridge: DesktopBridgeClient, workspace: string | null, viewport: HTMLElement,
   shortcuts: ShortcutRegistry | undefined, changed: (state: GuestState) => void, failed: () => void,
+  openTab?: (url:string) => void, release?: () => void,
 ) {
   const tab = nextTab++;
   const doc = viewport.ownerDocument;
@@ -55,19 +58,31 @@ export function nativeBrowser(
   const size = new ResizeObserver(layout);
   const position = new IntersectionObserver(layout);
   const dialog = new MutationObserver(layout);
+  const visible = () => last && viewport.isConnected && viewport.getClientRects().length && !doc.querySelector("dialog[open], :popover-open");
+  const popup = (event:Event) => {
+    const detail = (event as CustomEvent<{tab:number,url:string}>).detail;
+    if (detail?.tab !== tab || !openTab || !visible() || typeof detail.url !== "string") return;
+    const parsed = parseBrowserAddress(detail.url,win.location.origin);
+    if (parsed.ok) openTab(parsed.target.url);
+  };
   const accelerator = (event: Event) => {
     const detail = (event as CustomEvent<{tab:number, binding:string}>).detail;
-    if (detail.tab === tab && last && viewport.isConnected && !doc.querySelector("dialog[open], :popover-open")) {
+    if (detail?.tab === tab && visible()) {
       shortcuts?.guestShortcut(detail.binding);
     }
   };
   const update = (event: Event) => {
     const state = (event as CustomEvent<GuestState>).detail;
-    if (state.tab === tab) changed(state);
+    if (state?.tab !== tab) return;
+    if (state.released) {
+      open = false;
+      release?.();
+    } else changed(state);
   };
 
   return {
     open(url:string) {
+      if (!workspace) return failed();
       if (!open) {
         open = true;
         viewport.dataset.sidebarBrowserFrame = "native";
@@ -78,16 +93,16 @@ export function nativeBrowser(
         win.addEventListener("resize", layout);
         win.addEventListener("rsi-browser", update);
         win.addEventListener("rsi-browser-shortcut", accelerator);
-        unwatch = shortcuts?.watchGuestBindings(bindings => send({kind:"shortcuts", bindings}));
+        win.addEventListener("rsi-browser-open-requested", popup);
+        unwatch = shortcuts?.watchGuestBindings(bindings => send({kind:"shortcuts", bindings, recording:shortcuts.recording}));
       }
       last = bounds();
-      send({kind:"open", workspace, url, bounds:last, shortcuts:shortcuts?.guestBindings() ?? []});
+      send({kind:"open", workspace, url, bounds:last, shortcuts:shortcuts?.guestBindings() ?? [],recording:shortcuts?.recording ?? false});
     },
     history(kind:"back" | "forward" | "reload") { send({kind}); },
     external(url:string) { send({kind:"external", url}); },
     dispose() {
       stopped = true;
-      if (!open) return;
       size.disconnect();
       position.disconnect();
       dialog.disconnect();
@@ -95,9 +110,10 @@ export function nativeBrowser(
       win.removeEventListener("resize", layout);
       win.removeEventListener("rsi-browser", update);
       win.removeEventListener("rsi-browser-shortcut", accelerator);
+      win.removeEventListener("rsi-browser-open-requested", popup);
       unwatch?.();
       if (frame) win.cancelAnimationFrame(frame);
-      send({kind:"close"});
+      if (open) send({kind:"close"});
     },
   };
 }
