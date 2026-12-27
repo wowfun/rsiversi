@@ -45,9 +45,7 @@ struct SupplyDisposal {
     executor: crate::Execution,
     maximum_diagnostic_entries: usize,
     maximum_diagnostic_bytes: usize,
-    started: AtomicBool,
-    result: Mutex<Option<std::result::Result<(), String>>>,
-    complete: Notify,
+    withdrawal: SharedRun<std::result::Result<(), String>>,
 }
 
 impl SupplyHandle {
@@ -103,9 +101,7 @@ impl SupplyDisposal {
             executor,
             maximum_diagnostic_entries,
             maximum_diagnostic_bytes,
-            started: AtomicBool::new(false),
-            result: Mutex::new(None),
-            complete: Notify::new(),
+            withdrawal: SharedRun::default(),
         })
     }
 
@@ -114,31 +110,25 @@ impl SupplyDisposal {
         Box::new(move || {
             async move {
                 disposal.start_from_effect();
-                disposal.join().await
+                disposal.withdrawal.join().await
             }
             .boxed()
         })
     }
 
     fn start_from_effect(self: &Arc<Self>) {
-        if self.claim_start() {
+        if self.withdrawal.try_start() {
             self.spawn(None);
         }
     }
 
     fn start_explicit(self: &Arc<Self>, effect: &OwnedEffect) {
-        if self.claim_start() {
+        if self.withdrawal.try_start() {
             // Detach only after winning the persistent cleanup run. If
             // retirement already moved the entry into its driver, `None`
             // means that driver still retains and reports this same cleanup.
             self.spawn(effect.detach());
         }
-    }
-
-    fn claim_start(&self) -> bool {
-        self.started
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
     }
 
     fn spawn(self: &Arc<Self>, retention: Option<EffectRetention>) {
@@ -147,7 +137,7 @@ impl SupplyDisposal {
             // effect record are already being destroyed together. There is no
             // live registry authority left to reconcile.
             drop(retention);
-            self.finish(Ok(()));
+            self.withdrawal.finish(Ok(()));
             return;
         };
         let runtime = Runtime { inner };
@@ -176,38 +166,13 @@ impl SupplyDisposal {
             if detached {
                 runtime.retain_detached_supply_result(disposal.owner, &disposal.label, &result);
             }
-            disposal.finish(result);
+            disposal.withdrawal.finish(result);
         });
-    }
-
-    fn finish(&self, result: std::result::Result<(), String>) {
-        let mut stored = self.result.lock().expect("supply disposal poisoned");
-        if stored.is_none() {
-            *stored = Some(result);
-            self.complete.notify_waiters();
-        }
-    }
-
-    async fn join(&self) -> std::result::Result<(), String> {
-        loop {
-            let notified = self.complete.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if let Some(result) = self
-                .result
-                .lock()
-                .expect("supply disposal poisoned")
-                .clone()
-            {
-                return result;
-            }
-            notified.as_mut().await;
-        }
     }
 
     async fn dispose(self: &Arc<Self>, effect: &OwnedEffect) -> CleanupReport {
         self.start_explicit(effect);
-        let result = self.join().await;
+        let result = self.withdrawal.join().await;
         let mut report = CleanupReport::default();
         if let Err(error) = result {
             report.push_bounded(

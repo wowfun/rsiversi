@@ -769,9 +769,7 @@ impl FiberHandle {
     /// Owned work uses the Runtime's explicit execution dependency. Once initiated,
     /// disposal remains Runtime-owned if this future is dropped.
     pub async fn dispose(&self) -> CleanupReport {
-        self.runtime
-            .dispose_fiber_instance(Arc::clone(&self.fiber))
-            .await
+        self.runtime.dispose_fiber_instance(&self.fiber).await
     }
 }
 

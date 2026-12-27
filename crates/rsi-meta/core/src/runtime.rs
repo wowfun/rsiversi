@@ -204,7 +204,7 @@ struct Fiber {
     reconciliation: ReconciliationProgress,
     apply_cancellation: CancellationToken,
     disposal_requested: CancellationToken,
-    disposal: Arc<DisposalRun>,
+    disposal: Arc<SharedRun<DisposalResult>>,
     cleanup_phase: Mutex<CleanupPhase>,
     data: Mutex<FiberData>,
     watch: watch::Sender<FiberSnapshot>,
@@ -305,7 +305,7 @@ struct GenerationData {
     local_listener_ids: BTreeMap<EventListenerId, ResourceReservation>,
     children: Vec<Arc<Fiber>>,
     retired_owned_report: CleanupReport,
-    cleanup: Arc<CleanupRun>,
+    cleanup: Arc<SharedRun<CleanupReport>>,
     capabilities: Arc<GenerationCapabilitySet>,
     lease: Arc<AdmissionLease>,
     published: bool,
@@ -357,24 +357,26 @@ struct PendingApplyOwnership {
     armed: bool,
 }
 
-#[derive(Default)]
-struct CleanupRun {
+struct SharedRun<T> {
     started: AtomicBool,
-    result: Mutex<Option<CleanupReport>>,
+    result: std::sync::OnceLock<T>,
     complete: Notify,
+}
+
+impl<T> Default for SharedRun<T> {
+    fn default() -> Self {
+        Self {
+            started: AtomicBool::new(false),
+            result: std::sync::OnceLock::new(),
+            complete: Notify::new(),
+        }
+    }
 }
 
 #[derive(Clone)]
 struct DisposalResult {
     report: CleanupReport,
     quiescent: bool,
-}
-
-#[derive(Default)]
-struct DisposalRun {
-    started: AtomicBool,
-    result: Mutex<Option<DisposalResult>>,
-    complete: Notify,
 }
 
 #[derive(Default)]
@@ -749,7 +751,7 @@ impl Runtime {
             },
             apply_cancellation: CancellationToken::new(),
             disposal_requested: CancellationToken::new(),
-            disposal: Arc::new(DisposalRun::default()),
+            disposal: Arc::default(),
             cleanup_phase: Mutex::new(CleanupPhase::Scheduled),
             data: Mutex::new(FiberData {
                 position: Some(position),

@@ -71,9 +71,7 @@ struct LocalSupplyDisposal {
     executor: crate::Execution,
     maximum_diagnostic_entries: usize,
     maximum_diagnostic_bytes: usize,
-    started: AtomicBool,
-    result: Mutex<Option<std::result::Result<(), String>>>,
-    complete: Notify,
+    withdrawal: SharedRun<std::result::Result<(), String>>,
 }
 
 impl LocalSupplyHandle {
@@ -127,9 +125,7 @@ impl LocalSupplyDisposal {
             executor,
             maximum_diagnostic_entries,
             maximum_diagnostic_bytes,
-            started: AtomicBool::new(false),
-            result: Mutex::new(None),
-            complete: Notify::new(),
+            withdrawal: SharedRun::default(),
         })
     }
 
@@ -138,26 +134,20 @@ impl LocalSupplyDisposal {
         Box::new(move || {
             async move {
                 disposal.start_from_effect();
-                disposal.join().await
+                disposal.withdrawal.join().await
             }
             .boxed()
         })
     }
 
-    fn claim_start(&self) -> bool {
-        self.started
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-    }
-
     fn start_from_effect(self: &Arc<Self>) {
-        if self.claim_start() {
+        if self.withdrawal.try_start() {
             self.spawn(None);
         }
     }
 
     fn start_explicit(self: &Arc<Self>, effect: &OwnedEffect) {
-        if self.claim_start() {
+        if self.withdrawal.try_start() {
             self.spawn(effect.detach());
         }
     }
@@ -165,7 +155,7 @@ impl LocalSupplyDisposal {
     fn spawn(self: &Arc<Self>, retention: Option<EffectRetention>) {
         let Some(inner) = self.runtime.upgrade() else {
             drop(retention);
-            self.finish(Ok(()));
+            self.withdrawal.finish(Ok(()));
             return;
         };
         let runtime = Runtime { inner };
@@ -185,39 +175,14 @@ impl LocalSupplyDisposal {
                 Err("Local service supply cleanup driver panicked".to_owned())
             });
             drop(retention);
-            disposal.finish(result);
+            disposal.withdrawal.finish(result);
         });
-    }
-
-    fn finish(&self, result: std::result::Result<(), String>) {
-        let mut stored = self.result.lock().expect("Local supply disposal poisoned");
-        if stored.is_none() {
-            *stored = Some(result);
-            self.complete.notify_waiters();
-        }
-    }
-
-    async fn join(&self) -> std::result::Result<(), String> {
-        loop {
-            let notified = self.complete.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if let Some(result) = self
-                .result
-                .lock()
-                .expect("Local supply disposal poisoned")
-                .clone()
-            {
-                return result;
-            }
-            notified.as_mut().await;
-        }
     }
 
     async fn dispose(self: &Arc<Self>, effect: &OwnedEffect) -> CleanupReport {
         self.start_explicit(effect);
         let mut report = CleanupReport::default();
-        if let Err(error) = self.join().await {
+        if let Err(error) = self.withdrawal.join().await {
             report.push_bounded(
                 "withdraw Local service".to_owned(),
                 error,

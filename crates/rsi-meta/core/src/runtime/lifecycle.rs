@@ -1,52 +1,28 @@
 #![allow(clippy::wildcard_imports)] // This is one implementation partition of runtime.
 
 use super::*;
-impl CleanupRun {
-    fn try_start(&self) -> bool {
-        self.started
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-    }
-
-    fn finish(&self, report: CleanupReport) {
-        *self.result.lock().expect("cleanup run poisoned") = Some(report);
-        self.complete.notify_waiters();
-    }
-
-    async fn join(&self) -> CleanupReport {
-        loop {
-            let notified = self.complete.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if let Some(report) = self.result.lock().expect("cleanup run poisoned").clone() {
-                return report;
-            }
-            notified.as_mut().await;
-        }
-    }
-}
-
-impl DisposalRun {
+impl<T: Clone> SharedRun<T> {
     pub(super) fn try_start(&self) -> bool {
         self.started
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
     }
 
-    fn finish(&self, result: DisposalResult) {
-        *self.result.lock().expect("disposal run poisoned") = Some(result);
-        self.complete.notify_waiters();
+    pub(super) fn finish(&self, result: T) {
+        if self.result.set(result).is_ok() {
+            self.complete.notify_waiters();
+        }
     }
 
-    async fn join(&self) -> DisposalResult {
+    pub(super) async fn join(&self) -> T {
         loop {
+            // notify_waiters covers every Notified created before publication,
+            // including a future that has yet to be polled.
             let notified = self.complete.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if let Some(result) = self.result.lock().expect("disposal run poisoned").clone() {
-                return result;
+            if let Some(result) = self.result.get() {
+                return result.clone();
             }
-            notified.as_mut().await;
+            notified.await;
         }
     }
 }
@@ -158,7 +134,7 @@ impl Runtime {
     fn spawn_claimed_cleanup(
         &self,
         fiber: Arc<Fiber>,
-        run: Arc<CleanupRun>,
+        run: Arc<SharedRun<CleanupReport>>,
         claimed: ClaimedCleanup,
     ) {
         let generation = claimed.generation;
@@ -251,7 +227,7 @@ impl Runtime {
                 CleanupPhase::DisposingChildren;
             for child in children.into_iter().rev() {
                 report.extend_bounded(
-                    self.dispose_fiber_instance_result(child).await.report,
+                    self.dispose_fiber_instance(&child).await,
                     maximum_entries,
                     maximum_bytes,
                 );
@@ -363,35 +339,14 @@ impl Runtime {
         tickets
     }
 
-    pub(super) fn dispose_fiber_instance(
-        &self,
-        fiber: Arc<Fiber>,
-    ) -> BoxFuture<'static, CleanupReport> {
-        let runtime = self.clone();
-        Box::pin(async move { runtime.dispose_fiber_instance_result(fiber).await.report })
-    }
-
-    fn dispose_fiber_instance_result(
-        &self,
-        fiber: Arc<Fiber>,
-    ) -> BoxFuture<'static, DisposalResult> {
-        let runtime = self.clone();
-        Box::pin(async move {
-            let run = Arc::clone(&fiber.disposal);
-            runtime.request_disposal(&fiber);
-            runtime.drive_nested_intent(fiber.id).await;
-            run.join().await
-        })
+    pub(super) async fn dispose_fiber_instance(&self, fiber: &Arc<Fiber>) -> CleanupReport {
+        self.request_disposal(fiber);
+        self.drive_nested_intent(fiber.id).await;
+        fiber.disposal.join().await.report
     }
 
     pub(super) async fn run_scheduled_disposal(&self, fiber: Arc<Fiber>) {
-        if fiber
-            .disposal
-            .result
-            .lock()
-            .expect("disposal run poisoned")
-            .is_some()
-        {
+        if fiber.disposal.result.get().is_some() {
             return;
         }
         let result = contain_panic_result(

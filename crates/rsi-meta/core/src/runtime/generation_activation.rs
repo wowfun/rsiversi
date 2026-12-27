@@ -78,7 +78,7 @@ impl Runtime {
                         local_listener_ids: BTreeMap::new(),
                         children: Vec::new(),
                         retired_owned_report: CleanupReport::default(),
-                        cleanup: Arc::new(CleanupRun::default()),
+                        cleanup: Arc::default(),
                         capabilities: GenerationCapabilitySet::new(),
                         lease: Arc::new(AdmissionLease::default()),
                         published: false,

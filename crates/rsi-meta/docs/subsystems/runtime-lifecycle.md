@@ -232,9 +232,11 @@ holder window, not a privileged cleanup context. It then closes provider call
 admission, drains those calls, and runs effects serially in reverse order.
 The generation retains its own captured capabilities through its effects, then
 revokes them and drains remaining outbound calls before releasing ownership.
-No old holder can enter after that final fence. Cleanup is idempotent and joinable; dropping a
-waiter does not drop the work. User cleanup panic is contained as a bounded
-failure. A panic escaping ownership machinery terminalizes the Runtime because
+No old holder can enter after that final fence. Cleanup is idempotent and joinable. Dropping a
+waiter does not drop the work. Generation cleanup, Fiber disposal and setup
+supply withdrawal publish one immutable result each. Rejoining a finished
+run reads its result directly without taking a Runtime or result lock.
+User cleanup panic is contained as a bounded failure. A panic escaping ownership machinery terminalizes the Runtime because
 registry withdrawal is no longer provable.
 
 Shutdown first closes Runtime-wide external admission, captures strong root
