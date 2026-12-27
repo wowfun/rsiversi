@@ -49,6 +49,13 @@ impl ColdValidation {
             .map_err(|_| self.refused())
     }
 
+    #[cfg_attr(
+        not(any(test, feature = "test-support")),
+        expect(
+            clippy::unused_self,
+            reason = "Only test builds collect per-Store refusal counts"
+        )
+    )]
     fn refused(&self) -> StoreError {
         #[cfg(any(test, feature = "test-support"))]
         self.metrics.refusals.fetch_add(1, Ordering::Relaxed);
