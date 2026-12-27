@@ -237,36 +237,9 @@ impl Runtime {
             return;
         }
 
-        let activation_root = match activation_transaction.commit() {
-            Ok(handle) => handle,
-            Err(error) => {
-                let cleanup = self.rollback_loading(fiber).await;
-                let error = if cleanup.is_clean() {
-                    diagnostics::bound_formatted(
-                        format_args!("activation transaction commit failed: {error}"),
-                        maximum,
-                    )
-                } else {
-                    diagnostics::bound_formatted(
-                        format_args!(
-                            "activation transaction commit failed: {error}; rollback failed: {:?}",
-                            cleanup.failures
-                        ),
-                        maximum,
-                    )
-                };
-                fiber.set_state(FiberState::Failed(error));
-                return;
-            }
-        };
-        // A passive setup has nothing to retain. A root that actually owns
-        // setup effects remains generation-owned until retirement.
-        if activation_root.is_empty() {
-            let activation_root_report = activation_root.dispose().await;
-            debug_assert!(activation_root_report.is_clean());
-        }
-
-        if let Err(error) = self.publish_generation(fiber, generation, target_revision) {
+        if let Err(error) =
+            self.publish_generation(fiber, generation, target_revision, activation_transaction)
+        {
             let cleanup = self.rollback_loading(fiber).await;
             let error = if cleanup.is_clean() {
                 diagnostics::bound_formatted(format_args!("{error}"), maximum)
@@ -288,6 +261,7 @@ impl Runtime {
         fiber: &Arc<Fiber>,
         generation: FiberGeneration,
         target_revision: u64,
+        activation_transaction: EffectTxn,
     ) -> Result<()> {
         let mut state = self.inner.state.lock().expect("runtime state poisoned");
         if let Some(reason) = state.terminal.clone() {
@@ -346,6 +320,8 @@ impl Runtime {
                 .collect::<Vec<_>>();
             (portable, local)
         };
+        let active = data.active.as_mut().expect("active generation exists");
+        activation_transaction.commit_setup(active)?;
         Self::activate_loading_supplies(
             &mut state,
             &services,
@@ -353,10 +329,7 @@ impl Runtime {
             fiber.id,
             generation,
         )?;
-        data.active
-            .as_mut()
-            .expect("active generation exists")
-            .published = true;
+        active.published = true;
         data.last_attempt = None;
         data.state = FiberState::Active;
         fiber.publish_snapshot(&data);

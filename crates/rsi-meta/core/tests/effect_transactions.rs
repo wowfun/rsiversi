@@ -775,3 +775,69 @@ fn recursive_cleanup_panic_payload_is_bounded_without_skipping_sibling_undos() {
             assert!(runtime.shutdown().await.is_complete());
         });
 }
+
+#[tokio::test]
+async fn retirement_drives_all_owned_effects_without_additional_tasks() {
+    async fn retire(labels: &[&'static str]) -> usize {
+        let (runtime, clock) = support::clock::ManualClock::runtime(RuntimeLimits::default());
+        let (fiber, context) = active_context(&runtime, "inline").await;
+        assert_eq!(runtime.resource_snapshot().effect_transactions.current, 0);
+        let order = Arc::new(Mutex::new(Vec::new()));
+        for &label in labels {
+            context.defer(label, record_cleanup(&order, label)).unwrap();
+        }
+        let before = clock.spawn_count();
+        assert!(fiber.dispose().await.is_clean());
+        let tasks = clock.spawn_count() - before;
+        assert_eq!(
+            *order.lock().unwrap(),
+            labels.iter().rev().copied().collect::<Vec<_>>()
+        );
+        assert_eq!(runtime.resource_snapshot().effect_transactions.current, 0);
+        assert!(runtime.shutdown().await.is_clean());
+        tasks
+    }
+    assert_eq!(
+        retire(&["first", "second", "third"]).await,
+        retire(&[]).await
+    );
+}
+
+#[tokio::test]
+async fn passive_activation_never_dispatches_an_empty_cleanup() {
+    #[derive(Debug)]
+    struct Setup(bool);
+
+    #[async_trait]
+    impl PluginFactory for Setup {
+        fn prepare(&self, _: &ConfigValue) -> Result<PreparedActivation> {
+            Ok(PreparedActivation::unchanged())
+        }
+        async fn activate(&self, plan: ActivationPlan) -> Result<()> {
+            if self.0 {
+                plan.defer("owned", Box::new(|| async { Ok(()) }.boxed()))?;
+            }
+            Ok(())
+        }
+    }
+
+    async fn activate(owned: bool) -> usize {
+        let (runtime, clock) = support::clock::ManualClock::runtime(RuntimeLimits::default());
+        let before = clock.spawn_count();
+        let fiber = runtime
+            .root()
+            .apply(resolved(Arc::new(Setup(owned))), Value::Null)
+            .await
+            .unwrap();
+        assert_eq!(fiber.snapshot().state, FiberState::Active);
+        let tasks = clock.spawn_count() - before;
+        assert_eq!(
+            runtime.resource_snapshot().effect_transactions.current,
+            usize::from(owned)
+        );
+        assert!(fiber.dispose().await.is_clean());
+        assert!(runtime.shutdown().await.is_clean());
+        tasks
+    }
+    assert_eq!(activate(false).await, activate(true).await);
+}

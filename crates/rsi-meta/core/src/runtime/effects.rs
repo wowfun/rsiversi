@@ -156,38 +156,25 @@ impl EffectRecord {
             .is_empty()
     }
 
-    fn commit(&self) -> Result<()> {
-        let claimed = {
-            let mut state = self.state.lock().expect("effect record poisoned");
-            if !state.open {
-                return Err(MetaError::InvalidInput(
-                    "effect transaction is already closed".to_owned(),
-                ));
-            }
-            state.open = false;
-            state.claimed
-        };
-        self.closed.notify_waiters();
-        if claimed {
-            Err(MetaError::StaleContext {
-                fiber: self.owner.fiber,
-                generation: self.owner.generation,
-            })
-        } else {
-            Ok(())
-        }
-    }
-
-    fn close_for_abort(&self) {
-        let closed = {
-            let mut state = self.state.lock().expect("effect record poisoned");
-            let was_open = state.open;
-            state.open = false;
-            was_open
-        };
-        if closed {
+    // Only the unique transaction owner closes the setup window. If cleanup
+    // has not yet claimed it, no driver can be waiting for this notification.
+    fn close(&self, setup: Option<&mut GenerationData>) -> bool {
+        let mut state = self.state.lock().expect("effect record poisoned");
+        debug_assert!(state.open);
+        state.open = false;
+        if state.claimed {
+            drop(state);
             self.closed.notify_waiters();
+            return true;
         }
+        if let Some(generation) = setup
+            && state.effects.is_empty()
+        {
+            // A captured Context can outlive this passive activation.
+            state.transaction_reservation.take();
+            generation.effects.remove(&self.id);
+        }
+        false
     }
 
     pub(super) fn try_claim(&self) -> bool {
@@ -195,24 +182,22 @@ impl EffectRecord {
         !std::mem::replace(&mut state.claimed, true)
     }
 
-    fn start(self: &Arc<Self>, runtime: &Runtime) {
-        if !self.run.try_start() {
-            return;
+    pub(super) async fn retire(self: &Arc<Self>, runtime: &Runtime) -> CleanupReport {
+        if self.run.try_start() {
+            self.drive(runtime).await;
         }
-        let record = Arc::clone(self);
-        let driver = runtime.clone();
-        runtime.execution().spawn_detached(async move {
-            let runtime = driver;
-            let outcome = std::panic::AssertUnwindSafe(record.run_driver(&runtime))
-                .catch_unwind()
-                .await;
-            let Err(payload) = outcome else {
-                return;
-            };
+        self.run.join().await
+    }
+
+    async fn drive(self: &Arc<Self>, runtime: &Runtime) {
+        let outcome = std::panic::AssertUnwindSafe(self.run_driver(runtime))
+            .catch_unwind()
+            .await;
+        if let Err(payload) = outcome {
             let payload_drop_panicked = drop_catching_unwind(payload);
             runtime.mark_terminal_owned("runtime effect cleanup driver panicked");
-            record.finish_after_driver_panic(&runtime, payload_drop_panicked);
-        });
+            self.finish_after_driver_panic(runtime, payload_drop_panicked);
+        }
     }
 
     async fn run_driver(self: &Arc<Self>, runtime: &Runtime) {
@@ -503,13 +488,13 @@ impl EffectTxn {
     }
 
     pub(super) fn close_for_runtime_rollback(mut self) {
-        self.record.close_for_abort();
+        self.record.close(None);
         self.armed = false;
     }
 
     fn discard_empty_locked(mut self, data: &mut FiberData) {
         debug_assert!(self.record.is_empty());
-        self.record.close_for_abort();
+        self.record.close(None);
         if data.generation == self.record.owner.generation
             && let Some(active) = data.active.as_mut()
             && active
@@ -522,15 +507,29 @@ impl EffectTxn {
         self.armed = false;
     }
 
+    pub(super) fn commit_setup(mut self, generation: &mut GenerationData) -> Result<()> {
+        self.close_for_commit(Some(generation))
+    }
+
+    fn close_for_commit(&mut self, setup: Option<&mut GenerationData>) -> Result<()> {
+        self.armed = false;
+        if self.record.close(setup) {
+            return Err(MetaError::StaleContext {
+                fiber: self.record.owner.fiber,
+                generation: self.record.owner.generation,
+            });
+        }
+        Ok(())
+    }
+
     /// Commits setup ownership without publishing any product contribution.
     ///
     /// If retirement claimed the wrapper first, commit closes the setup window
     /// and returns [`MetaError::StaleContext`]; the Runtime still executes every
     /// installed cleanup.
     pub fn commit(mut self) -> Result<EffectHandle> {
-        let result = self.record.commit();
-        self.armed = false;
-        result.map(|()| EffectHandle {
+        self.close_for_commit(None)?;
+        Ok(EffectHandle {
             runtime: self.runtime.clone(),
             record: Arc::clone(&self.record),
         })
@@ -538,7 +537,7 @@ impl EffectTxn {
 
     /// Aborts setup and joins the exact Runtime-owned cleanup run.
     pub async fn abort(mut self) -> CleanupReport {
-        self.record.close_for_abort();
+        self.record.close(None);
         self.armed = false;
         self.runtime.try_start_effect_disposal(&self.record);
         self.record.run.join().await
@@ -561,7 +560,7 @@ impl Drop for EffectTxn {
             return;
         }
         self.armed = false;
-        self.record.close_for_abort();
+        self.record.close(None);
         if self.autoabort_on_drop {
             self.runtime.try_start_effect_disposal(&self.record);
         }
@@ -590,10 +589,6 @@ impl EffectHandle {
             return None;
         }
         Some(self.record.run.join().await)
-    }
-
-    pub(super) fn is_empty(&self) -> bool {
-        self.record.is_empty()
     }
 }
 
@@ -713,7 +708,13 @@ impl Runtime {
             return false;
         }
         drop(data);
-        record.start(self);
+        if record.run.try_start() {
+            let record = Arc::clone(record);
+            let runtime = self.clone();
+            self.execution().spawn_detached(async move {
+                record.drive(&runtime).await;
+            });
+        }
         true
     }
 
@@ -741,11 +742,6 @@ impl Runtime {
                 self.inner.limits.payloads.maximum_diagnostic_bytes,
             );
         }
-    }
-
-    pub(super) async fn run_effect(&self, effect: Arc<EffectRecord>) -> CleanupReport {
-        effect.start(self);
-        effect.run.join().await
     }
 }
 

@@ -331,7 +331,7 @@ struct ClaimedCleanup {
     lease: Arc<AdmissionLease>,
     children: Vec<Arc<Fiber>>,
     retired_owned_report: CleanupReport,
-    effects: Vec<Arc<EffectRecord>>,
+    effects: BTreeMap<u64, Arc<EffectRecord>>,
 }
 
 struct ReconciliationProgress {

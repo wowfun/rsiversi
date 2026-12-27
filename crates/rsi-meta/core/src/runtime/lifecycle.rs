@@ -115,7 +115,7 @@ impl Runtime {
                         for effect in effects.values() {
                             effect.try_claim();
                         }
-                        effects.into_values().collect()
+                        effects
                     },
                 });
                 if claimed.is_some() {
@@ -196,7 +196,7 @@ impl Runtime {
             lease,
             children,
             retired_owned_report,
-            mut effects,
+            effects,
         } = claimed;
         let maximum_entries = self.inner.limits.payloads.maximum_diagnostic_entries;
         let maximum_bytes = self.inner.limits.payloads.maximum_diagnostic_bytes;
@@ -242,12 +242,8 @@ impl Runtime {
             }
             *fiber.cleanup_phase.lock().expect("cleanup phase poisoned") =
                 CleanupPhase::RunningEffects;
-            while let Some(effect) = effects.pop() {
-                report.extend_bounded(
-                    self.run_effect(effect).await,
-                    maximum_entries,
-                    maximum_bytes,
-                );
+            for effect in effects.into_values().rev() {
+                report.extend_bounded(effect.retire(self).await, maximum_entries, maximum_bytes);
             }
             lease.close();
             self.revoke_capability_set(capabilities).await;
