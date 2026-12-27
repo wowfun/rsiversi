@@ -3,6 +3,8 @@
 The synthetic workbench and sandbox browser tests serve compiled document
 assets from memory. Locales share the same immutable build in a test
 process. Each case owns its origin, browser, storage and protocol fixtures.
+Wait for the workbench fixture module to finish mounting the initial Session
+before driving its controller. Page load alone can precede that selection.
 The sandbox test applies its own response policy. Packaged product checks
 use the paired release on disk.
 

@@ -53,10 +53,16 @@ async function checkImageTransfer(page, menu) {
   assert.deepEqual(await page.evaluate(() => window.__E2E__.result),['image/png',3,2]);
 }
 
+async function openWorkbench(page, origin) {
+  await page.goto(origin + "/workbench");
+  // Join the module script's top-level await, including the initial Session selection.
+  await page.evaluate(async () => { await import("/e2e-workbench.js"); });
+}
+
 async function checkFilePrompts(browser, origin, locale) {
   const page = await browser.newPage({locale, hasTouch:true, viewport:{width:320,height:844}});
   try {
-    await page.goto(origin + '/workbench');
+    await openWorkbench(page, origin);
     await page.waitForFunction(() => window.__E2E__?.controller.store.getSnapshot().activeSessionId);
     const path = 'docs/$&' + 'x'.repeat(131) + '.jpg';
     await page.evaluate(path => {
@@ -242,7 +248,7 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:1200,height:700});
-    await page.goto(origin + "/workbench");
+    await openWorkbench(page, origin);
     await page.evaluate(async locale=>{
       const {createLocalPreviewRenderer} = await import("/document/assets/vendor/local-preview.js");
       const {renderPatch} = await import("/document/assets/plugins/review-lines.js");
@@ -429,7 +435,7 @@ async function checkLocalFrameIsolation(context, origin, locale) {
       }});
     });
     await page.route("**/blocked-by-preview",route => { network++; return route.abort(); });
-    await page.goto(origin + "/workbench");
+    await openWorkbench(page, origin);
     await page.setContent('<iframe sandbox="allow-scripts" src="/preview-local.html"></iframe>');
     await page.evaluate(locale => {
       window.__TAURI_INTERNALS__ = {invoke(){ throw Error("Native IPC must be inaccessible"); }};
@@ -573,7 +579,7 @@ async function checkImageViewer(context, origin, locale) {
 async function checkPreviewRace(browser, origin, locale) {
   const page = await browser.newPage({locale,hasTouch:true,viewport:{width:390,height:844}});
   try {
-    await page.goto(origin + '/workbench');
+    await openWorkbench(page, origin);
     await page.evaluate(() => {
       const env = window.__E2E__;
       env.reads = 0;
@@ -650,7 +656,7 @@ async function checkPreviewRace(browser, origin, locale) {
 async function checkLinkedPreview(browser, origin, locale) {
   const page = await browser.newPage({locale,viewport:{width:1440,height:900}});
   try {
-    await page.goto(origin + '/workbench');
+    await openWorkbench(page, origin);
     await page.waitForFunction(() => window.__E2E__?.controller.store.getSnapshot().activeSessionId);
     await page.evaluate(() => {
       const env = window.__E2E__;
@@ -686,7 +692,7 @@ async function checkLinkedPreview(browser, origin, locale) {
 async function checkPreviewDeadline(browser, origin, locale, stall) {
   const page = await browser.newPage({locale, hasTouch:true, viewport:{width:1440,height:900}});
   await page.clock.install();
-  await page.goto(origin + '/workbench');
+  await openWorkbench(page, origin);
   await page.waitForFunction(() => window.__E2E__?.controller.store.getSnapshot().activeSessionId);
   const useHtmlFrame = stall !== 'watch';
   const entryName = useHtmlFrame ? 'notes.html' : 'notes.txt';
@@ -842,8 +848,7 @@ async function checkSidebarBrowser(browser, origin, locale) {
   const open = () => chooseConversationAction(page,'[data-action="new-browser-tab"]');
   const toggle = () => chooseConversationAction(page,'[data-action="toggle-web-browser"]');
   try {
-    await page.goto(origin + "/workbench");
-    await page.waitForFunction(() => Boolean(window.__E2E__));
+    await openWorkbench(page, origin);
     await open();
     assert.equal(await address.evaluate(el => el === document.activeElement), true);
     await address.fill("javascript:alert(1)");
@@ -901,7 +906,7 @@ async function checkSidebarBrowser(browser, origin, locale) {
     await page.locator("[data-close-browser-tab]").nth(1).click();
     await page.setViewportSize({width:320, height:640});
     await page.reload();
-    await page.waitForFunction(() => Boolean(window.__E2E__));
+    await page.waitForFunction(() => !!window.__E2E__?.app);
     const before = requests.length;
     await open();
     assert.equal(await columns.count(),3);
@@ -2012,8 +2017,7 @@ Object.assign(window.__E2E__, {
       const owner = await browser.newContext({locale,hasTouch:compact,isMobile:compact,viewport:compact?{width:390,height:844}:{width:1440,height:900}});
       const tab = await owner.newPage();
       tab.on('pageerror', error => pageErrors.push(error.message));
-      await tab.goto(serverOrigin+"/workbench");
-      await tab.waitForFunction(()=>Boolean(window.__E2E__)).catch(error => {
+      await openWorkbench(tab, serverOrigin).catch(error => {
         assert.deepEqual(pageErrors, []);
         throw error;
       });
@@ -2035,8 +2039,7 @@ Object.assign(window.__E2E__, {
     const page = await context.newPage();
     page.on('pageerror', err => pageErrors.push(err.stack ?? err.message));
 
-    await page.goto(`${serverOrigin}/workbench`);
-    await page.waitForFunction(() => Boolean(window.__E2E__));
+    await openWorkbench(page, serverOrigin);
     await checkPermissionLifetime(page);
     assert.equal(await page.locator('.rsi-window-bar').count(),0,'Windows Web keeps ordinary browser controls');
     assert.equal(await page.locator('.rsi-topbar [data-action=new-session]').count(),0);
@@ -2200,8 +2203,7 @@ Object.assign(window.__E2E__, {
       await checkActionCards(touch,serverOrigin,locale,true);
       const touchPage = await touch.newPage();
       await touchPage.clock.install({time: await touchPage.evaluate(() => new Date(2026, 11, 31, 23, 59).getTime())});
-      await touchPage.goto(`${serverOrigin}/workbench`);
-      await touchPage.waitForFunction(() => Boolean(window.__E2E__));
+      await openWorkbench(touchPage, serverOrigin);
       await touchPage.locator('[data-composer-input]').fill('Keep this draft.');
       await touchPage.locator('[data-action=toggle-navigation]:visible').tap();
       const nav = touchPage.locator('#rsi-navigation');
@@ -2665,8 +2667,7 @@ Object.assign(window.__E2E__, {
         const visual = await browser.newContext({ locale, userAgent: webWinUa, deviceScaleFactor: scale, reducedMotion: 'reduce' });
         try {
           const shot = await visual.newPage();
-          await shot.goto(`${serverOrigin}/workbench`);
-          await shot.waitForFunction(() => Boolean(window.__E2E__));
+          await openWorkbench(shot, serverOrigin);
           await checkUserMessage(shot, locale, scale);
           for (const [width, height] of [[1440, 900], [390, 844]]) {
             await shot.setViewportSize({ width, height });
@@ -5545,8 +5546,7 @@ async function checkComposerControls(context, origin, locale) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:1440, height:900});
-    await page.goto(origin + '/workbench');
-    await page.waitForFunction(() => Boolean(window.__E2E__));
+    await openWorkbench(page, origin);
     const prompt = page.locator('[data-composer-input]');
     const send = page.locator('[data-action="send-prompt"]');
     await prompt.fill('Unsent draft');
@@ -5675,7 +5675,7 @@ async function checkContributedViews(context, origin, locale) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:1440, height:900});
-    await page.goto(origin + '/workbench');
+    await openWorkbench(page, origin);
     const prompt = page.locator('[data-composer-input]');
     await prompt.fill('Unsent notes');
     const chat = page.locator('#rsi-tab-chat');
@@ -6106,8 +6106,7 @@ async function checkHistoryDemand(context, origin) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:1440, height:900});
-    await page.goto(origin + '/workbench');
-    await page.waitForFunction(() => Boolean(window.__E2E__));
+    await openWorkbench(page, origin);
     const rows = page.locator('.rsi-session-item[data-session-id^="browse-"]');
     await page.locator('.rsi-session-item[data-session-id="sess_a"]').waitFor();
     await page.evaluate(() => {
@@ -6158,7 +6157,7 @@ async function checkInlineRename(context, origin) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:1440, height:900});
-    await page.goto(origin + '/workbench');
+    await openWorkbench(page, origin);
     await page.locator('.rsi-session-item[data-session-id="sess_a"]').waitFor();
     const title = page.locator('[data-session-id="sess_a"] .rsi-session-title');
     const editor = page.locator(".rsi-title-editor");
@@ -6197,8 +6196,7 @@ async function checkSidebarPanels(context, origin, locale, touch = false) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:1440, height:900});
-    await page.goto(origin + '/workbench');
-    await page.waitForFunction(() => Boolean(window.__E2E__));
+    await openWorkbench(page, origin);
     const action = id => page.locator(`[data-action="${id}"]`);
     const more = action('more-panels');
     const pin = action('pin-schedules');
@@ -6525,7 +6523,7 @@ async function checkSidebarPanels(context, origin, locale, touch = false) {
     assert.equal(await prompt.evaluate(field => field.value), 'Existing draft\n\n' + (locale === 'en'
       ? 'Create an RSIversi workspace plugin for the sidebar.' : '创建一个 RSIversi 工作区侧边栏插件。'));
     await page.reload();
-    await page.waitForFunction(() => Boolean(window.__E2E__));
+    await page.waitForFunction(() => !!window.__E2E__?.app);
     await nav.click();
     assert(await schedule.isHidden());
     assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('rsi.sidebar.pinnedPanels'))), ['tasks']);
@@ -6655,8 +6653,7 @@ async function checkSidebarPanels(context, origin, locale, touch = false) {
 async function checkShortcutConflict(browser, origin, locale, userAgent) {
   const page = await browser.newPage({locale, userAgent, viewport:{width:1100,height:820}});
   try {
-    await page.goto(origin + '/workbench');
-    await page.waitForFunction(() => Boolean(window.__E2E__));
+    await openWorkbench(page, origin);
     const header = page.locator('.rsi-workspace-actions');
     const add = header.locator('[data-action="add-workspace"]');
     const search = header.locator('[data-action="search-history"]');
@@ -6734,8 +6731,7 @@ async function checkFailedContributions(context, origin) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:1440,height:900});
-    await page.goto(origin + '/workbench');
-    await page.waitForFunction(() => Boolean(window.__E2E__));
+    await openWorkbench(page, origin);
     const panel = page.locator('[data-session-panel]');
     await panel.waitFor();
     assert.deepEqual(await page.evaluate(async () => {
@@ -6778,8 +6774,7 @@ async function checkWorkspaceActions(context, origin, locale) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:1440,height:900});
-    await page.goto(origin + '/workbench');
-    await page.waitForFunction(() => Boolean(window.__E2E__));
+    await openWorkbench(page, origin);
     const title = locale === 'en' ? 'Add shared folder' : '添加共享目录';
     const header = page.locator('.rsi-workspace-actions');
     for (const scheme of ['dark', 'light']) {
@@ -6908,7 +6903,7 @@ async function checkConnectorTabs(context, origin, locale) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:390,height:844});
-    await page.goto(origin + '/workbench');
+    await openWorkbench(page, origin);
     await enableDiscover(page);
     await page.evaluate(() => {
       const env = window.__E2E__;
@@ -6989,7 +6984,7 @@ async function checkAuxiliaryMasks(context, origin) {
   const page=await context.newPage();
   try {
     await page.setViewportSize({width:1440,height:900});
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     await page.evaluate(async()=>{
       const env=window.__E2E__;
       const {controller}=env;
@@ -7047,7 +7042,7 @@ async function checkReviewRows(context, origin, locale) {
   const page=await context.newPage();
   try {
     await page.setViewportSize({width:390,height:800});
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     await page.evaluate(()=>{
       const env=window.__E2E__;
       env.app.dock.selectRightTab({kind:"builtin",tab:"review"});
@@ -7117,8 +7112,7 @@ async function checkNativePicker(context,origin,locale) {
   try {
     const size=page.viewportSize();
     await page.setViewportSize({width:1280,height:900});
-    await page.goto(origin+"/workbench");
-    await page.waitForFunction(()=>Boolean(window.__E2E__));
+    await openWorkbench(page, origin);
     await page.evaluate(()=>{
       const env=window.__E2E__;
       env.pickCalls=0;
@@ -7199,8 +7193,7 @@ async function checkDirectorySources(context,origin,locale) {
   try {
     const size=page.viewportSize();
     await page.setViewportSize({width:1280,height:900});
-    await page.goto(origin+"/workbench");
-    await page.waitForFunction(()=>Boolean(window.__E2E__));
+    await openWorkbench(page, origin);
     await page.evaluate(()=>{
       const env=window.__E2E__;
       const plugin=env.slots.forGeneration("sources@1","sources");
@@ -7272,8 +7265,7 @@ async function checkDirectoryRouter(context,origin,locale) {
   try {
     const size=page.viewportSize();
     await page.setViewportSize({width:1280,height:900});
-    await page.goto(origin+"/workbench");
-    await page.waitForFunction(()=>Boolean(window.__E2E__));
+    await openWorkbench(page, origin);
     await page.evaluate(()=>{
       const env=window.__E2E__;
       env.routes=[];
@@ -7338,8 +7330,7 @@ async function checkWorkspacePicker(context,origin,locale) {
   try {
     const size=page.viewportSize();
     await page.setViewportSize({width:1280,height:900});
-    await page.goto(origin+"/workbench");
-    await page.waitForFunction(()=>Boolean(window.__E2E__));
+    await openWorkbench(page, origin);
     const action=name=>page.locator('[data-action="'+name+'"]:visible').first();
     const editor=page.locator("aside .rsi-schedule-editor");
     await page.evaluate(()=>{
@@ -7400,7 +7391,7 @@ async function checkWorkspacePicker(context,origin,locale) {
 async function checkActivityFold(context,origin,locale) {
   const page=await context.newPage();
   try {
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     await page.evaluate(()=>{window.__E2E__.childPaneProbe=true;});
     const toggle=page.locator('[data-action="toggle-session-panel"]');
     if(await toggle.getAttribute("aria-expanded")==="true") await toggle.click();
@@ -7450,7 +7441,7 @@ async function checkActivityFold(context,origin,locale) {
 async function checkActivityDetails(context,origin,locale) {
   const page=await context.newPage();
   try {
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     await page.evaluate(()=>{window.__E2E__.childPaneProbe=true;});
     const toggle=page.locator('[data-action="toggle-session-panel"]');
     if(await toggle.getAttribute("aria-expanded")==="true") await toggle.click();
@@ -7503,7 +7494,7 @@ async function checkActivityDetails(context,origin,locale) {
 async function checkAccountSection(context,origin,locale) {
   const page=await context.newPage();
   try {
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     await enableDiscover(page);
     const opener=page.locator('[data-action="open-plugins"]');
     if (!await opener.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').click();
@@ -7562,7 +7553,7 @@ async function checkAccountSection(context,origin,locale) {
 async function checkSelectionGuide(context,origin,locale) {
   const page=await context.newPage();
   try {
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     await enableDiscover(page);
     const opener=page.locator('[data-action="open-plugins"]');
     if (!await opener.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').click();
@@ -7676,7 +7667,7 @@ async function checkSelectionGuide(context,origin,locale) {
 async function checkBundleSettings(context,origin,locale) {
   const page=await context.newPage();
   try {
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     await enableDiscover(page);
     const opener=page.locator('[data-action="open-plugins"]');
     if (!await opener.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').click();
@@ -7778,7 +7769,7 @@ async function checkBundleSettings(context,origin,locale) {
 async function checkMarketPages(context,origin,locale) {
   const page=await context.newPage();
   try {
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     await enableDiscover(page);
     const opener=page.locator('[data-action="open-plugins"]');
     if (!await opener.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').click();
@@ -7832,7 +7823,7 @@ async function checkMarketPages(context,origin,locale) {
 async function checkAddActions(context,origin,locale) {
   const page=await context.newPage();
   try {
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     await enableDiscover(page);
     const opener=page.locator('[data-action="open-plugins"]');
     if (!await opener.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').click();
@@ -7900,7 +7891,7 @@ async function checkAddActions(context,origin,locale) {
 async function checkPluginRows(context,origin,locale) {
   const page=await context.newPage();
   try {
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     const opener=page.locator('[data-action="open-plugins"]');
     if (!await opener.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').click();
     await opener.click();
@@ -7972,7 +7963,7 @@ async function checkPluginRows(context,origin,locale) {
 async function checkPluginSubjects(context,origin,locale) {
   const page=await context.newPage();
   try {
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     const opener=page.locator('[data-action="open-plugins"]');
     if (!await opener.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').click();
     await opener.click();
@@ -8044,7 +8035,7 @@ async function checkPluginSubjects(context,origin,locale) {
 async function checkPluginDetail(context,origin,locale) {
   const page=await context.newPage();
   try {
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     const opener=page.locator('[data-action="open-plugins"]');
     if (!await opener.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').click();
     await opener.click();
@@ -8122,7 +8113,7 @@ async function checkPluginDetail(context,origin,locale) {
 async function checkPluginTabs(context,origin,locale) {
   const page=await context.newPage();
   try {
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     const opener=page.locator('[data-action="open-plugins"]');
     if (!await opener.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').click();
     await opener.click();
@@ -8213,7 +8204,7 @@ async function checkPluginTabs(context,origin,locale) {
 async function checkProviderSlots(context, origin, locale) {
   const page=await context.newPage();
   try {
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     await openSettingsPage(page);
     const tab=page.locator('[data-settings-tab="models"]');
     await tab.click();
@@ -8313,7 +8304,7 @@ async function checkModelWelcome(context,origin,locale) {
   const configure = locale === "en" ? "Set up a model" : "配置模型";
   const later = locale === "en" ? "Later" : "稍后";
   const start = async () => {
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     await page.waitForFunction(() => window.__E2E__?.controller.store.getSnapshot().activeSessionId === "sess_a");
     await page.evaluate(() => {
       const env = window.__E2E__;
@@ -8416,7 +8407,7 @@ async function checkOnboarding(context,origin,locale) {
   const page=await context.newPage();
   try {
     await page.setViewportSize({width:1040,height:820});
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     await page.locator('[data-action="footer-menu"]').waitFor();
     await page.evaluate(locale=>{
       const env=window.__E2E__, child="settings.models.sign-in";
@@ -8508,7 +8499,7 @@ async function checkSettingsNotice(context,origin,locale) {
   const page=await context.newPage();
   try {
     await page.setViewportSize({width:1023,height:838});
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     await page.locator('[data-action="open-settings"]').waitFor();
     await page.evaluate(locale=>{
       const env=window.__E2E__, slots=env.slots, child="settings.launcher.notifications";
@@ -8587,7 +8578,7 @@ async function checkDesktopUpdates(context, origin, locale) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:1440,height:900});
-    await page.goto(origin + "/workbench");
+    await openWorkbench(page, origin);
     await page.waitForFunction(() => window.__E2E__?.controller.hostOwner.getSnapshot());
     await page.evaluate(() => {
       const env = window.__E2E__;
@@ -8688,7 +8679,7 @@ async function checkGeneralChoices(context, origin, locale) {
   try {
     await page.setViewportSize({width:1440,height:900});
     await page.route("https://guide.example/**", route => route.fulfill({contentType:"text/html",body:"<p>Guide</p>"}));
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     await page.waitForFunction(() => window.__E2E__?.controller.preferences.store.getSnapshot().version);
     const open = () => openSidebarSettings(page);
     const close = () => page.locator('[data-action="close-settings"]').click();
@@ -8824,7 +8815,7 @@ async function checkSettingsLauncher(context,origin,locale) {
   const page=await context.newPage();
   try {
     await page.setViewportSize({width:1120,height:840});
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     const builtin=page.locator('[data-action="open-settings"]');
     await builtin.waitFor();
     await page.evaluate(()=>{
@@ -8906,7 +8897,7 @@ async function checkRemoteSections(context, origin, locale) {
   const page=await context.newPage();
   const streams=()=>page.evaluate(()=>[...window.__E2E__.streams.values()].filter(s=>s.path.includes("/browser-pairing/")).length);
   try {
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     await openSettingsPage(page);
     await page.evaluate(locale=>{
       const env=window.__E2E__;
@@ -8984,7 +8975,7 @@ async function checkClientServices(context, origin, locale) {
   const schemaRequests = [];
   page.on("request", req => { if (req.url().includes("schema.invalid")) schemaRequests.push(req.url()); });
   try {
-    await page.goto(origin + "/workbench");
+    await openWorkbench(page, origin);
     await page.waitForFunction(() => window.__E2E__?.app);
     const bounds = await page.evaluate(async () => {
       const env = window.__E2E__, {app} = env;
@@ -9078,7 +9069,7 @@ async function checkClientServices(context, origin, locale) {
 async function checkSectionFactory(context, origin, locale) {
   const page=await context.newPage();
   try {
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     const reads=()=>page.evaluate(()=>window.__E2E__.rpcLog.filter(c=>c.path.includes("/providers/read/1/read")).length);
     await page.evaluate(()=>{
       const env=window.__E2E__, slots=env.slots;
@@ -9171,7 +9162,7 @@ async function checkAuxiliaryModels(context, origin, locale) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:1280,height:840});
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     const scope="rsi.auxiliary-models";
     const writes=()=>page.evaluate(ns=>window.__E2E__.rpcLog
       .filter(c=>c.req?.namespace===ns && c.path.endsWith("/mutation")).map(c=>c.req),scope);
@@ -9250,7 +9241,7 @@ async function checkProviderProtocols(context, origin, locale) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:1280,height:840});
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     await openSettingsPage(page);
     await page.locator('[data-settings-tab="models"]').click();
     const defaultRoute = page.locator("#rsi-default-route");
@@ -9357,7 +9348,7 @@ async function checkProviderProtocols(context, origin, locale) {
 async function checkProviderLifetime(context, origin, locale) {
   const page=await context.newPage();
   try {
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     await openSettingsPage(page);
     const models=page.locator('[data-settings-tab="models"]');
     await models.click();
@@ -9472,7 +9463,7 @@ async function checkSettingsMarks(context, origin, locale) {
   const page=await context.newPage();
   try {
     await page.setViewportSize({width:1024,height:768});
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     await openSettingsPage(page);
     const tab=page.locator('[data-settings-tab="general"]');
     await tab.waitFor();
@@ -9546,7 +9537,7 @@ async function checkRightbar(context, origin, locale) {
   });
   try {
     await page.setViewportSize({width:390,height:796});
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     await page.evaluate(locale=>{
       const env=window.__E2E__;
       env.bars=[];
@@ -9635,7 +9626,7 @@ async function checkInspectorLayoutReload(context, origin) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:1440,height:900});
-    await page.goto(origin + "/workbench");
+    await openWorkbench(page, origin);
     await page.locator("[data-action=open-inspector]").click();
     await page.locator("[data-dock-action=pin-guide]").click();
     await page.locator("[data-guide=files]").click();
@@ -9649,7 +9640,7 @@ async function checkInspectorLayoutReload(context, origin) {
     assert.equal(await page.evaluate(() => window.__E2E__.app.dock.store.getSnapshot().guidePinned),true);
     await page.setViewportSize({width:390,height:844});
     await page.reload();
-    await page.waitForFunction(() => !!window.__E2E__);
+    await page.waitForFunction(() => !!window.__E2E__?.app);
     assert.equal(await page.evaluate(() => window.__E2E__.app.dock.store.getSnapshot().rightOpen),false);
     const visible = await page.evaluate(async () => {
       const dock = window.__E2E__.app.dock;
@@ -9685,7 +9676,7 @@ async function checkInspectorGuide(context, origin, locale) {
   const page=await context.newPage();
   try {
     await page.setViewportSize({width:336,height:688});
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     const opener=page.locator('[data-action="open-inspector"]');
     const inspector=page.locator("#rsi-inspector");
     const start=inspector.locator(".rsi-inspector-start");
@@ -9769,7 +9760,7 @@ async function checkTabMenu(context, origin, locale) {
   const page=await context.newPage();
   try {
     await page.setViewportSize({width:390,height:744});
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     await page.evaluate(locale=>{
       const env=window.__E2E__,dock=env.app.dock;
       dock.selectRightTab({kind:"plugin",key:"ext.notes:scratchpad"});
@@ -9863,7 +9854,7 @@ async function checkDocumentBodies(context, origin, locale) {
   const page=await context.newPage();
   try {
     await page.setViewportSize({width:390,height:812});
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     await page.evaluate(locale=>{
       const env=window.__E2E__,owner=env.slots.forGeneration("preview@1","preview");
       env.views=[];
@@ -9962,7 +9953,7 @@ async function checkDocumentActions(context, origin, locale) {
   const reads=()=>page.evaluate(()=>window.__E2E__.rpcLog.filter(c=>c.path.endsWith("/files/read-lines/1/read")).length);
   try {
     await page.setViewportSize({width:336,height:780});
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     await page.evaluate(locale=>{
       const env=window.__E2E__;
       env.docHooks=[];
@@ -10045,7 +10036,7 @@ async function checkDeliveryActions(context, origin, locale) {
   const reads=()=>page.evaluate(()=>window.__E2E__.rpcLog.filter(c=>c.path.endsWith("/files/read-lines/1/read")).map(c=>c.req.input.path));
   try {
     await page.setViewportSize({width:390,height:812});
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     await page.evaluate(locale=>{
       const env=window.__E2E__;
       env.delivery=[];
@@ -10176,7 +10167,7 @@ async function checkNavigatorParts(context, origin, locale) {
   const page=await context.newPage();
   try {
     await page.setViewportSize({width:336,height:780});
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     await page.evaluate(locale=>{
       const env=window.__E2E__;
       env.parts=[];
@@ -10271,7 +10262,7 @@ async function checkInspectorBodies(context, origin, locale) {
   const page=await context.newPage();
   try {
     await page.setViewportSize({width:1120,height:860});
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     await page.evaluate(locale=>{
       const env=window.__E2E__;
       env.bodies=[];
@@ -10366,7 +10357,7 @@ async function checkInspectorTitles(context, origin, locale) {
   const page=await context.newPage();
   try {
     await page.setViewportSize({width:920,height:710});
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     const navigation=await page.evaluate(()=>{
       const {app:{dock}}=window.__E2E__;
       dock.selectRightTab({kind:"plugin",key:"ext.notes:scratchpad"});
@@ -10433,7 +10424,7 @@ async function checkInspectorPeers(context, origin, locale) {
   const page=await context.newPage();
   try {
     await page.setViewportSize({width:1520,height:900});
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     await page.evaluate(()=>{
       const env=window.__E2E__;
       const {dock}=env.app;
@@ -10537,7 +10528,7 @@ async function checkCommandResult(context, origin, locale) {
   const page=await context.newPage();
   try {
     await page.setViewportSize({width:390,height:844});
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     await page.evaluate(locale=>{
       const env=window.__E2E__;
       env.results=[];
@@ -10609,7 +10600,7 @@ async function checkChatNodes(context, origin, locale) {
       requests++;
       return route.fulfill({contentType:"image/svg+xml",body:'<svg xmlns="http://www.w3.org/2000/svg" width="120" height="55"><rect width="120" height="55" fill="#375477"/></svg>'});
     });
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     await page.evaluate(locale=>{
       const env=window.__E2E__;
       env.nodes=[];
@@ -10714,7 +10705,7 @@ async function checkSelectionActions(context, origin, locale) {
   const page=await context.newPage();
   try {
     await page.setViewportSize({width:390,height:844});
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     await page.evaluate(locale=>{
       const env=window.__E2E__;
       const zh=locale!=="en";
@@ -10858,7 +10849,7 @@ async function checkReplyImages(context, origin, locale) {
       return route.fulfill({contentType:"image/svg+xml",headers:{"Cache-Control":"no-store"},
         body:'<svg xmlns="http://www.w3.org/2000/svg" width="96" height="48"><rect width="96" height="48" fill="#33426b"/></svg>'});
     });
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     await page.evaluate(locale=>{
       const env=window.__E2E__;
       env.media=[];
@@ -10937,7 +10928,7 @@ async function checkFenceLayers(context, origin, locale) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:390,height:844});
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     await page.evaluate(locale=>{
       const env=window.__E2E__;
       env.fences=[];
@@ -11062,7 +11053,7 @@ async function checkToolImages(context, origin, locale) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:390,height:844});
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     await page.evaluate(()=>{
       const env=window.__E2E__;
       const image=width=>({type:"image",media:{id:"e".repeat(64),width,height:24,bytes:121,mime:"image/png"}});
@@ -11128,7 +11119,7 @@ async function checkSentImages(context, origin, locale) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:390,height:844});
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     await page.evaluate(()=>{
       const env=window.__E2E__;
       const canvas=document.createElement("canvas");
@@ -11224,7 +11215,7 @@ async function checkUserExtensions(context, origin, locale) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:390,height:844});
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     await page.evaluate(locale=>{
       const env=window.__E2E__;
       env.userPaints=[];
@@ -11308,7 +11299,7 @@ async function checkUserExtensions(context, origin, locale) {
 async function checkMaskLifetime(context, origin, locale) {
   const page = await context.newPage();
   try {
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     await page.setViewportSize({width:390,height:844});
     const chat=page.locator("#rsi-conversation-transcript");
     const row=chat.locator('[data-entry-id="first"]');
@@ -11384,7 +11375,7 @@ async function checkReasoningBody(context, origin, locale) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:390,height:844});
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     await page.evaluate(()=>{
       const env=window.__E2E__;
       env.bodies=[];
@@ -11502,7 +11493,7 @@ async function checkTurnActions(context, origin, locale) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:390,height:844});
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     const chat=page.locator("#rsi-conversation-transcript");
     const controls=chat.locator("[data-finish]");
     const reads=()=>page.evaluate(()=>window.__E2E__.rpcLog.filter(call=>call.path.includes("/files/read-lines/")).length);
@@ -11590,7 +11581,7 @@ async function checkMessageActions(context, origin, locale) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:390,height:844});
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     const chat = page.locator("#rsi-conversation-transcript");
     const ext = chat.locator("[data-extra]");
     const user = chat.locator('[data-entry-id="q"]');
@@ -11721,7 +11712,7 @@ async function checkChatFlow(context, origin, locale) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:390,height:844});
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     const chat = page.locator("#rsi-conversation-transcript");
     const prompt = page.locator("[data-composer-input]");
     const flow = chat.locator('[data-slot="conversation.chat.flow"]');
@@ -11848,7 +11839,7 @@ async function checkActivityGlyph(context, origin, locale) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:390,height:780});
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     const toggle = page.locator("[data-action=toggle-session-panel]");
     const badge = toggle.locator(".rsi-session-panel-badge");
     const glyph = toggle.locator('[data-slot="conversation.session.panel.activity.icon"]');
@@ -11925,7 +11916,7 @@ async function checkChatAside(context, origin, locale) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:1440,height:900});
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     const panel = page.locator("[data-session-panel]");
     const toggle = page.locator("[data-action=toggle-session-panel]");
     const details = panel.locator("[data-action=session-details]");
@@ -12028,8 +12019,7 @@ async function checkPanelSections(context, origin, locale) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:1440,height:900});
-    await page.goto(origin + '/workbench');
-    await page.waitForFunction(() => Boolean(window.__E2E__));
+    await openWorkbench(page, origin);
     const panel = page.locator('[data-session-panel]');
     const toggle = page.locator('[data-action="toggle-session-panel"]');
     await panel.waitFor();
@@ -12113,8 +12103,7 @@ async function checkRemoteEnvironment(context, origin, locale) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:1440,height:900});
-    await page.goto(origin + '/workbench');
-    await page.waitForFunction(() => Boolean(window.__E2E__));
+    await openWorkbench(page, origin);
     const panel = page.locator('[data-session-panel]');
     const folder = panel.locator('[data-action="session-details"]');
     await folder.waitFor();
@@ -12187,8 +12176,7 @@ async function checkDirectoryFlows(context, origin, locale) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:1440,height:900});
-    await page.goto(origin + '/workbench');
-    await page.waitForFunction(() => Boolean(window.__E2E__));
+    await openWorkbench(page, origin);
     const activator = name => page.locator('[data-action="'+name+'"]:visible').first();
     const dialog = page.locator('dialog.rsi-workspace-picker[open]');
     const add = activator('add-workspace');
@@ -12305,8 +12293,7 @@ async function checkDirectoryFlows(context, origin, locale) {
 async function checkWorkspaceMenu(context, origin, locale) {
   const page = await context.newPage();
   try {
-    await page.goto(origin + '/workbench');
-    await page.waitForFunction(() => Boolean(window.__E2E__));
+    await openWorkbench(page, origin);
     const trigger = page.locator('.rsi-workspace-chip');
     const menu = page.locator('.rsi-workspace-menu');
     await trigger.press('Enter');
@@ -12387,7 +12374,7 @@ async function checkWorkspaceMenu(context, origin, locale) {
 async function checkDrawerLeading(browser, origin, locale) {
   const page = await browser.newPage({locale,hasTouch:true,viewport:{width:768,height:844}});
   try {
-    await page.goto(origin + '/workbench');
+    await openWorkbench(page, origin);
     const toggle = page.locator('[data-action="toggle-navigation"]:visible');
     await toggle.waitFor();
     await page.evaluate(() => {
@@ -12460,7 +12447,7 @@ async function checkDrawerLeading(browser, origin, locale) {
 async function checkQuotaNotice(browser, origin, locale) {
   const page = await browser.newPage({locale,hasTouch:true,viewport:{width:320,height:568}});
   try {
-    await page.goto(origin + '/workbench');
+    await openWorkbench(page, origin);
     await page.waitForFunction(() => [...(window.__E2E__?.streams.values() ?? [])]
       .some(s => s.path.endsWith('/session/surface-observe/9/stream') && s.req.input.sources === 7));
     const notice = page.locator('[data-slot="shell.quota-notice"]');
@@ -12556,7 +12543,7 @@ async function checkArchiveNotice(context, origin, locale) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:1440,height:900});
-    await page.goto(origin + '/workbench');
+    await openWorkbench(page, origin);
     const row = page.locator('.rsi-session-item[data-session-id="sess_a"]');
     await row.waitFor();
     const archive = page.locator('[data-archive-session="sess_a"]');
@@ -12695,7 +12682,7 @@ async function checkDirectoryOwner(browser, origin, locale, userAgent) {
   // This scenario changes the persisted directory grouping.
   const page = await browser.newPage({locale, userAgent, viewport:{width:1440, height:900}});
   try {
-    await page.goto(origin + "/workbench");
+    await openWorkbench(page, origin);
     const row = page.locator('.rsi-session-item[data-session-id="sess_a"]');
     await row.waitFor();
     const title = row.locator(".rsi-session-title");
@@ -12843,8 +12830,7 @@ async function checkDirectoryOwner(browser, origin, locale, userAgent) {
 async function checkWorkspaceRefresh(context, origin, locale) {
   const page = await context.newPage();
   try {
-    await page.goto(origin + '/workbench');
-    await page.waitForFunction(() => Boolean(window.__E2E__));
+    await openWorkbench(page, origin);
     const button = page.locator('.rsi-workspace-chip');
     await button.click();
     const search = page.locator('.rsi-workspace-menu [role="searchbox"]');
@@ -12873,8 +12859,7 @@ async function checkImportSelection(context, origin) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:1440,height:900});
-    await page.goto(origin + '/workbench');
-    await page.waitForFunction(() => Boolean(window.__E2E__));
+    await openWorkbench(page, origin);
     const owner = value => page.evaluate(value => window.__E2E__.controller.hostOwner.setState(value), value);
     const reads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c => c.path.includes('/chat-import-limits/')).length);
     const open = page.locator('[data-action="open-chat-import"]');
@@ -12926,8 +12911,7 @@ async function checkQueuedPreset(context, origin, locale) {
   page.on("pageerror", error => errors.push(error.message));
   try {
     await page.setViewportSize({width:1240,height:850});
-    await page.goto(origin+"/workbench");
-    await page.waitForFunction(() => Boolean(window.__E2E__));
+    await openWorkbench(page, origin);
     await page.evaluate(async () => {
       const f = window.__E2E__;
       localStorage.removeItem("rsi.composer.preset.dismissed");
@@ -12991,8 +12975,7 @@ async function checkQueuedPreset(context, origin, locale) {
 async function checkDefaultPresetSync(context, origin) {
   const page = await context.newPage({viewport:{width:1440,height:900}});
   try {
-    await page.goto(origin + '/workbench');
-    await page.waitForFunction(() => Boolean(window.__E2E__));
+    await openWorkbench(page, origin);
     await page.evaluate(() => window.__E2E__.controller.selectSession('sess_a'));
     const picker = page.locator('.rsi-preset-trigger');
     await picker.waitFor();
@@ -13020,8 +13003,7 @@ async function checkDefaultPresetSync(context, origin) {
 async function checkSessionPreset(context, origin, locale) {
   const page = await context.newPage();
   try {
-    await page.goto(origin + '/workbench');
-    await page.waitForFunction(() => Boolean(window.__E2E__));
+    await openWorkbench(page, origin);
     const picker = page.locator('.rsi-preset-trigger');
     const choice = page.locator('.rsi-preset-menu [data-preset="notes"]');
     const privateDraft = () => page.evaluate(() => {
@@ -13192,8 +13174,7 @@ async function checkSessionPreset(context, origin, locale) {
 async function checkWorkspaceMarks(context, origin, locale) {
   const page = await context.newPage();
   try {
-    await page.goto(origin + '/workbench');
-    await page.waitForFunction(() => Boolean(window.__E2E__));
+    await openWorkbench(page, origin);
     const button = page.locator('.rsi-workspace-chip');
     const prompt = page.locator('[data-composer-input]');
     const label = locale === 'en' ? 'Build host' : '构建主机';
@@ -13273,8 +13254,7 @@ async function checkEmptySessionLayout(context, origin, locale) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:1440,height:900});
-    await page.goto(origin + '/workbench');
-    await page.waitForFunction(() => Boolean(window.__E2E__));
+    await openWorkbench(page, origin);
     const hero = page.locator('.rsi-empty-state');
     const bar = page.locator('.rsi-composer');
     const heading = hero.locator('h2');
@@ -13368,8 +13348,7 @@ async function checkEmptySessionLayout(context, origin, locale) {
 async function checkHeroOptions(context, origin, locale) {
   const page = await context.newPage();
   try {
-    await page.goto(origin + '/workbench');
-    await page.waitForFunction(() => Boolean(window.__E2E__));
+    await openWorkbench(page, origin);
     const row = page.locator('.rsi-blank-choices');
     const workspace = row.locator('.rsi-workspace-chip');
     const actions = row.locator('[data-slot="conversation.hero.options"]');
@@ -13440,8 +13419,7 @@ async function checkBrandSlots(context, origin, locale) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:1440, height:900});
-    await page.goto(origin + '/workbench');
-    await page.waitForFunction(() => Boolean(window.__E2E__));
+    await openWorkbench(page, origin);
     const name = locale === 'en' ? 'Notebook' : '笔记本';
     await checkSettingsSections(page, name);
     const sidebar = page.locator('.rsi-pane-left');
@@ -14330,8 +14308,7 @@ async function checkSettingsSections(page, name) {
 async function checkAttachmentOutlet(context, origin, locale) {
   const page = await context.newPage();
   try {
-    await page.goto(origin + '/workbench');
-    await page.waitForFunction(() => !!window.__E2E__);
+    await openWorkbench(page, origin);
     const writes = await page.evaluate(() => {
       const {media} = window.__E2E__.controller.store.getSnapshot().draft;
       const observer = new MutationObserver(() => {});
@@ -14428,8 +14405,7 @@ async function checkDraftPreviews(context, origin) {
       const name = decodeURIComponent(route.request().headers()['x-rsi-upload-name']);
       await route.fulfill({json:{id:'a'.repeat(64),name,bytes:route.request().postDataBuffer().length}});
     });
-    await page.goto(origin + '/workbench');
-    await page.waitForFunction(() => !!window.__E2E__);
+    await openWorkbench(page, origin);
     const states = await page.evaluate(async () => {
       const {controller} = window.__E2E__;
       const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8"/></svg>';
@@ -14457,7 +14433,7 @@ async function checkSessionDrop(context,origin,locale) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:1366,height:850});
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     const input = page.locator("[data-composer-input]");
     const card = page.locator(".rsi-composer");
     const row = page.locator('.rsi-session-item[data-session-id="sess_b"]');
@@ -14493,7 +14469,7 @@ async function checkInlineDraftEditor(context, origin, locale) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:1440,height:900});
-    await page.goto(origin + "/workbench");
+    await openWorkbench(page, origin);
     await page.waitForFunction(() => window.__E2E__?.controller.preferences.store.getSnapshot().version);
     const input = page.locator("[data-composer-input]");
     const cdp = await context.newCDPSession(page);
@@ -14555,7 +14531,7 @@ async function checkInlineDraftEditor(context, origin, locale) {
 async function checkComposerSubmission(context, origin, locale) {
   const page = await context.newPage();
   try {
-    await page.goto(origin + '/workbench');
+    await openWorkbench(page, origin);
     await page.waitForFunction(() => window.__E2E__?.controller.preferences.store.getSnapshot().version);
     const input = page.locator('[data-composer-input]');
     const alternate = page.locator('[data-action=alternate-send]');
@@ -15609,7 +15585,7 @@ async function checkConversationScroll(context, origin, locale) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:1120, height:670});
-    await page.goto(origin + "/workbench");
+    await openWorkbench(page, origin);
     await page.waitForFunction(() => window.__E2E__?.controller.preferences.store.getSnapshot().version);
     const reader = page.locator('[data-conversation-scroll]');
     const jump = page.getByRole("button", {name:locale === "en" ? "Jump to latest" : "回到最新消息"});
@@ -15665,7 +15641,7 @@ async function checkUsageControls(context, origin, locale) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:390, height:844});
-    await page.goto(origin + '/workbench');
+    await openWorkbench(page, origin);
     await page.waitForFunction(() => window.__E2E__?.controller.preferences.store.getSnapshot().version);
     await page.setViewportSize({width:1600, height:900});
     const panel = page.locator('[data-action=toggle-session-panel]');
@@ -17685,7 +17661,7 @@ async function checkReadingArea(context, origin, locale) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:390,height:780});
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     const prompt = page.locator("[data-composer-input]");
     await prompt.fill("Notes to keep");
     const transcript = page.locator("#rsi-conversation-transcript");
@@ -17799,7 +17775,7 @@ async function checkHeaderSelection(context, origin, locale) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:320,height:700});
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     const prompt = page.locator("[data-composer-input]");
     await prompt.fill("Title draft");
     const header = page.locator(".rsi-topbar");
@@ -17905,7 +17881,7 @@ async function checkHeaderSelection(context, origin, locale) {
 async function checkDecisionControls(context, origin, locale) {
   const page = await context.newPage();
   try {
-    await page.goto(origin+'/workbench');
+    await openWorkbench(page, origin);
     await page.locator("[data-composer-input]").waitFor();
     const inspect = locale === "en" ? "Inspect call" : "查看调用";
     const copy = locale === "en" ? "Use plan text" : "使用计划文本";
@@ -18035,7 +18011,7 @@ async function checkComposerReplacement(context, origin, locale) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:390,height:700});
-    await page.goto(origin+'/workbench');
+    await openWorkbench(page, origin);
     const prompt = page.locator('[data-composer-input]');
     const draft = 'Keep this text';
     await prompt.fill(draft);
@@ -18173,7 +18149,7 @@ async function checkInputHint(context, origin, locale) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:390,height:700});
-    await page.goto(origin+'/workbench');
+    await openWorkbench(page, origin);
     const prompt = page.locator('[data-composer-input]');
     await prompt.focus();
     const guide = locale === "en" ? "Describe the bug" : "描述遇到的问题";
@@ -18281,7 +18257,7 @@ async function checkInputActivity(context, origin, locale) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:320,height:640});
-    await page.goto(origin + '/workbench');
+    await openWorkbench(page, origin);
     const prompt = page.locator('[data-composer-input]');
     await prompt.fill('Draft');
     await page.evaluate(() => {
@@ -18387,7 +18363,7 @@ async function checkPickerSeats(context, origin, locale) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:390, height:844});
-    await page.goto(origin + '/workbench');
+    await openWorkbench(page, origin);
     const prompt = page.locator('[data-composer-input]');
     await prompt.fill('Draft');
     await page.evaluate(() => {
@@ -18514,7 +18490,7 @@ async function checkModelExtensions(context, origin, locale) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:390, height:844});
-    await page.goto(origin + '/workbench');
+    await openWorkbench(page, origin);
     await page.locator('[data-composer-input]').fill('Draft');
     await page.evaluate(() => {
       const {controller} = window.__E2E__;
@@ -18745,8 +18721,7 @@ async function checkCompactMacLayout(context, origin, locale) {
       window.__DesktopTest = true;
       Object.defineProperty(navigator, 'platform', {value:'MacIntel'});
     });
-    await page.goto(origin + '/workbench');
-    await page.waitForFunction(() => !!window.__E2E__);
+    await openWorkbench(page, origin);
     const toggle = page.locator('.rsi-topbar [data-action=toggle-navigation]');
     const start = page.locator('.rsi-topbar [data-action=new-session]');
     const drawer = page.locator('#rsi-navigation');
@@ -18788,8 +18763,7 @@ async function checkDesktopMenus(context, origin, locale, platform) {
       Object.defineProperty(navigator, 'platform', {value:platform === 'linux' ? 'Linux x86_64' : 'Win32'});
       Object.defineProperty(navigator, 'userAgent', {value:platform === 'linux' ? 'Mozilla/5.0 (X11; Linux x86_64)' : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'});
     },platform);
-    await page.goto(origin + '/workbench');
-    await page.waitForFunction(() => !!window.__E2E__);
+    await openWorkbench(page, origin);
     assert.equal(await page.locator('.rsi-window-bar').count(), 1, platform + ' Desktop offers application and editing commands');
     await checkModelMenuPlacement(page, locale, platform);
     const bar = page.getByRole('menubar');
@@ -18962,7 +18936,7 @@ async function checkHistoryDocuments(context, origin, locale) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:1440,height:900});
-    await page.goto(origin + "/workbench");
+    await openWorkbench(page, origin);
     await page.evaluate(() => {
       const {controller} = window.__E2E__;
       controller.store.setState(s => ({...s, entries:[
@@ -19058,8 +19032,7 @@ async function checkRecordedEdits(context, origin, locale) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:1440, height:900});
-    await page.goto(origin + "/workbench");
-    await page.waitForFunction(()=>!!window.__E2E__);
+    await openWorkbench(page, origin);
     const calls = await page.evaluate(() => {
       const {controller, rpcLog, streams} = window.__E2E__;
       const entry = (seq, role, data) => ({id:"r"+seq,turnId:"t",factSeq:seq,role,text:"",...data});
@@ -19121,7 +19094,7 @@ async function checkTrajectoryRequests(context, origin, locale) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:1100,height:880});
-    await page.goto(origin + "/workbench");
+    await openWorkbench(page, origin);
     await page.evaluate(() => {
       const { controller } = window.__E2E__;
       const calls = window.evidenceReads = [];
@@ -19231,7 +19204,7 @@ async function checkTrajectoryInspection(context, origin, locale) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:1440,height:900});
-    await page.goto(origin + "/workbench");
+    await openWorkbench(page, origin);
     await page.evaluate(() => {
       const {store} = window.__E2E__.controller;
       const older = Array.from({length:240},(_,i)=>({id:'u'+i,turnId:'prior'+i,role:"user",text:"Turn "+i}));
@@ -19321,8 +19294,7 @@ async function checkConversationKeys(browser, origin, locale, userAgent) {
   const page = await browser.newPage({locale,userAgent,viewport:{width:1100,height:820}});
   try {
     await page.addInitScript(() => { window.__DesktopTest = true; });
-    await page.goto(origin + "/workbench");
-    await page.waitForFunction(() => !!window.__E2E__);
+    await openWorkbench(page, origin);
     const input = page.locator("[data-composer-input]");
     const calls = () => page.evaluate(()=>window.__E2E__.rpcLog.filter(call=>call.path.includes("/session/cancel/")).map(call=>call.req));
     await page.evaluate(()=>{
@@ -19399,7 +19371,7 @@ async function checkSidebarWidth(browser,origin,locale,userAgent) {
       }
     });
     await page.setViewportSize({width:1440,height:900});
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     const divider = page.locator(".rsi-sidebar-divider");
     const width = () => page.locator("#rsi-navigation").evaluate(el=>el.offsetWidth);
     await divider.waitFor({timeout:3000});
@@ -19515,7 +19487,7 @@ async function checkChildFollowUp(context, origin, locale, compact = false) {
   try {
     page.setDefaultTimeout(5000);
     if (!compact) await page.setViewportSize({width:1440,height:900});
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     const prompt = page.locator("[data-composer-input]");
     await prompt.fill("Keep the parent draft");
     await page.evaluate(() => {
@@ -19619,8 +19591,7 @@ async function checkFileIntake(context, origin, locale) {
       if (name === 'refused.txt') return route.fulfill({status:413});
       await route.fulfill({json:{id:'a'.repeat(64),name,bytes:3}});
     });
-    await page.goto(origin + '/workbench');
-    await page.waitForFunction(() => !!window.__E2E__);
+    await openWorkbench(page, origin);
     const drop = (type,...names) => page.evaluate(([type,names]) => {
       const dataTransfer = new DataTransfer();
       for (const name of names) dataTransfer.items.add(new File(['abc'],name));
@@ -19695,7 +19666,7 @@ async function checkTeamBoard(context, origin, locale) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:1960,height:880});
-    await page.goto(origin + '/workbench');
+    await openWorkbench(page, origin);
     const panel = page.locator('[data-session-panel]');
     await panel.waitFor();
     await page.evaluate(() => {
@@ -19769,8 +19740,7 @@ async function checkTeamBoard(context, origin, locale) {
 async function checkResume(context, origin, locale) {
   const page = await context.newPage();
   try {
-    await page.goto(origin + '/workbench');
-    await page.waitForFunction(() => !!window.__E2E__);
+    await openWorkbench(page, origin);
     await page.evaluate(async () => {
       const {controller} = window.__E2E__;
       await controller.selectSession('usage-fixture');
@@ -19820,7 +19790,7 @@ async function checkPanelJobs(context, origin, locale) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:2460,height:920});
-    await page.goto(origin + '/workbench');
+    await openWorkbench(page, origin);
     const panel = page.locator('[data-session-panel]');
     await panel.waitFor();
     const command = 'printf "checking package configuration" && npm run test:integration';
@@ -19914,7 +19884,7 @@ async function checkSectionOrder(context, origin, locale) {
     const order = () => panel.locator('[data-order-key]:visible').evaluateAll(els => els.map(el => el.dataset.panelSection));
     const writes = () => page.evaluate(() => window.sectionWrites);
     const load = async () => {
-      await page.goto(origin + '/workbench');
+      await openWorkbench(page, origin);
       await panel.waitFor();
       await page.evaluate(zh => {
         window.mounts = [];
@@ -19981,7 +19951,7 @@ async function checkDirectoryColumns(context, origin, locale) {
   try {
     const zh = locale === "zh-CN";
     await page.setViewportSize({width:1280,height:900});
-    await page.goto(origin+"/workbench");
+    await openWorkbench(page, origin);
     await page.locator('[data-action=add-workspace]').first().click();
     const picker = page.locator("dialog.rsi-workspace-picker");
     const catalogs = () => page.evaluate(() => window.__E2E__.rpcLog.filter(r => r.path.includes("/ssh-targets/catalog/")).length);
@@ -20034,7 +20004,7 @@ async function checkMenuHover(context,origin) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:1040,height:730});
-    await page.goto(origin+'/workbench');
+    await openWorkbench(page, origin);
     await page.evaluate(async () => {
       const {createContextMenu} = await import('/document/assets/primitives/context-menu.js');
       const trigger = document.createElement('button');
@@ -20203,8 +20173,7 @@ async function checkWorkspaceSchedule(context, origin, locale) {
   const page=await context.newPage();
   try {
     await page.setViewportSize({width:1280,height:900});
-    await page.goto(origin+"/workbench");
-    await page.waitForFunction(()=>Boolean(window.__E2E__));
+    await openWorkbench(page, origin);
     const action=name=>page.locator('[data-action="'+name+'"]:visible').first();
     const shot=async name=>{
       if(process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"schedule-"+name+"-"+locale+".png")});
@@ -20409,8 +20378,7 @@ async function checkScheduleDelivery(context, origin, locale) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:1280,height:900});
-    await page.goto(origin+"/workbench");
-    await page.waitForFunction(()=>Boolean(window.__E2E__));
+    await openWorkbench(page, origin);
     const action = name => page.locator('[data-action="'+name+'"]:visible').first();
     const historyCalls = () => page.evaluate(()=>window.__E2E__.rpcLog.filter(c=>c.path.includes("/scheduled-task-history/")).length);
     const shot = async name => {
