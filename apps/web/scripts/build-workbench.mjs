@@ -6,6 +6,21 @@ import { fileURLToPath } from "node:url";
 const scriptsDir = dirname(fileURLToPath(import.meta.url));
 const webDir = resolve(scriptsDir, "..");
 
+// Sandboxed documents have opaque origins. Route only physical UI chords to their parent.
+const frameChords = `<script>
+addEventListener("keydown", event => {
+  if (!event.isTrusted || event.isComposing || event.repeat || event.defaultPrevented || event.getModifierState("AltGraph")) return;
+  const {code,ctrlKey,altKey,shiftKey,metaKey} = event;
+  if (!(ctrlKey || altKey || metaKey || code === "Escape" || /^F[0-9]+$/.test(code))) return;
+  parent.postMessage(["rsi.ui.chord",code,ctrlKey,altKey,shiftKey,metaKey],location.origin);
+});
+</script>`;
+
+export async function pluginSandboxDocument() {
+  const html = await readFile(join(webDir, "plugin-sandbox.html"), "utf8");
+  return html.replace("</body>", () => frameChords + "</body>");
+}
+
 export async function localPreviewDocument() {
   const { build } = await import("esbuild");
   const [html, bundled] = await Promise.all([
@@ -21,7 +36,7 @@ export async function localPreviewDocument() {
     }),
   ]);
   const script = bundled.outputFiles[0].text;
-  return html.replace("<!-- preview script -->", () => "<script>" + script + "</script>");
+  return html.replace("<!-- preview script -->", () => frameChords + "<script>" + script + "</script>");
 }
 
 // The terminal projects an RGB color as six hexadecimal digits, keeping

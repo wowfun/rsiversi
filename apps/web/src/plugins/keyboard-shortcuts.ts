@@ -6,7 +6,7 @@ const GROUPS: readonly ShortcutGroup[] = ["application", "input", "menus", "appr
 const CORE_ACTION_ORDER = new Map<string, number>([
   "keyboard-shortcuts",
   "new-session",
-  "toggle-left",
+  "sidebar.left.toggle",
   "search-history",
   "add-workspace",
   "rename-session",
@@ -16,8 +16,8 @@ const CORE_ACTION_ORDER = new Map<string, number>([
   "increase-font-size",
   "decrease-font-size",
   "open-locally",
-  "toggle-right",
-  "find-workspace-file",
+  "sidebar.right.toggle",
+  "find.open",
 ].map((id, index) => [id, index]));
 
 const NAV_KEYS = new Set(["Tab", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End"]);
@@ -151,6 +151,10 @@ export function toggleKeyboardShortcuts(
   footer.append(resetAll, customCount);
 
   let recording: { id: string; expected: string; held?:{code:string; value:string} } | undefined;
+  function setRecording(value?:typeof recording) {
+    recording = value;
+    shortcuts.setRecording(Boolean(value));
+  }
   let saving = false;
   interface RenderedRow {
     entry: HTMLLIElement;
@@ -168,7 +172,7 @@ export function toggleKeyboardShortcuts(
     if (saving || recording) event.preventDefault();
     if (recording && !saving) {
       const id = recording.id;
-      recording = undefined;
+      setRecording();
       status.textContent = "";
       render(id);
     }
@@ -179,7 +183,7 @@ export function toggleKeyboardShortcuts(
     const el = event.target instanceof Element ? event.target : null;
     if (el?.closest("button, input, a, [contenteditable='true'], [data-inline-editor]")) return;
     event.preventDefault();
-    recording = undefined;
+    setRecording();
     status.textContent = "";
     render();
     focusWithoutRing(dialog, { preventScroll: true });
@@ -206,7 +210,7 @@ export function toggleKeyboardShortcuts(
 
   search.addEventListener("input", () => {
     if (recording) {
-      recording = undefined;
+      setRecording();
       status.textContent = "";
       render();
     } else {
@@ -329,7 +333,7 @@ export function toggleKeyboardShortcuts(
         keys.setAttribute("aria-pressed", "false");
         keys.addEventListener("click", () => {
           if (saving) return;
-          recording = { id: row.id, expected: value };
+          setRecording({ id: row.id, expected: value });
           status.textContent = "";
           render(row.id);
         });
@@ -403,7 +407,7 @@ export function toggleKeyboardShortcuts(
     saving = true;
     const result = await shortcuts.change(id, expected, value);
     saving = false;
-    if (result === "saved" || result === "changed" || recording?.id !== id) recording = undefined;
+    if (result === "saved" || result === "changed" || recording?.id !== id) setRecording();
     if (!dialog.open) return;
     if (Array.isArray(result)) {
       const commands = result.map(row => row.label()).join(", ");
@@ -417,7 +421,7 @@ export function toggleKeyboardShortcuts(
   resetAll.addEventListener("click", () => {
     if (saving) return;
     const expected = shortcuts.overrides;
-    recording = undefined;
+    setRecording();
     status.textContent = "";
     render();
     const confirmation = doc.createElement("dialog");
@@ -485,7 +489,7 @@ export function toggleKeyboardShortcuts(
     if (!recording || saving || isCompositionKey(event)) return;
     if (event.key === "Escape") {
       const id = recording.id;
-      recording = undefined;
+      setRecording();
       status.textContent = "";
       event.preventDefault();
       render(id);
@@ -523,6 +527,7 @@ export function toggleKeyboardShortcuts(
   dialog.append(header, searchRow, list, status, footer);
   root.append(dialog);
   dialog.addEventListener("close", () => {
+    setRecording();
     if (shortcuts.onBindingsChanged) shortcuts.onBindingsChanged = undefined;
     dialog.remove();
   }, { once: true });

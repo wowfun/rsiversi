@@ -178,8 +178,10 @@ type Item = ShortcutSpec & {
   keys: ParsedBinding | null;
 };
 
+const GUEST_COMMANDS = new Set(["find.open","sidebar.left.toggle","sidebar.right.toggle","pane.split","pane.fullscreen.toggle","escape.focus"]);
+
 function guestCommand(item:Item): item is Item & {keys:ParsedBinding; handler:NonNullable<Item["handler"]>} {
-  return item.group === "application" && !item.target && Boolean(item.allowInInput && item.handler && item.keys);
+  return GUEST_COMMANDS.has(item.id) && item.group === "application" && !item.target && Boolean(item.handler && item.keys);
 }
 
 export type ShortcutCommand = Readonly<
@@ -290,13 +292,21 @@ export class ShortcutRegistry {
   };
   onBindingsChanged?: () => void;
   #guests?: Set<(bindings: string[]) => void>;
+  #recording = false;
+
+  get recording() { return this.#recording; }
+
+  setRecording(active:boolean) {
+    if (active === this.#recording) return;
+    this.#recording = active;
+    this.#publishGuests();
+  }
 
   guestBindings(): string[] {
     const names: string[] = [];
     for (const item of this.#items.values()) {
       if (!guestCommand(item)) continue;
       names.push(item.binding);
-      if (item.fixed === "also-shifted") names.push("Shift+" + item.binding);
     }
     return names;
   }
@@ -307,12 +317,12 @@ export class ShortcutRegistry {
   }
 
   guestShortcut(binding: string): boolean {
+    if (this.#recording) return false;
     for (const item of this.#items.values()) {
-      if (!guestCommand(item)) continue;
-      if (binding !== item.binding && !(item.fixed === "also-shifted" && binding === "Shift+" + item.binding)) continue;
+      if (!guestCommand(item) || binding !== item.binding) continue;
       const {code,ctrl,alt,meta,shift} = item.keys;
       const event = new KeyboardEvent("keydown", {code, ctrlKey:ctrl, altKey:alt, metaKey:meta,
-        shiftKey:shift || binding !== item.binding});
+        shiftKey:shift});
       if (item.available && !item.available(event)) return false;
       item.handler(event);
       return true;
@@ -405,6 +415,10 @@ export class ShortcutRegistry {
     this.#overrides = values;
     this.#ready = true;
     for (const item of this.#items.values()) bind(item, this.#effective(item, values), this.#platform);
+    this.#publishGuests();
+  }
+
+  #publishGuests() {
     if (this.#guests?.size) {
       const bindings = this.guestBindings();
       for (const listener of this.#guests) listener(bindings);
@@ -442,6 +456,19 @@ export class ShortcutRegistry {
       channel.onmessage = () => void refresh();
       signal.addEventListener("abort", () => { this.#channel = undefined; channel.close(); }, { once: true });
     }
+    window.addEventListener("message", event => {
+      const data = event.data;
+      if (event.origin !== "null" || !Array.isArray(data) || data[0] !== "rsi.ui.chord" || data.length !== 6) return;
+      const frame = document.activeElement;
+      if (!(frame instanceof HTMLIFrameElement) || frame.contentWindow !== event.source ||
+          !frame.matches('iframe[sandbox][src="/preview-local.html"], iframe[sandbox][src^="/plugin-sandbox.html#"]') ||
+          document.querySelector("dialog[open], :popover-open")) return;
+      const [,code,ctrlKey,altKey,shiftKey,metaKey] = data;
+      if (typeof code !== "string" || code.length > 32 || !physical(code) ||
+          typeof ctrlKey !== "boolean" || typeof altKey !== "boolean" || typeof shiftKey !== "boolean" || typeof metaKey !== "boolean") return;
+      const binding = this.recorded(new KeyboardEvent("keydown",{code,ctrlKey,altKey,shiftKey,metaKey}));
+      if (binding) this.guestShortcut(binding);
+    }, {signal});
     window.addEventListener("pageshow", event => { if (event.persisted) void refresh(); }, { signal });
     const open = () => {
       if (!signal.aborted && !pending && !this.#ready) void refresh(true);

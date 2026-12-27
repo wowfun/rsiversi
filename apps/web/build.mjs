@@ -1,4 +1,4 @@
-import { localPreviewDocument, writeOwnedWorkbenchToDirectory } from "./scripts/build-workbench.mjs";
+import { localPreviewDocument, pluginSandboxDocument, writeOwnedWorkbenchToDirectory } from "./scripts/build-workbench.mjs";
 import { verifyDesktopDocument, verifyWebWireContracts } from "../devtools/wire-descriptors.mjs";
 import { webRequirements } from "../devtools/packages.mjs";
 import { copyFile, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
@@ -27,7 +27,7 @@ if ((await readdir(output)).length) {
 const document = await readFile(join(source, "index.html"), "utf8");
 verifyDesktopDocument(document);
 await writeFile(join(output, "index.html"), document);
-await copyFile(join(source, "plugin-sandbox.html"), join(output, "plugin-sandbox.html"));
+await writeFile(join(output, "plugin-sandbox.html"), await pluginSandboxDocument());
 await writeFile(join(output, "preview-local.html"), await localPreviewDocument());
 await copyFile(join(source, "app.js"), join(output, "app.js"));
 await copyFile(join(source, "launcher.css"), join(output, "launcher.css"));

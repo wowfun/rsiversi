@@ -158,11 +158,11 @@ try {
       assert(commands.includes(locale === 'en' ? 'Search sessions' : '搜索会话'));
       assert.deepEqual(await dialog.locator('[data-shortcut="keyboard-shortcuts"] kbd').allTextContents(), ['Ctrl', '/']);
       if (webRestricted) {
-        for (const id of ['search-history', 'toggle-left', 'toggle-right', 'fork-session', 'open-locally']) {
+        for (const id of ['search-history', 'sidebar.left.toggle', 'sidebar.right.toggle', 'fork-session', 'open-locally']) {
           assert.equal((await dialog.locator(`[data-shortcut="${id}"]`).textContent()).trim(), unassigned, id);
         }
       } else {
-        for (const [id, keys] of [['search-history', ['Ctrl', 'Alt', 'K']], ['toggle-left', ['Ctrl', 'Alt', 'B']], ['toggle-right', ['Ctrl', 'Shift', 'B']], ['fork-session', ['Ctrl', 'Shift', 'F']], ['open-locally', ['Ctrl', 'Shift', 'O']]]) {
+        for (const [id, keys] of [['search-history', ['Ctrl', 'Alt', 'K']], ['sidebar.left.toggle', ['Ctrl', 'Alt', 'B']], ['sidebar.right.toggle', ['Ctrl', 'Shift', 'B']], ['fork-session', ['Ctrl', 'Shift', 'F']], ['open-locally', ['Ctrl', 'Shift', 'O']]]) {
           assert.deepEqual(await dialog.locator(`[data-shortcut="${id}"] kbd`).allTextContents(), keys, id);
         }
       }
@@ -178,7 +178,7 @@ try {
       const visibleCommands = dialog.locator('.rsi-shortcut-label:visible');
 
       await page.setViewportSize({ width: 390, height: 900 });
-      for (const [id, alias] of [['toggle-left', locale === 'en' ? 'workspace sidebar' : '工作区侧栏'], ['toggle-right', locale === 'en' ? 'inspector' : '检查器'], ['open-locally', locale === 'en' ? 'open in app' : '使用应用打开']]) {
+      for (const [id, alias] of [['sidebar.left.toggle', locale === 'en' ? 'workspace sidebar' : '工作区侧栏'], ['sidebar.right.toggle', locale === 'en' ? 'inspector' : '检查器'], ['open-locally', locale === 'en' ? 'open in app' : '使用应用打开']]) {
         const keys = dialog.locator('[data-shortcut="' + id + '"]');
         assert(await keys.evaluate(button => {
           const key = button.getBoundingClientRect();
@@ -301,9 +301,9 @@ try {
       await clear.waitFor({ timeout: 3000 });
       await clear.click();
       await search.filter({ hasText: unassigned }).waitFor();
-      await dialog.locator('[data-shortcut="toggle-left"]').click();
+      await dialog.locator('[data-shortcut="sidebar.left.toggle"]').click();
       await page.keyboard.press(CHORD_B.press);
-      await dialog.locator('[data-reset-shortcut="toggle-left"]').waitFor();
+      await dialog.locator('[data-reset-shortcut="sidebar.left.toggle"]').waitFor();
       await resetAll.click();
       assert(await cancel.evaluate(el => el === document.activeElement), 'Cancel must receive initial focus');
       await page.keyboard.press('Escape');

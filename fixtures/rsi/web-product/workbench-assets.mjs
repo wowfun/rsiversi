@@ -1,11 +1,11 @@
 import { readFile } from 'node:fs/promises';
 import { extname } from 'node:path';
-import { compileOwnedWorkbenchAssets } from '../../../apps/web/scripts/build-workbench.mjs';
+import { compileOwnedWorkbenchAssets, pluginSandboxDocument } from '../../../apps/web/scripts/build-workbench.mjs';
 
 const root = new URL('../../../apps/web/', import.meta.url);
 const [documents, sandbox, logo] = await Promise.all([
   compileOwnedWorkbenchAssets(),
-  readFile(new URL('plugin-sandbox.html', root)),
+  pluginSandboxDocument(),
   readFile(new URL('public/logo.svg', root)),
 ]);
 

@@ -246,29 +246,32 @@ test("Web defers the first shortcut read, lets pageshow supersede it and skips r
   assert.deepEqual(operations,["read","read","read"]);
 });
 
-test("a desktop guest forwards only current application accelerators and drops stale bindings", async t => {
+test("desktop guests forward only allowlisted current UI chords outside recording", async t => {
   shortcutStorage(t,{});
   globalThis.KeyboardEvent = class { constructor(type, props) { Object.assign(this, props); } };
   t.after(() => { delete globalThis.KeyboardEvent; });
   const registry = new ShortcutRegistry({runtime:"desktop",platform:"linux"});
   const hits = [];
   const app = {label:()=>"Test",allowInInput:true,handler:ev=>hits.push([ev.code, ev.shiftKey])};
-  registry.register({...app,id:"address",combo:"Mod+KeyL"});
-  registry.register({...app,id:"larger",combo:"Mod+Equal",fixed:"also-shifted"});
-  registry.register({...app,id:"send",combo:"Mod+Enter",group:"input"});
-  registry.register({...app,id:"outside",combo:"Mod+KeyK",allowInInput:false});
+  registry.register({...app,id:"find.open",combo:"Mod+KeyL"});
+  registry.register({...app,id:"sidebar.left.toggle",combo:"Mod+Shift+BracketLeft"});
+  registry.register({...app,id:"tool-approve",combo:"Mod+Enter"});
+  registry.register({...app,id:"file-save",combo:"Mod+KeyS"});
+  registry.register({...app,id:"save-settings",combo:"Mod+Comma"});
   const published = [];
-  const unsubscribe = registry.watchGuestBindings(keys=>published.push(keys));
-  assert.deepEqual(registry.guestBindings(),["Mod+KeyL","Mod+Equal","Shift+Mod+Equal"]);
-  assert.equal(registry.guestShortcut("Mod+Enter"),false);
-  assert.equal(registry.guestShortcut("Mod+KeyK"),false);
-  assert.equal(registry.guestShortcut("Shift+Mod+Equal"),true);
-  assert.equal(await registry.change("address","Mod+KeyL","Mod+KeyT"),"saved");
-  assert.deepEqual(published,[["Mod+KeyT","Mod+Equal","Shift+Mod+Equal"]]);
+  const unsubscribe = registry.watchGuestBindings(keys=>published.push([keys,registry.recording]));
+  assert.deepEqual(registry.guestBindings(),["Mod+KeyL","Mod+Shift+BracketLeft"]);
+  for (const combo of ["Mod+Enter","Mod+KeyS","Mod+Comma"]) assert.equal(registry.guestShortcut(combo),false);
+  assert.equal(registry.guestShortcut("Mod+Shift+BracketLeft"),true);
+  assert.equal(await registry.change("find.open","Mod+KeyL","Mod+KeyT"),"saved");
   assert.equal(registry.guestShortcut("Mod+KeyL"),false);
+  registry.setRecording(true);
+  assert.equal(registry.guestShortcut("Mod+KeyT"),false);
+  registry.setRecording(false);
   assert.equal(registry.guestShortcut("Mod+KeyT"),true);
-  assert.deepEqual(hits,[["Equal",true],["KeyT",false]]);
+  assert.deepEqual(hits,[["BracketLeft",true],["KeyT",false]]);
+  assert.deepEqual(published,[false,true,false].map(recording => [["Mod+KeyT","Mod+Shift+BracketLeft"],recording]));
   unsubscribe();
-  assert.equal(await registry.change("address","Mod+KeyT",""),"saved");
-  assert.equal(published.length,1);
+  assert.equal(await registry.change("find.open","Mod+KeyT",""),"saved");
+  assert.equal(published.length,3);
 });
