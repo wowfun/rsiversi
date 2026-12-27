@@ -2453,8 +2453,11 @@ While Settings is open, the background workbench cannot take focus. Opening
 Keyboard shortcuts from Settings gives the foreground dialog focus and
 closing it restores the active Settings control. Tab and Shift+Tab wrap
 between visible controls, including a collapsed disclosure's summary.
-Remote connection shows address reachability above the address, QR and
-Pairing requests cards. Copy address writes only the selected Web origin.
+Remote connection shows address reachability above Access address and
+Pairing requests. Copy address and Create QR code share an action row beside
+the selected origin, wrapping below it together on compact screens. Copy
+address writes only the selected Web origin. A loopback address can invite
+another browser on this host, so keep both actions alongside its warning.
 A single click creates a locally rendered QR invitation. Copy invitation
 uses the same fragment link. Opening it prefills a six-digit invitation
 code on the sign-in page. A browser without an invitation uses Request to
@@ -2464,10 +2467,12 @@ that it matches before approving the corresponding row. Pairing requests
 and the owner's QR invitation remain independent. The requesting browser
 supplies the automatic family and platform label. No sign-in credential
 appears in either link.
-The device management list identifies the current local device (with its
+The named device management list identifies the current local device (with its
 platform/browser label, live status badge, and current-device badge) separately
 from paired browser registrations. Only paired registrations offer revocation.
-No durable last-sign-in history is stored for the local owner row.
+The local owner row needs no space for sign-in history. No history is stored.
+When another client removes the focused device, return keyboard focus to
+the section heading.
 The owner compares the number on the requesting browser before approving.
 Both screens identify pending, cancelled, exhausted and expired invitations.
 The owner can review and revoke registered devices. Show Refresh only

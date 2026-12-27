@@ -110,13 +110,21 @@ async function exercise(locale, width, height, colorScheme) {
       }));
     assert(targets.length >= 5 && targets.every(({width, height, clipped, selected, left, right}) =>
       width >= 108 && height >= 44 && !clipped && (!selected || (left >= -1 && right <= 391))), JSON.stringify(targets));
+    const originBox = await panel.locator('code').boundingBox();
+    const copyBox = await panel.getByRole('button', {name:/^(Copy address|复制地址)$/}).boundingBox();
+    const inviteBox = await field.boundingBox();
+    assert(originBox && copyBox && inviteBox && copyBox.y >= originBox.y + originBox.height &&
+      copyBox.y === inviteBox.y && copyBox.x + copyBox.width <= inviteBox.x &&
+      [copyBox, inviteBox].every(rect => rect.width >= 44 && rect.height >= 44 && rect.x + rect.width <= 390),
+    JSON.stringify({originBox, copyBox, inviteBox}));
     await owner.setViewportSize({width, height});
     const loopback = panel.getByRole('note');
     assert(await loopback.isVisible());
     assert((await loopback.textContent()).match(/cannot be used to sign in from another device|无法用于跨设备登录/i));
     assert.equal(await panel.getByRole('combobox').count(), 0);
     assert(await panel.locator('code').textContent() === service.origin);
-    const local = panel.getByRole('listitem').filter({hasText:/This device|当前设备/});
+    const devices = panel.getByRole('list', {name:/^(Device management|设备管理)$/});
+    const local = devices.getByRole('listitem').filter({hasText:/This device|当前设备/});
     assert(await local.isVisible());
     assert.equal(await panel.getByRole('button', {name:/^(Refresh|刷新)$/}).count(), 0);
     assert.equal(await local.getByRole('button').count(), 0);
@@ -229,8 +237,11 @@ async function exercise(locale, width, height, colorScheme) {
     await autoLabel.locator('[data-connected="true"]').waitFor();
     assert.match(await autoLabel.innerText(), browser.browserType().name() === 'firefox' ? /^Firefox/ : /^Chrome/);
     await autoLabel.getByRole('button').click();
-    await autoLabel.getByRole('button',{name:/^(Revoke access|确认撤销)$/}).click();
+    assert(await autoLabel.evaluate(row => row.contains(document.activeElement)));
+    const revoked = await rsiApi(owner, protocols.device, 'browser-pairing', 'revoke', 1, 'mutation', {id:directId});
+    assert.equal(revoked.status, 200);
     await autoLabel.waitFor({state:'detached'});
+    assert(await panel.locator('h3').evaluate(title => document.activeElement === title));
     await direct.close();
     const applicants = [first, second];
     const claims = [0,0];
@@ -358,7 +369,7 @@ async function exercise(locale, width, height, colorScheme) {
     results.push({locale, width, height, colorScheme, subscribed, closed, statusReads, overlappingTabs:true, revokeFocusRetained:true, rejectedRequests:invalid,
       attempts:5, cancellation:true, qrDecoded:true, originOnlyCopies:2, invitationCopies:2, clipboardFallback:true,
       copyAfterClose:true, noLinkWhilePending:true, explicitClaims:claims.length, approvals:2, directPairing:true, directAndQrIndependent:true,
-      pendingFocusRetained:true, guestManagement:denied.status, nativeDenials, guestImport:attempted.status, reloaded:true, revoked:true});
+      pendingFocusRetained:true, externalRevokeFocusRestored:true, guestManagement:denied.status, nativeDenials, guestImport:attempted.status, reloaded:true, revoked:true});
   } finally {
     await Promise.all(contexts.map(context => context.close()));
     await service.close();

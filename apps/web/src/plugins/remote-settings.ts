@@ -237,13 +237,7 @@ function mountRemoteSettings(host: HTMLElement, mux: MuxClient, bridge: DesktopB
   origins.setAttribute("aria-label", t("remote.address"));
   const addressRow = element("div", "", "rsi-remote-address");
   addressRow.append(endpointWrap, origins);
-  const heading = element("div", "", "rsi-remote-row");
-  const invite = button("remote.invite", () => {
-    if (selected) void request("invite", { listener: selected.id });
-  });
-  invite.dataset.action = "create-qr";
-  heading.append(element("h4", t("remote.address")), invite);
-  address.append(heading, addressRow);
+  address.append(element("h4", t("remote.address")), addressRow);
   const outcome = element("p");
   outcome.setAttribute("role", "status");
   if (bridge.isDesktop || doc.defaultView?.navigator.clipboard) {
@@ -262,6 +256,11 @@ function mountRemoteSettings(host: HTMLElement, mux: MuxClient, bridge: DesktopB
     addressRow.append(copy);
     address.append(outcome);
   }
+  const invite = button("remote.invite", () => {
+    if (selected) void request("invite", { listener: selected.id });
+  });
+  invite.dataset.action = "create-qr";
+  addressRow.append(invite);
   const pairing = element("section", "", "rsi-remote-card");
   const pairDesc = element("p", t("remote.pairDescription"), "rsi-remote-pair-desc");
   const applicants = element("div", "", "rsi-remote-requests");
@@ -273,6 +272,7 @@ function mountRemoteSettings(host: HTMLElement, mux: MuxClient, bridge: DesktopB
   const offer = element("div");
   const countdown = element("span");
   const devices = element("ul");
+  devices.setAttribute("aria-label", t("remote.devices"));
   const local = element("li");
   const owner = element("div", "", "rsi-remote-owner");
   const ownerName = element("span", localDeviceName(doc, bridge.isDesktop), "rsi-remote-device-name");
@@ -344,7 +344,7 @@ function mountRemoteSettings(host: HTMLElement, mux: MuxClient, bridge: DesktopB
     const keep = new Set(records.map(record => record.id));
     for (const [id, row] of rows) {
       if (keep.has(id)) continue;
-      if (row.item.contains(doc.activeElement)) refresh.focus();
+      if (row.item.contains(doc.activeElement)) title.focus();
       row.item.remove();
       rows.delete(id);
     }
