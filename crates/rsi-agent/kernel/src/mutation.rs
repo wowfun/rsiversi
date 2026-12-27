@@ -71,6 +71,8 @@ struct ClaimMutationState {
     retiring: bool,
     terminal_drainer: bool,
     waiting: bool,
+    // Only a coordinator can contain multiple waits inside one root call.
+    program_wait: Option<Box<(EffectId, BTreeSet<MessageId>)>>,
     active: usize,
 }
 
@@ -88,6 +90,27 @@ impl ClaimMutationGate {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(super) fn new_program_input(
+        &self,
+        root: &EffectId,
+        pending: Vec<rsi_agent_store_protocol::StoreSelectedMessage>,
+    ) -> Option<rsi_agent_session_protocol::AgentMessageSourceKind> {
+        let mut state = self.lock();
+        let previous = state.program_wait.as_deref().filter(|(id, _)| id == root);
+        let source = pending
+            .iter()
+            .find(|message| previous.is_none_or(|(_, ids)| !ids.contains(&message.message_id)))?
+            .source_kind;
+        state.program_wait = Some(Box::new((
+            root.clone(),
+            pending
+                .into_iter()
+                .map(|message| message.message_id)
+                .collect(),
+        )));
+        Some(source)
     }
 
     pub(super) fn is_ending(&self) -> bool {
@@ -307,45 +330,6 @@ impl Drop for AgentMutationLease {
 }
 
 impl AgentKernel {
-    pub(crate) async fn drain_cancelled_session_mutations(&self, id: &SessionId) {
-        let gates = {
-            let state = lock_state(&self.inner);
-            state
-                .sessions
-                .get(id)
-                .into_iter()
-                .flat_map(|session| session.turns.values())
-                .filter(|turn| turn.cancellation.is_cancelled())
-                .filter_map(|turn| turn.claim.as_ref().map(|owner| owner.mutations.clone()))
-                .collect::<Vec<_>>()
-        };
-        for gate in gates {
-            loop {
-                let changed = gate.drained.notified();
-                tokio::pin!(changed);
-                changed.as_mut().enable();
-                if gate.lock().active == 0 {
-                    break;
-                }
-                changed.await;
-            }
-        }
-    }
-
-    pub(crate) fn cancelled_session_has_sources(&self, id: &SessionId) -> bool {
-        let state = lock_state(&self.inner);
-        state.sessions.get(id).is_some_and(|session| {
-            session.turns.values().any(|turn| {
-                turn.terminal.is_none()
-                    && (!turn.cancellation.is_cancelled()
-                        || turn
-                            .claim
-                            .as_ref()
-                            .is_some_and(|owner| owner.mutations.lock().active != 0))
-            })
-        })
-    }
-
     pub(super) fn admit_wait_mutation(
         &self,
         caller: &AgentCallerAuthority,

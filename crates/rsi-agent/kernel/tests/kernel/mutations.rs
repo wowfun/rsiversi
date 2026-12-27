@@ -108,7 +108,6 @@ async fn source_release_and_same_id_registration_wait_for_cancelled_commit_waite
                         target_session_id: child,
                         message_id: MessageId::new("retained-message").unwrap(),
                         message: "keep this admitted mutation".into(),
-                        start_new_turn: false,
                     })
                     .await
             }
@@ -174,7 +173,6 @@ async fn cancelled_mutation_reports_cancellation_without_publishing() {
             target_session_id: child.clone(),
             message_id: MessageId::new("cancelled-mutation").unwrap(),
             message: "must not publish".into(),
-            start_new_turn: false,
         })
         .await;
     assert!(matches!(result, Err(TurnError::Cancelled)), "{result:?}");
@@ -343,7 +341,6 @@ async fn rejected_direct_terminal_keeps_agent_mutations_available() {
             target_session_id: child,
             message_id: MessageId::new("after-rejected-terminal").unwrap(),
             message: "the original claim remains live".into(),
-            start_new_turn: false,
         })
         .await
         .expect("rejected terminal permanently closed the source mutation gate");
@@ -371,7 +368,6 @@ async fn admitted_terminal_failure_keeps_mutations_closed_but_allows_settlement_
             target_session_id: child,
             message_id: MessageId::new("after-admitted-terminal").unwrap(),
             message: "must remain fenced".into(),
-            start_new_turn: false,
         })
         .await;
     assert!(matches!(result, Err(TurnError::StaleClaim)));
@@ -402,7 +398,6 @@ async fn cancelled_terminal_drain_reopens_only_after_the_last_mutation_finishes(
                     target_session_id: child,
                     message_id: MessageId::new("draining-message").unwrap(),
                     message: "retained".into(),
-                    start_new_turn: false,
                 })
                 .await
         }
@@ -420,7 +415,6 @@ async fn cancelled_terminal_drain_reopens_only_after_the_last_mutation_finishes(
             target_session_id: child,
             message_id: MessageId::new("after-abandoned-terminal").unwrap(),
             message: "still live".into(),
-            start_new_turn: false,
         })
         .await
         .expect("abandoned terminal drain did not restore its live claim");
@@ -507,7 +501,6 @@ async fn terminal_drains_admitted_source_mutation_after_store_commit() {
                     target_session_id: child,
                     message_id: MessageId::new("terminal-fenced-message").unwrap(),
                     message: "finish receipt first".into(),
-                    start_new_turn: false,
                 })
                 .await
         }
@@ -550,7 +543,6 @@ async fn cancelled_source_preparation_cannot_commit_later() {
                     target_session_id: child,
                     message_id: MessageId::new("cancelled-before-admission").unwrap(),
                     message: "must not appear".into(),
-                    start_new_turn: false,
                 })
                 .await
         }
@@ -587,7 +579,6 @@ async fn shutdown_timeout_does_not_abort_an_admitted_target_commit() {
                     target_session_id: child,
                     message_id: MessageId::new("shutdown-retained-message").unwrap(),
                     message: "commit through shutdown".into(),
-                    start_new_turn: false,
                 })
                 .await
         }
@@ -828,7 +819,6 @@ async fn retirement_and_abandoned_terminal_drain_never_reopen_the_old_claim() {
                         target_session_id: child,
                         message_id: MessageId::new("retained-during-retirement").unwrap(),
                         message: "owned commit".into(),
-                        start_new_turn: false,
                     })
                     .await
             }
@@ -858,7 +848,6 @@ async fn retirement_and_abandoned_terminal_drain_never_reopen_the_old_claim() {
                     target_session_id: child,
                     message_id: MessageId::new("stale-after-retirement").unwrap(),
                     message: "must not publish".into(),
-                    start_new_turn: false,
                 })
                 .await,
             Err(TurnError::StaleClaim)

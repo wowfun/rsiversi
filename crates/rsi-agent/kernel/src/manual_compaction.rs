@@ -201,7 +201,7 @@ impl IdleCompaction for Idle {
                     &mut fold,
                     &origin.parent_session_id,
                     origin.resolved_after_seq,
-                    origin.resolved_terminal_seq,
+                    origin.resolved_fact_seq,
                     true,
                 )
                 .await?;

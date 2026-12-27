@@ -348,24 +348,13 @@ async fn revoked_running_claim_rejects_new_agent_work_but_settles_started_tool()
         message: "work".into(),
         fork_turns: ForkTurnSelection::None,
     };
-    assert!(
-        kernel
-            .list_agents(
-                &caller,
-                rsi_agent_turn_protocol::AgentListScope::Descendants
-            )
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    let roster = kernel.list_agents(&caller).await.unwrap();
+    assert_eq!(roster.len(), 1);
+    assert_eq!(&roster[0].session_id, caller.session_id());
+    assert_eq!(roster[0].parent_session_id, None);
     gate.revoked.store(true, Ordering::SeqCst);
     assert!(matches!(
-        kernel
-            .list_agents(
-                &caller,
-                rsi_agent_turn_protocol::AgentListScope::Descendants
-            )
-            .await,
+        kernel.list_agents(&caller).await,
         Err(TurnError::ExecutionUnavailable)
     ));
     assert!(matches!(

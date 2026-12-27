@@ -1733,8 +1733,7 @@ async fn first_submission_retries_compare_actual_baselines_on_resident_and_cold_
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // One durable fork scenario retains the exact parent terminal and later idle mutation.
-async fn fork_domain_baseline_uses_terminal_state_and_none_uses_target_defaults() {
+async fn subagents_reset_mutable_domains_with_and_without_inherited_history() {
     let store = Arc::new(MemoryStore::new());
     let (composition, handle) = domain_composition();
     let parent = SessionId::new("domain-parent").unwrap();
@@ -1766,54 +1765,11 @@ async fn fork_domain_baseline_uses_terminal_state_and_none_uses_target_defaults(
     drop(lease);
     kernel.shutdown(worker).await.unwrap();
 
-    // An idle command changes the current state after the inherited terminal horizon.
     let page = store.read_domain_states(&parent, None, None).await.unwrap();
-    let update = rsi_agent_session_protocol::DomainStateUpdate::new(
-        page.states[0].head.revision,
-        rsi_agent_session_protocol::DomainSnapshot::new(
-            page.states[0].snapshot.identity().clone(),
-            rsi_agent_session_protocol::DomainStateValue::new(false.into()).unwrap(),
-        ),
-    )
-    .unwrap();
-    let commit = rsi_agent_session_protocol::DomainStateCommit::new(
-        Some(rsi_agent_session_protocol::DomainRequestId::new("idle-toggle").unwrap()),
-        rsi_agent_session_protocol::DomainMutationSource::Command {
-            invocation: rsi_agent_session_protocol::SessionCommandInvocation {
-                command: rsi_agent_session_protocol::ContributionId::new("fixture.toggle").unwrap(),
-                request_id: rsi_agent_session_protocol::DomainRequestId::new("idle-toggle")
-                    .unwrap(),
-                expected_revision: rsi_agent_session_protocol::CommandRevision::Durable {
-                    control_seq: page.durable_control_seq,
-                },
-                arguments: rsi_agent_session_protocol::CommandArguments::new(false.into()).unwrap(),
-            },
-        },
-        vec![update],
-    )
-    .unwrap();
-    store
-        .commit_agent(rsi_agent_store_protocol::AtomicAgentCommit {
-            sessions: vec![rsi_agent_store_protocol::AtomicSessionAppend {
-                session_id: parent.clone(),
-                expected_fact_seq: page.durable_fact_seq,
-                expected_control_seq: page.durable_control_seq,
-                header: None,
-                facts: vec![],
-                controls: vec![
-                    rsi_agent_session_protocol::AgentControlRecord::new(
-                        page.durable_control_seq + 1,
-                        42,
-                        AgentControlRecordBody::DomainStateCommitted { commit },
-                    )
-                    .unwrap(),
-                ],
-            }],
-            required_active_activations: vec![],
-            quiescent_descendants_of: None,
-        })
-        .await
-        .unwrap();
+    assert_eq!(
+        page.states[0].snapshot.state().value(),
+        &serde_json::Value::Bool(true)
+    );
     let reopened =
         AgentKernel::recover_with_clock(store.clone(), composition, Arc::new(FixedClock))
             .await
@@ -1833,9 +1789,9 @@ async fn fork_domain_baseline_uses_terminal_state_and_none_uses_target_defaults(
         .await
         .unwrap()
         .unwrap();
-    for (name, selection, expected) in [
-        ("all", ForkTurnSelection::All, true),
-        ("none", ForkTurnSelection::None, false),
+    for (name, selection) in [
+        ("all", ForkTurnSelection::All),
+        ("none", ForkTurnSelection::None),
     ] {
         let child = SessionId::new(format!("domain-child-{name}")).unwrap();
         let caller = control_tool_caller(&reopened, &invoking).await;
@@ -1863,8 +1819,8 @@ async fn fork_domain_baseline_uses_terminal_state_and_none_uses_target_defaults(
         assert_eq!(inherited.states[0].head.revision, DomainRevision::new(1));
         assert_eq!(
             inherited.states[0].snapshot.state().value(),
-            &serde_json::Value::Bool(expected),
-            "{name} selected the wrong domain horizon"
+            &serde_json::Value::Bool(false),
+            "{name} inherited a mutable parent domain"
         );
     }
     let child_claim = reopened
@@ -1873,14 +1829,13 @@ async fn fork_domain_baseline_uses_terminal_state_and_none_uses_target_defaults(
         .unwrap()
         .unwrap();
     assert_eq!(child_claim.session_id().as_str(), "domain-child-all");
-    for (name, selection, expected) in [
-        ("nested-all", ForkTurnSelection::All, true),
+    for (name, selection) in [
+        ("nested-all", ForkTurnSelection::All),
         (
             "nested-last",
             ForkTurnSelection::Last(std::num::NonZeroU64::MIN),
-            true,
         ),
-        ("nested-none", ForkTurnSelection::None, false),
+        ("nested-none", ForkTurnSelection::None),
     ] {
         let child = SessionId::new(name).unwrap();
         reopened
@@ -1902,7 +1857,7 @@ async fn fork_domain_baseline_uses_terminal_state_and_none_uses_target_defaults(
         let inherited = store.read_domain_states(&child, None, None).await.unwrap();
         assert_eq!(
             inherited.states[0].snapshot.state().value(),
-            &serde_json::Value::Bool(expected)
+            &serde_json::Value::Bool(false)
         );
     }
     reopened

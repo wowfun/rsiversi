@@ -93,7 +93,7 @@ impl ForkHistoryReader for Reader {
             .history_origin()
             .expect("captured source has an origin");
         if after_parent_seq < origin.resolved_after_seq
-            || after_parent_seq > origin.resolved_terminal_seq
+            || after_parent_seq > origin.resolved_fact_seq
         {
             return Err(TurnError::Invalid(
                 "fork parent cursor is outside the immutable inherited interval".into(),
@@ -114,7 +114,7 @@ impl ForkHistoryReader for Reader {
                 .await
                 .map_err(turn_store_error)?;
         }
-        let facts = if after_parent_seq == origin.resolved_terminal_seq {
+        let facts = if after_parent_seq == origin.resolved_fact_seq {
             Vec::new()
         } else {
             let (page, _) = read_facts_bounded(
@@ -127,7 +127,7 @@ impl ForkHistoryReader for Reader {
             .map_err(turn_store_error)?;
             page.facts
                 .into_iter()
-                .take_while(|fact| fact.seq() <= origin.resolved_terminal_seq)
+                .take_while(|fact| fact.seq() <= origin.resolved_fact_seq)
                 .map(Arc::new)
                 .collect::<Vec<_>>()
         };
@@ -135,9 +135,7 @@ impl ForkHistoryReader for Reader {
             return Ok(None);
         }
         let through_parent_seq = facts.last().map_or(after_parent_seq, |fact| fact.seq());
-        if through_parent_seq == after_parent_seq
-            && after_parent_seq != origin.resolved_terminal_seq
-        {
+        if through_parent_seq == after_parent_seq && after_parent_seq != origin.resolved_fact_seq {
             return Err(TurnError::Invariant(
                 "fork parent Fact page made no progress".into(),
             ));

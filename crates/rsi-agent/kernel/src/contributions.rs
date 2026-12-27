@@ -269,7 +269,7 @@ impl AgentKernel {
             Some(ToolOrigin::Program {
                 parent_effect_id, ..
             }) => {
-                if turn.effects.len() != 1
+                if !turn_state::only_parallel_program_tools(turn, parent_effect_id)
                     || !matches!(
                         turn.effects.get(parent_effect_id),
                         Some(ActiveEffect::Tool {
@@ -281,7 +281,7 @@ impl AgentKernel {
                     )
                 {
                     return Err(TurnError::Invalid(
-                        "program policy snapshot requires its sole started coordinator".into(),
+                        "program policy snapshot requires its started coordinator and compatible siblings".into(),
                     ));
                 }
             }

@@ -26,19 +26,19 @@ use rsi_agent_store_protocol::{
     AgentActivationGuard, AppendBatch, AppendCommit, AtomicAgentCommit, AtomicAgentCommitResult,
     AtomicSessionAppend, MAXIMUM_SESSIONS_PER_READ, MAXIMUM_STORE_BATCH_BYTES,
     MAXIMUM_STORE_BATCH_FACTS, MailboxSelection, SessionStore, SessionStoreContract,
-    StoreActivationPhase, StoreAgentChild, StoreAgentMessage, StoreAgentMessageState,
-    StoreAgentSubtreeSnapshot, StoreError, StoredContextCheckpoint, WriteContextCheckpoint,
+    StoreActivationPhase, StoreAgentChild, StoreAgentMessage, StoreAgentMessageState, StoreError,
+    StoredContextCheckpoint, WriteContextCheckpoint,
 };
 use rsi_agent_turn_protocol::{
-    AgentCallerAuthority, AgentListScope, AgentNode, AgentNodeState, AgentWaitResult, CancelResult,
-    CancelTarget, ClaimFactPage, ClaimMessage, ContextCheckpoint, ExecutorLease, ForkFactPage,
-    MessageReceipt, MessageState, ObservationCursor, PreparedResumeSession, PublishAttempt,
-    Result as TurnResult, ResumeAdmissionIssuer, SendAgentMessage, SessionObservation,
-    SessionObservationStream, SpawnAgentRequest, SpawnedAgent, SubmitImage, SubmitMessage,
-    SubmitSession, SubmitTurn, SubmittedTurn, TurnClaim, TurnClaimIssuer, TurnError, TurnExecution,
-    TurnExecutionContract, TurnFinalization, TurnFinalizationContext, TurnFinalizationContract,
-    TurnFinalizationError, TurnFinalizationReport, TurnFinalizer, TurnFinalizerLease,
-    TurnObservation, TurnService, TurnServiceContract, TurnUpdate,
+    AgentCallerAuthority, AgentNode, AgentNodeState, AgentWaitResult, CancelResult, CancelTarget,
+    ClaimFactPage, ClaimMessage, ContextCheckpoint, ExecutorLease, ForkFactPage, MessageReceipt,
+    MessageState, ObservationCursor, PreparedResumeSession, PublishAttempt, Result as TurnResult,
+    ResumeAdmissionIssuer, SendAgentMessage, SessionObservation, SessionObservationStream,
+    SpawnAgentRequest, SpawnedAgent, SubmitImage, SubmitMessage, SubmitSession, SubmitTurn,
+    SubmittedTurn, TurnClaim, TurnClaimIssuer, TurnError, TurnExecution, TurnExecutionContract,
+    TurnFinalization, TurnFinalizationContext, TurnFinalizationContract, TurnFinalizationError,
+    TurnFinalizationReport, TurnFinalizer, TurnFinalizerLease, TurnObservation, TurnService,
+    TurnServiceContract, TurnUpdate,
 };
 use rsi_agent_turn_protocol::{
     DEFAULT_MAXIMUM_RETAINED_OBSERVATION_BYTES, ObservationRetention, ObservedFact,
@@ -280,9 +280,6 @@ struct KernelInner {
     continuation_issuer: rsi_agent_turn_protocol::ContinuationIssuer,
     continuations:
         Mutex<BTreeMap<(SessionId, String), rsi_agent_turn_protocol::WeakContinuationLease>>,
-    program_generation: String,
-    program_bytes: rsi_api_protocol::ByteBudget,
-    programs: Mutex<BTreeMap<SessionId, Weak<program::LiveRun>>>,
     projection_admission: Arc<Semaphore>,
     projection_flights: Arc<Mutex<Vec<projection::Flight>>>,
     ready_activation: Mutex<ready::ReadySchedulerState>,
@@ -655,6 +652,8 @@ impl SessionLoad {
 }
 
 struct SessionRuntime {
+    program_scope: std::sync::OnceLock<Arc<rsi_agent_turn_protocol::ProgramScope>>,
+    workspace_environment: Option<rsi_agent_session_protocol::WorkspaceId>,
     working_directory: Option<Arc<rsi_agent_session_protocol::ExecutionCoordinates>>,
     header: Arc<SessionHeader>,
     composition: AgentCompositionPin,
@@ -917,7 +916,9 @@ impl SessionRuntime {
         });
         Self {
             header: header.into(),
+            program_scope: std::sync::OnceLock::new(),
             working_directory: None,
+            workspace_environment: None,
             composition,
             generation_rejection: None,
             generation_rebuilding: false,
@@ -1047,7 +1048,6 @@ mod lifecycle;
 mod maintenance;
 mod manual_compaction;
 mod notifications;
-mod program;
 mod projection;
 mod reconciliation;
 mod resource;

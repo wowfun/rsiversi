@@ -1,5 +1,4 @@
 use super::*;
-use std::fmt::Write;
 
 impl AgentKernel {
     pub(super) async fn reconcile_waiting_activations(&self) -> Result<()> {
@@ -24,43 +23,6 @@ impl AgentKernel {
             after = Some(next.ok_or_else(|| {
                 KernelError::Invariant("waiting-activation enumeration made no progress".into())
             })?);
-        }
-    }
-
-    pub(super) async fn cancel_open_descendant_turns(
-        &self,
-        session_id: &SessionId,
-    ) -> TurnResult<()> {
-        let mut cursor = 0;
-        let mut horizon = None;
-        let mut failure = None;
-        loop {
-            let page = self
-                .inner
-                .store
-                .list_open_turns(session_id, cursor, MAXIMUM_FACTS_PER_READ)
-                .await
-                .map_err(turn_store_error)?;
-            page.validate().map_err(turn_store_error)?;
-            let horizon = *horizon.get_or_insert(page.durable_seq);
-            for turn in page
-                .turns
-                .iter()
-                .take_while(|turn| turn.accepted_seq <= horizon)
-            {
-                cursor = turn.accepted_seq;
-                if let Err(error) = self.cancel(session_id, &turn.turn_id, None).await {
-                    failure.get_or_insert(error);
-                }
-            }
-            if !page.has_more
-                || page
-                    .turns
-                    .last()
-                    .is_some_and(|turn| turn.accepted_seq >= horizon)
-            {
-                return failure.map_or(Ok(()), Err);
-            }
         }
     }
 
@@ -96,10 +58,19 @@ impl AgentKernel {
             let cancellations = snapshot
                 .descendants
                 .iter()
-                .filter(|child| snapshot.activation_owns(child))
+                .filter(|child| {
+                    snapshot.activation_owns(child)
+                        && (child.status.has_open_turn
+                            || child.status.has_active_activation
+                            || child.status.has_waking_message)
+                })
                 .map(|child| async move {
                     let id = &child.status.session_id;
-                    (id, self.cancel_open_descendant_turns(id).await)
+                    (
+                        id,
+                        self.cancel_inbox(id, inbox::InboxCancel::Stop { keep_inbox: true }, None)
+                            .await,
+                    )
                 });
             let deadline = Instant::now() + DURABILITY_WAIT_TIMEOUT;
             let results =
@@ -342,23 +313,9 @@ impl AgentKernel {
         };
         let origin = header.fork_origin().expect("child Header owns its lineage");
         let child_session_id = header.session_id();
-        match self
-            .program_completion_append(header, activation_id, outcome, result.as_ref())
-            .await?
-        {
-            program::CompletionRoute::Append(append) => return Ok(Some(*append)),
-            program::CompletionRoute::Interrupted => return Ok(None),
-            program::CompletionRoute::NotOwned => {}
-        }
         let mut completion_text = completion_message(outcome);
-        if let Some(result) = &result {
-            write!(
-                completion_text,
-                " Read the structured result with read_agent_result: {}",
-                serde_json::to_string(&result.locator()).expect("result locator encoding")
-            )
-            .expect("String write");
-        } else if matches!(outcome, TurnOutcome::Completed)
+        if result.is_none()
+            && matches!(outcome, TurnOutcome::Completed)
             && let Some(reply) = reply
         {
             completion_text.push_str("\n\nChild public reply:\n");

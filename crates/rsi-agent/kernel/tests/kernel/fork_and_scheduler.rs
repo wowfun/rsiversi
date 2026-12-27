@@ -638,9 +638,25 @@ async fn fork_reader_authenticates_once_and_reuses_its_immutable_boundary() {
             .header()
             .history_origin()
             .unwrap()
-            .resolved_terminal_seq
+            .resolved_fact_seq
     );
-    assert_eq!(second.facts.len(), 88);
+    let rsi_agent_session_protocol::ForkPoint::BeforeStep {
+        model_intent_seq, ..
+    } = child_claim.header().history_origin().unwrap().point
+    else {
+        panic!("started child Tool requires a Step cut")
+    };
+    assert_eq!(second.through_parent_seq + 1, model_intent_seq);
+    assert_eq!(
+        second.facts.len(),
+        usize::try_from(model_intent_seq - 1).unwrap() - MAXIMUM_FACTS_PER_READ
+    );
+    assert!(
+        !second
+            .facts
+            .iter()
+            .any(|fact| matches!(fact.body(), SessionFactBody::ModelIntent { .. }))
+    );
     assert_eq!(
         store.fork_boundary_resolution_count(),
         2,
@@ -1000,7 +1016,6 @@ async fn cancelled_or_max_tokens_parent_cascades_without_erasing_child_inbox() {
                 target_session_id: child_id.clone(),
                 message_id: held_message.clone(),
                 message: "retain this accepted follow-up".into(),
-                start_new_turn: false,
             })
             .await
             .unwrap();
@@ -1079,6 +1094,13 @@ async fn cancelled_or_max_tokens_parent_cascades_without_erasing_child_inbox() {
         .await
         .expect("the drained descendant must release its waiting ancestors");
         assert!(store.active_activation(&child_id).await.unwrap().is_none());
+        assert!(
+            store
+                .read_agent_mailbox_summary(&child_id)
+                .await
+                .unwrap()
+                .inbox_paused
+        );
         assert!(matches!(
             kernel
                 .message_status(&child_id, &held_message)

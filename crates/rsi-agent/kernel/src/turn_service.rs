@@ -281,20 +281,65 @@ impl TurnService for AgentKernel {
         })
         .await
     }
-    async fn record_workspace_changes(&self, id: &SessionId, turn: &TurnId) -> TurnResult<()> {
-        let admission = self.inner.submission_admission.acquire(id).await?;
-        let cut = self
+    async fn record_workspace_changes(
+        &self,
+        id: &SessionId,
+        turn: &TurnId,
+        request: rsi_agent_session_protocol::DomainRequestId,
+        summary: rsi_agent_session_protocol::DomainStateValue,
+        bundle: Arc<[u8]>,
+    ) -> TurnResult<()> {
+        use rsi_agent_session_protocol::{
+            DomainMutationSource, DomainStateCommit, DomainStateUpdate, MAXIMUM_REVIEW_BYTES,
+            WORKSPACE_REVIEW_DOMAIN, WorkspaceReviewRef,
+        };
+        let invalid =
+            |error: rsi_agent_session_protocol::SessionError| TurnError::Invalid(error.to_string());
+        if !(1..=MAXIMUM_REVIEW_BYTES).contains(&bundle.len()) {
+            return Err(TurnError::Capacity);
+        }
+        let object = self
             .inner
             .store
-            .read_watermarks(id)
+            .put_cas(bundle)
             .await
             .map_err(turn_store_error)?;
-        self.append_session_control(
-            admission,
-            cut,
-            AgentControlRecordBody::WorkspaceChangesRecorded {
+        let pointer = WorkspaceReviewRef {
+            summary,
+            sha256: object.sha256.clone(),
+            byte_len: object.byte_len,
+        }
+        .snapshot()
+        .map_err(invalid)?;
+        let admission = self.inner.submission_admission.acquire(id).await?;
+        let page = observation::read_domain_state_page_bounded(
+            &self.inner,
+            id,
+            None,
+            Some(WORKSPACE_REVIEW_DOMAIN),
+        )
+        .await
+        .map_err(turn_store_error)?;
+        let current = page.states.first().ok_or(TurnError::ExecutionUnavailable)?;
+        let update = DomainStateUpdate::new(current.head.revision, pointer).map_err(invalid)?;
+        let commit = DomainStateCommit::new(
+            Some(request),
+            DomainMutationSource::WorkspaceChangesRecorded {
                 turn_id: turn.clone(),
             },
+            vec![update],
+        )
+        .map_err(invalid)?;
+        let cut = rsi_agent_store_protocol::StoreSessionWatermarks {
+            session_id: id.clone(),
+            durable_fact_seq: page.durable_fact_seq,
+            durable_control_seq: page.durable_control_seq,
+        };
+        self.append_session_control_retaining_cas(
+            admission,
+            cut,
+            AgentControlRecordBody::DomainStateCommitted { commit },
+            vec![object],
         )
         .await?;
         Ok(())
@@ -442,6 +487,14 @@ impl TurnService for AgentKernel {
         maintenance::reserve(self, sessions)
     }
 
+    async fn resume_queue(
+        &self,
+        session: &SessionId,
+        request: rsi_agent_session_protocol::QueueResumeRequest,
+    ) -> TurnResult<rsi_agent_session_protocol::QueueResumeReceipt> {
+        self.resume_queue_owned(session, request).await
+    }
+
     async fn mutate_queue(
         &self,
         session: &SessionId,
@@ -510,50 +563,6 @@ impl TurnService for AgentKernel {
     }
 
     #[allow(clippy::too_many_lines)] // Spawn validates and commits one indivisible child Header, lineage, and first mailbox message.
-    async fn prepare_program(
-        &self,
-        request: rsi_agent_turn_protocol::PrepareProgram,
-    ) -> TurnResult<Arc<dyn rsi_agent_turn_protocol::ProgramRun>> {
-        self.prepare_program_run(request).await
-    }
-    async fn read_program(
-        &self,
-        caller: &AgentCallerAuthority,
-        run: &rsi_agent_session_protocol::ProgramRunId,
-    ) -> TurnResult<rsi_agent_turn_protocol::ProgramSnapshot> {
-        self.read_program_snapshot(caller, run).await
-    }
-    async fn cancel_program(
-        &self,
-        caller: &AgentCallerAuthority,
-        run: &rsi_agent_session_protocol::ProgramRunId,
-    ) -> TurnResult<()> {
-        self.cancel_program_owned(caller, run).await
-    }
-    async fn list_session_programs(
-        &self,
-        session: &SessionId,
-        seed: u64,
-        before: Option<u64>,
-        limit: usize,
-    ) -> TurnResult<rsi_agent_turn_protocol::ProgramHistoryPage> {
-        self.session_programs(session, seed, before, limit).await
-    }
-    async fn read_session_program(
-        &self,
-        session: &SessionId,
-        run: &rsi_agent_session_protocol::ProgramRunId,
-        request: rsi_agent_turn_protocol::ProgramRead,
-    ) -> TurnResult<rsi_agent_turn_protocol::ProgramDetails> {
-        self.session_program(session, run, request).await
-    }
-    async fn cancel_session_program(
-        &self,
-        session: &SessionId,
-        run: &rsi_agent_session_protocol::ProgramRunId,
-    ) -> TurnResult<rsi_agent_turn_protocol::ProgramCancelReceipt> {
-        self.cancel_session_run(session, run).await
-    }
     async fn spawn_agent(&self, request: SpawnAgentRequest) -> TurnResult<SpawnedAgent> {
         let cancellation = request.cancellation.clone();
         if cancellation.is_cancelled() {
@@ -633,45 +642,45 @@ impl TurnService for AgentKernel {
         .await
     }
 
-    async fn list_agents(
-        &self,
-        caller: &AgentCallerAuthority,
-        scope: AgentListScope,
-    ) -> TurnResult<Vec<AgentNode>> {
+    async fn list_agents(&self, caller: &AgentCallerAuthority) -> TurnResult<Vec<AgentNode>> {
         let _execution = self.admit_agent_read(caller)?;
         let snapshot = self
             .inner
             .store
-            .read_agent_subtree_snapshot(caller.session_id())
+            .read_agent_subtree_snapshot(caller.header().agent_root_id())
             .await
             .map_err(turn_store_error)?;
-        let mut nodes = snapshot
-            .descendants
-            .into_iter()
-            .filter(|child| {
-                scope == AgentListScope::Descendants
-                    || &child.parent_session_id == caller.session_id()
-            })
-            .map(|child| AgentNode {
-                state: if child.status.has_open_turn {
-                    AgentNodeState::Running
-                } else if child.status.has_waking_message {
-                    AgentNodeState::Ready
-                } else {
-                    AgentNodeState::Idle
-                },
-                session_id: child.status.session_id,
-                parent_session_id: child.parent_session_id,
-                path: child.path,
-                task_name: child.task_name,
-            })
-            .collect::<Vec<_>>();
-        nodes.sort_by(|left, right| left.path.cmp(&right.path));
         let _execution = self.admit_agent_read(caller)?;
+        let row = |status: rsi_agent_store_protocol::StoreAgentSessionStatus,
+                   parent_session_id,
+                   path,
+                   task_name| AgentNode {
+            state: if status.has_open_turn {
+                AgentNodeState::Running
+            } else if status.has_waking_message {
+                AgentNodeState::Ready
+            } else {
+                AgentNodeState::Idle
+            },
+            session_id: status.session_id,
+            parent_session_id,
+            path,
+            task_name,
+        };
+        let mut nodes = Vec::with_capacity(snapshot.descendants.len() + 1);
+        nodes.push(row(snapshot.session, None, AgentPath::root(), None));
+        nodes.extend(snapshot.descendants.into_iter().map(|child| {
+            row(
+                child.status,
+                Some(child.parent_session_id),
+                child.path,
+                Some(child.task_name),
+            )
+        }));
+        nodes.sort_unstable_by(|left, right| left.path.cmp(&right.path));
         Ok(nodes)
     }
 
-    #[allow(clippy::too_many_lines)] // Wait persists one park/resume race with explicit message, completion, timeout, and cancel winners.
     async fn wait_agent(
         &self,
         caller: &AgentCallerAuthority,
@@ -684,89 +693,52 @@ impl TurnService for AgentKernel {
             ));
         }
         let deadline = Instant::now() + timeout;
-        let execution = self.admit_agent_read(caller)?;
-        let root = caller.header().agent_root_id();
-        let mut watches = vec![
-            self.inner.session_changes.session(caller.session_id()),
-            self.inner.session_changes.tree(root),
-        ];
-        let baseline = self
-            .inner
-            .store
-            .read_agent_subtree_snapshot(caller.session_id())
-            .await
-            .map_err(turn_store_error)?;
-        baseline.validate().map_err(turn_store_error)?;
-        watches.extend(
-            baseline
-                .descendants
-                .iter()
-                .map(|child| self.inner.session_changes.session(&child.status.session_id)),
-        );
-        drop(execution);
-        if baseline.descendants.is_empty()
-            || baseline
-                .descendants
-                .iter()
-                .all(|child| !child.status.has_open_turn && !child.status.has_waking_message)
-        {
-            let result = match tokio::time::timeout_at(
-                deadline,
-                observe_agent_wait_change(self, caller, &baseline),
-            )
-            .await
-            {
-                Ok(Ok(Some(_))) => Ok(AgentWaitResult::Changed),
-                Ok(Ok(None)) => Ok(AgentWaitResult::NoProgress),
-                Ok(Err(error)) => Err(error),
-                Err(_) => Ok(AgentWaitResult::TimedOut),
-            };
-            let _execution = self.admit_agent_read(caller)?;
-            return result;
+        let mut watch = self.inner.session_changes.session(caller.session_id());
+        let initial = tokio::select! {
+            biased;
+            ()=cancellation.cancelled()=>return Err(TurnError::Cancelled),
+            result=tokio::time::timeout_at(deadline,observe_agent_wait_change(self,caller))=>result,
+        };
+        match initial {
+            Ok(Ok(Some(_))) => return Ok(AgentWaitResult::Input),
+            Ok(Ok(None)) => {}
+            Ok(Err(error)) => return Err(error),
+            Err(_) => return Ok(AgentWaitResult::TimedOut),
         }
-        let timeout_ms = u64::try_from(timeout.as_millis())
-            .map_err(|_| TurnError::Invalid("Agent wait timeout exceeds its bound".into()))?;
         let deadline_ms = self
             .inner
             .clock
             .now_ms()
             .max(1)
-            .checked_add(timeout_ms)
+            .checked_add(
+                u64::try_from(
+                    deadline
+                        .saturating_duration_since(Instant::now())
+                        .as_millis(),
+                )
+                .expect("at most one hour"),
+            )
             .ok_or_else(|| TurnError::Invalid("Agent wait deadline overflowed".into()))?;
         let parked = self.park_agent_wait(caller, deadline_ms).await?;
-        let (result, cause) = 'waiting: loop {
-            // Mark before reading: commits during the observation remain pending.
-            for watch in &mut watches {
-                watch.mark_seen();
-            }
-            let observation = tokio::select! {
-                biased;
-                () = cancellation.cancelled() => break 'waiting (Err(TurnError::Cancelled), WaitResumeCause::Cancel),
-                () = parked.interrupted() => break 'waiting (Err(TurnError::Cancelled), WaitResumeCause::Cancel),
-                result = tokio::time::timeout_at(deadline, observe_agent_wait_change(self, caller, &baseline)) => result,
-            };
-            match observation {
-                Ok(Ok(Some(cause))) => {
-                    break 'waiting (Ok(AgentWaitResult::Changed), cause);
+        let observe = async {
+            loop {
+                tokio::select! {
+                    ()=watch.changed()=>{},
+                    ()=tokio::time::sleep(DURABLE_OBSERVER_FALLBACK_INTERVAL)=>{},
                 }
-                Ok(Ok(None)) => {}
-                Ok(Err(error)) => break 'waiting (Err(error), WaitResumeCause::Cancel),
-                Err(_) => {
-                    break 'waiting (Ok(AgentWaitResult::TimedOut), WaitResumeCause::Timeout);
+                if let Some(cause) = observe_agent_wait_change(self, caller).await? {
+                    return TurnResult::Ok(cause);
                 }
             }
-            tokio::select! {
-                () = cancellation.cancelled() => {
-                    break 'waiting (Err(TurnError::Cancelled), WaitResumeCause::Cancel);
-                }
-                () = parked.interrupted() => {
-                    break 'waiting (Err(TurnError::Cancelled), WaitResumeCause::Cancel);
-                }
-                _ = futures_util::future::select_all(watches.iter_mut().map(|watch| Box::pin(watch.changed()))) => {}
-                () = tokio::time::sleep(DURABLE_OBSERVER_FALLBACK_INTERVAL) => {}
-                () = tokio::time::sleep_until(deadline) => {
-                    break 'waiting (Ok(AgentWaitResult::TimedOut), WaitResumeCause::Timeout);
-                }
+        };
+        let (result, cause) = tokio::select! {
+            biased;
+            ()=cancellation.cancelled()=>(Err(TurnError::Cancelled),WaitResumeCause::Cancel),
+            ()=parked.interrupted()=>(Err(TurnError::Cancelled),WaitResumeCause::Cancel),
+            result=tokio::time::timeout_at(deadline,observe)=>match result {
+                Ok(Ok(cause))=>(Ok(AgentWaitResult::Input),cause),
+                Ok(Err(error))=>(Err(error),WaitResumeCause::Cancel),
+                Err(_)=>(Ok(AgentWaitResult::TimedOut),WaitResumeCause::Timeout),
             }
         };
         parked.finish(cause, cancellation).await?;
@@ -799,9 +771,7 @@ impl TurnService for AgentKernel {
             }
         } else if matches!(
             request.message.source,
-            AgentMessageSource::Continuation { .. }
-                | AgentMessageSource::Program { .. }
-                | AgentMessageSource::Command { .. }
+            AgentMessageSource::Continuation { .. } | AgentMessageSource::Command { .. }
         ) {
             return Err(TurnError::Invalid(
                 "owned input requires its dedicated admission service".into(),
@@ -914,19 +884,6 @@ impl TurnService for AgentKernel {
             return Err(TurnError::Invalid(
                 "unclaimed-message cancellation does not accept a free-form reason".into(),
             ));
-        }
-        let header = read_validated_header_bounded(&self.inner, session_id)
-            .await
-            .map_err(turn_store_error)?;
-        if let Some(result) = self
-            .cancel_program_message(
-                &header,
-                &message_id,
-                rsi_agent_session_protocol::ProgramOutcome::Cancelled,
-            )
-            .await?
-        {
-            return Ok(result);
         }
         let admission = self.inner.submission_admission.acquire(session_id).await?;
         self.fence_pending_terminal(session_id).await?;
@@ -1504,11 +1461,11 @@ impl AgentKernel {
             .map_err(turn_store_error)?;
         let expected_fact_seq = scan.durable_fact_seq;
         let bound_turn_id = if request.delivery == MessageDelivery::Steer {
-            if !request.message.source.is_direct()
+            if (!request.message.source.is_direct() && source.is_none())
                 || request.message.options != MessageOptions::default()
             {
                 return Err(TurnError::Invalid(
-                    "steering requires direct input without new-Turn options".into(),
+                    "steering requires direct or Agent input without new-Turn options".into(),
                 ));
             }
             let state = lock_state(&self.inner);
@@ -1786,20 +1743,6 @@ impl AgentKernel {
                 "next-Step message requires its owning active Turn".into(),
             ));
         }
-        if let AgentMessageSource::Program { source } = &entry.message.source
-            && !self
-                .program_notice_claim_allowed(&session_id, source)
-                .await?
-        {
-            self.discard_continuation_admitted(
-                &session_id,
-                (scan.durable_fact_seq, scan.durable_control_seq),
-                &entry,
-                MessageDiscardReason::ProgramInterrupted,
-            )
-            .await?;
-            return Err(TurnError::StaleClaim);
-        }
         if let AgentMessageSource::Continuation { source } = &entry.message.source {
             let ordinary_pending = scan.has_ordinary_pending_turn;
             let disposition = if ordinary_pending {
@@ -1905,11 +1848,7 @@ impl AgentKernel {
         let final_fact_seq = expected_fact_seq
             .checked_add(2 + selected.len() as u64)
             .ok_or_else(|| TurnError::Invariant("message Fact sequence exhausted".into()))?;
-        let program_append = self
-            .program_child_claim_append(&header, &request.message_id, &request.activation_id)
-            .await?;
-        let program_sink = program_append.is_some();
-        let mailbox_parent = header.completion_parent().filter(|_| !program_sink);
+        let mailbox_parent = header.completion_parent();
         let parent_activation = if let Some(parent_session_id) = mailbox_parent {
             self.fence_pending_terminal(parent_session_id).await?;
             let active = self
@@ -1988,27 +1927,6 @@ impl AgentKernel {
                 },
             ));
         }
-        if program_sink {
-            let Some(rsi_agent_session_protocol::ExecutionOwner::ProgramRun {
-                run_id,
-                ordinal,
-                ..
-            }) = header.execution_owner()
-            else {
-                unreachable!("program sink requires immutable owner")
-            };
-            controls.push(AgentControlRecord::new(
-                scan.durable_control_seq
-                    .checked_add(controls.len() as u64 + 1)
-                    .ok_or_else(|| TurnError::Invariant("control sequence exhausted".into()))?,
-                timestamp_ms,
-                AgentControlRecordBody::ProgramCompletionReserved {
-                    activation_id: request.activation_id.clone(),
-                    run_id: run_id.clone(),
-                    ordinal: *ordinal,
-                },
-            ));
-        }
         let controls = controls
             .into_iter()
             .collect::<rsi_agent_session_protocol::Result<Vec<_>>>()
@@ -2018,7 +1936,7 @@ impl AgentKernel {
         }
         let facts = facts.into_iter().map(Arc::new).collect::<Vec<_>>();
         let _parts = self.inner.resume_issuer.consume(request.session)?;
-        let mut sessions = vec![AtomicSessionAppend {
+        let sessions = vec![AtomicSessionAppend {
             session_id: session_id.clone(),
             expected_fact_seq,
             expected_control_seq: scan.durable_control_seq,
@@ -2026,9 +1944,6 @@ impl AgentKernel {
             facts: facts.clone(),
             controls,
         }];
-        if let Some(parent) = program_append {
-            sessions.push(parent);
-        }
         let kernel = self.clone();
         self.owned_commit(async move {
             let _admissions = admissions;
@@ -2296,26 +2211,25 @@ impl AgentKernel {
         let selection = role_selection(&request, record.as_ref())
             .cloned()
             .unwrap_or(selection);
+        let point = request.caller.fork_point(request.fork_turns);
+        let step_fork = matches!(
+            point,
+            rsi_agent_session_protocol::ForkPoint::BeforeStep { .. }
+        );
         let boundary = self
             .inner
             .store
-            .resolve_fork_boundary(
-                parent_session_id,
-                &rsi_agent_session_protocol::ForkPoint::before(request.caller.turn_id()),
-                request.fork_turns,
-            )
+            .resolve_fork_boundary(parent_session_id, &point, request.fork_turns)
             .await
             .map_err(turn_store_error)?;
         let origin = ForkOrigin {
             parent: rsi_agent_session_protocol::HistoryOrigin {
                 parent_session_id: parent_session_id.clone(),
                 parent_header_fingerprint: parent_header.fingerprint().to_owned(),
-                point: rsi_agent_session_protocol::ForkPoint::BeforeTurn {
-                    turn_id: request.caller.turn_id().clone(),
-                },
+                point,
                 resolved_after_seq: boundary.resolved_after_seq,
-                resolved_terminal_seq: boundary.resolved_terminal_seq,
-                resolved_terminal_control_seq: boundary.resolved_terminal_control_seq,
+                resolved_fact_seq: boundary.resolved_fact_seq,
+                resolved_control_seq: boundary.resolved_control_seq,
                 requested_turns: request.fork_turns,
                 effective_turns: boundary.effective_turns,
             }
@@ -2349,12 +2263,17 @@ impl AgentKernel {
                 )
             })
             .map_err(|error| TurnError::Invalid(error.to_string()))?;
-        let composition = self
-            .inner
-            .composition
-            .pin_session(&child_header, None)
-            .await
-            .map_err(turn_composition_error)?;
+        let composition = if step_fork {
+            // Generation defaults include the exact MCP catalog seen at the
+            // producing Step, never the parent's mutable domain snapshots.
+            parent_composition
+        } else {
+            self.inner
+                .composition
+                .pin_session(&child_header, None)
+                .await
+                .map_err(turn_composition_error)?
+        };
         let tool_names = composition.tool_names();
         let shadows_output = request.output_contract.is_some()
             && tool_names.contains(rsi_agent_session_protocol::REPORT_RESULT_TOOL);
@@ -2386,17 +2305,22 @@ impl AgentKernel {
                 "catalog shadows the reserved output Tool".into(),
             ));
         }
-        let baseline = self
-            .fork_baseline(
+        let baseline = if step_fork {
+            self.fresh_fork_baseline(parent_header, &composition, &request.fork_turns)
+                .await?
+        } else {
+            self.fork_baseline(
                 parent_header,
                 &composition,
                 &request.fork_turns,
                 &boundary,
                 request.cancellation.clone(),
             )
-            .await?;
+            .await?
+        };
         let prepared = PreparedFreshSession::from_baseline(child_header, composition, baseline)
-            .map_err(turn_composition_error)?;
+            .map_err(turn_composition_error)?
+            .with_workspace_environment(self.workspace_environment(parent_session_id, None).await?);
         self.validate_agent_caller(&request.caller)?;
         let receipt = self
             .submit_message_admitted(
@@ -2437,7 +2361,7 @@ impl AgentKernel {
             .filter(|origin| {
                 origin.parent.session_id() == request.caller.session_id()
                     && origin.parent.history().is_some_and(|history| {
-                        history.point.turn_id() == request.caller.turn_id()
+                        history.point == request.caller.fork_point(request.fork_turns)
                             && history.requested_turns == request.fork_turns
                     })
                     && origin.task_name == request.task_name
@@ -2557,35 +2481,18 @@ impl AgentKernel {
                 "Agent message cannot target its caller".into(),
             ));
         }
-        let target_header = read_validated_header_bounded(&self.inner, &request.target_session_id)
-            .await
-            .map_err(turn_store_error)?;
-        let caller_parent = request
-            .caller
-            .header()
-            .fork_origin()
-            .map(|origin| origin.parent.session_id());
-        let target_parent = target_header
-            .fork_origin()
-            .map(|origin| origin.parent.session_id());
-        if caller_parent != Some(&request.target_session_id)
-            && target_parent != Some(caller_session_id)
-        {
+        let prepared = self.prepare_resume(&request.target_session_id).await?;
+        if prepared.header().agent_root_id() != request.caller.header().agent_root_id() {
             return Err(TurnError::Invalid(
-                "Agent messaging is limited to one direct parent-child edge".into(),
+                "Agent messaging requires the same Agent tree".into(),
             ));
         }
-        let prepared = self.prepare_resume(&request.target_session_id).await?;
         self.validate_agent_caller(&request.caller)?;
         self.submit_message_authorized(
             SubmitMessage {
                 session: SubmitSession::Resume(prepared),
                 message: agent_text_message(caller_session_id, request.message_id, request.message),
-                delivery: if request.start_new_turn {
-                    rsi_agent_session_protocol::MessageDelivery::NextTurn
-                } else {
-                    rsi_agent_session_protocol::MessageDelivery::NextStep
-                },
+                delivery: rsi_agent_session_protocol::MessageDelivery::Steer,
             },
             MessageAdmission::Agent(&request.caller, &request.cancellation),
         )

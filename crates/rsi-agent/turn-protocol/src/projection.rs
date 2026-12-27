@@ -60,6 +60,8 @@ pub type SessionProjectionChanges = BoxStream<'static, Option<crate::Observation
 pub struct ResidentActivity {
     /// Exact resident identity.
     pub session: SessionId,
+    /// Containing tree for a subagent, absent on roots.
+    pub root: Option<SessionId>,
     /// Current nonterminal Turn ownership, independent of durable history.
     pub running: bool,
 }
@@ -98,6 +100,8 @@ pub trait SessionProjections: fmt::Debug + Send + Sync + 'static {
             "resident activity is unavailable".into(),
         ))
     }
+    /// Counts resident Sessions with nonterminal work across the entire Host.
+    fn running_count(&self) -> usize;
     /// Returns the selected identities with resident nonterminal work in one observation.
     fn running_sessions(
         &self,

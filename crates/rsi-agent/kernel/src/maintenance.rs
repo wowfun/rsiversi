@@ -170,18 +170,6 @@ pub(super) fn reserve(
             }
         }
     }
-    let programs = kernel
-        .inner
-        .programs
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if ids
-        .iter()
-        .any(|id| programs.get(id).and_then(Weak::upgrade).is_some())
-    {
-        return Err(TurnError::Capacity);
-    }
-    drop(programs);
     let continuations = kernel
         .inner
         .continuations

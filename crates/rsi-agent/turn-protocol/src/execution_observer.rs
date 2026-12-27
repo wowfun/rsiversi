@@ -41,6 +41,13 @@ pub trait ExecutionInterval: fmt::Debug + Send + Sync + 'static {
     async fn begin(&self, cancellation: CancellationToken);
     /// The first durable tool start, rejection, or outstanding tool recovered in this claim.
     async fn first_tool(&self, _cancellation: CancellationToken) {}
+    /// Newly admitted Tool intents. The original durable batch is borrowed before mutation.
+    async fn tool_intents(
+        &self,
+        _facts: &[Arc<rsi_agent_session_protocol::SessionFact>],
+        _cancellation: CancellationToken,
+    ) {
+    }
     /// Capture and publish final evidence; never changes the durable Turn outcome.
     async fn end(&self, evidence: ExecutionObservationEnd, cancellation: CancellationToken);
 }

@@ -204,7 +204,7 @@ async fn child_reply_scan_does_not_hold_parent_submission_admission() {
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)] // Both delivery horizons must run against the same live-to-idle target transition.
-async fn send_and_followup_delivery_horizons_do_not_depend_on_a_target_race() {
+async fn send_racing_a_terminal_promotes_or_wakes_exactly_once() {
     let store = Arc::new(MemoryStore::new());
     let kernel = kernel(store.clone()).await;
     let worker = kernel.start_workers();
@@ -258,53 +258,21 @@ async fn send_and_followup_delivery_horizons_do_not_depend_on_a_target_race() {
             target_session_id: child_id.clone(),
             message_id: step_message.clone(),
             message: "inject into the running activation".into(),
-            start_new_turn: false,
         })
         .await
         .unwrap();
-    let turn_message = MessageId::new("message-delivery-turn").unwrap();
-    kernel
-        .send_agent_message(SendAgentMessage {
-            cancellation: CancellationToken::new(),
-            caller,
-            target_session_id: child_id.clone(),
-            message_id: turn_message.clone(),
-            message: "queue a separate waking activation".into(),
-            start_new_turn: true,
-        })
-        .await
-        .unwrap();
-
     let mailbox = store
         .read_agent_mailbox(&child_id, MailboxRead::All)
         .await
         .unwrap();
-    assert!(mailbox.pending.iter().any(|entry| {
-        entry.message.message_id == step_message
-            && entry.target == MessageTarget::NextStep
-            && !entry.wake_required
-    }));
-    assert!(mailbox.pending.iter().any(|entry| {
-        entry.message.message_id == turn_message
-            && entry.target == MessageTarget::NextTurn
-            && entry.wake_required
-    }));
-    assert_eq!(
-        store
-            .list_ready_messages(&root_id, None, 8)
-            .await
-            .unwrap()
-            .messages
-            .iter()
-            .map(|message| &message.message_id)
-            .collect::<Vec<_>>(),
-        [&turn_message]
-    );
-
-    kernel
-        .cancel_target(&child_id, CancelTarget::Message(turn_message), None)
-        .await
+    let accepted = mailbox
+        .pending
+        .iter()
+        .find(|entry| entry.message.message_id == step_message)
         .unwrap();
+    assert_eq!(accepted.target, MessageTarget::NextStep);
+    assert_eq!(accepted.bound_turn_id.as_ref(), Some(child_claim.turn_id()));
+    assert!(!accepted.wake_required);
     assert_eq!(
         kernel
             .claim_pending_step_messages(&child_claim)
@@ -312,10 +280,48 @@ async fn send_and_followup_delivery_horizons_do_not_depend_on_a_target_race() {
             .unwrap(),
         1
     );
-    kernel
-        .finish_turn(&child_claim, &TurnOutcome::Completed)
+
+    let message = |id: &str| SendAgentMessage {
+        cancellation: CancellationToken::new(),
+        caller: caller.clone(),
+        target_session_id: child_id.clone(),
+        message_id: MessageId::new(id).unwrap(),
+        message: "continue work".into(),
+    };
+    let before = message("before");
+    let racing = message("racing");
+    let after = message("after");
+    kernel.send_agent_message(before.clone()).await.unwrap();
+    let (finish, send) = tokio::join!(
+        kernel.finish_turn(&child_claim, &TurnOutcome::Completed),
+        kernel.send_agent_message(racing.clone()),
+    );
+    finish.unwrap();
+    let receipt = send.unwrap();
+    kernel.send_agent_message(after.clone()).await.unwrap();
+    assert_eq!(
+        kernel
+            .send_agent_message(racing.clone())
+            .await
+            .unwrap()
+            .message_id,
+        receipt.message_id
+    );
+    let mailbox = store
+        .read_agent_mailbox(&child_id, MailboxRead::All)
         .await
         .unwrap();
+    assert_eq!(mailbox.pending.len(), 3);
+    for item in [&before, &racing, &after] {
+        assert!(
+            mailbox
+                .pending
+                .iter()
+                .any(|entry| entry.message.message_id == item.message_id
+                    && entry.target == MessageTarget::NextTurn
+                    && entry.wake_required)
+        );
+    }
     assert_eq!(
         kernel
             .claim_pending_step_messages(&root_claim)
@@ -818,93 +824,25 @@ async fn agent_wait_persists_park_and_completion_resume_around_descendant_change
             target_session_id: child_id.clone(),
             message_id: MessageId::new("message-wait-inject").unwrap(),
             message: "additional child input".into(),
-            start_new_turn: false,
         })
         .await
         .unwrap();
-    assert_eq!(waiter.await.unwrap().unwrap(), AgentWaitResult::Changed);
-    assert_eq!(
+    // Merely changing a child's mailbox must leave its parent parked.
+    assert!(matches!(
         store
             .active_activation(&root_id)
             .await
             .unwrap()
             .unwrap()
             .phase,
-        StoreActivationPhase::Running
-    );
-    let controls = store
-        .read_controls(
-            &root_id,
-            0,
-            64,
-            rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES,
-        )
-        .await
-        .unwrap();
-    assert!(controls.records.iter().any(|record| {
-        matches!(
-            record.body(),
-            AgentControlRecordBody::WaitResumed {
-                step_id,
-                cause: WaitResumeCause::Message,
-                ..
-            } if step_id == &root_step
-        )
-    }));
-
-    let completion_waiter = tokio::spawn({
-        let kernel = kernel.clone();
-        let caller = caller.clone();
-        async move {
-            kernel
-                .wait_agent(
-                    &caller,
-                    std::time::Duration::from_secs(2),
-                    CancellationToken::new(),
-                )
-                .await
-        }
-    });
-    tokio::time::timeout(std::time::Duration::from_secs(1), async {
-        loop {
-            let controls = store
-                .read_controls(
-                    &root_id,
-                    0,
-                    64,
-                    rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES,
-                )
-                .await
-                .unwrap();
-            if controls
-                .records
-                .iter()
-                .filter(|record| {
-                    matches!(
-                        record.body(),
-                        AgentControlRecordBody::WaitParked { step_id, .. }
-                            if step_id == &root_step
-                    )
-                })
-                .count()
-                >= 2
-            {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("second wait must durably park before completion");
-
+        StoreActivationPhase::Parked
+    ));
+    assert!(!waiter.is_finished());
     kernel
         .finish_turn(&child_claim, &TurnOutcome::Completed)
         .await
         .unwrap();
-    assert_eq!(
-        completion_waiter.await.unwrap().unwrap(),
-        AgentWaitResult::Changed
-    );
+    assert_eq!(waiter.await.unwrap().unwrap(), AgentWaitResult::Input);
     let controls = store
         .read_controls(
             &root_id,
@@ -1005,7 +943,7 @@ async fn agent_wait_timeout_is_durably_resumed_as_timeout() {
 }
 
 #[tokio::test]
-async fn agent_wait_cancellation_is_typed_and_durably_resumed_as_cancel() {
+async fn agent_wait_already_cancelled_never_parks_or_records_resume() {
     let store = Arc::new(MemoryStore::new());
     let kernel = kernel(store.clone()).await;
     let worker = kernel.start_workers();
@@ -1059,12 +997,9 @@ async fn agent_wait_cancellation_is_typed_and_durably_resumed_as_cancel() {
         )
         .await
         .unwrap();
-    assert!(controls.records.iter().any(|record| matches!(
+    assert!(!controls.records.iter().any(|record| matches!(
         record.body(),
-        AgentControlRecordBody::WaitResumed {
-            cause: WaitResumeCause::Cancel,
-            ..
-        }
+        AgentControlRecordBody::WaitParked { .. } | AgentControlRecordBody::WaitResumed { .. }
     )));
     kernel.shutdown(worker).await.unwrap();
 }
@@ -1174,7 +1109,7 @@ async fn agent_wait_observes_kernel_cancellation_after_durable_parking() {
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)] // The 513-record interval proves scalar completion classification without control replay.
-async fn wait_completion_cause_uses_snapshot_without_control_replay() {
+async fn wait_completion_uses_only_the_callers_input_identities() {
     let memory = Arc::new(MemoryStore::new());
     let observed = Arc::new(FactReadRaceStore::new(memory.clone()));
     let service: Arc<dyn SessionStore> = observed.clone();
@@ -1222,7 +1157,6 @@ async fn wait_completion_cause_uses_snapshot_without_control_replay() {
         .unwrap()
         .unwrap();
 
-    observed.pause_second_next_descendant_snapshot();
     let wait = tokio::spawn({
         let kernel = kernel.clone();
         async move {
@@ -1235,13 +1169,7 @@ async fn wait_completion_cause_uses_snapshot_without_control_replay() {
                 .await
         }
     });
-    tokio::time::timeout(
-        std::time::Duration::from_secs(2),
-        observed.wait_for_descendant_snapshot_pause(),
-    )
-    .await
-    .expect("wait did not reach its post-park descendant observation");
-
+    wait_until_parked(memory.as_ref(), &root_id).await;
     let child_fact_seq = memory
         .read_facts(
             &child_id,
@@ -1319,9 +1247,8 @@ async fn wait_completion_cause_uses_snapshot_without_control_replay() {
         .await
         .unwrap();
     *observed.count_control_reads_for.lock().unwrap() = Some(child_id.clone());
-    observed.release_descendant_snapshot();
 
-    assert_eq!(wait.await.unwrap().unwrap(), AgentWaitResult::Changed);
+    assert_eq!(wait.await.unwrap().unwrap(), AgentWaitResult::Input);
     assert_eq!(
         observed.control_read_attempts.load(Ordering::Acquire),
         0,
@@ -1659,6 +1586,23 @@ async fn a_corrupt_ready_index_is_not_silently_reported_as_no_work() {
     kernel.shutdown(worker).await.unwrap();
 }
 
+async fn wait_until_parked(store: &dyn SessionStore, session: &SessionId) {
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while store
+            .active_activation(session)
+            .await
+            .unwrap()
+            .unwrap()
+            .phase
+            != StoreActivationPhase::Parked
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("caller never parked");
+}
+
 pub(super) async fn active_parent_and_child(
     kernel: &AgentKernel,
 ) -> (
@@ -1753,7 +1697,6 @@ async fn idle_child_admits_human_input_but_rejects_expired_agent_callers() {
                 target_session_id: child.session_id().clone(),
                 message_id: MessageId::new("message-idle-child-agent").unwrap(),
                 message: "expired agent follow-up".into(),
-                start_new_turn: true,
             })
             .await,
         Err(TurnError::StaleClaim)
@@ -1854,11 +1797,10 @@ async fn agent_wait_resumes_for_a_message_to_its_own_mailbox() {
             target_session_id: parent.session_id().clone(),
             message_id: MessageId::new("message-review-inbox").unwrap(),
             message: "parent, continue".into(),
-            start_new_turn: false,
         })
         .await
         .unwrap();
-    assert_eq!(waiter.await.unwrap().unwrap(), AgentWaitResult::Changed);
+    assert_eq!(waiter.await.unwrap().unwrap(), AgentWaitResult::Input);
     assert_eq!(
         store.mailbox.claim_selections.load(Ordering::Relaxed),
         0,
@@ -1989,7 +1931,6 @@ async fn a_direct_parent_turn_holds_step_messages_and_completion_wakes_its_next_
             target_session_id: direct.session_id().clone(),
             message_id: MessageId::new("message-review-held").unwrap(),
             message: "hold until an activation Step".into(),
-            start_new_turn: false,
         })
         .await
         .unwrap();
@@ -2134,7 +2075,6 @@ async fn parked_parent_reacquires_tree_capacity_or_cancels_without_waiting_for_a
             .unwrap();
         let worker = kernel.start_workers();
         let (parent, _child, _lease) = active_parent_and_child(&kernel).await;
-        store.pause_second_next_descendant_snapshot();
         let cancellation = CancellationToken::new();
         let mut waiter = tokio::spawn({
             let kernel = kernel.clone();
@@ -2146,7 +2086,7 @@ async fn parked_parent_reacquires_tree_capacity_or_cancels_without_waiting_for_a
                     .await
             }
         });
-        store.wait_for_descendant_snapshot_pause().await;
+        wait_until_parked(memory.as_ref(), parent.session_id()).await;
         let mut extras = Vec::new();
         for index in 0..2 {
             kernel
@@ -2174,7 +2114,6 @@ async fn parked_parent_reacquires_tree_capacity_or_cancels_without_waiting_for_a
                     .unwrap(),
             );
         }
-        store.release_descendant_snapshot();
         assert!(
             tokio::time::timeout(std::time::Duration::from_millis(1), &mut waiter)
                 .await
@@ -2197,7 +2136,7 @@ async fn parked_parent_reacquires_tree_capacity_or_cancels_without_waiting_for_a
                 .finish_turn(&extras[0], &TurnOutcome::Completed)
                 .await
                 .unwrap();
-            assert_eq!(waiter.await.unwrap().unwrap(), AgentWaitResult::Changed);
+            assert_eq!(waiter.await.unwrap().unwrap(), AgentWaitResult::Input);
         }
         kernel.shutdown(worker).await.unwrap();
     }
@@ -2390,7 +2329,8 @@ async fn agent_wait_ignores_unrelated_claims_and_skips_empty_mailbox_payloads() 
         .unwrap()
         .unwrap();
     store.mailbox.reads.lock().unwrap().clear();
-    store.mailbox_summary_reads.lock().unwrap().clear();
+    store.mailbox.selections.lock().unwrap().clear();
+    store.subtree_reads.lock().unwrap().clear();
     let cancellation = CancellationToken::new();
     let wait = tokio::spawn({
         let kernel = kernel.clone();
@@ -2402,25 +2342,26 @@ async fn agent_wait_ignores_unrelated_claims_and_skips_empty_mailbox_payloads() 
                 .await
         }
     });
-    while store
-        .mailbox_summary_reads
-        .lock()
-        .unwrap()
-        .get(parent.session_id())
-        .copied()
-        .unwrap_or(0)
-        == 0
-    {
-        tokio::task::yield_now().await;
-    }
-    let reads = store.subtree_reads.lock().unwrap()[parent.session_id()];
+    wait_until_parked(store.as_ref(), parent.session_id()).await;
+    assert!(
+        !store
+            .mailbox
+            .selections
+            .lock()
+            .unwrap()
+            .contains_key(parent.session_id()),
+        "a direct wait needs only the first pending source, never an identity list"
+    );
     kernel.release(&other).unwrap();
     for _ in 0..16 {
         tokio::task::yield_now().await;
     }
-    assert_eq!(
-        store.subtree_reads.lock().unwrap()[parent.session_id()],
-        reads
+    assert!(
+        !store
+            .subtree_reads
+            .lock()
+            .unwrap()
+            .contains_key(parent.session_id())
     );
     assert_eq!(
         store
@@ -2530,4 +2471,149 @@ async fn inactive_parent_does_not_spin_or_block_its_own_later_wake() {
         .unwrap();
     drop((parent_worker, child_worker));
     kernel.shutdown(workers).await.unwrap();
+}
+
+#[tokio::test]
+async fn sibling_messages_cross_one_tree_but_only_ancestors_can_interrupt() {
+    let store = Arc::new(MemoryStore::new());
+    let kernel = kernel(store.clone()).await;
+    let worker = kernel.start_workers();
+    let (parent, child, _lease) = active_parent_and_child(&kernel).await;
+    let sibling_id = SessionId::new("session-review-sibling").unwrap();
+    let root_caller = control_tool_caller(&kernel, &parent).await;
+    kernel
+        .spawn_agent(SpawnAgentRequest {
+            output_contract: None,
+            role: None,
+            model: None,
+            reasoning_effort: None,
+            cancellation: CancellationToken::new(),
+            caller: root_caller.clone(),
+            child_session_id: sibling_id.clone(),
+            task_name: "sibling".into(),
+            message_id: MessageId::new("start-sibling").unwrap(),
+            message: "inspect".into(),
+            fork_turns: ForkTurnSelection::None,
+        })
+        .await
+        .unwrap();
+    let sibling = kernel
+        .claim("executor-review", CancellationToken::new())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(sibling.session_id(), &sibling_id);
+    let caller = kernel.agent_caller(&child).unwrap();
+    let roster = kernel.list_agents(&caller).await.unwrap();
+    assert_eq!(
+        roster.iter().map(|row| &row.session_id).collect::<Vec<_>>(),
+        [parent.session_id(), child.session_id(), &sibling_id]
+    );
+    let send = |target: &SessionId| SendAgentMessage {
+        caller: caller.clone(),
+        target_session_id: target.clone(),
+        message_id: MessageId::new("sibling-steer").unwrap(),
+        cancellation: CancellationToken::new(),
+        message: "compare findings".into(),
+    };
+    kernel.send_agent_message(send(&sibling_id)).await.unwrap();
+    assert_eq!(
+        kernel.claim_pending_step_messages(&sibling).await.unwrap(),
+        1
+    );
+    assert!(matches!(
+        kernel.send_agent_message(send(child.session_id())).await,
+        Err(TurnError::Invalid(_))
+    ));
+    let unrelated = header("unrelated");
+    kernel
+        .submit_message(SubmitMessage {
+            session: fresh(unrelated.clone()),
+            message: mailbox_message("start-unrelated"),
+            delivery: rsi_agent_session_protocol::MessageDelivery::NextTurn,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        kernel
+            .send_agent_message(send(unrelated.session_id()))
+            .await,
+        Err(TurnError::Invalid(_))
+    ));
+    for target in [
+        parent.session_id(),
+        child.session_id(),
+        &sibling_id,
+        unrelated.session_id(),
+    ] {
+        assert!(matches!(
+            kernel
+                .interrupt_agent(&caller, target, CancellationToken::new())
+                .await,
+            Err(TurnError::Invalid(_))
+        ));
+    }
+    assert!(
+        kernel
+            .interrupt_agent(&root_caller, &sibling_id, CancellationToken::new())
+            .await
+            .unwrap()
+            .accepted
+    );
+    kernel.shutdown(worker).await.unwrap();
+}
+
+#[tokio::test]
+async fn agent_message_racing_the_targets_terminal_has_one_waking_delivery() {
+    for send_first in [true, false] {
+        let store = Arc::new(MemoryStore::new());
+        let observed = Arc::new(FactReadRaceStore::new(store.clone()));
+        let kernel =
+            AgentKernel::recover_with_clock(observed.clone(), composition(), Arc::new(FixedClock))
+                .await
+                .unwrap();
+        let workers = kernel.start_workers();
+        let (parent, child, _lease) = active_parent_and_child(&kernel).await;
+        let id = MessageId::new("terminal-race").unwrap();
+        let message = || SendAgentMessage {
+            cancellation: CancellationToken::new(),
+            caller: kernel.agent_caller(&parent).unwrap(),
+            target_session_id: child.session_id().clone(),
+            message_id: id.clone(),
+            message: "retain this steer".into(),
+        };
+        let send = kernel.send_agent_message(message());
+        let finish = kernel.finish_turn(&child, &TurnOutcome::Completed);
+        tokio::pin!(send, finish);
+        observed.pause_next_agent_commit_before_apply();
+        tokio::select! {
+            _ = observed.wait_until_agent_commit_is_before_apply() => {},
+            result = &mut send, if send_first => panic!("message bypassed the target commit: {result:?}"),
+            result = &mut finish, if !send_first => panic!("terminal bypassed the target commit: {result:?}"),
+            () = tokio::time::sleep(std::time::Duration::from_secs(5)) => panic!("commit never reached barrier"),
+        }
+        if send_first {
+            assert!(futures_util::poll!(finish.as_mut()).is_pending());
+        } else {
+            assert!(futures_util::poll!(send.as_mut()).is_pending());
+        }
+        observed.release_agent_commit_before_apply();
+        let (receipt, terminal) = tokio::join!(send, finish);
+        terminal.unwrap();
+        let receipt = receipt.unwrap();
+        let stored = store
+            .read_agent_message(child.session_id(), &id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            stored.bound_turn_id.as_ref(),
+            send_first.then_some(child.turn_id())
+        );
+        assert_eq!(stored.target, MessageTarget::NextTurn);
+        assert!(stored.wake_required);
+        let retry = kernel.send_agent_message(message()).await.unwrap();
+        assert_eq!(retry.accepted_control_seq, receipt.accepted_control_seq);
+        kernel.shutdown(workers).await.unwrap();
+    }
 }

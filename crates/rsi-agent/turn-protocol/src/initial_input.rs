@@ -60,8 +60,7 @@ impl InitialInput {
         | InputMessageSource::Command { message_id: id, .. }
         | InputMessageSource::Continuation { message_id: id, .. }
         | InputMessageSource::Agent { message_id: id, .. }
-        | InputMessageSource::Completion { message_id: id, .. }
-        | InputMessageSource::Program { message_id: id, .. }) = source
+        | InputMessageSource::Completion { message_id: id, .. }) = source
         else {
             return;
         };

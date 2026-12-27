@@ -125,8 +125,8 @@ impl AgentKernel {
         &self,
         claim: &TurnClaim,
         effect_id: &EffectId,
-        include_background: bool,
-    ) -> TurnResult<(AgentCallerAuthority, Option<Arc<rsi_jobs::BackgroundJobs>>)> {
+        for_start: bool,
+    ) -> TurnResult<rsi_agent_turn_protocol::ToolStartAuthorities> {
         let state = lock_state(&self.inner);
         let turn = self.validate_claim(&state, claim)?;
         let Some(ActiveEffect::Tool {
@@ -135,6 +135,7 @@ impl AgentKernel {
             source_selection,
             source_tools,
             identity,
+            program_role,
             ..
         }) = turn.effects.get(effect_id)
         else {
@@ -148,8 +149,12 @@ impl AgentKernel {
             identity.clone(),
             source_selection.as_ref().clone(),
             source_tools.clone(),
+            turn.tool_source
+                .as_ref()
+                .expect("started Tool retains its model source")
+                .model_intent_seq,
         )?;
-        let background = if include_background
+        let background = if for_start
             && matches!(origin, rsi_agent_session_protocol::ToolOrigin::Model { .. })
         {
             let owner = turn.claim.as_ref().expect("validated claim has an owner");
@@ -162,7 +167,20 @@ impl AgentKernel {
         } else {
             None
         };
-        Ok((caller, background))
+        let program = (for_start
+            && *program_role == rsi_tools_protocol::ToolProgramRole::Coordinator)
+            .then(|| {
+                Arc::clone(
+                    state.sessions[claim.session_id()]
+                        .program_scope
+                        .get_or_init(Default::default),
+                )
+            });
+        Ok(rsi_agent_turn_protocol::ToolStartAuthorities {
+            caller,
+            background,
+            program,
+        })
     }
 }
 
@@ -421,6 +439,7 @@ impl TurnExecution for AgentKernel {
                             live_seq,
                         ),
                         turn.execution.clone(),
+                        session.workspace_environment.clone(),
                     );
                     let claim = match claim {
                         Ok(claim) => claim,
@@ -619,14 +638,14 @@ impl TurnExecution for AgentKernel {
         effect_id: &EffectId,
     ) -> TurnResult<AgentCallerAuthority> {
         self.started_tool_authorities(claim, effect_id, false)
-            .map(|(caller, _)| caller)
+            .map(|authorities| authorities.caller)
     }
 
     fn tool_start_authorities(
         &self,
         claim: &TurnClaim,
         effect_id: &EffectId,
-    ) -> TurnResult<(AgentCallerAuthority, Option<Arc<rsi_jobs::BackgroundJobs>>)> {
+    ) -> TurnResult<rsi_agent_turn_protocol::ToolStartAuthorities> {
         self.started_tool_authorities(claim, effect_id, true)
     }
 

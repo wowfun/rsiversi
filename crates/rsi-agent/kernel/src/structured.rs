@@ -147,12 +147,7 @@ impl AgentKernel {
             ));
         }
         let message_id = completion_message_id(&locator.child_session_id, &locator.activation_id)?;
-        let reference = if matches!(
-            header.execution_owner(),
-            Some(rsi_agent_session_protocol::ExecutionOwner::ProgramRun { .. })
-        ) {
-            self.program_result_reference(&header, locator).await?
-        } else {
+        let reference = {
             let (selected, _permit, _lease) = store_reads::read(
                 &self.inner,
                 caller.session_id(),

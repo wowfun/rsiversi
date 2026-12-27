@@ -578,8 +578,8 @@ async fn spawn_rejects_new_child_at_durable_tree_limit() {
                     turn_id: root_claim.turn_id().clone(),
                 },
                 resolved_after_seq: 0,
-                resolved_terminal_seq: 0,
-                resolved_terminal_control_seq: 0,
+                resolved_fact_seq: 0,
+                resolved_control_seq: 0,
                 requested_turns: ForkTurnSelection::None,
                 effective_turns: 0,
             }

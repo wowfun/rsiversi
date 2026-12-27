@@ -5,8 +5,7 @@ use rsi_agent_composition_protocol::{
     GenerationValidator, ToolOutputCatalog,
 };
 use rsi_agent_session_protocol::{
-    DomainSnapshot, DomainStateCommit, DomainStateUpdate, DomainStateView, ExecutionOwner,
-    PluginRecords,
+    DomainSnapshot, DomainStateCommit, DomainStateUpdate, DomainStateView, PluginRecords,
 };
 use rsi_agent_turn_protocol::PreparedCompositionUpdate;
 
@@ -293,13 +292,6 @@ impl AgentKernel {
         claim: &TurnClaim,
         cancellation: &CancellationToken,
     ) -> TurnResult<Option<Box<dyn PreparedCompositionUpdate>>> {
-        // Program children retain the run's exact executable selection. Validate
-        // the claim without consuming a submission slot for this read-only path.
-        if let Some(ExecutionOwner::ProgramRun { .. }) = claim.header().execution_owner() {
-            let state = lock_state(&self.inner);
-            settled(self.validate_claim(&state, claim)?)?;
-            return Ok(None);
-        }
         let (admission, previous, candidate, live, output) = loop {
             let previous = {
                 let state = lock_state(&self.inner);

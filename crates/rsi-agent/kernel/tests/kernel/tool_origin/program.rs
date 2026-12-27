@@ -10,10 +10,9 @@ impl ToolRuntime for ProgramTools {
         let definitions: Vec<ToolDefinition> = {
             [
                 ("run_code", ToolProgramRole::Coordinator),
-                ("fixture_workflow", ToolProgramRole::Workflow),
-                ("run_workflow", ToolProgramRole::Unavailable),
                 ("fixture_control", ToolProgramRole::Unavailable),
                 ("file_read", ToolProgramRole::Callable),
+                ("wait_agent", ToolProgramRole::Callable),
             ]
             .into_iter()
             .map(|(name, role)| {
@@ -149,6 +148,147 @@ pub(crate) fn result(turn_id: &TurnId, id: &str, text: &str) -> SessionFactBody 
 }
 
 #[tokio::test]
+async fn first_turn_siblings_share_one_cold_reopen_cut_despite_steering_and_tool_effects() {
+    use rsi_agent_session_protocol::{ForkPoint, MessageDelivery};
+    use rsi_agent_store_sqlite::SqliteStore;
+
+    let temp = tempfile::tempdir().unwrap();
+    let open = || Arc::new(SqliteStore::open(temp.path().join("store")).unwrap());
+    let store = open();
+    let composition = Arc::new(ProgramComposition(program_pin()));
+    let kernel =
+        AgentKernel::recover_with_clock(store.clone(), composition.clone(), Arc::new(FixedClock))
+            .await
+            .unwrap();
+    let workers = kernel.start_workers();
+    let parent = header("first-turn-parent");
+    kernel
+        .submit_message(SubmitMessage {
+            session: SubmitSession::Fresh(
+                PreparedFreshSession::new(parent.clone(), composition.0.clone()).unwrap(),
+            ),
+            message: mailbox_message("first"),
+            delivery: MessageDelivery::NextTurn,
+        })
+        .await
+        .unwrap();
+    let executor = kernel.register("sibling-worker".into()).unwrap();
+    let claim = kernel
+        .claim("sibling-worker", CancellationToken::new())
+        .await
+        .unwrap()
+        .unwrap();
+    kernel.composition(&claim).unwrap();
+    let calls = [
+        ("sibling-a", "fixture_control"),
+        ("sibling-b", "fixture_control"),
+    ];
+    publish_model_calls(&kernel, &claim, &calls, &snapshot()).await;
+    let mut cut = None;
+    for (id, name) in calls {
+        let turn = claim.turn_id();
+        flush_bodies(
+            &kernel,
+            &claim,
+            vec![intent(
+                turn,
+                id,
+                ToolOrigin::Model {
+                    effect_id: EffectId::new("source-model").unwrap(),
+                },
+                name,
+                ToolProgramRole::Unavailable,
+            )],
+        )
+        .await;
+        flush_bodies(&kernel, &claim, vec![started(turn, id)]).await;
+        let child = SessionId::new(id).unwrap();
+        kernel
+            .spawn_agent(SpawnAgentRequest {
+                output_contract: None,
+                role: None,
+                model: None,
+                reasoning_effort: None,
+                cancellation: CancellationToken::new(),
+                caller: kernel
+                    .tool_caller(&claim, &EffectId::new(id).unwrap())
+                    .unwrap(),
+                child_session_id: child.clone(),
+                task_name: id.into(),
+                message_id: MessageId::new(id).unwrap(),
+                message: format!("task {id}"),
+                fork_turns: ForkTurnSelection::All,
+            })
+            .await
+            .unwrap();
+        let header = store.header(&child).await.unwrap();
+        let origin = header.history_origin().unwrap();
+        let ForkPoint::BeforeStep {
+            turn_id,
+            model_intent_seq,
+        } = &origin.point
+        else {
+            panic!("missing pre-Step origin")
+        };
+        assert_eq!(turn_id, turn);
+        assert_eq!(origin.effective_turns, 0);
+        assert_eq!(origin.resolved_fact_seq + 1, *model_intent_seq);
+        assert_eq!(origin.resolved_after_seq, 0);
+        assert_ne!(origin.resolved_control_seq, 0);
+        if let Some(first) = &cut {
+            assert_eq!(first, origin);
+        } else {
+            let receipt = kernel
+                .submit_message(SubmitMessage {
+                    session: resume(&kernel, parent.session_id().clone()).await,
+                    message: mailbox_message("pending-parent-steer"),
+                    delivery: MessageDelivery::Steer,
+                })
+                .await
+                .unwrap();
+            assert!(origin.resolved_control_seq < receipt.accepted_control_seq);
+            cut = Some(origin.clone());
+        }
+        flush_bodies(&kernel, &claim, vec![result(turn, id, "child started")]).await;
+    }
+    kernel
+        .finish_turn(&claim, &TurnOutcome::Completed)
+        .await
+        .unwrap();
+    drop(claim);
+    drop(executor);
+    kernel.shutdown(workers).await.unwrap();
+    drop(kernel);
+    drop(store);
+    let reopened = open();
+    for (id, _) in calls {
+        let child = SessionId::new(id).unwrap();
+        let child_header = reopened.header(&child).await.unwrap();
+        assert_eq!(child_header.history_origin(), cut.as_ref());
+        let intervals =
+            rsi_agent_store_protocol::capture_inherited_intervals(&*reopened, &child_header)
+                .await
+                .unwrap();
+        assert_eq!(intervals.len(), 1);
+        let child_inbox = reopened
+            .read_agent_mailbox(&child, MailboxRead::All)
+            .await
+            .unwrap();
+        assert_eq!(child_inbox.pending_count, 1);
+        assert_eq!(child_inbox.pending[0].message.message_id.as_str(), id);
+    }
+    let parent_inbox = reopened
+        .read_agent_mailbox(parent.session_id(), MailboxRead::All)
+        .await
+        .unwrap();
+    assert_eq!(parent_inbox.pending_count, 1);
+    assert_eq!(
+        parent_inbox.pending[0].message.message_id.as_str(),
+        "pending-parent-steer"
+    );
+}
+
+#[tokio::test]
 #[allow(
     clippy::too_many_lines,
     reason = "One exact claim proves source admission, nested lifecycle, checkpoint and cold recovery together."
@@ -251,24 +391,6 @@ async fn nested_program_calls_bind_frozen_catalog_parent_and_ordinals_and_stay_o
             .is_err()
     );
     flush_bodies(&kernel, &claim, vec![started(turn, "outer")]).await;
-    let creator = kernel
-        .tool_caller(&claim, &EffectId::new("outer").unwrap())
-        .unwrap();
-    assert!(
-        kernel
-            .prepare_program(rsi_agent_turn_protocol::PrepareProgram {
-                caller: creator,
-                cancellation: CancellationToken::new(),
-                script: "return null".into(),
-                fork_turns: rsi_agent_session_protocol::ForkTurnSelection::None,
-                guard: None,
-                continuation_domains: vec![],
-            })
-            .await
-            .is_err(),
-        "foreground Coordinator cannot acquire detached Workflow authority"
-    );
-
     assert!(
         kernel
             .contribution_context(&claim, Vec::new(), CancellationToken::new())
@@ -450,5 +572,112 @@ async fn nested_program_calls_bind_frozen_catalog_parent_and_ordinals_and_stay_o
     cold.shutdown(workers).await.unwrap();
 }
 
-#[path = "program/workflow.rs"]
-pub(crate) mod workflow;
+#[tokio::test]
+async fn repeated_wait_inside_one_program_reports_only_new_message_identities() {
+    use rsi_agent_session_protocol::MessageDelivery;
+    use rsi_agent_turn_protocol::AgentWaitResult;
+
+    let store = Arc::new(MemoryStore::new());
+    let composition = Arc::new(ProgramComposition(program_pin()));
+    let kernel =
+        AgentKernel::recover_with_clock(store.clone(), composition.clone(), Arc::new(FixedClock))
+            .await
+            .unwrap();
+    let workers = kernel.start_workers();
+    let session = header("program-wait");
+    kernel
+        .submit_message(SubmitMessage {
+            session: SubmitSession::Fresh(
+                PreparedFreshSession::new(session.clone(), composition.0.clone()).unwrap(),
+            ),
+            message: mailbox_message("first"),
+            delivery: MessageDelivery::NextTurn,
+        })
+        .await
+        .unwrap();
+    let _executor = kernel.register("program".into()).unwrap();
+    let claim = kernel
+        .claim("program", CancellationToken::new())
+        .await
+        .unwrap()
+        .unwrap();
+    kernel.composition(&claim).unwrap();
+    publish_model_calls(
+        &kernel,
+        &claim,
+        &[("outer", "run_code"), ("second", "run_code")],
+        &snapshot(),
+    )
+    .await;
+    let turn = claim.turn_id();
+    for parent in ["outer", "second"] {
+        flush_bodies(
+            &kernel,
+            &claim,
+            vec![intent(
+                turn,
+                parent,
+                ToolOrigin::Model {
+                    effect_id: EffectId::new("source-model").unwrap(),
+                },
+                "run_code",
+                ToolProgramRole::Coordinator,
+            )],
+        )
+        .await;
+        flush_bodies(&kernel, &claim, vec![started(turn, parent)]).await;
+        let invocations = if parent == "outer" { 3 } else { 1 };
+        for ordinal in 1..=invocations {
+            if parent == "outer" && ordinal != 2 {
+                kernel
+                    .submit_message(SubmitMessage {
+                        session: resume(&kernel, claim.session_id().clone()).await,
+                        message: mailbox_message(if ordinal == 1 { "steer-a" } else { "steer-b" }),
+                        delivery: MessageDelivery::Steer,
+                    })
+                    .await
+                    .unwrap();
+            }
+            let id = format!("{parent}-wait-{ordinal}");
+            flush_bodies(
+                &kernel,
+                &claim,
+                vec![intent(
+                    turn,
+                    &id,
+                    ToolOrigin::Program {
+                        parent_effect_id: EffectId::new(parent).unwrap(),
+                        ordinal,
+                    },
+                    "wait_agent",
+                    ToolProgramRole::Callable,
+                )],
+            )
+            .await;
+            flush_bodies(&kernel, &claim, vec![started(turn, &id)]).await;
+            let caller = kernel
+                .tool_caller(&claim, &EffectId::new(&id).unwrap())
+                .unwrap();
+            let waiting = kernel
+                .wait_agent(
+                    &caller,
+                    std::time::Duration::from_millis(50),
+                    CancellationToken::new(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                waiting,
+                if ordinal == 2 {
+                    AgentWaitResult::TimedOut
+                } else {
+                    AgentWaitResult::Input
+                }
+            );
+            flush_bodies(&kernel, &claim, vec![result(turn, &id, "wait")]).await;
+        }
+        flush_bodies(&kernel, &claim, vec![result(turn, parent, "program")]).await;
+    }
+    assert_eq!(kernel.claim_pending_step_messages(&claim).await.unwrap(), 2);
+    kernel.shutdown(workers).await.unwrap();
+}

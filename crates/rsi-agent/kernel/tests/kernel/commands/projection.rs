@@ -125,6 +125,7 @@ async fn selected_running_sessions_include_work_beyond_the_roster_page() {
     let cold = SessionId::new("absent").unwrap();
     let roster = fixture.kernel.resident_activity().unwrap();
     assert!(roster.has_more);
+    assert_eq!(fixture.kernel.running_count(), 65);
     assert!(roster.entries.iter().all(|row| row.session != later));
     assert_eq!(
         fixture

@@ -356,6 +356,7 @@ pub(super) fn apply_model_body(
                 rsi_agent_session_protocol::ModelPurpose::Conversation
             ) {
                 Some(Arc::new(tool_origin::ToolSource::new(
+                    seq,
                     effect_id.clone(),
                     snapshot,
                     turn.selected_tools.clone(),
@@ -550,7 +551,8 @@ pub(super) fn apply_tool_body(turn: &mut TurnControl, body: &SessionFactBody) ->
                 parent_effect_id,
                 ordinal,
             } => {
-                admit_program_origin(turn, parent_effect_id, *ordinal, *program_role, false)?;
+                // A refusal advances the ordinal without opening a Tool effect.
+                admit_program_origin(turn, parent_effect_id, *ordinal, *program_role, true)?;
             }
         },
         SessionFactBody::ToolCallsSuperseded {
@@ -695,15 +697,10 @@ fn admit_program_origin(
             "program Tool eligibility or active-call capacity violated".into(),
         ));
     }
-    for (id, effect) in &turn.effects {
-        if id != parent
-            && (!parallel_safe
-                || !matches!(effect, ActiveEffect::Tool { parallel_safe: true, origin: ToolOrigin::Program { parent_effect_id, .. }, .. } if parent_effect_id == parent))
-        {
-            return Err(TurnError::Invalid(
-                "program Tool overlap violates its scheduling declaration".into(),
-            ));
-        }
+    if turn.effects.len() > 1 && (!parallel_safe || !only_parallel_program_tools(turn, parent)) {
+        return Err(TurnError::Invalid(
+            "program Tool overlap violates its scheduling declaration".into(),
+        ));
     }
     let Some(ActiveEffect::Tool {
         started: true,
@@ -725,6 +722,17 @@ fn admit_program_origin(
     }
     *next_program_ordinal = ordinal.checked_add(1).ok_or(TurnError::Capacity)?;
     Ok(source_selection.as_ref().clone())
+}
+
+pub(super) fn only_parallel_program_tools(turn: &TurnControl, parent: &EffectId) -> bool {
+    turn.effects.iter().all(|(id, effect)| {
+        id == parent
+            || matches!(effect, ActiveEffect::Tool {
+            parallel_safe: true,
+            origin: ToolOrigin::Program { parent_effect_id, .. },
+            ..
+        } if parent_effect_id == parent)
+    })
 }
 
 pub(super) fn only_parallel_model_tools(turn: &TurnControl, source: &EffectId) -> bool {

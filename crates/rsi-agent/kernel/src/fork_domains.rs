@@ -28,6 +28,14 @@ impl AgentKernel {
             return Err(TurnError::Invalid("fork source Header changed".into()));
         }
         let point = request.point;
+        if matches!(
+            point,
+            rsi_agent_session_protocol::ForkPoint::BeforeStep { .. }
+        ) {
+            return Err(TurnError::Invalid(
+                "a pre-Step fork requires its invoking Tool".into(),
+            ));
+        }
         let boundary = self
             .inner
             .store
@@ -39,8 +47,8 @@ impl AgentKernel {
             parent_header_fingerprint: source.fingerprint().to_owned(),
             point,
             resolved_after_seq: boundary.resolved_after_seq,
-            resolved_terminal_seq: boundary.resolved_terminal_seq,
-            resolved_terminal_control_seq: boundary.resolved_terminal_control_seq,
+            resolved_fact_seq: boundary.resolved_fact_seq,
+            resolved_control_seq: boundary.resolved_control_seq,
             requested_turns: request.turns,
             effective_turns: boundary.effective_turns,
         };
@@ -66,18 +74,17 @@ impl AgentKernel {
         if request.cancellation.is_cancelled() || self.inner.stop_worker.is_cancelled() {
             return Err(TurnError::ExecutionUnavailable);
         }
+        let workspace = self.workspace_environment(id, Some(lease.clone())).await?;
         baseline.retain(Arc::new(lease));
         PreparedFreshSession::from_baseline(header, composition, baseline)
+            .map(|fresh| fresh.with_workspace_environment(workspace))
             .map_err(turn_composition_error)
     }
-    #[allow(clippy::too_many_lines)]
-    pub(super) async fn fork_baseline(
+    pub(super) async fn fresh_fork_baseline(
         &self,
         source: &SessionHeader,
         composition: &AgentCompositionPin,
         selection: &rsi_agent_session_protocol::ForkTurnSelection,
-        boundary: &StoreForkBoundary,
-        requested: CancellationToken,
     ) -> TurnResult<DomainBaseline> {
         if matches!(
             selection,
@@ -87,8 +94,22 @@ impl AgentKernel {
         {
             return Err(TurnError::Capacity);
         }
-        let mut baseline = DomainBaseline::new(composition.domains().clone())
-            .map_err(|error| turn_composition_error(error.into()))?;
+        DomainBaseline::new(composition.domains().clone())
+            .map_err(|error| turn_composition_error(error.into()))
+    }
+
+    #[allow(clippy::too_many_lines)]
+    pub(super) async fn fork_baseline(
+        &self,
+        source: &SessionHeader,
+        composition: &AgentCompositionPin,
+        selection: &rsi_agent_session_protocol::ForkTurnSelection,
+        boundary: &StoreForkBoundary,
+        requested: CancellationToken,
+    ) -> TurnResult<DomainBaseline> {
+        let mut baseline = self
+            .fresh_fork_baseline(source, composition, selection)
+            .await?;
         let latest_plugin_records = if matches!(
             selection,
             rsi_agent_session_protocol::ForkTurnSelection::None
@@ -108,7 +129,7 @@ impl AgentKernel {
             .next()
             .map(|state| state.snapshot)
         };
-        if boundary.resolved_terminal_control_seq == 0
+        if boundary.resolved_control_seq == 0
             && (matches!(
                 selection,
                 rsi_agent_session_protocol::ForkTurnSelection::None
@@ -120,9 +141,9 @@ impl AgentKernel {
         // A child starts with its captured domain baseline at control 1. A
         // further fork before its first completed Turn must transform that
         // baseline, never the live state of the currently invoking Turn.
-        let control_seq = boundary.resolved_terminal_control_seq.max(1);
+        let control_seq = boundary.resolved_control_seq.max(1);
         let mut domains_vec: Vec<rsi_agent_session_protocol::DomainSnapshot> =
-            if boundary.resolved_terminal_control_seq == 0 && source.history_origin().is_none() {
+            if boundary.resolved_control_seq == 0 && source.history_origin().is_none() {
                 Vec::new()
             } else {
                 observation::read_domain_states_bounded(
@@ -153,13 +174,13 @@ impl AgentKernel {
             source: Arc::new(source.clone()),
             selection: *selection,
             after_seq: boundary.resolved_after_seq,
-            through_seq: boundary.resolved_terminal_seq,
+            through_seq: boundary.resolved_fact_seq,
             through_control_seq: control_seq,
             domains: domains_vec.into(),
             facts: captured_history::capture(
                 self,
                 source.session_id(),
-                boundary.resolved_terminal_seq,
+                boundary.resolved_fact_seq,
                 cancellation.clone(),
             ),
         };
@@ -196,7 +217,7 @@ impl AgentKernel {
                     .filter_plugin_records_for_fork(
                         source.session_id(),
                         &inherited_domains[index],
-                        boundary.resolved_terminal_seq,
+                        boundary.resolved_fact_seq,
                     )
                     .await?;
                 if let Some(filtered) = filtered_snapshot {

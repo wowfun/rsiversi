@@ -77,12 +77,6 @@ enum WaitResumeFault {
     Commit(StoreError),
 }
 
-type ProgramReadBarrier = (
-    SessionId,
-    rsi_agent_session_protocol::ProgramRunId,
-    tokio::sync::oneshot::Sender<()>,
-    tokio::sync::oneshot::Receiver<()>,
-);
 #[derive(Debug)]
 struct MailboxProbe {
     reads: Mutex<std::collections::BTreeMap<SessionId, usize>>,
@@ -132,7 +126,6 @@ struct FactReadRaceStore {
     control_read_error: Mutex<Option<StoreError>>,
     count_control_reads_for: Mutex<Option<SessionId>>,
     subtree_reads: Mutex<std::collections::BTreeMap<SessionId, usize>>,
-    mailbox_summary_reads: Mutex<std::collections::BTreeMap<SessionId, usize>>,
     mailbox: MailboxProbe,
     inbox_control_reads: AtomicUsize,
     read_captured: Notify,
@@ -143,23 +136,9 @@ struct FactReadRaceStore {
     fact_page_override: Mutex<Option<StoreFactPage>>,
     control_page_override: Mutex<Option<rsi_agent_store_protocol::StoreControlPage>>,
     fail_agent_creation_after_apply: AtomicBool,
-    fail_program_after_apply: AtomicBool,
     fail_inbox_stop_before_apply: AtomicBool,
     fail_inbox_stop_after_apply: AtomicBool,
-    panic_program_after_apply: AtomicBool,
-    program_read_fault: Mutex<
-        Option<(
-            SessionId,
-            rsi_agent_session_protocol::ProgramRunId,
-            std::num::NonZeroUsize,
-            StoreError,
-        )>,
-    >,
     watermark_read_fault: Mutex<Option<(SessionId, StoreError)>>,
-    program_read_barrier: Mutex<Option<ProgramReadBarrier>>,
-    program_history_override: Mutex<Option<rsi_agent_store_protocol::StoreProgramHistoryPage>>,
-    program_records_materialized: AtomicUsize,
-    program_record_reads: AtomicUsize,
     cas_writes: AtomicUsize,
     missing_cas: Mutex<Option<String>>,
     fail_domain_after_apply: AtomicBool,
@@ -242,7 +221,6 @@ impl FactReadRaceStore {
             control_read_error: Mutex::new(None),
             count_control_reads_for: Mutex::new(None),
             subtree_reads: Mutex::default(),
-            mailbox_summary_reads: Mutex::default(),
             mailbox: MailboxProbe::default(),
             inbox_control_reads: AtomicUsize::new(0),
             read_captured: Notify::new(),
@@ -253,16 +231,9 @@ impl FactReadRaceStore {
             fact_page_override: Mutex::new(None),
             control_page_override: Mutex::new(None),
             fail_agent_creation_after_apply: AtomicBool::new(false),
-            fail_program_after_apply: AtomicBool::new(false),
             fail_inbox_stop_before_apply: AtomicBool::new(false),
             fail_inbox_stop_after_apply: AtomicBool::new(false),
-            panic_program_after_apply: AtomicBool::new(false),
-            program_read_fault: Mutex::new(None),
             watermark_read_fault: Mutex::new(None),
-            program_read_barrier: Mutex::new(None),
-            program_history_override: Mutex::new(None),
-            program_records_materialized: AtomicUsize::new(0),
-            program_record_reads: AtomicUsize::new(0),
             cas_writes: AtomicUsize::new(0),
             missing_cas: Mutex::new(None),
             fail_domain_after_apply: AtomicBool::new(false),
@@ -331,15 +302,6 @@ impl FactReadRaceStore {
             .active_recheck_mismatches
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((session_id, count, false));
-    }
-
-    fn pause_second_next_descendant_snapshot(&self) {
-        self.pause_descendant_snapshot_at.store(
-            self.descendant_snapshot_reads
-                .load(Ordering::Acquire)
-                .saturating_add(2),
-            Ordering::Release,
-        );
     }
 
     fn pause_next_descendant_snapshot(&self) {
@@ -594,105 +556,6 @@ impl SessionStore for FactReadRaceStore {
         self.inner.session_order_seed(locations, coordinates).await
     }
 
-    async fn list_program_notices(
-        &self,
-        after: Option<&rsi_agent_store_protocol::StoreProgramNotice>,
-        limit: usize,
-    ) -> rsi_agent_store_protocol::Result<rsi_agent_store_protocol::StoreProgramNoticePage> {
-        self.inner.list_program_notices(after, limit).await
-    }
-
-    async fn read_program_records(
-        &self,
-        session: &SessionId,
-        run: &rsi_agent_session_protocol::ProgramRunId,
-    ) -> rsi_agent_store_protocol::Result<Option<rsi_agent_store_protocol::StoreProgramRecords>>
-    {
-        self.inner.read_program_records(session, run).await
-    }
-    async fn program_run_for_creator(
-        &self,
-        session: &SessionId,
-        turn: &TurnId,
-    ) -> rsi_agent_store_protocol::Result<Option<rsi_agent_session_protocol::ProgramRunId>> {
-        self.inner.program_run_for_creator(session, turn).await
-    }
-    async fn read_program_records_after(
-        &self,
-        session: &SessionId,
-        run: &rsi_agent_session_protocol::ProgramRunId,
-        after: u64,
-    ) -> rsi_agent_store_protocol::Result<Option<rsi_agent_store_protocol::StoreProgramRecords>>
-    {
-        self.program_record_reads.fetch_add(1, Ordering::SeqCst);
-        {
-            let mut fault = self.program_read_fault.lock().unwrap();
-            if let Some((selected_session, selected_run, remaining, _)) = fault.as_mut()
-                && selected_session == session
-                && selected_run == run
-            {
-                if let Some(next) = std::num::NonZeroUsize::new(remaining.get() - 1) {
-                    *remaining = next;
-                } else {
-                    return Err(fault.take().unwrap().3);
-                }
-            }
-        }
-        let page = self
-            .inner
-            .read_program_records_after(session, run, after)
-            .await?;
-        let barrier = {
-            let mut barrier = self.program_read_barrier.lock().unwrap();
-            if barrier
-                .as_ref()
-                .is_some_and(|(selected_session, selected_run, _, _)| {
-                    selected_session == session && selected_run == run
-                })
-            {
-                barrier.take()
-            } else {
-                None
-            }
-        };
-        if let Some((_, _, entered, release)) = barrier {
-            entered.send(()).unwrap();
-            release.await.unwrap();
-        }
-        self.program_records_materialized.fetch_add(
-            page.as_ref().map_or(0, |page| page.records.len()),
-            Ordering::SeqCst,
-        );
-        Ok(page)
-    }
-    async fn inspect_session(
-        &self,
-        session_id: &SessionId,
-    ) -> rsi_agent_store_protocol::Result<rsi_agent_store_protocol::StoreSessionInspection> {
-        self.inner.inspect_session(session_id).await
-    }
-    async fn list_program_history(
-        &self,
-        session: &SessionId,
-        seed: u64,
-        before: Option<u64>,
-        limit: usize,
-    ) -> rsi_agent_store_protocol::Result<rsi_agent_store_protocol::StoreProgramHistoryPage> {
-        if let Some(page) = self.program_history_override.lock().unwrap().take() {
-            return Ok(page);
-        }
-        self.inner
-            .list_program_history(session, seed, before, limit)
-            .await
-    }
-    async fn list_active_program_runs(
-        &self,
-        after: Option<&rsi_agent_store_protocol::StoreProgramCursor>,
-        limit: usize,
-    ) -> rsi_agent_store_protocol::Result<rsi_agent_store_protocol::StoreProgramPage> {
-        self.inner.list_active_program_runs(after, limit).await
-    }
-
     async fn read_fact_suffix(
         &self,
         id: &SessionId,
@@ -827,11 +690,6 @@ impl SessionStore for FactReadRaceStore {
                 self.before_fact_append(&append.session_id).await?;
             }
         }
-        let program = commit
-            .sessions
-            .iter()
-            .flat_map(|append| &append.controls)
-            .any(|record| matches!(record.body(), AgentControlRecordBody::ProgramRun { .. }));
         let inbox_stop = commit
             .sessions
             .iter()
@@ -907,18 +765,6 @@ impl SessionStore for FactReadRaceStore {
         {
             return Err(StoreError::Io(
                 "injected inbox stop acknowledgement loss".into(),
-            ));
-        }
-        assert!(
-            !(result.is_ok()
-                && program
-                && self.panic_program_after_apply.swap(false, Ordering::AcqRel)),
-            "injected cancellation commit panic after apply"
-        );
-        if result.is_ok() && program && self.fail_program_after_apply.swap(false, Ordering::AcqRel)
-        {
-            return Err(StoreError::Io(
-                "injected lost program acknowledgement".into(),
             ));
         }
         if result.is_ok()
@@ -1277,8 +1123,7 @@ impl SessionStore for FactReadRaceStore {
         &self,
         session: &SessionId,
         operation: &rsi_agent_session_protocol::QueueOperationId,
-    ) -> rsi_agent_store_protocol::Result<Option<rsi_agent_session_protocol::QueueMutationReceipt>>
-    {
+    ) -> rsi_agent_store_protocol::Result<Option<rsi_agent_store_protocol::StoreQueueReceipt>> {
         self.inner.read_queue_mutation(session, operation).await
     }
 
@@ -1351,12 +1196,6 @@ impl SessionStore for FactReadRaceStore {
         &self,
         session_id: &SessionId,
     ) -> rsi_agent_store_protocol::Result<rsi_agent_store_protocol::StoreAgentMailboxSummary> {
-        *self
-            .mailbox_summary_reads
-            .lock()
-            .unwrap()
-            .entry(session_id.clone())
-            .or_default() += 1;
         self.inner.read_agent_mailbox_summary(session_id).await
     }
 

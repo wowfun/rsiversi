@@ -45,6 +45,41 @@ enum ResumeState {
 }
 
 impl AgentKernel {
+    pub(super) async fn workspace_environment(
+        &self,
+        id: &SessionId,
+        validation: Option<rsi_agent_store_protocol::SessionValidationLease>,
+    ) -> TurnResult<Option<rsi_agent_session_protocol::WorkspaceId>> {
+        if let Some(resident) = lock_state(&self.inner).sessions.get(id) {
+            return Ok(resident.workspace_environment.clone());
+        }
+        let validation = match validation {
+            Some(lease) => lease,
+            None => self
+                .inner
+                .store
+                .prepare_session(id)
+                .await
+                .map_err(turn_store_error)?,
+        };
+        let bytes = rsi_agent_session_protocol::MAXIMUM_DOMAIN_CONTROL_BYTES;
+        let (page, _budget, _lease) = store_reads::read_prepared(
+            &self.inner,
+            id,
+            bytes,
+            Some(validation),
+            move |store, id| async move { store.read_controls(&id, 0, 1, bytes).await },
+        )
+        .await
+        .map_err(turn_store_error)?;
+        Ok(page.records.first().and_then(|record| match record.body() {
+            AgentControlRecordBody::DomainStateCommitted { commit } => {
+                commit.source().workspace_environment().cloned()
+            }
+            _ => None,
+        }))
+    }
+
     pub(super) async fn validate_fresh_baseline(
         &self,
         prepared: &PreparedFreshSession,
@@ -154,10 +189,6 @@ impl AgentKernel {
                 KernelError::Invariant("session enumeration made no progress".into())
             })?);
         }
-        let mut program_generation = [0u8; 32];
-        getrandom::fill(&mut program_generation).map_err(|error| {
-            KernelError::Invariant(format!("program generation entropy unavailable: {error}"))
-        })?;
         let kernel = Self {
             inner: Arc::new(KernelInner {
                 subagents: event_context
@@ -168,7 +199,6 @@ impl AgentKernel {
                     .and_then(|settings| settings.scope("rsi.subagent").ok()),
                 event_context,
                 model_live: model_live::Models::default(),
-                program_bytes: rsi_api_protocol::ByteBudget::default(),
                 execution_messages: execution_admission::Messages::default(),
                 tasks: TaskTracker::new(),
                 store,
@@ -196,8 +226,6 @@ impl AgentKernel {
                 commands: commands::CommandRequests::default(),
                 continuation_issuer: rsi_agent_turn_protocol::ContinuationIssuer::default(),
                 continuations: Mutex::new(BTreeMap::new()),
-                programs: Mutex::new(BTreeMap::new()),
-                program_generation: format!("{:x}", Sha256::digest(program_generation)),
                 projection_admission: Arc::new(Semaphore::new(projection::MAXIMUM_CAPTURES)),
                 projection_flights: Arc::default(),
                 ready_activation: Mutex::new(ready::ReadySchedulerState::default()),
@@ -221,15 +249,7 @@ impl AgentKernel {
                 store_read_admission: Arc::new(Semaphore::new(limits.maximum_store_read_bytes)),
             }),
         };
-        kernel
-            .discard_old_program_notices()
-            .await
-            .map_err(kernel_turn_error)?;
         kernel.reconcile_waiting_activations().await?;
-        kernel
-            .recover_program_runs()
-            .await
-            .map_err(kernel_turn_error)?;
         Ok(kernel)
     }
 
@@ -259,16 +279,6 @@ impl AgentKernel {
             .filter_map(rsi_agent_turn_protocol::WeakContinuationLease::upgrade)
         {
             lease.revoke();
-        }
-        for run in self
-            .inner
-            .programs
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .values()
-            .filter_map(Weak::upgrade)
-        {
-            rsi_agent_turn_protocol::ProgramRun::cancellation(run.as_ref()).cancel();
         }
         self.inner.submission_admission.close();
         self.inner.stop_settlement.cancel();
@@ -945,13 +955,21 @@ impl AgentKernel {
     }
 
     pub(super) fn validate_agent_caller(&self, caller: &AgentCallerAuthority) -> TurnResult<()> {
-        let state = lock_state(&self.inner);
-        let turn = self.validate_claim(&state, caller.claim())?;
+        self.validated_agent_turn(&lock_state(&self.inner), caller)
+            .map(|_| ())
+    }
+
+    pub(super) fn validated_agent_turn<'a>(
+        &self,
+        state: &'a KernelState,
+        caller: &AgentCallerAuthority,
+    ) -> TurnResult<&'a TurnControl> {
+        let turn = self.validate_claim(state, caller.claim())?;
         tool_origin::validate_caller(turn, caller)?;
         if let Some(error) = &state.sessions[caller.session_id()].permanent_flush_error {
             return Err(TurnError::Flush(error.clone()));
         }
-        Ok(())
+        Ok(turn)
     }
 
     pub(super) fn validate_issued_claim(&self, claim: &TurnClaim) -> TurnResult<()> {
@@ -1044,28 +1062,6 @@ impl AgentKernel {
         header: &SessionHeader,
         selection: &rsi_agent_session_protocol::GenerationSelection,
     ) -> TurnResult<Option<AgentCompositionPin>> {
-        if let Some(rsi_agent_session_protocol::ExecutionOwner::ProgramRun {
-            session_id,
-            run_id,
-            ..
-        }) = header.execution_owner()
-        {
-            let run = self
-                .inner
-                .programs
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get(session_id)
-                .and_then(Weak::upgrade);
-            if let Some(run) = run
-                && run.run_id() == run_id
-            {
-                let pin = run
-                    .pinned_composition()
-                    .for_session_preset(header.agent_preset_id());
-                return Ok((pin.selection() == selection).then_some(pin));
-            }
-        }
         for lease in self.session_continuations(header.session_id()) {
             let (retained_header, pin) = self.inner.continuation_issuer.inspect(&lease)?;
             if retained_header == header && pin.selection() == selection {
@@ -1208,6 +1204,9 @@ impl AgentKernel {
             .await
             .map_err(turn_kernel_error)?;
         let working_directory = self.stored_working_directory(header).await?;
+        let workspace = self
+            .workspace_environment(header.session_id(), None)
+            .await?;
         // Job status reads the cached digest under the Kernel lock.
         header.fingerprint();
         let publishing = commit.is_some();
@@ -1236,6 +1235,7 @@ impl AgentKernel {
                         false,
                     );
                     session.working_directory = working_directory;
+                    session.workspace_environment = workspace;
                     session.turns = loaded.turns;
                     session.turn_order = loaded.order;
                     for turn_id in &session.turn_order {
@@ -1327,6 +1327,7 @@ impl AgentKernel {
         let inserted_fresh = matches!(&session_selection, SubmitSession::Fresh(_));
         match session_selection {
             SubmitSession::Fresh(prepared) => {
+                let workspace = prepared.workspace_environment().cloned();
                 let (header, composition, resources) = prepared.into_parts();
                 if state.sessions.contains_key(&session_id)
                     || !state.fresh_reservations.remove(&session_id)
@@ -1336,6 +1337,7 @@ impl AgentKernel {
                     ));
                 }
                 let mut resident = SessionRuntime::new(header, composition, 0, true);
+                resident.workspace_environment = workspace;
                 resident.pending_initial_controls = baseline;
                 resident.pending_baseline_resources = Some(resources);
                 state.sessions.insert(session_id.clone(), resident);

@@ -6,6 +6,7 @@ use rsi_ai_protocol::{ModelRef, ToolCallKind};
 
 #[derive(Clone)]
 pub(super) struct ToolSource {
+    pub(super) model_intent_seq: u64,
     effect_id: EffectId,
     selection: Option<ModelSelection>,
     tools: Option<Arc<[String]>>,
@@ -26,6 +27,7 @@ fn invalid(message: &str) -> TurnError {
 
 impl ToolSource {
     pub(super) fn new(
+        model_intent_seq: u64,
         effect_id: EffectId,
         snapshot: &rsi_ai_protocol::PreparedCallSnapshot,
         tools: Option<Arc<[String]>>,
@@ -43,6 +45,7 @@ impl ToolSource {
             })
             .transpose()?;
         Ok(Self {
+            model_intent_seq,
             effect_id,
             selection,
             tools,
@@ -208,7 +211,7 @@ pub(super) mod tests {
                 rsi_ai_protocol::PreparedLanguageSettings::new(profile, None).unwrap(),
             ),
         };
-        ToolSource::new(EffectId::new("source-model").unwrap(), &snapshot, None).unwrap()
+        ToolSource::new(1, EffectId::new("source-model").unwrap(), &snapshot, None).unwrap()
     }
 
     fn tool(index: u32, id: &str, name: &str, kind: ToolCallKind) -> LanguageEvent {

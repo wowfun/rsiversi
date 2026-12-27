@@ -9,7 +9,7 @@ pub(super) enum InboxCancel {
 impl AgentKernel {
     #[expect(
         clippy::too_many_lines,
-        reason = "One admitted Session cut owns cancellation, inbox changes and the optional Program receipt"
+        reason = "One admitted Session cut owns Turn cancellation and inbox changes"
     )]
     pub(super) async fn cancel_inbox(
         &self,
@@ -39,31 +39,13 @@ impl AgentKernel {
                     active
                 })
         };
-        let header = if keep_inbox {
-            None
-        } else {
-            Some(self.session_header(id).await?)
-        };
-        let parent = match header.as_ref().and_then(SessionHeader::execution_owner) {
-            Some(rsi_agent_session_protocol::ExecutionOwner::ProgramRun { session_id, .. }) => {
-                Some(session_id)
-            }
-            _ => None,
-        };
-        let mut admission = self
-            .inner
-            .submission_admission
-            .acquire_pair(id, parent)
-            .await?;
+        let mut admission = self.inner.submission_admission.acquire(id).await?;
         self.flush_resident_admitted(id).await?;
         if stop_turns && let Some(stop) = self.maintenance_cancellation(id) {
             stopped_command |= !stop.is_cancelled();
             stop.cancel();
             // An idle callback has no Turn to pause. Retained waking input runs at release.
             stop_turns = false;
-        }
-        if let Some(parent) = parent {
-            self.flush_resident_admitted(parent).await?;
         }
         let inbox = self
             .inner
@@ -115,13 +97,6 @@ impl AgentKernel {
                 already_terminal: false,
             });
         }
-        let parent_append = match header {
-            Some(header) => {
-                self.stopped_program_input_append(&header, &discarded)
-                    .await?
-            }
-            None => None,
-        };
         let mut controls = Vec::with_capacity(discarded.len() + usize::from(stop_turns));
         if stop_turns {
             controls.push(
@@ -144,7 +119,7 @@ impl AgentKernel {
                 message_id,
             )?;
         }
-        let mut sessions = vec![AtomicSessionAppend {
+        let sessions = vec![AtomicSessionAppend {
             session_id: id.clone(),
             expected_fact_seq: inbox.durable_fact_seq,
             expected_control_seq: inbox.durable_control_seq,
@@ -152,7 +127,6 @@ impl AgentKernel {
             facts: facts.clone(),
             controls,
         }];
-        sessions.extend(parent_append);
         let kernel = self.clone();
         let id = id.clone();
         self.owned_commit(async move {

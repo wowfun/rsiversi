@@ -271,18 +271,11 @@ impl KernelInner {
                         retired_messages.push((index, message_id.clone()));
                         needs_proof = true;
                     }
-                    AgentControlRecordBody::ProgramRun { .. }
-                    | AgentControlRecordBody::InboxPaused => needs_proof = true,
+                    AgentControlRecordBody::InboxPaused => needs_proof = true,
                     _ => {}
                 }
             }
         }
-        // Only a replacement or removal can invalidate an existing guard.
-        let revoked_programs = if edited_domains.is_empty() {
-            Vec::new()
-        } else {
-            self.program_guard_revocations(&commit)
-        };
         let proof = needs_proof.then(|| commit.clone());
         let mut result = self.store.commit_agent(commit).await;
         if matches!(result, Err(StoreError::Io(_)))
@@ -295,9 +288,6 @@ impl KernelInner {
             }
         }
         if matches!(result, Ok(_) | Err(StoreError::Io(_))) {
-            for cancellation in revoked_programs {
-                cancellation.cancel();
-            }
             self.session_changes.domains_changed(edited_domains);
             // A lost acknowledgement may still have published the child.
             if let Some(root) = created {

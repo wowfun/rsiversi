@@ -49,6 +49,125 @@ async fn submit(kernel: &AgentKernel, session: &SessionId, id: &str, delivery: M
 }
 
 #[tokio::test]
+async fn resume_a_lost_reply_stop_b_restart_retry_a_never_reopens_the_queue() {
+    use rsi_agent_session_protocol::QueueResumeRequest;
+    let directory = tempfile::tempdir().unwrap();
+    let open = || Arc::new(rsi_agent_store_sqlite::SqliteStore::open(directory.path()).unwrap());
+    let session = SessionId::new("resume-queue").unwrap();
+    let request = QueueResumeRequest {
+        operation_id: QueueOperationId::new("resume-a").unwrap(),
+        expected_control_seq: 3,
+    };
+    {
+        let store = open();
+        let kernel =
+            AgentKernel::recover_with_clock(store.clone(), composition(), Arc::new(FixedClock))
+                .await
+                .unwrap();
+        let worker = kernel.start_workers();
+        create(&kernel, &session, "kept").await;
+        let stop =
+            || kernel.cancel_target(&session, CancelTarget::Session { keep_inbox: true }, None);
+        assert!(stop().await.unwrap().accepted);
+        let before = store
+            .read_inbox_control_state(&session, false)
+            .await
+            .unwrap();
+        assert!(before.inbox_paused);
+        assert_eq!(before.durable_control_seq, request.expected_control_seq);
+        drop(
+            kernel
+                .resume_queue(&session, request.clone())
+                .await
+                .unwrap(),
+        );
+        assert!(
+            !store
+                .read_inbox_control_state(&session, false)
+                .await
+                .unwrap()
+                .inbox_paused
+        );
+        assert!(stop().await.unwrap().accepted);
+        kernel.shutdown(worker).await.unwrap();
+    }
+    let store = open();
+    let kernel =
+        AgentKernel::recover_with_clock(store.clone(), composition(), Arc::new(FixedClock))
+            .await
+            .unwrap();
+    let worker = kernel.start_workers();
+    let retry = kernel
+        .resume_queue(&session, request.clone())
+        .await
+        .unwrap();
+    assert!(retry.resumed());
+    assert_eq!(retry.control_seq, 4);
+    let inbox = store
+        .read_inbox_control_state(&session, true)
+        .await
+        .unwrap();
+    assert!(inbox.inbox_paused);
+    assert_eq!(
+        inbox.pending_message_ids,
+        vec![MessageId::new("kept").unwrap()]
+    );
+    assert_eq!(inbox.durable_control_seq, 5);
+    let conflict = QueueResumeRequest {
+        expected_control_seq: 5,
+        ..request.clone()
+    };
+    assert!(matches!(
+        kernel.resume_queue(&session, conflict).await,
+        Err(TurnError::QueueOperationConflict)
+    ));
+    assert!(matches!(
+        kernel
+            .mutate_queue(
+                &session,
+                edit("resume-a", "kept", "kept", QueueMutation::Withdraw),
+                None
+            )
+            .await,
+        Err(TurnError::QueueOperationConflict)
+    ));
+    let stale = QueueResumeRequest {
+        operation_id: QueueOperationId::new("stale").unwrap(),
+        ..request
+    };
+    let rejected = kernel.resume_queue(&session, stale.clone()).await.unwrap();
+    assert!(!rejected.resumed());
+    assert_eq!(
+        kernel.resume_queue(&session, stale).await.unwrap(),
+        rejected
+    );
+    assert!(
+        store
+            .list_ready_roots(None, 10)
+            .await
+            .unwrap()
+            .roots
+            .is_empty()
+    );
+    let fresh = QueueResumeRequest {
+        operation_id: QueueOperationId::new("resume-c").unwrap(),
+        expected_control_seq: rejected.control_seq,
+    };
+    assert!(
+        kernel
+            .resume_queue(&session, fresh)
+            .await
+            .unwrap()
+            .resumed()
+    );
+    assert_eq!(
+        store.list_ready_roots(None, 10).await.unwrap().roots.len(),
+        1
+    );
+    kernel.shutdown(worker).await.unwrap();
+}
+
+#[tokio::test]
 async fn plugin_maintenance_only_wakes_its_own_idle_waiters() {
     let kernel = AgentKernel::recover_with_clock(
         Arc::new(MemoryStore::new()),

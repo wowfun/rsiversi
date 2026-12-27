@@ -68,9 +68,7 @@ pub use jobs::{
     TurnJobsContract, TurnJobsPage, TurnJobsRequest,
 };
 mod program;
-mod workflow;
 pub use program::*;
-pub use workflow::*;
 mod continuation;
 pub use continuation::{
     ContinuationAction, ContinuationBinding, ContinuationIssuer, ContinuationLease,
@@ -504,7 +502,7 @@ pub struct SpawnAgentRequest {
     pub message_id: MessageId,
     /// Self-contained initial child task.
     pub message: String,
-    /// Completed parent turns inherited before the invoking Turn.
+    /// Completed parent Turns to inherit. A delegating Tool also carries its pre-Step prefix unless selection is None.
     pub fork_turns: ForkTurnSelection,
 }
 
@@ -535,14 +533,12 @@ pub struct SendAgentMessage {
     pub cancellation: CancellationToken,
     /// Exact live calling Agent authority.
     pub caller: AgentCallerAuthority,
-    /// Adjacent target session.
+    /// Another Session in the caller's Agent tree.
     pub target_session_id: SessionId,
     /// Deterministic preallocated mailbox identity.
     pub message_id: MessageId,
     /// Exact text delivered to the target.
     pub message: String,
-    /// `true` queues a waking next Turn; `false` injects at the next Step and stays held while idle.
-    pub start_new_turn: bool,
 }
 
 /// Authorized source and exact selection for an independent unpublished fork.
@@ -628,17 +624,9 @@ pub struct SettlementSessionError {
     pub diagnostic: String,
 }
 
-/// Agent roster traversal scope.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AgentListScope {
-    /// Direct children only.
-    Children,
-    /// Stable pre-order descendant traversal.
-    Descendants,
-}
-
-/// Observable durable scheduling state of one continuable child.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// Observable durable scheduling state of a tree member.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AgentNodeState {
     /// A durable Turn is currently open.
     Running,
@@ -649,29 +637,27 @@ pub enum AgentNodeState {
 }
 
 /// One bounded durable Agent roster row.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 pub struct AgentNode {
-    /// Exact child session.
+    /// Exact Session identity.
     pub session_id: SessionId,
-    /// Exact durable direct parent.
-    pub parent_session_id: SessionId,
+    /// Exact durable direct parent, absent for the root.
+    pub parent_session_id: Option<SessionId>,
     /// Stable tree path.
     pub path: AgentPath,
-    /// Stable sibling-unique task name.
-    pub task_name: String,
+    /// Stable sibling-unique task name, absent for the root.
+    pub task_name: Option<String>,
     /// Current durable scheduling state.
     pub state: AgentNodeState,
 }
 
-/// Result of waiting for a descendant control-state change.
+/// Result of waiting for input at the caller's next Step.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AgentWaitResult {
-    /// At least one descendant control watermark advanced.
-    Changed,
+    /// New input is pending, without claiming it.
+    Input,
     /// The bounded deadline elapsed without a change.
     TimedOut,
-    /// No descendant could currently produce a change.
-    NoProgress,
 }
 
 /// Cursor spanning independent Agent-control and Fact streams.
@@ -863,6 +849,26 @@ impl CompactionOutcome {
     }
 }
 
+/// Host owner of a Workspace registration and its per-Turn readmission.
+#[async_trait]
+pub trait WorkspaceEnvironment: fmt::Debug + Send + Sync {
+    /// Resolves only on the supplied execution lease. Missing directories grant nothing.
+    async fn readmit(
+        &self,
+        workspace: &rsi_agent_session_protocol::WorkspaceId,
+        header: &SessionHeader,
+        execution: &rsi_execution::ExecutionLease,
+    ) -> Result<Vec<std::path::PathBuf>>;
+}
+
+/// Session service consulted once at the start of a registered Turn.
+#[derive(Debug)]
+pub struct WorkspaceEnvironmentContract;
+impl LocalContract for WorkspaceEnvironmentContract {
+    const KEY: &'static str = "rsi.agent.workspace-environment";
+    type Service = dyn WorkspaceEnvironment;
+}
+
 /// Optional Host archive membership shared by every model route.
 #[async_trait]
 pub trait SessionArchive: fmt::Debug + Send + Sync {
@@ -960,8 +966,15 @@ pub trait TurnService: fmt::Debug + Send + Sync + 'static {
             "plugin child creation is unavailable".into(),
         ))
     }
-    /// Appends a changed-Turn marker after a trusted observer finds a file change.
-    async fn record_workspace_changes(&self, _session: &SessionId, _turn: &TurnId) -> Result<()> {
+    /// Commits one immutable diff bundle and its summary after observation.
+    async fn record_workspace_changes(
+        &self,
+        _session: &SessionId,
+        _turn: &TurnId,
+        _request: rsi_agent_session_protocol::DomainRequestId,
+        _summary: rsi_agent_session_protocol::DomainStateValue,
+        _bundle: Arc<[u8]>,
+    ) -> Result<()> {
         Err(TurnError::ExecutionUnavailable)
     }
     /// Serializes operator feedback for one finalized local assistant message.
@@ -1075,67 +1088,6 @@ pub trait TurnService: fmt::Debug + Send + Sync + 'static {
             "this Turn service does not expose Agent tree membership".into(),
         ))
     }
-    /// Prepares independent workflow authority from an exact started creator Tool.
-    async fn prepare_program(&self, request: PrepareProgram) -> Result<Arc<dyn ProgramRun>> {
-        let _ = request;
-        Err(TurnError::Invalid(
-            "this Turn service does not support program runs".into(),
-        ))
-    }
-    /// Reads complete bounded run data within the caller's own Session.
-    async fn read_program(
-        &self,
-        caller: &AgentCallerAuthority,
-        run: &rsi_agent_session_protocol::ProgramRunId,
-    ) -> Result<ProgramSnapshot> {
-        let _ = (caller, run);
-        Err(TurnError::Invalid(
-            "this Turn service does not support program observation".into(),
-        ))
-    }
-    /// Cancels the exact live run in the caller's own Session.
-    async fn cancel_program(
-        &self,
-        caller: &AgentCallerAuthority,
-        run: &rsi_agent_session_protocol::ProgramRunId,
-    ) -> Result<()> {
-        let _ = (caller, run);
-        Err(TurnError::Invalid(
-            "this Turn service does not support program cancellation".into(),
-        ))
-    }
-    /// Trusted Local Session adapter history read; callers own external admission.
-    async fn list_session_programs(
-        &self,
-        session: &SessionId,
-        seed: u64,
-        before: Option<u64>,
-        limit: usize,
-    ) -> Result<ProgramHistoryPage> {
-        let _ = (session, seed, before, limit);
-        Err(TurnError::Invalid("workflow history unavailable".into()))
-    }
-    /// Reads one canonical child page and optional CAS bodies at the same revision.
-    async fn read_session_program(
-        &self,
-        session: &SessionId,
-        run: &rsi_agent_session_protocol::ProgramRunId,
-        request: ProgramRead,
-    ) -> Result<ProgramDetails> {
-        let _ = (session, run, request);
-        Err(TurnError::Invalid("workflow details unavailable".into()))
-    }
-    /// Accepts durable cancellation; existing owners retain cleanup responsibility.
-    async fn cancel_session_program(
-        &self,
-        session: &SessionId,
-        run: &rsi_agent_session_protocol::ProgramRunId,
-    ) -> Result<ProgramCancelReceipt> {
-        let _ = (session, run);
-        Err(TurnError::Invalid(
-            "workflow cancellation unavailable".into(),
-        ))
-    }
     /// Creates one durable, ready, continuable fork child.
     async fn spawn_agent(&self, request: SpawnAgentRequest) -> Result<SpawnedAgent> {
         let _ = request;
@@ -1175,18 +1127,13 @@ pub trait TurnService: fmt::Debug + Send + Sync + 'static {
             "this Turn service does not support Agent commands".into(),
         ))
     }
-    /// Lists direct children or all descendants below one live caller.
-    async fn list_agents(
-        &self,
-        caller: &AgentCallerAuthority,
-        scope: AgentListScope,
-    ) -> Result<Vec<AgentNode>> {
-        let _ = (caller, scope);
+    /// Lists the caller's complete Agent tree in path order.
+    async fn list_agents(&self, _caller: &AgentCallerAuthority) -> Result<Vec<AgentNode>> {
         Err(TurnError::Invalid(
             "this Turn service does not support Agent listing".into(),
         ))
     }
-    /// Waits for a descendant state change after the call begins.
+    /// Waits for fresh next-Step input, scoped to this root Tool invocation.
     async fn wait_agent(
         &self,
         caller: &AgentCallerAuthority,
@@ -1226,6 +1173,16 @@ pub trait TurnService: fmt::Debug + Send + Sync + 'static {
         let _ = (session_id, message_id);
         Err(TurnError::Invalid(
             "this Turn service does not support durable messages".into(),
+        ))
+    }
+    /// Resumes an inbox only at the caller's displayed Control sequence.
+    async fn resume_queue(
+        &self,
+        _session: &SessionId,
+        _request: rsi_agent_session_protocol::QueueResumeRequest,
+    ) -> Result<rsi_agent_session_protocol::QueueResumeReceipt> {
+        Err(TurnError::Invalid(
+            "this Turn service does not support queue resume".into(),
         ))
     }
     /// Edits Human input or withdraws pending input without cancelling a claimed Turn.
@@ -1364,6 +1321,7 @@ pub fn session_job_scope(header_sha256: &str) -> rsi_jobs::Result<rsi_jobs::JobS
 /// Exact executor claim over one oldest nonterminal turn.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TurnClaim {
+    workspace_environment: Option<rsi_agent_session_protocol::WorkspaceId>,
     working_directory: Option<Arc<rsi_agent_session_protocol::ExecutionCoordinates>>,
     execution: Option<rsi_execution::ExecutionLease>,
     executor_id: String,
@@ -1378,6 +1336,22 @@ pub struct TurnClaim {
 }
 
 impl TurnClaim {
+    /// Registration inherited through the Session's initial generation.
+    pub fn workspace_environment(&self) -> Option<&rsi_agent_session_protocol::WorkspaceId> {
+        self.workspace_environment.as_ref()
+    }
+
+    /// Freezes the directories for this Turn through the Session owner.
+    pub async fn readmit_workspace(&mut self, owner: &dyn WorkspaceEnvironment) -> Result<()> {
+        if let (Some(workspace), Some(execution)) =
+            (self.workspace_environment.take(), &self.execution)
+        {
+            let roots = owner.readmit(&workspace, &self.header, execution).await?;
+            self.execution = Some(execution.with_workspace_roots(roots));
+        }
+        Ok(())
+    }
+
     /// Coordinates selected for this Step's workspace reads, approval and Tool dispatch.
     pub fn working_coordinates(&self) -> &rsi_agent_session_protocol::ExecutionCoordinates {
         self.working_directory
@@ -1509,6 +1483,7 @@ impl TurnClaimIssuer {
         &self,
         mut claim: TurnClaim,
         execution: Option<rsi_execution::ExecutionLease>,
+        workspace_environment: Option<rsi_agent_session_protocol::WorkspaceId>,
     ) -> Result<TurnClaim> {
         if !self.validates(&claim) {
             return Err(TurnError::StaleClaim);
@@ -1519,7 +1494,8 @@ impl TurnClaimIssuer {
                 == rsi_execution::ExecutionLocation::Local => {}
             _ => return Err(TurnError::ExecutionUnavailable),
         }
-        claim.execution = execution;
+        claim.workspace_environment = workspace_environment;
+        claim.execution = execution.map(|lease| lease.with_workspace_roots(Vec::new()));
         Ok(claim)
     }
 
@@ -1542,6 +1518,7 @@ impl TurnClaimIssuer {
         live_seq: u64,
     ) -> TurnClaim {
         TurnClaim {
+            workspace_environment: None,
             working_directory: None,
             execution: None,
             executor_id,
@@ -1584,9 +1561,11 @@ impl TurnClaimIssuer {
         identity: rsi_tools_protocol::ToolResultIdentity,
         selection: rsi_agent_session_protocol::ModelSelection,
         source_tools: Option<Arc<[String]>>,
+        model_intent_seq: u64,
     ) -> Result<AgentCallerAuthority> {
         let mut caller = self.agent_caller(claim)?;
         caller.tool_origin = Some(StartedToolOrigin {
+            model_intent_seq,
             effect_id,
             identity,
             selection,
@@ -1672,12 +1651,28 @@ pub struct AgentCallerAuthority {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct StartedToolOrigin {
+    model_intent_seq: u64,
     effect_id: EffectId,
     identity: rsi_tools_protocol::ToolResultIdentity,
     selection: rsi_agent_session_protocol::ModelSelection,
 }
 
 impl AgentCallerAuthority {
+    /// The producing Conversation intent seals this Tool batch's paired cut.
+    pub fn fork_point(
+        &self,
+        selection: ForkTurnSelection,
+    ) -> rsi_agent_session_protocol::ForkPoint {
+        use rsi_agent_session_protocol::ForkPoint;
+        match &self.tool_origin {
+            Some(source) if selection != ForkTurnSelection::None => ForkPoint::BeforeStep {
+                turn_id: self.turn_id().clone(),
+                model_intent_seq: source.model_intent_seq,
+            },
+            _ => ForkPoint::before(self.turn_id()),
+        }
+    }
+
     /// Coordinates used when this Tool invocation was admitted.
     pub fn working_coordinates(&self) -> &rsi_agent_session_protocol::ExecutionCoordinates {
         self.claim.working_coordinates()
@@ -1957,9 +1952,13 @@ pub trait TurnExecution: fmt::Debug + Send + Sync + 'static {
         &self,
         claim: &TurnClaim,
         effect_id: &EffectId,
-    ) -> Result<(AgentCallerAuthority, Option<Arc<rsi_jobs::BackgroundJobs>>)> {
+    ) -> Result<ToolStartAuthorities> {
         self.tool_caller(claim, effect_id)
-            .map(|caller| (caller, None))
+            .map(|caller| ToolStartAuthorities {
+                caller,
+                background: None,
+                program: None,
+            })
     }
     /// Authenticates and retains the inherited intervals for one reconstruction.
     async fn open_fork_history(&self, claim: &TurnClaim) -> Result<Arc<dyn ForkHistoryReader>>;

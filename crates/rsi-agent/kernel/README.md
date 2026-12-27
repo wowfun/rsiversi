@@ -7,7 +7,7 @@ program's nested call takes its selection from the started parent effect.
 `ToolReviewStarted` is evidence only. It leaves the pending call, effect
 admission, sibling order and recovery state untouched.
 
-For a new `spawn_agent` delegation the Kernel reads the Host's optional
+For a new Agent delegation the Kernel reads the Host's optional
 `rsi.subagent` namespace. `max_depth` counts child edges from the main agent.
 Zero disables new delegation. `max_live` counts active descendants throughout
 the main agent's tree, excluding the main agent. Optional `default_model` sets
@@ -16,17 +16,16 @@ omits an explicit model and its role supplies none; omission inherits the
 parent route. Optional `allowed_models` restricts explicit child `model`
 overrides to listed exact `{deployment, model}` routes (an empty list forbids
 explicit overrides; omission leaves model selection unrestricted). A pending wake-up, open turn,
-active activation or live program counts once for that child. Idle retained
+or active activation counts once for that child. Idle retained
 sessions still count toward the separate durable tree bound. Defaults are the
 protocol depth and maximum descendant count. Lowering limits or tightening
-`allowed_models` leaves existing work, idempotent retries and separately owned
-workflow steps intact.
-Agent, plugin and Program children share the smallest free positive path
-segment and unique task name rules under their direct parent. Program and
-Agent spawns use the Store's validated tree snapshot once for sibling
+`allowed_models` leaves existing work and idempotent retries intact.
+Agent and plugin children share the smallest free positive path segment and
+unique task name rules under their direct parent. Agent spawns use the
+Store's validated tree snapshot once for sibling
 selection. Each spawn uses the current Tool names for both delegation and
 the reserved reporting name check. The collision check precedes any narrowing
-by the child's role. Program steps retain their own admission limits.
+by the child's role.
 When the live limit is tighter
 than the durable bound, spawns in the same tree share the root submission
 key, acquired in the usual session order. A delegated task uses the
@@ -92,21 +91,23 @@ Dropping a waiter releases its subscription; shutdown terminates pending waits.
 
 At a model Step boundary, Kernel requests the next-Step mailbox directly.
 Earlier next-Turn payloads cannot consume its page or hide a pending steer.
-Waiting Tools observe the first pending next-Step source kind through the
-metadata-only mailbox summary; wake classification does not read message bodies.
+Direct waits observe the first pending next-Step source through the metadata-only
+mailbox summary. Only foreground program waits need the selected identities.
+Neither path reads message bodies.
 
 Inbox suspension is durable and independent of pending message horizons. Ready
 selection and direct mailbox claims honor the captured pause state. A genuinely
 new waking submission or command batch resumes a paused inbox in the same atomic
 append as acceptance; replaying an old message or command receipt does not resume
-it. Non-waking next-Step inputs and queue edits preserve suspension. New child or
-Program completion notices retain their existing wake policy. Kernel supplies
-the resume controls; Store only projects them.
+it. Non-waking next-Step inputs and queue edits preserve suspension. New child
+completion notices retain their existing wake policy. Kernel supplies
+the resume controls. An explicit [queue resume](../turn-protocol/README.md#queue-mutation)
+checks its exact Control cursor while holding the same admission gate and
+commits the resume receipt before notifying the scheduler.
 
 Session cancellation captures one admitted inbox/Turn cut, drains the resident
 Fact tail and atomically commits pause, optional discards and CancelRequested
-Facts. A Program child's unclaimed initial input settles its parent in the same
-commit. Only durable acknowledgement or an exact control/Fact-prefix proof can
+Facts. Only durable acknowledgement or an exact control/Fact-prefix proof can
 install cancellation into resident state and signal executors. Caller detachment
 does not abandon that installation. Receipt proof reads bounded pages rather
 than one Store request per record, and checks the controls' Fact anchors as well
@@ -115,7 +116,7 @@ If both a cancellation write acknowledgement and its proof read fail, the affect
 resident Fact stream stops accepting work until recovery. A proved absent commit
 does not impose this state; the caller may make another explicit attempt.
 
-Inbox-only cancellation uses the same admitted batch and Program settlement,
+Inbox-only cancellation uses the same admitted batch,
 but preserves accepted Turns and the pause bit. It does not load an execution
 composition. Both inbox-only clear and Session stop reconcile lost commit
 acknowledgements from their exact canonical records, without retargeting later
@@ -145,12 +146,23 @@ transient digest of the parsed value, preserving array order and ignoring object
 key order. Rejection cannot close an already admitted execution or authorize a new
 model request while any sibling effect remains active.
 
-Fork baseline preparation captures the domain state at the Store's immutable
+Initial publication binds the Workspace identity in the Domain baseline,
+so retry comparison covers both registration and held inputs. A Turn retains its admitted directories until it ends.
+
+A started Tool caller carries the producing Conversation intent position
+sealed on admission. This determines both cursors of its `BeforeStep` fork
+before any Tool in the batch runs. The canonical control anchor is resolved
+only when a fork is requested. Direct and program-origin siblings share
+the cut. The child starts with the frozen generation's initial domains,
+including the MCP manifest, and the selected workspace binding at control
+one. Mutable domains, permission grants, pending inbox items and human
+waits stay with their parent. Permission and depth ceilings apply again.
+
+Independent fork baseline preparation captures the domain state at the Store's immutable
 completed-turn control cut. Frozen target-generation transforms receive only a
 bounded source Fact reader and those snapshots. The whole stage has a 30-second
 deadline; completion, cancellation or owner loss withdraws its reader. Required
-transforms and ordinary inheritance publish only as the child baseline. Program
-runs retain the transformed baseline at their captured cut for later children.
+transforms and ordinary inheritance publish only as the child baseline.
 Before a forked source has completed any local Turn, its immutable creation
 baseline at control 1 supplies that state; current-Turn mutations are excluded.
 `None` always uses target defaults. Full history follows inherited Header bindings;
@@ -215,10 +227,11 @@ requires confirming native cleanup and restarting the owning Service Host. Purge
 reports UnsettledWork separately from ordinary capacity. Exhaustion refuses new
 work; time-based eviction cannot prove that unknown native work has stopped.
 
-Agent waits subscribe to their caller, current descendants and root membership
-before observing durable progress. Unrelated claim activity does not wake them.
-A bounded five-second fallback covers missed external commits. Empty
-mailboxes are decided from metadata without loading payloads. Claim cancellation,
+Agent waits observe only the caller's next-Step mailbox. The Kernel subscribes
+before checking for pending input. A foreground program remembers the last
+reported pending IDs on its claim, keyed by the coordinator effect. A repeated
+wait ignores them until a new identity appears. The first check precedes parking.
+A five-second fallback covers missed external commits without loading payloads. Claim cancellation,
 retirement and shutdown independently interrupt the wait and retain owned cleanup.
 Continuation peer walks use the Session prefix of the ordered registry and prune
 expired entries in that prefix.
@@ -258,11 +271,6 @@ Mixed domain commits cannot append these records or terminal Facts. Rejection le
 all staged Facts and domain revisions unchanged. Request evidence has a 16 MiB
 per-package capacity; repeated requests do not consume a cumulative Turn budget.
 
-Program append commits reconcile lost acknowledgements against the exact durable
-suffix. If an I/O failure cannot be reconciled, acceptance, progress and terminal
-publication report `ExecutionOutcomeUnknown`; pre-admission refusals retain their
-known categories. An unreadable acknowledgement never proves that a write failed.
-
 Claim issuance validates the execution binding and claim horizon before consuming
 the queue entry or installing an executor owner. An invalid binding quarantines that Session, reports a permanent observation
 error, and releases its unused prepared tree lane. Other Sessions continue claiming.
@@ -288,43 +296,6 @@ one substituted on the resume token. Continuation arm captures its caller's leas
 both the first reservation and later atomic reserve commands publish that lease
 with their pending message after acknowledgement. Rechecking a revoked lease
 cannot silently substitute a fresh connection or native execution.
-Detached Programs retain the creator claim's execution lease independently of
-that claim's Tool lifetime. New child admissions and live run mutations recheck
-it; accepted children and completion notices inherit it through the bounded
-pending-input registry. Cancellation and durable settlement remain available
-after delegation revocation. The durable Program descriptor cannot recreate it.
-
-Program retirement revokes the live process token before Kernel admission closes.
-If shutdown prevents terminal publication, startup records interruption instead of
-replaying Node or unclaimed program work. Cancellation and startup discard pending
-non-human messages in the run's owned descendant branches, including ordinary
-grandchildren; independently submitted human messages remain human intent.
-Live cancellation closes source admission, waits for retained source mutations,
-and rescans until no automatic pending input or uncancelled source remains. A
-descendant admitted during cancellation is included before cancellation returns.
-Startup interruption retires outstanding initial receipt coordinates even when
-an independent human message keeps a descendant activation waiting. Later
-settlement of that exact initial activation neither changes the terminal run
-ledger nor publishes a parent completion. New human activations retain ordinary
-completion routing. Live run settlement still joins every child receipt. Interactive cancellation has
-a bounded wait, but owned finalization retains responsibility beyond that deadline
-until admitted child mutations and receipts settle. Cancellation arriving while
-waiting for receipts also drains children before terminal publication. Receipt
-waits mark the notification revision before reading durable state and retain a
-five-second fallback read. A
-policy-domain write whose acknowledgement is lost also revokes the run: unknown
-publication cannot preserve executable authority under an older policy revision.
-If the last live run owner is lost before terminalization, its process token is
-cancelled. Durable history cannot recreate the Jobs handle or frozen execution
-authority: control reports `StaleClaim`, and startup recovery interrupts the run
-and repairs its children. Normal cancellation requires the retained live owner.
-Program preparation retains script bytes in its bounded live owner. It publishes
-CAS only after creator, policy, capacity and Jobs admission, including the durable one-run-per-creator-Turn check; terminal result CAS
-is published only after the terminal gate has selected a successful outcome.
-Program transaction I/O errors are reconciled against the exact canonical Header,
-Fact and control coordinates before acknowledging success. Reconciliation reads
-retain Store-read admission; an unavailable or different prefix remains an error
-and never causes the effect or transaction to be replayed.
 
 Evidence reference admission retains at most 1,024 original digest descriptors
 per Kernel, keyed by Session and Fact sequence. Cache misses read the immutable
@@ -379,7 +350,7 @@ can be issued.
 A continuation lease retains its exact Header and composition across mailbox
 publication and resident Session eviction, whether armed from a draft or durable
 state. Publishing an entry must not replace the generation that authorized it.
-A retained continuation or Program pin can be reused only
+A retained continuation pin can be reused only
 when its selection matches the committed digest and its codecs validate retained
 states. Continuation lookup searches every retained domain for that Header and
 selection: pins can share one linked owner while carrying different captured
@@ -554,7 +525,6 @@ Successful Store commit watermarks notify only touched Sessions. Publication
 of a new immutable Header also notifies that root's tree-membership watch.
 One atomic commit retires the execution leases of its claimed, discarded
 and replaced inputs together before notifying Session observers.
-Only Domain changes can revoke a running Program's Domain guard.
 Watch entries exist only while subscribed and keep the highest committed Fact
 and control positions for that Session. A Fact-only flush advances only the
 Fact position. A receipt recovered by request identity publishes its positions
@@ -803,7 +773,7 @@ atomically for every source. Attaching or inspecting a child never creates an
 activation. The ready scanner skips activation-owned children whose source
 requires an inactive parent to resume first. It uses the captured subtree,
 continues to later messages, and leaves the skipped input pending. Claim
-commit still checks the live parent. Program and plugin children have
+commit still checks the live parent. Plugin children have
 independent execution lifetimes.
 
 Speculative Turn copies share Tool source metadata. Ordinary text/reasoning
@@ -843,7 +813,10 @@ binding before accepting any result or accompanying Domain mutation.
 Terminal outcome selection and its result reference use the same admitted Turn
 snapshot after pending mutations drain. A conclusion that settles before terminal
 admission must not become a missing-output failure. Descendant cancellation uses
-that same final outcome. The terminal drain fences new ordinary Fact publication;
+that same final outcome. An unsuccessful parent stops each activation-owned
+descendant with work in one admitted Session cut. It cancels open Turns and
+pauses retained input together, so promoted steers cannot reopen the subtree.
+The terminal drain fences new ordinary Fact publication;
 the final installation rechecks that fence after staging outside the global lock.
 
 Exact message-claim retries recover the existing durable acceptance receipt before
@@ -892,60 +865,12 @@ messages remain non-waking for a future Step.
 Program-origin Tool calls are children of one still-started Coordinator effect.
 Their monotonically admitted ordinals cannot be reused. Admission validates the
 recorded program role against the same frozen Local catalog. The coordinator may
-overlap its own nested calls; nested calls still obey their declared scheduling,
-and the outer result cannot settle while any nested effect remains open. Each
+overlap its own nested calls. Policy capture accepts parallel-safe siblings
+of that same coordinator. Only a parallel-safe Tool may start alongside them.
+The outer result cannot settle while any nested effect remains open. Each
 internal call retains ordinary policy, approval and Turn budget accounting.
-Program provenance never authorizes a detached run using a retired Turn claim.
-
-Detached programs have an execution owner independent of their immutable fork
-lineage. A ProgramRun captures its creator's exact started Tool, completed-parent
-Fact/control horizon, model/effort and resolved permission policy before admission.
-The creator must carry the pinned `Workflow` role; its Tool name grants no
-authority, and the foreground `Coordinator` role cannot create detached work.
-Its generation-owned live lease survives creator Tool/Turn retirement; an old
-Tool claim is never reused. Only a human-root Turn or a finite Goal/Schedule
-continuation can start one run per Turn. Program completion cannot start another.
-One run per Session and eight per Host are admitted; there is no total run timer.
-
-Child identities derive from (owning Session, run ID, positive ordinal), with at
-most 128 initial child admissions. Run-owned initial completions settle into an
-exclusive durable run receipt and do not reserve or enter the ordinary 64-message
-parent mailbox. Result readers require that exact receipt. Creator activation
-quiescence excludes run-owned branches, while automatic Session idleness includes
-active runs and every branch. The existing three-running/256-session tree bounds
-continue to apply.
-
-Run lifecycle controls are canonical. Their mechanical Store index keeps exact
-per-run state and receipt coordinates. Run records have an 8 MiB allowance with
-reserved terminal capacity; script/result bytes and progress are bounded at their
-owners. The normal admission allowance cannot consume the reserved close path.
-Node preparation and Jobs admission precede durable run acceptance; only an
-acknowledged acceptance and unchanged generation may open the process start latch.
-Foreground observation defaults to 30 seconds and cannot exceed 60 seconds, then
-atomically detaches. Background mode detaches before opening the start latch.
-Cancellation and detachment race through the same run mutation admission.
-Restart marks accepted unfinished runs interrupted, discards their unclaimed
-initial children and pending notices, and never replays Node or provider I/O.
-
-Each live Program retains one compact state fold and mechanical head behind a
-serialized refresh lock. Unchanged reads share the immutable fold; applying a
-new suffix copies it only while an earlier reader still retains that version.
-Readers consume only new indexed controls under process-wide Store-read byte
-admission, then compare the recomputed head before publishing the refreshed fold.
-
-Transition admission validates the immutable fold without copying child history;
-canonical application uses the same validation rules. Failed commits never
-publish an advanced cache revision. Progress records are not retained in the fold.
-Cold reads replay a bounded run; recovery can revisit it after committing child
-or activation settlement. No cache survives its live owner or grants authority.
-
-Kernel retains at most eight live Program owners process-wide, with at most one
-unfinished run per Session. This bounds frozen composition, script and Jobs owners.
-
-Program child preparation derives direct-child segments and tree capacity from
-one validated subtree snapshot. Cancellation drains admitted source mutations and
-rechecks membership until stable, reusing each snapshot for cancellation and pending
-input retirement; it cannot freeze membership before concurrent source work drains.
+A resident Session allocates one transient binding scope on its first coordinator
+start. Eviction discards it. New children and forks start with empty scopes.
 
 Queue conversion checks current resident Turn authority under Session submission
 admission. Running Turns and permanent flush failures are not evictable; startup
@@ -958,10 +883,8 @@ the original content and binds the successor to the specified live Turn.
 
 New Agent mutations retain the original claim's current Execution admission
 through their owned commit. Exact Tool-result settlement and terminal cleanup
-remain available after revocation; they record already accepted work. A detached Program's
-terminal commit may retain its notice with the original revoked lease; the scheduler
-cannot claim it until that same authority is usable, or an explicit discard removes
-it. The pending-lease bound and shutdown cleanup still apply. Reconciliation captures
+remain available after revocation. They record already accepted work.
+Reconciliation captures
 the pending index before reading durable state and prunes only unchanged entries
 from that observation; concurrent child publication cannot be erased by a stale
 Store snapshot. Wait parking
@@ -973,9 +896,13 @@ so a retained Kernel handle cannot keep a stopped provider connection alive.
 
 Session retirement reserves the same exact Session submission keys as mutations,
 without waiting for active owners. It rejects loading, queued, claimed, pending
-durability, uncertain cleanup and live Program owners before returning a guard.
+durability and uncertain cleanup before returning a guard.
 The guard holds those keys through the Store retirement commit. Only after that
 commit may it release the selected resident composition pins; shared generations
 and unselected Sessions remain owned normally. Unknown capability means refusal.
 
 A confirmed new Turn admission wakes local activity observers. A confirmed terminal also carries the Session ID, terminal Fact sequence and failure classification. Startup replay and historical reads emit no completions. The event conveys no Session access. Activity notifications use `ContainedEmit`: a panicking observer cannot starve later observers, unwind the caller, or convert an already-durable commit into an error, and failed listener counts accumulate in `activity_observer_health`.
+
+The Kernel serializes review publication under Session admission and retains
+the prepared object through the domain append. Only a review snapshot can
+use that lane. Its control carries the observed Turn ID even after settlement.

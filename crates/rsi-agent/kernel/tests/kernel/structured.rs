@@ -217,7 +217,6 @@ async fn structured_result(tool_name: &str) {
             target_session_id: child.clone(),
             message_id: MessageId::new("structured-followup").unwrap(),
             message: "continue without a schema".into(),
-            start_new_turn: true,
         })
         .await
         .unwrap();

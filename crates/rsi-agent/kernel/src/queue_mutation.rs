@@ -3,7 +3,9 @@ use super::*;
 use rsi_agent_session_protocol::{
     MessageDelivery, QueueMutation, QueueMutationOutcome as Outcome, QueueMutationReceipt,
     QueueMutationRejection as Rejection, QueueMutationRequest, QueueOperationId,
+    QueueResumeReceipt, QueueResumeRequest,
 };
+use rsi_agent_store_protocol::{StoreQueueReceipt, StoreSessionWatermarks};
 
 impl AgentKernel {
     pub(super) async fn read_queue_receipt(
@@ -11,6 +13,18 @@ impl AgentKernel {
         session: &SessionId,
         operation: &QueueOperationId,
     ) -> TurnResult<Option<QueueMutationReceipt>> {
+        match self.read_queue_operation(session, operation).await? {
+            Some(StoreQueueReceipt::Mutation(receipt)) => Ok(Some(receipt)),
+            Some(StoreQueueReceipt::Resume(_)) => Err(TurnError::QueueOperationConflict),
+            None => Ok(None),
+        }
+    }
+
+    async fn read_queue_operation(
+        &self,
+        session: &SessionId,
+        operation: &QueueOperationId,
+    ) -> TurnResult<Option<StoreQueueReceipt>> {
         let operation = operation.clone();
         let (receipt, _permit, _lease) = store_reads::read(
             &self.inner,
@@ -22,6 +36,80 @@ impl AgentKernel {
         .await
         .map_err(turn_store_error)?;
         Ok(receipt)
+    }
+
+    async fn commit_queue_controls(
+        &self,
+        watermarks: StoreSessionWatermarks,
+        controls: Vec<AgentControlRecord>,
+    ) -> TurnResult<()> {
+        self.commit_agent_with_flush_conflict_retry(AtomicAgentCommit {
+            sessions: vec![AtomicSessionAppend {
+                session_id: watermarks.session_id,
+                expected_fact_seq: watermarks.durable_fact_seq,
+                expected_control_seq: watermarks.durable_control_seq,
+                header: None,
+                facts: Vec::new(),
+                controls,
+            }],
+            required_active_activations: Vec::new(),
+            quiescent_descendants_of: None,
+        })
+        .await?
+        .map_err(turn_store_error)?;
+        Ok(())
+    }
+
+    pub(super) async fn resume_queue_owned(
+        &self,
+        session: &SessionId,
+        request: QueueResumeRequest,
+    ) -> TurnResult<QueueResumeReceipt> {
+        let admission = self.inner.submission_admission.acquire(session).await?;
+        if let Some(prior) = self
+            .read_queue_operation(session, &request.operation_id)
+            .await?
+        {
+            return match prior {
+                StoreQueueReceipt::Resume(receipt) if receipt.matches(&request) => Ok(receipt),
+                _ => Err(TurnError::QueueOperationConflict),
+            };
+        }
+        self.fence_pending_terminal(session).await?;
+        let watermarks = self
+            .inner
+            .store
+            .read_watermarks(session)
+            .await
+            .map_err(turn_store_error)?;
+        let receipt = QueueResumeReceipt {
+            operation_id: request.operation_id,
+            expected_control_seq: request.expected_control_seq,
+            control_seq: watermarks
+                .durable_control_seq
+                .checked_add(1)
+                .ok_or(TurnError::Capacity)?,
+        };
+        let record = AgentControlRecord::new(
+            receipt.control_seq,
+            self.inner.clock.now_ms().max(1),
+            AgentControlRecordBody::QueueResumeRecorded {
+                receipt: receipt.clone(),
+            },
+        )
+        .map_err(|error| TurnError::Invalid(error.to_string()))?;
+        let kernel = self.clone();
+        self.owned_commit(async move {
+            let _admission = admission;
+            kernel
+                .commit_queue_controls(watermarks, vec![record])
+                .await?;
+            if receipt.resumed() {
+                kernel.request_ready_scan();
+            }
+            Ok(receipt)
+        })
+        .await
     }
 
     #[allow(clippy::too_many_lines)] // One Session admission guards preconditions, predecessor retirement, successor acceptance and its durable receipt.
@@ -87,25 +175,11 @@ impl AgentKernel {
         .map_err(turn_store_error)?;
         // Live Turns and flush failures stay resident; startup repairs unfinished Turns.
         // Loading a cold Session cannot recreate live conversion authority.
-        let program_owned = if matches!(request.mutation, QueueMutation::Withdraw)
-            && entry
-                .as_ref()
-                .is_some_and(|entry| entry.message.message_id == request.expected_message_id)
-        {
-            let header = read_validated_header_bounded(&self.inner, session)
-                .await
-                .map_err(turn_store_error)?;
-            self.is_program_initial_message(&header, &request.expected_message_id)
-                .await?
-        } else {
-            false
-        };
         let rejection = match &entry {
             None => Some(Rejection::MissingSlot),
             Some(entry) if entry.message.message_id != request.expected_message_id => {
                 Some(Rejection::StaleMessage)
             }
-            Some(_) if program_owned => Some(Rejection::ProgramOwned),
             Some(entry)
                 if !matches!(request.mutation, QueueMutation::Withdraw)
                     && !matches!(entry.message.source, AgentMessageSource::Human { .. }) =>
@@ -274,27 +348,12 @@ impl AgentKernel {
             },
         )?);
         let kernel = self.clone();
-        let session = session.clone();
         self.owned_commit(async move {
             let _admission = admission;
             let _execution_admission = execution_admission;
             let _payload = payload_permit;
             let _validation = validation_lease;
-            kernel
-                .commit_agent_with_flush_conflict_retry(AtomicAgentCommit {
-                    sessions: vec![AtomicSessionAppend {
-                        session_id: session,
-                        expected_fact_seq: watermarks.durable_fact_seq,
-                        expected_control_seq: watermarks.durable_control_seq,
-                        header: None,
-                        facts: Vec::new(),
-                        controls,
-                    }],
-                    required_active_activations: Vec::new(),
-                    quiescent_descendants_of: None,
-                })
-                .await?
-                .map_err(turn_store_error)?;
+            kernel.commit_queue_controls(watermarks, controls).await?;
             kernel
                 .inner
                 .execution_messages

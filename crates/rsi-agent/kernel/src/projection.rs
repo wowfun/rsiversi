@@ -89,11 +89,20 @@ impl SessionProjections for AgentKernel {
                 .take(64)
                 .map(|(id, session)| rsi_agent_turn_protocol::ResidentActivity {
                     session: id.clone(),
+                    root: (session.header.agent_root_id() != id)
+                        .then(|| session.header.agent_root_id().clone()),
                     running: session.has_open_turn(),
                 })
                 .collect(),
             has_more: state.sessions.len() > 64,
         })
+    }
+    fn running_count(&self) -> usize {
+        lock_state(&self.inner)
+            .sessions
+            .values()
+            .filter(|session| session.has_open_turn())
+            .count()
     }
     fn running_sessions(&self, sessions: &[SessionId]) -> TurnResult<BTreeSet<SessionId>> {
         let state = lock_state(&self.inner);

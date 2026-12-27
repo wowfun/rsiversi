@@ -12,7 +12,6 @@ fn status(id: &str) -> StoreAgentSessionStatus {
         has_open_turn: false,
         has_active_activation: false,
         has_waking_message: false,
-        has_active_program: false,
     }
 }
 
@@ -78,7 +77,7 @@ fn live_limit_counts_each_busy_descendant_once_and_paths_only_use_siblings() {
     tree.descendants[1].status.has_waking_message = true;
     assert!(matches!(next(&tree), Err(TurnError::Capacity)));
     tree.descendants[1].status.has_waking_message = false;
-    tree.descendants[1].status.has_active_program = true;
+    tree.descendants[1].status.has_active_activation = true;
     assert!(matches!(next(&tree), Err(TurnError::Capacity)));
     tree.descendants[0].status = status("a");
     assert_eq!(next(&tree).unwrap().segments(), &[2]);
@@ -137,7 +136,11 @@ fn subagent_allowed_models_controls_explicit_child_overrides() {
         default_model: None,
         allowed_models: Some(vec![allowed_route.clone()]),
     };
-    assert!(restricted.authorize_explicit_model(Some(&allowed_route)).is_ok());
+    assert!(
+        restricted
+            .authorize_explicit_model(Some(&allowed_route))
+            .is_ok()
+    );
     assert!(matches!(
         restricted.authorize_explicit_model(Some(&other_route)),
         Err(TurnError::Invalid(_))

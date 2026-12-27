@@ -139,57 +139,52 @@ pub(super) async fn read_domain_request_bounded(
 pub(super) async fn observe_agent_wait_change(
     kernel: &AgentKernel,
     caller: &AgentCallerAuthority,
-    baseline: &StoreAgentSubtreeSnapshot,
 ) -> TurnResult<Option<WaitResumeCause>> {
-    let execution = kernel.admit_agent_read(caller)?;
-    let current = kernel
-        .inner
-        .store
-        .read_agent_subtree_snapshot(caller.session_id())
-        .await
-        .map_err(turn_store_error)?;
-    current.validate().map_err(turn_store_error)?;
-    if current.descendants.len() != baseline.descendants.len()
-        || current
-            .descendants
-            .iter()
-            .zip(&baseline.descendants)
-            .any(|(current, previous)| current.status.session_id != previous.status.session_id)
-    {
+    let parent = {
+        let state = lock_state(&kernel.inner);
+        let turn = kernel.validated_agent_turn(&state, caller)?;
+        match caller
+            .tool_effect_id()
+            .and_then(|effect| turn.effects.get(effect))
+        {
+            Some(ActiveEffect::Tool {
+                origin:
+                    rsi_agent_session_protocol::ToolOrigin::Program {
+                        parent_effect_id, ..
+                    },
+                ..
+            }) => Some(parent_effect_id.clone()),
+            _ => None,
+        }
+    };
+    let execution = execution_admission::admit(caller.header(), caller.execution())?;
+    let source = if let Some(parent) = parent {
+        let pending =
+            read_mailbox_selection(&kernel.inner, caller.session_id(), MailboxSelection::Step)
+                .await?
+                .pending;
+        drop(execution);
+        let _execution = execution_admission::admit(caller.header(), caller.execution())?;
+        let state = lock_state(&kernel.inner);
+        let turn = kernel.validated_agent_turn(&state, caller)?;
+        turn.claim
+            .as_ref()
+            .expect("validated claim")
+            .mutations
+            .new_program_input(&parent, pending)
+    } else {
+        let summary = kernel
+            .inner
+            .store
+            .read_agent_mailbox_summary(caller.session_id())
+            .await
+            .map_err(turn_store_error)?;
         drop(execution);
         let _execution = kernel.admit_agent_read(caller)?;
-        return Ok(Some(WaitResumeCause::Message));
-    }
-    for (current, previous) in current.descendants.iter().zip(&baseline.descendants) {
-        if current.status.durable_control_seq < previous.status.durable_control_seq {
-            return Err(TurnError::Invariant(format!(
-                "descendant control watermark regressed for `{}`",
-                current.status.session_id
-            )));
-        }
-        if current.status.durable_control_seq > previous.status.durable_control_seq {
-            let settled =
-                current.status.last_settled_control_seq > previous.status.durable_control_seq;
-            drop(execution);
-            let _execution = kernel.admit_agent_read(caller)?;
-            return Ok(Some(if settled {
-                WaitResumeCause::Completion
-            } else {
-                WaitResumeCause::Message
-            }));
-        }
-    }
-    let summary = kernel
-        .inner
-        .store
-        .read_agent_mailbox_summary(caller.session_id())
-        .await
-        .map_err(turn_store_error)?;
-    summary.validate().map_err(turn_store_error)?;
-    drop(execution);
-    let _execution = kernel.admit_agent_read(caller)?;
-    Ok(summary.first_pending_step_source.map(|source| {
-        if source == rsi_agent_session_protocol::AgentMessageSourceKind::Completion {
+        summary.first_pending_step_source
+    };
+    Ok(source.map(|kind| {
+        if kind == rsi_agent_session_protocol::AgentMessageSourceKind::Completion {
             WaitResumeCause::Completion
         } else {
             WaitResumeCause::Message
@@ -395,10 +390,7 @@ pub(super) async fn list_direct_agent_children(
 }
 
 pub(super) fn has_live_work(status: &rsi_agent_store_protocol::StoreAgentSessionStatus) -> bool {
-    status.has_open_turn
-        || status.has_active_activation
-        || status.has_waking_message
-        || status.has_active_program
+    status.has_open_turn || status.has_active_activation || status.has_waking_message
 }
 
 pub(super) async fn descendant_session_ids(
