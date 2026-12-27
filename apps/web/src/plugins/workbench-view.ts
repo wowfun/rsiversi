@@ -64,7 +64,6 @@ import { createGoalBar } from "./goal-bar.ts";
 import { createBackgroundJobs } from "./background-jobs.ts";
 import { observeSession, type SessionObservations, type SessionPanelDetails } from "../models/session-observations.ts";
 import type { ReviewView } from "./review-lines.ts";
-import { mountWorkspaceFiles, syncPreviewTheme } from "./workspace-files.ts";
 import type { WorkspaceFileSelection } from "./document-preview.ts";
 import { createFileTransferManager } from "../features/files/file-drag.ts";
 import { saveFilePicker } from "../features/files/file-actions.ts";
@@ -4615,7 +4614,8 @@ export function mountWorkbenchApp(
     tab: "guide" | "files" | "tasks" | "terminal" | "document" | "chat" | "plugin" | "browser" | "review";
     reveal?: () => void;
     readonly statusButton?: HTMLButtonElement;
-    openFile?: (line?: number) => Promise<void>;
+    openFile?: (line?: number) => void;
+    syncPreviewTheme?: () => void;
     syncFiles?: () => void;
     dispose: () => void; sync?: () => void; fit?: () => { cols: number; rows: number } | undefined; focusFiles?: (path?:string) => void;
   }
@@ -5092,18 +5092,34 @@ export function mountWorkbenchApp(
     inspectorSize.divider.hidden = rightAside.hidden || !state.rightOpen || state.fullscreen;
   }
 
-  function mountFiles(content: HTMLElement, close: HTMLButtonElement, sessionId: string, file?: WorkspaceFileSelection) {
-    return mountWorkspaceFiles(content, close, controller, observationsFor(sessionId)!, fileTransfers, localLauncher,
-      slots, composition.handles, file, selected => {
-        const split = !!content.closest(".rsi-dock-secondary");
-        openPresentedFile(selected, split);
-        if (!selected && file) {
-          dock.closeDocument("file-" + file.path);
-          const layout = dock.store.getSnapshot();
-          const focused = split ? layout.secondaryTab : layout.rightTab;
-          if (focused) tabHosts.get(focused)?.controls?.focusFiles?.(file.path);
-        }
-      });
+  function mountFiles(host: InspectorHost, content: HTMLElement, close: HTMLButtonElement,
+    sessionId: string, file?: WorkspaceFileSelection) {
+    let focus: string | undefined;
+    const pending: PaneControls = {
+      tab: "files",
+      focusFiles(path) { focus = path ?? ""; },
+      openFile(line) { if (file) file = {...file,line}; },
+      dispose() {},
+    };
+    host.controls = pending;
+    void import("./workspace-files.ts").then(({mountWorkspaceFiles}) => {
+      if (host.controls !== pending) return;
+      const files = mountWorkspaceFiles(content, close, controller, observationsFor(sessionId)!, fileTransfers,
+        localLauncher, slots, composition.handles, file, selected => {
+          const split = !!content.closest(".rsi-dock-secondary");
+          openPresentedFile(selected, split);
+          if (!selected && file) {
+            dock.closeDocument("file-" + file.path);
+            const layout = dock.store.getSnapshot();
+            const focused = split ? layout.secondaryTab : layout.rightTab;
+            if (focused) tabHosts.get(focused)?.controls?.focusFiles?.(file.path);
+          }
+        });
+      host.controls = {tab:"files", ...files};
+      if (focus !== undefined && !host.element.hidden) files.focusFiles(focus);
+    }, error => {
+      if (host.controls === pending) content.textContent = error instanceof Error ? error.message : String(error);
+    });
   }
 
   const dropZone = doc.createElement("div");
@@ -5548,7 +5564,7 @@ export function mountWorkbenchApp(
     } else if (activeBuiltinTab === "files") {
       const { activeSessionId: sessionId } = state;
       if (sessionId) {
-        entryHost.controls = {tab:"files", ...mountFiles(content, closeBtn, sessionId, item)};
+        mountFiles(entryHost, content, closeBtn, sessionId, item);
       } else {
         content.textContent = t("files.session");
       }
@@ -6055,7 +6071,7 @@ export function mountWorkbenchApp(
       syncInspectorPanes(next);
       const doc = next.documents !== previous.documents && selectedDocument(next);
       if (existing && doc && doc.type === "file" && doc !== selectedDocument(previous)) {
-        void existing.controls?.openFile?.(doc.line);
+        existing.controls?.openFile?.(doc.line);
       }
       if (primaryChanged || splitChanged) revealSelectedTab();
       if (splitChanged && next.secondaryTab?.kind === "builtin" && next.secondaryTab.tab === "review") {
@@ -6118,7 +6134,7 @@ export function mountWorkbenchApp(
   });
 
   const unsubTheme = bindSystemThemeListener(doc, controller.preferences.store, () => {
-    syncPreviewTheme(rightAside);
+    for (const [,host] of tabHosts.entries()) host.controls?.syncPreviewTheme?.();
     sessionSurfacesView.sync();
   });
 

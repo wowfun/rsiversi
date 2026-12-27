@@ -15,6 +15,10 @@ is the source of saved rules and the automatic review switch.
 `npm ci --ignore-scripts --prefix apps/web` installs the pinned release bundler.
 The release document loads one minified JavaScript shell (`assets/workbench.js`),
 lazy ESM route/viewer chunks (`assets/chunks/*`), and one stylesheet (`assets/workbench.css`).
+The Files navigator and diff renderer load on first use. The tab host owns
+pending focus and line requests during the import. Closing or replacing
+a tab discards its pending mount before it can start a watch or move focus.
+Each mounted preview applies theme changes to its own active renderer.
 Source Map v3 files accompany both assets. The development profile exposes
 individual source modules for browser inspection. Both builds resolve the QR
 encoder locally: the development build serves the pinned ESM distribution

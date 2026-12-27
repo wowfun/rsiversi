@@ -48,17 +48,6 @@ interface InlinePreviewRenderer {
   dispose(): void;
 }
 
-const inlinePreviewRenderers = new WeakMap<HTMLElement, InlinePreviewRenderer>();
-export function syncPreviewTheme(inspector: HTMLElement) {
-  const theme = inspector.ownerDocument.documentElement.dataset.theme;
-  for (const frame of inspector.querySelectorAll<HTMLIFrameElement>(".rsi-file-viewer > iframe:not([hidden])")) {
-    frame.contentWindow!.postMessage({type:"theme", theme}, "*");
-  }
-  for (const inline of inspector.querySelectorAll<HTMLElement>(".rsi-file-viewer > .rsi-inline-preview:not([hidden])")) {
-    inlinePreviewRenderers.get(inline)?.setTheme(theme);
-  }
-}
-
 let nextNavigator = 0;
 
 export function mountWorkspaceFiles(
@@ -239,14 +228,12 @@ export function mountWorkspaceFiles(
     host.className = "rsi-inline-preview";
     host.hidden = true;
     const renderer: InlinePreviewRenderer = createLocalPreviewRenderer(host);
-    inlinePreviewRenderers.set(host, renderer);
     viewer.append(host);
     return inlineView = {host, renderer};
   }
 
   function teardownInlineView() {
     if (!inlineView) return;
-    inlinePreviewRenderers.delete(inlineView.host);
     inlineView.renderer.dispose();
     inlineView.host.remove();
     inlineView = undefined;
@@ -1079,6 +1066,12 @@ export function mountWorkspaceFiles(
 
   return {
     syncFiles,
+    syncPreviewTheme() {
+      const theme = doc.documentElement.dataset.theme;
+      if (inlineView && !inlineView.host.hidden) inlineView.renderer.setTheme(theme);
+      const frame = viewerFrame?.frame;
+      if (frame && !frame.hidden) frame.contentWindow?.postMessage({type:"theme",theme},"*");
+    },
     reveal:refreshUnwatched,
     openFile(line?: number) {
       if (selected) selected.line = line;
