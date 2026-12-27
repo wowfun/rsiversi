@@ -46,8 +46,8 @@ The [Team domain](../team/README.md) coordinates shared work through the root
 Session. The existing Agent tree supplies member authority.
 Kernel's read-only Jobs port consumes public Jobs
 status types and validates an executor-published source against the live claim;
-it cannot create or own the underlying Jobs scope. [Program runs](subsystems/program-runs.md)
-describes how durable workflow transitions bind to that execution lifetime.
+it cannot create the underlying Jobs scope. The [Program runtime](../program/README.md)
+brokers nested Tool calls through the same executor claim.
 [Automatic work](subsystems/automatic-work.md) separates durable continuation
 state from live scheduling authority. [Composition generations](subsystems/composition-generations.md)
 explains how immutable preset contributions stay pinned across execution.

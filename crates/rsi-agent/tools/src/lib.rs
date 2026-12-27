@@ -6,7 +6,6 @@
 
 mod definitions;
 mod questions;
-mod structured;
 pub use questions::QuestionToolsFactory;
 
 use async_trait::async_trait;
@@ -15,9 +14,10 @@ use rsi_agent_session_protocol::{
     ForkTurnSelection, MAXIMUM_AGENT_IDENTIFIER_BYTES, MessageId, SessionId,
 };
 use rsi_agent_turn_protocol::{
-    AgentCallerAuthority, AgentListScope, AgentNodeState, AgentWaitResult, MessageState,
-    SendAgentMessage, SpawnAgentRequest, TurnError, TurnService, TurnServiceContract,
+    AgentCallerAuthority, AgentWaitResult, MessageState, SendAgentMessage, SpawnAgentRequest,
+    TurnError, TurnService, TurnServiceContract,
 };
+use rsi_ai_protocol::{LanguageModels, LanguageModelsContract, MAX_LANGUAGE_MODEL_PAGE};
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_tools_protocol::{
     ToolContent, ToolDefinition, ToolExecution, ToolExecutor, ToolLaneParkingAuthority,
@@ -53,7 +53,8 @@ impl PluginFactory for AgentToolsFactory {
         let markdown = config.markdown_agents;
         let mut prepared = PreparedActivation::unchanged_with_state(config, retained)
             .requiring_local::<ToolRegistrarContract>()
-            .requiring_local::<TurnServiceContract>();
+            .requiring_local::<TurnServiceContract>()
+            .requiring_local::<LanguageModelsContract>();
         if markdown {
             prepared = prepared
                 .requiring_local::<rsi_agent_workspace_context::WorkspaceContextContract>()
@@ -76,7 +77,7 @@ impl PluginFactory for AgentToolsFactory {
             &turns,
             &roles,
             definitions.as_ref(),
-            config.read_structured_results,
+            plan.local::<LanguageModelsContract>()?,
         )
         .map_err(|error| MetaError::Activation(error.to_string()))?;
         let lease = registrar
@@ -104,14 +105,12 @@ struct RoleConfig {
 struct Config {
     #[serde(default)]
     roles: BTreeMap<String, RoleConfig>,
-    #[serde(default)]
-    read_structured_results: bool,
+
     #[serde(default)]
     markdown_agents: bool,
 }
 struct PreparedConfig {
     roles: BTreeMap<String, DelegationRole>,
-    read_structured_results: bool,
     markdown_agents: bool,
 }
 fn parse_config(desired: &Value) -> rsi_meta::Result<PreparedConfig> {
@@ -143,26 +142,27 @@ fn parse_config(desired: &Value) -> rsi_meta::Result<PreparedConfig> {
         .collect::<rsi_meta::Result<_>>()?;
     Ok(PreparedConfig {
         roles,
-        read_structured_results: config.read_structured_results,
         markdown_agents: config.markdown_agents,
     })
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone)]
+enum SpawnRoles {
+    Inline(Arc<BTreeMap<String, DelegationRole>>),
+    Workspace(Arc<definitions::Definitions>),
+}
+#[derive(Debug)]
 enum NativeTool {
-    ReadResult,
-    Spawn,
+    Spawn { fork: bool, roles: SpawnRoles },
     Send,
-    Followup,
     Wait,
     Interrupt,
     List,
+    Models(Arc<dyn LanguageModels>),
 }
 
 #[derive(Debug)]
 struct NativeExecutor {
-    definitions: Option<Arc<definitions::Definitions>>,
-    roles: Arc<BTreeMap<String, DelegationRole>>,
     kind: NativeTool,
     turns: Arc<dyn TurnService>,
 }
@@ -181,99 +181,95 @@ fn role_schema(roles: &BTreeMap<String, DelegationRole>, markdown: bool) -> Opti
     }
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "The finite Tool catalog binds each schema to its executor and scheduling policy"
-)]
+fn model_schema() -> Value {
+    json!({"type":"object","properties":{"deployment":{"type":"string"},"model":{"type":"string"}},"required":["deployment","model"],"additionalProperties":false})
+}
+
+fn spawn_schema(role: Option<Value>) -> Value {
+    let mut schema = json!({
+        "type":"object",
+        "properties":{
+            "task_name":{"type":"string","minLength":1,"maxLength":MAXIMUM_AGENT_IDENTIFIER_BYTES},
+            "message":{"type":"string","minLength":1},
+            "model":model_schema(),
+            "reasoning_effort":{"type":"string","minLength":1,"maxLength":32,"description":"Requires an explicit model. Omit to use that route's default."}
+        },
+        "required":["task_name","message"],"additionalProperties":false
+    });
+    if let Some(role) = role {
+        schema["properties"]["role"] = role;
+    }
+    schema
+}
+
 fn registrations(
     turns: &Arc<dyn TurnService>,
     roles: &Arc<BTreeMap<String, DelegationRole>>,
     definitions: Option<&Arc<definitions::Definitions>>,
-    read_structured_results: bool,
+    models: Arc<dyn LanguageModels>,
 ) -> rsi_tools_protocol::Result<Vec<ToolRegistration>> {
+    let schema = spawn_schema(role_schema(roles, definitions.is_some()));
+    let roles = definitions.map_or_else(
+        || SpawnRoles::Inline(roles.clone()),
+        |resolver| SpawnRoles::Workspace(resolver.clone()),
+    );
     let specs = [
         (
-            NativeTool::ReadResult,
-            "read_agent_result",
-            "Read the exact structured result identified by a child's successful Completion. Never infer the latest result.",
-            json!({
-                "type":"object", "properties": {"child_session_id":{"type":"string"},"activation_id":{"type":"string"},"turn_id":{"type":"string"},"fact_seq":{"type":"integer","minimum":1},"offset":{"type":"integer","minimum":0},"maximum":{"type":"integer","minimum":1024,"maximum":16384}},
-                "required":["child_session_id","activation_id","turn_id","fact_seq"],"additionalProperties":false
-            }),
-            30_000,
+            NativeTool::Spawn {
+                fork: false,
+                roles: roles.clone(),
+            },
+            "subagent",
+            "Start a child with fresh history. Provide a self-contained task. Omit model to inherit your route and reasoning effort.",
+            schema.clone(),
+            60_000,
         ),
         (
-            NativeTool::Spawn,
-            "spawn_agent",
-            "Create a durable continuable child with the parent's balanced completed-turn context. Omit fork_turns to inherit all completed turns.",
-            json!({
-                "type":"object",
-                "properties":{
-                    "task_name":{"type":"string","minLength":1,"maxLength":MAXIMUM_AGENT_IDENTIFIER_BYTES},
-                    "message":{"type":"string","minLength":1},
-                    "output_schema":{"type":"object","description":"Optional initial result schema, at most 8 KiB; no schema annotations. Does not grant child permissions."},
-                    "fork_turns":{"type":"string","minLength":1,"maxLength":20},
-                    "model":{"type":"object","properties":{"deployment":{"type":"string"},"model":{"type":"string"}},"required":["deployment","model"],"additionalProperties":false,"description":"Explicit child route. Resets inherited effort unless reasoning_effort is supplied."},
-                    "reasoning_effort":{"type":"string","minLength":1,"maxLength":32,"description":"Adapter-declared effort; requires an explicit model."}
-                },
-                "required":["task_name","message"],
-                "additionalProperties":false
-            }),
+            NativeTool::Spawn { fork: true, roles },
+            "subagent_fork",
+            "Start a child with your history up to this Step, excluding this Step's calls and results. Omit model to inherit your route and reasoning effort.",
+            schema,
             60_000,
         ),
         (
             NativeTool::Send,
             "send_message",
-            "Durably send input to an adjacent Agent. It steers a running target at its next Step, but does not wake an idle target.",
-            message_schema(),
-            30_000,
-        ),
-        (
-            NativeTool::Followup,
-            "followup_task",
-            "Durably queue a waking next Turn for an adjacent Agent, even when its current Turn is still running.",
+            "Message another Agent in this tree. Steer its next Step if running, or wake a new Turn when idle.",
             message_schema(),
             30_000,
         ),
         (
             NativeTool::Wait,
             "wait_agent",
-            "Wait for a descendant state change after this call begins. Returns immediately when no descendant can make progress.",
-            json!({
-                "type":"object",
-                "properties":{"timeout_ms":{"type":"integer","minimum":1,"maximum":MAXIMUM_WAIT_MS}},
-                "additionalProperties":false
-            }),
+            "Wait for new input at your next Step, including messages, child completions and user steering. Returns {timedOut}. Input remains pending until the Step runs.",
+            json!({"type":"object","properties":{"timeout_ms":{"type":"integer","minimum":1,"maximum":MAXIMUM_WAIT_MS}},"additionalProperties":false}),
             600_000,
         ),
         (
             NativeTool::Interrupt,
             "interrupt_agent",
-            "Request cancellation of one descendant's current Turn only. Its inbox, descendants, and future continuability remain intact.",
+            "Cancel a strict descendant's current Turn. Its pending inputs and descendants stay intact.",
             target_schema(),
             30_000,
         ),
         (
             NativeTool::List,
             "list_agents",
-            "List durable continuable children with running, ready, or idle state. Use scope=descendants for stable pre-order traversal.",
-            json!({
-                "type":"object",
-                "properties":{"scope":{"type":"string","enum":["children","descendants"]}},
-                "additionalProperties":false
-            }),
+            "List this tree, including its root and yourself. Use a listed Session ID as target.",
+            json!({"type":"object","properties":{},"additionalProperties":false}),
+            30_000,
+        ),
+        (
+            NativeTool::Models(models),
+            "list_subagent_models",
+            "List configured model routes and your current selection. If has_more, pass the last model as after.",
+            json!({"type":"object","properties":{"after":model_schema()},"additionalProperties":false}),
             30_000,
         ),
     ];
     specs
         .into_iter()
-        .filter(|(kind, ..)| read_structured_results || !matches!(kind, NativeTool::ReadResult))
-        .map(|(kind, name, description, mut parameters, timeout_ms)| {
-            if matches!(kind, NativeTool::Spawn)
-                && let Some(schema) = role_schema(roles, definitions.is_some())
-            {
-                parameters["properties"]["role"] = schema;
-            }
+        .map(|(kind, name, description, parameters, timeout_ms)| {
             let scheduling = if matches!(kind, NativeTool::Wait) {
                 ToolScheduling::ExclusiveFinal
             } else {
@@ -282,15 +278,14 @@ fn registrations(
             Ok(ToolRegistration {
                 output: None,
                 definition: ToolDefinition::new(name, description, parameters)?
-                    .with_scheduling(scheduling),
-                run_policy: rsi_tools_protocol::ToolRunPolicy::execution(
-                    std::time::Duration::from_millis(timeout_ms),
-                ),
+                    .with_scheduling(scheduling)
+                    .with_program_role(rsi_tools_protocol::ToolProgramRole::Callable),
+                run_policy: rsi_tools_protocol::ToolRunPolicy::execution(Duration::from_millis(
+                    timeout_ms,
+                )),
                 executor: Arc::new(NativeExecutor {
-                    definitions: definitions.cloned(),
-                    roles: roles.clone(),
                     kind,
-                    turns: Arc::clone(turns),
+                    turns: turns.clone(),
                 }),
             })
         })
@@ -324,79 +319,59 @@ impl NativeExecutor {
         arguments: Value,
         execution: &ToolExecution,
         caller: &AgentCallerAuthority,
+        fork: bool,
+        roles: &SpawnRoles,
     ) -> rsi_tools_protocol::Result<ToolResult> {
         let arguments: SpawnArguments = parse(arguments)?;
-        let output_contract = arguments
-            .output_schema
-            .map(structured::contract)
-            .transpose()?;
         let role = arguments
             .role
-            .as_ref()
-            .map(|name| {
-                if let Some(resolver) = &self.definitions {
+            .map(|name| match roles {
+                SpawnRoles::Workspace(resolver) => {
                     Ok(rsi_agent_turn_protocol::SpawnRoleSelection::Reference {
                         reference: rsi_agent_session_protocol::SpawnRoleReference {
                             provider: "rsi.agents".into(),
-                            name: name.clone(),
+                            name,
                         },
                         resolver: resolver.clone(),
                     })
-                } else {
-                    self.roles
-                        .get(name)
-                        .cloned()
-                        .map(Into::into)
-                        .ok_or_else(|| {
-                            rsi_tools_protocol::ToolError::InvalidInput(
-                                "unknown configured role".into(),
-                            )
-                        })
+                }
+                SpawnRoles::Inline(roles) => {
+                    roles.get(&name).cloned().map(Into::into).ok_or_else(|| {
+                        rsi_tools_protocol::ToolError::InvalidInput(
+                            "unknown configured role".into(),
+                        )
+                    })
                 }
             })
             .transpose()?;
-        let fork_turns = arguments
-            .fork_turns
-            .as_deref()
-            .map(ForkTurnSelection::parse)
-            .transpose()
-            .map_err(|error| rsi_tools_protocol::ToolError::InvalidInput(error.to_string()))?
-            .unwrap_or(ForkTurnSelection::All);
+        let id = invocation_id(caller)?;
         match self
             .turns
             .spawn_agent(SpawnAgentRequest {
-                output_contract,
+                output_contract: None,
                 role,
                 model: arguments.model,
                 reasoning_effort: arguments.reasoning_effort,
                 cancellation: execution.cancellation.clone(),
                 caller: caller.clone(),
-                child_session_id: deterministic_session(
-                    "agent",
-                    caller.session_id().as_str(),
-                    caller.turn_id().as_str(),
-                    &execution.call_id,
-                ),
+                child_session_id: SessionId::new(format!("agent-{id}"))
+                    .expect("bounded hexadecimal ID"),
                 task_name: arguments.task_name,
-                message_id: deterministic_message(
-                    "spawn-message",
-                    caller.session_id().as_str(),
-                    caller.turn_id().as_str(),
-                    &execution.call_id,
-                ),
+                message_id: message_id(&id),
                 message: arguments.message,
-                fork_turns,
+                fork_turns: if fork {
+                    ForkTurnSelection::All
+                } else {
+                    ForkTurnSelection::None
+                },
             })
             .await
         {
-            Ok(child) => tool_ok(
-                json!({
-                    "session_id":child.session_id.as_str(),
-                    "message_id":child.message.message_id.as_str(),
-                    "path":child.path.segments(),
-                }),
-                format!("started subagent {}", child.session_id.as_str()),
-            ),
+            Ok(child) => tool_ok(json!({
+                "session_id":child.session_id.as_str(),
+                "message_id":child.message.message_id.as_str(),
+                "path":child.path.segments(),
+            })),
             Err(error) => tool_error("spawn_failed", error.to_string()),
         }
     }
@@ -418,24 +393,15 @@ impl NativeExecutor {
                 cancellation: execution.cancellation.clone(),
                 caller: caller.clone(),
                 target_session_id: target,
-                message_id: deterministic_message(
-                    "agent-message",
-                    caller.session_id().as_str(),
-                    caller.turn_id().as_str(),
-                    &execution.call_id,
-                ),
+                message_id: message_id(&invocation_id(caller)?),
                 message: arguments.message,
-                start_new_turn: matches!(self.kind, NativeTool::Followup),
             })
             .await
         {
-            Ok(receipt) => tool_ok(
-                json!({
-                    "message_id":receipt.message_id.as_str(),
-                    "state":message_state_name(&receipt.state),
-                }),
-                format!("message {} durably accepted", receipt.message_id.as_str()),
-            ),
+            Ok(receipt) => tool_ok(json!({
+                "message_id":receipt.message_id.as_str(),
+                "state":message_state_name(&receipt.state),
+            })),
             Err(error) => tool_error("send_failed", error.to_string()),
         }
     }
@@ -491,13 +457,10 @@ impl NativeExecutor {
             .interrupt_agent(caller, &target, execution.cancellation.clone())
             .await
         {
-            Ok(result) => tool_ok(
-                json!({
-                    "accepted":result.accepted,
-                    "already_terminal":result.already_terminal,
-                }),
-                format!("interrupt requested for agent {}", target.as_str()),
-            ),
+            Ok(result) => tool_ok(json!({
+                "accepted":result.accepted,
+                "already_terminal":result.already_terminal,
+            })),
             Err(error) => tool_error("interrupt_failed", error.to_string()),
         }
     }
@@ -507,32 +470,9 @@ impl NativeExecutor {
         arguments: Value,
         caller: &AgentCallerAuthority,
     ) -> rsi_tools_protocol::Result<ToolResult> {
-        let arguments: ListArguments = parse(arguments)?;
-        let scope = match arguments.scope.as_deref().unwrap_or("children") {
-            "children" => AgentListScope::Children,
-            "descendants" => AgentListScope::Descendants,
-            other => return tool_error("invalid_scope", format!("unknown scope `{other}`")),
-        };
-        match self.turns.list_agents(caller, scope).await {
-            Ok(nodes) => {
-                let value = nodes
-                    .iter()
-                    .map(|node| {
-                        json!({
-                            "session_id":node.session_id.as_str(),
-                            "parent_session_id":node.parent_session_id.as_str(),
-                            "task_name":node.task_name,
-                            "path":node.path.segments(),
-                            "state":agent_node_state_name(node.state),
-                        })
-                    })
-                    .collect::<Vec<_>>();
-                tool_ok(
-                    json!({"agents":value}),
-                    serde_json::to_string_pretty(&value)
-                        .unwrap_or_else(|_| "Agent roster serialization failed".into()),
-                )
-            }
+        let _: ListArguments = parse(arguments)?;
+        match self.turns.list_agents(caller).await {
+            Ok(nodes) => tool_ok(json!({"agents":nodes,"self":caller.session_id()})),
             Err(error) => tool_error("list_failed", error.to_string()),
         }
     }
@@ -550,14 +490,7 @@ fn map_wait_result(
     result: rsi_agent_turn_protocol::Result<AgentWaitResult>,
 ) -> rsi_tools_protocol::Result<ToolResult> {
     match result {
-        Ok(result) => {
-            let status = match result {
-                AgentWaitResult::Changed => "changed",
-                AgentWaitResult::TimedOut => "timed_out",
-                AgentWaitResult::NoProgress => "no_progress",
-            };
-            tool_ok(json!({"status":status}), status.replace('_', " "))
-        }
+        Ok(result) => tool_ok(json!({"timedOut":result==AgentWaitResult::TimedOut})),
         Err(TurnError::Cancelled) => Err(rsi_tools_protocol::ToolError::Cancelled),
         Err(error) => tool_error("wait_failed", error.to_string()),
     }
@@ -568,14 +501,6 @@ const fn message_state_name(state: &MessageState) -> &'static str {
         MessageState::Pending => "pending",
         MessageState::Claimed { .. } => "claimed",
         MessageState::Discarded { .. } => "discarded",
-    }
-}
-
-const fn agent_node_state_name(state: AgentNodeState) -> &'static str {
-    match state {
-        AgentNodeState::Running => "running",
-        AgentNodeState::Ready => "ready",
-        AgentNodeState::Idle => "idle",
     }
 }
 
@@ -592,23 +517,24 @@ impl ToolExecutor for NativeExecutor {
                 "Agent control Tool requires a live Agent caller",
             );
         };
-        match self.kind {
-            NativeTool::ReadResult => {
-                let arguments: structured::ReadArguments = parse(arguments)?;
-                let locator = arguments.locator()?;
-                match self
-                    .turns
-                    .read_agent_result(caller.as_ref(), &locator)
+        match &self.kind {
+            NativeTool::Models(models) => {
+                let args: ModelsArguments = parse(arguments)?;
+                match models
+                    .list_models(args.after.as_ref(), MAX_LANGUAGE_MODEL_PAGE)
                     .await
                 {
-                    Ok(value) => structured::page(&value, &arguments),
-                    Err(error) => tool_error("result_unavailable", error.to_string()),
+                    Ok(page) => tool_ok(
+                        json!({"selection":caller.source_selection(),"models":page.models,"has_more":page.has_more}),
+                    ),
+                    Err(error) => tool_error("list_failed", error.to_string()),
                 }
             }
-            NativeTool::Spawn => self.spawn(arguments, &execution, caller.as_ref()).await,
-            NativeTool::Send | NativeTool::Followup => {
-                self.send(arguments, &execution, caller.as_ref()).await
+            NativeTool::Spawn { fork, roles } => {
+                self.spawn(arguments, &execution, &caller, *fork, roles)
+                    .await
             }
+            NativeTool::Send => self.send(arguments, &execution, &caller).await,
             NativeTool::Wait => self.wait(arguments, &execution, caller.as_ref()).await,
             NativeTool::Interrupt => self.interrupt(arguments, &execution, caller.as_ref()).await,
             NativeTool::List => self.list(arguments, caller.as_ref()).await,
@@ -619,13 +545,11 @@ impl ToolExecutor for NativeExecutor {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SpawnArguments {
-    output_schema: Option<Value>,
     role: Option<String>,
     model: Option<rsi_ai_protocol::ModelRef>,
     reasoning_effort: Option<rsi_ai_protocol::ReasoningEffortId>,
     task_name: String,
     message: String,
-    fork_turns: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -649,8 +573,12 @@ struct WaitArguments {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ListArguments {
-    scope: Option<String>,
+struct ListArguments {}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModelsArguments {
+    after: Option<rsi_ai_protocol::ModelRef>,
 }
 
 fn parse<T: DeserializeOwned>(value: Value) -> rsi_tools_protocol::Result<T> {
@@ -658,50 +586,37 @@ fn parse<T: DeserializeOwned>(value: Value) -> rsi_tools_protocol::Result<T> {
         .map_err(|error| rsi_tools_protocol::ToolError::InvalidInput(error.to_string()))
 }
 
-fn deterministic_suffix(
-    domain: &str,
-    caller_session_id: &str,
-    caller_turn_id: &str,
-    call_id: &str,
-) -> String {
+// A provider may reuse a call ID on a later Step. The started effect identifies
+// this invocation, and one bounded key supplies both names for spawn retries.
+fn invocation_id(caller: &AgentCallerAuthority) -> rsi_tools_protocol::Result<String> {
+    let effect = caller.tool_effect_id().ok_or_else(|| {
+        rsi_tools_protocol::ToolError::Execution("Agent mutation requires a started Tool".into())
+    })?;
+    Ok(invocation_key(
+        caller.session_id().as_str(),
+        caller.turn_id().as_str(),
+        effect.as_str(),
+    ))
+}
+fn invocation_key(session: &str, turn: &str, effect: &str) -> String {
+    use std::fmt::Write as _;
     let mut digest = Sha256::new();
-    digest.update(b"rsi-agent-tool-id-v2\0");
-    for field in [domain, caller_session_id, caller_turn_id, call_id] {
-        digest.update(field.len().to_le_bytes());
+    for field in [session, turn, effect] {
         digest.update(field.as_bytes());
+        digest.update([0]);
     }
-    let encoded = format!("{:x}", digest.finalize());
-    encoded[..24].to_owned()
+    let mut key = String::with_capacity(24);
+    for byte in &digest.finalize()[..12] {
+        write!(key, "{byte:02x}").expect("String write");
+    }
+    key
+}
+fn message_id(key: &str) -> MessageId {
+    MessageId::new(format!("message-{key}")).expect("bounded hexadecimal ID")
 }
 
-fn deterministic_session(
-    domain: &str,
-    caller_session_id: &str,
-    caller_turn_id: &str,
-    call_id: &str,
-) -> SessionId {
-    SessionId::new(format!(
-        "agent-{}",
-        deterministic_suffix(domain, caller_session_id, caller_turn_id, call_id)
-    ))
-    .expect("SHA-derived Agent session identity is valid")
-}
-
-fn deterministic_message(
-    domain: &str,
-    caller_session_id: &str,
-    caller_turn_id: &str,
-    call_id: &str,
-) -> MessageId {
-    MessageId::new(format!(
-        "message-{}",
-        deterministic_suffix(domain, caller_session_id, caller_turn_id, call_id)
-    ))
-    .expect("SHA-derived Agent message identity is valid")
-}
-
-fn tool_ok(value: Value, text: String) -> rsi_tools_protocol::Result<ToolResult> {
-    ToolResult::new(value, vec![ToolContent::Text { text }], false)
+fn tool_ok(value: Value) -> rsi_tools_protocol::Result<ToolResult> {
+    ToolResult::new(value, vec![], false)
 }
 
 fn tool_error(code: &str, message: impl Into<String>) -> rsi_tools_protocol::Result<ToolResult> {
@@ -739,36 +654,34 @@ mod tests {
     }
 
     #[test]
-    fn structured_consumer_requires_explicit_trusted_configuration() {
-        assert!(!parse_config(&Value::Null).unwrap().read_structured_results);
-        assert!(!parse_config(&json!({})).unwrap().read_structured_results);
-        let config = parse_config(
-            &json!({"read_structured_results": true, "roles":{"review":{"allow":[]}}}),
-        )
-        .unwrap();
-        assert!(config.read_structured_results);
-        assert_eq!(config.roles["review"].allow, Some(BTreeSet::new()));
-        assert!(parse_config(&json!({"read_structured_results": "true"})).is_err());
+    fn model_delegation_selects_history_by_tool_name() {
+        assert!(parse_config(&json!({"read_structured_results":true})).is_err());
+        let mut request = json!({"task_name":"test","message":"inspect logs"});
+        assert!(parse::<SpawnArguments>(request.clone()).is_ok());
+        for field in ["fork_turns", "output_schema"] {
+            request[field] = json!("all");
+            assert!(parse::<SpawnArguments>(request.clone()).is_err());
+            request.as_object_mut().unwrap().remove(field);
+        }
+        assert!(parse::<ListArguments>(json!({"scope":"children"})).is_err());
+        assert_eq!(
+            map_wait_result(Ok(AgentWaitResult::Input)).unwrap().value,
+            json!({"timedOut":false})
+        );
+        assert_eq!(
+            map_wait_result(Ok(AgentWaitResult::TimedOut))
+                .unwrap()
+                .value,
+            json!({"timedOut":true})
+        );
     }
     #[test]
-    fn derived_identities_are_scoped_to_the_exact_caller_turn() {
-        let first = deterministic_session("agent", "session-a", "turn-a", "call-1");
-        assert_eq!(
-            first,
-            deterministic_session("agent", "session-a", "turn-a", "call-1")
-        );
-        assert_ne!(
-            first,
-            deterministic_session("agent", "session-b", "turn-a", "call-1")
-        );
-        assert_ne!(
-            first,
-            deterministic_session("agent", "session-a", "turn-b", "call-1")
-        );
-        assert_ne!(
-            deterministic_message("agent-message", "session-a", "turn-a", "call-1"),
-            deterministic_message("agent-message", "session-b", "turn-a", "call-1")
-        );
+    fn one_effect_key_binds_child_and_message_to_the_exact_invocation() {
+        let first = invocation_key("session-a", "turn-a", "effect-1");
+        assert_eq!(first, invocation_key("session-a", "turn-a", "effect-1"));
+        assert_ne!(first, invocation_key("session-b", "turn-a", "effect-1"));
+        assert_ne!(first, invocation_key("session-a", "turn-b", "effect-1"));
+        assert_ne!(first, invocation_key("session-a", "turn-a", "effect-2"));
     }
 
     #[test]
@@ -785,7 +698,7 @@ mod tests {
     }
 
     #[test]
-    fn wait_timeout_and_fork_selection_reject_invalid_model_values() {
+    fn wait_timeout_rejects_invalid_model_values() {
         assert_eq!(validate_wait_timeout(None).unwrap(), DEFAULT_WAIT_MS);
         assert_eq!(
             validate_wait_timeout(Some(MAXIMUM_WAIT_MS)).unwrap(),
@@ -793,11 +706,6 @@ mod tests {
         );
         assert!(validate_wait_timeout(Some(0)).is_err());
         assert!(validate_wait_timeout(Some(MAXIMUM_WAIT_MS + 1)).is_err());
-        assert_eq!(
-            ForkTurnSelection::parse("7").unwrap(),
-            ForkTurnSelection::Last(std::num::NonZeroU64::new(7).unwrap())
-        );
-        assert!(ForkTurnSelection::parse("0").is_err());
         assert!(SessionId::new("contains whitespace").is_err());
     }
 

@@ -136,22 +136,20 @@ An unsuccessful activation terminal concurrently attempts durable cancellation
 of every currently open descendant Turn under one cumulative durability
 deadline, aggregates failures only after addressing the complete bounded tree,
 then releases its lane while settlement waits for those descendants to close;
-ordinary accepted mailbox messages are not erased. Program retirement separately
-revokes its owned pending automatic work as specified by the ProgramRun contract.
+ordinary accepted mailbox messages are not erased.
 The `interrupt_agent` Tool remains narrower and cancels only its exact target's
 current Turn without cascading.
 
-Agent message horizons are selected by the operation, not by a racy read of the
-target. `send_message` always targets the next Step and remains held while idle;
-`followup_task` always queues a waking next Turn, including behind a running
-Turn. Human steering is an immutable ingress intent distinct from the resolved
+Agents can send to other members of the same tree. `send_message` uses
+the recipient's ordinary steering admission, including terminal promotion.
+Human steering is an immutable ingress intent distinct from the resolved
 delivery horizon. Under Session submission admission, a steer binds to the
 current non-cancelling activation Turn when available, otherwise it becomes
 waking next-Turn input. Same-identity retries compare the immutable intent and
 payload before consulting current activity. Unclaimed bound steering is promoted
 atomically with every terminal/recovery transition, using its original
 acceptance order; explicit message cancellation never resurrects input. Fixed
-next-Step Agent messages remain fixed. Completion messages enter the
+next-Step application messages remain fixed. Completion messages enter the
 parent's next Step while its activation is running or parked and otherwise
 wake a new Turn. Direct Turns have no Step mailbox and leave fixed-horizon
 next-Step input held for the next activation.

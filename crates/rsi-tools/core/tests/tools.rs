@@ -108,6 +108,7 @@ impl Sandbox for TestSandbox {
             arguments: request.arguments.into_iter().map(Into::into).collect(),
             cwd: request.cwd,
             stamp: EnforcementStamp {
+                extra_workspaces: vec![],
                 requested: request.mode,
                 backend: SandboxBackend::Unconfined,
                 workspace: request.workspace,
@@ -1655,17 +1656,7 @@ async fn program_roles_reject_human_wait_recursion_and_parallel_coordinators() {
             ToolRunPolicy::human_interaction(),
         ),
         (
-            ToolProgramRole::Callable,
-            ToolScheduling::ExclusiveFinal,
-            ToolRunPolicy::execution(std::time::Duration::from_secs(1)),
-        ),
-        (
             ToolProgramRole::Coordinator,
-            ToolScheduling::ParallelSafe,
-            ToolRunPolicy::execution(std::time::Duration::from_secs(1)),
-        ),
-        (
-            ToolProgramRole::Workflow,
             ToolScheduling::ParallelSafe,
             ToolRunPolicy::execution(std::time::Duration::from_secs(1)),
         ),
@@ -1699,12 +1690,17 @@ async fn role_projections_match_the_sealed_catalog() {
     let expected = [
         ("unavailable", ToolProgramRole::Unavailable),
         ("callable", ToolProgramRole::Callable),
+        ("wait", ToolProgramRole::Callable),
         ("coordinator", ToolProgramRole::Coordinator),
-        ("workflow", ToolProgramRole::Workflow),
     ];
     for (name, role) in expected {
         let mut registration = echo_registration(name);
         registration.definition = registration.definition.with_program_role(role);
+        if name == "wait" {
+            registration.definition = registration
+                .definition
+                .with_scheduling(rsi_tools_protocol::ToolScheduling::ExclusiveFinal);
+        }
         leases.push(stage.registrar().register(registration).unwrap());
     }
     let tools = stage.seal().unwrap();

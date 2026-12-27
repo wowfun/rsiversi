@@ -21,8 +21,7 @@ Turn service and receives caller authority only from an exact live claim.
 The [Goal domain](goal/README.md) owns pure task allocation and report state;
 the [Schedule domain](schedule/README.md) owns finite reminder state. The standard
 Host drives each through independent Kernel continuation admission. The opt-in
-[Program runtime](program/README.md) executes Node through Process and Jobs;
-Kernel owns durable workflow authority and recovery. The
+[Program runtime](program/README.md) runs foreground TypeScript through Process and Jobs. The
 [product architecture](docs/architecture.md) defines that ownership and the
 claim-bound, read-only Jobs port.
 

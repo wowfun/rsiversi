@@ -71,7 +71,7 @@ and retained jobs keep their original generation. A failed candidate leaves the
 committed selection and current execution intact. Projection subscribers receive
 the bounded rejection diagnostic while the old generation continues; it is
 transient status and is cleared on adoption or return to the selected source.
-After idle eviction, a continuation or Program can still hold the exact committed
+After idle eviction, a continuation can still hold the exact committed
 selection. [Cold resolution](../../kernel/README.md) reuses it when present and
 otherwise prepares the current plugins. Preparation validates retained state for
 still-declared Domains and initializes newly declared Domains. Removed Domains remain in history. Completed Tools are never replayed. Dropping an unsubmitted token
@@ -101,8 +101,8 @@ source shutdown remains an execution failure.
 
 A selection is a diagnostic digest of the evaluated Profile and current executable
 catalog. It grants no historical executable recovery and is not a CAS reference.
-No evaluated executable recipe is persisted. Already admitted requests, Program
-runs and retained jobs own their immutable pins until completion. Cold recovery
+No evaluated executable recipe is persisted. Already admitted requests and
+retained jobs own their immutable pins until completion. Cold recovery
 uses current plugins and validates retained Domain identity, version, payload and
 canonical references at the owning boundary. There is no automatic migration,
 reset, or fallback to historical code. Missing mandatory history projections fail

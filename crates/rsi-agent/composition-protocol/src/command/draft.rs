@@ -368,9 +368,14 @@ impl AgentSessionDraft {
         if !mutation.output.inputs.is_empty() {
             mutation.append_inputs(inputs.to_mut())?;
         }
-        let state_sha256 = super::initial_commit(&baseline, &inputs, self.composition.selection())?
-            .request_sha256()
-            .to_owned();
+        let state_sha256 = super::initial_commit(
+            &baseline,
+            &inputs,
+            self.composition.selection(),
+            self.workspace_environment(),
+        )?
+        .request_sha256()
+        .to_owned();
         let receipt = SessionCommandReceipt::draft_changed(&mutation.invocation, state_sha256)?;
         let CommandRevision::Draft { revision } = receipt.revision() else {
             unreachable!("draft receipt")

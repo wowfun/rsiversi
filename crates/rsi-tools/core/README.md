@@ -91,9 +91,11 @@ admission. Standard product generation pins must therefore retain the native
 provider and bridge together with their catalog; replacement must not retire a
 scope still pinned by an old Session.
 
-Registration rejects Callable definitions with human interaction or
-exclusive-final scheduling, and requires Coordinators to be exclusive. Local
-program roles never propagate through the Portable definition adapter.
+Registration rejects Callable definitions with human interaction and
+requires Coordinators to be exclusive. A non-human wait can be Callable
+and exclusive-final. Inside a program it runs alone and may park the
+executor lane. Local program roles never propagate through the Portable
+definition adapter.
 
 `ToolError::OutcomeUnknown` is retained as its own failure category, including
 when it arrives while cancellation or timeout is settling the body. It carries

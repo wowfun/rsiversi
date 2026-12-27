@@ -272,7 +272,7 @@ async fn ordinary_factory_owns_disabled_defaults_commands_projection_and_preset_
     assert_eq!(draft.composition().contributions().entries().len(), 5);
     assert_eq!(
         view(&draft).await,
-        serde_json::json!({"enabled":false,"allow_tools":["ask_user","directory_list","file_read","glob","grep","output_read","plan_write","read","request_plan_execution","todo_write","workflow_cancel","workflow_read"],"review":{"plan":null,"last_review":null}})
+        serde_json::json!({"enabled":false,"allow_tools":["ask_user","directory_list","file_read","glob","grep","output_read","plan_write","read","request_plan_execution","todo_write"],"review":{"plan":null,"last_review":null}})
     );
     for (id, argument, expected) in [
         ("enter", "", true),
@@ -500,7 +500,6 @@ async fn assert_enabled_plan(
         ("output_read_more", true),
         ("apply_patch", true),
         ("run_code", true),
-        ("run_workflow", true),
         ("plan_write", !review_tools),
         ("request_plan_execution", !review_tools),
     ] {

@@ -91,6 +91,8 @@ pub fn prompt_literals<'a, 'n>(
 pub struct PromptInput<'a> {
     /// Canonical working directory selected for this request.
     pub cwd: &'a str,
+    /// Additional directories admitted for this Turn.
+    pub workspace_roots: &'a [std::path::PathBuf],
     /// Immutable Session defaults and delegation persona.
     pub header: &'a SessionHeader,
     /// Actual selected route and reasoning effort.

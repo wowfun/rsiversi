@@ -608,6 +608,10 @@ impl PreparedToolCall for Prepared {
     fn native_plan(&mut self) -> Option<rsi_tools_protocol::NativeToolPlan<'_>> {
         Some(rsi_tools_protocol::NativeToolPlan {
             call: &self.call,
+            limits: self
+                .execution
+                .as_ref()
+                .and_then(rsi_tools_protocol::ToolPreparation::limits),
             output: self.entry.definition.output.as_ref(),
             continuation: &mut self.middleware,
         })
@@ -930,24 +934,18 @@ async fn shutdown(state: Arc<ProviderState>) -> std::result::Result<(), String> 
 fn validate_definition(definition: &ToolRegistration) -> Result<()> {
     match definition.definition.program_role() {
         rsi_tools_protocol::ToolProgramRole::Callable
-            if definition.definition.scheduling()
-                == rsi_tools_protocol::ToolScheduling::ExclusiveFinal
-                || matches!(
-                    definition.run_policy.interaction,
-                    rsi_tools_protocol::ToolInteraction::Human
-                ) =>
+            if definition.run_policy.interaction == rsi_tools_protocol::ToolInteraction::Human =>
         {
             return Err(ToolError::InvalidInput(
                 "program Callable Tools cannot require human-interaction scheduling".into(),
             ));
         }
         rsi_tools_protocol::ToolProgramRole::Coordinator
-        | rsi_tools_protocol::ToolProgramRole::Workflow
             if definition.definition.scheduling()
                 != rsi_tools_protocol::ToolScheduling::Exclusive =>
         {
             return Err(ToolError::InvalidInput(
-                "program coordinators and workflow creators must be exclusive".into(),
+                "program coordinators must be exclusive".into(),
             ));
         }
         _ => {}

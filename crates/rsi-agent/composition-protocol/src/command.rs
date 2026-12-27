@@ -173,6 +173,7 @@ pub(crate) fn initial_commit(
     baseline: &crate::DomainBaseline,
     inputs: &[CommandMessage],
     selection: &rsi_agent_session_protocol::GenerationSelection,
+    workspace: Option<&rsi_agent_session_protocol::WorkspaceId>,
 ) -> ContributionResult<rsi_agent_session_protocol::DomainStateCommit> {
     let request_id = inputs.last().and_then(|input| match &input.message.source {
         AgentMessageSource::Command { source } if input.delivery == MessageDelivery::NextTurn => {
@@ -182,9 +183,17 @@ pub(crate) fn initial_commit(
     });
     rsi_agent_session_protocol::DomainStateCommit::new_with_command_inputs(
         request_id,
-        rsi_agent_session_protocol::DomainMutationSource::Generation {
-            selection: selection.clone(),
-            turn_id: None,
+        match workspace {
+            Some(workspace_id) => {
+                rsi_agent_session_protocol::DomainMutationSource::WorkspaceEnvironmentChanged {
+                    selection: selection.clone(),
+                    workspace_id: workspace_id.clone(),
+                }
+            }
+            None => rsi_agent_session_protocol::DomainMutationSource::Generation {
+                selection: selection.clone(),
+                turn_id: None,
+            },
         },
         baseline
             .commit()

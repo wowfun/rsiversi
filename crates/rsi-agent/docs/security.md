@@ -62,12 +62,10 @@ Session within the caller's durable Agent tree, then dispatches the exact
 
 Program-origin Tool facts instead prove their exact still-started coordinator,
 ordinal and frozen Local eligibility; they cannot forge a model call. Their nested
-execution retains ordinary policy, approval and budget checks. Detached workflow
-authority is a separate Kernel-issued owner with frozen model, permissions and
-parent horizon. The [native program runtime](../program/README.md) uses
-shell-equivalent Sandbox authority, with no JavaScript VM confinement claim.
-Plan-mode changes revoke a captured workflow policy generation, including unknown
-write acknowledgement; a completion notice cannot authorize a successor run.
+execution retains ordinary policy, approval and budget checks. The
+[native program runtime](../program/README.md) uses the Turn's Sandbox and
+Process authority. The child VM holds scoped variables only. Neither a
+retained binding nor a script frame grants a Tool, a workspace or an approval.
 
 The session header records redacted configuration facts only. It may contain a
 credential reference but never a resolved secret. Provider error summaries and
@@ -108,7 +106,7 @@ mode. Tool policy contributors may require approval or deny execution, and a
 Tool's requested privilege escalation retains its own approval boundary. Model
 arguments do not grant a new Turn policy. Restricted Tool process plans cross
 the pinned Sandbox service and durable Tool results retain its actual enforcement
-stamps. The same resolved pair survives mailbox activation, child/workflow
+stamps. The same resolved pair survives mailbox activation, child
 inheritance and durable replay.
 
 SQLite readers project each row's byte length and suppress an oversized header

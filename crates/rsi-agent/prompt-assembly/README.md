@@ -64,3 +64,6 @@ callbacks, schemas and registrations remain request/generation owned. Cancellati
 does not replay provider effects. Mixed application and extension presets keep their
 existing preparation owner; this package does not interleave native transforms with
 receipt-bound JS callbacks.
+
+Working-directory runtime context includes a JSON array of additional directory
+paths when the Turn has admitted them. A directory name is data only.

@@ -8,16 +8,9 @@ admitted invocations keep that pin. Mixed native/application tests exercise the
 explicit nesting boundary rather than assuming a merged external event order.
 
 Program validation spans the closest protocol, Kernel, Store, Context and executor
-targets because origin and ownership change durable replay. Kernel workflow tests
-exercise exclusive receipts beyond ordinary mailbox capacity, creator retirement,
-cancel/detach ordering, policy acknowledgement loss and restart revocation.
-They also reject overlapping Session owners and a ninth live Host owner, then
-admit a replacement after terminal cleanup even while the old owner is retained.
-Acceptance-history parity checks walk multiple pages while a newer run is added;
-the original seed excludes that run, and a fresh seed includes it.
-The shared mechanical Store contract checks sequence-ordered mixed mailbox/Program
-admission, exhausts progress capacity, proves suffix reads and rejects unpaired
-child/notice graphs, then reopens SQLite. The shared budget function separately admits all 128 maximally escaped closure receipts; synthetic receipts cannot bypass Store graph validation. Default in-memory duplex tests exercise framing, RPC capacity, cancellation and
+targets because origin and ownership change durable replay. SQLite rejects a
+previous catalog before writes. Default in-memory duplex tests exercise framing,
+RPC capacity, cancellation and
 curated-result bounds without Node. Native Node tests require explicit `RSI_TEST_NODE`
 and are opt-in locally; the Linux Agent CI job supplies pinned Node and runs them; they join cancelled RPC handlers and verify direct-process reaping.
 Live browser probes and provider usage belong to the standard product fixtures;
@@ -48,12 +41,7 @@ The executor proves repeated model/Tool rounds publish the text once while
 retaining each round's explicit Tool capture; retries use the admitted assembly.
 The end-to-end Tool scenarios check adjacent intent and start Facts before
 I/O, separate settlements for each model attempt and the terminal sequence.
-Workflow settlement tests drive the production observation loop and terminal
-cleanup, including runtime retirement with a still-pending Program result.
-Paused-clock tests bound both queued and admitted observation commands, preserve
-their original owner after timeout, and prioritize authoritative completion.
-Foreground observation returns acknowledged detach refusals without waiting for
-the independent run's terminal result. Error projection preserves known refusal
+Error projection preserves known refusal
 categories through setup, and native Node tests still allow scripts to catch known
 RPC refusals while uncertainty prevents continuation. Abort during RPC draining
 retains the original pending handler until it actually finishes.

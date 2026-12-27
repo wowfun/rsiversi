@@ -6,7 +6,7 @@
 use async_trait::async_trait;
 use rsi_agent_context::ModelContextBuilder;
 use rsi_agent_session_protocol::{
-    AgentPresetId, CommandMessage, DomainIdentity, MessageDelivery, SessionHeader,
+    AgentPresetId, CommandMessage, DomainIdentity, MessageDelivery, SessionHeader, WorkspaceId,
 };
 use rsi_meta_contract::LocalContract;
 use rsi_tools_protocol::ToolRuntime;
@@ -445,6 +445,7 @@ pub struct PreparedFreshSession {
 
 #[derive(Debug)]
 struct PreparedFreshSessionInner {
+    workspace_environment: Option<WorkspaceId>,
     execution: Option<rsi_execution::ExecutionLease>,
     header: Arc<SessionHeader>,
     composition: AgentCompositionPin,
@@ -453,6 +454,17 @@ struct PreparedFreshSessionInner {
 }
 
 impl PreparedFreshSession {
+    /// Registration to resolve for each Turn, independent of current directories.
+    pub fn workspace_environment(&self) -> Option<&WorkspaceId> {
+        self.inner.workspace_environment.as_ref()
+    }
+
+    /// Binds this admission to an existing Workspace registration.
+    pub fn with_workspace_environment(mut self, workspace: Option<WorkspaceId>) -> Self {
+        self.inner.workspace_environment = workspace;
+        self
+    }
+
     /// Binds this submission to a live lease of its exact execution location.
     ///
     /// # Errors
@@ -499,6 +511,7 @@ impl PreparedFreshSession {
         Ok(Self {
             inner: Box::new(PreparedFreshSessionInner {
                 execution: None,
+                workspace_environment: None,
                 header: Arc::new(header),
                 composition,
                 baseline,
@@ -548,6 +561,7 @@ impl PreparedFreshSession {
             &self.inner.baseline,
             &self.inner.command_inputs,
             self.inner.composition.selection(),
+            self.workspace_environment(),
         )
     }
 
@@ -571,6 +585,7 @@ impl PreparedFreshSession {
 /// Process-local empty-session draft that has not created Store state.
 #[derive(Debug)]
 pub struct AgentSessionDraft {
+    workspace_environment: Option<WorkspaceId>,
     identity: Arc<()>,
     revision: u64,
     command_receipts: std::collections::BTreeMap<
@@ -602,6 +617,17 @@ impl PreparedDraftPreset {
 }
 
 impl AgentSessionDraft {
+    /// Registration to resolve for each Turn, independent of current directories.
+    pub fn workspace_environment(&self) -> Option<&WorkspaceId> {
+        self.workspace_environment.as_ref()
+    }
+
+    /// Binds this admission to an existing Workspace registration.
+    pub fn with_workspace_environment(mut self, workspace: Option<WorkspaceId>) -> Self {
+        self.workspace_environment = workspace;
+        self
+    }
+
     /// Returns the exact command inputs held by this draft revision.
     pub fn command_inputs(&self) -> &[CommandMessage] {
         &self.command_inputs
@@ -650,6 +676,7 @@ impl AgentSessionDraft {
             last.delivery = MessageDelivery::NextStep;
         }
         Self {
+            workspace_environment: inner.workspace_environment,
             header: inner.header,
             composition_service,
             composition: inner.composition,
@@ -678,6 +705,7 @@ impl AgentSessionDraft {
         }
         let baseline = DomainBaseline::new(composition.domains().clone())?;
         Ok(Self {
+            workspace_environment: None,
             header: Arc::new(header),
             composition_service,
             composition,
@@ -746,6 +774,7 @@ impl AgentSessionDraft {
         PreparedFreshSession {
             inner: Box::new(PreparedFreshSessionInner {
                 execution: None,
+                workspace_environment: self.workspace_environment.clone(),
                 header: Arc::clone(&self.header),
                 composition: self.composition.clone(),
                 baseline: self.baseline.clone(),
@@ -838,6 +867,7 @@ impl AgentSessionDraft {
         PreparedFreshSession {
             inner: Box::new(PreparedFreshSessionInner {
                 execution: None,
+                workspace_environment: self.workspace_environment,
                 header: self.header,
                 composition: self.composition,
                 baseline: self.baseline,

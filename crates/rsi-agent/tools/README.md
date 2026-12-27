@@ -1,9 +1,23 @@
 # rsi-agent-tools
 
 `rsi-agent-tools` is the thin model-facing adapter for the Agent control plane.
-It registers `spawn_agent`, `send_message`, `followup_task`, `wait_agent`,
-`interrupt_agent`, and `list_agents`. Lifecycle, lineage authorization,
-durability, fork selection, and scheduling remain owned by the Turn service.
+The catalog exposes seven Tools. They are also callable from a foreground
+program when its Step selected them. Lifecycle, authorization, durability
+and scheduling belong to the [Turn service](../turn-protocol/README.md).
+
+- `subagent` creates a child with fresh history. Give it a self-contained task.
+- `subagent_fork` includes entered context through the [producing Step's cut](../session-protocol/README.md).
+  Both Tools require `task_name` and `message`. Optional `role`, `model` and
+  `reasoning_effort` select existing delegation settings.
+- `list_subagent_models` reports the producing selection and one ordered
+  page of configured routes. If more exist, pass the last route as `after`.
+- `list_agents` lists the root and descendants of the caller's tree, including itself.
+  Address a listed Agent by its exact Session ID.
+- `send_message` steers another member of the same tree or wakes it when idle.
+- `interrupt_agent` cancels the current Turn of a strict descendant.
+- `wait_agent` waits for new input at the caller's next Step and returns
+  `{timedOut}`. Input stays in the mailbox until the Step claims it. Repeated
+  waits in one program ignore already reported pending messages.
 
 Configuration accepts `roles` for inline definitions and `markdown_agents: true`
 to discover editable files. The standard preset enables Markdown definitions.
@@ -49,31 +63,8 @@ Malformed question arguments are invalid input; broker capacity and identity
 conflicts are execution failures. A delivered live answer does not authorize
 Tool-result publication before the Kernel confirms durable wait resumption.
 
-`send_message` has a timing-independent next-Step horizon: it is injected at a
-running target's next safe boundary and remains held if the target is idle.
-`followup_task` always queues a waking next Turn, including when another Turn is
-currently running. The caller's observation timing therefore cannot change a
-durably accepted message from steering into starting a new activation.
-
-`read_agent_result` takes the exact child/activation/Turn/Fact coordinates from a
-successful Completion. The Kernel authenticates the immediate parent, verifies
-that exact durable Completion, and reads and validates that single result Fact.
-It never selects a latest result. `spawn_agent.output_schema` supplies an optional
-initial-activation contract through the existing finite local Draft 7 validator.
-Model-authored schemas are at most 8 KiB and cannot contain schema annotations
-(`title`, `description`, `default`, `examples`); task instructions belong in
-`message`. Property names and enum/const data are not schema annotations. The
-contract neither changes child permissions nor applies to follow-up activations.
-
-`read_agent_result` registration is opt-in with `read_structured_results: true`
-in this contribution's trusted configuration. The standard preset enables it.
-The model reader accepts raw compact-JSON byte `offset` and encoded presentation
-`maximum` (1–16 KiB, default 8 KiB). It returns a UTF-8-safe fragment, exact
-locator, schema/value digests, total bytes and next offset. The complete rendered
-envelope and data label fit that budget, including JSON escaping. Fragments are
-data, not instructions, and only their complete concatenation is a JSON value.
-The trusted Turn-service reader retains the complete validated value and exact
-result reference. UI previews retain their independently owned bounds.
+The trusted Turn service retains its structured-result reader for application
+contracts. Model delegations return ordinary child Completions.
 
 ## Markdown definitions
 

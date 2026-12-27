@@ -146,8 +146,8 @@ fn inherited(parent: &SessionHeader, after: u64, terminal: u64) -> SessionHeader
                         turn_id: TurnId::new("spawn").unwrap(),
                     },
                     resolved_after_seq: after,
-                    resolved_terminal_seq: terminal,
-                    resolved_terminal_control_seq: 1,
+                    resolved_fact_seq: terminal,
+                    resolved_control_seq: 1,
                     requested_turns: ForkTurnSelection::All,
                     effective_turns: 1,
                 }

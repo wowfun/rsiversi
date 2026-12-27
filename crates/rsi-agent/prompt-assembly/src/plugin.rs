@@ -78,7 +78,17 @@ struct ContextConfig {
 struct WorkingDirectory;
 impl TextProvider for WorkingDirectory {
     fn resolve(&self, input: &PromptInput<'_>) -> ContributionResult<Option<String>> {
-        Ok(Some(format!("Working directory: {}", input.cwd)))
+        let mut text = format!("Working directory: {}", input.cwd);
+        if !input.workspace_roots.is_empty() {
+            text.push_str("\nOther directories of this session: ");
+            text.push_str(
+                &serde_json::to_string(input.workspace_roots).map_err(|error| {
+                    rsi_agent_composition_protocol::ContributionError::Invalid(error.to_string())
+                })?,
+            );
+            text.push('.');
+        }
+        Ok(Some(text))
     }
 }
 

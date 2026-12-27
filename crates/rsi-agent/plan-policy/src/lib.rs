@@ -47,8 +47,6 @@ impl Default for Config {
                 "read".into(),
                 "request_plan_execution".into(),
                 "todo_write".into(),
-                "workflow_read".into(),
-                "workflow_cancel".into(),
             ],
         }
     }
@@ -207,7 +205,7 @@ impl ToolPolicy for PlanPolicy {
         let (_, enabled) = self.state.current(&context.domains).map_err(invalid)?;
         Ok(
             if !enabled
-                || (!matches!(request.name, "run_code" | "run_workflow")
+                || (request.name != "run_code"
                     && self.allowed.iter().any(|name| name == request.name))
             {
                 ToolPolicyDecision::Abstain

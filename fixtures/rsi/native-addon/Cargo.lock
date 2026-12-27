@@ -1266,6 +1266,7 @@ dependencies = [
  "rsi-sandbox",
  "rsi-tools-protocol",
  "rsi-workspace-path",
+ "rsi-workspace-protocol",
  "serde",
  "serde_json",
  "sha2",
@@ -1603,6 +1604,7 @@ dependencies = [
  "async-trait",
  "rsi-meta-contract",
  "rsi-workspace-path",
+ "rustix",
  "serde",
  "thiserror",
 ]
@@ -1650,6 +1652,7 @@ dependencies = [
  "rsi-approval-protocol",
  "rsi-conversation",
  "rsi-execution",
+ "rsi-files-protocol",
  "rsi-goal",
  "rsi-jobs",
  "rsi-media-protocol",

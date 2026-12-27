@@ -363,7 +363,7 @@ impl BeforeStepContributor for Definitions {
                 }
             }
         }
-        text.push_str("\nUse spawn_agent(role=exact name) to delegate. The definition is resolved when a new child is admitted. Human @name requests should be delegated by you; orchestrate and summarize the child's result.\n");
+        text.push_str("\nDelegate with subagent or subagent_fork and set role to the exact name. The definition is resolved when a new child is admitted. Human @name requests should be delegated by you; orchestrate and summarize the child's result.\n");
         let available: BTreeSet<_> = entries
             .iter()
             .filter(|entry| entry.seed.is_some())

@@ -10,6 +10,9 @@ Draft readers, command callbacks and first-publication attempts share the
 immutable Header of the selected preset. A successful preset change installs a
 new Header and outstanding readers retain the one they captured.
 
+Fresh admissions and drafts carry the optional Workspace identity through
+preset selection and freeze. Forks and children inherit the source binding.
+
 A fork supplies its captured baseline directly for fresh admission. The
 baseline must belong to the exact pinned catalog and the Header must match
 the pin's preset. The submission retains the source owners through the
@@ -605,8 +608,8 @@ with domain proposals before acknowledging staged process state. Observers share
 the same exact publication contract as Tool settlement: canonical Facts and
 domain receipt, definite rejection, or uncertainty without callback replay.
 Such observers require a domain proposal so the request has a durable receipt.
-Provider requests and model Tool dispatch use the same selected set; a later
-Step cannot grant a detached Program additional Tool authority.
+Provider requests and model Tool dispatch use the same selected set. A
+coordinator can only broker tools eligible within that Step.
 
 BeforeStep callbacks receive the previous ordered decision for their captured input cut. Ordinary context contributions join that cut after the preset callbacks. The request preparer sees both the preset decision and these new claims before the executor publishes the final input, instructions and domain proposals together. Rejection is terminal for input editing.
 An application may prepare a native invocation on the captured Agent after

@@ -57,6 +57,7 @@ async fn native_around_plan_keeps_its_generation_until_release() {
     let mut continuation = None;
     pin.wrap_tool_execution(&mut rsi_tools_protocol::NativeToolPlan {
         call: &call,
+        limits: None,
         output: None,
         continuation: &mut continuation,
     });

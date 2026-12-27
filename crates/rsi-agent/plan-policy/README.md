@@ -11,7 +11,7 @@ Configuration is null for defaults or a closed object with optional `review_tool
 (default true) and `allow_tools`: at
 most 64 unique exact Tool names. Defaults are `ask_user`, `directory_list`,
 `file_read`, `glob`, `grep`, `output_read`, `plan_write`, `read`,
-`request_plan_execution`, `todo_write`, `workflow_read` and `workflow_cancel`.
+`request_plan_execution` and `todo_write`.
 Session surface mutation Tools (`ui_mount` and `ui_unmount`) are excluded from
 the default Plan-mode allowlist. The Todo Tool changes planning
 state only; it grants no file or process authority.
@@ -76,14 +76,9 @@ later cancellation does not undo an already admitted commit. The broker receipt 
 that an answer was delivered; the durable domain commit is authoritative.
 Recovery does not replay human answers. ACP exposes neither handoff Tool.
 
-Even a configured allowlist cannot allow `run_code` or `run_workflow` while plan
-mode is enabled. Those process capabilities are not read-only planning tools.
+Plan mode denies `run_code` even if an allowlist names the coordinator.
 
 The ACP internal preset sets `review_tools = false`; its plan command, domain,
 context and policy remain available while both human handoff Tools are absent.
-
-Optional `workflow_read` and `workflow_cancel` remain available in plan mode for
-observation and revocation. Enabling plan mode revokes any workflow bound to the
-previous mode revision; it never authorizes a new program.
 
 When `review_tools = false`, context and the effective allowlist omit the unregistered review Tools. Plan mode still requires `/plan off` before execution.
