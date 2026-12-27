@@ -1186,16 +1186,11 @@ test("compiled workbench modules link and the classic workers run in their own r
     }
     for (const [rel] of files) {
       if (!rel.endsWith(".js") || rel === "assets/main.js") continue;
-      if (["assets/preview-layout.js", "assets/preview-xls.js", "assets/chat-import.js", "assets/mcp-import.js"].includes(rel)) {
+      if (["assets/preview-layout.js", "assets/preview-xls.js", "assets/chat-import.js"].includes(rel)) {
         const { runInNewContext } = await import("node:vm");
         let result;
         const self = {postMessage: message => { result = message; }};
         runInNewContext(files.get(rel).toString(), { self, URL, TextEncoder, TextDecoder, Uint8Array, ArrayBuffer });
-        if (rel === "assets/mcp-import.js") {
-          await self.onmessage({data: [new File(["{}"], ".claude.json")]});
-          assert.equal(result.candidates.length, 0);
-          continue;
-        }
         if (rel === "assets/chat-import.js") {
           await self.onmessage({data: {file: new Blob(["invalid"]) }});
           assert.equal(result.error, "invalid");
@@ -2478,47 +2473,43 @@ test("live tool results retain intent metadata from the opening and earlier hist
   controller.dispose();
 });
 
-test("recorded value reads bind the paired local facts and stop at the attachment boundary", async () => {
+test("pending tool phases hand off a selected label to the settled result without another read", async () => {
   let observe;
-  const calls = [];
   const controller = new WorkbenchController({
     connected:true, onStatusChange:() => () => {}, close() {},
     subscribe(path, request, handlers) {
       if (path.includes("/session/observe/")) observe = handlers.onItem;
       return () => {};
     },
-    async call(path, request, signal) {
-      if (path.includes("/session/tool-result/")) {
-        calls.push({path,request,signal});
-        return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), {once:true}));
-      }
+    async call(path, request) {
       if (path.includes("/session/conversation-history/")) return {target:request.target, body:{
         durable_seq:3,durable_control_seq:1,running:true,entries:[
-          {role:"tool", turn_id:"turn", text:"", fact_seq:3, intent_seq:1, tool_name:"echo"},
-        ],
+          {role:"tool", turn_id:"turn", text:"", fact_seq:3, intent_seq:1, tool_name:"bash",tool_meta:{description:"Verify build"}},
+        ],unmatched_tool_intents:[{turn_id:"t",effect_id:"root",name:"run_code",intent_seq:2,
+          started:true,tool_meta:{description:"Probe"}}],
       }};
       return {};
     },
   });
   await controller.selectSession("first");
-  observe({target:"first",body:{kind:"fact",fact:{seq:4,type:"tool_intent",turn_id:"t",effect_id:"e",name:"echo"}}});
-  observe({target:"first",body:{kind:"fact",fact:{seq:5,type:"tool_result",turn_id:"t",effect_id:"e",result:{value:32}}}});
-  const [history,live] = controller.store.getSnapshot().entries;
-  assert.equal(controller.recordedToolFor({factSeq:3}), undefined);
-  assert.deepEqual([history.intentSeq, live.intentSeq], [1,4]);
-  assert.equal(calls.length, 0);
-  const pending = [history, live].map(entry =>
-    assert.rejects(controller.recordedToolFor(entry)(new AbortController().signal), {name:"AbortError"}));
-  assert.deepEqual(calls.map(({request}) => request), [[1,3],[4,5]].map(([intent,result]) => ({
-    target:"first",input:{
-      intent:{seq:String(intent),field:{kind:"tool_arguments"}},
-      result:{seq:String(result),field:{kind:"tool_value"}},
-    },
-  })));
-  assert.ok(calls.every(item => item.path.endsWith("/session/tool-result/1/read")));
-  await controller.selectSession("second");
-  assert.ok(calls.every(item => item.signal.aborted));
-  await Promise.all(pending);
+  const state = () => controller.store.getSnapshot();
+  const send = (seq,type,body={}) => observe({target:"first",body:{kind:"fact",fact:{seq,type,turn_id:"t",effect_id:"e",...body}}});
+  assert.equal(state().liveEntries[0].toolPhase,"running");
+  assert.equal(state().entries.at(0).toolMeta.description,"Verify build");
+  send(4,"tool_intent",{name:"write",arguments:{file_path:"one.ts",content:"private body"},
+    origin:{kind:"program",parent_effect_id:"root",ordinal:1}});
+  const pending = state().liveEntries.at(-1);
+  assert.equal(pending.toolPhase,"preparing");
+  assert.deepEqual(pending.toolMeta,{path:"one.ts"});
+  send(5,"tool_started");
+  assert.equal(state().liveEntries.at(-1).toolPhase,"running");
+  assert.equal(pending.toolPhase,"preparing");
+  send(6,"tool_result",{result:{value:"ok"}});
+  assert.deepEqual(state().liveEntries.map(entry=>entry.effectId),["root"]);
+  assert.deepEqual(state().entries.at(-1).subcall,{parent_effect_id:"root",ordinal:1});
+  assert.equal(state().entries.at(-1).toolMeta.path,"one.ts");
+  send(7,"turn_terminal",{outcome:{status:"cancelled"}});
+  assert.deepEqual(state().liveEntries,[]);
   controller.dispose();
 });
 

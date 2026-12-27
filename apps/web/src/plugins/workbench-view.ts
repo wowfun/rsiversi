@@ -1,17 +1,18 @@
 import { createdTask, scheduleCard } from "../features/conversation/schedule-card.ts";
 import type { ScheduleLink } from "../models/schedule.ts";
-import { flatEntries, type EntryList } from "../models/conversation-entries.ts";
+import { appendEntry, flatEntries, type EntryList } from "../models/conversation-entries.ts";
 import type { createTrajectoryView, mountRecord } from "../features/conversation/trajectory-view.ts";
 import { copyButton } from "../features/conversation/copy-button.ts";
 import { createUsageControls } from "../features/conversation/usage-controls.ts";
 import { workspacePathHex } from "../features/files/file-path.ts";
 import { createFileActions, fileMentions, renderPresentedFiles, type PresentedFilesView } from "../features/conversation/presented-files.ts";
 import { mountPresentations } from "./presentations.ts";
+import { createPanelDetails } from "../features/conversation/panel-activity.ts";
 import { changedFilesCard, showComparisonCounts, showTotals } from "../features/conversation/changed-files-card.ts";
 import { createTodoDock, previousTodos } from "../features/composer/todo-dock.ts";
 import { mountHistoryDocument, planCard, noticeLabel, renderNotice, writtenPlan, type OpenHistory } from "../features/conversation/plan-view.ts";
 import { createTabHostPool } from "../kernel/tab-host.ts";
-import { createInspectorTabs, inspectorKey, inspectorTabTitle, mountInspectorStart } from "./inspector-tabs.ts";
+import { createInspectorTabs, inspectorKey, inspectorTabTitle, mountInspectorStart, renameTerminalTitle } from "./inspector-tabs.ts";
 import { createInteractionCards } from "./interaction-cards.ts";
 import { createSettingsLauncher, settingsOnboarding } from "./settings-launcher.ts";
 import { singleRootSlot } from "./single-root-slot.ts";
@@ -633,7 +634,10 @@ export function mountWorkbenchApp(
     });
   }
 
-  const inputQueue = createInputQueue(doc, controller.mux, slots, () => promptInput.focus());
+  const inputQueue = createInputQueue(doc, controller.mux, slots, () => promptInput.focus(), (target, text) => {
+    const draft = controller.rescueQueueDraft(target, text);
+    if (draft !== undefined) setDraft(draft);
+  });
   const todoDock = createTodoDock(doc, () => promptInput.focus());
   const goalBar = createGoalBar(doc, controller.mux, slots, () => promptInput.focus());
   const inputDock = doc.createElement("div");
@@ -2639,9 +2643,6 @@ export function mountWorkbenchApp(
     if (tab.tab === "review") {
       void loadReviewLinesModule();
       if (explicit || controller.store.getSnapshot().reviewStatus === "idle") void controller.loadDiffReview();
-    } else if (explicit && tab.tab === "terminal") {
-      const fitted = primaryHost()?.controls?.fit?.();
-      void controller.openTerminal(fitted?.cols, fitted?.rows);
     }
   }
 
@@ -3354,9 +3355,10 @@ export function mountWorkbenchApp(
     renderedLocale?: string;
   };
   const copyText = (text: string) => bridge.copyText(text);
-  const actionCards = createActionCards(panes, controller, copyText, () => {
-    openPanel("plugins");
-    activePanel?.showProfile?.();
+  const actionCards = createActionCards(panes, controller, copyText, () => openPanel("plugins"), text => {
+    const draft = controller.store.getSnapshot().draft;
+    setDraft((draft.text ? draft.text + "\n\n" : "") + text);
+    promptInput.focus();
   });
 
   const expandedOnEviction = new WeakSet<ConversationEntry>();
@@ -3691,31 +3693,32 @@ export function mountWorkbenchApp(
             sideChat.open(parentId, matched ?? sessionId, matched?.taskName || label, panelDetails?.subagents?.byParent);
           }
         : undefined;
-      const readShellIntent = !row.inherited && (entry.toolName === "bash" || entry.toolName === "pwsh") && entry.intentSeq !== undefined
+      const readIntent = !row.inherited && entry.intentSeq !== undefined
         ? async (signal: AbortSignal) => {
             const fact = await controller.recordedFact(entry.intentSeq!, signal);
-            if (fact.type !== "tool_intent" || !fact.arguments || typeof fact.arguments !== "object") return undefined;
-            const args = fact.arguments as Record<string, unknown>;
-            return {
-              command: typeof args.command === "string" && args.command.trim() ? args.command : undefined,
-              workdir: typeof args.workdir === "string" && args.workdir.trim() ? args.workdir.trim() : undefined,
-              background: args.run_in_background === true ? true : undefined,
-            };
+            if (fact.type !== "tool_intent" || fact.effect_id !== entry.effectId ||
+                !fact.arguments || typeof fact.arguments !== "object") return;
+            return fact.arguments as Record<string,unknown>;
           }
         : undefined;
-      const inspectTool = codingTools && !row.inherited
+      const inspectTool = !row.inherited && entry.factSeq !== undefined
         ? () => {
             controller.store.setState(s => ({ ...s, viewMode: "trajectory" }));
             revealRecord({ entry, inherited: !!row.inherited }, true);
           }
         : undefined;
-      const toolArgs = [
-        doc, entry,
-        composition.handles["tool.call.toolview"], row.inherited ? undefined : controller.recordedToolFor(entry),
-        composition.handles["tool.call.images"], entry.toolName === "todo_write" && !row.inherited
+      const liveTarget = entry.toolPhase === "running" && !row.inherited && controller.store.getSnapshot().activeSessionId;
+      const toolArgs = [doc, entry, {
+        owner: composition.handles["tool.call.toolview"],
+        files: row.inherited || !codingTools ? undefined : markdownFiles,
+        imageView: composition.handles["tool.call.images"],
+        baseline: entry.toolName === "todo_write" && !row.inherited
           ? () => previousTodos(entry, controller.store.getSnapshot()) : undefined,
-        openSubagent, () => sessionCwd(controller.store.getSnapshot()), readShellIntent, inspectTool,
-      ] as const;
+        onOpenSubagent: openSubagent,
+        getCwd: () => sessionCwd(controller.store.getSnapshot()),
+        readIntent, onInspect: inspectTool,
+        live: liveTarget ? {mux:controller.mux, target:liveTarget} : undefined,
+      }] as const;
       if (toolOutputModCache) {
         row.tool = toolOutputModCache.createToolDisclosure(...toolArgs);
       } else {
@@ -3867,6 +3870,7 @@ export function mountWorkbenchApp(
     let activeQuery: RegExp | undefined;
     let filtering = false;
     let lastRunning = false;
+    const changePreview = ownHistory ? createPanelDetails(doc,"changes") : undefined;
     const tails = new WeakMap<HTMLElement, {plan?: HTMLElement; edits?: HTMLElement; tail: TurnTail; session: string | null; locale: LocaleCode; schedules?:HTMLElement; deliveries?: PresentedFilesView}>();
 
     function renderTurnTail(actions: HTMLElement, tail?: TurnTail) {
@@ -3881,7 +3885,8 @@ export function mountWorkbenchApp(
       if (ownHistory && (!sameTurn || old?.edits !== tail?.edits)) {
         edits?.remove();
         edits = tail?.edits && changedFilesCard(doc, tail.turnId, tail.edits, markdownFiles.root,
-          markdownFiles.open, path => openComparison(tail.turnId, path), controller.store.getSnapshot);
+          markdownFiles.open, path => openComparison(tail.turnId, path), controller.store.getSnapshot,
+          changePreview, (turn,path,signal)=>controller.previewWorkspaceChange(turn,path,signal));
         if (edits) actions.before(edits);
       } else if (edits && !actions.isConnected) showComparisonCounts(edits, state);
       let plan = previous?.plan;
@@ -4133,7 +4138,7 @@ export function mountWorkbenchApp(
         let existing = reconciledEntries.get(entry.id);
         if (!existing && mode === "chat" && entry.role === "assistant" && !entry.streaming && entry.turnId) {
           for (const [k, candidate] of reconciledEntries) {
-            if (candidate.entry.streaming && candidate.entry.turnId === entry.turnId && !candidate.el.parentNode) {
+            if (candidate.entry.role === "assistant" && candidate.entry.streaming && candidate.entry.turnId === entry.turnId && !candidate.el.parentNode) {
               reconciledEntries.delete(k);
               reconciledEntries.set(entry.id, candidate);
               existing = candidate;
@@ -4274,7 +4279,9 @@ export function mountWorkbenchApp(
         }
         activeLocale = localeStore.getSnapshot();
         const live = ownHistory ? state.liveEntries : undefined;
+        const pending = mode === "chat" && live?.some(entry => entry.intentSeq !== undefined);
         const historyChanged = previous !== entries || modeChanged || localeChanged || foldChanged
+          || (live !== liveSource && (pending || liveSource?.some(entry => entry.intentSeq !== undefined)))
           || filterChanged || layoutOpts?.resetMeasurements;
         if (modeChanged || localeChanged || !previous) {
           if (mode === "trajectory") {
@@ -4288,7 +4295,9 @@ export function mountWorkbenchApp(
         if (historyChanged) {
           previousFoldRev = foldRevision;
           activeQuery = query;
-          historyItems = projectItems(entries, mode);
+          let projected = entries;
+          if (pending) for (const entry of live!) if (entry.intentSeq !== undefined) projected = appendEntry(projected, entry);
+          historyItems = projectItems(projected, mode);
           previous = entries;
         } else if (live === liveSource) {
           // Loading inherited history can move the unchanged local rows.
@@ -4297,7 +4306,8 @@ export function mountWorkbenchApp(
         }
         if (live && (live !== liveSource || modeChanged || filterChanged)) {
           liveSource = live;
-          const shown = query ? live.filter(entry => matchesTrajectoryQuery(entry, query)) : live;
+          const shown = pending ? live.filter(entry => entry.intentSeq === undefined)
+            : query ? live.filter(entry => matchesTrajectoryQuery(entry, query)) : live;
           if (!historyChanged && shown.length === replies.length && shown.every((entry, i) => entry.id === replies[i]!.key)) {
             // Update the list's live tail, including offscreen records for their next mount.
             for (let i = 0; i < replies.length; i++) {
@@ -4326,6 +4336,7 @@ export function mountWorkbenchApp(
         return items.length;
       },
       releaseSession() {
+        changePreview?.close();
         if (!previous) return;
         virtualList.update([], "chat");
         virtualList.clearMeasurements();
@@ -4869,7 +4880,7 @@ export function mountWorkbenchApp(
   interface PaneControls {
     tab: "guide" | "files" | "tasks" | "terminal" | "document" | "chat" | "plugin" | "browser" | "review";
     closePreview?: () => void;
-    layout?: (compact: boolean) => void;
+    readonly statusButton?: HTMLButtonElement;
     openFile?: (file: WorkspaceFileSelection) => Promise<void>;
     syncFiles?: () => void;
     dispose: () => void; sync?: () => void; fit?: () => { cols: number; rows: number } | undefined; focusFiles?: (path?:string) => void;
@@ -4905,7 +4916,7 @@ export function mountWorkbenchApp(
   }
 
   function revealSelectedTab() {
-    if (dock.store.getSnapshot().openTabs.length <= 2) return;
+    if (dock.store.getSnapshot().openTabs.length < 2) return;
     doc.getElementById("rsi-inspector-selected")?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
 
@@ -4920,6 +4931,38 @@ export function mountWorkbenchApp(
     dock.selectRightTab(tab, options);
     if (keyboard) doc.getElementById("rsi-inspector-selected")?.focus();
     if (!reviewStarted) activateInspectorTab(tab, true);
+  }
+
+  let selectedShell: string | undefined;
+  function terminalTitle(key: string) {
+    const tabs = controller.store.getSnapshot().terminalTabs;
+    const index = tabs.findIndex(tab => tab.key === key);
+    const tab = tabs[index];
+    if (!tab) return {title:t("dock.terminal")};
+    const title = tab.title ?? (tabs.length === 1 ? tab.shell : `${tab.shell} ${index + 1}`);
+    const badge = tab.agentControlled ? t("terminal.agent")
+      : tab.sandbox && tab.sandbox !== "danger-full-access" ? t("terminal.sandbox") : undefined;
+    return {title,badge};
+  }
+  async function newTerminal(shell?: string) {
+    const {terminalTabs} = controller.store.getSnapshot();
+    const fitted = primaryHost()?.controls?.fit?.();
+    const opened = await controller.openTerminal(fitted?.cols, fitted?.rows, {
+      shell:shell ?? selectedShell, createNew:!!shell || terminalTabs.length > 0,
+    });
+    if (!opened || workbenchDisposed) return;
+    if (shell) selectedShell = shell;
+    const key = controller.store.getSnapshot().activeTerminalKey;
+    if (key) dock.selectRightTab({kind:"terminal",id:key},{replaceGuide:true});
+  }
+  async function terminalShells() {
+    if (!controller.store.getSnapshot().activeSessionId && !await controller.createSession()) return [];
+    const catalog = await controller.loadTerminalTabs();
+    return catalog?.shells.map(shell => ({
+      id:"shell-" + shell.id,label:shell.label,
+      icon:(selectedShell ? shell.id === selectedShell : shell.is_default) ? "check" as const : undefined,
+      onSelect:() => newTerminal(shell.id),
+    })) ?? [];
   }
 
   function addBrowserTab(options?: { replaceGuide?: boolean }) {
@@ -4939,6 +4982,10 @@ export function mountWorkbenchApp(
   }
 
   function closeInspectorTab(tab: RightDockTab) {
+    if (tab.kind === "terminal") {
+      void controller.closeTerminalTab(tab.id);
+      return;
+    }
     if (tab.kind === "browser") {
       closeAndForgetBrowserTab(tab.id);
       return;
@@ -4951,11 +4998,18 @@ export function mountWorkbenchApp(
   }
 
   function closeOtherInspectorTabs(tab: RightDockTab) {
+    for (const item of dock.store.getSnapshot().openTabs) {
+      if (item.kind === "terminal" && !rightDockTabEquals(tab,item)) closeInspectorTab(item);
+    }
     dock.closeOtherTabs(tab);
     cleanupRemovedBrowsers();
   }
 
   function closeRightInspectorTabs(tab: RightDockTab) {
+    const {openTabs} = dock.store.getSnapshot();
+    for (const item of openTabs.slice(openTabs.indexOf(tab) + 1)) {
+      if (item.kind === "terminal") closeInspectorTab(item);
+    }
     dock.closeTabsToRight(tab);
     cleanupRemovedBrowsers();
   }
@@ -5043,6 +5097,7 @@ export function mountWorkbenchApp(
     const tabs = createInspectorTabs(doc, pluginTabs, slots, composition.handles, {
       secondary,
       select: (tab, keyboard) => selectInspectorTab(tab, keyboard),
+      terminal:terminalTitle, renameTerminal:(key,title) => void controller.renameTerminalTab(key,title),
       close: closeInspectorTab, closeOthers: closeOtherInspectorTabs, closeRight: closeRightInspectorTabs,
       pinGuide: dock.pinGuide, splitWith:dock.openInSplit, drag:dragDockTab,
     });
@@ -5478,7 +5533,6 @@ export function mountWorkbenchApp(
           (tab.tab === "guide" || tab.tab === "tasks" || tab.tab === "review"));
       },
       dispose() {
-        host.controls?.layout?.(false);
         host.controls?.dispose();
         host.outlet?.dispose();
         host.controls = undefined;
@@ -5491,14 +5545,13 @@ export function mountWorkbenchApp(
       const before = host.content;
       if (before) {
         restore ||= before.contains(doc.activeElement);
-        host.controls?.layout?.(false);
         host.controls?.dispose();
         host.controls = undefined;
       }
       host.custom = !!layer;
       const layout = dock.store.getSnapshot();
       const pane = layer ?? mountNativePane(host,{...layout,rightTab:tab},controller.store.getSnapshot(),
-        dockTabs!.header,dockTabs!.closeBtn);
+        dockTabs!.closeBtn);
       pane.classList.add("rsi-dock-body");
       pane.setAttribute("role","tabpanel");
       if (before) before.replaceWith(pane);
@@ -5536,6 +5589,9 @@ export function mountWorkbenchApp(
     const close = iconButton("close",t("dock.closeTab"),()=>closeInspectorTab(tab));
     close.className = "rsi-dock-icon-btn";
     header.append(grip,title,back,close);
+    if (tab.kind === "terminal") {
+      header.ondblclick = () => renameTerminalTitle(title, terminalTitle(tab.id).title, name => void controller.renameTerminalTab(tab.id,name));
+    }
     inspectorDrag.bind(grip,event => {
       const rect = dock.store.getSnapshot().floating.find(item => item.tab === tab)!.rect;
       return move => dock.setFloatRect(tab,{...rect,x:rect.x + move.clientX - event.clientX,y:rect.y + move.clientY - event.clientY});
@@ -5571,8 +5627,9 @@ export function mountWorkbenchApp(
         host.floating = buildFloatHeader(tab);
         element.prepend(host.floating);
       }
-      const title = inspectorTabTitle(tab,layout,pluginTabs);
-      host.floating.querySelector(".rsi-float-title")!.textContent = title;
+      const terminal = tab.kind === "terminal" ? terminalTitle(tab.id) : undefined;
+      const title = terminal?.title ?? inspectorTabTitle(tab,layout,pluginTabs);
+      host.floating.querySelector(".rsi-float-title")!.textContent = terminal?.badge ? terminal.badge + " · " + title : title;
       content.setAttribute("aria-label",title);
       positionFloat(element,float.rect);
     } else if (host.floating) {
@@ -5581,7 +5638,12 @@ export function mountWorkbenchApp(
       content.removeAttribute("aria-label");
       element.removeAttribute("style");
     }
-    host.controls?.layout?.(primary && layout.isCompactViewport && !layout.secondaryTab);
+    const status = host.controls?.statusButton;
+    if (status) {
+      const header = primary ? dockTabs?.header : secondary ? secondaryHeader?.header : host.floating;
+      if (!header) status.remove();
+      else if (status.parentNode !== header) header.querySelector(".rsi-dock-fill,.rsi-float-title")?.after(status);
+    }
   }
 
   function syncInspectorPanes(layout:DockLayoutState) {
@@ -5610,7 +5672,7 @@ export function mountWorkbenchApp(
 
 
   function mountNativePane(entryHost: InspectorHost, dockState: DockLayoutState, state: WorkbenchModelState,
-    header: HTMLElement, closeBtn: HTMLButtonElement) {
+    closeBtn: HTMLButtonElement) {
     const content = doc.createElement("div");
     if (dockState.rightTab.kind === "browser") {
       const tabId = dockState.rightTab.id;
@@ -5708,6 +5770,25 @@ export function mountWorkbenchApp(
       entryHost.controls = {tab:"document", ...mountHistoryDocument(content, item, controller, copyText, markdownFiles)};
       return content;
     }
+    if (dockState.rightTab.kind === "terminal") {
+      const key = dockState.rightTab.id;
+      let pane: ReturnType<typeof import("../features/terminal/terminal-pane.ts")["mountTerminalPane"]> | undefined;
+      let disposed = false;
+      entryHost.controls = {
+        tab:"terminal",
+        get statusButton() { return pane?.statusButton; },
+        sync() { pane?.sync(); },
+        fit() { return pane?.fit(); },
+        dispose() { disposed = true; pane?.dispose(); },
+      };
+      if (!state.terminalTabs.some(tab => tab.key === key)) void controller.loadTerminalTabs();
+      void loadTerminalPaneModule().then(({mountTerminalPane}) => {
+        if (disposed) return;
+        pane = mountTerminalPane(content, controller, key);
+        positionHost(dockState.rightTab,entryHost,dock.store.getSnapshot());
+      });
+      return content;
+    }
     const activeBuiltinTab = dockState.rightTab.kind === "builtin" ? dockState.rightTab.tab : "files";
     if (activeBuiltinTab === "guide") {
       entryHost.controls = {
@@ -5725,6 +5806,7 @@ export function mountWorkbenchApp(
           },
           browserEnabled: () => browserFeatureEnabled,
           addBrowser: () => addBrowserTab({ replaceGuide: true }),
+          openTerminal:newTerminal, shells:terminalShells,
           toggleWebBrowser: bridge.isDesktop ? undefined : toggleWebBrowserFeature,
         }),
       };
@@ -5738,62 +5820,6 @@ export function mountWorkbenchApp(
     } else if (activeBuiltinTab === "review") {
       renderReviewPane(content, closeBtn, state);
       entryHost.controls = {tab:"review",dispose:releaseReview};
-    } else if (activeBuiltinTab === "terminal") {
-      let resolvedPane: ReturnType<typeof import("../features/terminal/terminal-pane.ts")["mountTerminalPane"]> | undefined;
-      let terminalDisposed = false;
-      let desiredCompact: boolean | undefined;
-      let options: HTMLButtonElement | undefined;
-      let shellActions: HTMLElement | undefined;
-      const applyCompactLayout = (pane: NonNullable<typeof resolvedPane>, compact: boolean) => {
-        if (compact === !!options) return;
-        shellActions ??= pane.shellSelect.parentElement!;
-        const strip = header.querySelector<HTMLElement>(".rsi-dock-tablist")!;
-        if (options) {
-          shellActions.prepend(pane.shellSelect);
-          strip.querySelector("[autofocus]")?.removeAttribute("autofocus");
-          options.popoverTargetElement?.remove();
-          options.replaceWith(strip);
-          options = undefined;
-          rightAside.prepend(header);
-        } else {
-          const panel = doc.createElement("div");
-          panel.popover = "auto";
-          panel.className = "rsi-terminal-options";
-          panel.addEventListener("beforetoggle", event => {
-            if (event.newState === "open") {
-              panel.querySelector('[aria-selected="true"]')?.setAttribute("autofocus", "");
-            }
-          });
-          const label = doc.createElement("label");
-          label.append(t("terminal.chooseShell"), pane.shellSelect);
-          options = iconButton("more", t("dock.options"));
-          options.dataset.action = "terminal-options";
-          options.popoverTargetElement = panel;
-          strip.replaceWith(options, panel);
-          panel.append(strip, label);
-          pane.tabBar.append(header);
-        }
-      };
-      const entry = {
-        tab: "terminal" as const,
-        layout(compact: boolean) {
-          desiredCompact = compact;
-          if (resolvedPane) applyCompactLayout(resolvedPane, compact);
-        },
-        sync() { resolvedPane?.sync(); },
-        fit() { return resolvedPane?.fit(); },
-        dispose() {
-          terminalDisposed = true;
-          resolvedPane?.dispose();
-        },
-      };
-      entryHost.controls = entry;
-      void loadTerminalPaneModule().then(({ mountTerminalPane }) => {
-        if (terminalDisposed || workbenchDisposed) return;
-        resolvedPane = mountTerminalPane(content, controller);
-        if (desiredCompact !== undefined) applyCompactLayout(resolvedPane, desiredCompact);
-        resolvedPane.sync();
-      });
     } else {
       const { activeSessionId: sessionId } = state;
       observationsFor(sessionId);
@@ -6030,6 +6056,7 @@ export function mountWorkbenchApp(
       quotePreview.dismiss();
       releaseRightDock();
       clearChoices();
+      selectedShell = undefined;
       dock.selectSession(next.activeSessionId);
       slots.setActiveSession(next.activeSessionId);
       showComposerSlots(slots.activeSessionId);
@@ -6204,7 +6231,21 @@ export function mountWorkbenchApp(
     }
     if (next.terminalCatalog !== prevModel.terminalCatalog || next.terminalTabs !== prevModel.terminalTabs ||
         next.activeTerminalKey !== prevModel.activeTerminalKey) {
-      for (const [,host] of tabHosts.entries()) host.controls?.sync?.();
+      if (!sessionChanged && (next.terminalTabs.length !== prevModel.terminalTabs.length ||
+          next.terminalCatalog !== prevModel.terminalCatalog)) {
+        const opened = next.terminalTabs.find(tab => tab.key === next.activeTerminalKey && tab.agentControlled &&
+          !prevModel.terminalTabs.some(other => other.key === tab.key));
+        dock.syncTerminalTabs(next.terminalTabs.map(tab => tab.key),opened?.key);
+      }
+      const layout = dock.store.getSnapshot();
+      if (next.terminalTabs !== prevModel.terminalTabs && next.terminalTabs.length === prevModel.terminalTabs.length) {
+        dockTabs?.update(layout);
+        secondaryHeader?.update(layout);
+      }
+      for (const [tab,host] of tabHosts.entries()) if (tab.kind === "terminal") {
+        host.controls?.sync?.();
+        if (host.floating) positionHost(tab,host,layout);
+      }
     }
   });
 
@@ -6275,7 +6316,7 @@ export function mountWorkbenchApp(
       if (existing && doc && doc.type === "file" && doc !== selectedDocument(previous)) {
         void existing.controls?.openFile?.(doc);
       }
-      if (primaryChanged) revealSelectedTab();
+      if (primaryChanged || splitChanged) revealSelectedTab();
       if (splitChanged && next.secondaryTab?.kind === "builtin" && next.secondaryTab.tab === "review") {
         void controller.loadDiffReview();
       }
@@ -6375,6 +6416,7 @@ export function mountWorkbenchApp(
           handler:() => {
             const {rightOpen, rightTab} = dock.store.getSnapshot();
             if (rightOpen && panelArea.hidden) {
+              if (rightTab.kind === "terminal") return closeInspectorTab(rightTab);
               if (rightTab.kind === "browser") return closeAndForgetBrowserTab(rightTab.id);
               if (rightTab.kind === "document") return dock.closeDocument(rightTab.id);
             }
@@ -6519,6 +6561,12 @@ export function mountWorkbenchApp(
       handler: () => { if (panelArea.hidden) toggleInspector(); },
     });
     shortcuts.register({
+      id:"terminal.new", group:"application", label:() => t("terminal.newTab"),
+      defaults:desktopAndWebWinMac("Ctrl+Backquote","Ctrl+Backquote"),
+      allowInInput:true, available:() => panelArea.hidden === true,
+      handler:() => void newTerminal(),
+    });
+    shortcuts.register({
       id: "new-browser-tab",
       group: "application",
       label: () => t("shortcuts.new-browser-tab"),
@@ -6645,6 +6693,7 @@ export function mountWorkbenchApp(
       const previous = dock.store.getSnapshot();
       dock.syncViewportWidth(window.innerWidth, window.innerHeight);
       if (dock.store.getSnapshot() === previous) syncColumns();
+      if (!rightAside.hidden) revealSelectedTab();
       const focused = doc.activeElement;
       if (focused && leftAside.contains(focused)) focused.scrollIntoView({block:"nearest"});
     };

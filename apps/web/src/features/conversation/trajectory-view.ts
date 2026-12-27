@@ -3,7 +3,7 @@ import { t } from "../../kernel/i18n.ts";
 import type { ConversationEntry, WorkbenchController } from "../../models/session-store.ts";
 import { icon } from "../../primitives/icon.ts";
 import { jsonTree } from "../../primitives/json-tree.ts";
-import { createFenceBlock } from "../../primitives/syntax-highlight.ts";
+import { recordedCode } from "../../primitives/syntax-highlight.ts";
 
 type Entry = ConversationEntry;
 type Source = {entry:Entry; inherited:boolean};
@@ -490,12 +490,7 @@ function program(doc:Document, args:Record<string,unknown>) {
   section.className = "rsi-record-program";
   const control = doc.createElement("button");
   control.type = "button";
-  const source = doc.createTextNode(args.code as string);
-  const code = createFenceBlock(doc, source, "ts");
-  const pre = doc.createElement("pre");
-  pre.tabIndex = 0;
-  pre.append(source);
-  code.append(pre);
+  const code = recordedCode(doc, args.code as string, "ts");
   let raw: HTMLElement | undefined;
   function show(json:boolean) {
     control.textContent = json ? t("trajectory.code") : "{} " + t("trajectory.raw");

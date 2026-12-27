@@ -1102,6 +1102,9 @@ const mockMux = {
       return { body: { status: "saved", current: saved } };
     }
     if (path.includes("/workspace_review/")) {
+      if (req.operation === "preview") return {kind:"preview",turn:req.turn,path:req.path,
+        files:[{path:"README.md",added:2,removed:1},{path:"docs/notes.md",added:4,removed:0}],
+        text:"@@ -1 +1,2 @@\\n-original\\n+revised\\n+confirmed\\n"};
       if (req.operation === "latest" && req.turn === "previous-work") {
         if (window.__E2E__.failReview) throw Error("comparison unavailable");
         return {kind:"summaries", items:[{id:"previous-capture",turn:req.turn,phase:"complete",
@@ -1383,20 +1386,6 @@ const mockMux = {
         tokens:{input_tokens:100*turns, output_tokens:20*turns, cache_read_tokens:80*turns, reasoning_tokens:4*turns},
         last_context:{input_tokens:100, description:{profile:{context_window_tokens:8192}}},
       }}};
-    }
-    if (path.endsWith("/session/tool-result/1/read")) {
-      const mode = window.__E2E__.toolReadMode;
-      if (mode === "fail") throw Error("No longer attached");
-      if (mode === "hold") {
-        await new Promise(resolve => signal.addEventListener("abort", () => {
-          window.__E2E__.toolReadAborted++; resolve();
-        }, {once:true}));
-      }
-      const contract = mode === "matched"
-        ? {kind:"matched", id:"fixture.report", version:3, fields:[["Answer","42"]]}
-        : {kind:"mismatch"};
-      const text = mode === "hold" ? "discard stale reply" : JSON.stringify({answer:42, note:"中文 <script>literal</script>"});
-      return {target:req.target,body:{contract,raw:{text,more:mode === "matched"}}};
     }
     if (path.endsWith("/session/agent-subtree/1/read")) {
       if (req.target === "usage-fixture") {
@@ -1719,7 +1708,7 @@ Object.assign(window.__E2E__, {
       res.end(previewHtmlBytes);
       return;
     }
-    serveWorkbenchAsset(url.pathname === '/assets/mcp-import.js' ? '/document' + url.pathname : url.pathname, res);
+    serveWorkbenchAsset(url.pathname, res);
   });
   server.keepAliveTimeout = 0;
 
@@ -3249,7 +3238,7 @@ Object.assign(window.__E2E__, {
 
     const jobStreamCounts = await page.evaluate(() => {
       const {controller, streams} = window.__E2E__;
-      const count = () => [...streams.values()].filter(s => s.path.endsWith('/session/surface-observe/8/stream')).map(s => s.req.input.sources);
+      const count = () => [...streams.values()].filter(s => s.path.endsWith('/session/surface-observe/9/stream')).map(s => s.req.input.sources);
       const previous = controller.store.getSnapshot();
       controller.store.setState(s => ({...s,activeSummary:{...s.activeSummary,draftKind:'local'}}));
       const draft = count();
@@ -3260,10 +3249,10 @@ Object.assign(window.__E2E__, {
       controller.store.setState(() => previous);
       return [draft, published, offline, count()];
     });
-    assert.deepEqual(jobStreamCounts, [[8],[40],[],[40]]);
+    assert.deepEqual(jobStreamCounts, [[8],[104],[],[104]]);
     const sendPlan = (enabled, cursor = {kind:'durable',control_seq:12,fact_seq:99}) =>
       page.evaluate(({enabled,cursor}) => {
-        const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/8/stream'));
+        const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/9/stream'));
         stream.handlers.onItem({target:stream.req.target,source:'projections',body:{cursor,entries:[
           {producer:'rsi.plan-policy.view',content:{kind:'value',value:{enabled}}}]}});
       }, {enabled,cursor});
@@ -3324,7 +3313,7 @@ Object.assign(window.__E2E__, {
     assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.findLast(c => c.path.includes('/execute-command/')).req.input.command), 'rsi.plan-policy.command');
     const goalRegion = page.getByRole('region', {name:locale === 'en' ? 'Goal' : '目标',exact:true});
     const goalOpen = async (value, control_seq) => page.evaluate(({value,control_seq}) => {
-      const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/8/stream'));
+      const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/9/stream'));
       stream.handlers.onItem({target:stream.req.target,source:'projections',body:{
         cursor:{kind:'durable',control_seq,fact_seq:99}, entries:[{producer:'rsi.goal.view',content:{kind:'value',value:{goal:value}}}]}});
     }, {value,control_seq});
@@ -3393,8 +3382,8 @@ Object.assign(window.__E2E__, {
     assert(await goalRegion.isHidden());
     assert.equal(await goalStreams(),0);
     const emitJobs = rows => page.evaluate(items => {
-      const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/8/stream'));
-      if (stream.req.input.sources !== 40) throw new Error('Expected a shared projection and job subscription');
+      const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/9/stream'));
+      if (stream.req.input.sources !== 104) throw new Error('Expected one shared projection, job and Agent terminal subscription');
       stream.handlers.onItem({target:stream.req.target,source:'background_jobs',body:items});
     }, rows);
     const runningJob = {id:'job-progress',origin:'effect-1',name:'Preparing the report',status:'running',started_ms:100,finished_ms:null,output_retained:false};
@@ -3407,7 +3396,7 @@ Object.assign(window.__E2E__, {
     await badge.press('Enter');
     assert.equal(await page.locator('[data-section="background-jobs"]').evaluate(el => el === document.activeElement), true);
     assert.equal(await page.evaluate(() => [...window.__E2E__.streams.values()].filter(s =>
-      s.path.endsWith('/session/surface-observe/8/stream') && s.req.input.sources === 40).length), 1);
+      s.path.endsWith('/session/surface-observe/9/stream') && s.req.input.sources === 104).length), 1);
     assert.equal(await page.evaluate(() => [...window.__E2E__.streams.values()].filter(s => s.path.includes('/scheduled-tasks-observe/')).length), 0);
     const jobs = page.locator('[data-section="background-jobs"]');
     await emitJobs([]);
@@ -3417,14 +3406,14 @@ Object.assign(window.__E2E__, {
     await emitJobs([savedJob, runningJob]);
     await jobs.getByText('Preparing the report').waitFor();
     const peek = jobs.getByRole('button', {name:/^Preparing the report/});
-    const countOutputs = () => page.evaluate(() => [...window.__E2E__.streams.values()].filter(s => s.path.includes('background-job-output')).length);
+    const countOutputs = () => page.evaluate(() => [...window.__E2E__.streams.values()].filter(s => s.path.includes('/session/job-output/')).length);
     assert.equal(await countOutputs(), 0);
     await peek.focus();
     await peek.press('Enter');
     assert.equal(await countOutputs(), 1);
     await page.evaluate(() => {
-      const stream = [...window.__E2E__.streams.values()].find(s => s.path.includes('background-job-output'));
-      if (stream.req.input.id !== 'job-progress' || stream.req.input.origin !== 'effect-1') throw new Error('job identity differs');
+      const stream = [...window.__E2E__.streams.values()].find(s => s.path.includes('/session/job-output/'));
+      if (stream.req.input.kind !== 'background' || stream.req.input.id !== 'job-progress' || stream.req.input.origin !== 'effect-1') throw new Error('job identity differs');
       stream.handlers.onItem({target:stream.req.target, body:{status:'running',
         stdout:{base64:btoa('ready'),truncated:true},stderr:{base64:btoa('warning'),truncated:false}}});
     });
@@ -3469,7 +3458,7 @@ Object.assign(window.__E2E__, {
     assert.equal(await jobs.getByRole('listitem').count(), 5);
     assert.equal(await countOutputs(), 0);
     await page.evaluate(() => [...window.__E2E__.streams.values()].find(s =>
-      s.path.endsWith('/session/surface-observe/8/stream')).handlers.onError(new Error('Job service interrupted')));
+      s.path.endsWith('/session/surface-observe/9/stream')).handlers.onError(new Error('Job service interrupted')));
     await jobs.getByText('Job service interrupted').waitFor();
     await jobs.getByRole('button', {name:locale === 'en' ? 'Retry' : '重试'}).click();
     await emitJobs([savedJob]);
@@ -3938,9 +3927,9 @@ Object.assign(window.__E2E__, {
     // Switching to built-in Files tab disposes the right-dock plugin cleanly once!
     await chooseConversationAction(page, 'button[data-dock-tab="terminal"]');
     assert.deepEqual(await page.evaluate(() => [...window.__E2E__.streams.values()]
-      .filter(s => s.path.endsWith('/session/surface-observe/8/stream'))
-      .map(s => [s.req.target, s.req.input.sources])), [['sess_a', 40]]);
-    const screen = page.locator('.rsi-terminal-view');
+      .filter(s => s.path.endsWith('/session/surface-observe/9/stream'))
+      .map(s => [s.req.target, s.req.input.sources])), [['sess_a', 104]]);
+    const screen = page.locator('.rsi-terminal-view:visible');
     await screen.focus();
     await screen.evaluate(() => {
       const {streams,controller:{store}} = window.__E2E__;
@@ -3954,7 +3943,7 @@ Object.assign(window.__E2E__, {
         cursor:0,next_cursor:bytes.length,reset:false}},bytes);
       store.setState(s => ({...s, reviewHunks:[...s.reviewHunks]}));
     });
-    const painted = page.locator(".rsi-terminal-view .rsi-term-bold");
+    const painted = page.locator(".rsi-terminal-view:visible .rsi-term-bold");
     await painted.waitFor();
     assert.deepEqual(await screen.evaluate(node => [document.activeElement === node, node.textContent.trim()]),
       [true, "actual terminal output0123456789abcdef"]);
@@ -3987,13 +3976,12 @@ Object.assign(window.__E2E__, {
       assert(colorContrast(...badge) >= 4.5, badge.join(" on "));
       for (const pair of colors) assert(colorContrast(...pair) >= 4.5, pair.join(" on "));
     }
-    const terminalPane = page.locator(".rsi-terminal-pane");
-    await terminalPane.locator("select").waitFor();
+    const terminalPane = page.locator(".rsi-terminal-pane:visible");
     const beforeTerminalResize = page.viewportSize();
     await screen.focus();
     for (const width of [390,320]) {
       await page.setViewportSize({width,height:360});
-      await terminalPane.locator('[data-action=terminal-options]').waitFor();
+      await page.locator("[data-terminal-tab][aria-selected=true]").waitFor();
       const layout = await terminalPane.evaluate(pane => {
         const controls = [...pane.querySelectorAll("button, select, input")].filter(el => el.offsetWidth);
         return {
@@ -4001,58 +3989,45 @@ Object.assign(window.__E2E__, {
           overflow:pane.scrollWidth - pane.clientWidth,
           rows:pane.querySelector(".rsi-terminal-view").clientHeight,
           firstRow:pane.querySelector(".rsi-terminal-view").getBoundingClientRect().top,
-          actions:["new-terminal-tab", "close-inspector", "terminal-options"].map(name =>
-            pane.querySelector('[data-action="' + name + '"]')?.getBoundingClientRect().top),
+          header:pane.closest("#rsi-inspector").querySelector(".rsi-dock-header").getBoundingClientRect().bottom,
           bottom:pane.querySelector(".rsi-terminal-view").getBoundingClientRect().bottom,
         };
       });
       assert.deepEqual(layout.small,[]);
       assert.equal(layout.overflow,0);
       assert(layout.rows >= 18 && layout.bottom <= 360, JSON.stringify(layout));
-      assert(layout.firstRow <= 92 && layout.actions.every(y => y === layout.actions[0]), JSON.stringify(layout));
+      assert(layout.firstRow <= 92 && layout.firstRow - layout.header < 18, JSON.stringify(layout));
     }
     assert(await screen.evaluate(input => document.activeElement === input));
     assert.equal(await screen.getAttribute("aria-label"), locale === "en" ? "Terminal" : "终端");
-    const closeInspector = terminalPane.locator('[data-action="close-inspector"]');
+    const details = page.locator('#rsi-inspector [data-action=close-inspector]');
     await page.keyboard.press("Shift+Tab");
-    assert(await closeInspector.evaluate(el => el === document.activeElement));
+    assert(await details.evaluate(el => el === document.activeElement));
     await page.keyboard.press("Tab");
     assert(await screen.evaluate(el => el === document.activeElement));
-    const options = terminalPane.getByRole("button", {name:locale === "en" ? "Panel options" : "面板选项"});
-    await options.press("Enter");
-    const current = terminalPane.getByRole("tab",{selected:true});
-    assert.equal(await current.getAttribute("data-dock-strip-tab"), "terminal");
-    assert(await current.evaluate(tab => tab === document.activeElement));
-    await terminalPane.locator("select").waitFor();
-    await current.press("ArrowLeft");
-    assert.equal(await terminalPane.locator('[role="tab"]:focus').getAttribute("data-dock-strip-tab"),"review");
-    await page.keyboard.press("Escape");
-    await current.waitFor({state:"hidden"});
-    assert(await options.evaluate(button => button === document.activeElement));
-    await options.click();
-    await current.click();
-    await current.waitFor({state:"hidden"});
-    assert(await options.evaluate(button => button === document.activeElement));
-    await options.click();
-    const shellPicker = terminalPane.getByRole("combobox", {name:locale === "en" ? "Shell for new tabs" : "新标签页的 Shell"});
-    await shellPicker.selectOption("zsh");
-    await page.keyboard.press("Escape");
+    const terminalTabs = page.locator("[data-terminal-tab]");
+    await terminalTabs.first().press("ArrowLeft");
+    assert.equal(await page.locator('.rsi-dock-tab:focus').getAttribute("data-dock-strip-tab"),"review");
     await screen.focus();
     await page.setViewportSize(beforeTerminalResize);
-    await terminalPane.locator("select").waitFor();
-    await options.waitFor({state:"hidden"});
-    assert.equal(await shellPicker.inputValue(), "zsh");
     await painted.waitFor();
     assert(await screen.evaluate(input => document.activeElement === input));
-    await page.locator('[data-action="new-terminal-tab"]').click();
-    const terminalTabs = page.locator(".rsi-terminal-tab-btn");
+    await page.locator('[data-dock-action="add-tab"]').click();
+    const chooseShell = page.getByRole("button", {name:locale === "en" ? "Shell for new tabs" : "新标签页的 Shell"});
+    await chooseShell.click();
+    const zsh = page.locator('[data-menu-action="shell-zsh"]');
+    await zsh.waitFor();
+    await page.keyboard.press("Escape");
+    assert(await chooseShell.evaluate(button => button === document.activeElement));
+    await chooseShell.click();
+    await zsh.click();
     await terminalTabs.nth(1).waitFor();
     await painted.waitFor({state:"hidden"});
     assert.equal((await screen.textContent()).trim(), "", "a second shell must not inherit the first screen");
     await terminalTabs.first().focus();
     await terminalTabs.first().press("Enter");
     assert(await terminalTabs.first().evaluate(el => document.activeElement === el));
-    assert.equal(await terminalTabs.first().getAttribute("aria-pressed"), "true");
+    assert.equal(await terminalTabs.first().getAttribute("aria-selected"), "true");
     assert.equal(await page.locator('[data-action="close-terminal"]').count(), 2);
     assert.equal(new Set(await page.locator('[data-action="close-terminal"]').evaluateAll(
       buttons => buttons.map(button => button.getAttribute("aria-label")))).size, 2);
@@ -4071,7 +4046,7 @@ Object.assign(window.__E2E__, {
     await findFile.waitFor();
     assert(await findFile.evaluate(el => document.activeElement === el));
     const projectPermission = (sandbox, control_seq) => page.evaluate(({sandbox, control_seq}) => {
-      const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/8/stream'));
+      const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/9/stream'));
       stream.handlers.onItem({target:stream.req.target,source:'projections',body:{
         cursor:{kind:'durable',control_seq,fact_seq:101},entries:[
           {producer:'rsi.permission.view',content:{kind:'value',value:{sandbox,preset:sandbox,approval:'ask'}}}]}});
@@ -8836,7 +8811,7 @@ async function checkTabMenu(context, origin, locale) {
       dock.store.setState(s=>({
         ...s,
         openTabs:[
-          {kind:"builtin",tab:"terminal"},
+          {kind:"terminal",id:"saved"},
           {kind:"builtin",tab:"review"},
           {kind:"builtin",tab:"tasks"},
           ...s.openTabs,
@@ -8861,7 +8836,7 @@ async function checkTabMenu(context, origin, locale) {
     },locale);
     const menu=page.locator('.rsi-context-menu:popover-open');
     const action=menu.getByRole("menuitem").last();
-    const terminal=page.locator('[data-dock-strip-tab="terminal"]');
+    const terminal=page.locator('[data-dock-strip-tab="terminal:saved"]');
     const review=page.locator('[data-dock-strip-tab="review"]');
     const browser=page.locator('[data-dock-strip-tab^="browser:"]');
     const calls=()=>page.evaluate(()=>window.__E2E__.rpcLog.filter(c=>/terminal|\/workspace_review\//.test(c.path)).length);
@@ -9357,7 +9332,7 @@ async function checkInspectorBodies(context, origin, locale) {
         ...s,
         openTabs:[
           {kind:"builtin",tab:"files"},
-          {kind:"builtin",tab:"terminal"},
+          {kind:"terminal",id:"saved"},
           {kind:"plugin",key:"ext.notes:scratchpad"},
         ],
       }));
@@ -11907,7 +11882,7 @@ async function checkQueuedPreset(context, origin, locale) {
       await f.controller.submitPrompt("Hold for review");
     });
     const stream = await page.waitForFunction(() => [...window.__E2E__.streams.values()].find(s =>
-      s.path.endsWith("/session/surface-observe/8/stream") &&
+      s.path.endsWith("/session/surface-observe/9/stream") &&
       s.req.target === window.__E2E__.controller.store.getSnapshot().activeSessionId));
     const emit = (control_seq, fact_seq, selected_preset) => stream.evaluate(({handlers,req},cut) =>
       handlers.onItem({target:req.target,source:"projections",body:{cursor:{kind:"durable",control_seq:cut.control_seq,
@@ -11918,7 +11893,7 @@ async function checkQueuedPreset(context, origin, locale) {
     await emit(6,0,"standard");
     await tip.waitFor();
     const shot = async key => {
-      const queued = page.locator(".rsi-input-queue button span").first();
+      const queued = page.locator(".rsi-input-queue [data-queue-slot] span").first();
       assert(await queued.evaluate(el => {
         const r=el.getBoundingClientRect();
         return el.contains(document.elementFromPoint(r.left+6,r.top+r.height/2));
@@ -11987,7 +11962,7 @@ async function checkSessionPreset(context, origin, locale) {
     await page.evaluate(() => window.__E2E__.controller.selectSession('usage-fixture'));
     const label = page.locator('.rsi-fixed-preset');
     const report = id => page.evaluate(id => {
-      const surface = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/8/stream'));
+      const surface = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/9/stream'));
       surface.handlers.onItem({target:surface.req.target,source:'projections',body:{
         cursor:{kind:'durable',fact_seq:2,control_seq:1},selected_preset:id,entries:[]
       }});
@@ -13783,55 +13758,52 @@ async function checkToolResults(page, locale) {
     await close(8);
     assert.deepEqual(external, []);
     await page.evaluate(() => {
-      const state = window.__E2E__;
-      state.toolReadMode = 'matched';
-      state.toolReadAborted = 0;
-      state.controller.store.setState(s => ({...s, entries:[{...s.entries[10], intentSeq:9}]}));
+      const {store} = window.__E2E__.controller;
+      store.setState(s => ({...s,viewMode:'chat', entries:[{...s.entries[10], intentSeq:9,turnId:"inspect"}]}));
     });
-    const recorded = details(10).locator('.rsi-recorded-result');
-    const raw = recorded.locator('summary');
-    const calls = () => page.evaluate(() => window.__E2E__.rpcLog.filter(x => x.path.endsWith('/tool-result/1/read')));
-    await open(10);
-    assert.equal((await calls()).length,0);
-    assert.equal(await raw.innerText(), zh ? '原始结果' : 'Raw result');
-    await raw.press('Enter');
-    await recorded.locator('pre').waitFor();
-    assert.deepEqual((await calls()).map(x => x.req), [{target:'sess_a', input:{
-      intent:{seq:'9',field:{kind:'tool_arguments'}}, result:{seq:'11',field:{kind:'tool_value'}},
-    }}]);
-    assert.match(await recorded.innerText(), /fixture\.report.*3/);
-    assert.equal(await recorded.locator('dt').textContent(),'Answer');
-    assert.equal(await recorded.locator('pre').textContent(),'{"answer":42,"note":"中文 <script>literal</script>"}');
-    assert.equal(await details(10).locator('.rsi-tool-preview').isVisible(),false);
-    assert.equal(await recorded.locator('script').count(),0);
-    assert.match(await recorded.innerText(), /16 KiB/);
-    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'recorded-tool-'+locale+'.png')});
-    await raw.press('Space');
-    await recorded.locator('pre').waitFor({state:'detached'});
-    await page.evaluate(() => { window.__E2E__.toolReadMode = 'mismatch'; });
-    await raw.press('Enter');
-    await recorded.locator('pre').waitFor();
-    assert.match(await recorded.innerText(), zh ? /不匹配/ : /differs from/);
-    await raw.press('Space');
-    await recorded.locator('pre').waitFor({state:'detached'});
-    await page.evaluate(() => { window.__E2E__.toolReadMode = 'fail'; });
-    await raw.press('Enter');
-    await recorded.getByText(zh ? /重新展开/ : /Reopen to retry/).waitFor();
-    assert.equal(await details(10).locator('.rsi-tool-preview').isVisible(),true);
-    await raw.press('Space');
-    await recorded.locator('[role="status"]').waitFor({state:'detached'});
-    await page.evaluate(() => { window.__E2E__.toolReadMode = 'hold'; });
-    for (const [i, action] of ['inner','outer','unmount'].entries()) {
-      if (action === 'unmount') await open(10);
-      await raw.press('Enter');
-      await recorded.locator('[role="status"]').waitFor();
-      if (action === 'inner') await raw.press('Space');
-      else if (action === 'outer') await close(10);
-      else await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s, entries:[]})));
-      await page.waitForFunction(n => window.__E2E__.toolReadAborted === n,i + 1);
-      assert.equal(await page.getByText('discard stale reply').count(),0);
+    const inspect = details(10).locator('[data-action="inspect-tool"]');
+    async function revealStep() {
+      for (const action of ['toggle-turn-fold','toggle-step-fold']) {
+        const folded = page.locator('[data-action="'+action+'"][aria-expanded="false"]');
+        if (await folded.isVisible()) await folded.click();
+      }
     }
-    assert.equal((await calls()).length,6);
+    await revealStep();
+    await inspect.focus();
+    await inspect.press('Enter');
+    await page.waitForFunction(() => window.__E2E__.controller.store.getSnapshot().viewMode === "trajectory");
+    await details(10).locator(':scope > div .rsi-tool-output').waitFor();
+    assert.equal(await details(10).locator('summary').evaluate(el => document.activeElement === el),true);
+    assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.filter(x => x.path.endsWith('/tool-result/1/read')).length),0);
+    await page.evaluate(() => {
+      const {store} = window.__E2E__.controller;
+      store.setState(s => ({...s,viewMode:'chat', entries:[{
+        id:"command", role:"tool", toolName:"bash", toolPhase:"running", streaming:true,
+        turnId:"checks", effectId:"command-1", text:"", toolMeta:{description:"Check the build",command:"npm test"},
+      }]}));
+    });
+    const shellRow = page.locator('details[data-tool-name="bash"][data-phase="running"]');
+    await revealStep();
+    const previewCount = () => page.evaluate(() => [...window.__E2E__.streams.values()]
+      .filter(s => s.path.includes('/session/job-output/')).length);
+    const command = shellRow.locator(':scope > summary');
+    await command.getByText('Check the build').waitFor();
+    assert.equal(await previewCount(),0);
+    await command.press('Enter');
+    await shellRow.locator('[data-terminal]').waitFor();
+    assert.equal(await previewCount(),1);
+    assert.deepEqual(await page.evaluate(() => {
+      const stream = [...window.__E2E__.streams.values()].find(s => s.path.includes('/session/job-output/'));
+      stream.handlers.onItem({target:stream.req.target,body:{status:'running',
+        stdout:{base64:btoa('2 suites passed'),truncated:false},stderr:{base64:btoa('warning'),truncated:false}}});
+      return stream.req.input;
+    }),{kind:"foreground",turn_id:"checks",effect_id:"command-1"});
+    await shellRow.locator('[data-terminal-output]').filter({hasText:"2 suites passed"}).waitFor();
+    assert.match(await shellRow.innerText(),/warning/);
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'command-live-'+locale+'.png')});
+    await command.press('Space');
+    await shellRow.locator('[data-terminal]').waitFor({state:'detached'});
+    assert.equal(await previewCount(),0);
     await page.evaluate(() => {
       const {store} = window.__E2E__.controller;
       const entry = (id, toolName, subcall, path) => ({id, effectId:id, turnId:'nested-turn', role:'tool',
@@ -13844,11 +13816,10 @@ async function checkToolResults(page, locale) {
         {id:'nested-answer',turnId:'nested-turn',role:'assistant',text:'Both files read.'},
       ]}));
     });
-    const turn = page.locator('[data-action="toggle-turn-fold"]');
-    if (await turn.isVisible() && await turn.getAttribute('aria-expanded') === 'false') await turn.click();
+    await revealStep();
     const group = page.locator('[data-action="toggle-subcalls"]');
     await group.waitFor();
-    assert.equal(await group.textContent(), zh ? '2 个子调用' : '2 nested calls');
+    assert.equal(await group.textContent(), zh ? '读取文件 ×2' : 'Read file ×2');
     await group.focus();
     if (await group.getAttribute('aria-expanded') === 'true') await group.press('Enter');
     assert.equal(await page.locator('.rsi-subcall').count(), 0);
@@ -14137,12 +14108,18 @@ async function checkCompactQueue(page, locale, touchTargets) {
     await touchTargets(button, 1);
   };
   const rows = page.locator('[data-queue-slot]');
+  const disclosure = page.locator('[data-action="queue.toggle"]');
+  assert.equal(await rows.count(),0);
+  assert.equal(await disclosure.getAttribute("aria-expanded"),"false");
+  await check(disclosure);
+  await disclosure.tap();
+  assert.equal(await rows.count(),10);
   for (const button of [rows.first(), rows.last()]) {
     await check(button);
     await button.tap();
-    await page.locator('.rsi-queue-dialog').waitFor();
+    await page.locator('.rsi-queue-editor').waitFor();
     await page.keyboard.press('Escape');
-    await page.locator('.rsi-queue-dialog').waitFor({state:'detached'});
+    await page.locator('.rsi-queue-editor').waitFor({state:'detached'});
   }
   if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'queue-short-'+locale+'.png')});
   await check(page.locator('[data-action=send-prompt]'));
@@ -15674,7 +15651,7 @@ async function checkTeamIndicator(page, locale, compact) {
   const button = page.locator('.rsi-model-trigger');
   const indicator = button.locator('[data-slot="conversation.input.model.teamIcon"]');
   const team = async enabled => page.evaluate(enabled => {
-    const entry = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/8/stream'));
+    const entry = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/9/stream'));
     const cursor = {kind:'durable',control_seq:enabled ? 7 : 8,fact_seq:21};
     const value = {enabled, total:0, completed:0, tasks:[]};
     entry.handlers.onItem({target:entry.req.target,source:'projections',body:{
@@ -17141,7 +17118,7 @@ async function checkPickerSeats(context, origin, locale) {
     await page.evaluate(() => {
       const env = window.__E2E__;
       env.controller.hostOwner.setState(true);
-      const stream = [...env.streams.values()].find(s => s.path.endsWith('/session/surface-observe/8/stream'));
+      const stream = [...env.streams.values()].find(s => s.path.endsWith('/session/surface-observe/9/stream'));
       stream.handlers.onItem({target:stream.req.target,source:'projections',body:{
         cursor:{kind:'durable',control_seq:10,fact_seq:10},entries:[
           {producer:'rsi.permission.view',content:{kind:'value',value:{sandbox:'read-only',approval:'ask'}}}]}});
@@ -17588,6 +17565,8 @@ async function checkDesktopMenus(context, origin, locale, platform) {
     await toggle.click();
     assert.equal(await toggle.count(),1);
     assert.equal(await start.count(),0);
+    assert(await page.locator('.rsi-window-bar').evaluate(el => el.inert));
+    assert(await toggle.evaluate(button => button === document.activeElement && !!button.closest('[aria-modal=true]')));
     assert(await newButton.evaluate(el => el.closest('.rsi-pane-left') && el.clientWidth > 0));
     assert.equal(await toggle.getAttribute('aria-expanded'),'true');
     await toggle.click();
@@ -17699,6 +17678,7 @@ async function checkRecordedEdits(context, origin, locale) {
   try {
     await page.setViewportSize({width:1440, height:900});
     await page.goto(origin + "/workbench");
+    await page.waitForFunction(()=>!!window.__E2E__);
     const calls = await page.evaluate(() => {
       const {controller, rpcLog, streams} = window.__E2E__;
       const entry = (seq, role, data) => ({id:"r"+seq,turnId:"t",factSeq:seq,role,text:"",...data});
@@ -17711,7 +17691,7 @@ async function checkRecordedEdits(context, origin, locale) {
         ]}}}),
         entry(4,"assistant",{text:"Summary in `notes.md`. See `README.md` and `other.md`."}),
       ]}));
-      const stream = [...streams.values()].find(s=>s.path.endsWith("/session/surface-observe/8/stream"));
+      const stream = [...streams.values()].find(s=>s.path.endsWith("/session/surface-observe/9/stream"));
       stream.handlers.onItem({target:stream.req.target,source:'projections',body:{
         cursor:{kind:'durable',control_seq:12,fact_seq:4}, entries:[{producer:'rsi.todo.view',
           content:{kind:'value',value:[{content:"Publish the notes",status:"completed"},
@@ -17730,7 +17710,22 @@ async function checkRecordedEdits(context, origin, locale) {
     await edits.getByText("output/two.md").waitFor();
     assert.deepEqual(await page.locator(".rsi-md-file").evaluateAll(nodes=>nodes.map(node=>node.title)),["docs/notes.md","README.md"]);
     assert.equal(await page.evaluate(()=>window.__E2E__.rpcLog.length),calls);
+    const readme = edits.locator('[data-path="README.md"]');
+    await readme.hover();
+    const preview = page.locator("[data-changes-hover-preview]");
+    await preview.getByText("+confirmed").waitFor();
+    const [anchor, bubble] = await Promise.all([readme.boundingBox(),preview.boundingBox()]);
+    const distance = Math.max(anchor.y - bubble.y - bubble.height, bubble.y - anchor.y - anchor.height);
+    assert(distance >= 7 && distance <= 9, "preview must stay next to its trigger after loading, gap=" + distance);
+    assert.equal(await readme.locator(".rsi-turn-totals").textContent(),"+2−1");
+    assert.equal(await edits.locator('[data-path="docs/notes.md"] .rsi-turn-totals').textContent(),"+4−0");
+    assert.deepEqual(await page.evaluate(n=>window.__E2E__.rpcLog.slice(n).map(r=>r.req.operation),calls),["preview"]);
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'changed-files-'+locale+'.png')});
+    await page.keyboard.press("Escape");
+    await preview.waitFor({state:"detached"});
+    await page.keyboard.press("Tab");
+    await readme.focus();
+    await preview.getByText("+confirmed").waitFor();
     await page.evaluate(()=>window.__E2E__.controller.selectSession("sess_b"));
     await dock.waitFor({state:"hidden"});
     await edits.waitFor({state:"detached"});
@@ -17960,7 +17955,7 @@ async function checkSidebarWidth(browser,origin,locale,userAgent) {
     assert.equal(await reads(),1);
     await page.locator("[data-dock-action=add-tab]").click();
     await start.locator("[data-guide=terminal]").click();
-    await page.locator('[data-dock-strip-tab=terminal][aria-selected=true]').waitFor({timeout:2000});
+    await page.locator('[data-terminal-tab][aria-selected=true]').waitFor({timeout:2000});
     assert(await reads()>1);
   } finally { await page.close(); }
 }
@@ -18137,7 +18132,7 @@ async function checkTeamBoard(context, origin, locale) {
       const {controller,streams} = window.__E2E__;
       controller.store.setState(s => ({...s, workspaces:s.workspaces.map(ws => ws.id === s.activeWorkspaceId
         ? {...ws,extraPaths:["/tmp/design","/tmp/screenshots"]} : ws)}));
-      const stream = [...streams.values()].find(s => s.path.endsWith('/session/surface-observe/8/stream'));
+      const stream = [...streams.values()].find(s => s.path.endsWith('/session/surface-observe/9/stream'));
       const tasks = [
         {id:2,revision:3,subject:"Review the layout",owner:stream.req.target,status:"in_progress"},
         {id:3,revision:1,subject:"Check typography",blocked:true,status:"pending"},
@@ -18239,7 +18234,7 @@ async function checkPanelJobs(context, origin, locale) {
     const command = 'printf "checking package configuration" && npm run test:integration';
     const emit = (status, finished_ms = null) => page.evaluate(({name,status,finished_ms}) => {
       const env = window.__E2E__;
-      const stream = [...env.streams.values()].find(s => s.path.endsWith('/session/surface-observe/8/stream'));
+      const stream = [...env.streams.values()].find(s => s.path.endsWith('/session/surface-observe/9/stream'));
       env.started ??= Date.now() - 63000;
       const job = {id:'build',origin:'run',name,description:'Validating the package',status,started_ms:env.started,
         finished_ms:finished_ms == null ? null : env.started + finished_ms,output_retained:true};
@@ -18262,7 +18257,7 @@ async function checkPanelJobs(context, origin, locale) {
     await heading.press('Enter');
     await page.evaluate(() => {
       const env = window.__E2E__;
-      const stream = env.jobStream = [...env.streams.values()].find(s => s.path.includes('background-job-output'));
+      const stream = env.jobStream = [...env.streams.values()].find(s => s.path.includes('/session/job-output/'));
       stream.handlers.onItem({target:stream.req.target,body:{status:'running',
         stdout:{base64:btoa('\x1b[32mready\x1b[0m\n'),truncated:false},stderr:{base64:btoa('warnings: 0'),truncated:false}}});
     });
@@ -18273,9 +18268,9 @@ async function checkPanelJobs(context, origin, locale) {
     const same = () => page.evaluate(() => {
       const env = window.__E2E__;
       const streams = [...env.streams.values()];
-      const outputs = streams.filter(s => s.path.includes('background-job-output'));
+      const outputs = streams.filter(s => s.path.includes('/session/job-output/'));
       return outputs.length === 1 && outputs[0] === env.jobStream &&
-        streams.filter(s => s.path.endsWith('/session/surface-observe/8/stream')).length === 1;
+        streams.filter(s => s.path.endsWith('/session/surface-observe/9/stream')).length === 1;
     });
     await page.locator('[data-action=open-session-jobs]').click();
     await page.locator('#rsi-inspector .rsi-job-output').waitFor();
@@ -18299,12 +18294,12 @@ async function checkPanelJobs(context, origin, locale) {
     await page.locator('#rsi-inspector [data-action=close-inspector]').click();
     await panel.locator('.rsi-job-heading').waitFor();
     assert.equal(await region.locator('.rsi-job-output').count(),0);
-    assert.equal(await page.evaluate(() => [...window.__E2E__.streams.values()].filter(s => s.path.includes('background-job-output')).length),0);
+    assert.equal(await page.evaluate(() => [...window.__E2E__.streams.values()].filter(s => s.path.includes('/session/job-output/')).length),0);
     await emit('completed',70000);
     assert.equal(await clock.textContent(),locale === 'en' ? '1m10s' : '1 分 10 秒');
     await page.locator('[data-action=toggle-session-panel]').click();
     await region.waitFor({state:'detached'});
-    assert.equal(await page.evaluate(() => [...window.__E2E__.streams.values()].filter(s => s.path.includes('background-job-output')).length),0);
+    assert.equal(await page.evaluate(() => [...window.__E2E__.streams.values()].filter(s => s.path.includes('/session/job-output/')).length),0);
     await page.locator('[data-action=toggle-session-panel]').click();
   } finally { await page.close(); }
 }
@@ -18472,7 +18467,7 @@ async function checkSavedApproval(page, locale, compact) {
   await page.evaluate(scope => {
     const env = window.__E2E__;
     const streams = [...env.streams.values()];
-    const projections = streams.find(s => s.path.endsWith('/session/surface-observe/8/stream'));
+    const projections = streams.find(s => s.path.endsWith('/session/surface-observe/9/stream'));
     const src = streams.find(s => s.path.includes('/interactions/'));
     const rule = {allow:true,scope};
     env.controller.hostOwner.setState(true);
@@ -18534,7 +18529,17 @@ async function checkTerminalReturn(page,locale,compact) {
     id:"agent-build", size:{columns:80,rows:24}, phase:{state:"running"}, controller:"agent",
     controller_epoch:1, sandbox:"workspace-write",
   }});
-  await chooseConversationAction(page,'button[data-dock-tab="terminal"]');
+  await page.evaluate(()=>{
+    const env = window.__E2E__;
+    const surface = [...env.streams.values()].find(s => s.path.endsWith("/session/surface-observe/9/stream"));
+    const frame = {target:surface.req.target,source:"agent_terminals",body:[{id:"agent-build",key:"executor",shell:"bash",title:"Build"}]};
+    surface.handlers.onItem(frame);
+    surface.handlers.onItem(frame);
+  });
+  const badge = page.locator('[data-terminal-tab=executor] .rsi-terminal-tag');
+  await badge.waitFor();
+  assert.equal(await badge.textContent(),locale === "en" ? "Agent" : "智能体");
+  assert.deepEqual(await page.evaluate(()=>window.__E2E__.rpcLog.filter(e=>e.path.includes("/session/terminal")).map(e=>e.req.input?.operation?.type)),["attach"]);
   const take = page.locator('[data-action=takeover-terminal]');
   const handBack = page.locator('[data-action=hand-back-terminal]');
   const confirm = page.locator('[data-action=confirm-hand-back]');
@@ -18543,9 +18548,25 @@ async function checkTerminalReturn(page,locale,compact) {
       [name,locale,compact ? "touch" : "wide"].join("-")+".png")});
   };
   await take.waitFor();
+  if (compact) {
+    const targets = await badge.evaluate(tag => {
+      const strip = tag.closest(".rsi-dock-header");
+      return [...strip.querySelectorAll("button")].filter(el => el.checkVisibility())
+        .map(el => {
+          const {left, right, width, height} = el.getBoundingClientRect();
+          return {left, right, width, height, name:el.title};
+        });
+    });
+    assert(targets.length >= 4);
+    for (const [index, target] of targets.entries()) {
+      assert(target.width >= 44 && target.height >= 44, JSON.stringify(target));
+      if (index) assert(targets[index-1].right <= target.left, JSON.stringify(targets));
+    }
+  }
   assert(!await handBack.isVisible());
   await take.click();
   await handBack.waitFor();
+  assert.equal(await badge.textContent(),locale === "en" ? "Sandbox" : "沙箱");
   assert.equal(await handBack.innerText(),locale === 'en' ? 'Return to agent' : '交还给智能体');
   await report("terminal-return");
   await handBack.click();

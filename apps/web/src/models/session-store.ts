@@ -47,6 +47,7 @@ import {
   type LiveCursors,
   type ModelLivePage,
 } from "./model-live.ts";
+import {toolIntentMeta, type ToolIntentMeta} from "./tool-preview.ts";
 import { StreamingDiffParser, type ParsedDiffHunk } from "./review-diff.ts";
 import { clientPreferences, type ClientPreferenceSnapshot, type Delivery } from "./client-preferences.ts";
 import {
@@ -365,12 +366,6 @@ export interface ConversationSubcall {
   ordinal: number;
 }
 
-export interface RecordedToolResult {
-  contract: {kind:"matched"; id:string; version:number; fields:[string,string][]}
-    | {kind:"error" | "opaque" | "mismatch" | "unavailable"};
-  raw: {text:string; more:boolean};
-}
-
 type ContextSource = "command" | "application" | "continuation" | "agent" | "completion"
   | "agent_instructions" | "skill_catalog" | "user_skill_invocation" | "runtime_context" | "plugin_context" | "step_inputs";
 
@@ -379,15 +374,6 @@ export type ConversationNotice =
   | {kind:"system_prompt" | "plugin_compaction" | "compact_command" | "max_tokens"}
   | {kind:"compaction"; summary_seq:number}
   | {kind:"retry"; number:number; delay_ms:number};
-
-export interface ToolIntentMeta {
-  taskName?: string;
-  target?: string;
-  message?: string;
-  command?: string;
-  workdir?: string;
-  background?: boolean;
-}
 
 export interface ConversationEntry extends LiveCursors {
   notice?: ConversationNotice;
@@ -407,6 +393,7 @@ export interface ConversationEntry extends LiveCursors {
   files?: readonly PublishedFileRef[];
   reasoning?: string;
   toolName?: string;
+  toolPhase?: "preparing" | "running";
   toolMeta?: ToolIntentMeta;
   toolResult?: Record<string, unknown>;
   historicalSurface?: HistoricalSurfaceSummary;
@@ -612,6 +599,7 @@ export interface TerminalTabView {
   phase: TerminalPhase;
   sandbox: SandboxMode;
   hasControl: boolean;
+  agentControlled: boolean;
   handBackEpoch: number | null;
   notice: string | null;
 }
@@ -708,42 +696,6 @@ function extractHistoricalSurfaceSummary(args: unknown): HistoricalSurfaceSummar
   return undefined;
 }
 
-function extractAgentToolMeta(name: string, args: unknown): ToolIntentMeta | undefined {
-  if (!args || typeof args !== "object" || Array.isArray(args)) return undefined;
-  const obj = args as Record<string, unknown>;
-  const str = (key: string) => {
-    const v = obj[key];
-    return typeof v === "string" && v.trim() ? v.trim() : undefined;
-  };
-  switch (name) {
-    case "subagent":
-    case "subagent_fork": {
-      const taskName = str("task_name");
-      const message = str("message");
-      return taskName || message ? { taskName, message } : undefined;
-    }
-    case "send_message": {
-      const target = str("target");
-      const message = str("message");
-      return target || message ? { target, message } : undefined;
-    }
-    case "interrupt_agent": {
-      const target = str("target");
-      return target ? { target } : undefined;
-    }
-    case "bash":
-    case "pwsh": {
-      const rawCommand = obj.command;
-      const command = typeof rawCommand === "string" && rawCommand.trim() ? rawCommand : undefined;
-      const workdir = str("workdir");
-      const background = obj.run_in_background === true ? true : undefined;
-      return command || workdir || background ? { command, workdir, background } : undefined;
-    }
-    default:
-      return undefined;
-  }
-}
-
 interface ToolIntentSummary {
   turn_id: string;
   effect_id: string;
@@ -752,6 +704,8 @@ interface ToolIntentSummary {
   subcall?: ConversationSubcall;
   historical_surface?: HistoricalSurfaceSummary;
   tool_meta?: ToolIntentMeta;
+  started?: boolean;
+  row?:ConversationEntry;
 }
 
 type PendingTools = Map<string, Map<string, ToolIntentSummary>>;
@@ -771,6 +725,14 @@ function takeTool(pending: PendingTools, turn: string, effect: string) {
   const intent = effects.get(effect);
   if (intent) effects.delete(effect);
   return intent;
+}
+
+function pendingToolRow(intent:ToolIntentSummary):ConversationEntry {
+  return intent.row ??= {
+    id:`pending-tool-${intent.intent_seq}`, role:"tool", turnId:intent.turn_id, effectId:intent.effect_id, text:"",
+    intentSeq:intent.intent_seq, toolName:intent.name, toolMeta:intent.tool_meta, subcall:intent.subcall,
+    toolPhase:intent.started ? "running" : "preparing", streaming:true,
+  };
 }
 
 function projectConversationFact(
@@ -892,8 +854,14 @@ function projectConversationFact(
       name,
       ...(origin?.kind === "program" && {subcall: {parent_effect_id: origin.parent_effect_id, ordinal: origin.ordinal}}),
       historical_surface: name === "ui_mount" ? extractHistoricalSurfaceSummary(factBody.arguments) : undefined,
-      tool_meta: extractAgentToolMeta(name, factBody.arguments),
+      tool_meta: toolIntentMeta(name, factBody.arguments),
     });
+  } else if (kind === "tool_started" && turnId && typeof factBody.effect_id === "string") {
+    const intent = pendingTools.get(turnId)?.get(factBody.effect_id);
+    if (intent) {
+      intent.started = true;
+      intent.row = undefined;
+    }
   } else if (kind === "tool_result") {
     const effectId = typeof factBody.effect_id === "string" ? factBody.effect_id : undefined;
     const intent = turnId && effectId ? takeTool(pendingTools, turnId, effectId) : undefined;
@@ -960,6 +928,7 @@ interface ActiveTerminalBinding {
   phase: TerminalPhase;
   sandbox: SandboxMode;
   hasControl: boolean;
+  agentControlled: boolean;
   canHandBack: boolean;
   epoch: number;
   streamEpoch: number;
@@ -1068,6 +1037,7 @@ interface HistoryEntryWire {
   files?: PublishedFileRef[];
   reasoning?: string;
   tool_name?: string;
+  tool_meta?:ToolIntentMeta;
   tool_result?: Record<string, unknown>;
   historical_surface?: HistoricalSurfaceSummary;
   is_error?: boolean;
@@ -1091,6 +1061,7 @@ function historyEntry(row: HistoryEntryWire): ConversationEntry {
     ...(row.files && {files:row.files}),
     ...(row.reasoning !== undefined && { reasoning: row.reasoning }),
     ...(row.tool_name !== undefined && { toolName: row.tool_name }),
+    ...(row.tool_meta && {toolMeta:row.tool_meta}),
     ...(row.tool_result !== undefined && { toolResult: row.tool_result }),
     ...(row.historical_surface !== undefined && { historicalSurface: row.historical_surface }),
     ...(row.is_error && { isError: true }),
@@ -1266,6 +1237,14 @@ export class SessionViewController {
     this.runningTurn = running ? page.entries.findLast(row => row.turn_id)?.turn_id : undefined;
     if (page.durableControlSeq) this.observeRevision({kind:"durable",control_seq:page.durableControlSeq});
     for (const intent of page.unmatchedToolIntents) rememberTool(this.#pendingTools, intent);
+    return this.#withPending([]);
+  }
+
+  #withPending(rows:ConversationEntry[]) {
+    if (this.#durableTurnRunning) for (const effects of this.#pendingTools.values()) {
+      for (const intent of effects.values()) rows.push(pendingToolRow(intent));
+    }
+    return rows;
   }
 
   async refresh(inspected?:Subagent) {
@@ -1283,8 +1262,8 @@ export class SessionViewController {
       if (signal.aborted) return;
       if (page.isRoot !== !parent) throw Error(t("childChat.outsideTree"));
       this.#writable = page.isRoot || continuable;
-      this.acceptPage(page);
-      this.store.setState(s => ({...s, historyLoaded:true, entries:transcript(page.entries.map(historyEntry)),
+      const liveEntries = this.acceptPage(page);
+      this.store.setState(s => ({...s, liveEntries, historyLoaded:true, entries:transcript(page.entries.map(historyEntry)),
         queue:page.queue, activeSessionRunning:page.running, lastTerminalTurn:page.lastTerminalTurn,
         earlierHistoryBefore:page.before ?? (page.hasInherited ? {interval:0,before:null} : null),
         lastError:s.draft.error}));
@@ -1333,7 +1312,7 @@ export class SessionViewController {
       if (signal.aborted) return;
       this.#liveFrame = undefined;
       this.#liveDirty = false;
-      const liveEntries = reconciler.visibleLiveMessages();
+      const liveEntries = this.#withPending(reconciler.visibleLiveMessages());
       this.store.setState(s => ({
         ...s, liveEntries,
         activeSessionRunning: this.#durableTurnRunning || liveEntries.length > 0,
@@ -1416,13 +1395,13 @@ export class SessionViewController {
             const factSeq = this.factSeq = fact.seq;
             const signals = projectConversationFact(fact, this.usage, this.#pendingTools);
             const terminal = signals.kind === "turn_terminal";
-            if (readInteractionLists && (signals.kind === "tool_intent" || signals.kind === "tool_started" ||
-                signals.kind === "tool_result" || signals.kind === "tool_rejected" || terminal)) {
+            const toolChanged = signals.kind === "tool_intent" || signals.kind === "tool_started" || signals.kind === "tool_result";
+            if (readInteractionLists && (toolChanged || signals.kind === "tool_rejected" || terminal)) {
               void this.refreshInteractions();
             }
             const { entry } = signals;
             const retired = signals.settledId !== undefined && reconciler.markDurableSettled(signals.settledId, fact.seq);
-            if (published || entry || retired || terminal || signals.sawTurnAccepted) {
+            if (published || entry || retired || terminal || toolChanged || signals.sawTurnAccepted) {
               if (retired) this.#cancelLiveFrame();
               if (terminal) {
                 this.#durableTurnRunning = false;
@@ -1432,7 +1411,7 @@ export class SessionViewController {
                 this.runningTurn = signals.turnId;
               }
               this.store.setState(s => {
-                const liveEntries = retired ? reconciler.visibleLiveMessages() : s.liveEntries;
+                const liveEntries = retired || toolChanged || terminal ? this.#withPending(reconciler.visibleLiveMessages()) : s.liveEntries;
                 let entries = s.entries;
                 if (entry) {
                   const pending = signals.messageId && `optimistic-${signals.messageId}`;
@@ -1509,7 +1488,7 @@ export class SessionViewController {
             const intent = takeTool(this.#pendingTools, entry.turnId, entry.effectId);
             if (!intent) continue;
             merged = merged.with(i, {
-              ...entry, toolName:intent.name, intentSeq:intent.intent_seq, subcall:intent.subcall,
+              ...entry, toolName:intent.name, toolMeta:intent.tool_meta, intentSeq:intent.intent_seq, subcall:intent.subcall,
               historicalSurface:entry.isError ? undefined : intent.historical_surface,
             });
             if (--remaining === 0) break;
@@ -1797,7 +1776,8 @@ export class WorkbenchController {
   #activeTerminalKey: string | null = null;
   #firstTerminal: Promise<boolean> | null = null;
   #terminalCatalogRead: Promise<TerminalCatalogView | null> | null = null;
-  #terminalScreenListeners = new Set<() => void>();
+  #terminalScreenListeners = new Map<string, () => void>();
+  #terminalAttachments = Promise.resolve();
   #composerKey = "workspace:";
   #inactiveComposers = new Map<string, ComposerDraft>();
   #modelEdit = 0;
@@ -1921,6 +1901,17 @@ export class WorkbenchController {
     }
     this.#composerKey = key;
     return next;
+  }
+
+  /** Return rescued text for the mounted editor or retain it with its own Session. */
+  rescueQueueDraft(sessionId: string, text: string): string | undefined {
+    const key = "session:" + sessionId;
+    const state = this.store.getSnapshot();
+    const active = state.activeSessionId === sessionId;
+    const draft = active ? state.draft : this.#inactiveComposers.get(key) ?? new ComposerDraft();
+    draft.text = draft.text ? draft.text + "\n\n" + text : text;
+    if (active) return draft.text;
+    this.#inactiveComposers.set(key, draft);
   }
 
   prefillPrompt(text: string): void {
@@ -2973,14 +2964,14 @@ export class WorkbenchController {
         }
         running ||= current.activeSessionRunning;
       }
-      view.acceptPage(page, running);
+      const liveEntries = view.acceptPage(page, running);
       const resolved = page.coordinates && sessionWorkspace(
         current, current.sessions === sessions ? item : current.sessions.find(row => row.sessionId === sessionId), page.coordinates,
       );
       const labels = page.durableSeq ? this.#publishedLabels(current.activeSummary) : undefined;
       this.store.setState(s => ({
         ...s, ...resolved, ...labels,
-        historyLoaded:true, entries:transcript(entries), queue:page.queue,
+        historyLoaded:true, liveEntries, entries:transcript(entries), queue:page.queue,
         earlierHistoryBefore:page.before ?? (page.hasInherited ? {interval:0, before:null} : null),
         activeSessionRunning:running, lastTerminalTurn:page.lastTerminalTurn,
         completedThrough:page.lastTerminalTurn ? page.durableSeq : undefined,
@@ -3724,23 +3715,6 @@ export class WorkbenchController {
     return source;
   }
 
-  recordedToolFor({ intentSeq, factSeq }: ConversationEntry) {
-    const target = this.store.getSnapshot().activeSessionId;
-    if (!target || !intentSeq || !factSeq) return;
-    return async (signal: AbortSignal) => {
-      const attachment = this.#primary?.signal;
-      const { body } = await this.mux.call<{ body: RecordedToolResult }>(
-        `/api/v2/${SESSION_API}/session/tool-result/1/read`,
-        { target, input: {
-          intent: {seq: String(intentSeq), field: {kind: "tool_arguments"}},
-          result: {seq: String(factSeq), field: {kind: "tool_value"}},
-        } },
-        attachment ? AbortSignal.any([signal, attachment]) : signal,
-      );
-      return body;
-    };
-  }
-
   prepareSessionFeedback(target:string, category:AnswerFeedback["category"], text:string) {
     const input = {
       producer:"rsi.feedback", request_id:randomHex(),
@@ -3800,6 +3774,24 @@ export class WorkbenchController {
     } catch {
       return [];
     }
+  }
+
+  async previewWorkspaceChange(turn:string, path:string, signal:AbortSignal) {
+    const state = this.store.getSnapshot();
+    const {activeSessionId:id,activeWorkspace:workspace,reviewPage:page} = state;
+    if (!id || !workspace) return;
+    if (page?.turn === turn && state.reviewStatus === "ready" && state.reviewFile === path) {
+      return {files:state.reviewFiles,hunks:state.reviewHunks};
+    }
+    const scope = page?.scope ?? {workspace:await computeWorkspaceKey(workspace),conversation:{kind:"native",id}};
+    if (signal.aborted) return;
+    const result = await this.mux.call<{kind:"preview";turn:string;path:string;files:ReviewChangedFile[];text:string|null}>(
+      `/api/v2/${REVIEW_API}/workspace_review/preview/1/read`,{operation:"preview",scope,turn,path},signal);
+    if (signal.aborted || id !== this.store.getSnapshot().activeSessionId ||
+        result.turn !== turn || result.path !== path || !result.files.length) return;
+    const parser = new StreamingDiffParser();
+    if (result.text) parser.pushChunk(result.text);
+    return {files:result.files,hunks:parser.finish()};
   }
 
   async loadDiffReview(action: ReviewAction = {kind: "open"}): Promise<void> {
@@ -3906,6 +3898,7 @@ export class WorkbenchController {
       this.#detachTerminal(tab);
     }
     this.#terminals = [];
+    this.#terminalAttachments = Promise.resolve();
     this.#activeTerminalKey = null;
     this.#terminalCatalogRead = null;
     this.#firstTerminal = null;
@@ -3937,6 +3930,7 @@ export class WorkbenchController {
       phase: tab.phase,
       sandbox: tab.sandbox,
       hasControl: tab.hasControl,
+      agentControlled: tab.agentControlled,
       handBackEpoch: tab.canHandBack && tab.hasControl && !tab.interrupted && tab.phase.state === "running" ? tab.epoch : null,
       interrupted: tab.interrupted,
       notice: tab.notice,
@@ -3955,21 +3949,13 @@ export class WorkbenchController {
     }));
   }
 
-  #notifyTerminalPaint(): void {
-    for (const listener of this.#terminalScreenListeners) {
-      listener();
-    }
-  }
-
   getActiveTerminalScreen(key?: string): Vt100Screen | null {
     return this.#activeTerminal(key)?.screen ?? null;
   }
 
-  onTerminalScreenPaint(listener: () => void): () => void {
-    this.#terminalScreenListeners.add(listener);
-    return () => {
-      this.#terminalScreenListeners.delete(listener);
-    };
+  onTerminalScreenPaint(key: string, listener: () => void): () => void {
+    this.#terminalScreenListeners.set(key, listener);
+    return () => { this.#terminalScreenListeners.delete(key); };
   }
 
   loadTerminalTabs(): Promise<TerminalCatalogView | null> {
@@ -3992,23 +3978,10 @@ export class WorkbenchController {
       }
       const catalog = { location: body.location, sandbox: body.sandbox, shells: body.shells };
       if (body.bindings.length) {
-        const results = await Promise.allSettled(body.bindings.slice(0, MAX_TERMINAL_TABS).map(row =>
-          this.#bindTerminal(target, row, { type: "operate", operation: { type: "attach", terminal: row.terminal.id } })
-        ));
-        for (const result of results) {
-          if (result.status === "rejected") {
-            if (tabs === this.#terminals) this.store.setState(s => ({ ...s, lastError: sessionErrorMessage(result.reason) }));
-          } else if (tabs !== this.#terminals) {
-            this.#detachTerminal(result.value);
-          } else {
-            tabs.push(result.value);
-          }
-        }
+        await this.#attachMissing(target, body.bindings);
         if (tabs !== this.#terminals || !tabs.length) return null;
-        this.#activeTerminalKey = tabs[0]!.key;
       }
       this.#syncTerminalState(catalog);
-      for (const tab of tabs) this.#observeTerminal(tab);
       return catalog;
     } catch (err) {
       if (tabs === this.#terminals) this.store.setState(s => ({ ...s, lastError: sessionErrorMessage(err) }));
@@ -4016,6 +3989,39 @@ export class WorkbenchController {
     } finally {
       if (tabs === this.#terminals) this.#terminalCatalogRead = null;
     }
+  }
+
+  async observeAgentTerminals(target: string, rows: {key:string; shell:string; title:string; id:string}[]) {
+    if (target !== this.store.getSnapshot().activeSessionId) return;
+    const tabs = this.#terminals;
+    const count = tabs.length;
+    await this.#attachMissing(target, rows.map(row => ({...row,terminal:{id:row.id}})));
+    if (tabs !== this.#terminals || tabs.length === count) return;
+    this.#activeTerminalKey = tabs[tabs.length - 1]!.key;
+    this.#syncTerminalState();
+  }
+
+  // The catalog and Agent notices can identify the same shell. Attach once in
+  // catalog order, parallelizing only independent keys in that batch.
+  #attachMissing(target: string, rows: Array<TerminalBindingInfo & {terminal:{id:string}}>) {
+    const tabs = this.#terminals;
+    return this.#terminalAttachments = this.#terminalAttachments.then(async () => {
+      if (tabs !== this.#terminals) return;
+      const missing = rows.filter(row => !tabs.some(tab => tab.key === row.key));
+      const results = await Promise.allSettled(missing.slice(0, MAX_TERMINAL_TABS - tabs.length).map(row =>
+        this.#bindTerminal(target, row, {type:"operate", operation:{type:"attach", terminal:row.terminal.id}})
+      ));
+      for (const result of results) {
+        if (result.status === "rejected") {
+          if (tabs === this.#terminals) this.store.setState(s => ({ ...s, lastError: sessionErrorMessage(result.reason) }));
+        } else if (tabs !== this.#terminals) {
+          this.#detachTerminal(result.value);
+        } else {
+          tabs.push(result.value);
+          this.#observeTerminal(result.value);
+        }
+      }
+    });
   }
 
   async #bindTerminal(target: string, info: TerminalBindingInfo, input: object): Promise<ActiveTerminalBinding> {
@@ -4065,6 +4071,7 @@ export class WorkbenchController {
       phase: terminal.phase,
       sandbox: terminal.sandbox,
       hasControl: terminal.phase.state === "running" && terminal.controller === attached.id,
+      agentControlled: terminal.phase.state === "running" && terminal.controller === "agent",
       canHandBack: false,
       epoch: terminal.controller_epoch,
       streamEpoch: attached.stream_epoch,
@@ -4213,6 +4220,7 @@ export class WorkbenchController {
         tab.epoch = updated.controller_epoch;
         tab.sequence = 1;
         tab.hasControl = !returning;
+        tab.agentControlled = returning;
         tab.canHandBack = updated.can_hand_back === true;
         tab.notice = null;
         if (updated.phase) tab.phase = updated.phase;
@@ -4290,8 +4298,8 @@ export class WorkbenchController {
     });
   }
 
-  reconnectTerminal(): void {
-    const tab = this.#activeTerminal();
+  reconnectTerminal(key?: string): void {
+    const tab = this.#activeTerminal(key);
     if (tab?.interrupted) this.#observeTerminal(tab);
   }
 
@@ -4379,9 +4387,15 @@ export class WorkbenchController {
             metaChanged = true;
           }
 
-          if (binding.key === this.#activeTerminalKey) {
-            this.#notifyTerminalPaint();
+          if (output.terminal.controller !== undefined &&
+              (output.terminal.controller_epoch ?? binding.epoch) >= binding.epoch) {
+            const agent = binding.phase.state === "running" && output.terminal.controller === "agent";
+            if (binding.agentControlled !== agent) {
+              binding.agentControlled = agent;
+              metaChanged = true;
+            }
           }
+          this.#terminalScreenListeners.get(binding.key)?.();
           if (metaChanged) this.#syncTerminalState();
           if (reports && !output.reset && binding.hasControl &&
               output.terminal.controller_epoch === binding.epoch &&
@@ -4398,8 +4412,8 @@ export class WorkbenchController {
     );
   }
 
-  sendTerminalBytes(rawBytes: Uint8Array): Promise<boolean> {
-    return this.#writeTerminalBytes(this.#activeTerminal(), rawBytes);
+  sendTerminalBytes(rawBytes: Uint8Array, key?: string): Promise<boolean> {
+    return this.#writeTerminalBytes(this.#activeTerminal(key), rawBytes);
   }
 
   async #writeTerminalBytes(tab: ActiveTerminalBinding | null, rawBytes: Uint8Array): Promise<boolean> {
