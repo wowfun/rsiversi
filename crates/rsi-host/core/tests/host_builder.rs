@@ -18,6 +18,13 @@ impl LocalContract for LocalA {
     type Service = usize;
 }
 
+enum SameName {}
+
+impl LocalContract for SameName {
+    const KEY: &'static str = LocalA::KEY;
+    type Service = usize;
+}
+
 enum LocalB {}
 
 impl LocalContract for LocalB {
@@ -100,9 +107,20 @@ fn catalog_markers_fragments_defines_and_profile_identity_freeze_before_build() 
         Err(HostError::DuplicatePlugin { .. })
     ));
     builder.register_local_contract::<LocalA>().unwrap();
-    assert!(builder.register_local_contract::<LocalA>().is_err());
+    assert!(matches!(
+        builder.register_local_contract::<LocalA>(),
+        Err(HostError::DuplicateLocalContractType { .. })
+    ));
+    assert!(!builder.has_local_contract::<SameName>());
+    assert!(matches!(
+        builder.register_local_contract::<SameName>(),
+        Err(HostError::DuplicateLocalContractKey { key }) if key.as_str() == LocalA::KEY
+    ));
     builder.register_local_event::<EventA>().unwrap();
-    assert!(builder.register_local_event::<EventA>().is_err());
+    assert!(matches!(
+        builder.register_local_event::<EventA>(),
+        Err(HostError::DuplicateLocalEventType { .. })
+    ));
     assert!(matches!(
         builder.register_local_event::<EventWithDuplicateKey>(),
         Err(HostError::DuplicateLocalEventKey { key }) if key.as_str() == EventA::KEY
@@ -122,6 +140,8 @@ fn catalog_markers_fragments_defines_and_profile_identity_freeze_before_build() 
     let host = builder.build().unwrap();
     assert!(host.has_local_contract::<LocalA>());
     assert!(!host.has_local_contract::<LocalB>());
+    assert!(!host.has_local_contract::<SameName>());
+    assert!(!host.has_local_event::<EventWithDuplicateKey>());
     assert!(host.has_local_contract::<ProfileControlContract>());
     assert!(host.has_local_event::<EventA>());
 }

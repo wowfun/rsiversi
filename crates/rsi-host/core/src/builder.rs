@@ -4,13 +4,13 @@ use crate::{
     ProfilePatch, Result,
 };
 use rsi_meta::{
-    ActivationPlan, ConfigValue, FactoryIdentity, LocalContract, LocalContractKey, LocalEvent,
-    LocalEventKey, PluginFactory, PluginId, PreparedActivation, ResolvedFactory, Runtime,
-    RuntimeLimits, UpdateMode,
+    ActivationPlan, ConfigValue, FactoryIdentity, LocalContract, LocalEvent, PluginFactory,
+    PluginId, PreparedActivation, ResolvedFactory, Runtime, RuntimeLimits, UpdateMode,
 };
 use rsi_meta_profile::ProfileEnvironment;
 use std::any::{TypeId, type_name};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 /// Explicit bounds for Host-owned catalog inputs and delegated Profile work.
@@ -86,10 +86,8 @@ pub struct HostBuilder {
     runtime_limits: RuntimeLimits,
     execution: Option<rsi_meta::Execution>,
     factories: BTreeMap<PluginId, ResolvedFactory>,
-    local_contract_keys: BTreeMap<LocalContractKey, TypeId>,
-    local_contract_types: HashMap<TypeId, &'static str>,
-    local_event_keys: BTreeMap<LocalEventKey, TypeId>,
-    local_event_types: HashMap<TypeId, &'static str>,
+    local_contract_keys: BTreeMap<&'static str, TypeId>,
+    local_event_keys: BTreeMap<&'static str, TypeId>,
     fragments: Vec<ProfileFragment>,
     fragment_ids: HashSet<String>,
     launch_patches: Vec<ProfilePatch>,
@@ -173,9 +171,7 @@ impl HostBuilder {
             execution: None,
             factories: BTreeMap::new(),
             local_contract_keys: BTreeMap::new(),
-            local_contract_types: HashMap::new(),
             local_event_keys: BTreeMap::new(),
-            local_event_types: HashMap::new(),
             fragments: Vec::new(),
             fragment_ids: HashSet::new(),
             launch_patches: Vec::new(),
@@ -259,18 +255,18 @@ impl HostBuilder {
         let plugin = self.limits.validate_factory_identity(factory.identity())?;
         let full = self.factories.len() >= self.limits.maximum_factories;
         match self.factories.entry(plugin.clone()) {
-            std::collections::btree_map::Entry::Occupied(entry) => {
+            Entry::Occupied(entry) => {
                 return Err(HostError::DuplicatePlugin {
                     plugin: entry.key().clone(),
                 });
             }
-            std::collections::btree_map::Entry::Vacant(_) if full => {
+            Entry::Vacant(_) if full => {
                 return Err(HostError::CapacityExceeded {
                     resource: "factories",
                     maximum: self.limits.maximum_factories,
                 });
             }
-            std::collections::btree_map::Entry::Vacant(entry) => {
+            Entry::Vacant(entry) => {
                 entry.insert(factory);
             }
         }
@@ -279,12 +275,12 @@ impl HostBuilder {
 
     /// Reports whether this exact Local contract marker has already been registered.
     pub fn has_local_contract<C: LocalContract>(&self) -> bool {
-        self.local_contract_keys.get(&LocalContractKey::new(C::KEY)) == Some(&TypeId::of::<C>())
+        self.local_contract_keys.get(C::KEY) == Some(&TypeId::of::<C>())
     }
 
     /// Reports whether this exact Local event marker has already been registered.
     pub fn has_local_event<E: LocalEvent>(&self) -> bool {
-        self.local_event_keys.get(&LocalEventKey::new(E::KEY)) == Some(&TypeId::of::<E>())
+        self.local_event_keys.get(E::KEY) == Some(&TypeId::of::<E>())
     }
 
     /// Registers one exact Rust Local contract marker for Profile naming.
@@ -295,26 +291,30 @@ impl HostBuilder {
                 maximum: self.limits.maximum_local_contracts,
             });
         }
-        let contract = TypeId::of::<C>();
-        let key = LocalContractKey::new(C::KEY);
-        if contract == TypeId::of::<ProfileControlContract>()
-            || key.as_str() == ProfileControlContract::KEY
-            || self.local_contract_types.contains_key(&contract)
-        {
+        if C::KEY == ProfileControlContract::KEY {
             return Err(HostError::DuplicateLocalContractType {
                 type_name: type_name::<C>(),
             });
         }
         validate_identifier(
             "Local contract",
-            key.as_str(),
+            C::KEY,
             self.limits.maximum_identifier_bytes,
         )?;
-        if self.local_contract_keys.contains_key(&key) {
-            return Err(HostError::DuplicateLocalContractKey { key });
+        let marker = TypeId::of::<C>();
+        match self.local_contract_keys.entry(C::KEY) {
+            Entry::Vacant(slot) => {
+                slot.insert(marker);
+            }
+            Entry::Occupied(slot) if *slot.get() == marker => {
+                return Err(HostError::DuplicateLocalContractType {
+                    type_name: type_name::<C>(),
+                });
+            }
+            Entry::Occupied(_) => {
+                return Err(HostError::DuplicateLocalContractKey { key: C::KEY.into() });
+            }
         }
-        self.local_contract_keys.insert(key, contract);
-        self.local_contract_types.insert(contract, type_name::<C>());
         Ok(self)
     }
 
@@ -326,23 +326,21 @@ impl HostBuilder {
                 maximum: self.limits.maximum_local_events,
             });
         }
-        let event = TypeId::of::<E>();
-        if self.local_event_types.contains_key(&event) {
-            return Err(HostError::DuplicateLocalEventType {
-                type_name: type_name::<E>(),
-            });
+        validate_identifier("Local event", E::KEY, self.limits.maximum_identifier_bytes)?;
+        let marker = TypeId::of::<E>();
+        match self.local_event_keys.entry(E::KEY) {
+            Entry::Vacant(slot) => {
+                slot.insert(marker);
+            }
+            Entry::Occupied(slot) if *slot.get() == marker => {
+                return Err(HostError::DuplicateLocalEventType {
+                    type_name: type_name::<E>(),
+                });
+            }
+            Entry::Occupied(_) => {
+                return Err(HostError::DuplicateLocalEventKey { key: E::KEY.into() });
+            }
         }
-        let key = LocalEventKey::new(E::KEY);
-        validate_identifier(
-            "Local event",
-            key.as_str(),
-            self.limits.maximum_identifier_bytes,
-        )?;
-        if self.local_event_keys.contains_key(&key) {
-            return Err(HostError::DuplicateLocalEventKey { key });
-        }
-        self.local_event_keys.insert(key, event);
-        self.local_event_types.insert(event, type_name::<E>());
         Ok(self)
     }
 
@@ -418,10 +416,10 @@ impl HostBuilder {
             limits.validate_factory_identity(factory.identity())?;
         }
         for key in self.local_contract_keys.keys() {
-            validate_identifier("Local contract", key.as_str(), maximum)?;
+            validate_identifier("Local contract", key, maximum)?;
         }
         for key in self.local_event_keys.keys() {
-            validate_identifier("Local event", key.as_str(), maximum)?;
+            validate_identifier("Local event", key, maximum)?;
         }
         for fragment in &self.fragments {
             validate_identifier(

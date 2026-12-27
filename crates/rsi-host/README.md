@@ -95,9 +95,10 @@ Identity describes origin, not permission or cryptographic authority.
 destruction is unwind-contained. Neither Profile parsing nor factory execution
 may replace the frozen identity. Composition digests tag the identity variant and
 include the linked revision or native digest. Preview reports the resolved
-identity without preparing its implementation. Local contract and event names are
-configuration keys only: the builder records their exact Rust `TypeId` and
-rejects key or type duplication before any factory is prepared.
+identity without preparing its implementation. Each Local contract or event
+type declares one static key. The builder and frozen Host map these borrowed
+names to exact Rust `TypeId`s in separate lanes and reject duplicate keys or
+types before any factory is prepared.
 
 A linked Profile fragment is an immutable ordered program segment registered
 under one fragment ID. Profile inputs borrow the frozen generation through

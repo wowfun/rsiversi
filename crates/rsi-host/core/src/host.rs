@@ -4,8 +4,8 @@ use crate::{
     ProfilePatch, ProfileProgram, ProfileSnapshot, ProfileStatus, ReloadOutcome, Result,
 };
 use rsi_meta::{
-    ConfigValue, Context, FactoryIdentity, FiberState, LocalContract, LocalContractKey, LocalEvent,
-    LocalEventKey, PluginId, ResolvedFactory, Runtime, ShutdownOutcome, UpdateMode,
+    ConfigValue, Context, FactoryIdentity, FiberState, LocalContract, LocalEvent, PluginId,
+    ResolvedFactory, Runtime, ShutdownOutcome, UpdateMode,
 };
 use rsi_meta_profile::{
     ProfileBootstrap, ProfileCompiler, ProfileEnvironment, ProfileInput, ProfileResolver,
@@ -87,22 +87,22 @@ pub(crate) const PROFILE_PLUGIN_ID: &str = "rsi.meta.profile";
 pub(crate) struct FrozenCatalog {
     pub(crate) factories: BTreeMap<PluginId, ResolvedFactory>,
     pub(crate) fragments: Arc<[ProfileFragment]>,
-    pub(crate) local_contracts: BTreeMap<LocalContractKey, TypeId>,
-    pub(crate) local_events: BTreeMap<LocalEventKey, TypeId>,
+    pub(crate) local_contracts: BTreeMap<&'static str, TypeId>,
+    pub(crate) local_events: BTreeMap<&'static str, TypeId>,
     pub(crate) launch_patches: Arc<[ProfilePatch]>,
 }
 
 impl ProfileResolver for FrozenCatalog {
     fn validate_successor(&self, successor: &dyn ProfileResolver) -> rsi_meta_profile::Result<()> {
         for (key, marker) in &self.local_contracts {
-            if successor.local_contract_type(key.as_str()).ok() != Some(*marker) {
+            if successor.local_contract_type(key).ok() != Some(*marker) {
                 return Err(rsi_meta_profile::ProfileError::IncompatibleInput(format!(
                     "Local contract `{key}` changed nominal identity"
                 )));
             }
         }
         for (key, marker) in &self.local_events {
-            if successor.local_event_type(key.as_str()).ok() != Some(*marker) {
+            if successor.local_event_type(key).ok() != Some(*marker) {
                 return Err(rsi_meta_profile::ProfileError::IncompatibleInput(format!(
                     "Local event `{key}` changed nominal identity"
                 )));
@@ -120,21 +120,19 @@ impl ProfileResolver for FrozenCatalog {
     }
 
     fn local_contract_type(&self, key: &str) -> rsi_meta_profile::Result<TypeId> {
-        self.local_contracts
-            .get(&LocalContractKey::new(key))
-            .copied()
-            .ok_or_else(|| rsi_meta_profile::ProfileError::UnknownLocalContract {
+        self.local_contracts.get(key).copied().ok_or_else(|| {
+            rsi_meta_profile::ProfileError::UnknownLocalContract {
                 key: key.to_owned(),
-            })
+            }
+        })
     }
 
     fn local_event_type(&self, key: &str) -> rsi_meta_profile::Result<TypeId> {
-        self.local_events
-            .get(&LocalEventKey::new(key))
-            .copied()
-            .ok_or_else(|| rsi_meta_profile::ProfileError::UnknownLocalEvent {
+        self.local_events.get(key).copied().ok_or_else(|| {
+            rsi_meta_profile::ProfileError::UnknownLocalEvent {
                 key: key.to_owned(),
-            })
+            }
+        })
     }
 }
 
@@ -225,10 +223,10 @@ impl Host {
             );
         }
         for key in self.catalog.local_contracts.keys() {
-            hash_component(&mut digest, b"local-contract", key.as_str().as_bytes());
+            hash_component(&mut digest, b"local-contract", key.as_bytes());
         }
         for key in self.catalog.local_events.keys() {
-            hash_component(&mut digest, b"local-event", key.as_str().as_bytes());
+            hash_component(&mut digest, b"local-event", key.as_bytes());
         }
         Ok(hex::encode(digest.finalize()))
     }
@@ -239,7 +237,7 @@ impl Host {
             || self
                 .catalog
                 .local_contracts
-                .get(&LocalContractKey::new(C::KEY))
+                .get(C::KEY)
                 .is_some_and(|contract| *contract == TypeId::of::<C>())
     }
 
@@ -247,7 +245,7 @@ impl Host {
     pub fn has_local_event<E: LocalEvent>(&self) -> bool {
         self.catalog
             .local_events
-            .get(&LocalEventKey::new(E::KEY))
+            .get(E::KEY)
             .is_some_and(|event| *event == TypeId::of::<E>())
     }
 
@@ -512,10 +510,10 @@ impl Host {
     pub fn isolate_local_context(&self, mut context: Context) -> Result<Context> {
         context = context.isolate_local_fresh::<ProfileControlContract>()?.0;
         for (key, contract) in &self.catalog.local_contracts {
-            context = context.isolate_local_type_fresh(*contract, key.as_str())?.0;
+            context = context.isolate_local_type_fresh(*contract, key)?.0;
         }
         for (key, event) in &self.catalog.local_events {
-            context = context.isolate_event_type_fresh(*event, key.as_str())?.0;
+            context = context.isolate_event_type_fresh(*event, key)?.0;
         }
         Ok(context)
     }
@@ -907,7 +905,7 @@ impl RunningHost {
             || self
                 .catalog
                 .local_contracts
-                .get(&LocalContractKey::new(C::KEY))
+                .get(C::KEY)
                 .is_some_and(|contract| *contract == TypeId::of::<C>())
     }
 
@@ -915,7 +913,7 @@ impl RunningHost {
     pub fn has_local_event<E: LocalEvent>(&self) -> bool {
         self.catalog
             .local_events
-            .get(&LocalEventKey::new(E::KEY))
+            .get(E::KEY)
             .is_some_and(|event| *event == TypeId::of::<E>())
     }
 
