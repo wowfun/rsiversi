@@ -141,10 +141,9 @@ impl JobControl for Control {
             .as_ref()
             .ok()
             .and_then(|slot| slot.as_ref())
-            .map(|result| result.as_ref().map(|_| ()).map_err(Clone::clone))
-            .unwrap_or(Err(ProgramError::OutcomeUnknown));
+            .map_or(Err(&ProgramError::OutcomeUnknown), Result::as_ref);
         Ok(JobTerminal {
-            status: if result == Err(ProgramError::OutcomeUnknown) {
+            status: if matches!(result, Err(ProgramError::OutcomeUnknown)) {
                 JobStatus::OutcomeUnknown
             } else if self.request.cancelled_at_settlement.load(Ordering::Acquire) {
                 JobStatus::Cancelled

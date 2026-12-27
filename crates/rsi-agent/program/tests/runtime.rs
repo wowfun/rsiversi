@@ -785,7 +785,7 @@ async fn typescript_repl_is_local_to_one_agent_and_workspace_with_no_idle_worker
             "const huge = 'x'.repeat(1048000); ({answer:huge.length,pid:process.pid})"
         )
         .await,
-        1048000
+        1_048_000
     );
     let larger = format!("/*{}*/ ({{answer:42,pid:process.pid}})", "y".repeat(4096));
     assert_eq!(run(&fixture, &larger).await, 42);
