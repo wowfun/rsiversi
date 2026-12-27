@@ -1,7 +1,8 @@
 import { createdTask, scheduleCard } from "../features/conversation/schedule-card.ts";
 import type { ScheduleLink } from "../models/schedule.ts";
 import { appendEntry, flatEntries, type EntryList } from "../models/conversation-entries.ts";
-import type { createTrajectoryView, mountRecord } from "../features/conversation/trajectory-view.ts";
+import type { LedgerEntry } from "../features/conversation/trajectory-request.ts";
+import type { createTrajectoryView } from "../features/conversation/trajectory-view.ts";
 import { copyButton } from "../features/conversation/copy-button.ts";
 import { createUsageControls } from "../features/conversation/usage-controls.ts";
 import { workspacePathHex } from "../features/files/file-path.ts";
@@ -10,7 +11,7 @@ import { mountPresentations } from "./presentations.ts";
 import { createPanelDetails } from "../features/conversation/panel-activity.ts";
 import { changedFilesCard, showComparisonCounts, showTotals } from "../features/conversation/changed-files-card.ts";
 import { createTodoDock, previousTodos } from "../features/composer/todo-dock.ts";
-import { mountHistoryDocument, planCard, noticeLabel, renderNotice, writtenPlan, type OpenHistory } from "../features/conversation/plan-view.ts";
+import { mountHistoryDocument, planCard, renderNotice, writtenPlan, type OpenHistory } from "../features/conversation/plan-view.ts";
 import { createTabHostPool } from "../kernel/tab-host.ts";
 import { createInspectorTabs, inspectorKey, inspectorTabTitle, mountInspectorStart, renameTerminalTitle } from "./inspector-tabs.ts";
 import { createInteractionCards } from "./interaction-cards.ts";
@@ -214,18 +215,6 @@ if (typeof window === "undefined" || import.meta.url.endsWith("/plugins/workbenc
   void loadSessionSurfacesModule();
 }
 
-function matchesTrajectoryQuery(entry: ConversationEntry, query: RegExp): boolean {
-  if (query.test(entry.text) || (entry.reasoning && query.test(entry.reasoning))
-    || (entry.toolName && query.test(entry.toolName))) return true;
-  if (entry.notice) {
-    if (query.test(noticeLabel(entry))) return true;
-    if (entry.notice.kind === "context" && query.test(t("history.source." + entry.notice.source))) return true;
-  }
-  const content = entry.toolResult?.content;
-  return Array.isArray(content) && content.some(block => block?.type === "text"
-    && typeof block.text === "string" && query.test(block.text));
-}
-
 function registerPluginSettingsLink(slots: SlotRegistry, open: () => void) {
   return slots.forGeneration("rsi.plugins", "rsi.plugins").register({
     slot: "settings.navigation.action", id: "plugins", order: 15,
@@ -255,7 +244,7 @@ import { modelDisplayName, modelRouteKey, type ModelRefWire } from "../models/se
 import { readSidebarWidth, saveSidebarWidth, submitDelivery } from "../models/client-preferences.ts";
 import type { PublishedFileRef } from "../kernel/streaming-upload.ts";
 import { reasoningBlock } from "./reasoning-body.ts";
-import { renderedMarkdownPrefix, renderSafeMarkdown, streamMarkdown } from "./markdown.ts";
+import { renderSafeMarkdown, streamMarkdown } from "./markdown.ts";
 import { openFeedback } from "./message-feedback.ts";
 import { transcriptClocks } from "./message-clock.ts";
 import type { createSessionSurfacesCoordinator } from "./session-surfaces-view.ts";
@@ -1476,7 +1465,6 @@ export function mountWorkbenchApp(
   sendBtn.onclick = () => submitPrompt(false);
   alternateSend.onclick = () => submitPrompt(true);
 
-  const markdownPrefixScratch = doc.createElement("div");
   let previousTranscriptMode: "chat" | "trajectory" | undefined;
   let previousTranscriptLocale: LocaleCode | undefined;
   const emptyPlaceholderEl = doc.createElement("div");
@@ -3022,24 +3010,7 @@ export function mountWorkbenchApp(
         covered: () => !!reading,
         onVisibilityChange: syncNativeReading,
         onPrewarm: id => {
-          if (id === "trajectory") {
-            const warmNow = (mod: NonNullable<typeof trajectoryModCache>) => {
-              if (workbenchDisposed) return;
-              const snap = controller.store.getSnapshot();
-              if (!snap.activeSessionId) return;
-              trajectory ??= mod.createTrajectoryView(
-                trajectoryTools, trajectoryFilter, filterStatus, transcript, controller, revealRecord, () => {
-                  foldRevision++;
-                  renderTranscript(false, false, true);
-                },
-              );
-              if (snap.entries.length && !trajectoryQuery) {
-                durableRows.prewarmTrajectory(snap.entries);
-              }
-            };
-            if (trajectoryModCache) warmNow(trajectoryModCache);
-            else void loadTrajectoryViewModule().then(warmNow);
-          }
+          if (id === "trajectory") void loadTrajectoryViewModule();
         },
       });
       topbar.append(views.element);
@@ -3355,11 +3326,7 @@ export function mountWorkbenchApp(
 
   type TranscriptRow = MessageRow & {
     inherited?: boolean;
-    record?: ReturnType<typeof mountRecord>;
-    recordToggle?: HTMLButtonElement;
-    recordSummary?: { entry: ConversationEntry; locale: string; summary: string };
     outcome?: HTMLElement;
-    hydrated?: boolean;
     showReasoning?: boolean;
     renderedLocale?: string;
   };
@@ -3371,112 +3338,6 @@ export function mountWorkbenchApp(
   });
 
   const expandedOnEviction = new WeakSet<ConversationEntry>();
-  const addRecordToggle = (row: TranscriptRow, entry: ConversationEntry, toggle?: HTMLButtonElement) => {
-    if (entry.role === "tool") return;
-    const article = row.record?.main ?? row.el;
-    if (!toggle) {
-      if (row.recordToggle) {
-        toggle = row.recordToggle;
-        toggle.setAttribute("aria-expanded", String(expandedOnEviction.delete(entry)));
-      } else {
-        toggle = doc.createElement("button");
-        toggle.className = "rsi-record-toggle";
-        toggle.type = "button";
-        toggle.setAttribute("aria-expanded", String(expandedOnEviction.delete(entry)));
-        toggle.addEventListener("click", function () {
-          const expand = this.getAttribute("aria-expanded") !== "true";
-          this.setAttribute("aria-expanded", String(expand));
-          if (expand) {
-            row.record?.expand();
-            syncReasoning(row, true);
-            (row.inherited ? inheritedHistory?.rows : durableRows)?.observeRowResize(row.el);
-          }
-          if (expand && !row.hydrated) buildOrUpdateArticle(row, row.entry, "trajectory");
-          if (row.entry.files) durableRows.messages?.updateImages(row);
-        });
-        const badge = doc.createElement("span");
-        const glyph = doc.createElement("span");
-        glyph.className = "rsi-record-role-icon";
-        glyph.setAttribute("aria-hidden", "true");
-        const text = doc.createElement("span");
-        text.className = "rsi-record-role-label";
-        badge.append(glyph, text);
-        toggle.append(badge, doc.createElement("span"));
-        row.recordToggle = toggle;
-      }
-    }
-    const localeKey = row.renderedLocale ?? localeStore.getSnapshot();
-    let summary: string;
-    if (row.recordSummary?.entry === entry && row.recordSummary.locale === localeKey) {
-      summary = row.recordSummary.summary;
-    } else {
-      const limit = 240;
-      let prefix: string;
-      let continued: boolean;
-      if (entry.imported && entry.isError) {
-        prefix = t(`history.${entry.imported}`);
-        continued = false;
-      } else if (entry.role === "user") {
-        if (row.hydrated && row.userContent) {
-          // The mask renderer keeps the literal prefix before the first credential in a text node.
-          const first = article.querySelector(".rsi-entry-body")?.firstChild;
-          prefix = first instanceof Text ? first.substringData(0, limit) : "";
-          continued = first instanceof Text ? !!first.nextSibling || first.length > limit : !!first;
-        } else {
-          ({ prefix, continued } = userTextRenderer.prefix(entry.text, limit));
-        }
-      } else if (!entry.text) {
-        let source: string;
-        if (entry.notice?.kind === "system_prompt") {
-          source = t("trajectory.initialSystemPrompt");
-        } else if (entry.notice?.kind === "context") {
-          const cwd = entry.notice.source === "runtime_context" ? sessionCwd(controller.store.getSnapshot()) : undefined;
-          if (cwd) {
-            source = `<system-reminder> The following information describes your current session: Current working directory: "${cwd}"`;
-          } else {
-            const key = "trajectory.context." + entry.notice.source;
-            const mapped = t(key);
-            source = mapped !== key ? mapped : noticeLabel(entry);
-          }
-        } else {
-          source = entry.notice ? noticeLabel(entry) : (entry.reasoning || "");
-        }
-        prefix = source.slice(0, limit);
-        continued = source.length > limit;
-      } else if (row.hydrated && !row.needsMarkdown && row.bodyEl?.firstChild) {
-        const source = renderedMarkdownPrefix(row.bodyEl, limit + 1);
-        prefix = source.slice(0, limit);
-        continued = source.length > limit;
-      } else if (!/[`*_[\]#|\\]/.test(entry.text) && !/^\s*(?:-\s|>)/m.test(entry.text)) {
-        prefix = entry.text.slice(0, limit);
-        continued = entry.text.length > limit;
-      } else {
-        renderSafeMarkdown(markdownPrefixScratch, entry.text.slice(0, 1024));
-        const source = renderedMarkdownPrefix(markdownPrefixScratch, limit + 1);
-        markdownPrefixScratch.replaceChildren();
-        prefix = source.slice(0, limit);
-        continued = source.length > limit;
-      }
-      summary = prefix.replace(/[\uD800-\uDBFF]$/u, "").replace(/\s+/gu, " ").trim() + (continued ? "…" : "");
-      row.recordSummary = { entry, locale: localeKey, summary };
-    }
-    const roleKind = entry.notice?.kind === "context" ? "context" : entry.role;
-    const role = t("trajectory." + roleKind);
-    const badge = toggle.firstElementChild as HTMLElement;
-    const glyph = badge.firstElementChild as HTMLElement | null;
-    const labelEl = badge.lastElementChild as HTMLElement | null;
-    const glyphName = roleKind === "user" ? "role-user" : roleKind === "context" ? "role-info"
-      : roleKind === "assistant" ? "role-sparkle" : "settings";
-    if (glyph && glyph.dataset.iconName !== glyphName) {
-      glyph.dataset.iconName = glyphName;
-      glyph.replaceChildren(icon(doc, glyphName));
-    }
-    const labelText = entry.imported ? `${role} · ${t("history.imported")}` : role;
-    if (labelEl && labelEl.textContent !== labelText) labelEl.textContent = labelText;
-    if (toggle.lastElementChild!.textContent !== summary) toggle.lastElementChild!.textContent = summary;
-    article.prepend(toggle);
-  };
-
   function removeReasoning(row: TranscriptRow) {
     row.el.removeAttribute("data-reasoning");
     row.reasoning?.release();
@@ -3494,7 +3355,7 @@ export function mountWorkbenchApp(
     if (!row.reasoning) row.el.dataset.reasoning = "";
     const {details, update} = row.reasoning ??= reasoningBlock(
       row, slots, composition.handles["conversation.chat.reasoning.body"], copyText);
-    const host = row.record?.main ?? row.el;
+    const host = row.el;
     if (details.parentNode !== host) host.insertBefore(details, row.bodyEl!);
     update();
   }
@@ -3505,7 +3366,7 @@ export function mountWorkbenchApp(
     body.dataset.textInteractionSource = "true";
     row.bodyEl = body;
     row.needsMarkdown = false;
-    (row.record?.main ?? row.el).append(body);
+    row.el.append(body);
     return body;
   }
 
@@ -3544,7 +3405,7 @@ export function mountWorkbenchApp(
     const source = row.displayText ?? row.entry.text;
     const body = row.bodyEl!;
     row.needsMarkdown = false;
-    if (row.entry.streaming && row.renderedMode === "chat") {
+    if (row.entry.streaming) {
       row.stream = streamMarkdown(body, copyText, markdownFiles);
       row.stream(source, row.entry.textCursor);
     } else if (row.closing && source.includes("`")) {
@@ -3628,9 +3489,11 @@ export function mountWorkbenchApp(
       previousActions?.remove();
       streamedBody = row.bodyEl;
     }
-    const article = row.record?.main ?? row.el;
-    row.el.className = `rsi-entry rsi-entry-${entry.role}`;
-    row.el.dataset.entryId = entry.id;
+    const article = row.el;
+    if (viewMode === "chat") {
+      row.el.className = "rsi-entry rsi-entry-" + entry.role;
+      row.el.dataset.entryId = entry.id;
+    }
     if (!streaming && entry.text.length >= 16_384) {
       row.el.dataset.heavyEntry = "true";
     } else if (row.el.dataset.heavyEntry) {
@@ -3643,7 +3506,6 @@ export function mountWorkbenchApp(
     }
 
     if (streaming) {
-      row.hydrated = true;
       article.replaceChildren();
       createMessageBody(row);
       row.needsMarkdown = true;
@@ -3651,30 +3513,12 @@ export function mountWorkbenchApp(
       return;
     }
     row.stream = undefined;
-    const record = article.firstElementChild;
-    const toggle = record instanceof HTMLButtonElement && record.className === "rsi-record-toggle" ? record : undefined;
-    if (viewMode === "trajectory" && entry.role !== "tool" && !entry.streaming &&
-        !(toggle ? toggle.getAttribute("aria-expanded") === "true" : expandedOnEviction.has(entry))) {
-      const toggleFocused = toggle !== undefined && toggle === doc.activeElement;
-      addRecordToggle(row, entry, toggle);
-      const recordToggle = row.recordToggle ?? toggle;
-      row.hydrated = false;
-      removeReasoning(row);
-      row.bodyEl = undefined;
-      if (recordToggle) article.replaceChildren(recordToggle);
-      else article.replaceChildren();
-      if (toggleFocused && recordToggle?.isConnected) recordToggle.focus({ preventScroll: true });
-      return;
-    }
-
-    row.hydrated = true;
     const toolWasOpen = row.tool?.element.open ?? false;
     const toolSummaryFocused = !!row.tool && row.tool.element.firstElementChild === doc.activeElement;
     row.tool?.setMounted(false);
     const focusedAction = article.contains(doc.activeElement)
       ? (doc.activeElement as HTMLElement).dataset.messageAction : undefined;
-    const toggleFocused = toggle !== undefined && toggle === doc.activeElement;
-    if (!streamedBody) article.replaceChildren();
+    if (!streamedBody && viewMode === "chat") article.replaceChildren();
 
     if (entry.imported === "question" && viewMode === "chat") {
       const label = doc.createElement("small");
@@ -3702,7 +3546,8 @@ export function mountWorkbenchApp(
             sideChat.open(parentId, matched ?? sessionId, matched?.taskName || label, panelDetails?.subagents?.byParent);
           }
         : undefined;
-      const readIntent = !row.inherited && entry.intentSeq !== undefined
+      // The ledger's dedicated source inspector owns program reads.
+      const readIntent = !row.inherited && entry.intentSeq !== undefined && !(viewMode === "trajectory" && entry.toolName === "run_code")
         ? async (signal: AbortSignal) => {
             const fact = await controller.recordedFact(entry.intentSeq!, signal);
             if (fact.type !== "tool_intent" || fact.effect_id !== entry.effectId ||
@@ -3710,7 +3555,7 @@ export function mountWorkbenchApp(
             return fact.arguments as Record<string,unknown>;
           }
         : undefined;
-      const inspectTool = !row.inherited && entry.factSeq !== undefined
+      const inspectTool = viewMode === "chat" && !row.inherited && entry.factSeq !== undefined
         ? () => {
             controller.store.setState(s => ({ ...s, viewMode: "trajectory" }));
             revealRecord({ entry, inherited: !!row.inherited }, true);
@@ -3757,7 +3602,7 @@ export function mountWorkbenchApp(
           if (hadFocus) resolvedTool.element.querySelector("summary")?.focus({ preventScroll: true });
         });
       }
-      row.tool.element.open = toolWasOpen || expandedOnEviction.delete(entry);
+      row.tool.element.open = toolWasOpen || (viewMode === "chat" && expandedOnEviction.delete(entry));
       const task = !row.inherited && entry.toolName==="schedule_create" && createdTask(entry);
       if (task) {
         const session=controller.store.getSnapshot().activeSessionId;
@@ -3769,6 +3614,7 @@ export function mountWorkbenchApp(
       body.textContent = t(`history.${entry.imported}`);
     } else if (!streamedBody) {
       if (entry.role === "assistant" && viewMode === "chat") row.needsMarkdown = true;
+      else if (entry.role === "assistant" && entry.streaming) renderAssistant(row);
       else renderSafeMarkdown(body, displayText ?? entry.text, copyText);
     }
 
@@ -3820,7 +3666,7 @@ export function mountWorkbenchApp(
       article.appendChild(actions);
     }
     if (row.actions && !entry.streaming) {
-      if (codingTools) {
+      if (codingTools && viewMode === "chat") {
         const inspect = messageAction("list",t("trajectory.jump"),() => {
           controller.store.setState(s => ({...s,viewMode:"trajectory"}));
           revealRecord({entry, inherited:!!row.inherited},true);
@@ -3830,8 +3676,6 @@ export function mountWorkbenchApp(
       }
       if (entry.role === "assistant") clocks.append(row.actions, entry.timestampMs);
     }
-    if (viewMode === "trajectory") addRecordToggle(row, entry, toggle);
-    if (toggleFocused && toggle?.isConnected) toggle.focus({ preventScroll: true });
     if (focusedAction) {
       article.querySelector<HTMLElement>(`[data-message-action="${CSS.escape(focusedAction)}"]`)?.focus({ preventScroll: true });
     }
@@ -3847,7 +3691,27 @@ export function mountWorkbenchApp(
     };
   };
 
-  type TranscriptItem = FoldedChatItem | ConversationEntry;
+  function presentLedgerEntry(el:HTMLElement, entry:ConversationEntry, inherited:boolean) {
+    const row:TranscriptRow = {el,entry,inherited};
+    buildOrUpdateArticle(row,entry,"trajectory",false,true);
+    row.tool?.setMounted(true);
+    return {
+      get tool() { return row.tool?.element; },
+      show() { if (!inherited && entry.files) durableRows.messages?.updateImages(row); },
+      updateStream() {
+        row.stream?.(entry.text,entry.textCursor);
+        syncReasoning(row,true);
+      },
+      dispose() {
+        if (entry.role === "user") userTextRenderer.conceal(el);
+        releaseMessage(row);
+        removeReasoning(row);
+        row.tool = undefined;
+      },
+    };
+  }
+
+  type TranscriptItem = FoldedChatItem | LedgerEntry;
   const makeTranscriptRows = (history: "current" | "inherited") => {
     const ownHistory = history === "current";
     const root = doc.createElement("div");
@@ -3864,7 +3728,6 @@ export function mountWorkbenchApp(
       userTextRenderer.conceal(root);
       messages?.clearTurns();
       for (const row of reconciledEntries.values()) {
-        row.record?.remove();
         releaseMessage(row);
       }
       reconciledEntries.clear();
@@ -3877,7 +3740,7 @@ export function mountWorkbenchApp(
     let historyItems: readonly TranscriptItem[] = [];
     let activeLocale = localeStore.getSnapshot();
     let activeQuery: RegExp | undefined;
-    let filtering = false;
+    let modelRequests:WorkbenchModelState["modelRequests"] | undefined;
     let lastRunning = false;
     const changePreview = ownHistory ? createPanelDetails(doc,"changes") : undefined;
     const tails = new WeakMap<HTMLElement, {plan?: HTMLElement; edits?: HTMLElement; tail: TurnTail; session: string | null; locale: LocaleCode; schedules?:HTMLElement; deliveries?: PresentedFilesView}>();
@@ -4020,16 +3883,9 @@ export function mountWorkbenchApp(
     let lastAssembledCoding: boolean | undefined;
     let lastAssembledCards: boolean | undefined;
 
-    const projectItems = (
-      entries: EntryList,
-      mode: "chat" | "trajectory",
-    ): readonly TranscriptItem[] => {
+    const projectItems = (entries:EntryList): readonly FoldedChatItem[] => {
       const policy = currentFoldingPolicy();
-      root.classList.toggle("rsi-compact-work", mode === "chat" && policy.viewMode === "compact");
-      if (mode === "trajectory") {
-        if (!trajectory) return [];
-        return trajectory.project(flatEntries(entries), !ownHistory, lastRunning, activeQuery);
-      }
+      root.classList.toggle("rsi-compact-work",policy.viewMode === "compact");
       const previousTurns = lastTurns;
       const includeCards = ownHistory && cardsEnabled;
       if (
@@ -4100,32 +3956,32 @@ export function mountWorkbenchApp(
       getFocusTarget: el =>
         el.querySelector<HTMLElement>(".rsi-record-toggle, .rsi-turn-fold-toggle, .rsi-tool-result > summary") ?? el,
       onUnmountItem: (_key, el) => {
+        if (el.dataset.recordRole) {
+          trajectory?.unmount(el);
+          return;
+        }
         statistics.release(el, transcript);
         messages?.releaseTurn(el);
         if (el.dataset.actionCard) actionCards.unmount(el);
         if (el.dataset.entryId) {
           const row = reconciledEntries.get(el.dataset.entryId);
           if (row) {
-            if (row.entry.role === "user") row.restoreMasks = userTextRenderer.conceal(el, filtering);
+            if (row.entry.role === "user") row.restoreMasks = userTextRenderer.conceal(el, controller.store.getSnapshot().viewMode === "trajectory");
             releaseMessage(row);
           }
         }
         if (reconciledEntries.size <= MAX_RETAINED_ROWS) return;
         for (const [k, r] of reconciledEntries) {
           if (!r.el.parentNode) {
-            const contentHost = r.record?.main ?? r.el;
-            if (r.tool?.element.open || contentHost.firstElementChild?.getAttribute("aria-expanded") === "true") {
-              expandedOnEviction.add(r.entry);
-            }
-            r.record?.remove();
+            if (r.tool?.element.open) expandedOnEviction.add(r.entry);
             reconciledEntries.delete(k);
             if (reconciledEntries.size <= MAX_RETAINED_ROWS) break;
           }
         }
       },
-      renderItem: (source, existingEl, mode) => {
-        const projected = "kind" in source;
-        if (projected) {
+      renderItem: (source, existingEl) => {
+        if (!("kind" in source)) return trajectory!.render(source,!ownHistory,existingEl);
+        if (source.kind !== "entry") {
           if (source.kind === "action-card") return actionCards.render(source.card, existingEl);
           if (source.kind === "turn-trigger") return renderTurnTrigger(doc, source.entry, existingEl);
           if (source.kind === "turn-tail") {
@@ -4144,14 +4000,13 @@ export function mountWorkbenchApp(
             return renderTurnFoldEl(source, existingEl);
           }
         }
-        const entry = projected ? source.entry : source;
-        const item = projected ? source : undefined;
+        const item = source;
+        const entry = item.entry;
         const turnNumber = item?.turnNumber ?? 0;
         const showReasoning = item?.showReasoning ?? true;
-        const displayText = item?.programSource && ownHistory && entry.intentSeq && !entry.toolPhase
-          ? t("tool.sourceResult") : item?.displayText;
+        const displayText = item?.displayText;
         let existing = reconciledEntries.get(entry.id);
-        if (!existing && mode === "chat" && entry.role === "assistant" && !entry.streaming && entry.turnId) {
+        if (!existing && entry.role === "assistant" && !entry.streaming && entry.turnId) {
           for (const [k, candidate] of reconciledEntries) {
             if (candidate.entry.role === "assistant" && candidate.entry.streaming && candidate.entry.turnId === entry.turnId && !candidate.el.parentNode) {
               reconciledEntries.delete(k);
@@ -4163,51 +4018,20 @@ export function mountWorkbenchApp(
         }
         const row: TranscriptRow = existing ?? {el:doc.createElement("article"), entry, inherited:!ownHistory};
         const el = row.el;
-        const info = mode === "trajectory" ? trajectory!.row(entry,!ownHistory) : undefined;
-        if (row.record) {
-          if (row.entry !== entry || row.renderedLocale !== activeLocale) {
-            row.record.detach();
-            row.record = undefined;
-          } else if (mode !== "trajectory") {
-            row.record.detach();
-          }
-        }
         if (existing) {
           if (!existingEl) {
             reconciledEntries.delete(entry.id);
             reconciledEntries.set(entry.id, existing);
           }
           const rowLocaleChanged = existing.renderedLocale !== activeLocale;
-          const rowModeChanged = existing.renderedMode !== mode;
-          const needsHydrate = mode === "chat" && !existing.hydrated;
-          if (
-            existing.entry !== entry ||
-            existing.displayText !== displayText ||
-            rowLocaleChanged ||
-            needsHydrate ||
-            (rowModeChanged && (entry.reasoning || entry.streaming))
-          ) {
-            buildOrUpdateArticle(
-              existing,
-              entry,
-              mode,
-              rowLocaleChanged,
-              showReasoning,
-              displayText,
-            );
+          if (existing.entry !== entry || existing.displayText !== displayText || rowLocaleChanged) {
+            buildOrUpdateArticle(existing,entry,"chat",rowLocaleChanged,showReasoning,displayText);
           } else if (entry.reasoning && existing.showReasoning !== showReasoning) {
-            syncReasoning(existing, showReasoning);
-          } else if (
-            rowModeChanged &&
-            mode === "trajectory" &&
-            !(row.record?.main ?? el).firstElementChild?.classList.contains("rsi-record-toggle")
-          ) {
-            addRecordToggle(existing, entry);
+            syncReasoning(existing,showReasoning);
           }
-          existing.renderedMode = mode;
         } else {
-          buildOrUpdateArticle(row, entry, mode, false, showReasoning, displayText);
-          reconciledEntries.set(entry.id, row);
+          buildOrUpdateArticle(row,entry,"chat",false,showReasoning,displayText);
+          reconciledEntries.set(entry.id,row);
         }
         const outcome = item?.outcome && entry.turnId && ownHistory
           ? turnOutcome(controller.turnResult(entry.turnId)) : undefined;
@@ -4231,14 +4055,14 @@ export function mountWorkbenchApp(
           if (turnNumber) el.dataset.turnNumber = String(turnNumber);
           else delete el.dataset.turnNumber;
         }
-        if (mode === "chat" && (entry.role === "user" || entry.role === "assistant")) {
+        if (entry.role === "user" || entry.role === "assistant") {
           const latest = entry.role === "user" ? lastUser : lastAnswer;
           const hover = turnNumber > 0 && (!ownHistory || entry !== latest);
           if (hover && !el.dataset.actionsReveal) el.dataset.actionsReveal = "hover";
           else if (!hover && el.dataset.actionsReveal) delete el.dataset.actionsReveal;
         }
-        if (mode === "chat" && entry.role === "assistant") {
-          const isIntermediate = projected && !item?.tail && lastTurns[turnNumber - 1]?.finalAssistantEntry !== entry;
+        if (entry.role === "assistant") {
+          const isIntermediate = !item.tail && lastTurns[turnNumber - 1]?.finalAssistantEntry !== entry;
           if (isIntermediate) el.dataset.intermediateReply = "";
           else delete el.dataset.intermediateReply;
           const closing = ownHistory ? item?.closing : undefined;
@@ -4253,16 +4077,9 @@ export function mountWorkbenchApp(
           row.restoreMasks();
           row.restoreMasks = undefined;
         }
-        if (row.hydrated && (mode === "chat" || (row.record?.main ?? el).firstElementChild?.getAttribute("aria-expanded") === "true")) {
-          if (messages) messages.render(row);
-          else if (row.needsMarkdown && row.bodyEl) renderAssistant(row);
-          else if (entry.role === "user" && !row.userContent && row.bodyEl) renderUser(row, false);
-        }
-        if (mode === "trajectory" && trajectoryModCache && trajectory) {
-          if (row.record) row.record.attach(info);
-          else row.record = trajectoryModCache.mountRecord(el,entry,info,controller,!ownHistory);
-          if (row.tool) trajectory.applyCalls(entry,row.tool.element);
-        }
+        if (messages) messages.render(row);
+        else if (row.needsMarkdown && row.bodyEl) renderAssistant(row);
+        else if (entry.role === "user" && !row.userContent && row.bodyEl) renderUser(row, false);
         if (entry.role === "tool") {
           el.classList.toggle("rsi-subcall", !!item?.nested);
           if (item?.nested) el.style.setProperty("--depth", String(item.nested));
@@ -4281,7 +4098,6 @@ export function mountWorkbenchApp(
         query?: RegExp,
         layoutOpts?: VirtualListUpdateOptions & { resetMeasurements?: boolean },
       ) {
-        const filterChanged = activeQuery !== query;
         const state = controller.store.getSnapshot();
         const running = ownHistory && state.activeSessionRunning
           && entries.at(-1)?.turnId !== state.lastTerminalTurn;
@@ -4297,7 +4113,7 @@ export function mountWorkbenchApp(
         const pending = mode === "chat" && live?.some(entry => entry.intentSeq !== undefined);
         const historyChanged = previous !== entries || modeChanged || localeChanged || foldChanged
           || (live !== liveSource && (pending || liveSource?.some(entry => entry.intentSeq !== undefined)))
-          || filterChanged || layoutOpts?.resetMeasurements;
+          || activeQuery !== query || layoutOpts?.resetMeasurements;
         if (modeChanged || localeChanged || !previous) {
           if (mode === "trajectory") {
             root.setAttribute("role","table");
@@ -4307,22 +4123,39 @@ export function mountWorkbenchApp(
             root.removeAttribute("aria-label");
           }
         }
+        if (mode === "trajectory") {
+          if (!historyChanged && modelRequests === state.modelRequests &&
+              (liveSource === live || (live && !query && trajectory!.updateLive(live)))) {
+            liveSource = live;
+            if (layoutOpts?.anchor) virtualList.restoreMountedAnchor(layoutOpts.anchor);
+            return historyItems.length;
+          }
+          previousFoldRev = foldRevision;
+          activeQuery = query;
+          modelRequests = state.modelRequests;
+          liveSource = live;
+          previous = entries;
+          root.classList.remove("rsi-compact-work");
+          historyItems = trajectory!.project(flatEntries(entries),!ownHistory,running,query,live);
+          if (ownHistory) trajectory!.sync(!!inheritedHistory);
+          virtualList.update(historyItems,mode,layoutOpts);
+          return historyItems.length;
+        }
         if (historyChanged) {
           previousFoldRev = foldRevision;
           activeQuery = query;
           let projected = entries;
           if (pending) for (const entry of live!) if (entry.intentSeq !== undefined) projected = appendEntry(projected, entry);
-          historyItems = projectItems(projected, mode);
+          historyItems = projectItems(projected);
           previous = entries;
         } else if (live === liveSource) {
           // Loading inherited history can move the unchanged local rows.
           if (layoutOpts?.anchor) virtualList.restoreMountedAnchor(layoutOpts.anchor);
           return historyItems.length + replies.length;
         }
-        if (live && (live !== liveSource || modeChanged || filterChanged)) {
+        if (live && (live !== liveSource || modeChanged)) {
           liveSource = live;
-          const shown = pending ? live.filter(entry => entry.intentSeq === undefined)
-            : query ? live.filter(entry => matchesTrajectoryQuery(entry, query)) : live;
+          const shown = pending ? live.filter(entry => entry.intentSeq === undefined) : live;
           if (!historyChanged && shown.length === replies.length && shown.every((entry, i) => entry.id === replies[i]!.key)) {
             // Update the list's live tail, including offscreen records for their next mount.
             for (let i = 0; i < replies.length; i++) {
@@ -4343,11 +4176,8 @@ export function mountWorkbenchApp(
             kind:"entry", key:entry.id, entry, turnNumber:0, showReasoning:true,
           }));
         }
-        if (ownHistory && mode === "trajectory") trajectory?.sync(!!inheritedHistory);
         const items = replies.length ? historyItems.concat(replies) : historyItems;
-        filtering = filterChanged && !!query;
         virtualList.update(items, mode, layoutOpts);
-        filtering = false;
         return items.length;
       },
       releaseSession() {
@@ -4356,41 +4186,12 @@ export function mountWorkbenchApp(
         virtualList.update([], "chat");
         virtualList.clearMeasurements();
         clearRows();
-        previous = liveSource = lastAssembledEntries = undefined;
+        previous = liveSource = lastAssembledEntries = modelRequests = undefined;
         lastAssembledCoding = lastAssembledCards = undefined;
         historyItems = replies = [];
         lastTurns = [];
       },
       getTurns: () => lastTurns,
-      observeRowResize: (el: HTMLElement) => virtualList.observeElement(el),
-      prewarmTrajectory(entries: EntryList) {
-        if (!trajectoryModCache || !trajectory || !entries.length) return;
-        const state = controller.store.getSnapshot();
-        if (state.viewMode !== "chat" || trajectoryQuery) return;
-        const running = ownHistory && state.activeSessionRunning
-          && entries.at(-1)?.turnId !== state.lastTerminalTurn;
-        const projected = trajectory.project(flatEntries(entries), !ownHistory, running);
-        if (ownHistory) trajectory.sync(Boolean(inheritedHistory));
-        const start = Math.max(0, projected.length - 28);
-        for (let i = start; i < projected.length; i++) {
-          const entry = projected[i]!;
-          const info = trajectory.row(entry, !ownHistory);
-          let row = reconciledEntries.get(entry.id);
-          if (!row) {
-            row = { el: doc.createElement("article"), entry, inherited: !ownHistory };
-            buildOrUpdateArticle(row, entry, "trajectory", false, true);
-            row.record = trajectoryModCache.mountRecord(row.el, entry, info, controller, !ownHistory);
-            reconciledEntries.set(entry.id, row);
-          } else if (!row.el.parentNode) {
-            if (!row.recordToggle && entry.role !== "tool") addRecordToggle(row, entry);
-            row.renderedMode = "trajectory";
-            if (row.record) row.record.attach(info);
-            else row.record = trajectoryModCache.mountRecord(row.el, entry, info, controller, !ownHistory);
-          } else if (!row.recordToggle && entry.role !== "tool") {
-            addRecordToggle(row, entry);
-          }
-        }
-      },
       scrollToKey: virtualList.scrollToKey,
       itemAtViewportOffset: virtualList.itemAtViewportOffset,
       captureAnchor: () => virtualList.captureAnchor(),
@@ -4405,13 +4206,13 @@ export function mountWorkbenchApp(
   };
   const durableRows = makeTranscriptRows("current");
 
-  let pendingReveal: {entry:ConversationEntry; inherited:boolean; focus:boolean} | undefined;
+  let pendingReveal: {entry:LedgerEntry; inherited:boolean; focus:boolean} | undefined;
   let pendingTrajectoryAnchor: {
     anchorToEnd: boolean;
     inheritedAnchor: ReturnType<typeof durableRows.captureAnchor>;
     anchor: ReturnType<typeof durableRows.captureAnchor>;
   } | undefined;
-  function revealRecord({entry,inherited}:{entry:ConversationEntry; inherited:boolean}, focus:boolean) {
+  function revealRecord({entry,inherited}:{entry:LedgerEntry; inherited:boolean}, focus:boolean) {
     if (!trajectoryModCache) {
       pendingReveal = {entry, inherited, focus};
       void loadTrajectoryViewModule();
@@ -4613,7 +4414,7 @@ export function mountWorkbenchApp(
         trajectoryTools,trajectoryFilter,filterStatus,transcript,controller,revealRecord,() => {
           foldRevision++;
           renderTranscript(false,false,true);
-        },
+        }, presentLedgerEntry, userTextRenderer.prefix,
       );
       if (modeChanged) trajectory.setActive(true);
     } else if (trajectory && modeChanged) {
@@ -4689,26 +4490,6 @@ export function mountWorkbenchApp(
       renderedThrough = state.completedThrough;
       scheduleReading();
     }
-    if (chat && codingTools && state.entries.length >= 32) {
-      queueMicrotask(() => {
-        if (workbenchDisposed) return;
-        const warm = (mod: NonNullable<typeof trajectoryModCache>) => {
-          if (workbenchDisposed) return;
-          const snap = controller.store.getSnapshot();
-          if (!snap.activeSessionId || snap.viewMode !== "chat" || trajectoryQuery) return;
-          trajectory ??= mod.createTrajectoryView(
-            trajectoryTools, trajectoryFilter, filterStatus, transcript, controller, revealRecord, () => {
-              foldRevision++;
-              renderTranscript(false, false, true);
-            },
-          );
-          if (snap.entries.length) durableRows.prewarmTrajectory(snap.entries);
-        };
-        if (trajectoryModCache) warm(trajectoryModCache);
-        else void loadTrajectoryViewModule().then(warm);
-      });
-    }
-    if (state.viewMode !== "trajectory") trajectory?.sync(!!inheritedHistory);
     const matches = inherited + durable;
     if (matches > 0) pendingSessionOpenAnchor = false;
     const status = trajectoryQuery && !matches ? t("trajectory.noMatches") : "";
@@ -6154,6 +5935,7 @@ export function mountWorkbenchApp(
       (!next.entries.length && Boolean(next.queue.items.length) !== Boolean(prevModel.queue.items.length)) ||
       next.activeSummary?.draftKind !== prevModel.activeSummary?.draftKind ||
       next.entries !== prevModel.entries || next.inheritedEntries !== prevModel.inheritedEntries ||
+      (next.viewMode === "trajectory" && next.modelRequests !== prevModel.modelRequests) ||
       next.liveEntries !== prevModel.liveEntries ||
       next.activeSessionRunning !== prevModel.activeSessionRunning || next.lastTerminalTurn !== prevModel.lastTerminalTurn ||
       next.workspaces !== prevModel.workspaces ||
@@ -6164,11 +5946,6 @@ export function mountWorkbenchApp(
         (next.entries !== prevModel.entries || next.inheritedEntries !== prevModel.inheritedEntries) &&
         next.earlierHistoryBefore !== prevModel.earlierHistoryBefore;
       renderTranscript(prepended, historyControlsChanged);
-      if (!trajectoryModPromise && codingTools && next.historyLoaded && next.entries.length >= 64) {
-        setTimeout(() => {
-          if (!workbenchDisposed) void loadTrajectoryViewModule();
-        }, 120);
-      }
       if (!sessionChanged && !prepended && prevModel.historyLoaded && next.entries.length > prevModel.entries.length &&
           !dock.store.getSnapshot().isCompactViewport) {
         for (let i = next.entries.length - 1; i >= prevModel.entries.length; i--) {

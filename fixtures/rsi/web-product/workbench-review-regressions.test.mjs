@@ -1798,6 +1798,7 @@ Object.assign(window.__E2E__, {
     await checkTranscriptAnchor(page);
     await checkTrajectoryWindow(page);
     await checkTrajectoryInspection(context, serverOrigin, locale);
+    await checkTrajectoryRequests(context, serverOrigin, locale);
     await checkCodeFenceHighlights(page);
     await checkMarkdownControls(page, locale);
     await checkCodeBlockLayout(page);
@@ -14957,8 +14958,8 @@ https://operator:${password}@example.invalid  `;
   assert.equal(await controls.first().getAttribute('aria-pressed'), 'true');
   const firstToggle = await controls.first().elementHandle();
   await choices.getByRole('tab').last().click();
-  assert(await firstToggle.evaluate(el => el.isConnected && el.getAttribute('aria-pressed') === 'true'),
-    'switching to Trajectory must retain a shared user message and its disclosure');
+  assert(await firstToggle.evaluate(el => !el.isConnected && el.getAttribute('aria-pressed') === 'false'),
+    'leaving Chat must conceal secrets in its detached rows');
   const record = article.getByRole('button', {name: new RegExp(prefix)});
   assert.equal(await record.getAttribute('aria-expanded'), 'false');
   assert.equal(await record.innerText(), (locale === 'en' ? 'USER' : '用户') + '\n' + prefix + '…');
@@ -15000,7 +15001,8 @@ https://operator:${password}@example.invalid  `;
   assert(await page.locator('[data-entry-id="older-filter"]').isVisible());
   assert(await article.isHidden());
   await filter.fill('');
-  assert(await firstToggle.evaluate(el => el.isConnected && el.getAttribute('aria-pressed') === 'true'));
+  assert(await firstToggle.evaluate(el => !el.isConnected && el.getAttribute('aria-pressed') === 'false'));
+  assert.equal(await record.getAttribute('aria-expanded'), 'false');
   await filter.fill('another needle');
   await choices.getByRole('tab').first().click();
   assert(await filter.isHidden());
@@ -17741,6 +17743,116 @@ async function checkRecordedEdits(context, origin, locale) {
   } finally { await page.close(); }
 }
 
+async function checkTrajectoryRequests(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:1100,height:880});
+    await page.goto(origin + "/workbench");
+    await page.evaluate(() => {
+      const { controller } = window.__E2E__;
+      const calls = window.evidenceReads = [];
+      controller.requestEvidence = async (seq,name,signal,offset=0,summary=false) => {
+        calls.push([seq,name,offset,summary]);
+        if (summary) return {
+          availability:"tool_summary", comparison:{kind:"compared",added:["shell"],removed:[],changed:["write"]},
+        };
+        if (name === "configuration") {
+          return new Promise((_,reject) => signal.addEventListener("abort",()=>{
+            window.cancelledRead = true;
+            reject(signal.reason);
+          }));
+        }
+        const text = name === "system"
+          ? JSON.stringify([{role:"system", content:[{text:"shared\n"+(seq === 8 ? "限制" : "initial")+"\nend"}]}])
+          : JSON.stringify([{name:"shell"}]);
+        const part = new TextEncoder().encode(text);
+        const split = name === "system" ? part.length-7 : part.length;
+        const end = offset ? part.length : split;
+        return {
+          availability:"available", text:new TextDecoder().decode(part.subarray(offset,end)), start:offset,
+          total_bytes:part.length, next_offset:end === part.length ? undefined : end, sha256:String(seq),
+        };
+      };
+      const attempt = {turn_id:"turn",model:"native",deployment_id:"test",timestamp_ms:100};
+      controller.store.setState(s=>({...s,viewMode:"trajectory",entries:[
+        {id:"user",role:"user",factSeq:1,turnId:"turn",text:"first"},
+        {id:"final",role:"assistant",factSeq:10,turnId:"turn",text:"done"},
+      ],modelRequests:[
+        {...attempt,seq:3,intent_seq:3,effect_id:"earlier"},
+        {...attempt,seq:8,intent_seq:8,effect_id:"latest",first_output_ms:0,elapsed_ms:500,
+          tokens:{input_tokens:23,output_tokens:10,cache_read_tokens:0}},
+      ]}));
+    });
+    const first = page.locator('[data-entry-id="request:3"]');
+    const last = page.locator('[data-entry-id="request:8"]');
+    const toggle = row=>row.locator('.rsi-record-toggle');
+    await toggle(first).click();
+    assert.doesNotMatch(await first.locator(".rsi-request-metrics").innerText(),/tokens\/s|ms/);
+    await toggle(last).click();
+    assert.equal(await first.locator(".rsi-record-detail").count(),0);
+    assert.match(await last.locator(".rsi-request-metrics").innerText(),/20\.0/);
+    assert.deepEqual(await page.evaluate(()=>window.evidenceReads),[]);
+    const select = name=>last.locator('[data-section='+name+']');
+    await select("systemDiff").locator('summary').click();
+    await select("systemDiff").locator('del').waitFor();
+    assert.equal(await select("systemDiff").locator('del').innerText(),"initial");
+    assert.equal(await select("systemDiff").locator('ins').innerText(),"限制");
+    assert.deepEqual(await page.evaluate(()=>window.evidenceReads.map(([seq,name,offset])=>[seq,name,offset>0])),
+      [[8,"system",false],[3,"system",false],[3,"system",true],[8,"system",true]]);
+    await select("toolDiff").locator('summary').click();
+    await select("toolDiff").getByText(/shell/).waitFor();
+    assert.match(await select("toolDiff").innerText(), /write/);
+    assert.deepEqual(await page.evaluate(()=>window.evidenceReads.at(-1)),[8,"tools",0,true]);
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"trajectory-diffs-"+locale+".png")});
+    const detail = last.locator(".rsi-record-detail");
+    const resize = last.getByRole("separator");
+    const before = (await detail.boundingBox()).height;
+    await resize.press("ArrowUp");
+    assert.equal((await detail.boundingBox()).height,before-24);
+    await resize.press("ArrowDown");
+    assert.equal((await detail.boundingBox()).height,before);
+    const timeline = page.locator(".rsi-timeline canvas");
+    const reset = page.locator(".rsi-timeline button");
+    await timeline.press("=");
+    await reset.waitFor();
+    await timeline.press("0");
+    await reset.waitFor({state:"hidden"});
+    const {x,y,width} = await timeline.boundingBox();
+    await page.mouse.move(x+width/4,y+12);
+    await page.mouse.down();
+    await page.mouse.move(x+width/2,y+12,{steps:3});
+    await page.mouse.up();
+    await reset.click();
+    await reset.waitFor({state:"hidden"});
+    assert(await timeline.evaluate(c=>document.activeElement === c));
+    await select("configuration").locator('summary').click();
+    await page.waitForFunction(()=>window.evidenceReads.at(-1)?.[1] === "configuration");
+    await page.locator('.rsi-trajectory-toolbar input').fill("done");
+    await page.waitForFunction(()=>window.cancelledRead);
+    assert.equal(await last.count(),0);
+    await page.locator('.rsi-trajectory-toolbar input').fill("");
+    await page.evaluate(()=>{
+      const {controller} = window.__E2E__;
+      const live = {role:"assistant",turnId:"turn",id:"typing",streaming:true,text:"first word"};
+      controller.store.setState(s=>({...s,activeSessionRunning:true, liveEntries:[live]}));
+    });
+    const typing = page.locator('[data-entry-id=typing]');
+    await toggle(typing).click();
+    const handle = await toggle(typing).elementHandle();
+    await page.evaluate(()=>{
+      const {controller} = window.__E2E__;
+      window.turnLookups = 0;
+      controller.turnResult = () => { window.turnLookups++; };
+      for (let i=1; i<=30; i++) controller.store.setState(s=>({...s,
+        liveEntries:[{...s.liveEntries[0],text:"first word " + i}],
+      }));
+    });
+    assert.equal(await page.evaluate(()=>window.turnLookups),0,"no re-reading settled turns on each delta");
+    assert(await handle.evaluate(el=>el.isConnected && document.activeElement===el));
+    assert.equal(await typing.locator(".rsi-entry-body").innerText(),"first word 30");
+  } finally { await page.close(); }
+}
+
 async function checkTrajectoryInspection(context, origin, locale) {
   const page = await context.newPage();
   try {
@@ -17778,17 +17890,17 @@ async function checkTrajectoryInspection(context, origin, locale) {
     await action("duration").click();
     assert.match(await call.locator(".rsi-record-time").innerText(), /127/);
     await action("subcalls").click();
-    assert.equal(await table.locator('[data-entry-id=nested]').count(),0);
+    assert.equal(await table.locator('[data-entry-id=nested]').count(),0,"hidden subcall");
     await action("subcalls").click();
     await action("calls").click();
     await call.locator(".rsi-tool-result[open]").waitFor();
     await action("calls").click();
     await action("turns").click();
-    assert.equal(await call.count(),0);
+    assert.equal(await call.count(),0,"hidden grouped call");
     const search = page.locator('.rsi-trajectory-toolbar input');
     await search.fill("run_code");
     await call.waitFor();
-    assert.equal(await readCount(),0);
+    assert.equal(await readCount(),0,"no evidence prefetch");
     await inspect.click();
     const source = call.locator(".rsi-record-program pre");
     await source.waitFor();

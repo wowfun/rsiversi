@@ -1,16 +1,22 @@
 import { noticeLabel } from "./plan-view.ts";
 import { t } from "../../kernel/i18n.ts";
-import type { ConversationEntry, WorkbenchController } from "../../models/session-store.ts";
+import type { ConversationEntry, ModelRequest, WorkbenchController } from "../../models/session-store.ts";
 import { icon } from "../../primitives/icon.ts";
 import { jsonTree } from "../../primitives/json-tree.ts";
 import { recordedCode } from "../../primitives/syntax-highlight.ts";
 
-type Entry = ConversationEntry;
+import { mergeRequests, renderRequest, type LedgerEntry as Entry } from "./trajectory-request.ts";
+import { renderedMarkdownPrefix, renderSafeMarkdown } from "../../plugins/markdown.ts";
+
+type RecordBody = {show():void;dispose():void; updateStream():void; tool?:HTMLDetailsElement};
+type Present = (host:HTMLElement, entry:ConversationEntry, inherited:boolean)=>RecordBody;
+type Summarize = (text:string, limit:number)=>{prefix:string;continued:boolean};
 type Source = {entry:Entry; inherited:boolean};
 type Boundary = {number:number; first:Entry; duration?:number};
 type Row = {turn?:Boundary; elapsed?:number};
 
 function kind(entry:Entry) {
+  if (entry.role === "request") return "request";
   return entry.notice?.kind === "context" ? "context" : entry.role;
 }
 
@@ -19,10 +25,11 @@ function time(ms:number) {
 }
 
 function roleLabel(entry: Entry) {
-  return t("trajectory." + kind(entry));
+  return entry.role === "request" ? t("trajectory.request",{number:entry.number}) : t("trajectory." + kind(entry));
 }
 
 export function matchesTrajectory(entry: Entry, query: RegExp): boolean {
+  if (entry.role === "request") return query.test(entry.text) || query.test(roleLabel(entry));
   if (query.test(entry.text) || (entry.reasoning && query.test(entry.reasoning))
     || (entry.toolName && query.test(entry.toolName))) return true;
   if (entry.notice) {
@@ -42,7 +49,7 @@ export function trajectoryRows(entries:readonly Entry[], result?:(turn:string)=>
   for (const entry of entries) {
     const id = entry.turnId;
     let turn = id ? turns.get(id) : undefined;
-    if (id && !turn && entry.notice?.kind !== "system_prompt") {
+    if (id && !turn && (entry.role === "request" || entry.notice?.kind !== "system_prompt")) {
       turn = {number:turns.size + 1, first:entry};
       const usage = result?.(id);
       if (usage?.admitted_ms !== undefined && usage.end?.status === "completed" && usage.end.at_ms >= usage.admitted_ms) {
@@ -73,8 +80,17 @@ function timeline(doc: Document, reveal:(source:Source, focus:boolean)=>void) {
   canvas.setAttribute("aria-valuemin","1");
   canvas.tabIndex = 0;
   const ctx = canvas.getContext("2d")!;
-  sharedClockFormat ??= new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", second: "2-digit" });
-  element.append(legend, canvas);
+  canvas.setAttribute("aria-description", t("trajectory.timelineHelp"));
+  const reset = doc.createElement("button");
+  reset.type = "button";
+  reset.title = t("trajectory.reset");
+  reset.setAttribute("aria-label",reset.title);
+  reset.textContent = "1×";
+  reset.hidden = true;
+  element.append(legend,canvas,reset);
+  let start = 0;
+  let span = 1;
+  let drag: {from:number; to:number; origin:number; pan:boolean} | undefined;
   let records:readonly Entry[] = [];
   let inherited = 0;
   let offsets: Float64Array | undefined;
@@ -82,6 +98,17 @@ function timeline(doc: Document, reveal:(source:Source, focus:boolean)=>void) {
   let hovered = -1;
   let width = 0;
   const offset = (i:number) => offsets ? offsets[i]! : i / records.length;
+  const pixel = (i:number) => Math.floor((offset(i) - start) / span * canvas.width);
+  function at(x:number) {
+    if (!offsets) return Math.max(0, Math.min(records.length - 1, Math.floor(x * records.length)));
+    let lo = 0, hi = records.length;
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >> 1;
+      if (offsets[mid]! <= x) lo = mid;
+      else hi = mid;
+    }
+    return lo;
+  }
   const media = doc.defaultView?.matchMedia?.("(prefers-color-scheme: dark)");
   const isDark = () => {
     const explicit = doc.documentElement.dataset.theme || doc.documentElement.style.colorScheme;
@@ -92,32 +119,25 @@ function timeline(doc: Document, reveal:(source:Source, focus:boolean)=>void) {
   function paint() {
     if (!width || !records.length) return;
     const dpr = devicePixelRatio || 1;
-    const w = canvas.width;
     const gap = Math.max(1, Math.round(dpr));
     const barH = Math.max(2, Math.round(8 * dpr));
     const laneTops = [Math.round(7 * dpr), Math.round(21 * dpr), Math.round(35 * dpr)];
     const colors = isDark() ? darkPalette : lightPalette;
-    ctx.clearRect(0, 0, w, canvas.height);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.globalAlpha = 1;
     let prevLane = -1;
     let prevFill = "";
     let prevRight = -1;
-    for (let i = 0; i < records.length; i++) {
+    const last = at(start + span);
+    for (let i = at(start); i <= last; i++) {
       const entry = records[i]!;
-      const role = kind(entry);
-      const left = Math.floor(offset(i) * w);
+      const cell = kind(entry);
+      const role = cell === "request" ? "assistant" : cell;
+      const left = pixel(i);
       const x = left + gap;
       const lane = role === "assistant" ? 1 : role === "tool" ? 2 : 0;
-      const barW = Math.max(Math.round(2 * dpr), Math.floor(offset(i + 1) * w) - left - gap * 2);
+      const barW = Math.max(Math.round(2 * dpr), pixel(i + 1) - left - gap * 2);
       const right = x + barW;
-      if (!entry.isError && role === "assistant") {
-        ctx.fillStyle = colors.assistantTtft;
-        ctx.fillRect(x, laneTops[lane]!, barW, barH);
-        prevLane = lane;
-        prevFill = colors.assistantTtft;
-        prevRight = right;
-        continue;
-      }
       const fill = entry.isError ? colors.error : colors[role];
       if (lane === prevLane && fill === prevFill && right <= prevRight) continue;
       ctx.fillStyle = fill;
@@ -125,10 +145,23 @@ function timeline(doc: Document, reveal:(source:Source, focus:boolean)=>void) {
       prevFill = fill;
       prevRight = right;
       ctx.fillRect(x, laneTops[lane]!, barW, barH);
+      if (entry.role === "request" && !entry.isError) {
+        const {elapsed_ms:elapsed, first_output_ms:first} = entry.request;
+        if (elapsed && first) {
+          ctx.fillStyle = colors.assistantTtft;
+          ctx.fillRect(x, laneTops[lane]!, barW * Math.min(1,first / elapsed), barH);
+        }
+      }
+    }
+    if (drag && !drag.pan) {
+      ctx.fillStyle = colors.user;
+      ctx.globalAlpha = .25;
+      ctx.fillRect(drag.from * canvas.width,0,(drag.to - drag.from) * canvas.width,canvas.height);
+      ctx.globalAlpha = 1;
     }
     if (selected >= 0) {
       ctx.fillStyle = colors.user;
-      ctx.fillRect(Math.floor(w * offset(selected)), 0, Math.max(1, Math.round(2 * dpr)), canvas.height);
+      ctx.fillRect(pixel(selected), 0, Math.max(1, Math.round(2 * dpr)), canvas.height);
     }
     paintDirty = false;
   }
@@ -170,35 +203,64 @@ function timeline(doc: Document, reveal:(source:Source, focus:boolean)=>void) {
     const entry = records[i]!;
     const stamp = entry.timestampMs;
     sharedClockFormat ??= new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", second: "2-digit" });
-    return [t("trajectory.record", {number:i + 1}), entry.toolName ?? roleLabel(entry),
+    return [t("trajectory.record", {number:i + 1}), entry.role === "tool" ? entry.toolName : roleLabel(entry),
       stamp !== undefined ? sharedClockFormat.format(stamp) : ""].filter(Boolean).join(" · ");
   }
   function select(i:number, focus=false) {
     if (!records.length) return;
     selected = Math.max(0,Math.min(records.length-1, i));
+    const x = offset(selected);
+    if (x < start || x >= start + span) start = Math.max(0,Math.min(1-span,x-span/2));
     canvas.setAttribute("aria-valuenow",String(selected+1));
     canvas.setAttribute("aria-valuetext",label(selected));
     paint();
     reveal({entry:records[selected]!,inherited:selected<inherited}, focus);
   }
-  function hit(event: MouseEvent) {
-    const x = event.offsetX / width;
-    if (!offsets) return Math.max(0, Math.min(records.length - 1, Math.floor(x * records.length)));
-    let lo = 0, hi = records.length;
-    while (lo + 1 < hi) {
-      const mid = (lo + hi) >> 1;
-      if (offsets[mid]! <= x) lo = mid;
-      else hi = mid;
-    }
-    return lo;
+  function viewport(left:number, length:number) {
+    span = Math.min(1,Math.max(1 / records.length,length));
+    start = Math.min(1-span,Math.max(0,left));
+    reset.hidden = span === 1;
+    schedulePaint();
   }
-  canvas.onmousemove = e => {
-    const i = hit(e);
+  function zoom(factor:number, anchor=.5) {
+    const next = Math.max(1 / records.length, span * factor);
+    viewport(start + anchor * (span - next),next);
+  }
+  const point = (e:MouseEvent) => Math.max(0,Math.min(1,e.offsetX / width));
+  reset.onclick = () => { viewport(0,1); canvas.focus(); };
+  canvas.addEventListener("wheel",e => {
+    e.preventDefault();
+    zoom(Math.exp(e.deltaY * .0015),point(e));
+  }, {passive:false});
+  canvas.onpointerdown = e => {
+    if (e.button || !records.length) return;
+    canvas.setPointerCapture(e.pointerId);
+    drag = {from:point(e),to:point(e),origin:start,pan:e.shiftKey};
+  };
+  canvas.onpointermove = e => {
+    if (drag) {
+      drag.to = point(e);
+      if (drag.pan) viewport(drag.origin + (drag.from - drag.to) * span,span);
+      else schedulePaint();
+      return;
+    }
+    const i = at(start + point(e) * span);
     if (i !== hovered && records.length) canvas.title = label(hovered = i);
   };
-  canvas.onclick = e => select(hit(e), true);
+  canvas.onlostpointercapture = () => { drag = undefined; schedulePaint(); };
+  canvas.onpointerup = e => {
+    if (!drag) return;
+    const {pan,from} = drag;
+    drag = undefined;
+    const to = point(e);
+    if (Math.abs(to-from) * width < 4) select(at(start + to * span), true);
+    else if (!pan) viewport(start + Math.min(from,to)*span, Math.abs(to-from)*span);
+  };
   canvas.onkeydown = e => {
     switch (e.key) {
+      case "+": case "=": zoom(.5); break;
+      case "-": zoom(2); break;
+      case "0": viewport(0,1); break;
       case "Home": select(0); break;
       case "End": select(records.length-1); break;
       case "ArrowUp": case "ArrowRight": select(selected + 1); break;
@@ -254,93 +316,12 @@ const darkPalette = {
   system:"#abaeb1", context:"#4fa671", tool:"#e09b3d", error:"#f25a5a",
 };
 
-const CONTEXT_ORDER: Readonly<Record<string, number>> = {
-  agent_instructions: 0,
-  runtime_context: 1,
-  plugin_context: 2,
-  skill_catalog: 3,
-};
-
-function contextRank(entry: Entry): number {
-  return entry.notice?.kind === "context" ? CONTEXT_ORDER[entry.notice.source] ?? 99 : 99;
-}
-
-const syntheticTimeEntries = new WeakMap<Entry, Entry>();
-
-function formatSampledTurnTime(timestampMs?: number): string {
-  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-  const d = new Date(timestampMs ?? Date.now());
-  const offMin = -d.getTimezoneOffset();
-  const sign = offMin >= 0 ? "+" : "-";
-  const absMin = Math.abs(offMin);
-  const hh = String(Math.floor(absMin / 60)).padStart(2, "0");
-  const mm = String(absMin % 60).padStart(2, "0");
-  const local = new Date(d.getTime() + offMin * 60_000).toISOString().slice(0, 19);
-  return `<system-reminder> Time sampled while preparing turn 1, step 1: ${local}${sign}${hh}:${mm}[${tz}] Browser time zone for this request: ${tz}. Interpret otherwise-unqualified dates and times in this time zone.`;
-}
-
-function hoistInitialSystemPrompt(entries: readonly Entry[]): readonly Entry[] {
-  if (entries.length < 2) return Object.isFrozen(entries) ? entries : Object.freeze(entries.slice());
-  const firstTurnId = entries[0]?.turnId;
-  let list: Entry[] | undefined;
-  const sysIdx = entries[0]?.notice?.kind === "system_prompt"
-    ? 0
-    : entries.findIndex((e, i) => i > 0 && i < 8 && e.turnId === firstTurnId && e.notice?.kind === "system_prompt");
-  if (sysIdx > 0) {
-    list = [entries[sysIdx]!, ...entries.slice(0, sysIdx), ...entries.slice(sysIdx + 1)];
-  }
-  const src = list ?? entries;
-  let ctxStart = -1;
-  for (let i = 0; i < Math.min(src.length, 8); i++) {
-    const e = src[i]!;
-    if (e.turnId !== firstTurnId) break;
-    if (e.notice?.kind === "context") {
-      if (ctxStart < 0) ctxStart = i;
-    } else if (ctxStart >= 0) break;
-  }
-  if (ctxStart >= 0) {
-    let ctxEnd = ctxStart + 1;
-    while (ctxEnd < Math.min(src.length, 8) && src[ctxEnd]!.turnId === firstTurnId && src[ctxEnd]!.notice?.kind === "context") {
-      ctxEnd++;
-    }
-    if (ctxEnd - ctxStart > 1) {
-      let outOfOrder = false;
-      for (let i = ctxStart + 1; i < ctxEnd; i++) {
-        if (contextRank(src[i]!) < contextRank(src[i - 1]!)) { outOfOrder = true; break; }
-      }
-      if (outOfOrder) {
-        list ??= src.slice();
-        const slice = list.slice(ctxStart, ctxEnd).sort((a, b) => contextRank(a) - contextRank(b));
-        list.splice(ctxStart, ctxEnd - ctxStart, ...slice);
-      }
-    }
-    const orderedSrc = list ?? src;
-    if (sysIdx >= 0) {
-      const anchor = orderedSrc[ctxEnd - 1]!;
-      let timeEntry = syntheticTimeEntries.get(anchor);
-      if (!timeEntry) {
-        timeEntry = Object.freeze({
-          id: `${anchor.id}:time`,
-          role: "system",
-          text: formatSampledTurnTime(anchor.timestampMs),
-          turnId: firstTurnId,
-          timestampMs: anchor.timestampMs,
-          notice: { kind: "context", source: "runtime_context" },
-        } as Entry);
-        syntheticTimeEntries.set(anchor, timeEntry);
-      }
-      list ??= orderedSrc.slice();
-      list.splice(ctxEnd, 0, timeEntry);
-    }
-  }
-  if (list) return Object.freeze(list);
-  return Object.isFrozen(entries) ? entries : Object.freeze(entries.slice());
-}
 let sharedClockFormat: Intl.DateTimeFormat | undefined;
 
 export function createTrajectoryView(
   host:HTMLElement, filter:HTMLInputElement, status:HTMLElement, transcript:HTMLElement,
   controller:WorkbenchController, reveal:(source:Source, focus:boolean)=>void, refresh:()=>void,
+  present:Present, summarize:Summarize,
 ) {
   const doc = host.ownerDocument;
   const toolbar = doc.createElement("div");
@@ -374,14 +355,26 @@ export function createTrajectoryView(
     toolbar.append(button);
   }
   let duration = false;
-  let wrap = false;
   let collapsed = false;
   let subcallsHidden = false;
   let calls: boolean | undefined;
-  let applied = new WeakSet<Entry>();
+  const mounted = new Map<HTMLElement,LedgerRow>();
+  const expanded = new WeakSet<Entry>();
+  const markdown = doc.createElement("div");
+  let active:LedgerRow | undefined;
+  function inspect(row:LedgerRow) {
+    const previous = active;
+    previous?.close();
+    active = previous === row ? undefined : row;
+    active?.open();
+    transcript.closest(".rsi-pane-main")?.toggleAttribute("data-open-inspector",!!active);
+  }
   let parent:readonly Entry[] = [], local:readonly Entry[] = [];
   let parentInput:readonly Entry[] | undefined, localInput:readonly Entry[] | undefined;
-  let parentOrdered:readonly Entry[] = [], localOrdered:readonly Entry[] = [];
+  let localOrdered:readonly Entry[] = [];
+  let requestInput:readonly ModelRequest[] | undefined;
+  let liveInput:readonly ConversationEntry[] | undefined;
+  let tail:ConversationEntry[] = [];
   let changed = false, liveTurn = false;
   let parentRows = new Map<Entry,Row>(), localRows = new Map<Entry,Row>();
   function draw() {
@@ -396,12 +389,10 @@ export function createTrajectoryView(
   toggle("turns","group","ungroup",value => { collapsed = value; refresh(); });
   toggle("calls","openCalls","closeCalls",value => {
     calls = value;
-    applied = new WeakSet();
-    refresh();
+    for (const row of mounted.values()) row.setToolOpen(value);
   });
   toggle("subcalls","hideSubcalls","showSubcalls",value => { subcallsHidden = value; refresh(); });
   toggle("wrap","wrap","nowrap",value => {
-    wrap = value;
     transcript.classList.toggle("rsi-wrap-json",value);
   });
   const searchBox = doc.createElement("label");
@@ -412,20 +403,42 @@ export function createTrajectoryView(
   filter.placeholder = t("trajectory.search");
   filter.setAttribute("aria-label", t("trajectory.filter"));
   return {
-    project(entries:readonly Entry[], inherited:boolean, running:boolean, query?:RegExp) {
+    // Mutable presentation copies belong to the live tail alone. An assistant delta
+    // keeps the virtual index, timeline and every settled disclosure intact.
+    updateLive(next:readonly ConversationEntry[]) {
+      if (next.length !== tail.length || next.some((entry,i) => entry !== liveInput?.[i] &&
+          (!entry.streaming || entry.role !== "assistant" || entry.id !== tail[i]!.id))) return false;
+      for (let i = 0; i < next.length; i++) {
+        const update = next[i]!;
+        if (update === liveInput?.[i]) continue;
+        const item = tail[i]!;
+        item.text = update.text;
+        item.reasoning = update.reasoning;
+        item.textCursor = update.textCursor;
+        item.reasoningCursor = update.reasoningCursor;
+        for (const view of mounted.values()) if (view.entry === item) view.updateStream();
+      }
+      liveInput = next;
+      return true;
+    },
+    project(entries:readonly ConversationEntry[], inherited:boolean, running:boolean, query?:RegExp, live?:readonly ConversationEntry[]) {
       let ordered: readonly Entry[];
       if (inherited) {
         if (parentInput !== entries) {
           parentInput = entries;
-          parentOrdered = hoistInitialSystemPrompt(entries);
-          parentRows = trajectoryRows(parentOrdered);
+          parentRows = trajectoryRows(entries);
         }
-        ordered = parentOrdered;
+        ordered = entries;
       } else {
-        const entriesChanged = localInput !== entries;
+        const requests = controller.store.getSnapshot().modelRequests;
+        const entriesChanged = localInput !== entries || requestInput !== requests || liveInput !== live;
         if (entriesChanged) {
           localInput = entries;
-          localOrdered = hoistInitialSystemPrompt(entries);
+          requestInput = requests;
+          liveInput = live;
+          const durable = mergeRequests(entries,requests,localOrdered);
+          tail = live?.map(entry => entry.streaming && entry.role === "assistant" ? {...entry} : entry) ?? [];
+          localOrdered = tail.length ? Object.freeze(durable.concat(tail)) : durable;
         }
         if (entriesChanged || liveTurn !== running) {
           liveTurn = running;
@@ -438,7 +451,7 @@ export function createTrajectoryView(
         : !collapsed && !subcallsHidden ? ordered : Object.freeze(ordered.filter(entry => {
           const group = rows.get(entry)!.turn;
           if (group && collapsed) return group.first === entry;
-          return !subcallsHidden || !entry.subcall;
+          return !subcallsHidden || entry.role !== "tool" || !entry.subcall;
         }));
       if ((inherited ? parent : local) !== shown) changed = true;
       if (inherited) parent = shown;
@@ -450,36 +463,43 @@ export function createTrajectoryView(
     sync(hasParent:boolean) {
       if (!hasParent && parentInput) {
         parentInput = undefined;
-        parentOrdered = [];
         parent = [];
         parentRows.clear();
         changed = true;
       }
       if (changed) draw();
     },
-    row(entry:Entry, inherited:boolean) { return (inherited ? parentRows : localRows).get(entry); },
-    applyCalls(entry:Entry, element:HTMLDetailsElement) {
-      if (calls === undefined || applied.has(entry)) return;
-      applied.add(entry);
-      element.open = calls;
+    render(entry:Entry, inherited:boolean, el?:HTMLElement) {
+      const row = el && mounted.get(el);
+      const data = (inherited ? parentRows : localRows).get(entry);
+      if (row && row.entry === entry) {
+        row.update(data);
+        return row.article;
+      }
+      const view = createRow(doc, entry, inherited, controller, present, summarize, markdown, expanded, inspect);
+      view.update(data);
+      if (calls !== undefined) view.setToolOpen(calls);
+      mounted.set(view.article,view);
+      return view.article;
     },
-    setActive(active:boolean) {
-      const wantTime = active && duration;
-      const wantWrap = active && wrap;
-      if (transcript.classList.contains("rsi-actual-time") !== wantTime) {
-        transcript.classList.toggle("rsi-actual-time", wantTime);
-      }
-      if (transcript.classList.contains("rsi-wrap-json") !== wantWrap) {
-        transcript.classList.toggle("rsi-wrap-json", wantWrap);
-      }
-      if (active && toolbar.parentNode !== host) host.replaceChildren(toolbar, track.element);
+    unmount(el:HTMLElement) {
+      const row = mounted.get(el);
+      if (!row) return;
+      if (active === row) inspect(row);
+      row.dispose();
+      mounted.delete(el);
+    },
+    setActive(selected:boolean) {
+      transcript.classList.toggle("rsi-actual-time",selected && duration);
+      transcript.classList.toggle("rsi-wrap-json",selected &&
+        toolbar.querySelector('[data-trajectory="wrap"]')?.getAttribute("aria-pressed") === "true");
     },
     dispose() {
       track.dispose();
       transcript.classList.remove("rsi-actual-time","rsi-wrap-json");
-      delete transcript.dataset.openInspector;
-      delete transcript.closest<HTMLElement>(".rsi-pane-main")?.dataset.openInspector;
-      openInspectors.delete(transcript);
+      if (active) inspect(active);
+      for (const row of mounted.values()) row.dispose();
+      mounted.clear();
       host.replaceChildren();
     },
   };
@@ -504,196 +524,254 @@ function program(doc:Document, args:Record<string,unknown>) {
   return section;
 }
 
-const openInspectors = new WeakMap<HTMLElement, number>();
-
-function setInspectorExpanded(host: HTMLElement | null, expanded: boolean): void {
-  if (!host) return;
-  const current = openInspectors.get(host) ?? 0;
-  const next = expanded ? current + 1 : Math.max(0, current - 1);
-  const paneMain = host.closest<HTMLElement>(".rsi-pane-main");
-  if (next > 0) {
-    openInspectors.set(host, next);
-    host.dataset.openInspector = "true";
-    if (paneMain) paneMain.dataset.openInspector = "true";
-  } else {
-    openInspectors.delete(host);
-    delete host.dataset.openInspector;
-    if (paneMain) delete paneMain.dataset.openInspector;
-  }
-}
-
-function inspector(doc:Document, entry:Entry, controller:WorkbenchController, inherited:boolean) {
-  const element = doc.createElement("div");
-  element.className = "rsi-record-inspector";
-  const toggle = doc.createElement("button");
-  let body: HTMLDivElement | undefined;
-  toggle.type = "button";
-  const seq = inherited ? undefined : entry.role === "tool" ? entry.intentSeq : entry.role === "system" ? entry.factSeq : undefined;
-  const script = entry.toolName === "run_code" && seq;
-  toggle.textContent = script ? "</>" : "{}";
-  toggle.title = t(script ? "trajectory.code" : "trajectory.details");
-  toggle.setAttribute("aria-label",toggle.title);
-  toggle.setAttribute("aria-expanded","false");
-  element.append(toggle);
-  let request:AbortController | undefined;
-  let openHost: HTMLElement | null = null;
-  function clear() {
-    request?.abort();
-    request = undefined;
-    if (openHost) {
-      setInspectorExpanded(openHost, false);
-      openHost = null;
-    }
-    toggle.setAttribute("aria-expanded","false");
-    if (body) {
-      body.hidden = true;
-      body.replaceChildren();
-    }
-  }
-  toggle.onclick = async () => {
-    if (body && !body.hidden) return clear();
-    if (!body) {
-      body = doc.createElement("div");
-      element.append(body);
-    }
-    body.hidden = false;
-    toggle.setAttribute("aria-expanded","true");
-    openHost = element.closest<HTMLElement>(".rsi-transcript");
-    setInspectorExpanded(openHost, true);
-    const targetBody = body;
-    if (!seq) {
-      targetBody.append(jsonTree(doc, entry.toolResult ?? entry));
-      return;
-    }
-    request = new AbortController();
-    const {signal} = request;
-    targetBody.textContent = t("tool.raw.loading");
-    try {
-      const source = await controller.recordedFact(seq, signal);
-      if (signal.aborted) return;
-      if (entry.role === "tool") {
-        if (source.type !== "tool_intent" || source.effect_id !== entry.effectId) throw new Error();
-        const args = source.arguments as Record<string,unknown>;
-        const input = script && typeof args?.code === "string" ? program(doc,args) : jsonTree(doc,args);
-        const label = doc.createElement("strong");
-        label.textContent = t("trajectory.arguments");
-        targetBody.replaceChildren(label,input);
-        if (entry.toolResult) {
-          const result = doc.createElement("details");
-          const summary = doc.createElement("summary");
-          summary.textContent = t("tool.result");
-          result.append(summary);
-          result.ontoggle = () => {
-            if (result.open && result.childElementCount === 1) result.append(jsonTree(doc,entry.toolResult));
-          };
-          targetBody.append(result);
-        }
-      } else targetBody.replaceChildren(jsonTree(doc,source));
-    } catch {
-      if (!signal.aborted) targetBody.textContent = t("tool.raw.failed");
-    }
-  };
-  return {element,clear};
-}
-
-/** Reuse the mounted Chat message and its live disclosure state. */
-export function mountRecord(
-  article:HTMLElement, entry:Entry, row:Row | undefined, controller:WorkbenchController, inherited:boolean,
+async function showFact(
+  targetBody:HTMLElement, entry:ConversationEntry, controller:WorkbenchController, inherited:boolean, signal:AbortSignal,
 ) {
-  const doc = article.ownerDocument;
+  const doc = targetBody.ownerDocument;
+  const seq = inherited ? undefined : entry.role === "tool" ? entry.intentSeq : entry.role === "system" ? entry.factSeq : undefined;
+  const script = entry.toolName === "run_code";
+  if (!seq) {
+    targetBody.append(jsonTree(doc, entry.toolResult ?? entry));
+    return;
+  }
+  targetBody.textContent = t("trajectory.loading");
+  try {
+    const source = await controller.recordedFact(seq, signal);
+    if (signal.aborted) return;
+    if (entry.role === "tool") {
+      if (source.type !== "tool_intent" || source.effect_id !== entry.effectId) throw new Error();
+      const args = source.arguments as Record<string,unknown>;
+      const input = script && typeof args?.code === "string" ? program(doc,args) : jsonTree(doc,args);
+      const label = doc.createElement("strong");
+      label.textContent = t("trajectory.arguments");
+      targetBody.replaceChildren(label,input);
+      if (entry.toolResult) {
+        const result = doc.createElement("details");
+        const summary = doc.createElement("summary");
+        summary.textContent = t("tool.result");
+        result.append(summary);
+        result.ontoggle = () => {
+          if (result.open && result.childElementCount === 1) result.append(jsonTree(doc,entry.toolResult));
+        };
+        targetBody.append(result);
+      }
+    } else targetBody.replaceChildren(jsonTree(doc,source));
+  } catch {
+    if (!signal.aborted) targetBody.textContent = t("trajectory.failed");
+  }
+}
+
+function recordPreview(entry:Entry, summarize:Summarize, scratch:HTMLElement) {
+  const limit = 240;
+  let prefix:string;
+  let continued:boolean;
+  if (entry.role === "user") {
+    ({prefix,continued} = summarize(entry.text,limit));
+  } else {
+    let source = entry.text;
+    if (entry.role !== "request") {
+      if (entry.imported && entry.isError) source = t("history." + entry.imported);
+      else if (!source && entry.notice) source = entry.notice.kind === "system_prompt"
+        ? t("trajectory.initialSystemPrompt") : noticeLabel(entry);
+      else if (!source) source = entry.reasoning ?? "";
+      else {
+        source = source.slice(0,1024);
+        if (/[\x60*_[\]#|\\]/.test(source) || /^\s*(?:-\s|>)/m.test(source)) {
+          renderSafeMarkdown(scratch,source);
+          source = renderedMarkdownPrefix(scratch,limit + 1);
+          scratch.replaceChildren();
+        }
+      }
+    }
+    prefix = source.slice(0,limit);
+    continued = source.length > limit;
+  }
+  return prefix.replace(/[\uD800-\uDBFF]$/u,"").replace(/\s+/gu," ").trim() + (continued ? "…" : "");
+}
+
+function resizeHandle(doc:Document, body:HTMLElement) {
+  const handle = doc.createElement("div");
+  handle.className = "rsi-record-resize";
+  handle.setAttribute("role","separator");
+  handle.setAttribute("aria-orientation","horizontal");
+  handle.setAttribute("aria-label",t("trajectory.resize"));
+  handle.tabIndex = 0;
+  handle.setAttribute("aria-valuemax","75");
+  handle.setAttribute("aria-valuenow","75");
+  const resize = (height:number, viewport:number) => {
+    const px = Math.min(Math.max(80,height),viewport * .75);
+    body.style.height = px + "px";
+    handle.setAttribute("aria-valuenow",String(Math.round(px * 100 / viewport)));
+  };
+  handle.onkeydown = e => {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    e.preventDefault();
+    resize(body.offsetHeight + (e.key === "ArrowDown" ? 24 : -24),doc.documentElement.clientHeight);
+  };
+  handle.onpointerdown = e => {
+    if (e.button) return;
+    handle.setPointerCapture(e.pointerId);
+    const y = e.clientY;
+    const height = body.offsetHeight;
+    const viewport = doc.documentElement.clientHeight;
+    handle.onpointermove = move => resize(height + move.clientY - y, viewport);
+  };
+  handle.onlostpointercapture = () => { handle.onpointermove = null; };
+  return handle;
+}
+
+interface LedgerRow {
+  article:HTMLElement;
+  entry:Entry;
+  update(data:Row|undefined):void;
+  updateStream():void;
+  open():void;
+  close():void;
+  setToolOpen(open:boolean):void;
+  dispose():void;
+}
+
+function createRow(
+  doc:Document, entry:Entry, inherited:boolean, controller:WorkbenchController, present:Present,
+  summarize:Summarize, markdown:HTMLElement, expanded:WeakSet<Entry>, inspect:(row:LedgerRow)=>void,
+):LedgerRow {
+  const article = doc.createElement("article");
+  article.className = "rsi-entry rsi-entry-" + entry.role;
+  article.dataset.entryId = entry.id;
+  article.dataset.recordRole = kind(entry);
+  if (entry.turnId) article.dataset.turnId = entry.turnId;
+  article.setAttribute("role","row");
   const cell = (name:string) => {
     const el = doc.createElement("div");
     el.className = name;
     el.setAttribute("role","cell");
+    article.append(el);
     return el;
   };
+  const turnCell = cell("rsi-record-turn");
   const main = cell("rsi-record-content");
-  const number = cell("rsi-record-turn");
   const stamp = cell("rsi-record-time");
-  const role = kind(entry);
-  function update(data:Row | undefined) {
-    const turn = data?.turn;
-    const first = turn?.first === entry;
-    if (first) {
-      number.textContent = t("trajectory.turn",{number:turn.number});
-      number.dataset.number = "#" + turn.number;
-    } else if (number.hasChildNodes()) {
-      number.textContent = "";
-      delete number.dataset.number;
-    }
-    const total = first && turn.duration !== undefined;
-    const elapsed = total ? turn.duration : data?.elapsed;
-    if (elapsed !== undefined) {
-      stamp.title = t(total ? "trajectory.total" : "trajectory.elapsed");
-      stamp.textContent = time(elapsed);
-    } else if (stamp.hasChildNodes()) {
-      stamp.removeAttribute("title");
-      stamp.textContent = "";
-    }
-  }
-  const inspect = entry.role !== "user" && !entry.streaming ? inspector(doc,entry,controller,inherited) : undefined;
-  const action = cell("rsi-record-more");
-  if (inspect) action.append(inspect.element);
-  let attached = false;
-  let stashed: ChildNode[] | undefined;
-  function expand() {
-    if (stashed) {
-      main.replaceChildren(...stashed);
-      stashed = undefined;
-    }
-  }
-  function attach(data:Row | undefined) {
-    if (data !== row || !attached) update(row = data);
-    if (attached) return;
-    attached = true;
-    article.setAttribute("role","row");
-    article.dataset.recordRole = role;
-    const first = article.firstElementChild;
-    if (
-      entry.role !== "tool" &&
-      !entry.streaming &&
-      first &&
-      first.classList.contains("rsi-record-toggle") &&
-      first.getAttribute("aria-expanded") !== "true" &&
-      article.childNodes.length > 2
-    ) {
-      const all = Array.from(article.childNodes);
-      stashed = all;
-      for (const node of all) {
-        if (node === first || (node instanceof HTMLElement && node.classList.contains("rsi-entry-body"))) {
-          main.append(node);
-        } else {
-          node.remove();
-        }
+  const more = cell("rsi-record-more");
+  let inspectButton:HTMLButtonElement|undefined;
+  let inspector:HTMLElement|undefined;
+  let details:HTMLElement|undefined;
+  let request:AbortController|undefined;
+  let content:RecordBody|undefined;
+  function show(open:boolean) {
+    if (open) {
+      expanded.add(entry);
+      if (!content && entry.role !== "request") {
+        content = present(main,entry,inherited);
       }
-    } else {
-      main.append(...article.childNodes);
-    }
-    article.append(number,main,stamp,action);
+    } else expanded.delete(entry);
+    toggle?.setAttribute("aria-expanded",String(open));
+    content?.show();
   }
-  function detach() {
-    if (!attached) return;
-    attached = false;
-    inspect?.clear();
-    if (stashed) {
-      article.replaceChildren(...stashed);
-      stashed = undefined;
-    } else {
-      article.replaceChildren(...main.childNodes);
-    }
-    article.removeAttribute("role");
-    delete article.dataset.recordRole;
+  let toggle:HTMLButtonElement|undefined;
+  let preview:HTMLElement|undefined;
+  if (entry.role === "tool") {
+    content = present(main,entry,inherited);
+    if (content.tool && expanded.has(entry)) content.tool.open = true;
+  } else {
+    toggle = doc.createElement("button");
+    toggle.className = "rsi-record-toggle";
+    toggle.type = "button";
+    const badge = doc.createElement("span");
+    const glyph = doc.createElement("span");
+    glyph.className = "rsi-record-role-icon";
+    glyph.setAttribute("aria-hidden","true");
+    const role = kind(entry);
+    glyph.append(icon(doc,role === "user" ? "role-user" : role === "context" ? "role-info" :
+      role === "assistant" ? "role-sparkle" : "settings"));
+    const label = doc.createElement("span");
+    label.className = "rsi-record-role-label";
+    label.textContent = roleLabel(entry) + (entry.role !== "request" && entry.imported ? " · " + t("history.imported") : "");
+    badge.append(glyph,label);
+    preview = doc.createElement("span");
+    preview.textContent = recordPreview(entry,summarize,markdown);
+    toggle.append(badge,preview);
+    main.append(toggle);
+    show(entry.role !== "request" && expanded.has(entry));
+    toggle.onclick = entry.role === "request" ? () => inspect(row)
+      : () => show(!expanded.has(entry));
   }
-  attach(row);
-  return {
-    get main() { return attached ? main : article; },
-    get attached() { return attached; },
-    attach,
-    detach,
-    expand,
-    update(data:Row | undefined) {
-      if (data !== row) update(row = data);
+  if (entry.role === "request" || (entry.role !== "user" && !entry.streaming)) {
+    inspector = doc.createElement("div");
+    inspector.className = "rsi-record-inspector";
+    more.append(inspector);
+    if (entry.role === "request") inspectButton = toggle;
+    else {
+      const script = entry.role === "tool" && entry.toolName === "run_code" && entry.intentSeq;
+      inspectButton = doc.createElement("button");
+      inspectButton.type = "button";
+      inspectButton.textContent = script ? "</>" : "{}";
+      inspectButton.title = t(script ? "trajectory.code" : "trajectory.details");
+      inspectButton.setAttribute("aria-label", inspectButton.title);
+      inspectButton.setAttribute("aria-expanded","false");
+      inspectButton.onclick = () => inspect(row);
+      inspector.append(inspectButton);
+    }
+  }
+  const row:LedgerRow = {
+    article,entry,
+    updateStream() {
+      const next = recordPreview(entry,summarize,markdown);
+      if (preview!.textContent !== next) preview!.textContent = next;
+      content?.updateStream();
     },
-    remove: detach,
+    update(data) {
+      const turn = data?.turn;
+      const first = turn?.first === entry;
+      if (first) {
+        const number = "#" + turn.number;
+        if (turnCell.dataset.number !== number) {
+          turnCell.textContent = t("trajectory.turn",{number:turn.number});
+          turnCell.dataset.number = number;
+        }
+      } else if (turnCell.dataset.number) {
+        turnCell.textContent = "";
+        delete turnCell.dataset.number;
+      }
+      const total = first && turn.duration !== undefined;
+      const elapsed = total ? turn.duration : data?.elapsed;
+      if (elapsed !== undefined) {
+        const title = t(total ? "trajectory.total" : "trajectory.elapsed");
+        const value = time(elapsed);
+        if (stamp.title !== title) stamp.title = title;
+        if (stamp.textContent !== value) stamp.textContent = value;
+      } else if (stamp.hasChildNodes()) {
+        stamp.removeAttribute("title");
+        stamp.textContent = "";
+      }
+    },
+    open() {
+      inspectButton!.setAttribute("aria-expanded","true");
+      details = doc.createElement("div");
+      request = new AbortController();
+      const body = doc.createElement("div");
+      body.className = "rsi-record-detail";
+      details.append(body,resizeHandle(doc,body));
+      inspector!.append(details);
+      if (entry.role === "request") renderRequest(body,entry,controller,request.signal);
+      else void showFact(body,entry,controller,inherited,request.signal);
+    },
+    close() {
+      request?.abort();
+      request = undefined;
+      details?.remove();
+      details = undefined;
+      inspectButton?.setAttribute("aria-expanded","false");
+    },
+    setToolOpen(open) {
+      if (content?.tool) content.tool.open = open;
+    },
+    dispose() {
+      if (content?.tool) {
+        if (content.tool.open) expanded.add(entry);
+        else expanded.delete(entry);
+      }
+      content?.dispose();
+    },
   };
+  return row;
 }

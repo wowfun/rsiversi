@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {jsonFields} from "../src/primitives/json-tree.ts";
+import {changedLines, mergeRequests, throughput} from "../src/features/conversation/trajectory-request.ts";
 import {matchesTrajectory, trajectoryRows} from "../src/features/conversation/trajectory-view.ts";
 
 test("a turn can span many settlements, with no elapsed times across a missing or reversed clock", () => {
@@ -31,4 +32,35 @@ test("the JSON field iterator leaves offscreen siblings and child values untouch
   const data = {first, get hidden(){throw Error("another page");}};
   assert.equal(jsonFields(data).next().value[1],first);
   assert.deepEqual([...jsonFields([false,0,null])],[["0",false],["1",0],["2",null]]);
+});
+
+test("only recorded request stages enter the ledger, in durable order with their preceding intent", () => {
+  const entries = [1,7,11].map(factSeq=>({id:"fact:"+factSeq,factSeq,role:"user",text:"hello"}));
+  assert.equal(mergeRequests(entries,[]),entries);
+  const first = {seq:3,intent_seq:3,model:"test",effect_id:"initial",timestamp_ms:2};
+  const unavailable = {seq:6,effect_id:"missing",timestamp_ms:4,unavailable:"budget"};
+  const result = mergeRequests(entries,[first,unavailable,{...first,seq:9,intent_seq:9,effect_id:"next"}]);
+  assert.deepEqual(result.map(e=>e.id),["fact:1","request:3","request:6","fact:7","request:9","fact:11"]);
+  assert.equal(result[1].request,first);
+  assert.equal(result[2].previousIntent,3);
+  assert.equal(result[4].previousIntent,undefined);
+  assert.equal(result[4].number,3);
+  assert(matchesTrajectory(result[1],/test/));
+  assert(matchesTrajectory(result[4],/Request #3/));
+});
+
+test("throughput uses measured generation time alone, including a zero first-output delay", () => {
+  const row = {elapsed_ms:500,tokens:{output_tokens:5}};
+  assert.equal(throughput(row),undefined);
+  assert.equal(throughput({...row,first_output_ms:0}),10);
+  assert.equal(throughput({...row,first_output_ms:250}),20);
+  assert.equal(throughput({...row,first_output_ms:500}),undefined);
+  assert.equal(throughput({...row,first_output_ms:501}),undefined);
+});
+
+test("system prompt comparison preserves additions, deletions and blank lines", () => {
+  assert.deepEqual(changedLines("head\nold\ntail","head\nnew\ntail"),{removed:"old",added:"new"});
+  assert.deepEqual(changedLines("only\n","only"),{removed:"",added:undefined});
+  assert.deepEqual(changedLines("","a\nb"),{removed:undefined,added:"a\nb"});
+  assert.deepEqual(changedLines("text","text"),{removed:undefined,added:undefined});
 });

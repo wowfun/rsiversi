@@ -209,8 +209,9 @@ try {
   await page.getByRole('tab', {name:'Chat', selected:true}).press('ArrowRight');
   const trajectory = page.getByRole('tab', {name:'Trajectory', selected:true});
   assert(await trajectory.evaluate(el => el === document.activeElement));
-  assert(await userBody.evaluate(el => el.isConnected), 'Trajectory must retain the shared user message');
   await page.getByRole('tabpanel', {name:'Trajectory'}).waitFor();
+  await page.locator('.rsi-entry-request').first().waitFor();
+  assert(!await userBody.evaluate(el => el.isConnected), 'Chat rows must be detached while reading the ledger');
   for (const role of ['user', 'assistant']) {
     const article = page.locator('.rsi-entry-' + role).last();
     const toggle = article.locator('.rsi-record-toggle');
@@ -222,6 +223,27 @@ try {
     await toggle.press('Space');
     assert(await body.isHidden());
   }
+  const requests = page.locator('.rsi-entry-request');
+  const request = requests.last();
+  const openRequest = request.locator('.rsi-record-toggle');
+  await openRequest.click();
+  const requestMetrics = await request.locator('.rsi-request-metrics').innerText();
+  assert.match(requestMetrics, /Time to first token/);
+  assert.match(requestMetrics, /[\d.]+ tokens\/s/);
+  assert(requestMetrics.includes(process.env.RSI_LIVE_MODEL));
+  await writeFile(join(report, 'request-metrics.txt'),requestMetrics);
+  await page.screenshot({path:join(report,'live-trajectory-request.png')});
+  const toolsDiff = request.locator('[data-section=toolDiff]');
+  await toolsDiff.locator('summary').click();
+  await page.waitForFunction(()=>document.querySelector('[data-section=toolDiff] div')?.textContent &&
+    !document.querySelector('[data-section=toolDiff] div').textContent.includes('Loading'));
+  const comparison = await toolsDiff.locator('div').innerText();
+  assert.doesNotMatch(comparison,/unavailable|could not|failed/i);
+  const system = request.locator('[data-section=systemPrompt]');
+  await system.locator('summary').click();
+  await system.locator('pre').waitFor({timeout:5000});
+  assert((await system.locator('pre').textContent()).length > 0);
+  await openRequest.click();
   await page.screenshot({path:join(report,'live-trajectory-records.png')});
   await page.setViewportSize({width:390,height:844});
   await page.screenshot({path:join(report,'live-trajectory-records-mobile.png')});
@@ -403,6 +425,12 @@ try {
   await sidebarPin.waitFor();
   assert.equal(await sidebarPin.getAttribute('data-session-id'),target);
   await page.screenshot({path:join(report,'live-sidebar-pin.png')});
+  await sidebarPin.click();
+  await page.getByRole('tab',{name:'Trajectory'}).click();
+  await openRequest.click();
+  assert.equal(await request.locator('.rsi-request-metrics').innerText(), requestMetrics,
+    'Cold history must recover the same model, timing and usage as the live attempt');
+  await page.getByRole('tab',{name:'Chat'}).click();
   await page.locator('[data-action="footer-menu"]').click();
   await page.locator('[data-action="logout"]').click();await page.locator('#receipt').waitFor({state:'visible'});assert.deepEqual(errors,[]);
   await writeFile(join(report,'result.json'),JSON.stringify({ok:true,browser:browserName,version:browser.version(),model:process.env.RSI_LIVE_MODEL,limits,protocol:'chat-completions',elapsed_ms:Date.now()-started,approvals,tools,model_stream:modelStream,generated_title:promptTitle,saved_conversation_search:true,sidebar_pin:pinnedTitle,history_matches:historyMatches,file_reference:completedReference,file_bytes:bytes.length,file_text:bytes.toString(),file_preview:filePreview,spreadsheet_cell:spreadsheetCell,mock_requests:0,clean_sign_out:true},null,2));

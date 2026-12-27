@@ -839,12 +839,30 @@ schemas for that intent on demand. Resolve earlier references through the
 Host. Show an unavailable section honestly. Display first output and
 elapsed time from the same attempt as its token counts. Do not infer
 attempt timing from adjacent conversation rows.
-Trajectory shows a compact table in Fact order. Include the role, Turn boundary,
+The Trajectory tab owns its virtualized table and disclosures. Its toolbar
+clears the selected-tab indicator by one CSS pixel. The timeline sits
+immediately above the scrollport, with bottom clearance for the composer. Share the
+scrollport and row anchors with Chat. A tab switch never repurposes or
+prepares a Chat article as a table row. Conceal detached credentials and
+release mounted Tool content. Reopening a retained Chat row restores its
+disclosure state. Each numbered Request row corresponds to an actual
+recorded attempt in loaded Fact order. Never synthesize system instructions
+or sample a new clock or directory to describe a historical request.
+The resizable inspector opens one selected record at a time. For requests
+it can compare a recorded prompt with the preceding loaded request or show
+the Host's Tool schema comparison. Fetch full sections only on selection.
+Show the recorded first-output delay and output tokens per second only
+when the corresponding measurements are available. Exclude the initial delay
+from generation time. Never extrapolate missing timings or read a parent's
+intent through a child Session.
+The compact table includes the role, Turn boundary,
 elapsed time when known and a short preview. Label System records by their
 source, including the kind of context added. Keep the same credential masks as Chat. Inspect in Trajectory
 selects the same message, opens it and moves keyboard focus to its row.
 The timeline separates input, model and tool activity. A click or the arrow
-keys select a recorded row. Equal widths show order. Duration scales the
+keys select a recorded row. Drag to select a range, drag with Shift to pan,
+and use the wheel or keyboard plus and minus to zoom. The 0 key resets the
+range. Equal widths show order. Duration scales the
 intervals between observed Fact timestamps. A missing timestamp or a
 backward clock provides no elapsed time. The Turn total, when available,
 uses admission and normal completion. Never attribute a gap between

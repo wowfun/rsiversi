@@ -3638,16 +3638,13 @@ html[data-input-modality="keyboard"] .rsi-child-composer-card:has(textarea:focus
   background: linear-gradient(90deg, var(--rsi-surface) calc(100% - 2px), var(--rsi-bg) calc(100% - 2px));
 }
 .rsi-tracing > .rsi-scroll-body { background: var(--rsi-surface); }
-.rsi-trajectory-toolbar,
-.rsi-timeline {
-  margin-inline-end: 2px;
-}
 .rsi-trajectory-filter,
 .rsi-transcript[aria-labelledby="rsi-tab-trajectory"] {
   background: var(--rsi-surface);
 }
 .rsi-trajectory-filter {
-  margin-inline-end: 2px;
+  margin-block-start: 1px;
+  margin-inline-end: 7px;
   color: var(--rsi-text-muted);
   font-size: 12px;
 }
@@ -3732,6 +3729,7 @@ html[data-input-modality="keyboard"] .rsi-child-composer-card:has(textarea:focus
 }
 .rsi-trajectory-toolbar svg { width: 12px; height: 12px; }
 .rsi-timeline {
+  position: relative;
   box-sizing: content-box;
   background: var(--rsi-surface-layer-2);
   display: grid;
@@ -3761,7 +3759,18 @@ html[data-input-modality="keyboard"] .rsi-child-composer-card:has(textarea:focus
 .rsi-timeline > div > span:nth-child(1) { top: 7px; }
 .rsi-timeline > div > span:nth-child(2) { top: 21px; }
 .rsi-timeline > div > span:nth-child(3) { top: 35px; }
-.rsi-timeline canvas { display: block; width: 100%; height: 50px; cursor: crosshair; }
+.rsi-timeline > button {
+  position: absolute;
+  inset-inline-end: 8px;
+  top: 8px;
+  border-radius: 6px;
+  padding: 4px 8px;
+  border: 1px solid var(--rsi-border-l2);
+  color: var(--rsi-text);
+  background: var(--rsi-surface);
+  cursor: pointer;
+}
+.rsi-timeline canvas { touch-action: none; display: block; width: 100%; height: 50px; cursor: crosshair; }
 .rsi-timeline canvas:focus-visible { outline-offset: -2px; }
 .rsi-pane-main:not([data-open-inspector]) .rsi-trajectory-toolbar [data-trajectory="wrap"] {
   display: none;
@@ -3775,7 +3784,8 @@ html[data-input-modality="keyboard"] .rsi-child-composer-card:has(textarea:focus
   margin-inline-end: 0;
   scrollbar-gutter: auto;
   gap: 0;
-  padding: 0 0 40px;
+  padding: 0;
+  margin-block-end: 36px;
   &:where(:lang(zh)) { --role-width: 44px; --role-gap: 8px; }
   &.rsi-actual-time { --time-width: 74px; }
   & .rsi-entry {
@@ -3863,6 +3873,10 @@ html[data-input-modality="keyboard"] .rsi-child-composer-card:has(textarea:focus
     background: light-dark(rgb(238, 233, 242), rgb(53, 47, 58));
     color: light-dark(#704499, #cbaff6);
   }
+  & [data-record-role="request"] .rsi-record-toggle > span:first-child {
+    background: var(--rsi-surface-muted);
+    color: var(--rsi-accent-ink);
+  }
   & [data-record-role="context"] .rsi-record-toggle > span:first-child {
     background: light-dark(#e6faed, rgb(35, 60, 44));
     color: var(--rsi-success);
@@ -3906,6 +3920,39 @@ html[data-input-modality="keyboard"] .rsi-child-composer-card:has(textarea:focus
   border-radius: 8px;
   background: var(--rsi-surface-muted);
 }
+.rsi-record-detail { max-height: 75dvh; overflow: auto; overscroll-behavior: contain; }
+.rsi-record-resize {
+  display: grid;
+  place-items: center;
+  height: 12px;
+  margin-bottom: -6px;
+  cursor: ns-resize;
+  touch-action: none;
+}
+.rsi-record-resize::before {
+  content: "";
+  width: 44px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--rsi-border-l3);
+}
+.rsi-record-resize:is(:hover,:focus-visible)::before { background: var(--rsi-accent); }
+.rsi-request-metrics {
+  display: grid;
+  grid-template-columns: auto minmax(0,1fr) auto minmax(0,1fr);
+  gap: 4px 12px;
+  font-variant-numeric: tabular-nums;
+  margin: 4px 0 8px;
+}
+.rsi-request-metrics dt { color: var(--rsi-text-muted); }
+.rsi-request-metrics dd { margin: 0; overflow-wrap: anywhere; }
+@media (max-width: 680px) {
+  .rsi-request-metrics { grid-template-columns: auto minmax(0,1fr); }
+}
+.rsi-record-detail [data-section] > summary { padding: 5px 0; font-weight: 500; }
+.rsi-record-detail :is(ins,del) { display: block; min-height: 1lh; white-space: pre-wrap; overflow-wrap: anywhere; }
+.rsi-record-detail ins { color: var(--rsi-success); }
+.rsi-record-detail del { color: var(--rsi-danger); }
 .rsi-record-inspector pre, .rsi-json { overflow: auto; max-height: 40dvh; font: 12px/20px monospace; }
 .rsi-record-inspector summary { cursor: pointer; }
 .rsi-json { white-space: pre; tab-size: 2; }
