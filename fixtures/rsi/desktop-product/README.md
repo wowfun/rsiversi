@@ -477,8 +477,8 @@ XTest supplies native pointer input on the ancestry-verified private Xvfb
 display. WebDriver waits for trusted pointer release before measuring the
 final position. A second drag past the right edge checks resistance and
 return to a fully reachable panel. It checks the down/up sequence,
-bounds, fitted row count, terminal node and tab identity, and retained
-input authority.
+bounds, fitted row count, terminal node and tab identity, the complete
+previous command across the split and restore, and retained input authority.
 The fixture writes `dock.json` and screenshots separately from Chromium
 comparisons. A missing control or failed gesture fails this scenario.
 In light and dark themes, `workbench-geometry.json` records the Settings

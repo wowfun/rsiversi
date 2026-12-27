@@ -4282,6 +4282,8 @@ export class WorkbenchController {
   }
 
   #enqueueTerminalControl<T>(binding: ActiveTerminalBinding, task: () => Promise<T>): Promise<T> {
+    // A queued write or transfer seals any resize that came before it.
+    binding.pendingResize = null;
     const run = binding.controlChain.then(task, task);
     binding.controlChain = run;
     return run;
@@ -4311,6 +4313,7 @@ export class WorkbenchController {
               id: string;
               controller?: string | null;
               controller_epoch: number;
+              size: { columns: number; rows: number };
               can_hand_back?: boolean;
               phase?: TerminalPhase;
               sandbox?: SandboxMode;
@@ -4334,6 +4337,8 @@ export class WorkbenchController {
             (returning && updated.controller_epoch !== handBackEpoch + 1)) {
           throw new Error("Invalid terminal transfer reply");
         }
+        tab.serverCols = updated.size.columns;
+        tab.serverRows = updated.size.rows;
         tab.epoch = updated.controller_epoch;
         tab.sequence = 1;
         tab.hasControl = !returning;
@@ -4363,22 +4368,21 @@ export class WorkbenchController {
     const tab = this.#activeTerminal(key);
     if (!tab || !tab.hasControl) return;
     if (cols < 1 || cols > 500 || rows < 1 || rows > 200) return;
-    if (tab.pendingResize === null && cols === tab.serverCols && rows === tab.serverRows) {
-      if (tab.screen.cols !== cols || tab.screen.rows !== rows) {
-        tab.screen.resize(cols, rows);
-      }
+    tab.screen.resize(cols, rows);
+    if (tab.pendingResize) {
+      tab.pendingResize.cols = cols;
+      tab.pendingResize.rows = rows;
+      await tab.controlChain;
       return;
     }
-    tab.screen.resize(cols, rows);
-    tab.pendingResize = { cols, rows };
-    await this.#enqueueTerminalControl(tab, async () => {
-      const next = tab.pendingResize;
-      tab.pendingResize = null;
-      if (!next || !this.#terminals.includes(tab) || !tab.hasControl) return;
+    const next = { cols, rows };
+    const sent = this.#enqueueTerminalControl(tab, async () => {
+      if (tab.pendingResize === next) tab.pendingResize = null;
+      if (!this.#terminals.includes(tab) || !tab.hasControl) return;
       if (next.cols === tab.serverCols && next.rows === tab.serverRows) return;
       try {
         const { body } = await this.mux.call<{
-          body: { type: "terminal"; value: { size?: { columns: number; rows: number } } };
+          body: { type: "terminal"; value: { size: { columns: number; rows: number } } };
         }>(`/api/v2/${SESSION_API}/session/terminal/5/mutation`, {
           target: tab.sessionId,
           input: {
@@ -4392,27 +4396,24 @@ export class WorkbenchController {
             },
           },
         });
-        if (body?.type === "terminal" && body.value?.size) {
-          tab.serverCols = body.value.size.columns;
-          tab.serverRows = body.value.size.rows;
-          if (tab.pendingResize === null) {
-            tab.screen.resize(tab.serverCols, tab.serverRows);
-          }
-        } else {
-          tab.serverCols = next.cols;
-          tab.serverRows = next.rows;
-        }
+        tab.serverCols = body.value.size.columns;
+        tab.serverRows = body.value.size.rows;
       } catch (err) {
         if (err instanceof MuxCallError && err.kind === "domain") {
           const detail = err.detail as { code?: string; error?: { type?: string } } | null;
           if (detail?.code === "terminal" && detail.error?.type === "stale_controller") {
             tab.hasControl = false;
             this.#syncTerminalState();
-            return;
           }
         }
       }
+      if (!tab.pendingResize && (tab.screen.cols !== tab.serverCols || tab.screen.rows !== tab.serverRows)) {
+        tab.screen.resize(tab.serverCols, tab.serverRows);
+        this.#terminalScreenListeners.get(tab.key)?.();
+      }
     });
+    tab.pendingResize = next;
+    await sent;
   }
 
   reconnectTerminal(key?: string): void {
@@ -4475,11 +4476,8 @@ export class WorkbenchController {
           if (output.appearance || output.reset) binding.screen.setAppearance(output.appearance ?? {});
           if (output.reset) binding.screen.reset();
           if (output.terminal.size) {
-            binding.serverCols = output.terminal.size.columns;
-            binding.serverRows = output.terminal.size.rows;
-            if (binding.pendingResize === null) {
-              binding.screen.resize(binding.serverCols, binding.serverRows);
-            }
+            // A queued page can predate the latest controller receipt.
+            binding.screen.resize(output.terminal.size.columns, output.terminal.size.rows);
           }
           const reports = bytes.length ? binding.screen.writeBytes(bytes) : "";
           binding.cursor = output.next_cursor;

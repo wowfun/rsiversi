@@ -1693,6 +1693,9 @@ const mockMux = {
         controller_epoch:1, sandbox:"danger-full-access"};
       return {target:req.target, body:{type:"attached", value:{terminal, id:"view-a", stream_epoch:1}}};
     }
+    if (path.includes("session/terminal/5/mutation") && req.input.operation?.type === "resize") {
+      return {target:req.target,body:{type:"terminal",value:{size:req.input.operation.size}}};
+    }
     if (path.includes("session/terminal/5/mutation") && req.input.type === "operate" && window.__E2E__.agentShell) {
       const operation = req.input.operation;
       if (operation.type === "attach") {
@@ -1703,7 +1706,7 @@ const mockMux = {
         const agent = window.__E2E__.agentShell;
         const returning = operation.type === "hand_back";
         if (returning) agent.returned.push(operation.epoch);
-        return {target:req.target, body:{type:"terminal", value:{id:operation.terminal,
+        return {target:req.target, body:{type:"terminal", value:{id:operation.terminal,size:agent.terminal.size,
           phase:{state:"running"},controller:returning ? "agent" : operation.attachment,
           controller_epoch:++agent.epoch, can_hand_back:!returning}}};
       }

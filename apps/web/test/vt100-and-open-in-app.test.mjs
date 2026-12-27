@@ -187,6 +187,77 @@ test("VT100 reports the cursor at the query, across chunks, with no private or s
   }
 });
 
+test("shrinking the primary terminal keeps recent output and input, restoring height reveals retained rows", () => {
+  const screen = new Vt100Screen(16, 4);
+  screen.writeText("a\r\nb\r\nc\r\nd\r\n$ ");
+  screen.resize(16, 2);
+  assert.deepEqual(screen.readScreenLines(), ["d", "$"]);
+  screen.writeText("echo");
+  assert.equal(screen.readTranscript(), "a\nb\nc\nd\n$ echo");
+  screen.resize(16, 5);
+  assert.deepEqual(screen.readScreenLines(), ["a", "b", "c", "d", "$ echo"]);
+  screen.writeText(" ok");
+  assert.equal(screen.readRowText(4), "$ echo ok");
+});
+
+test("a split reflows completed output at cell boundaries, preserving hard breaks, wide marks and the prompt", () => {
+  const screen = new Vt100Screen(10, 4);
+  screen.writeText("\x1b[31mabc界\u0301def\x1b[0m\r\n1234\r\n56\r\n$ ");
+  screen.resize(4, 4);
+  assert.equal(screen.readTranscript(), "abc\n界\u0301de\nf\n1234\n56\n$");
+  screen.resize(10, 4);
+  assert.deepEqual(screen.readScreenLines(), ["abc界\u0301def", "1234", "56", "$"]);
+  const doc = createMockDocument();
+  const rows = Array.from({ length: 4 }, () => doc.createElement("div"));
+  screen.projectToDom(doc, rows);
+  assert.match(rows[0].firstChild.className, /rsi-term-ink-1/);
+  screen.writeText("ok");
+  assert.equal(screen.readRowText(3), "$ ok");
+});
+
+test("only automatic wraps join, including padded CJK and multi-chunk ASCII", () => {
+  const screen = new Vt100Screen(4, 5);
+  screen.writeText("ABCD");
+  screen.writeText("FG\r\nABC界\u0301X\r\n$ ");
+  screen.resize(10, 5);
+  assert.deepEqual(screen.readScreenLines(), ["ABCDFG", "ABC界\u0301X", "$", "", ""]);
+  screen.writeText("\r\nbar\r\n>");
+  screen.resize(2, 2);
+  screen.resize(10, 5);
+  assert.deepEqual(screen.readScreenLines(), ["ABCDFG", "ABC界\u0301X", "$", "bar", ">"]);
+});
+
+test("a bounded ring discards oldest overflow and keeps the user's scroll anchor on resize", () => {
+  const screen = new Vt100Screen(10, 3, 2);
+  screen.writeText("old\r\n1234567890\r\nabcdefghi\r\n$ ");
+  screen.scrollHistory(1);
+  screen.resize(3, 2);
+  assert.equal(screen.historyOffset, 2);
+  assert.equal(screen.readTranscript(), "abc\ndef\nghi\n$");
+  screen.resize(10, 4);
+  assert.equal(screen.historyOffset, 0);
+  assert.deepEqual(screen.readScreenLines(), ["abcdefghi", "$", "", ""]);
+});
+
+test("resizing history above an addressed cursor leaves the visible rows in place", () => {
+  const screen = new Vt100Screen(8, 3);
+  screen.writeText("12345678\r\nX\r\nY\r\nZ\x1b[1;2H");
+  screen.resize(2, 4);
+  screen.writeText("!");
+  assert.deepEqual(screen.readScreenLines(), ["X!", "Y", "Z", ""]);
+});
+
+test("alternate grid clips without history and restores the primary prompt after resize", () => {
+  const screen = new Vt100Screen(10, 4);
+  screen.writeText("old\r\n12345678\r\nwork\r\n$ \x1b[?1049h12345678\r\nabcd");
+  screen.resize(4, 2);
+  assert.equal(screen.readTranscript(), "1234\nabcd");
+  screen.writeText("\x1b[?1049lgo");
+  assert.equal(screen.readTranscript(), "old\n1234\n5678\nwork\n$ go");
+  screen.resize(10, 4);
+  assert.deepEqual(screen.readScreenLines(), ["old", "12345678", "work", "$ go"]);
+});
+
 test("VT100 clears the whole annotated wide glyph on overwrite or clipping", () => {
   const screen = new Vt100Screen(8, 2);
   screen.writeText("\x1b[31m界\u0301\r\x1b[1CX");
@@ -1097,10 +1168,14 @@ test("WorkbenchController terminal skips redundant resize RPCs and serializes co
   let inFlight = false;
   let overlapDetected = false;
   let releaseFirstResize = null;
-
+  const dragStarted = Promise.withResolvers(), dragRelease = Promise.withResolvers();
+  let receive;
   const fakeMux = {
     onStatusChange: () => () => {},
-    subscribe: () => () => {},
+    subscribe(path, _payload, handlers) {
+      if (path.includes("session/terminal-output/")) receive = handlers.onItem;
+      return () => {};
+    },
     async call(path, payload) {
       if (path.includes(`${SESSION_API}/session/conversation-history/15/read`)) {
         return {
@@ -1149,7 +1224,15 @@ test("WorkbenchController terminal skips redundant resize RPCs and serializes co
           if (inFlight) overlapDetected = true;
           inFlight = true;
           ops.push({ kind: "resize", size: input.operation.size });
-          await new Promise(resolve => { releaseFirstResize = resolve; });
+          if (ops.length === 1) await new Promise(resolve => { releaseFirstResize = resolve; });
+          if (input.operation.size.columns === 102) {
+            inFlight = false;
+            throw new MuxCallError("domain", "busy", {code:"terminal",error:{type:"capacity"}});
+          }
+          if (input.operation.size.columns === 100) {
+            dragStarted.resolve();
+            await dragRelease.promise;
+          }
           inFlight = false;
           return {
             target: payload.target,
@@ -1206,8 +1289,36 @@ test("WorkbenchController terminal skips redundant resize RPCs and serializes co
     { kind: "input", sequence: 1, text: "echo 1\r" },
     { kind: "input", sequence: 2, text: "echo 2\r" },
   ]);
+  // A delayed page still uses the old grid. It cannot supersede the resize receipt.
+  const text = new TextEncoder().encode("old grid\r\n");
+  receive({target:"sess_serial",body:{
+    terminal:{id:"pty-1",size:{columns:84,rows:38}}, attachment:"att-1",
+    stream_epoch:1,cursor:0,next_cursor:text.length,
+  }},text);
+  assert.equal(controller.getActiveTerminalScreen().cols,84);
+  await controller.resizeTerminal(84,38);
+  assert.deepEqual(ops.at(-1),{kind:"resize",size:{columns:84,rows:38}});
+
   await controller.sendTerminalBytes(new Uint8Array(65537).fill(97));
   assert.deepEqual(ops.slice(-2).map(op => [op.sequence,op.text.length]), [[3,65536],[4,1]]);
+
+  const dragOut = controller.resizeTerminal(100,38);
+  await dragStarted.promise;
+  const dragBack = controller.resizeTerminal(84,38);
+  dragRelease.resolve();
+  await Promise.all([dragOut,dragBack]);
+  assert.deepEqual(ops.slice(-2).map(op=>op.size?.columns), [100,84]);
+  assert.equal(controller.getActiveTerminalScreen().cols,84);
+
+  await Promise.all([
+    controller.resizeTerminal(90,38),
+    controller.sendTerminalBytes(new TextEncoder().encode("stty size\r")),
+    controller.resizeTerminal(92,38),
+    controller.resizeTerminal(94,38),
+  ]);
+  assert.deepEqual(ops.slice(-3).map(op=>op.size?.columns ?? op.text), [90,"stty size\r",94]);
+  await controller.resizeTerminal(102,38);
+  assert.equal(controller.getActiveTerminalScreen().cols,94);
   await controller.closeTerminalTab(controller.store.getSnapshot().activeTerminalKey);
 });
 

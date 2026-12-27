@@ -11,6 +11,9 @@ export const MAX_ROWS = 200;
 export const DEFAULT_SCROLLBACK = 1000;
 const SPACE = 0x20;
 const WIDE_TAIL = 0xffff_ffff;
+const HAS_WIDE = 1;
+const WRAP = 2;
+const WRAP_PAD = 4;
 
 const ParseState = {
   Ground: 0,
@@ -93,7 +96,7 @@ interface ScreenBuffer {
   codes: Uint32Array;
   fgFlags: Uint32Array;
   bg: Uint32Array;
-  rowWide: Uint8Array;
+  rowFlags: Uint8Array;
   graphemes: (MarkedRow | undefined)[] | null;
 }
 
@@ -108,7 +111,7 @@ function createBuffer(cols: number, capRows: number): ScreenBuffer {
     codes,
     fgFlags: new Uint32Array(size),
     bg: new Uint32Array(size),
-    rowWide: new Uint8Array(capRows),
+    rowFlags: new Uint8Array(capRows),
     graphemes: null,
   };
 }
@@ -246,14 +249,13 @@ export class Vt100Screen {
     this.#anyDirty = true;
   }
 
-  #clearRowPhys(buf: ScreenBuffer, phys: number, bg: number): void {
-    const cols = this.#cols;
+  #clearRowPhys(buf: ScreenBuffer, phys: number, bg: number, cols = this.#cols): void {
     const base = phys * cols;
     const end = base + cols;
     buf.codes.fill(SPACE, base, end);
     buf.fgFlags.fill(0, base, end);
     buf.bg.fill(bg, base, end);
-    buf.rowWide[phys] = 0;
+    buf.rowFlags[phys] = 0;
     if (buf.graphemes?.[phys]) buf.graphemes[phys] = undefined;
   }
 
@@ -266,7 +268,7 @@ export class Vt100Screen {
     this.#primary.codes.fill(SPACE, 0, visCells);
     this.#primary.fgFlags.fill(0, 0, visCells);
     this.#primary.bg.fill(0, 0, visCells);
-    this.#primary.rowWide.fill(0, 0, this.#rows);
+    this.#primary.rowFlags.fill(0, 0, this.#rows);
     this.#primary.graphemes = null;
     this.#row = 0;
     this.#col = 0;
@@ -298,36 +300,15 @@ export class Vt100Screen {
     const cols = clampCols(nextCols);
     const rows = clampRows(nextRows);
     if (cols === this.#cols && rows === this.#rows) return;
-    const oldCols = this.#cols;
-    const oldRows = this.#rows;
-    const copyCols = Math.min(oldCols, cols);
-    const copyRows = Math.min(oldRows, rows);
-    const copyBuf = (old: ScreenBuffer, isPrimary: boolean): ScreenBuffer => {
-      const capRows = isPrimary ? this.#maxScrollback + rows : rows;
-      const next = createBuffer(cols, capRows);
-      const copySb = isPrimary ? Math.min(old.sbCount, this.#maxScrollback) : 0;
-      for (let dst = 0; dst < copySb + copyRows; dst++) {
-        const src = this.#physRow(old, dst - copySb);
-        const srcOff = src * oldCols;
-        const dstOff = dst * cols;
-        const split = copyCols < oldCols && old.codes[srcOff + copyCols] === WIDE_TAIL;
-        const width = split ? copyCols - 1 : copyCols;
-        next.codes.set(old.codes.subarray(srcOff, srcOff + width), dstOff);
-        next.fgFlags.set(old.fgFlags.subarray(srcOff, srcOff + width), dstOff);
-        next.bg.set(old.bg.subarray(srcOff, srcOff + width), dstOff);
-        next.rowWide[dst] = old.rowWide[src]!;
-        const marks = old.graphemes?.[src];
-        if (marks) {
-          if (marks.length > width) marks.length = width;
-          (next.graphemes ??= [])[dst] = marks;
-        }
-      }
-      next.dispTop = copySb;
-      next.sbCount = copySb;
-      return next;
-    };
-    this.#primary = copyBuf(this.#primary, true);
-    if (this.#alt) this.#alt = copyBuf(this.#alt, false);
+    const cursor = this.#altActive ? this.#savedPrimary?.row ?? this.#row : this.#row;
+    const primary = this.#resizeGrid(this.#primary, cols, rows, cursor);
+    this.#primary = primary.buffer;
+    if (this.#altActive) {
+      if (this.#savedPrimary) this.#savedPrimary.row = primary.cursor;
+    } else {
+      this.#row = primary.cursor;
+    }
+    if (this.#alt) this.#alt = this.#resizeGrid(this.#alt, cols, rows, 0).buffer;
     this.#cols = cols;
     this.#rows = rows;
     this.#scrollTop = 0;
@@ -337,6 +318,108 @@ export class Vt100Screen {
     this.#wrapPending = false;
     this.#dirtyRows = new Uint8Array(rows);
     this.#markAllDirty();
+  }
+
+  #resizeGrid(old: ScreenBuffer, cols: number, rows: number, cursor: number) {
+    const primary = old === this.#primary;
+    const history = primary ? this.#maxScrollback : 0;
+    const capacity = rows + history;
+    const oldCols = this.#cols;
+    const reuse = oldCols === cols && capacity <= old.capRows;
+    const buffer = reuse ? old : createBuffer(cols, capacity);
+    let before = old.sbCount + cursor;
+    let liveTop = old.sbCount;
+    let viewedTop = liveTop - this.#historyOffset;
+
+    if (!reuse) {
+      // Repack completed lines directly into the bounded ring. A full-screen
+      // app and the cursor line own exact cell positions, not flowed text.
+      let output = 0;
+      let used = 0;
+      for (let row = -old.sbCount; row < cursor; row++) {
+        if (row === 0) liveTop = output;
+        if (row === -this.#historyOffset) viewedTop = output;
+        const source = this.#physRow(old, row);
+        const flags = old.rowFlags[source]!;
+        const start = source * oldCols;
+        const continued = (flags & WRAP) !== 0 && row + 1 < cursor;
+        let end = oldCols;
+        if ((flags & WRAP_PAD) && old.codes[start + end - 1] === SPACE) end--;
+        if (!continued) {
+          while (end > 0 && old.codes[start + end - 1] === SPACE && !old.bg[start + end - 1]
+            && !old.fgFlags[start + end - 1] && !old.graphemes?.[source]?.[end - 1]) end--;
+        }
+        let from = 0;
+        while (from < end) {
+          const dest = output % capacity;
+          if (used === 0 && output >= capacity) this.#clearRowPhys(buffer, dest, 0, cols);
+          let length = Math.min(end - from, cols - used);
+          const split = from + length < end && old.codes[start + from + length] === WIDE_TAIL;
+          if (split && cols === 1) {
+            from += 2;
+            continue;
+          }
+          if (split) length--;
+          this.#copyCells(old, source, from, buffer, dest, used, length, cols);
+          from += length;
+          used += length;
+          if (from < end) {
+            buffer.rowFlags[dest] = buffer.rowFlags[dest]! | WRAP | (split ? WRAP_PAD : 0);
+            used = 0;
+            output++;
+          }
+        }
+        if (!continued) {
+          if (!used && output >= capacity) this.#clearRowPhys(buffer, output % capacity, 0, cols);
+          output++;
+          used = 0;
+        }
+      }
+      before = output;
+    }
+    // Shrink unused space below the cursor first. Pull rows from history
+    // when the viewport grows or completed lines combine on a wider grid.
+    const addedRows = cursor === this.#rows - 1 ? Math.max(0, rows - this.#rows) : 0;
+    const occupied = cursor === 0 ? 0 : Math.max(cursor, before - liveTop);
+    const visible = Math.min(rows - 1, before, occupied + addedRows);
+    const top = before - visible;
+    buffer.dispTop = reuse ? this.#physRow(old, cursor - visible) : top % capacity;
+    buffer.sbCount = Math.min(history, top);
+    if (primary && this.#historyOffset) {
+      this.#historyOffset = Math.max(0, Math.min(buffer.sbCount, top - viewedTop));
+    }
+    for (let i = 0; i < rows - visible; i++) {
+      const dest = this.#physRow(buffer, visible + i);
+      if (cursor + i >= this.#rows) {
+        this.#clearRowPhys(buffer, dest, 0, cols);
+      } else if (!reuse) {
+        if (before + i >= capacity) this.#clearRowPhys(buffer, dest, 0, cols);
+        const src = this.#physRow(old, cursor + i);
+        const split = cols < oldCols && old.codes[src * oldCols + cols] === WIDE_TAIL;
+        this.#copyCells(old, src, 0, buffer, dest, 0, split ? cols - 1 : Math.min(cols, oldCols), cols);
+      }
+    }
+    return { buffer, cursor: visible };
+  }
+
+  #copyCells(
+    old: ScreenBuffer, src: number, from: number,
+    next: ScreenBuffer, dest: number, offset: number,
+    length: number, cols: number,
+  ): void {
+    const srcStart = src * this.#cols + from;
+    const dstStart = dest * cols + offset;
+    for (let i = 0; i < length; i++) {
+      next.codes[dstStart + i] = old.codes[srcStart + i]!;
+      next.fgFlags[dstStart + i] = old.fgFlags[srcStart + i]!;
+      next.bg[dstStart + i] = old.bg[srcStart + i]!;
+    }
+    if (old.rowFlags[src]! & HAS_WIDE) next.rowFlags[dest] = HAS_WIDE;
+    const marks = old.graphemes?.[src];
+    if (marks) {
+      const target = (next.graphemes ??= [])[dest] ??= [];
+      for (let i = 0; i < length; i++) target[offset + i] = marks[from + i];
+    }
   }
 
   writeText(text: string): void {
@@ -354,7 +437,7 @@ export class Vt100Screen {
         const codes = buf.codes;
         const fgArr = buf.fgFlags;
         const bgArr = buf.bg;
-        const rowWide = buf.rowWide;
+        const rowFlags = buf.rowFlags;
         const cols = this.#cols;
         const capRows = buf.capRows;
         const fg = this.#style.fgFlags;
@@ -370,7 +453,7 @@ export class Vt100Screen {
         while (i < len) {
           let b = bytes[i]!;
           if (b >= 0x20 && b < 0x7f) {
-            if (!wrap && rowWide[phys] === 0 && !graphemes?.[phys]) {
+            if (!wrap && !(rowFlags[phys]! & HAS_WIDE) && !graphemes?.[phys]) {
               let limit = i + (cols - c);
               if (limit > len) limit = len;
               let idx = rowBase + c;
@@ -395,6 +478,7 @@ export class Vt100Screen {
               continue;
             }
             if (wrap) {
+              rowFlags[phys] = rowFlags[phys]! | WRAP;
               wrap = false;
               c = 0;
               this.#row = r;
@@ -444,7 +528,7 @@ export class Vt100Screen {
                 codes.fill(SPACE, rowBase, rowBase + cols);
                 fgArr.fill(0, rowBase, rowBase + cols);
                 bgArr.fill(bg, rowBase, rowBase + cols);
-                rowWide[phys] = 0;
+                rowFlags[phys] = 0;
                 if (graphemes?.[phys]) graphemes[phys] = undefined;
                 this.#allDirty = true;
                 this.#anyDirty = true;
@@ -742,6 +826,8 @@ export class Vt100Screen {
     }
 
     if (this.#wrapPending) {
+      const previous = this.#physRow(buf, this.#row);
+      buf.rowFlags[previous] = buf.rowFlags[previous]! | WRAP;
       this.#wrapPending = false;
       this.#col = 0;
       this.#lineFeed();
@@ -757,6 +843,7 @@ export class Vt100Screen {
       buf.bg[edgeIdx] = this.#style.bg;
       this.#markRow(this.#row);
       if (this.#autoWrap) {
+        buf.rowFlags[edgePhys] = buf.rowFlags[edgePhys]! | WRAP | WRAP_PAD;
         this.#col = 0;
         this.#lineFeed();
       } else {
@@ -769,7 +856,7 @@ export class Vt100Screen {
     this.#clearCell(buf, phys, this.#col);
     if (width === 2) {
       this.#clearCell(buf, phys, this.#col + 1);
-      buf.rowWide[phys] = 1;
+      buf.rowFlags[phys] = buf.rowFlags[phys]! | HAS_WIDE;
       buf.codes[idx] = cp;
       buf.fgFlags[idx] = this.#style.fgFlags;
       buf.bg[idx] = this.#style.bg;
@@ -807,7 +894,7 @@ export class Vt100Screen {
   }
 
   #clearCell(buf: ScreenBuffer, phys: number, col: number): void {
-    if (buf.rowWide[phys]) {
+    if (buf.rowFlags[phys]! & HAS_WIDE) {
       const isTail = buf.codes[phys * this.#cols + col] === WIDE_TAIL;
       this.#splitWide(buf, phys, isTail ? col : col + 1);
     }
@@ -822,7 +909,7 @@ export class Vt100Screen {
     const end = Math.min(cols, endColExclusive);
     if (start >= end) return;
     const phys = this.#physRow(buf, row);
-    if (buf.rowWide[phys]) {
+    if (buf.rowFlags[phys]! & HAS_WIDE) {
       this.#splitWide(buf, phys, start);
       this.#splitWide(buf, phys, end);
     }
@@ -839,6 +926,7 @@ export class Vt100Screen {
       buf.fgFlags.fill(0, base + start, base + end);
       buf.bg.fill(this.#style.bg, base + start, base + end);
       buf.graphemes?.[phys]?.fill(undefined, start, end);
+      if (end === this.#cols) buf.rowFlags[phys] = buf.rowFlags[phys]! & HAS_WIDE;
     }
   }
 
@@ -878,7 +966,7 @@ export class Vt100Screen {
       buf.codes.copyWithin(dstBase, srcBase, srcBase + cols);
       buf.fgFlags.copyWithin(dstBase, srcBase, srcBase + cols);
       buf.bg.copyWithin(dstBase, srcBase, srcBase + cols);
-      buf.rowWide[dstPhys] = buf.rowWide[srcPhys]!;
+      buf.rowFlags[dstPhys] = buf.rowFlags[srcPhys]!;
       if (buf.graphemes) buf.graphemes[dstPhys] = buf.graphemes[srcPhys];
     }
     for (let r = bottom - n + 1; r <= bottom; r++) {
@@ -903,7 +991,7 @@ export class Vt100Screen {
       buf.codes.copyWithin(dstBase, srcBase, srcBase + cols);
       buf.fgFlags.copyWithin(dstBase, srcBase, srcBase + cols);
       buf.bg.copyWithin(dstBase, srcBase, srcBase + cols);
-      buf.rowWide[dstPhys] = buf.rowWide[srcPhys]!;
+      buf.rowFlags[dstPhys] = buf.rowFlags[srcPhys]!;
       if (buf.graphemes) buf.graphemes[dstPhys] = buf.graphemes[srcPhys];
     }
     for (let r = top; r < top + n; r++) {
@@ -945,7 +1033,7 @@ export class Vt100Screen {
       this.#alt.codes.fill(SPACE);
       this.#alt.fgFlags.fill(0);
       this.#alt.bg.fill(0);
-      this.#alt.rowWide.fill(0);
+      this.#alt.rowFlags.fill(0);
       this.#alt.graphemes = null;
       this.#row = 0;
       this.#col = 0;
@@ -1098,7 +1186,7 @@ export class Vt100Screen {
         const src = insert ? this.#col : this.#col + n;
         const end = insert ? cols - n : cols;
         const dst = insert ? this.#col + n : this.#col;
-        if (buf.rowWide[phys]) {
+        if (buf.rowFlags[phys]! & HAS_WIDE) {
           this.#splitWide(buf, phys, this.#col);
           this.#splitWide(buf, phys, insert ? end : src);
         }

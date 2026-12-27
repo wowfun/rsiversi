@@ -586,6 +586,16 @@ An interrupted transport can still lose that request. The [PTY owner](../../../c
 handles abandoned followers. A temporary disconnect retains the current
 screen and cursor for reconnection.
 One VT100 screen owns the grid, styles and cursor of each attached tab.
+A [terminal output page](../../../crates/rsi-pty/protocol/README.md)
+supplies the grid for its bytes. Resizing an existing terminal preserves
+its stream epoch and retained rows. A fresh snapshot replaces the grid
+only on attachment or recovery from expired output. Older queued pages
+still render at their own dimensions. The controller uses attachment,
+takeover and resize receipts to decide whether another resize is needed.
+Only adjacent unsent sizes can coalesce. A write or transfer preserves
+the preceding size, and dragging back while a resize is in flight still
+applies the final requested grid. A refused resize leaves the last confirmed
+grid in place unless a newer request is pending.
 Output invalidates only the viewport for that terminal key. Selecting or
 splitting a tab reuses its screen. An open terminal receives its own Dockkit
 identity. A displayed published Session opts into Agent terminal notices on

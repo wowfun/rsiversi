@@ -42,6 +42,7 @@ def verify(script, click, enter, chord, until, screenshot, workspace, report, se
         from workbench_geometry import verify as verify_geometry
         verify_layout(script, click, chord, until, screenshot, report)
         verify_geometry(script, click, chord, until, screenshot, report, resize_window, key)
+        assert screen_contains('native-terminal.txt'), 'The split clipped a completed terminal command'
     enter('.rsi-terminal-view', 'echo "screen-$part"\ue007')
     until(lambda: screen_contains('screen-kept'))
     screenshot('terminal.png')
