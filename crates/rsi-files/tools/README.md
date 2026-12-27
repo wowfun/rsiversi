@@ -75,5 +75,6 @@ The output size check precedes allocation of the edited file.
 
 Native write and edit use the additional directories of the invoking Turn's
 execution lease in workspace-write mode. The normalized target must remain
-under an admitted root, opened without symlink traversal. Read-only and
+a child of an admitted root, opened without symlink traversal. A path naming
+the workspace root itself can never denote a file inside it. Read-only and
 remote execution retain their existing restrictions.

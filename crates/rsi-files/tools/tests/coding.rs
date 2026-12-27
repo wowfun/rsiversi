@@ -13,6 +13,7 @@ use rsi_tools_protocol::{
 };
 use serde_json::{Value, json};
 use std::{
+    fmt::Write as _,
     path::Path,
     sync::{
         Arc,
@@ -109,7 +110,7 @@ async fn invoke(
 fn first_text(res: &rsi_tools_protocol::ToolResult) -> &str {
     match &res.content[0] {
         ToolContent::Text { text } => text,
-        _ => panic!("expected text content"),
+        ToolContent::Image { .. } => panic!("expected text content"),
     }
 }
 
@@ -144,6 +145,33 @@ async fn files_runtime() -> (Runtime, Arc<dyn ToolRuntime>) {
         .await
         .unwrap();
     (runtime, stage.seal().unwrap())
+}
+
+#[tokio::test]
+async fn workspace_root_is_never_a_child_file_target() {
+    let (runtime, tools) = files_runtime().await;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let child = root.join(root.file_name().unwrap());
+    std::fs::write(&child, "unchanged").unwrap();
+    for (name, args) in [
+        ("write", json!({"file_path":".","content":"overwritten"})),
+        (
+            "edit",
+            json!({"file_path":"nested/..","old_string":"unchanged","new_string":"changed"}),
+        ),
+    ] {
+        let result = invoke(
+            tools.as_ref(),
+            name,
+            args,
+            start(root, SandboxMode::WorkspaceWrite),
+        )
+        .await;
+        assert!(result.is_error, "{name} accepted the workspace root");
+        assert_eq!(std::fs::read_to_string(&child).unwrap(), "unchanged");
+    }
+    assert!(runtime.shutdown().await.is_clean());
 }
 
 #[tokio::test]
@@ -443,9 +471,11 @@ async fn native_read_write_edit_glob_and_grep_work_end_to_end_and_enforce_sandbo
         );
     }
 
-    let big_lines: String = (1..=3000)
-        .map(|i| format!("line-{i:04}-payload-{}\n", "z".repeat(40)))
-        .collect();
+    let payload = "z".repeat(40);
+    let mut big_lines = String::new();
+    for index in 1..=3000 {
+        writeln!(big_lines, "line-{index:04}-payload-{payload}").unwrap();
+    }
     assert!(big_lines.len() > 128 * 1024);
     std::fs::write(root.join("src/large.log"), &big_lines).unwrap();
     let multi_page_read = invoke(

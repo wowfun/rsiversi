@@ -240,22 +240,19 @@ impl ToolExecutor for LineReadTool {
             Err(e) => return files_tool_error(&e),
         };
 
-        let sample_end = bytes.len().min(BINARY_SAMPLE_BYTES);
-        if bytes[..sample_end].contains(&0) {
-            return tool_err(
-                "READ_BINARY_OR_INVALID_UTF8",
-                "file contains NUL bytes and appears to be binary",
-            );
-        }
-        let Ok(text) = std::str::from_utf8(&bytes) else {
-            return tool_err(
-                "READ_BINARY_OR_INVALID_UTF8",
-                "file is not valid UTF-8 text",
-            );
+        let text = match text_body(&bytes) {
+            Ok(text) => text,
+            Err(message) => return tool_err("READ_BINARY_OR_INVALID_UTF8", message),
         };
-
         numbered_lines(text, &raw_path, start_line, limit)
     }
+}
+
+fn text_body(bytes: &[u8]) -> Result<&str, &'static str> {
+    if bytes[..bytes.len().min(BINARY_SAMPLE_BYTES)].contains(&0) {
+        return Err("file contains NUL bytes and appears to be binary");
+    }
+    std::str::from_utf8(bytes).map_err(|_| "file is not valid UTF-8 text")
 }
 
 fn numbered_lines(
@@ -917,11 +914,7 @@ impl ToolExecutor for GrepTool {
                 break;
             }
             result.scanned_bytes += bytes.len() as u64;
-            if bytes[..bytes.len().min(BINARY_SAMPLE_BYTES)].contains(&0) {
-                result.skipped_files += 1;
-                continue;
-            }
-            let Ok(text) = std::str::from_utf8(&bytes) else {
+            let Ok(text) = text_body(&bytes) else {
                 result.skipped_files += 1;
                 continue;
             };
@@ -970,7 +963,10 @@ fn normalize_lexical_path(joined: &Path) -> Result<PathBuf, (String, String)> {
 
 fn acquire_workspace_root_handle(
     workspace: &Path,
-) -> Result<(Directory, PathBuf), (String, String)> {
+) -> Result<(Directory, Cow<'_, Path>), (String, String)> {
+    if let Ok(dir) = open_absolute_directory_no_follow(workspace) {
+        return Ok((dir, Cow::Borrowed(workspace)));
+    }
     let meta = std::fs::symlink_metadata(workspace).map_err(|e| {
         (
             "SANDBOX_OUTSIDE_WORKSPACE".into(),
@@ -985,9 +981,6 @@ fn acquire_workspace_root_handle(
                 workspace.display()
             ),
         ));
-    }
-    if let Ok(dir) = open_absolute_directory_no_follow(workspace) {
-        return Ok((dir, workspace.to_path_buf()));
     }
     let resolved = resolve_absolute_root_alias(workspace, false).map_err(|e| {
         (
@@ -1006,11 +999,116 @@ fn acquire_workspace_root_handle(
             format!("cannot open workspace root {}: {e}", workspace.display()),
         )
     })?;
-    Ok((dir, resolved))
+    Ok((dir, Cow::Owned(resolved)))
 }
 
-/// R2 + S5: Acquires a confined, no-follow `Directory` handle for the target's parent directory
-/// and validates the single-component destination filename without path re-resolution races.
+fn workspace_parent(
+    workspace: &Path,
+    additional: &[PathBuf],
+    target_parent: &Path,
+    create_parents: bool,
+) -> Result<Directory, (String, String)> {
+    let (mut current, rel_parent) = if let Some((root, relative)) =
+        additional.iter().find_map(|root| {
+            target_parent
+                .strip_prefix(root)
+                .ok()
+                .map(|path| (root, path))
+        }) {
+        let dir = open_absolute_directory_no_follow(root).map_err(|e| {
+            (
+                "SANDBOX_SYMLINK_REJECTED".into(),
+                format!("cannot open admitted workspace {}: {e}", root.display()),
+            )
+        })?;
+        (dir, relative)
+    } else {
+        let (root, resolved) = acquire_workspace_root_handle(workspace)?;
+        let relative = target_parent
+            .strip_prefix(&resolved)
+            .or_else(|_| target_parent.strip_prefix(workspace))
+            .map_err(|_| {
+                (
+                    "SANDBOX_OUTSIDE_WORKSPACE".into(),
+                    format!(
+                        "WorkspaceWrite mode forbids writing outside workspace {}",
+                        workspace.display()
+                    ),
+                )
+            })?;
+        (root, relative)
+    };
+    for comp in rel_parent.components() {
+        let Component::Normal(seg) = comp else {
+            return Err((
+                "SANDBOX_OUTSIDE_WORKSPACE".into(),
+                "invalid relative workspace path component".into(),
+            ));
+        };
+        current = match open_relative_directory_no_follow(&current, Path::new(seg)) {
+            Ok(child) => child,
+            Err(e) if is_link_rejection(&e) => {
+                return Err((
+                    "SANDBOX_SYMLINK_REJECTED".into(),
+                    format!(
+                        "refusing to traverse symlink or non-directory component `{}`",
+                        seg.to_string_lossy()
+                    ),
+                ));
+            }
+            Err(e) if create_parents && e.kind() == std::io::ErrorKind::NotFound => {
+                match create_directory_no_follow(&current, seg) {
+                    Ok(child) => {
+                        current.sync_all().map_err(|se| {
+                            (
+                                "WRITE_FAILED".into(),
+                                format!("sync parent directory after mkdir: {se}"),
+                            )
+                        })?;
+                        child
+                    }
+                    Err(DirectoryCreationError::NotCreated(ce))
+                        if ce.kind() == std::io::ErrorKind::AlreadyExists =>
+                    {
+                        open_relative_directory_no_follow(&current, Path::new(seg)).map_err(
+                            |e2| {
+                                let code = if is_link_rejection(&e2) {
+                                    "SANDBOX_SYMLINK_REJECTED"
+                                } else {
+                                    "WRITE_FAILED"
+                                };
+                                (code.into(), format!("open directory: {e2}"))
+                            },
+                        )?
+                    }
+                    Err(ce) => {
+                        return Err((
+                            "WRITE_FAILED".into(),
+                            format!("create directory `{}`: {ce}", seg.to_string_lossy()),
+                        ));
+                    }
+                }
+            }
+            Err(e) => {
+                let code = if create_parents {
+                    "WRITE_FAILED"
+                } else {
+                    "READ_FAILED"
+                };
+                return Err((
+                    code.into(),
+                    format!(
+                        "cannot open parent directory `{}`: {e}",
+                        seg.to_string_lossy()
+                    ),
+                ));
+            }
+        };
+    }
+    Ok(current)
+}
+
+/// Keep a no-follow handle to the parent through staging and atomic publication.
 fn acquire_confined_target_parent(
     raw_path: &str,
     mode: SandboxMode,
@@ -1025,23 +1123,10 @@ fn acquire_confined_target_parent(
             "file_path must be non-empty without NUL".into(),
         ));
     }
-    if mode == SandboxMode::ReadOnly {
-        return Err((
-            "SANDBOX_READ_ONLY".into(),
-            "file mutation is denied in ReadOnly sandbox mode".into(),
-        ));
-    }
-
-    let joined = if Path::new(raw_path).is_absolute() {
-        PathBuf::from(raw_path)
-    } else {
-        cwd.join(raw_path)
-    };
-    let normalized = normalize_lexical_path(&joined)?;
+    let normalized = normalize_lexical_path(&cwd.join(raw_path))?;
     let file_name = normalized
         .file_name()
         .and_then(|n| n.to_str())
-        .filter(|n| !n.is_empty() && *n != "." && *n != "..")
         .ok_or_else(|| {
             (
                 "INVALID_PATH".into(),
@@ -1057,104 +1142,14 @@ fn acquire_confined_target_parent(
     })?;
 
     let parent_dir = match mode {
-        SandboxMode::ReadOnly => unreachable!(),
+        SandboxMode::ReadOnly => {
+            return Err((
+                "SANDBOX_READ_ONLY".into(),
+                "file mutation is denied in ReadOnly sandbox mode".into(),
+            ));
+        }
         SandboxMode::WorkspaceWrite => {
-            let (mut current, resolved_ws) = if let Some(root) = additional
-                .iter()
-                .find(|root| target_parent.starts_with(root))
-            {
-                let dir = open_absolute_directory_no_follow(root).map_err(|e| {
-                    (
-                        "SANDBOX_SYMLINK_REJECTED".into(),
-                        format!("cannot open admitted workspace {}: {e}", root.display()),
-                    )
-                })?;
-                (dir, root.clone())
-            } else {
-                acquire_workspace_root_handle(workspace)?
-            };
-            let rel_parent = normalized
-                .strip_prefix(&resolved_ws)
-                .or_else(|_| normalized.strip_prefix(workspace))
-                .map_err(|_| {
-                    (
-                        "SANDBOX_OUTSIDE_WORKSPACE".into(),
-                        format!(
-                            "WorkspaceWrite mode forbids writing outside workspace {}",
-                            workspace.display()
-                        ),
-                    )
-                })?
-                .parent()
-                .unwrap_or_else(|| Path::new(""));
-
-            for comp in rel_parent.components() {
-                let Component::Normal(seg) = comp else {
-                    return Err((
-                        "SANDBOX_OUTSIDE_WORKSPACE".into(),
-                        "invalid relative workspace path component".into(),
-                    ));
-                };
-                current = match open_relative_directory_no_follow(&current, Path::new(seg)) {
-                    Ok(child) => child,
-                    Err(e) if is_link_rejection(&e) => {
-                        return Err((
-                            "SANDBOX_SYMLINK_REJECTED".into(),
-                            format!(
-                                "refusing to traverse symlink or non-directory component `{}`",
-                                seg.to_string_lossy()
-                            ),
-                        ));
-                    }
-                    Err(e) if create_parents && e.kind() == std::io::ErrorKind::NotFound => {
-                        match create_directory_no_follow(&current, seg) {
-                            Ok(child) => {
-                                current.sync_all().map_err(|se| {
-                                    (
-                                        "WRITE_FAILED".into(),
-                                        format!("sync parent directory after mkdir: {se}"),
-                                    )
-                                })?;
-                                child
-                            }
-                            Err(DirectoryCreationError::NotCreated(ce))
-                                if ce.kind() == std::io::ErrorKind::AlreadyExists =>
-                            {
-                                open_relative_directory_no_follow(&current, Path::new(seg))
-                                    .map_err(|e2| {
-                                        let code = if is_link_rejection(&e2) {
-                                            "SANDBOX_SYMLINK_REJECTED"
-                                        } else {
-                                            "WRITE_FAILED"
-                                        };
-                                        (code.into(), format!("open directory: {e2}"))
-                                    })?
-                            }
-                            Err(ce) => {
-                                return Err((
-                                    "WRITE_FAILED".into(),
-                                    format!("create directory `{}`: {ce}", seg.to_string_lossy()),
-                                ));
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        let code = if create_parents {
-                            "WRITE_FAILED"
-                        } else {
-                            "READ_FAILED"
-                        };
-                        return Err((
-                            code.into(),
-                            format!(
-                                "cannot open parent directory `{}`: {e}",
-                                seg.to_string_lossy()
-                            ),
-                        ));
-                    }
-                };
-            }
-            current
+            workspace_parent(workspace, additional, target_parent, create_parents)?
         }
         SandboxMode::DangerFullAccess => {
             let resolved_parent = resolve_absolute_root_alias(target_parent, create_parents)
@@ -1213,21 +1208,19 @@ fn acquire_confined_target_parent(
 
 struct StagedTempGuard<'a> {
     parent: &'a Directory,
-    tmp_name: String,
+    tmp_name: &'a str,
     armed: bool,
 }
 
 impl Drop for StagedTempGuard<'_> {
     fn drop(&mut self) {
         if self.armed {
-            let _ = self.parent.remove_child(Path::new(&self.tmp_name));
+            let _ = self.parent.remove_child(Path::new(self.tmp_name));
         }
     }
 }
 
-/// R2 + S5: Stages `content` into a private no-follow temp file inside `parent_dir`, applies
-/// `existing_perms` (propagating errors), calls `sync_all` on both temp file and parent directory,
-/// atomically renames over `file_name`, and removes the temp file on any failure or cancellation.
+/// Remove an unpublished private staging file on every error or cancellation.
 fn stage_and_publish_in_parent(
     parent_dir: &Directory,
     file_name: &str,
@@ -1246,7 +1239,7 @@ fn stage_and_publish_in_parent(
         .map_err(|e| ("WRITE_FAILED".into(), format!("create staging file: {e}")))?;
     let mut guard = StagedTempGuard {
         parent: parent_dir,
-        tmp_name: tmp_name.clone(),
+        tmp_name: &tmp_name,
         armed: true,
     };
 
@@ -1297,9 +1290,12 @@ fn stage_and_publish_in_parent(
     Ok(())
 }
 
-fn ensure_local_execution(execution: &ToolExecution) -> Result<(), (String, String)> {
-    if execution
-        .execution_lease()
+fn local_lease(
+    execution: &ToolExecution,
+) -> Result<Option<Arc<rsi_execution::ExecutionLease>>, (String, String)> {
+    let lease = execution.execution_lease();
+    if lease
+        .as_ref()
         .is_some_and(|l| *l.binding().location() != ExecutionLocation::Local)
     {
         return Err((
@@ -1307,7 +1303,7 @@ fn ensure_local_execution(execution: &ToolExecution) -> Result<(), (String, Stri
             "use apply_patch or shell tools on remote SSH execution targets".into(),
         ));
     }
-    Ok(())
+    Ok(lease)
 }
 
 #[derive(Debug, Deserialize)]
@@ -1340,19 +1336,14 @@ impl ToolExecutor for WriteTool {
                 "write content must not contain NUL bytes",
             );
         }
-        if let Err((code, msg)) = ensure_local_execution(&execution) {
-            return tool_err(&code, msg);
-        }
-
-        let lease = execution.execution_lease();
-        let policy = execution.policy().clone();
-        let cancel = execution.cancellation.clone();
-        let file_path = args.file_path.clone();
+        let lease = match local_lease(&execution) {
+            Ok(lease) => lease,
+            Err((code, msg)) => return tool_err(&code, msg),
+        };
+        let file_path = args.file_path;
         let content = args.content;
-        let lines = content.split('\n').count();
-        let bytes = content.len();
-
-        let write_outcome = tokio::task::spawn_blocking(move || -> Result<(), (String, String)> {
+        let write_outcome = tokio::task::spawn_blocking(move || -> Result<_, (String, String)> {
+            let policy = execution.policy();
             let (parent_dir, file_name) = acquire_confined_target_parent(
                 &file_path,
                 policy.mode,
@@ -1393,17 +1384,18 @@ impl ToolExecutor for WriteTool {
                 &file_name,
                 existing_perms,
                 content.as_bytes(),
-                &cancel,
-            )
+                &execution.cancellation,
+            )?;
+            Ok((file_path, content.len(), content.split('\n').count()))
         })
         .await
         .map_err(|e| ToolError::Execution(format!("write worker failed: {e}")))?;
 
         match write_outcome {
-            Ok(()) => ToolResult::new(
-                json!({ "path": args.file_path, "bytes_written": bytes, "lines": lines }),
+            Ok((file_path, bytes, lines)) => ToolResult::new(
+                json!({ "path": file_path, "bytes_written": bytes, "lines": lines }),
                 vec![ToolContent::Text {
-                    text: format!("Wrote {bytes} bytes ({lines} lines) to {}", args.file_path),
+                    text: format!("Wrote {bytes} bytes ({lines} lines) to {file_path}"),
                 }],
                 false,
             ),
@@ -1535,6 +1527,66 @@ struct EditArgs {
     replace_all: bool,
 }
 
+fn read_for_edit(
+    parent_dir: &Directory,
+    file_name: &str,
+    file_path: &str,
+) -> Result<(String, Permissions), (String, String)> {
+    let file = open_relative_file_no_follow(parent_dir, Path::new(file_name)).map_err(|e| {
+        if is_link_rejection(&e) {
+            (
+                "SANDBOX_SYMLINK_REJECTED".into(),
+                format!("refusing to edit symlink `{file_name}`"),
+            )
+        } else {
+            (
+                "READ_FAILED".into(),
+                format!("cannot open {file_path}: {e}"),
+            )
+        }
+    })?;
+    let meta = file.metadata().map_err(|e| {
+        (
+            "READ_FAILED".into(),
+            format!("cannot stat {file_path}: {e}"),
+        )
+    })?;
+    if !meta.is_file() {
+        return Err(("NOT_A_FILE".into(), "target is not a regular file".into()));
+    }
+    if meta.len() > MAX_EDIT_FILE_BYTES {
+        return Err((
+            "FILE_TOO_LARGE".into(),
+            "file exceeds 16 MiB edit limit".into(),
+        ));
+    }
+    let existing_perms = meta.permissions();
+    let mut raw = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
+    file.take(MAX_EDIT_FILE_BYTES + 1)
+        .read_to_end(&mut raw)
+        .map_err(|e| ("READ_FAILED".into(), format!("read {file_path}: {e}")))?;
+    if raw.len() as u64 > MAX_EDIT_FILE_BYTES {
+        return Err((
+            "FILE_TOO_LARGE".into(),
+            "file exceeds 16 MiB edit limit".into(),
+        ));
+    }
+    if raw.contains(&0) {
+        return Err((
+            "BINARY_FILE".into(),
+            "cannot edit binary file containing NUL bytes".into(),
+        ));
+    }
+    let original = String::from_utf8(raw).map_err(|_| {
+        (
+            "INVALID_UTF8".into(),
+            "target file is not valid UTF-8".into(),
+        )
+    })?;
+
+    Ok((original, existing_perms))
+}
+
 #[derive(Debug)]
 struct EditTool;
 
@@ -1561,111 +1613,48 @@ impl ToolExecutor for EditTool {
         if args.old_string.as_bytes().contains(&0) || args.new_string.as_bytes().contains(&0) {
             return tool_err("INVALID_CONTENT", "edit strings must not contain NUL bytes");
         }
-        if let Err((code, msg)) = ensure_local_execution(&execution) {
-            return tool_err(&code, msg);
-        }
-
-        let lease = execution.execution_lease();
-        let policy = execution.policy().clone();
-        let cancel = execution.cancellation.clone();
-        let file_path = args.file_path.clone();
+        let lease = match local_lease(&execution) {
+            Ok(lease) => lease,
+            Err((code, msg)) => return tool_err(&code, msg),
+        };
+        let file_path = args.file_path;
         let old_string = args.old_string;
         let new_string = args.new_string;
         let replace_all = args.replace_all;
 
-        let edit_outcome =
-            tokio::task::spawn_blocking(move || -> Result<usize, (String, String)> {
-                let (parent_dir, file_name) = acquire_confined_target_parent(
-                    &file_path,
-                    policy.mode,
-                    &policy.cwd,
-                    &policy.workspace,
-                    lease
-                        .as_deref()
-                        .map_or(&[], rsi_execution::ExecutionLease::workspace_roots),
-                    false,
-                )?;
-                let file = open_relative_file_no_follow(&parent_dir, Path::new(&file_name))
-                    .map_err(|e| {
-                        if is_link_rejection(&e) {
-                            (
-                                "SANDBOX_SYMLINK_REJECTED".into(),
-                                format!("refusing to edit symlink `{file_name}`"),
-                            )
-                        } else {
-                            (
-                                "READ_FAILED".into(),
-                                format!("cannot open {file_path}: {e}"),
-                            )
-                        }
-                    })?;
-                let meta = file.metadata().map_err(|e| {
-                    (
-                        "READ_FAILED".into(),
-                        format!("cannot stat {file_path}: {e}"),
-                    )
-                })?;
-                if !meta.is_file() {
-                    return Err(("NOT_A_FILE".into(), "target is not a regular file".into()));
-                }
-                if meta.len() > MAX_EDIT_FILE_BYTES {
-                    return Err((
-                        "FILE_TOO_LARGE".into(),
-                        "file exceeds 16 MiB edit limit".into(),
-                    ));
-                }
-                let existing_perms = meta.permissions();
-                let mut raw = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
-                file.take(MAX_EDIT_FILE_BYTES + 1)
-                    .read_to_end(&mut raw)
-                    .map_err(|e| ("READ_FAILED".into(), format!("read {file_path}: {e}")))?;
-                if raw.len() as u64 > MAX_EDIT_FILE_BYTES {
-                    return Err((
-                        "FILE_TOO_LARGE".into(),
-                        "file exceeds 16 MiB edit limit".into(),
-                    ));
-                }
-                if raw.contains(&0) {
-                    return Err((
-                        "BINARY_FILE".into(),
-                        "cannot edit binary file containing NUL bytes".into(),
-                    ));
-                }
-                let original = String::from_utf8(raw).map_err(|_| {
-                    (
-                        "INVALID_UTF8".into(),
-                        "target file is not valid UTF-8".into(),
-                    )
-                })?;
+        let edit_outcome = tokio::task::spawn_blocking(move || -> Result<_, (String, String)> {
+            let policy = execution.policy();
+            let (parent_dir, file_name) = acquire_confined_target_parent(
+                &file_path,
+                policy.mode,
+                &policy.cwd,
+                &policy.workspace,
+                lease
+                    .as_deref()
+                    .map_or(&[], rsi_execution::ExecutionLease::workspace_roots),
+                false,
+            )?;
+            let (original, existing_perms) = read_for_edit(&parent_dir, &file_name, &file_path)?;
+            let (updated, replacements) =
+                apply_bounded_edit(&original, &file_path, &old_string, &new_string, replace_all)?;
 
-                let (updated, replacements) = apply_bounded_edit(
-                    &original,
-                    &file_path,
-                    &old_string,
-                    &new_string,
-                    replace_all,
-                )?;
-
-                stage_and_publish_in_parent(
-                    &parent_dir,
-                    &file_name,
-                    Some(existing_perms),
-                    updated.as_bytes(),
-                    &cancel,
-                )?;
-                Ok(replacements)
-            })
-            .await
-            .map_err(|e| ToolError::Execution(format!("edit worker failed: {e}")))?;
+            stage_and_publish_in_parent(
+                &parent_dir,
+                &file_name,
+                Some(existing_perms),
+                updated.as_bytes(),
+                &execution.cancellation,
+            )?;
+            Ok((file_path, replacements))
+        })
+        .await
+        .map_err(|e| ToolError::Execution(format!("edit worker failed: {e}")))?;
 
         match edit_outcome {
-            Ok(replacements) => ToolResult::new(
-                json!({ "path": args.file_path, "replacements": replacements }),
+            Ok((file_path, replacements)) => ToolResult::new(
+                json!({ "path": file_path, "replacements": replacements }),
                 vec![ToolContent::Text {
-                    text: format!(
-                        "Applied {replacements} replacement(s) in {}",
-                        args.file_path
-                    ),
+                    text: format!("Applied {replacements} replacement(s) in {file_path}"),
                 }],
                 false,
             ),
