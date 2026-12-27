@@ -521,17 +521,19 @@ resolved. The Host owns authorization and round allocation.
 The reminders workspace uses the managed owner indication from navigation
 to offer manual authoring in the standard workbench. The Host checks the
 caller on every [Schedule command](../../../crates/rsi-agent/schedule/README.md).
-Existing destinations use Session commands. Creating destinations use
-the [Workspace schedule API](../../../crates/rsi/schedule/README.md) and
-reserve identity without opening another Session. A retry keeps the same
-logical request. Edits submit the observed revision or original Session rule
-and changed fields. The corresponding catalog stream owns the saved result.
+For an existing destination, retry a Session command with its original
+request ID to recover the receipt. For a new destination, the
+[Workspace schedule API](../../../crates/rsi/schedule/README.md) allocates
+the task ID and reserves identity without opening another Session.
+If the create acknowledgement is lost, retain the draft and let the operator
+check All tasks before submitting again. Never replay that create automatically.
+Edits submit the observed revision or original Session rule and changed fields.
+The corresponding catalog stream owns the saved result.
 A pending independent delivery remains visible through recovery.
 History loads only for the selected task and does not
 subscribe to each receiving conversation. Clearing completed tasks submits
 the observed IDs grouped by conversation. After a failed or interrupted
-clear, refresh the catalog because some groups may already have committed. Lost acknowledgements follow the Session
-command receipt path.
+clear, refresh the catalog because some groups may already have committed.
 
 The Review pane opens the most recently accepted comparison in the active
 conversation. A pending comparison resumes its requested file when the attached

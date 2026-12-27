@@ -108,8 +108,13 @@ itself negotiates the service connection.
 
 - The reminders workspace test checks keyboard and pointer access to manual
   setup, the selected target, preservation of the original schedule on a
-  text-only edit, and command identity across a lost acknowledgement. It
-  also checks draft ownership on row changes through delayed saves and
+  text-only edit, and Session command identity across a lost acknowledgement.
+  A lost Workspace creation acknowledgement offers All tasks while preserving
+  the draft without issuing a second creation. The fixture checks independent
+  header and detail exits, clearing the query by button and Escape,
+  unchanged result announcements while typing, and picker hit areas at
+  280 CSS pixels wide. It also checks draft ownership
+  on row changes through delayed saves and
   failures, unchanged catalog echoes after creation and deletion,
   keyboard focus through execution updates, restoring the
   original values, Run now becoming available

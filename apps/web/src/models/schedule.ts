@@ -45,6 +45,7 @@ export type WorkspaceTask = {
 };
 export type TaskEntry = {
   rule: Reminder;
+  delivery?: ReminderDelivery | null;
   group?: ScheduleGroup;
   workspace?: WorkspaceTask;
   executing:boolean;

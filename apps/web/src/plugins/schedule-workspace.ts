@@ -37,7 +37,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   column.className = "rsi-schedule-column";
   const header = doc.createElement("header");
   const back = button("close-schedules", close, "rsi-btn-ghost");
-  back.append(icon(doc, "back"));
+  back.append(icon(doc, "close"));
   const title = doc.createElement("h1");
   title.id = "rsi-schedules-title";
   title.tabIndex = -1;
@@ -86,16 +86,37 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   });
   const searchTools = doc.createElement("div");
   searchTools.className = "rsi-schedule-search-tools";
-  const field = doc.createElement("label");
+  const field = doc.createElement("div");
   field.className = "rsi-list-search";
+  const label = doc.createElement("label");
   const search = doc.createElement("input");
   search.type = "search";
-  search.oninput = () => { clearStatus.hidden = true; select(null); renderList(); };
-  field.append(icon(doc, "search"), search);
+  const clearQuery = button("clear-reminder-search", clearSearch, "rsi-btn-ghost");
+  clearQuery.append(icon(doc, "close"));
+  clearQuery.hidden = true;
+  function filterRows() {
+    if (!clearStatus.hidden) clearStatus.hidden = true;
+    select(null);
+    renderRows();
+  }
+  function clearSearch() {
+    search.value = "";
+    filterRows();
+    search.focus();
+  }
+  search.oninput = filterRows;
+  search.onkeydown = event => {
+    if (event.key !== "Escape" || event.isComposing || event.defaultPrevented || !search.value) return;
+    event.preventDefault();
+    clearSearch();
+  };
+  label.append(icon(doc, "search"), search);
+  field.append(label, clearQuery);
   searchTools.append(field);
   const notice = doc.createElement("p");
   notice.className = "rsi-schedule-empty";
   notice.setAttribute("role", "status");
+  notice.hidden = true;
   const retry = button("retry-schedules", () => {
     confirming.hidden = true;
     actionsMenu.trigger.hidden = false;
@@ -173,7 +194,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   detail.setAttribute("aria-labelledby", name.id);
   const info = doc.createElement("p");
   const session = button("open-reminder-session", () => {
-    const target=selected?.entry.group?.position.session_id??selected?.entry.rule.last_delivery?.target_session_id;
+    const target=selected?.entry.group?.position.session_id??selected?.entry.delivery?.target_session_id;
     if(target) openSession(target);
   });
   const actionsMenu=moreMenu("reminder-actions","schedule.taskActions");
@@ -302,23 +323,24 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
         if(creating) detailBack.click();
         else {mountEditor();syncActions();editor?.focus();}
       },
+      checkTasks() {
+        select(null);
+        showTasks("all");
+        search.focus();
+      },
       settled(draft,id){
         if(disposed || drafts.get(key)!==draft) return;
         const saved=draft.failure===undefined;
         if(saved) drafts.delete(key);
         if(key!==(creating?"new":selected?.key)) return;
         if(creating && saved) {
-          const target=id?"all":"active";
-          const filtered=filter!==target || !!search.value;
-          filter=target;
-          search.value="";
           const view=id ? rows.get(rowKey(id)) : undefined;
           if(id && !view) {
             reveal={id};
             name.textContent=draft.values.title || draft.values.task;
             feedback.textContent=t("schedule.loading");
           } else select(view ?? null);
-          if(filtered) renderList();
+          showTasks(id?"all":"active");
           (selected||creating?name:search).focus();
         } else {
           mountEditor();
@@ -328,6 +350,12 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
       },
     });
     editorHost.replaceChildren(editor.form);
+  }
+  function showTasks(target: Filter) {
+    if (filter === target && !search.value) return;
+    filter = target;
+    search.value = "";
+    renderList();
   }
   function startEditor() {
     if(creating && !reveal){editor?.focus();return;}
@@ -343,7 +371,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     syncActions();
     editor?.focus();
   }
-  function summary({rule, executing, group, workspace}: Entry) {
+  function summary({rule, delivery, executing, group, workspace}: Entry) {
     const status = executing ? "delivering" : rule.consumed ? "delivered" : !rule.active ? "paused"
       : group?.archived ? "archived" : group?.exhausted ? "exhausted" : "scheduled";
     const {recurrence} = rule;
@@ -371,7 +399,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     const parts = [workspace?.suspended?t("schedule."+workspace.suspended):t("tasks." + status), cadence];
     if (rule.new_session_interval_secs) parts.push(t("schedule.freshSummary"));
     if (!rule.consumed && !(rule.active && (group?.archived || group?.exhausted))) {
-      const next = new Date(Math.max(rule.due_ms, rule.last_delivery?.available_ms ?? 0));
+      const next = new Date(Math.max(rule.due_ms, delivery?.available_ms ?? 0));
       if (Number.isFinite(next.getTime())) parts.push(t(rule.active ? "schedule.next" : "schedule.due", {date: date.format(next)}));
     }
     return parts.join(" · ");
@@ -395,26 +423,29 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
       showText(view);
     }
     mountEditor();
+    placeFeedback();
     syncActions();
   }
   function showText(view: Row) {
-    const {rule,group}=view.entry;
+    const {rule,group,delivery}=view.entry;
     name.textContent=rule.title || rule.prompt;
     info.hidden=false;
     info.textContent=view.metadata.textContent;
-    session.hidden=!group && !rule.last_delivery?.target_session_id;
+    session.hidden=!group && !delivery?.target_session_id;
     session.textContent=t(group && rule.new_session_interval_secs?"schedule.openSource":"schedule.openSession");
-    if (rule.last_delivery?.message_id !== lastShown) {
+    if (delivery?.message_id !== lastShown) {
       resetHistory();
-      lastShown = rule.last_delivery?.message_id;
+      lastShown = delivery?.message_id;
       if (!history.hidden) void loadHistory();
     }
   }
-  function syncActions(opening=false) {
+  function placeFeedback() {
     const before = (selected||creating) && !ready ? feedback : list;
-    if (retry.parentNode !== before.parentNode) before.before( retry);
+    if (retry.parentNode !== before.parentNode) before.before(retry);
     const anchor = emptyBox.hidden ? before : setup;
     if (notice.parentNode !== anchor.parentNode) anchor.before(notice);
+  }
+  function syncActions(opening=false) {
     const author = owner.getSnapshot();
     options.hidden = !author;
     cleanup.trigger.hidden=!author || filter==="active" || !canClear;
@@ -440,7 +471,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     run.disabled = held || executing || !!group?.archived;
     if(opening || actionsMenu.popover.matches(":popover-open")) {
       clearTimeout(runTimer);
-      const last=rule.last_delivery;
+      const last=selected.entry.delivery;
       const now=Date.now();
       if(!run.disabled && last && last.delivered_ms<=now && now<last.available_ms) {
         const time=new Date(last.available_ms).toLocaleString(localeStore.getSnapshot(),{
@@ -473,13 +504,25 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   const rows = new Map<string, Row>();
   function* entries():Generator<Entry> {
     for(const workspace of workspaceTasks) yield {
-      workspace,rule:workspace.last_delivery ? {...workspace.reminder,last_delivery:workspace.last_delivery} : workspace.reminder,
+      workspace,rule:workspace.reminder,delivery:workspace.last_delivery,
       executing:workspace.running || workspace.pending && !workspace.suspended,
     };
-    for(const page of pages) for(const group of page) for(const {rule,executing} of group.reminders) yield {group,rule,executing};
+    for(const page of pages) for(const group of page) for(const {rule,executing} of group.reminders) {
+      yield {group,rule,executing,delivery:rule.last_delivery};
+    }
   }
   function renderList(relabel = false) {
-    for (const {tab, value} of tabs) tab.setAttribute("aria-pressed", String(value === filter));
+    for (const {tab, value} of tabs) {
+      const pressed = String(value === filter);
+      if (tab.ariaPressed !== pressed) tab.ariaPressed = pressed;
+    }
+    renderRows(relabel);
+    list.setAttribute("aria-busy", String(!ready && !failure));
+    retry.hidden = !failure;
+    syncActions();
+  }
+  function renderRows(relabel = false) {
+    if (clearQuery.hidden !== !search.value) clearQuery.hidden = !search.value;
     const needle = search.value.trim().toLocaleLowerCase();
     const focused = doc.activeElement;
     const hadRowFocus = list.contains(focused);
@@ -522,15 +565,18 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     if (hadRowFocus && doc.activeElement !== focused) {
       (focused instanceof HTMLElement && focused.isConnected ? focused : search).focus();
     } else if (hadDetailFocus && !selected && !creating) search.focus();
-    list.setAttribute("aria-busy", String(!ready && !failure));
-    notice.textContent = failure || (!ready ? t("files.loading") : list.childElementCount ? ""
+    const message = failure || (!ready ? t("files.loading") : list.childElementCount ? ""
       : needle ? t("composer.noMatches") : t("schedule.empty." + filter));
-    notice.hidden = !notice.textContent;
-    retry.hidden = !failure;
+    if (notice.textContent !== message) {
+      notice.textContent = message;
+      notice.hidden = !message;
+    }
     const offerPresets = ready && !needle && !list.childElementCount && (filter === "active" || filter === "all");
-    emptyBox.hidden = !offerPresets;
-    syncActions();
-    notice.classList.toggle("rsi-schedule-empty", offerPresets);
+    if (emptyBox.hidden === offerPresets) {
+      emptyBox.hidden = !offerPresets;
+      notice.classList.toggle("rsi-schedule-empty", offerPresets);
+    }
+    placeFeedback();
     if (offerPresets) {
       suggestions ??= schedulePresets(doc, create);
       if (!suggestions.parentNode) column.append(suggestions);
@@ -748,7 +794,8 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     suggestions?.remove();
     suggestions = undefined;
     title.textContent = t("tasks.schedules");
-    back.setAttribute("aria-label", t("plugins.back"));
+    back.title = t("plugins.back");
+    back.setAttribute("aria-label", back.title);
     start.replaceChildren(icon(doc, "plus-sm"), t("schedule.short"));
     start.title = t("schedule.chat");
     chat.replaceChildren(icon(doc, "new-chat"), t("schedule.chat"));
@@ -764,7 +811,10 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     for (const {tab, value} of tabs) tab.textContent = t("schedule." + value);
     search.placeholder = t("schedule.search");
     search.setAttribute("aria-label", search.placeholder);
-    detailBack.setAttribute("aria-label", t("workspace.back"));
+    clearQuery.title = t("nav.searchClear");
+    clearQuery.setAttribute("aria-label", clearQuery.title);
+    detailBack.title = t("schedule.closeDetails");
+    detailBack.setAttribute("aria-label", detailBack.title);
     historyTitle.textContent = t("schedule.history");
     clear.textContent=t("schedule.clearEndedAction");
     run.textContent = t("schedule.run");

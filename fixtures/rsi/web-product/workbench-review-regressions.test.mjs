@@ -2473,6 +2473,13 @@ Object.assign(window.__E2E__, {
       await options.waitFor();
       await touchTargets(schedules.locator('header').getByRole('button'), 4);
       await touchTargets(schedules.locator('.rsi-schedule-filters button, .rsi-list-search'), 5);
+      const scheduleQuery = schedules.getByRole('searchbox');
+      await scheduleQuery.fill('Check-in');
+      const clearQuery = schedules.locator('[data-action=clear-reminder-search]');
+      await touchTargets(clearQuery, 1);
+      await clearQuery.tap();
+      assert.equal(await scheduleQuery.inputValue(), '');
+      assert(await scheduleQuery.evaluate(el => el === document.activeElement));
       const menuBox = await options.boundingBox();
       await touchPage.touchscreen.tap(menuBox.x + 2, menuBox.y + menuBox.height / 2);
       const manual = schedules.locator('[data-action=manual-reminder]');
@@ -2487,6 +2494,20 @@ Object.assign(window.__E2E__, {
       assert(await manual.evaluate(b => b === document.activeElement));
       await touchPage.keyboard.press('Escape');
       assert(await options.evaluate(b => b === document.activeElement));
+      await touchPage.setViewportSize({width:280, height:844});
+      await options.tap();
+      await manual.tap();
+      const rules = touchPage.locator('.rsi-schedule-editor');
+      const destination = rules.locator('select[name=delivery]');
+      assert(await destination.evaluate(el => el.labels[0].getBoundingClientRect().bottom <=
+        el.getBoundingClientRect().top), 'give narrow destination choices their own line');
+      for (const picker of ['schedule-workspace','pick-date','pick-time','pick-zone']) {
+        const trigger = rules.locator('[data-action='+picker+']');
+        await trigger.evaluate(el=>el.scrollIntoView({block:'center'}));
+        await touchTargets(trigger, 1);
+      }
+      await touchPage.locator('[data-action=close-reminder]').tap();
+      await touchPage.setViewportSize({width:390, height:844});
       await schedules.locator('[data-action=close-schedules]').tap();
       await checkTouchTrajectory(touch, serverOrigin, locale, touchTargets);
       await checkDraftLabels(touchPage, locale);
@@ -3055,6 +3076,31 @@ Object.assign(window.__E2E__, {
       await row.getByText('Remind me once').waitFor();
       await action('filter-all').click();
       const searchReminders = catalog.getByRole('searchbox');
+      const unfiltered = await row.count();
+      await searchReminders.fill('absent-task-1');
+      assert.equal(await row.count(), 0);
+      const repeated = await searchReminders.evaluate(input => {
+        const pane = input.closest('.rsi-schedule-column');
+        const observer = new MutationObserver(() => {});
+        observer.observe(pane, {subtree:true, attributes:true, childList:true, characterData:true});
+        input.value += '2';
+        input.dispatchEvent(new Event('input', {bubbles:true}));
+        const writes = observer.takeRecords().length;
+        observer.disconnect();
+        return writes;
+      });
+      assert.equal(repeated, 0, 'another miss leaves the announcement and filter controls alone');
+      await searchReminders.press('Escape');
+      assert.equal(await searchReminders.inputValue(), '');
+      assert.equal(await action('filter-all').getAttribute('aria-pressed'), 'true');
+      assert.equal(await row.count(), unfiltered);
+      assert(await searchReminders.evaluate(el => el === document.activeElement));
+      await searchReminders.fill('absent');
+      await searchReminders.press('Tab');
+      assert(await action('clear-reminder-search').evaluate(el => el === document.activeElement));
+      await page.keyboard.press('Enter');
+      assert.equal(await row.count(), unfiltered);
+      assert(await searchReminders.evaluate(el => el === document.activeElement));
       await searchReminders.fill('REVIEW NOTES');
       assert.equal(await row.count(), 1);
       await page.setViewportSize({width:390,height:844});
@@ -20975,6 +21021,7 @@ async function checkWorkspaceSchedule(context, origin, locale) {
           }else task=undefined;
         }
         if(!window.deferWorkspaceCatalog) source.handlers.onItem(task?[task]:[]);
+        if(request.action==="create" && window.lostCreation) throw window.lostCreation;
         return {id:task?.reminder.id??request.id,revision:task?.revision,deleted:task?0:1};
       };
     });
@@ -20982,6 +21029,13 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     await action("manual-reminder").click();
     const editor=page.locator("aside .rsi-schedule-editor");
     const field=name=>editor.locator('[name="'+name+'"]');
+    for (const exit of ["close-schedules","close-reminder"]) {
+      assert(await action(exit).evaluate(el=>{
+        const rect=el.getBoundingClientRect();
+        return el.checkVisibility({opacityProperty:true}) &&
+          el.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2));
+      }),exit+" needs its own visible target");
+    }
     await field("title").fill("Weekly status");
     await field("task").fill("Send status");
     assert.equal(await field("delivery").inputValue(),"new_once");
@@ -21119,6 +21173,40 @@ async function checkWorkspaceSchedule(context, origin, locale) {
       assert.equal(await (id==="task-2"?saved:other).getAttribute("aria-current"),"true");
       assert(await page.locator("#rsi-selected-reminder").evaluate(el=>el===document.activeElement));
     }
+    const prior=await page.evaluate(async()=>{
+      const {MuxCallError}=await import("/document/assets/kernel/mux-client.js");
+      window.lostCreation=new MuxCallError("outcome_unknown","Create acknowledgement missing");
+      window.deferWorkspaceCatalog=false;
+      return window.workspaceChanges.length;
+    });
+    await action("filter-paused").click();
+    await query.fill("No match");
+    await page.setViewportSize({width:390,height:510});
+    await action("reminder-options").click();
+    await action("manual-reminder").click();
+    await field("title").fill("Check the build");
+    await field("task").fill("Review the build report");
+    await action("save-reminder").click();
+    const check=action("check-created-reminder");
+    await check.waitFor();
+    assert(await check.evaluate(el=>{
+      const rect=el.getBoundingClientRect();
+      return el===document.activeElement &&
+        el.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2));
+    }),"the recovery action must stay above the sticky save footer");
+    assert.match(await editor.getByRole("status").innerText(),locale==="en"?/may already exist/:/可能已创建/);
+    await shot("check-creation");
+    await page.keyboard.press("Enter");
+    assert.equal(await query.inputValue(),"");
+    assert(await query.evaluate(el=>el===document.activeElement));
+    assert.equal(await action("filter-all").getAttribute("aria-pressed"),"true");
+    await page.locator('[data-task-id="task-4"]').getByText("Check the build").waitFor();
+    await action("reminder-options").click();
+    await action("manual-reminder").click();
+    assert.equal(await field("task").inputValue(),"Review the build report");
+    await action("discard-reminder").click();
+    assert.equal(await page.evaluate(()=>window.workspaceChanges.length),prior+1,
+      "checking the catalog and reopening the draft must not replay a Workspace create");
   } finally {
     await page.close();
   }

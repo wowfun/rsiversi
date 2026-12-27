@@ -26,7 +26,7 @@ export type Draft = {
   entry?:TaskEntry;
   retry?:{target:string; input: CommandInput};
   saving?:boolean;
-  failure?:string;
+  failure?:{message:string; checkTasks?:boolean};
 };
 
 function defaults(controller: WorkbenchController, entry?:TaskEntry) {
@@ -99,6 +99,7 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
   pickWorkspace(picked:(id:string)=>void):HTMLDialogElement;
   retain(draft:Draft|undefined):void;
   discard():void;
+  checkTasks():void;
   settled(draft:Draft,id?:string):void;
 }) {
   const entry=source.draft?.entry ?? source.entry;
@@ -296,7 +297,25 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
   form.append(fields,notice,actions);
   let draft=source.draft;
   let available=true;
-  if (draft?.failure) notice.textContent=draft.failure;
+  let check:HTMLButtonElement|undefined;
+  if (draft?.failure) {
+    notice.textContent=draft.failure.message;
+    if (draft.failure.checkTasks) {
+      notice.id="rsi-task-save-status";
+      check=button("check-created-reminder",t("schedule.checkTasks"));
+      check.setAttribute("aria-describedby",notice.id);
+      check.onclick=source.checkTasks;
+      notice.after(check);
+    }
+  }
+
+  function clearNotice() {
+    if (notice.firstChild) notice.textContent="";
+    if (check) {
+      check.remove();
+      check=undefined;
+    }
+  }
 
   function refresh(current=values()) {
     const busy=!!draft?.saving;
@@ -320,7 +339,7 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
       !Object.keys(changes(original,current)).length;
     draft=unchanged?undefined:{values:current,original,entry};
     source.retain(draft);
-    notice.textContent="";
+    clearNotice();
     refresh(current);
   }
   discard.onclick=source.discard;
@@ -334,7 +353,7 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
     if(current.frequency==="weekly" && !mask) {notice.textContent=t("schedule.noWeekdays");return;}
     submitted.saving=true;
     submitted.failure=undefined;
-    notice.textContent="";
+    clearNotice();
     refresh(current);
     let id:string|undefined;
     try {
@@ -355,14 +374,17 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
       }
     } catch(error) {
       submitted.saving=false;
-      if(!uncertainCommandOutcome(error)) submitted.retry=undefined;
-      submitted.failure=error instanceof Error?error.message:String(error);
+      const unknown=uncertainCommandOutcome(error);
+      if(!unknown) submitted.retry=undefined;
+      submitted.failure=unknown && !entry && current.target!=="linked"
+        ? {message:t("schedule.createUncertain"),checkTasks:true}
+        : {message:error instanceof Error?error.message:String(error)};
     }
     source.settled(submitted,id);
   };
   reveal();
   refresh();
-  return {form,focus(){(draft?.retry?save:title).focus();},
+  return {form,focus(){(check??(draft?.retry?save:title)).focus();},
     setAvailable(allowed:boolean){if (allowed!==available) {available=allowed;refresh();}},
     dispose(){release?.();picker?.close();form.remove();}};
 }

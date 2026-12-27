@@ -1916,10 +1916,16 @@ linked conversation. Creation, search, status and editing use the same
 task vocabulary. Opening the workspace focuses its `20px` heading (paired with a
 `32px` `R12` primary `New` split button offering `Create in a session` and
 `Create manually`), including
-before the first Session is created. Below the heading sit `28px` `R8` status
+before the first Session is created. A visible Back to conversation control
+stays in the catalog header, separate from the detail close control.
+Below the heading sit `28px` `R8` status
 filter chips (`Enabled`, `Paused`, `Ended`, `All`) and a `36px` `R12` search bar
 (paired with a `36×36px` `...` menu button to clear ended tasks when ended tasks
-exist outside the `Enabled` filter). When the filtered list has no rows, the
+exist outside the `Enabled` filter). Clear search or Escape in a nonempty
+search field restores the current filter's results and keeps focus in the
+field. Further typing that leaves an empty result unchanged does not repeat
+the status announcement or update the filter buttons.
+When the filtered list has no rows, the
 catalog renders a `110px` theme-adaptive `ScheduleEmptyIllustration` SVG, status
 heading, `New automation task` outline action, and—when unfiltered in `Enabled`
 or `All`—a 2-column × 4-row `ScheduleRecommendations` grid (`40×40px` `R12`
@@ -1932,8 +1938,11 @@ frequency, date/clock controls, interval stepper, time zone), delivery history
 records, and a sticky `Discard`/`Cancel` + `Save` footer. On compact screens the workspace header opens
 the navigation drawer in place. Closing the drawer restores its toggle and keeps
 the current filter and search. On coarse pointers, the header controls,
-filters and search field each have at least 44 CSS pixels of touch area in
-both dimensions. The new-task button and its options own adjacent targets.
+filters, search, clear, detail close, actions menus and editor picker buttons
+each have at least 44 CSS pixels of touch area in both dimensions. The
+new-task button and its options own adjacent targets. Rule labels wrap
+above their controls on narrow screens to keep destination and repeat
+choices readable.
 Wrapped filter rows do not overlap. The options menu opens with focus on
 its first action. Up, Down, Home and End move between enabled actions.
 Escape dismisses the menu and restores its trigger without leaving the page.
@@ -1988,6 +1997,10 @@ Clear the search, switch to All and keep the submitted detail in view
 until the saved task appears, even when it has already run. Switching
 tasks, filtering or closing the detail cancels automatic selection.
 Updates to the linked Session catalog cannot dismiss a saved Workspace task.
+If a Workspace create acknowledgement is lost, the editor warns that the
+task may already exist and offers Check all tasks. That action clears the
+query, selects All and focuses Search. Reopening manual setup restores the
+draft until the operator saves or cancels it.
 Confirming deletion dismisses the prompt. The task remains visible until
 the Host confirms its removal through the change receipt or the catalog.
 Either result retires the deleted task immediately. Search receives focus
