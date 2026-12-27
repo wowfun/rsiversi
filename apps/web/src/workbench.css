@@ -7579,7 +7579,7 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary {
   margin: 0;
   font-size: 12px;
   line-height: 18px;
-  color: var(--rsi-text-tertiary);
+  color: var(--rsi-text-muted);
 }
 
 .rsi-models-rows {
@@ -7870,7 +7870,7 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary {
 .rsi-models-editor-route {
   font-size: 12px;
   line-height: 18px;
-  color: var(--rsi-text-tertiary);
+  color: var(--rsi-text-muted);
 }
 
 .rsi-models-field-pair {
@@ -8244,7 +8244,7 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary {
   padding: 12px;
   border: 1px dashed var(--rsi-border-l3);
   border-radius: var(--rsi-radius-lg);
-  color: var(--rsi-text-tertiary);
+  color: var(--rsi-text-muted);
   font-size: 12px;
   line-height: 18px;
 }
@@ -8345,7 +8345,7 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary {
 }
 
 .rsi-models-summary-id[data-unnamed] {
-  color: var(--rsi-text-tertiary);
+  color: var(--rsi-text-muted);
 }
 
 .rsi-models-summary-name {
@@ -8499,7 +8499,7 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary {
 }
 
 .rsi-models-model-field-label {
-  color: var(--rsi-text-tertiary);
+  color: var(--rsi-text-muted);
   font-size: 12px;
   line-height: 18px;
   font-weight: 400;
@@ -8618,6 +8618,29 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary {
   gap: 6px 16px;
 }
 
+.rsi-models-retry-codes .rsi-models-checkbox {
+  overflow-wrap: anywhere;
+  min-height: 24px;
+}
+
+.rsi-models-retry-add {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.rsi-models-retry-add button {
+  flex: none;
+}
+
+.rsi-models-retry-add input {
+  min-width: 0;
+}
+
+.rsi-models-retry-codes:not(:empty) + .rsi-models-retry-add {
+  margin-top: 6px;
+}
+
 .rsi-models-retry-count {
   width: max(112px, calc((100% - 16px) / 3));
   max-width: 100%;
@@ -8643,7 +8666,7 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary {
   font-size: 12px;
   line-height: 18px;
   font-weight: 400;
-  color: var(--rsi-text-tertiary);
+  color: var(--rsi-text-muted);
   list-style: none;
 }
 
@@ -8669,13 +8692,6 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary {
   .rsi-models-customized-summary:hover {
     color: var(--rsi-text);
   }
-}
-
-.rsi-retry-warn {
-  margin: 0;
-  font-size: 12px;
-  line-height: 18px;
-  color: var(--rsi-text-tertiary);
 }
 
 /* Inputs, Selects, ApiKeyInput */
@@ -8720,7 +8736,7 @@ select.rsi-models-input {
 }
 
 .rsi-models-input::placeholder {
-  color: var(--rsi-text-tertiary);
+  color: var(--rsi-text-muted);
 }
 
 .rsi-models-input:disabled {
@@ -9216,6 +9232,7 @@ select.rsi-models-input {
     box-shadow: inset 0 0 0 var(--rsi-coarse-hairline, 0.5px) var(--rsi-border-l3);
   }
 
+  .rsi-models-retry-codes .rsi-models-checkbox,
   .rsi-models-customized-summary,
   .rsi-models-candidate-label {
     min-height: 44px;

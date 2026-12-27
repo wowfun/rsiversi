@@ -264,6 +264,37 @@ test("retry policy distinguishes inherit, disabled, valid custom, and rejects ou
   });
 });
 
+test("retry on provider codes alone survives reopening, including the pending code", () => {
+  const draft = newProviderDraft("openai", "1", [], false);
+  draft.rows[0].id = "model";
+  const retry = draft.retry;
+  retry.mode = "custom";
+  retry.kinds = [];
+  const build = () => buildValidatedProviderDefinition(draft);
+  for (const code of [" ", "bad code", "错", "a".repeat(256)]) {
+    retry.codeText = code;
+    assert("error" in build());
+  }
+  retry.codes.set("Code", true);
+  retry.codes.set("retired", false);
+  retry.codeText = " Code ";
+  assert("error" in build());
+  retry.codeText = " code ";
+  const saved = build();
+  assert.deepEqual(saved.definition.config.retry_policy.retryable_kinds, []);
+  assert.deepEqual(saved.definition.config.retry_policy.retryable_codes, ["Code", "code"]);
+  const edit = editProviderDraft(saved.definition, "2");
+  assert.deepEqual(edit.retry.kinds, []);
+  assert.deepEqual([...edit.retry.codes], [["Code",true], ["code",true]]);
+  retry.codes = new Map(Array.from({length:15}, (_,i) => [String(i),true]));
+  retry.codeText = "a".repeat(255);
+  assert.equal(build().definition.config.retry_policy.retryable_codes.length, 16);
+  retry.codes.set("another", true);
+  assert("error" in build());
+  retry.mode = "inherit";
+  assert(!("retry_policy" in build().definition.config));
+});
+
 test("model rows and retry editor mount inner controls lazily and report validation targets", () => {
   class FakeEl {
     constructor(tag) {

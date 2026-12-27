@@ -96,6 +96,7 @@ export type EffortValuesWire = Record<string, Record<string, string | null>>;
 export interface RetryPolicyWire {
   max_retries: number;
   retryable_kinds: string[];
+  retryable_codes?: string[];
   initial_delay_ms: number;
   max_delay_ms: number;
   jitter_per_mille: number;
@@ -151,7 +152,7 @@ export interface CredentialStatusWire {
 
 export interface ManagedProviderWire {
   provider: ProviderKind;
-  config: Record<string, unknown> & {deployment: string};
+  config: Record<string, unknown> & {deployment: string; retry_policy?: RetryPolicyWire};
 }
 
 export type ProviderQuota =

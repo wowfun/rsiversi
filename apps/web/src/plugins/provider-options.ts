@@ -63,7 +63,8 @@ export interface RetryDraft {
   jitterText: string;
   allowRegeneration: boolean;
   kinds: string[];
-  open: boolean;
+  codes: Map<string, boolean>;
+  codeText: string;
   backoffOpen: boolean;
 }
 
@@ -175,49 +176,35 @@ function emptyReasoningDraft(): ModelReasoningDraft {
   return { mode: "inherit", levels: [], defaultLevel: null };
 }
 
-function emptyRetryDraft(provider: ProviderKind): RetryDraft {
-  const base = defaultRetryPolicy(provider);
+function readRetryDraft(provider: ProviderKind, policy?: RetryPolicyWire): RetryDraft {
+  const defaults = defaultRetryPolicy(provider);
+  const value = policy ?? defaults;
   return {
-    mode: "inherit",
-    maxRetriesText: String(base.max_retries),
-    initialDelayText: String(base.initial_delay_ms),
-    maxDelayText: String(base.max_delay_ms),
-    jitterText: String(base.jitter_per_mille),
-    allowRegeneration: base.allow_language_regeneration,
-    kinds: [...base.retryable_kinds],
-    open: false,
-    backoffOpen: false,
+    mode: !policy ? "inherit" : policy.max_retries === 0 ? "disabled" : "custom",
+    maxRetriesText: String(value.max_retries || defaults.max_retries),
+    initialDelayText: String(value.initial_delay_ms),
+    maxDelayText: String(value.max_delay_ms),
+    jitterText: String(value.jitter_per_mille),
+    allowRegeneration: value.allow_language_regeneration ?? false,
+    kinds: [...value.retryable_kinds],
+    codes: new Map(value.retryable_codes?.map(code => [code, true])),
+    codeText: "",
+    backoffOpen: value.initial_delay_ms !== defaults.initial_delay_ms ||
+      value.max_delay_ms !== defaults.max_delay_ms || value.jitter_per_mille !== defaults.jitter_per_mille,
   };
 }
 
-function readRetryDraft(provider: ProviderKind, raw: unknown): RetryDraft {
-  const base = emptyRetryDraft(provider);
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return base;
-  const policy = raw as Partial<RetryPolicyWire>;
-  const defaults = defaultRetryPolicy(provider);
-  const kinds = Array.isArray(policy.retryable_kinds)
-    ? policy.retryable_kinds.filter((item): item is string => typeof item === "string")
-    : base.kinds;
-  const maxRetries = typeof policy.max_retries === "number" && Number.isInteger(policy.max_retries)
-    ? policy.max_retries : defaults.max_retries;
-  const initialDelayText = String(policy.initial_delay_ms ?? base.initialDelayText);
-  const maxDelayText = String(policy.max_delay_ms ?? base.maxDelayText);
-  const jitterText = String(policy.jitter_per_mille ?? base.jitterText);
-  const backoffCustomized =
-    initialDelayText !== String(defaults.initial_delay_ms) ||
-    maxDelayText !== String(defaults.max_delay_ms) ||
-    jitterText !== String(defaults.jitter_per_mille);
-  return {
-    mode: maxRetries === 0 ? "disabled" : "custom",
-    maxRetriesText: String(maxRetries === 0 ? defaults.max_retries : maxRetries),
-    initialDelayText,
-    maxDelayText,
-    jitterText,
-    allowRegeneration: policy.allow_language_regeneration === true,
-    kinds: kinds.length > 0 ? [...new Set(kinds)] : base.kinds,
-    open: false,
-    backoffOpen: maxRetries !== 0 && backoffCustomized,
-  };
+// Saving while the last code is still in the field includes it, just like Add.
+function retryCodes(retry: RetryDraft): string[] | string {
+  const selected: string[] = [];
+  for (const [code, enabled] of retry.codes) if (enabled) selected.push(code);
+  if (retry.codeText) {
+    const code = retry.codeText.trim();
+    if (!/^[!-~]{1,255}$/.test(code)) return t("settings.models.retryCodeInvalid");
+    if (retry.codes.get(code)) return t("settings.models.retryCodeDuplicate");
+    selected.push(code);
+  }
+  return selected.length > 16 ? t("settings.models.retryCodeLimit") : selected;
 }
 
 function readModelReasoning(
@@ -388,7 +375,7 @@ export function newProviderDraft(
     deepseekProtocol: "responses",
     requestPath: provider === "openai-compatible" ? "/v1/chat/completions" : "",
     rows: [row],
-    retry: emptyRetryDraft(provider),
+    retry: readRetryDraft(provider),
     modelsOpen: true,
     advancedOpen: false,
     keyEditMode: "readOnly",
@@ -625,13 +612,17 @@ export function buildValidatedProviderDefinition(
     if (!Number.isInteger(jitter) || jitter < 0 || jitter > 1_000) {
       return { error: t("settings.models.retryJitterInvalid"), section: "retry", backoff: true };
     }
-    const kinds = [...new Set(d.retry.kinds)].slice(0, 16);
-    if (kinds.length === 0) {
+    const kinds = [...new Set(d.retry.kinds)];
+    if (kinds.length > 16) return { error: t("settings.models.retryKindLimit"), section: "retry" };
+    const codes = retryCodes(d.retry);
+    if (typeof codes === "string") return { error: codes, section: "retry" };
+    if (!kinds.length && !codes.length) {
       return { error: t("settings.models.retryKindsRequired"), section: "retry" };
     }
     retryPolicy = {
       max_retries: maxRetries,
       retryable_kinds: kinds,
+      ...(codes.length ? {retryable_codes: codes} : {}),
       initial_delay_ms: initialDelay,
       max_delay_ms: maxDelay,
       jitter_per_mille: jitter,
@@ -1477,7 +1468,6 @@ export function mountRetryPolicyEditor(
     body.hidden = d.retry.mode !== "custom";
     if (d.retry.mode !== "custom") return;
 
-    // Error codes fieldset matching RetryPolicyEditor.tsx
     const kindsFieldset = doc.createElement("fieldset");
     kindsFieldset.className = "rsi-models-input-types";
     const legend = doc.createElement("legend");
@@ -1507,6 +1497,89 @@ export function mountRetryPolicyEditor(
     }
     kindsFieldset.append(kindsGrid);
     body.append(kindsFieldset);
+
+    const codes = doc.createElement("fieldset");
+    codes.className = "rsi-models-input-types";
+    const caption = doc.createElement("legend");
+    caption.className = "rsi-models-model-field-label";
+    caption.textContent = t("settings.models.retryCodes");
+    const choices = doc.createElement("div");
+    choices.className = "rsi-models-retry-codes";
+    const field = doc.createElement("input");
+    field.className = "rsi-models-input";
+    field.id = "rsi-retry-code";
+    field.setAttribute("aria-label", caption.textContent);
+    field.autocomplete = "off";
+    field.spellcheck = false;
+    field.autocapitalize = "none";
+    field.value = d.retry.codeText;
+    field.disabled = disabled;
+    const add = doc.createElement("button");
+    add.type = "button";
+    add.dataset.action = "add-retry-code";
+    add.className = "rsi-models-btn-secondary";
+    add.textContent = t("settings.models.retryAddCode");
+    add.disabled = disabled || !field.value;
+    const row = doc.createElement("div");
+    row.className = "rsi-models-retry-add";
+    row.append(field, add);
+    const error = doc.createElement("p");
+    error.className = "rsi-models-error";
+    error.id = "rsi-retry-code-error";
+    error.setAttribute("role", "alert");
+    error.hidden = true;
+    field.setAttribute("aria-describedby", error.id);
+    const clearError = () => {
+      error.hidden = true;
+      field.removeAttribute("aria-invalid");
+    };
+    const addChoice = (code: string, checked: boolean) => {
+      const choice = createStyledCheckbox(doc, {
+        label: code, checked, disabled, dataset: { retryCode: code },
+        onChange: enabled => {
+          d.retry.codes.set(code, enabled);
+          clearError();
+        },
+      }, listeners.signal);
+      choices.append(choice.label);
+    };
+    for (const [code, enabled] of d.retry.codes) addChoice(code, enabled);
+    field.addEventListener("input", () => {
+      d.retry.codeText = field.value;
+      add.disabled = !field.value;
+      clearError();
+    }, listeners);
+    const commit = () => {
+      if (add.disabled) return;
+      const result = retryCodes(d.retry);
+      if (typeof result === "string") {
+        error.textContent = result;
+        error.hidden = false;
+        field.setAttribute("aria-invalid", "true");
+      } else {
+        const code = d.retry.codeText.trim();
+        if (d.retry.codes.has(code)) {
+          for (const item of choices.querySelectorAll("input")) {
+            if (item.dataset.retryCode === code) item.checked = true;
+          }
+        } else {
+          addChoice(code, true);
+        }
+        d.retry.codes.set(code, true);
+        field.value = d.retry.codeText = "";
+        add.disabled = true;
+        clearError();
+      }
+      field.focus();
+    };
+    add.addEventListener("click", commit, listeners);
+    field.addEventListener("keydown", event => {
+      if (event.key !== "Enter" || event.isComposing) return;
+      event.preventDefault();
+      commit();
+    }, listeners);
+    codes.append(caption, choices, row, error);
+    body.append(codes);
 
     const makeNumInput = (
       id: string,
@@ -1579,7 +1652,7 @@ export function mountRetryPolicyEditor(
   }, { signal });
 
   resetBtn.addEventListener("click", () => {
-    d.retry = emptyRetryDraft(d.provider);
+    d.retry = readRetryDraft(d.provider);
     modeSelect.value = "inherit";
     renderBody();
   }, { signal });

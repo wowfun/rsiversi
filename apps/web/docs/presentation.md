@@ -2345,8 +2345,13 @@ Only edited values are written.
 The optional retry editor inside Advanced settings distinguishes inheritance,
 no automatic retries and a bounded custom policy, placing delay and jitter
 fields inside a nested Backoff disclosure. It explains the cost of regeneration
-after dispatch, groups failure kinds as checkboxes with the retry limit, and
-lets the user restore the deployment default. The controls follow the
+after dispatch, groups failure kinds as checkboxes with the retry limit,
+and accepts exact provider codes. Code selections can stand on their own.
+Keep unchecked custom codes visible during the edit, identify duplicates and
+invalid entries, and never truncate the selection. Keep Add on one line and
+meet 4.5 to 1 for field labels, hints and the regeneration warning against the
+card in either theme. Restoring the deployment
+default clears the custom policy. The controls follow the
 [managed model contract](../../../crates/rsi/configuration-api/README.md#managed-models).
 
 Each model row identifies its numbered fields and removal action in the active

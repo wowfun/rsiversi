@@ -9035,6 +9035,65 @@ async function checkProviderProtocols(context, origin, locale) {
         await page.screenshot({path:join(process.env.RSI_WEB_REPORT,`model-protocols-mobile-${locale}.png`)});
       }
     }
+    await page.setViewportSize({width:390,height:844});
+    await custom.locator(".rsi-models-fold-toggle", {hasText:locale === "en" ? "Advanced settings" : "高级设置"}).click();
+    await custom.locator("#rsi-retry-mode").selectOption("custom");
+    const code = custom.locator("#rsi-retry-code");
+    const warning = custom.locator("#rsi-retry-code-error");
+    const add = custom.locator('[data-action="add-retry-code"]');
+    const chosen = custom.locator('[data-retry-code="gateway_busy"]');
+    await code.fill("gateway busy");
+    await code.press("Enter");
+    assert.equal(await warning.getAttribute("role"),"alert");
+    assert.equal(await code.getAttribute("aria-invalid"), "true");
+    await code.fill(" gateway_busy ");
+    await add.click();
+    assert(await warning.isHidden());
+    assert(await chosen.isChecked());
+    await code.fill("gateway_busy");
+    await code.press("Enter");
+    assert(await warning.isVisible());
+    assert.equal(await chosen.count(),1);
+    await chosen.uncheck();
+    await code.press("Enter");
+    assert(await chosen.isChecked());
+    assert.equal(await code.inputValue(),"");
+    await code.evaluate(el=>el.scrollIntoView({block:"center"}));
+    if (await page.evaluate(()=>matchMedia("(pointer:coarse)").matches)) {
+      for (const node of [code,add,custom.locator(".rsi-models-checkbox").filter({has:page.locator("[data-retry-code]")})]) {
+        const box = await node.boundingBox();
+        assert(box.width >= 44 && box.height >= 44);
+      }
+    }
+    assert(await add.evaluate(el => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      return range.getClientRects().length === 1 && el.scrollWidth <= el.clientWidth;
+    }));
+    for (const mode of ["dark","light"]) {
+      await emulateTheme(page,mode);
+      const [fill, ...colors] = await custom.evaluate(el=>[
+        getComputedStyle(el.closest(".rsi-models-add-card")).backgroundColor,
+        ...[".rsi-retry-warn",".rsi-models-retry-body legend",".rsi-models-retry-fold summary"].map(selector=>
+          getComputedStyle(el.querySelector(selector)).color),
+      ]);
+      for (const ink of colors) assert(colorContrast(ink, fill) >= 4.5, ink+" on "+fill);
+    }
+    if (process.env.RSI_WEB_REPORT) {
+      await page.screenshot({path:join(process.env.RSI_WEB_REPORT,`model-retry-${locale}.png`)});
+    }
+    await page.setViewportSize({width:320,height:680});
+    await code.fill("x".repeat(255));
+    await code.press("Enter");
+    assert.equal(await custom.locator("[data-retry-code]").count(),2);
+    assert(await custom.evaluate(el=>{
+      const card = el.closest(".rsi-models-add-card");
+      const retry = el.querySelector(".rsi-models-retry-body");
+      return card.scrollWidth <= card.clientWidth && retry.scrollWidth <= retry.clientWidth;
+    }));
+    await custom.locator('[data-action="reset-retry-policy"]').click();
+    assert.equal(await custom.locator("#rsi-retry-mode").inputValue(),"inherit");
+    assert.equal(await code.count(),0);
   } finally { await page.close(); }
 }
 
