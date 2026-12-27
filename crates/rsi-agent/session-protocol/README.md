@@ -150,7 +150,9 @@ infer it from a name or description.
 
 Session payloads use the [shared byte limit](../../rsi-meta/contract/README.md)
 for compact JSON lengths, buffered Domain state and streamed digests.
-A byte length alone establishes no schema, nesting or publication authority.
+A dedicated JSON length traversal counts as encoding the value and measuring
+it. Only a finite application ceiling adds a budget check. Reading a retained
+length performs none of these operations. A byte length alone establishes no schema, nesting or publication authority.
 
 Domain control records have a 2 MiB complete encoded bound, including command
 inputs, invocation arguments, removals and the control envelope. SQLite Domain

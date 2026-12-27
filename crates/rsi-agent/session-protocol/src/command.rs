@@ -286,8 +286,8 @@ pub struct SessionCommandInvocation {
 impl SessionCommandInvocation {
     /// Returns the exact bounded canonical invocation digest, including JSON order and CAS.
     pub fn digest(&self) -> Result<String> {
-        rsi_counters::observe!(Fingerprinting);
         use sha2::{Digest as _, Sha256};
+        rsi_counters::observe!(Fingerprinting);
         rsi_counters::observe!(Hashing);
         let mut hash = Sha256::new();
         hash.update(b"rsi-session-command-v1\0");

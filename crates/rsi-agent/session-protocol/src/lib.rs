@@ -3545,6 +3545,12 @@ pub fn bounded_compact_json_len(
     value: &(impl Serialize + ?Sized),
     maximum: usize,
 ) -> Result<usize> {
+    rsi_counters::observe!(Counting);
+    rsi_counters::observe!(Serialization);
+    #[cfg(feature = "parity-counters")]
+    if maximum != usize::MAX {
+        rsi_counters::observe!(Budgets);
+    }
     write_bounded_compact_json(std::io::sink(), value, maximum)
         .map_err(|error| SessionError::Encoding(error.to_string()))
 }

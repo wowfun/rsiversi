@@ -875,7 +875,6 @@ impl DomainRequest {
     }
 
     fn request_digest(&self) -> Result<String> {
-        rsi_counters::observe!(Fingerprinting);
         #[derive(Serialize)]
         struct Payload<'a> {
             source: &'a DomainMutationSource,
@@ -884,6 +883,7 @@ impl DomainRequest {
             facts_sha256: Option<&'a str>,
             command_inputs: &'a [crate::CommandMessage],
         }
+        rsi_counters::observe!(Fingerprinting);
         payload_digest(
             b"rsi-agent-domain-request-v3\0",
             &Payload {
