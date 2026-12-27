@@ -17,6 +17,18 @@ use subtle::ConstantTimeEq as _;
 
 const LIFETIME: Duration = Duration::from_mins(3);
 const ATTEMPTS: u8 = 5;
+const REQUESTS_PER_LISTENER: usize = 4;
+const REQUEST_INTERVAL: Duration = Duration::from_secs(1);
+
+fn display_code() -> Result<String> {
+    const ALPHABET: &[u8; 32] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+    let mut bytes = [0; 8];
+    getrandom::fill(&mut bytes).map_err(|_| ApiError::Backend("OS entropy failed".into()))?;
+    Ok(bytes
+        .into_iter()
+        .map(|b| char::from(ALPHABET[usize::from(b & 31)]))
+        .collect())
+}
 
 fn number() -> Result<String> {
     let mut bytes = [0; 8];
@@ -53,7 +65,7 @@ struct State {
     connected: BTreeMap<DeviceId, ActiveBrowser>,
 }
 
-/// Optional, non-authoritative display facts from the authenticated browser transport.
+/// Optional, non-authoritative display facts from the browser transport.
 #[derive(Clone, Copy, Debug, Default, Serialize)]
 pub struct BrowserDescription {
     /// Recognized browser family.
@@ -64,6 +76,16 @@ pub struct BrowserDescription {
     pub platform: Option<&'static str>,
     /// Coarse device class.
     pub form_factor: Option<&'static str>,
+}
+
+impl BrowserDescription {
+    fn label(self) -> String {
+        let name = self.name.unwrap_or("Browser");
+        self.platform.map_or_else(
+            || name.to_owned(),
+            |platform| format!("{name} on {platform}"),
+        )
+    }
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -110,20 +132,12 @@ impl Drop for BrowserConnection<'_> {
 struct Listener {
     origin: String,
     invitation: Option<Invitation>,
-    previous: Vec<Delivery>,
-}
-
-struct Delivery {
-    expires: Instant,
-    key: SecretValue,
-    device: RegisteredDevice,
-}
-
-fn key_matches(key: &SecretValue, supplied: &str) -> bool {
-    bool::from(key.expose_secret().as_bytes().ct_eq(supplied.as_bytes()))
+    requests: Vec<Invitation>,
+    previous: Vec<Invitation>,
 }
 
 struct Invitation {
+    key: Option<SecretValue>,
     id: u64,
     label: String,
     expires: Instant,
@@ -136,11 +150,10 @@ enum Phase {
         left: u8,
     },
     Pending {
-        key: SecretValue,
         confirmation: String,
         approving: bool,
     },
-    Approved(Delivery),
+    Approved(RegisteredDevice),
     Cancelled,
     Exhausted,
     Expired,
@@ -148,6 +161,12 @@ enum Phase {
 }
 
 impl Invitation {
+    fn belongs_to(&self, supplied: &str) -> bool {
+        self.key.as_ref().is_some_and(|key| {
+            bool::from(key.expose_secret().as_bytes().ct_eq(supplied.as_bytes()))
+        })
+    }
+
     fn expire(&mut self, now: Instant) {
         if now >= self.expires {
             self.phase = Phase::Expired;
@@ -169,7 +188,7 @@ impl Invitation {
                 approving: true, ..
             } => Display::Saving,
             Phase::Approved(delivery) => Display::Approved {
-                device: delivery.device.record.id.clone(),
+                device: delivery.record.id.clone(),
             },
             Phase::Cancelled => Display::Cancelled,
             Phase::Exhausted => Display::Exhausted,
@@ -184,7 +203,12 @@ impl Invitation {
         }
     }
 
-    fn exchange(&mut self, action: GuestAction<'_>, supplied: &str) -> Result<PairingReply> {
+    fn exchange(
+        &mut self,
+        action: GuestAction<'_>,
+        supplied: &str,
+        browser: BrowserDescription,
+    ) -> Result<PairingReply> {
         use PairingReply as Reply;
         self.expire(Instant::now());
         Ok(match &mut self.phase {
@@ -194,8 +218,10 @@ impl Invitation {
                 };
                 if attempt == code {
                     let confirmation = number()?;
+                    self.key =
+                        Some(SecretValue::new(supplied).map_err(|_| ApiError::Unauthorized)?);
+                    self.label = browser.label();
                     self.phase = Phase::Pending {
-                        key: SecretValue::new(supplied).map_err(|_| ApiError::Unauthorized)?,
                         confirmation: confirmation.clone(),
                         approving: false,
                     };
@@ -211,10 +237,9 @@ impl Invitation {
                 }
             }
             Phase::Pending {
-                key,
                 confirmation,
                 approving,
-            } if key_matches(key, supplied) => {
+            } => {
                 if !*approving && matches!(action, GuestAction::Cancel) {
                     self.phase = Phase::Cancelled;
                     Reply::Cancelled
@@ -224,10 +249,9 @@ impl Invitation {
                     }
                 }
             }
-            Phase::Approved(delivery) if key_matches(&delivery.key, supplied) => Reply::Completed {
-                token: delivery.device.token.clone(),
+            Phase::Approved(delivery) => Reply::Completed {
+                token: delivery.token.clone(),
             },
-            Phase::Pending { .. } | Phase::Approved(_) => Reply::Used,
             Phase::Cancelled => Reply::Cancelled,
             Phase::Exhausted => Reply::Exhausted,
             Phase::Expired => Reply::Expired,
@@ -251,6 +275,7 @@ impl Drop for PairingEndpoint {
 
 #[derive(Copy, Clone)]
 enum GuestAction<'a> {
+    Request,
     Claim(&'a str),
     Status,
     Cancel,
@@ -271,6 +296,8 @@ pub enum PairingReply {
         #[serde(skip)]
         token: SecretValue,
     },
+    /// New requests on this listener are temporarily limited.
+    RateLimited,
     /// A wrong six-digit code used one attempt.
     Invalid,
     /// Another applicant already claimed the code.
@@ -319,7 +346,13 @@ impl PairingEndpoint {
     /// # Panics
     /// A live endpoint owns its listener entry. Removing it before endpoint drop
     /// would violate this invariant and panic at lookup.
-    pub fn exchange(&self, action: &str, key: &str, code: Option<&str>) -> Result<PairingReply> {
+    pub fn exchange(
+        &self,
+        action: &str,
+        key: &str,
+        code: Option<&str>,
+        browser: BrowserDescription,
+    ) -> Result<PairingReply> {
         if key.len() != 64
             || !key
                 .bytes()
@@ -333,29 +366,69 @@ impl PairingEndpoint {
             {
                 GuestAction::Claim(value)
             }
+            ("request", None) => GuestAction::Request,
             ("status", None) => GuestAction::Status,
             ("cancel", None) => GuestAction::Cancel,
             _ => return Err(ApiError::Invalid("invalid pairing request".into())),
         };
         let mut state = self.service.state();
-        let listener = state
-            .listeners
+        let State {
+            sequence,
+            listeners,
+            ..
+        } = &mut *state;
+        let listener = listeners
             .get_mut(&self.id)
             .expect("listener is registered until endpoint drop");
-        if let Some(delivery) = listener.previous.iter().find(|d| key_matches(&d.key, key)) {
-            return Ok(if delivery.expires > Instant::now() {
-                PairingReply::Completed {
-                    token: delivery.device.token.clone(),
-                }
+        let now = Instant::now();
+        let offer = if let Some(found) = listener
+            .requests
+            .iter_mut()
+            .chain(&mut listener.previous)
+            .find(|offer| offer.belongs_to(key))
+        {
+            found
+        } else if let Some(offer) = listener
+            .invitation
+            .as_mut()
+            .filter(|offer| offer.key.is_none() || offer.belongs_to(key))
+            && (!matches!(action, GuestAction::Request) || offer.key.is_some())
+        {
+            offer
+        } else if matches!(action, GuestAction::Request) {
+            listener.requests.retain(|request| request.expires > now);
+            if listener.requests.len() >= REQUESTS_PER_LISTENER
+                || listener
+                    .requests
+                    .last()
+                    .is_some_and(|last| last.expires > now + (LIFETIME - REQUEST_INTERVAL))
+            {
+                return Ok(PairingReply::RateLimited);
+            }
+            let confirmation = display_code()?;
+            let request = Invitation {
+                id: *sequence + 1,
+                label: browser.label(),
+                expires: now + LIFETIME,
+                key: Some(SecretValue::new(key).map_err(|_| ApiError::Unauthorized)?),
+                phase: Phase::Pending {
+                    confirmation: confirmation.clone(),
+                    approving: false,
+                },
+            };
+            *sequence = request.id;
+            listener.requests.push(request);
+            self.service.changed();
+            return Ok(PairingReply::Pending { confirmation });
+        } else {
+            return Ok(if listener.invitation.is_some() {
+                PairingReply::Used
             } else {
                 PairingReply::Expired
             });
-        }
-        let Some(offer) = &mut listener.invitation else {
-            return Ok(PairingReply::Expired);
         };
         let phase = std::mem::discriminant(&offer.phase);
-        let reply = offer.exchange(action, key)?;
+        let reply = offer.exchange(action, key, browser)?;
         if phase != std::mem::discriminant(&offer.phase) {
             self.service.changed();
         }
@@ -375,6 +448,7 @@ struct Surface {
     id: u64,
     origin: String,
     invitation: Option<Offer>,
+    requests: Vec<Offer>,
 }
 #[derive(Serialize)]
 struct Offer {
@@ -400,7 +474,6 @@ enum Display {
 #[serde(deny_unknown_fields)]
 struct Invite {
     listener: u64,
-    label: String,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -411,12 +484,12 @@ struct Decide {
 }
 impl Decide {
     fn find<'s>(&self, state: &'s mut State) -> Option<&'s mut Invitation> {
-        state
-            .listeners
-            .get_mut(&self.listener)?
+        let listener = state.listeners.get_mut(&self.listener)?;
+        listener
             .invitation
-            .as_mut()
-            .filter(|offer| offer.id == self.invitation)
+            .iter_mut()
+            .chain(&mut listener.requests)
+            .find(|offer| offer.id == self.invitation)
     }
 }
 #[derive(Deserialize)]
@@ -457,6 +530,7 @@ impl BrowserPairing {
             Listener {
                 origin,
                 invitation: None,
+                requests: Vec::new(),
                 previous: Vec::new(),
             },
         );
@@ -495,18 +569,26 @@ impl BrowserPairing {
             .iter_mut()
             .map(|(&id, listener)| {
                 listener.previous.retain(|delivery| delivery.expires > now);
+                listener.requests.retain(|request| request.expires > now);
+                let mut view = |offer: &mut Invitation| {
+                    let item = offer.view(now);
+                    if matches!(offer.phase, Phase::Waiting { .. } | Phase::Pending { .. }) {
+                        expires = Some(
+                            expires.map_or(offer.expires, |at: Instant| at.min(offer.expires)),
+                        );
+                    }
+                    item
+                };
                 Surface {
                     id,
                     origin: listener.origin.clone(),
-                    invitation: listener.invitation.as_mut().map(|offer| {
-                        let view = offer.view(now);
-                        if matches!(offer.phase, Phase::Waiting { .. } | Phase::Pending { .. }) {
-                            expires = Some(
-                                expires.map_or(offer.expires, |at: Instant| at.min(offer.expires)),
-                            );
-                        }
-                        view
-                    }),
+                    invitation: listener.invitation.as_mut().map(&mut view),
+                    requests: listener
+                        .requests
+                        .iter_mut()
+                        .filter(|offer| matches!(offer.phase, Phase::Pending { .. }))
+                        .map(view)
+                        .collect(),
                 }
             })
             .collect();
@@ -518,7 +600,6 @@ impl BrowserPairing {
     }
 
     fn invite(&self, request: Invite) -> Result<()> {
-        DeviceRecord::validate_label(&request.label)?;
         let mut state = self.state();
         let now = Instant::now();
         let id = state.sequence + 1;
@@ -537,17 +618,20 @@ impl BrowserPairing {
         }
         let previous = listener.invitation.replace(Invitation {
             id,
-            label: request.label,
+            key: None,
+            label: String::new(),
             expires: now + LIFETIME,
             phase: Phase::Waiting {
                 code: number()?,
                 left: ATTEMPTS,
             },
         });
-        if let Some(Invitation {
-            phase: Phase::Approved(delivery),
-            ..
-        }) = previous
+        if let Some(
+            delivery @ Invitation {
+                phase: Phase::Approved(_),
+                ..
+            },
+        ) = previous
         {
             listener.previous.retain(|delivery| delivery.expires > now);
             listener.previous.push(delivery);
@@ -595,20 +679,15 @@ impl BrowserPairing {
         let Some(offer) = request.find(&mut state) else {
             return saved.map(drop);
         };
-        if let Phase::Pending { key, .. } = std::mem::replace(&mut offer.phase, Phase::Expired) {
-            match saved {
-                Ok(device) => {
-                    offer.phase = Phase::Approved(Delivery {
-                        key,
-                        device,
-                        expires: offer.expires,
-                    });
-                }
+        offer.expire(Instant::now());
+        if matches!(offer.phase, Phase::Pending { .. }) {
+            offer.phase = match saved {
+                Ok(device) => Phase::Approved(device),
                 Err(error) => {
                     offer.phase = Phase::Cancelled;
                     return Err(error);
                 }
-            }
+            };
         } else {
             saved?;
         }
@@ -626,13 +705,12 @@ impl BrowserPairing {
         }
         self.devices.revoke(&request.id).await?;
         for listener in self.state().listeners.values_mut() {
-            listener
-                .previous
-                .retain(|d| d.device.record.id != request.id);
-            if let Some(offer) = &mut listener.invitation
-                && matches!(&offer.phase,Phase::Approved(delivery) if delivery.device.record.id==request.id)
-            {
-                offer.phase = Phase::Revoked;
+            let revoked = |offer: &Invitation| matches!(&offer.phase,Phase::Approved(device) if device.record.id==request.id);
+            listener.previous.retain(|previous| !revoked(previous));
+            for offer in listener.invitation.iter_mut().chain(&mut listener.requests) {
+                if revoked(offer) {
+                    offer.phase = Phase::Revoked;
+                }
             }
         }
         Ok(())

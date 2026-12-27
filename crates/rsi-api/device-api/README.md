@@ -24,7 +24,7 @@ another device's credential.
 
 ## Owner-approved browsers
 
-When the deployment supplies its managed browser slot, device API v5 also
+When the deployment supplies its managed browser slot, device API v6 also
 publishes `browser-pairing/{observe,invite,decide,revoke}/1`. Only Local or
 the current credential of that managed slot may manage pairing. Decisions
 check the original credential before looking up an invitation. Sharing the
@@ -33,21 +33,29 @@ The owner sees the active Web origins and non-owner device records from the
 existing registry. Revocation uses the displayed device identity, never its
 label. The managed owner cannot revoke itself through this interface.
 
-An invitation belongs to one active listener. One outstanding code per
-listener makes a mistyped attempt unambiguous. Another invitation cannot
-replace a pending request. A six-digit code expires after three minutes or
-five wrong attempts. The first successful claim consumes the code. The
-applicant retains a private random 256-bit key and can retry a lost reply
-using that key without extending the deadline. Both screens show a fresh
-comparison number. The owner approves the exact request and number, or
-cancels it. Neither displayed number grants access.
+A listener can simultaneously host one owner invitation and up to four
+anonymous requests. Every applicant supplies a fresh private 256-bit key,
+kept in the requesting page. A repeated request with the same key recovers
+the original result without extending the three-minute deadline. Each listener
+admits one new anonymous request per second and retains at most four within
+that window, including terminal results. Approval, cancellation, status and
+the owner invitation remain available when this limit is reached.
 
-An owner may share an invitation as the listener origin followed by
-`/#rsi-pair=` and the waiting code. The QR and clipboard use the same value.
-Following it prefills a claim. Credential issuance still requires the owner
-to compare the fresh six digits on both screens and approve that exact claim.
-The link carries no launch ticket, claimant key or device credential. The
-listener and its deadline stay fixed across copies.
+An owner selects the listener and creates a QR invitation in one click.
+The QR and clipboard use the listener origin followed by `/#rsi-pair=` and
+the six-digit waiting code. Following it prefills a claim. The first correct
+claim consumes the code and both screens show a fresh six-digit comparison.
+Five wrong attempts exhaust the invitation. Another invitation cannot replace
+a pending request. The link carries no launch ticket, applicant key or device
+credential.
+
+A browser without a link can instead request pairing directly. The listener
+generates an eight-character comparison code shown on both screens. The
+owner can reject a request or explicitly approve its exact identity and
+comparison code. Neither workflow grants access from the code or link alone.
+The HTTP adapter supplies coarse browser family and platform for the automatic
+device label. This display information conveys no authority and raw headers
+never enter the registry.
 
 The first decision reserves publication before awaiting the registry.
 The existing Device owner issues at most one credential for the invitation.

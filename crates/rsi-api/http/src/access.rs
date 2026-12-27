@@ -215,12 +215,21 @@ impl Access {
             return Err(ApiError::Unauthorized);
         }
         device_cookie(headers, policy)?;
+        let action = one(headers, "x-rsi-pairing-action")?.ok_or(ApiError::Unauthorized)?;
         let mut reply = pairing.exchange(
-            one(headers, "x-rsi-pairing-action")?.ok_or(ApiError::Unauthorized)?,
+            action,
             one(headers, "x-rsi-pairing-key")?.ok_or(ApiError::Unauthorized)?,
             one(headers, "x-rsi-pairing-code")?,
+            if matches!(action, "claim" | "request") {
+                crate::browser_description::describe(headers)
+            } else {
+                rsi_api_device_api::BrowserDescription::default()
+            },
         )?;
         let mut response = Response::builder().header("content-type", "application/json");
+        if matches!(reply, PairingReply::RateLimited) {
+            response = response.status(http::StatusCode::TOO_MANY_REQUESTS);
+        }
         if let PairingReply::Completed { token } = &reply {
             match authentication.authenticate(token) {
                 Ok(device) if !device.revoked.is_cancelled() => {

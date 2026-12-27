@@ -135,9 +135,11 @@ Listeners serving Web assets may bind the deployment's
 to the listener's validated Origin. The anonymous, empty-body
 `POST /api/v2/browser-pairing` uses the same Host, Origin and CSRF checks as
 login. It accepts an `X-Rsi-Pairing-Key` of 64 lowercase hexadecimal digits,
-an `X-Rsi-Pairing-Action` of `claim`, `status` or `cancel`, and the six-digit
+an `X-Rsi-Pairing-Action` of `request`, `claim`, `status` or `cancel`, and the six-digit
 `X-Rsi-Pairing-Code` for claims only. Ambiguous credentials, bearer, launch
-and device-pin headers are rejected. Status is non-cacheable. An approved
+and device-pin headers are rejected. A request needs no invitation code.
+When the listener cannot admit another anonymous request, it returns HTTP 429
+without a cookie. Pairing responses are non-cacheable. An approved
 exchange reauthenticates the issued device before setting the existing
 listener-specific HttpOnly cookie. No credential is returned in JSON.
 An API-only listener or a listener without the pairing service has no
