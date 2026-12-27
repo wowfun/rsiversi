@@ -26,6 +26,26 @@ test("copying requires an actual clipboard write", async ctx => {
   await assert.rejects(bridge.copyText("example"), TypeError);
 });
 
+test("Desktop release identity comes from the existing native greeting", async t => {
+  const previous = globalThis.window;
+  t.after(() => { globalThis.window = previous; });
+  const calls = [];
+  const desktop = {version:"1.2",package:{name:"desktop",digest:"1".repeat(64)}};
+  globalThis.window = {
+    addEventListener() {}, removeEventListener() {},
+    async __RSI_DESKTOP_INVOKE__(request) {
+      calls.push(JSON.parse(request).operation.kind);
+      return {reopen:false, desktop};
+    },
+  };
+  const bridge = new DesktopBridgeClient();
+  const unbind = bridge.bindLifecycle();
+  assert.deepEqual(await bridge.release,desktop);
+  assert.deepEqual(await bridge.release,desktop);
+  assert.deepEqual(calls,["hello"]);
+  unbind();
+});
+
 function fakeElement(tagName, attrs = {}, parentNode = null) {
   const map = new Map(Object.entries(attrs));
   return {

@@ -105,7 +105,7 @@ mod tests {
     #[tokio::test]
     async fn recovery_can_close_without_allowing_a_live_frame_to_quit() {
         let origin = Url::parse("http://127.0.0.1:8877/").unwrap();
-        let owner = Arc::new(Bridge::new(origin, tokio::runtime::Handle::current()));
+        let owner = Arc::new(Bridge::new(origin, tokio::runtime::Handle::current(), None));
         let quit = Url::parse("about:blank?quit").unwrap();
         assert!(!navigate(&owner, &quit));
         assert!(!owner.stop.is_cancelled());

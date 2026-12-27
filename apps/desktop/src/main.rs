@@ -57,7 +57,7 @@ fn run() -> Result<i32, String> {
     };
     #[cfg(windows)]
     options::require_webview(tauri::webview_version())?;
-    let _package = options.pin_package()?;
+    let package = options.pin_package()?;
     let managed = options.managed();
     let mut runtime_builder = tokio::runtime::Builder::new_multi_thread();
     let workers = std::thread::available_parallelism().map_or(1, |count| count.get().min(2));
@@ -81,7 +81,7 @@ fn run() -> Result<i32, String> {
     };
     let mut root = launch.clone();
     root.set_fragment(None);
-    let owner = Arc::new(Bridge::new(root.clone(), runtime.handle().clone()));
+    let owner = Arc::new(Bridge::new(root.clone(), runtime.handle().clone(), package));
     let app = create_window(root, launch, data, owner.clone())?;
     #[cfg(target_os = "linux")]
     webkit::schedule_post_startup_memory_trim();

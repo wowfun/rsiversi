@@ -144,8 +144,14 @@ function parseNativeFileDrop(raw: unknown): NativeFileDropDetail | null {
   return { phase, position, entries };
 }
 
+export interface DesktopRelease {
+  version: string;
+  package: { name: string; digest: string } | null;
+}
+
 export class DesktopBridgeClient {
   readonly isDesktop: boolean;
+  release?: Promise<DesktopRelease | undefined>;
   readonly #beforeCloseHooks = new Set<() => Promise<void>>();
 
   constructor() {
@@ -328,7 +334,9 @@ export class DesktopBridgeClient {
       })();
     };
     window.addEventListener("rsi-native-close", onNativeClose);
-    void this.invoke({ kind: "hello" }).catch(() => {});
+    this.release = this.invoke({ kind: "hello" }).then(
+      greeting => (greeting as { desktop: DesktopRelease } | null)?.desktop, () => undefined,
+    );
     return () => {
       window.removeEventListener("rsi-native-close", onNativeClose);
     };

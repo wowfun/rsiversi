@@ -17,6 +17,7 @@ const MAX_DROPPED_FILES: usize = 64;
 
 pub(super) struct Bridge {
     pub origin: Url,
+    package: Option<rsi_packages::PackageLease>,
     token: [u8; 32],
     pub stop: CancellationToken,
     pub finished: CancellationToken,
@@ -71,11 +72,16 @@ impl CloseState {
     }
 }
 impl Bridge {
-    pub fn new(origin: Url, runtime: tokio::runtime::Handle) -> Self {
+    pub fn new(
+        origin: Url,
+        runtime: tokio::runtime::Handle,
+        package: Option<rsi_packages::PackageLease>,
+    ) -> Self {
         let mut bridge_token = [0_u8; 32];
         getrandom::fill(&mut bridge_token).expect("CSPRNG Desktop bridge token");
         Self {
             origin,
+            package,
             token: bridge_token,
             stop: CancellationToken::new(),
             finished: CancellationToken::new(),
@@ -90,6 +96,20 @@ impl Bridge {
             directory_picker_busy: AtomicBool::new(false),
         }
     }
+    fn greeting(&self, reopen: bool) -> serde_json::Value {
+        let package = self.package.as_ref();
+        let version = package.map_or(env!("CARGO_PKG_VERSION"), |lease| {
+            lease.manifest().version.as_str()
+        });
+        let identity = package.map(|lease| {
+            serde_json::json!({
+                "name": lease.manifest().name,
+                "digest": lease.digest(),
+            })
+        });
+        serde_json::json!({"reopen":reopen, "desktop":{"version":version, "package":identity}})
+    }
+
     pub fn initialization_script(&self) -> String {
         format!(
             r"
@@ -255,7 +275,7 @@ pub(super) async fn rsi_bridge(
             if let Some(attempt) = attempt {
                 owner.deliver_close(app, attempt);
             }
-            return Ok(serde_json::json!({"reopen": reopen}));
+            return Ok(owner.greeting(reopen));
         }
         Operation::Browser { tab, action } => {
             #[cfg(any(target_os = "linux", windows))]
@@ -566,6 +586,22 @@ pub(super) fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Result<Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn direct_build_has_a_version_but_no_selected_package() {
+        let bridge = Bridge::new(
+            Url::parse("http://127.0.0.1:1234/").unwrap(),
+            tokio::runtime::Handle::current(),
+            None,
+        );
+        assert_eq!(
+            bridge.greeting(true),
+            serde_json::json!({
+                "reopen": true,
+                "desktop": {"version":env!("CARGO_PKG_VERSION"),"package":null}
+            })
+        );
+    }
+
     #[test]
     fn close_observer_can_start_outside_a_tokio_runtime_context() {
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -575,6 +611,7 @@ mod tests {
         let bridge = Arc::new(Bridge::new(
             Url::parse("http://127.0.0.1:1234/").unwrap(),
             runtime.handle().clone(),
+            None,
         ));
         // Both the Tauri main thread and launcher EOF observer lack an entered
         // Tokio context. Their admitted close work must use the owned runtime.

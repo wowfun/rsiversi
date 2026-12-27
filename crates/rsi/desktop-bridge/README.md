@@ -14,8 +14,13 @@ tokens are opaque and scoped to a single active save operation. The owner
 retains the task until persistence or cancellation finishes. Close acknowledgments
 carry a monotonically increasing attempt number, so a stale document response
 cannot close a later document. The first `hello` after the user reopens
-a failed renderer returns `{reopen: true}`. The launcher may then check
-the existing cookie once. Subsequent greetings return `{reopen: false}`.
+a failed renderer returns `reopen: true`. The launcher may then check
+the existing cookie once. Subsequent greetings return `reopen: false`.
+The same reply carries `desktop.version` and either `desktop.package`
+with the running package's name and immutable manifest digest, or
+`null` for a direct build. These values come from the native executable
+or its existing lease. The greeting does no repository or filesystem
+lookup and grants no installation capability.
 
 `pick_directory` opens one OS folder chooser owned by the main window (accepting no
 caller path, rejecting concurrent folder choosers, and releasing waiters on shutdown)

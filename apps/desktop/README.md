@@ -61,6 +61,15 @@ The top document receives `__RSI_DESKTOP_INVOKE__` in a private closure.
 Rust checks the `main` WebView label, current root URL, 256-bit random
 token and declared interface at every call. Tauri's global API is disabled.
 
+Desktop keeps the running package's lease until shutdown, including when
+an owner changes the selected generation through the
+[package market](../../crates/rsi/configuration-api/README.md).
+The [update channel](../web/docs/presentation.md#desktop-update-channel)
+chooses among configured and saved signed repositories. Installation
+uses the existing reviewed Host operation. A completed replacement takes
+effect on the next Desktop launch. A direct build reports its own version
+and remains under manual installation.
+
 Browser tabs use dedicated WebKitGTK or WebView2 guest views with no Desktop
 bridge. A window can keep at most two native guest views. A guest needs a
 workspace identity. Its storage partition is keyed by that identity and
