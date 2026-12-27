@@ -42,14 +42,13 @@ drops Runtime ownership without waiting for escaped objects. Portable
 withdrawal additionally drains calls admitted before closure. No notification
 is derived from a declaration.
 
-A dormant supply cleanup retains its exact owner, slot, binding, executor, and
-resource reservations, but only a weak Runtime reference. The Runtime already
-owns that cleanup through the generation effect record; letting the cleanup
-retain the Runtime would create a structural last-owner cycle. Once disposal
-starts, its Runtime-owned task upgrades and strongly retains the Runtime until
-withdrawal and result publication finish. If the Runtime has already ceased to
-exist, dropping its owned state has already withdrawn the registry and the
-dormant cleanup completes without attempting reconciliation.
+A dormant supply cleanup retains its exact slot, binding and resource
+reservations with a weak Runtime reference. A strong reference here would
+form a cycle through the owning effect record. The Runtime-owned effect
+driver performs withdrawal inline. If an explicit withdrawal of a single
+setup supply wins the claim first, an independent driver lets the cleanup
+survive waiter cancellation. Both retain the Runtime until result publication.
+After the Runtime drops there is no registry left to reconcile.
 
 
 

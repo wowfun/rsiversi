@@ -1,5 +1,6 @@
 #![allow(clippy::wildcard_imports)] // This is one implementation partition of runtime.
 
+use super::supplies::{Supplied, SupplyEffect};
 use super::*;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -51,27 +52,7 @@ pub(super) struct LocalSupplyEntry {
 pub struct LocalSupplyHandle {
     id: LocalSupplyId,
     key: LocalContractKey,
-    effect: LocalSupplyEffect,
-}
-
-#[derive(Clone)]
-enum LocalSupplyEffect {
-    Setup {
-        disposal: Arc<LocalSupplyDisposal>,
-        effect: OwnedEffect,
-    },
-    Dynamic(EffectHandle),
-}
-
-struct LocalSupplyDisposal {
-    runtime: Weak<RuntimeInner>,
-    owner: Owner,
-    slot: LocalSlot,
-    binding: Arc<LocalBinding>,
-    executor: crate::Execution,
-    maximum_diagnostic_entries: usize,
-    maximum_diagnostic_bytes: usize,
-    withdrawal: SharedRun<std::result::Result<(), String>>,
+    effect: SupplyEffect,
 }
 
 impl LocalSupplyHandle {
@@ -90,10 +71,7 @@ impl LocalSupplyHandle {
     /// Escaped `Arc`s remain ordinary Rust values and are deliberately not
     /// drained or revoked by this operation.
     pub async fn dispose(&self) -> CleanupReport {
-        match &self.effect {
-            LocalSupplyEffect::Setup { disposal, effect } => disposal.dispose(effect).await,
-            LocalSupplyEffect::Dynamic(effect) => effect.dispose().await,
-        }
+        self.effect.dispose().await
     }
 }
 
@@ -104,93 +82,6 @@ impl fmt::Debug for LocalSupplyHandle {
             .field("id", &self.id)
             .field("key", &self.key)
             .finish_non_exhaustive()
-    }
-}
-
-impl LocalSupplyDisposal {
-    fn new(
-        runtime: &Runtime,
-        owner: Owner,
-        slot: LocalSlot,
-        binding: Arc<LocalBinding>,
-        executor: crate::Execution,
-    ) -> Arc<Self> {
-        let maximum_diagnostic_entries = runtime.inner.limits.payloads.maximum_diagnostic_entries;
-        let maximum_diagnostic_bytes = runtime.inner.limits.payloads.maximum_diagnostic_bytes;
-        Arc::new(Self {
-            runtime: Arc::downgrade(&runtime.inner),
-            owner,
-            slot,
-            binding,
-            executor,
-            maximum_diagnostic_entries,
-            maximum_diagnostic_bytes,
-            withdrawal: SharedRun::default(),
-        })
-    }
-
-    fn cleanup(self: &Arc<Self>) -> Cleanup {
-        let disposal = Arc::clone(self);
-        Box::new(move || {
-            async move {
-                disposal.start_from_effect();
-                disposal.withdrawal.join().await
-            }
-            .boxed()
-        })
-    }
-
-    fn start_from_effect(self: &Arc<Self>) {
-        if self.withdrawal.try_start() {
-            self.spawn(None);
-        }
-    }
-
-    fn start_explicit(self: &Arc<Self>, effect: &OwnedEffect) {
-        if self.withdrawal.try_start() {
-            self.spawn(effect.detach());
-        }
-    }
-
-    fn spawn(self: &Arc<Self>, retention: Option<EffectRetention>) {
-        let Some(inner) = self.runtime.upgrade() else {
-            drop(retention);
-            self.withdrawal.finish(Ok(()));
-            return;
-        };
-        let runtime = Runtime { inner };
-        let disposal = Arc::clone(self);
-        self.executor.spawn_detached(async move {
-            let outcome = contain_panic_result(
-                std::panic::AssertUnwindSafe(runtime.withdraw_local_supply(
-                    disposal.owner,
-                    disposal.slot,
-                    Arc::clone(&disposal.binding),
-                ))
-                .catch_unwind()
-                .await,
-            );
-            let result = outcome.unwrap_or_else(|_| {
-                runtime.mark_terminal_owned("Local service supply cleanup driver panicked");
-                Err("Local service supply cleanup driver panicked".to_owned())
-            });
-            drop(retention);
-            disposal.withdrawal.finish(result);
-        });
-    }
-
-    async fn dispose(self: &Arc<Self>, effect: &OwnedEffect) -> CleanupReport {
-        self.start_explicit(effect);
-        let mut report = CleanupReport::default();
-        if let Err(error) = self.withdrawal.join().await {
-            report.push_bounded(
-                "withdraw Local service".to_owned(),
-                error,
-                self.maximum_diagnostic_entries,
-                self.maximum_diagnostic_bytes,
-            );
-        }
-        report
     }
 }
 
@@ -229,38 +120,7 @@ impl Runtime {
             owner.generation,
             service,
         ));
-        let fiber = self.owner_fiber(owner)?;
-        let disposal = LocalSupplyDisposal::new(
-            self,
-            owner,
-            slot,
-            Arc::clone(&binding),
-            fiber.executor.clone(),
-        );
-        let effect = if let Some(setup) = context
-            .setup_effect
-            .as_ref()
-            .filter(|setup| setup.is_open())
-        {
-            let registration =
-                setup.defer_owned("withdraw Local service".to_owned(), disposal.cleanup())?;
-            if let Err(error) = self.register_local_supply(owner, slot, &binding) {
-                drop(registration.detach());
-                return Err(error);
-            }
-            LocalSupplyEffect::Setup {
-                disposal,
-                effect: registration,
-            }
-        } else {
-            let mut transaction = self.begin_effect(owner, "dynamic Local service".to_owned())?;
-            transaction.defer("withdraw Local service", disposal.cleanup())?;
-            let visible = self.register_local_supply(owner, slot, &binding)?;
-            if visible {
-                self.notify_local_appearances(std::slice::from_ref(&slot), Some(owner.fiber));
-            }
-            LocalSupplyEffect::Dynamic(transaction.commit()?)
-        };
+        let effect = Supplied::Local(slot, binding).publish(context)?;
         Ok(LocalSupplyHandle {
             id,
             key: LocalContractKey::new(C::KEY),
@@ -295,7 +155,7 @@ impl Runtime {
         visible.then(|| entry.binding.service::<C>())
     }
 
-    fn register_local_supply(
+    pub(super) fn register_local_supply(
         &self,
         owner: Owner,
         slot: LocalSlot,
@@ -352,22 +212,22 @@ impl Runtime {
         Ok(visible)
     }
 
-    async fn withdraw_local_supply(
+    pub(super) async fn withdraw_local_supply(
         &self,
         owner: Owner,
         slot: LocalSlot,
-        binding: Arc<LocalBinding>,
+        binding: &Arc<LocalBinding>,
     ) -> std::result::Result<(), String> {
         let (tickets, should_spawn) = {
             let mut state = self.inner.state.lock().expect("runtime state poisoned");
-            if let Some(fiber) = state.fibers.get(&owner.fiber).cloned() {
+            if let Some(fiber) = state.fibers.get(&owner.fiber) {
                 let mut data = fiber.data.lock().expect("fiber state poisoned");
                 if data.generation == owner.generation
                     && let Some(active) = data.active.as_mut()
                     && active
                         .local_services
                         .get(&slot)
-                        .is_some_and(|current| Arc::ptr_eq(&current.binding, &binding))
+                        .is_some_and(|current| Arc::ptr_eq(&current.binding, binding))
                 {
                     active.local_services.remove(&slot);
                 }
@@ -375,7 +235,7 @@ impl Runtime {
             let visibility = state
                 .local_providers
                 .get(&slot)
-                .filter(|current| Arc::ptr_eq(&current.binding, &binding))
+                .filter(|current| Arc::ptr_eq(&current.binding, binding))
                 .map(|current| current.visibility);
             if visibility.is_some() {
                 state.local_providers.remove(&slot);

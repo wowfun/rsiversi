@@ -685,3 +685,47 @@ async fn loading_failure_rolls_back_the_occupied_slot_reservation_and_endpoint()
     assert_eq!(runtime.resource_snapshot().services.current, 0);
     assert!(runtime.shutdown().await.is_complete());
 }
+
+#[derive(Debug)]
+struct Setup(bool);
+
+impl rsi_meta::LocalContract for Setup {
+    const KEY: &'static str = "local.setup";
+    type Service = ();
+}
+
+#[async_trait]
+impl PluginFactory for Setup {
+    fn prepare(&self, _: &ConfigValue) -> Result<PreparedActivation> {
+        Ok(PreparedActivation::unchanged())
+    }
+
+    async fn activate(&self, plan: ActivationPlan) -> Result<()> {
+        plan.defer("ordinary undo", Box::new(|| async { Ok(()) }.boxed()))?;
+        if self.0 {
+            plan.context().provide_local::<Self>(Arc::new(()))?;
+            plan.context()
+                .provide("setup", "portable.setup", V1, Arc::new(Echo))?;
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn generation_withdrawal_reuses_the_owned_effect_driver_for_both_supply_lanes() {
+    async fn retirement_tasks(supply: bool) -> usize {
+        let (runtime, backend) = support::clock::ManualClock::runtime(RuntimeLimits::default());
+        let fiber = runtime
+            .root()
+            .apply(resolved(Arc::new(Setup(supply))), Value::Null)
+            .await
+            .unwrap();
+        assert!(matches!(fiber.snapshot().state, FiberState::Active));
+        let before = backend.spawn_count();
+        assert!(fiber.dispose().await.is_clean());
+        let spawns = backend.spawn_count() - before;
+        assert!(runtime.shutdown().await.is_clean());
+        spawns
+    }
+    assert_eq!(retirement_tasks(true).await, retirement_tasks(false).await);
+}
