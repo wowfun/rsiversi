@@ -218,7 +218,7 @@ impl OutputPage {
     /// Checks the decoded page and its exact UTF-8 byte extent.
     pub fn validate(&self) -> Result<()> {
         self.terminal.validate()?;
-        identifier(&self.attachment)?;
+        validate_identifier(&self.attachment)?;
         positive(self.stream_epoch)?;
         if let Some(title) = self.appearance.as_ref().and_then(|a| a.title.as_deref())
             && !Appearance::valid_title(title)
@@ -325,7 +325,7 @@ impl Operation {
             Self::List | Self::CloseAll => {}
             Self::Attach { terminal }
             | Self::Close { terminal }
-            | Self::Receipt { terminal, .. } => identifier(terminal)?,
+            | Self::Receipt { terminal, .. } => validate_identifier(terminal)?,
             Self::Read {
                 terminal,
                 attachment,
@@ -345,8 +345,8 @@ impl Operation {
                 attachment,
                 ..
             } => {
-                identifier(terminal)?;
-                identifier(attachment)?;
+                validate_identifier(terminal)?;
+                validate_identifier(attachment)?;
             }
             Self::Resize {
                 terminal,
@@ -354,8 +354,8 @@ impl Operation {
                 size,
                 ..
             } => {
-                identifier(terminal)?;
-                identifier(attachment)?;
+                validate_identifier(terminal)?;
+                validate_identifier(attachment)?;
                 size.validate()?;
             }
             Self::Input {
@@ -364,8 +364,8 @@ impl Operation {
                 bytes,
                 ..
             } => {
-                identifier(terminal)?;
-                identifier(attachment)?;
+                validate_identifier(terminal)?;
+                validate_identifier(attachment)?;
                 if bytes.is_empty() || bytes.len() > MAXIMUM_INPUT_BYTES {
                     return Err(PtyError::Invalid("input must have 1..=64 KiB".into()));
                 }
@@ -417,7 +417,7 @@ impl Reply {
             }
             Self::Attached(value) => {
                 value.terminal.validate()?;
-                identifier(&value.id)?;
+                validate_identifier(&value.id)?;
                 positive(value.stream_epoch)?;
             }
             Self::Output(value) => value.validate()?,
@@ -441,11 +441,11 @@ impl Reply {
 impl Terminal {
     /// Revalidates a bounded status reply.
     pub fn validate(&self) -> Result<()> {
-        identifier(&self.id)?;
+        validate_identifier(&self.id)?;
         positive(self.controller_epoch)?;
         self.size.validate()?;
         if let Some(id) = &self.controller {
-            identifier(id)?;
+            validate_identifier(id)?;
         }
         if self.can_hand_back
             && (!matches!(self.phase, Phase::Running)
@@ -459,7 +459,9 @@ impl Terminal {
         Ok(())
     }
 }
-fn identifier(value: &str) -> Result<()> {
+
+/// Checks a borrowed terminal or attachment ID at a remote boundary.
+pub fn validate_identifier(value: &str) -> Result<()> {
     if value.is_empty()
         || value.len() > 64
         || !value

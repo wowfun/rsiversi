@@ -1,12 +1,44 @@
 //! Authenticated Session operations over generation-owned terminal scopes.
 pub use rsi_pty_protocol::{
-    Appearance, Attachment, InputReceipt, InputState, MAXIMUM_INPUT_BYTES, MAXIMUM_OUTPUT_PAGE_BYTES,
-    Operation, OutputPage, Phase, PtyError, Reply, Size, Terminal,
+    Appearance, Attachment, InputReceipt, InputState, MAXIMUM_INPUT_BYTES,
+    MAXIMUM_OUTPUT_PAGE_BYTES, Operation, OutputPage, Phase, PtyError, Reply, Size, Terminal,
 };
 use serde::{Deserialize, Serialize};
 /// Persistent output stream over one live terminal attachment.
 pub type TerminalOutputStream =
     std::pin::Pin<Box<dyn futures_util::Stream<Item = crate::Result<OutputPage>> + Send>>;
+/// Live Agent shell openings available to this caller. No controller lease is transferred.
+pub type AgentTerminalStream =
+    std::pin::Pin<Box<dyn futures_util::Stream<Item = crate::Result<Vec<AgentShell>>> + Send>>;
+
+/// Coordinates used to attach to a newly opened Agent terminal.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentShell {
+    /// Original creation key, used to rename and close this shell.
+    pub key: String,
+    /// Live PTY identifier.
+    pub id: String,
+    /// Chosen shell.
+    pub shell: String,
+    /// Current title.
+    pub title: String,
+}
+
+impl AgentShell {
+    /// Check a complete notice at the remote boundary.
+    pub fn validate_openings(rows: &[Self]) -> rsi_pty_protocol::Result<()> {
+        if rows.is_empty() || rows.len() > rsi_pty_protocol::MAXIMUM_TERMINALS {
+            return Err(PtyError::Invalid("invalid agent terminal count".into()));
+        }
+        for row in rows {
+            validate_binding(&row.key, &row.shell, Some(&row.title))?;
+            rsi_pty_protocol::validate_identifier(&row.id)?;
+        }
+        Ok(())
+    }
+}
+
 /// One product-authorized shell option available on the Session's execution target.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -85,6 +117,17 @@ fn validate_shell_selector(shell: &str) -> rsi_pty_protocol::Result<()> {
     }
     Ok(())
 }
+fn validate_binding(key: &str, shell: &str, title: Option<&str>) -> rsi_pty_protocol::Result<()> {
+    validate_key(key)?;
+    validate_shell_selector(shell)?;
+    if let Some(title) = title
+        && normalize_title(title)? != title
+    {
+        return Err(PtyError::Invalid("untrimmed terminal title".into()));
+    }
+    Ok(())
+}
+
 impl Catalog {
     /// Validates remote catalog bounds and item invariants before presentation.
     pub fn validate(&self) -> rsi_pty_protocol::Result<()> {
@@ -110,14 +153,7 @@ impl Catalog {
             }
         }
         for binding in &self.bindings {
-            validate_key(&binding.key)?;
-            validate_shell_selector(&binding.shell)?;
-            if let Some(title) = &binding.title {
-                let normalized = normalize_title(title)?;
-                if normalized != *title {
-                    return Err(PtyError::Invalid("untrimmed terminal title".into()));
-                }
-            }
+            validate_binding(&binding.key, &binding.shell, binding.title.as_deref())?;
             binding.terminal.validate()?;
         }
         Ok(())
@@ -571,6 +607,23 @@ mod tests {
         ] {
             assert!(request.validate_reply(&Reply::Input(changed)).is_err());
         }
+    }
+
+    #[test]
+    fn terminal_opening_notices_share_binding_and_identifier_validation() {
+        let mut row = AgentShell {
+            key: "run-build".into(),
+            id: "pty-1".into(),
+            shell: "bash".into(),
+            title: "Build".into(),
+        };
+        assert!(AgentShell::validate_openings(&[]).is_err());
+        assert!(AgentShell::validate_openings(std::slice::from_ref(&row)).is_ok());
+        row.id.push('!');
+        assert!(AgentShell::validate_openings(std::slice::from_ref(&row)).is_err());
+        row.id.pop();
+        row.title.push(' ');
+        assert!(AgentShell::validate_openings(&[row]).is_err());
     }
 
     #[test]

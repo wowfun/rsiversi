@@ -40,6 +40,7 @@ fn operation(source: SurfaceSource) -> Operation {
         SurfaceSource::Projections => Operation::Projections,
         SurfaceSource::Goal => Operation::GoalObserve,
         SurfaceSource::BackgroundJobs => Operation::JobsObserve,
+        SurfaceSource::AgentTerminals => Operation::TerminalShells,
     }
 }
 
@@ -127,6 +128,7 @@ pub(super) async fn serve(
                         }
                         frame(&budget, &target, SurfaceSource::Projections, false, value)?
                     }
+                    SurfaceUpdate::AgentTerminals(rows) => frame(&budget, &target, SurfaceSource::AgentTerminals, false, rows)?,
                     SurfaceUpdate::BackgroundJobs(rows) => frame(&budget, &target, SurfaceSource::BackgroundJobs, false, rows)?,
                     SurfaceUpdate::Goal(value) => {
                         frame(&budget, &target, SurfaceSource::Goal, false, value)?
@@ -334,6 +336,12 @@ pub(super) async fn open(
                             &mut projection_cursor,
                             body(&frame)?,
                         )?)
+                    }
+                    SurfaceSource::AgentTerminals => {
+                        let rows: Vec<_> = body(&frame)?;
+                        rsi_session_protocol::terminal::AgentShell::validate_openings(&rows)
+                            .map_err(|_| client::malformed(operation))?;
+                        SurfaceUpdate::AgentTerminals(rows)
                     }
                     SurfaceSource::BackgroundJobs => {
                         SurfaceUpdate::BackgroundJobs(client_stream::job_roster(operation, body(&frame)?)?)

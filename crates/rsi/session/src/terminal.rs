@@ -16,6 +16,7 @@ use std::{
 #[derive(Debug)]
 pub(super) struct Terminals {
     changed: tokio::sync::Notify,
+    agent_opened: tokio::sync::Notify,
     stopping: tokio::sync::Mutex<()>,
     provider: Arc<dyn PtyProvider>,
     sandbox: Arc<dyn rsi_sandbox::Sandbox>,
@@ -90,6 +91,7 @@ impl Terminals {
     ) -> Self {
         Self {
             changed: tokio::sync::Notify::new(),
+            agent_opened: tokio::sync::Notify::new(),
             stopping: tokio::sync::Mutex::new(()),
             provider,
             sandbox,

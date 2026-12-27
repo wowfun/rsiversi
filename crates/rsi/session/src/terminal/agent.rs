@@ -147,13 +147,81 @@ impl LocalSessionHandle {
             let held = creation::Held { scope, attachment };
             authority.active()?;
             check_sandbox(held.attachment.terminal.sandbox, authority.ceiling)?;
+            terminals.agent_opened.notify_waiters();
             Ok(Box::new(Controller { authority, held }) as Box<dyn AgentTerminal>)
         })
         .await
     }
+
+    pub(crate) fn agent_terminal_openings(
+        &self,
+    ) -> Result<rsi_session_protocol::terminal::AgentTerminalStream> {
+        let terminals = self
+            .terminals
+            .clone()
+            .ok_or_else(|| super::SessionError::NotFound("Agent terminals".into()))?;
+        let owner = self.clone();
+        Ok(Box::pin(async_stream::try_stream! {
+            loop {
+                let opened = terminals.agent_opened.notified();
+                let shells = {
+                    let _admission = owner.admit()?;
+                    terminals.agent_shells(&owner)?
+                };
+                if !shells.is_empty() {
+                    yield shells;
+                }
+                tokio::select! {
+                    () = owner.projection_stopped.cancelled() => break,
+                    () = opened => {},
+                }
+            }
+        }))
+    }
 }
 
 impl Terminals {
+    fn agent_shells(
+        &self,
+        owner: &LocalSessionHandle,
+    ) -> Result<Vec<rsi_session_protocol::terminal::AgentShell>> {
+        use rsi_session_protocol::terminal::{AgentShell, Phase};
+
+        let principal = owner.terminal_owner()?;
+        let state = self.running()?;
+        let Some(entry) = state.scopes.get(&owner.session_id) else {
+            return Ok(Vec::new());
+        };
+        let mut rows = Vec::new();
+        for ((_, device, key), receipt) in state.session_creations(&owner.session_id) {
+            let creation::Receipt::Issued {
+                shell,
+                title: Some(title),
+                agent: Some(agent),
+                attachment,
+                ..
+            } = receipt
+            else {
+                continue;
+            };
+            if device.as_ref() != principal
+                || !agent
+                    .upgrade()
+                    .is_some_and(|authority| authority.active().is_ok())
+                || entry.scope.phase(&attachment.terminal.id)? != Some(Phase::Running)
+            {
+                continue;
+            }
+            rows.push(AgentShell {
+                key: key.clone(),
+                id: attachment.terminal.id.clone(),
+                title: title.clone(),
+                shell: shell.clone(),
+            });
+        }
+        Ok(rows)
+    }
+
     pub(super) async fn authorize_return(
         &self,
         session: &super::SessionId,

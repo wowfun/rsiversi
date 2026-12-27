@@ -21,6 +21,8 @@ pub enum SurfaceSource {
     Goal = 4,
     /// Background jobs across Turns in this Session.
     BackgroundJobs = 5,
+    /// Live Agent shell openings for this caller.
+    AgentTerminals = 6,
 }
 
 /// Read sources sharing one Session target and acknowledged durable cursors.
@@ -53,7 +55,10 @@ impl SurfaceView {
     const PUBLISHED: u8 = SurfaceSource::History.bit()
         | SurfaceSource::Model.bit()
         | SurfaceSource::Interactions.bit();
-    const ALL: u8 = Self::DRAFT | Self::PUBLISHED | SurfaceSource::BackgroundJobs.bit();
+    const ALL: u8 = Self::DRAFT
+        | Self::PUBLISHED
+        | SurfaceSource::BackgroundJobs.bit()
+        | SurfaceSource::AgentTerminals.bit();
     /// Includes the background job roster in the existing connection.
     #[must_use]
     pub fn with_background_jobs(self) -> Self {
@@ -130,6 +135,8 @@ pub enum SurfaceUpdate {
     Goal(rsi_goal::GoalLiveState),
     /// Latest Session-owned job statuses.
     BackgroundJobs(Vec<crate::JobRosterRow>),
+    /// Caller-visible Agent shell openings.
+    AgentTerminals(Vec<crate::terminal::AgentShell>),
     /// One source stopped while its siblings remain attached.
     Stopped(SurfaceSource, SessionError),
 }
@@ -156,7 +163,10 @@ pub(super) fn observe<H: SessionHandle + ?Sized>(
                         None => break SessionError::Backend("Session observation ended".into()),
                     }
                 },
-                Err(SessionError::NotFound(_)) if kind == SurfaceSource::BackgroundJobs => return,
+                Err(SessionError::NotFound(_)) if matches!(
+                    kind,
+                    SurfaceSource::BackgroundJobs | SurfaceSource::AgentTerminals
+                ) => return,
                 Err(error) => error,
             };
             yield Ok(SurfaceUpdate::Stopped(kind, error));
@@ -169,6 +179,14 @@ pub(super) fn observe<H: SessionHandle + ?Sized>(
             SurfaceSource::BackgroundJobs,
             async move { session.observe_background_jobs().await },
             SurfaceUpdate::BackgroundJobs,
+        ));
+    }
+    if view.includes(SurfaceSource::AgentTerminals) {
+        let session = handle.clone();
+        sources.push(source(
+            SurfaceSource::AgentTerminals,
+            async move { session.observe_agent_terminals().await },
+            SurfaceUpdate::AgentTerminals,
         ));
     }
     if view.includes(SurfaceSource::Projections) {

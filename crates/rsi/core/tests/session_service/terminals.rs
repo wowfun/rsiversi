@@ -345,6 +345,14 @@ async fn agent_terminal_returns_only_to_the_original_live_executor_with_current_
         rows: 24,
     };
     let stopped = tokio_util::sync::CancellationToken::new();
+    use futures_util::StreamExt as _;
+    use rsi_session_protocol::{SurfaceSource, SurfaceUpdate, SurfaceView};
+    let mut openings = handle
+        .clone()
+        .observe_surface(SurfaceView::draft().one(SurfaceSource::AgentTerminals))
+        .await
+        .unwrap();
+    assert!(futures_util::poll!(openings.next()).is_pending());
     let agent = handle
         .clone()
         .open_agent_terminal(AgentRequest {
@@ -358,6 +366,20 @@ async fn agent_terminal_returns_only_to_the_original_live_executor_with_current_
         .await
         .unwrap();
     let start = agent.status().unwrap();
+    let SurfaceUpdate::AgentTerminals(shells) =
+        tokio::time::timeout(std::time::Duration::from_secs(2), openings.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+    else {
+        panic!("expected Agent shell")
+    };
+    assert_eq!(shells.len(), 1);
+    assert_eq!(shells[0].id, start.id);
+    assert_eq!(shells[0].key, "executor");
+    assert_eq!(shells[0].title, "Agent build");
+    drop(openings);
     assert_eq!(start.sandbox, SandboxMode::WorkspaceWrite);
     assert!(!start.can_hand_back);
     assert!(

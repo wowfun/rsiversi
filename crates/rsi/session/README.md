@@ -451,7 +451,10 @@ the terminal during user takeover. Cancellation or release permanently
 withdraws the Agent's input authority while leaving the user's shell alive.
 The existing keyed creation receipt identifies the original owner and
 workspace without adding a durable record. A manual creation key cannot
-replay an Agent attachment.
+replay an Agent attachment. Agent shell openings wake the existing Session
+surface. Each observer reads only its caller's live executor bindings, skips
+empty notices and never probes the shell catalog or execution provider.
+Leaving the Session drops the observer.
 
 At launch and before a return, the actual OS sandbox must fit both the
 executor's request and the current Session permission, including a parent's
