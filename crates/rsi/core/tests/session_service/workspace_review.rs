@@ -201,6 +201,20 @@ async fn workspace_review_api_waits_for_real_shell_work_and_retains_only_the_cha
     let Reply::Diff { text, .. } = client.call(diff_request.clone()).await.unwrap() else {
         panic!("diff")
     };
+    let preview = Request::Preview {
+        scope: scope.clone(),
+        turn: reviewed_turn.clone(),
+        path: "tracked.txt".into(),
+    };
+    let Reply::Preview {
+        files: totals,
+        text: Some(patch),
+        ..
+    } = client.call(preview.clone()).await.unwrap()
+    else {
+        panic!("preview")
+    };
+    assert_eq!((totals, patch), (files, text.clone()));
     assert!(text.contains("-dirty-before"));
     assert!(text.contains("+after"));
     assert!(!text.contains("committed"));
@@ -265,6 +279,16 @@ async fn workspace_review_api_waits_for_real_shell_work_and_retains_only_the_cha
     let Reply::Diff { text, .. } = client.call(diff_request).await.unwrap() else {
         panic!("cold diff");
     };
+    let Reply::Preview {
+        files,
+        text: Some(patch),
+        ..
+    } = client.call(preview).await.unwrap()
+    else {
+        panic!("cold preview")
+    };
+    assert_eq!(files.len(), 5);
+    assert_eq!(patch, text);
     assert!(text.contains("-dirty-before") && text.contains("+after"));
     let handle = daemon
         .connection

@@ -23,6 +23,11 @@ Reads confer no execution, rollback, staging or restore authority.
 `workspace_review/latest/1` returns zero or one summary for the authorized
 scope, optionally limited to one Turn. `workspace_review/list/2` pages recent
 summaries with an exclusive opaque cursor, newest committed changes first.
-Files and Diff resolve the exact comparison ID. Each bundle admits at most
+Files and Diff resolve the exact comparison ID.
+For a native Turn, `workspace_review/preview/1` takes the same scope, the
+Turn and one literal path. It resolves the latest retained comparison in
+one read and returns its first file page and the first 64 KiB of that
+path's patch. A preview with no matching comparison or file carries no
+patch. The preview never opens or refreshes a working file. Each bundle admits at most
 64 files and 2 MiB. An unavailable or partial comparison never implies
 unchanged contents.

@@ -213,6 +213,12 @@ impl WorkspaceReview {
         }
         match request {
             Request::Latest { scope, turn } => Ok(state.latest(scope, turn.as_ref())),
+            Request::Preview { scope, turn, path } => {
+                let changes = state
+                    .newest(scope, Some(turn))
+                    .and_then(|entry| entry.runtime.as_deref());
+                Changes::preview(changes, turn.clone(), path.clone())
+            }
             Request::List { scope, after } => Ok(state.summaries(scope, after.as_deref())),
             Request::Files { id, scope, .. } | Request::Diff { id, scope, .. } => {
                 let Some(entry) = state.finished(scope, id)? else {
@@ -254,23 +260,35 @@ impl State {
         }
     }
 
-    fn latest(&self, scope: &Scope, turn: Option<&rsi_agent_session_protocol::TurnId>) -> Reply {
-        let latest = self
-            .entries
+    fn newest(
+        &self,
+        scope: &Scope,
+        turn: Option<&rsi_agent_session_protocol::TurnId>,
+    ) -> Option<&Entry> {
+        self.entries
             .values()
-            .filter(|entry| entry.status != EntryStatus::Baseline && &entry.summary.scope == scope)
-            .map(|entry| &entry.summary)
-            .filter(|summary| turn.is_none() || summary.turn.as_ref() == turn)
-            .max_by_key(|summary| {
-                // The owner constructs these exact decimal coordinates from integers.
+            .filter(|entry| {
+                entry.status != EntryStatus::Baseline
+                    && &entry.summary.scope == scope
+                    && (turn.is_none() || entry.summary.turn.as_ref() == turn)
+            })
+            .max_by_key(|entry| {
+                let summary = &entry.summary;
                 (
                     decimal_order(&summary.accepted_seq),
                     decimal_order(&summary.execution),
                     decimal_order(&summary.started_ms),
                 )
-            });
+            })
+    }
+
+    fn latest(&self, scope: &Scope, turn: Option<&rsi_agent_session_protocol::TurnId>) -> Reply {
         Reply::Summaries {
-            items: latest.cloned().into_iter().collect(),
+            items: self
+                .newest(scope, turn)
+                .map(|entry| entry.summary.clone())
+                .into_iter()
+                .collect(),
             next: None,
         }
     }

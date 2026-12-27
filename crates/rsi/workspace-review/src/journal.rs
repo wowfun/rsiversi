@@ -85,14 +85,14 @@ impl Changes {
         }
         (!changes.files.is_empty()).then(|| (changes, bytes.into()))
     }
-    fn decode(bytes: &[u8], expected: u32) -> Result<Self> {
+    fn decode(bytes: &[u8], expected: u32, selected: Option<&str>) -> Result<Self> {
         let mut changes = Self::default();
         let rows = bytes.strip_suffix(b"\n").ok_or(ApiError::Unavailable)?;
         for row in rows.split(|b| *b == b'\n') {
             if changes.files.len() >= expected as usize {
                 return Err(ApiError::Unavailable);
             }
-            let (file, patch): (FileChange, String) =
+            let (file, patch): (FileChange, &serde_json::value::RawValue) =
                 serde_json::from_slice(row).map_err(|_| ApiError::Unavailable)?;
             file.validate()?;
             if changes
@@ -102,8 +102,18 @@ impl Changes {
             {
                 return Err(ApiError::Unavailable);
             }
+            let patch = if Some(file.path.as_str()) == selected {
+                serde_json::from_str(patch.get()).map_err(|_| ApiError::Unavailable)?
+            } else {
+                if !patch.get().starts_with('"') {
+                    return Err(ApiError::Unavailable);
+                }
+                String::new()
+            };
             changes.files.push(file);
-            changes.patches.push(patch);
+            if selected.is_some() {
+                changes.patches.push(patch);
+            }
         }
         if changes.files.len() != expected as usize {
             return Err(ApiError::Unavailable);
@@ -111,8 +121,29 @@ impl Changes {
         Ok(changes)
     }
 
+    pub(super) fn preview(
+        changes: Option<&Self>,
+        turn: rsi_agent_session_protocol::TurnId,
+        path: String,
+    ) -> Result<Reply> {
+        let files = changes.map_or(&[][..], |changes| changes.files.as_slice());
+        let patch = changes.and_then(|changes| {
+            files
+                .binary_search_by(|file| file.path.cmp(&path))
+                .ok()
+                .map(|i| &changes.patches[i])
+        });
+        Ok(Reply::Preview {
+            turn,
+            path,
+            files: rsi_workspace_review_api::changed_file_page(files)?.to_vec(),
+            text: patch.map(|s| s[..s.floor_char_boundary(65_536)].to_owned()),
+        })
+    }
+
     pub(super) fn reply(&self, request: Request) -> Result<Reply> {
         match request {
+            Request::Preview { turn, path, .. } => Self::preview(Some(self), turn, path),
             Request::Files { id, offset, .. } => changed_files_reply(&self.files, id, offset),
             Request::Diff {
                 id, path, offset, ..
@@ -176,6 +207,28 @@ async fn exact(
     Ok(Some((record.seq(), summary, reference)))
 }
 
+async fn read_changes(
+    store: &dyn SessionStore,
+    budget: ByteBudget,
+    request: Request,
+    summary: &Summary,
+    reference: WorkspaceReviewRef,
+) -> Result<Reply> {
+    let object = CasObjectRef {
+        sha256: reference.sha256,
+        byte_len: reference.byte_len,
+    };
+    let bytes = store
+        .read_cas(&object, budget.into())
+        .await
+        .map_err(|_| ApiError::Unavailable)?;
+    let selected = match &request {
+        Request::Preview { path, .. } | Request::Diff { path, .. } => Some(path.as_str()),
+        _ => None,
+    };
+    Changes::decode(bytes.as_ref(), summary.changed_files, selected)?.reply(request)
+}
+
 pub(super) async fn stored(
     store: &dyn SessionStore,
     budget: ByteBudget,
@@ -191,15 +244,10 @@ pub(super) async fn stored(
             let Some((_, summary, reference)) = exact(store, session, scope, id).await? else {
                 return Ok(current);
             };
-            let object = CasObjectRef {
-                sha256: reference.sha256,
-                byte_len: reference.byte_len,
-            };
-            let bytes = store
-                .read_cas(&object, budget.into())
-                .await
-                .map_err(|_| ApiError::Unavailable)?;
-            return Changes::decode(bytes.as_ref(), summary.changed_files)?.reply(request);
+            return read_changes(store, budget, request, &summary, reference).await;
+        }
+        (Request::Preview { turn, .. }, Reply::Preview { files, .. }) if files.is_empty() => {
+            (Some(turn), None, 1)
         }
         (Request::Latest { turn, .. }, Reply::Summaries { items, .. }) if items.is_empty() => {
             (turn.as_ref(), None, 1)
@@ -225,7 +273,7 @@ pub(super) async fn stored(
         let Some(row) = page.states.first() else {
             break;
         };
-        let Some((summary, _)) = selected(&row.snapshot, scope)? else {
+        let Some((summary, reference)) = selected(&row.snapshot, scope)? else {
             break;
         };
         if items.len() == limit {
@@ -233,12 +281,18 @@ pub(super) async fn stored(
             break;
         }
         if turn.is_none() || summary.turn.as_ref() == turn {
+            if matches!(request, Request::Preview { .. }) {
+                return read_changes(store, budget, request, &summary, reference).await;
+            }
             items.push(summary);
             if limit == 1 {
                 break;
             }
         }
         at = Some(row.head.control_seq - 1);
+    }
+    if matches!(request, Request::Preview { .. }) {
+        return Ok(current);
     }
     Ok(Reply::Summaries { items, next })
 }

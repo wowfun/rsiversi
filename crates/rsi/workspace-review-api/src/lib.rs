@@ -168,6 +168,19 @@ impl FileChange {
 const FILE_PAGE_ROWS: usize = 64;
 const FILE_PAGE_BODY_BYTES: usize = 240 * 1024;
 
+fn check_files(files: &[FileChange]) -> Result<()> {
+    if files.len() > FILE_PAGE_ROWS || files.windows(2).any(|pair| pair[0].path >= pair[1].path) {
+        return Err(invalid("invalid changed file order or length"));
+    }
+    for file in files {
+        file.validate()?;
+    }
+    if !file_rows_fit(files) {
+        measure_json(&files, 256 * 1024)?;
+    }
+    Ok(())
+}
+
 fn file_rows_fit(files: &[FileChange]) -> bool {
     // A row has less than 128 bytes of keys, punctuation and u64 digits.
     // JSON escapes one input byte into at most six output bytes.
@@ -203,6 +216,15 @@ pub enum Request {
         /// Limit the lookup to this Turn when inspecting its transcript.
         turn: Option<TurnId>,
     },
+    /// A changed-file hover preview at a native Turn.
+    Preview {
+        /// Current source.
+        scope: Scope,
+        /// Turn that produced the comparison.
+        turn: TurnId,
+        /// One literal workspace-relative path.
+        path: String,
+    },
     /// Page available comparisons by interval ID.
     List {
         /// Current source.
@@ -236,6 +258,7 @@ impl Request {
     pub fn scope(&self) -> &Scope {
         match self {
             Self::Latest { scope, .. }
+            | Self::Preview { scope, .. }
             | Self::List { scope, .. }
             | Self::Files { scope, .. }
             | Self::Diff { scope, .. } => scope,
@@ -245,6 +268,14 @@ impl Request {
     pub fn validate(&self) -> Result<()> {
         match self {
             Self::Latest { .. } => {}
+            Self::Preview {
+                scope, path: value, ..
+            } => {
+                if !matches!(scope.conversation, ConversationIdentity::Native(_)) {
+                    return Err(invalid("a Turn preview requires a native conversation"));
+                }
+                path(value)?;
+            }
             Self::List { after, .. } => {
                 if let Some(id) = after {
                     identity(id)?;
@@ -275,6 +306,7 @@ impl Request {
     pub fn name(&self) -> &'static str {
         match self {
             Self::Latest { .. } => "latest",
+            Self::Preview { .. } => "preview",
             Self::List { .. } => "list",
             Self::Files { .. } => "files",
             Self::Diff { .. } => "diff",
@@ -295,6 +327,17 @@ pub enum Reply {
         items: Vec<Summary>,
         /// Last returned ID when more exist.
         next: Option<String>,
+    },
+    /// One non-mutating preview. No selected patch means no supplied text.
+    Preview {
+        /// Original Turn.
+        turn: TurnId,
+        /// Original literal path.
+        path: String,
+        /// First page of per-file line counts for the same card.
+        files: Vec<FileChange>,
+        /// First scalar-aligned patch page, absent for unavailable comparisons.
+        text: Option<String>,
     },
     /// Current-runtime file page.
     Files {
@@ -375,7 +418,9 @@ fn spec(name: &str) -> OperationSpec {
 }
 /// Exact operations negotiated by product clients.
 pub fn operations() -> Vec<OperationSpec> {
-    ["latest", "list", "files", "diff"].map(spec).into()
+    ["latest", "list", "files", "diff", "preview"]
+        .map(spec)
+        .into()
 }
 #[derive(Serialize, Deserialize)]
 enum Never {}
@@ -442,6 +487,23 @@ pub fn validate_reply(request: &Request, reply: &Reply) -> Result<()> {
             }
         }
         (
+            Request::Preview { turn, path, .. },
+            Reply::Preview {
+                turn: actual,
+                path: selected,
+                files,
+                text,
+            },
+        ) => {
+            if turn != actual
+                || path != selected
+                || text.as_ref().is_some_and(|text| text.len() > 65_536)
+            {
+                return Err(invalid("preview target or patch differs"));
+            }
+            check_files(files)?;
+        }
+        (
             Request::Files { id, offset, .. },
             Reply::Files {
                 id: actual,
@@ -452,21 +514,14 @@ pub fn validate_reply(request: &Request, reply: &Reply) -> Result<()> {
         ) => {
             if id != actual
                 || offset != first
-                || files.len() > FILE_PAGE_ROWS
                 || offset
                     .checked_add(files.len())
                     .is_none_or(|end| end > 20_000)
-                || files.windows(2).any(|pair| pair[0].path >= pair[1].path)
                 || (*has_more && files.is_empty())
             {
                 return Err(invalid("invalid changed-file page"));
             }
-            for file in files {
-                file.validate()?;
-            }
-            if !file_rows_fit(files) {
-                measure_json(reply, 256 * 1024)?;
-            }
+            check_files(files)?;
         }
         (
             Request::Diff {

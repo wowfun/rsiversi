@@ -283,6 +283,14 @@ async fn read(context: &Context, operation: Operation) -> Result<UiView> {
 fn present(reply: Reply) -> UiView {
     let mut elements = vec![home()];
     match reply {
+        Reply::Preview {
+            path, text: patch, ..
+        } => {
+            elements.push(text(path));
+            if let Some(patch) = patch {
+                elements.push(text(patch));
+            }
+        }
         Reply::Summaries { items, next } => present_summaries(&mut elements, items, next),
         Reply::Files {
             id,

@@ -26,7 +26,7 @@ rsi-meta = { path = "../../rsi-meta/core" }
 rsi-workspace-protocol = { path = "../../rsi-workspace/protocol" }
 rsi-workspace-review-api = { path = "../workspace-review-api" }
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 tempfile.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
