@@ -1368,7 +1368,7 @@ const mockMux = {
       (this._selectedModels ??= new Map()).set(req.target, req.input.selection);
       return { ok: true };
     }
-    if (req.target === "usage-fixture" && path.endsWith("/session/metrics/1/read")) {
+    if (req.target === "usage-fixture" && path.endsWith("/session/metrics/2/read")) {
       const current_model = {
         selection:{model:{deployment:"deepseek-prod",model:"deepseek-reasoner"},reasoning_effort:"high"},
         availability:{status:"unavailable",reason:"from meter"},
@@ -14750,7 +14750,7 @@ async function checkUsageControls(context, origin, locale) {
     const details = page.locator('[data-action=session-details]');
     await details.waitFor();
     const metrics = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c =>
-      c.path.endsWith('/session/metrics/1/read') && c.req.target === 'usage-fixture').length);
+      c.path.endsWith('/session/metrics/2/read') && c.req.target === 'usage-fixture').length);
     await page.waitForFunction(() => window.__E2E__.metricPages.length === 2);
     const first = await metrics();
     await page.waitForFunction(() => window.__E2E__.controller.store.getSnapshot().sessionModelUnavailableReason === "from meter");

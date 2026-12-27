@@ -39,7 +39,7 @@ try {
   const overlay = panel.and(page.locator('[data-mode="overlay"]'));
   const pinned = () => page.evaluate(() => localStorage.getItem('rsi.sessionPanel.pinned'));
   await dock.waitFor();
-  const metricRead = await rsiApi(page, protocols.session, 'session', 'metrics', 1, 'read',
+  const metricRead = await rsiApi(page, protocols.session, 'session', 'metrics', 2, 'read',
     { target: sessionId, input: null });
   assert.equal(metricRead.status, 200, 'settled session metrics HTTP status');
   const summary = metricRead.body.body.summary;

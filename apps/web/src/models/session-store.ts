@@ -3481,7 +3481,7 @@ export class WorkbenchController {
     let metrics: MetricsRead | undefined;
     let through = 0;
     for (;;) {
-      const response = await this.mux.call<{body: MetricsRead & {current_model: SessionModelRead}}>(`/api/v2/${SESSION_API}/session/metrics/1/read`,
+      const response = await this.mux.call<{body: MetricsRead & {current_model: SessionModelRead}}>(`/api/v2/${SESSION_API}/session/metrics/2/read`,
         {target: sessionId, input: null}, signal).catch(() => null);
       metrics = response?.body;
       if (catalog && through === 0 && !signal?.aborted && seq === this.#selectionSeq && edit === this.#modelEdit) {
@@ -3503,7 +3503,13 @@ export class WorkbenchController {
       if (timing) snapshot.timing = timing;
       const used = last_context?.input_tokens;
       const window = last_context?.description?.profile?.context_window_tokens;
-      if (isCount(used) && isCount(window) && window > 0) snapshot.context = {used, window};
+      if (isCount(used) && isCount(window) && window > 0) {
+        snapshot.context = {used, window};
+        const mix = last_context?.composition;
+        if (mix && isCount(mix.system) && isCount(mix.tools) && isCount(mix.messages)) {
+          snapshot.context.composition = mix;
+        }
+      }
     } else if (metrics?.complete === false) {
       snapshot.incomplete = true;
     }

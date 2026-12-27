@@ -644,9 +644,11 @@ The API operation is version 1 with a 256 KiB reply bound.
 `metrics` reads a bounded forward reduction at a fixed Fact watermark. Each
 reply reports its cursor and whether that watermark is complete. Repeated reads
 continue the current cut before advancing to a newer one. Session totals exclude
-child and inherited attempts. This operation neither observes live executions
-nor changes Session state. The pure reducer belongs to Conversation; acquisition
-and bounded cache policy belong to Session.
+child and inherited attempts. The optional `last_context.composition`
+records `system`, `tools` and `messages` as byte lengths, without request
+text. This operation neither observes live executions nor changes Session
+state. [Conversation](../conversation/README.md) owns the reducer.
+Session owns acquisition and bounded cache policy.
 
 ## Live Session terminals
 

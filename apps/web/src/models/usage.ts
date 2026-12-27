@@ -127,9 +127,15 @@ export interface SessionTiming {
   decode_output_tokens: number;
 }
 
+export interface ContextComposition {
+  system: number;
+  tools: number;
+  messages: number;
+}
+
 export interface SessionMetrics {
   sessionId: string;
-  context?: {used: number; window: number};
+  context?: {used: number; window: number; composition?:ContextComposition};
   tokens?: TokenCounts;
   timing?: SessionTiming;
   attempts?: number;
@@ -148,6 +154,7 @@ export interface MetricsRead {
     timing: SessionTiming;
     last_context?: {
       input_tokens: number;
+      composition?:ContextComposition;
       description: {profile: {context_window_tokens: number}};
     } | null;
   };

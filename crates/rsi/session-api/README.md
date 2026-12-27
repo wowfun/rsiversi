@@ -1,7 +1,7 @@
 # rsi-session-api
 
-Version 82 treats programs as foreground Tool calls. History and normal Tool
-settlement carry their results. The Host requires a matching Web interface.
+Version 83 requires a matching Web interface. Programs are foreground Tool calls.
+History and normal Tool settlement carry their results.
 
 Credential-scoped `chat-import-limits` v1 takes null and returns the
 [import limits](../session-protocol/README.md) or null for a non-owner.
@@ -251,8 +251,9 @@ after a positive receipt for either allow or deny. For interactions the client c
 then the [snapshot](../session-protocol/README.md) admits counts, unique
 identities and retention. Invalid remote shapes are API errors. Exhausted
 local retention remains a capacity error.
-Metrics is a read-only v1 operation returning a
-validated fixed watermark, progress and checked Session totals in at most 64 KiB.
+Metrics is a read-only v2 operation returning a validated fixed watermark,
+progress and checked Session totals in at most 64 KiB. The last ordinary
+request may carry [context composition weights](../conversation/README.md).
 Evidence is a read-only v1 operation. Each page of one exact request section
 permits at most 256 KiB decoded source and a 2 MiB encoded response. Clients
 check source identity, byte offsets, the optional UTF-8 continuation

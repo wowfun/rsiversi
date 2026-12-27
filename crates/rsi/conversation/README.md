@@ -187,6 +187,13 @@ Usage is counted when reported, including attempts that later fail. Missing
 breakdowns remain unknown. A retry is another model effect. Sequence gaps fail;
 replayed Facts at or below the reducer cursor cannot double count. Acquisition,
 fixed watermarks, cache admission and tree membership belong to Session.
+A successful ordinary request with captured evidence includes the byte
+weights of its system prompt, exposed tools and messages in `last_context`.
+Use existing section lengths and the ordinary-content manifest. This does
+not load referenced sections. The weights estimate the share of the
+reported input, which remains the only exact token count for this breakdown.
+Missing evidence omits the weights.
+
 A tree read folds only request counts, reported token usage and configured
 cost. It shares the model lifecycle and overflow rules with the individual
 Session reducer. It omits per-Turn timing, current context capacity and last

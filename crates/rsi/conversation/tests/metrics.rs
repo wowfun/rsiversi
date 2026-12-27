@@ -135,9 +135,34 @@ fn captured_input_capacity_uses_frozen_caps_and_rejects_invalid_decode() {
         .unwrap();
         let mut reducer = MetricsReducer::new(table);
         let mut body = intent(1, "capacity").into_body();
-        let SessionFactBody::ModelIntent { snapshot, .. } = &mut body else {
+        let SessionFactBody::ModelIntent {
+            snapshot, evidence, ..
+        } = &mut body
+        else {
             unreachable!()
         };
+        if cap.is_some() {
+            use rsi_agent_session_protocol::{
+                EvidenceContentCount, EvidenceContentKind, EvidencePart, RequestEvidence,
+            };
+            *evidence = RequestEvidence::Available {
+                configuration: EvidencePart::inline("{}".into()),
+                system: EvidencePart::inline(r#"[{"text":"界"}]"#.into()),
+                tools: EvidencePart::inline(r#"{"tools":[]}"#.into()),
+                manifest: vec![
+                    EvidenceContentCount {
+                        kind: EvidenceContentKind::Text,
+                        count: 2,
+                        bytes: 32,
+                    },
+                    EvidenceContentCount {
+                        kind: EvidenceContentKind::ToolCall,
+                        count: 1,
+                        bytes: 12,
+                    },
+                ],
+            };
+        }
         snapshot.language_settings =
             Some(PreparedLanguageSettings::new(profile.clone(), None).unwrap());
         for fact in [
@@ -159,6 +184,12 @@ fn captured_input_capacity_uses_frozen_caps_and_rejects_invalid_decode() {
         );
         assert_eq!(profile.input_capacity_tokens(cap).unwrap(), expected);
         let wire = serde_json::to_value(summary).unwrap();
+        let composition = wire["last_context"].get("composition");
+        assert_eq!(
+            composition,
+            cap.map(|_| serde_json::json!({"system":16,"tools":12,"messages":44}))
+                .as_ref()
+        );
         assert_eq!(
             serde_json::from_value::<rsi_conversation::SessionMetrics>(wire.clone()).unwrap(),
             *summary

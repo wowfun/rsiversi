@@ -421,7 +421,7 @@ impl Operation {
     const fn version(self) -> u16 {
         match self {
             Self::History | Self::Recent => 11,
-            Self::InheritedHistory | Self::TeamTasks => 2,
+            Self::InheritedHistory | Self::TeamTasks | Self::Metrics => 2,
             Self::ModelObserve => 6,
             Self::SurfaceObserve => 9,
             Self::Interactions | Self::Questions => 3,
@@ -786,6 +786,7 @@ mod setup_tests {
     }
     #[test]
     fn closed_review_operations_advertise_the_new_wire_version() {
+        assert_eq!(Operation::Metrics.spec().id.version(), 2);
         assert_eq!(Operation::ConversationHistory.spec().id.version(), 14);
         assert_eq!(Operation::ModelObserve.spec().id.version(), 6);
         assert_eq!(Operation::SurfaceObserve.spec().id.version(), 9);

@@ -38,6 +38,35 @@ pub struct AttemptMetrics {
     pub terminal_seq: u64,
 }
 
+/// Relative weights for the visible context breakdown. These are bytes, not tokens.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ContextComposition {
+    system: u64,
+    tools: u64,
+    messages: u64,
+}
+
+impl ContextComposition {
+    fn recorded(fact: &SessionFact) -> Option<Self> {
+        let rsi_agent_session_protocol::RequestEvidence::Available {
+            system,
+            tools,
+            manifest,
+            ..
+        } = fact.body().request_evidence()?
+        else {
+            return None;
+        };
+        Some(Self {
+            system: system.bytes() as u64,
+            tools: tools.bytes() as u64,
+            // The admitted manifest holds at most six counts, each bounded to 512 MiB.
+            messages: manifest.iter().map(|part| part.bytes).sum(),
+        })
+    }
+}
+
 /// Last finished ordinary request's observed input and captured capacity.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -46,6 +75,8 @@ pub struct ContextUsage {
     max_output_tokens: Option<u32>,
     input_tokens: u64,
     finished_seq: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    composition: Option<ContextComposition>,
     #[serde(skip)]
     input_capacity_tokens: u32,
 }
@@ -58,6 +89,7 @@ impl<'de> Deserialize<'de> for ContextUsage {
             max_output_tokens: Option<u32>,
             input_tokens: u64,
             finished_seq: u64,
+            composition: Option<ContextComposition>,
         }
         let wire = Wire::deserialize(deserializer)?;
         let input_capacity_tokens = Self::capacity(&wire.description, wire.max_output_tokens)
@@ -67,6 +99,7 @@ impl<'de> Deserialize<'de> for ContextUsage {
             max_output_tokens: wire.max_output_tokens,
             input_tokens: wire.input_tokens,
             finished_seq: wire.finished_seq,
+            composition: wire.composition,
             input_capacity_tokens,
         })
     }
@@ -148,6 +181,7 @@ impl SessionMetrics {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct RequestDetails {
+    composition: Option<ContextComposition>,
     description: Option<rsi_ai_protocol::LanguageModelDescription>,
     model: ModelRef,
     config_generation: u64,
@@ -271,6 +305,7 @@ impl MetricsReducer {
                     None
                 } else {
                     Some(RequestDetails {
+                        composition: ContextComposition::recorded(fact),
                         description: rsi_ai_protocol::LanguageModelDescription::from_snapshot(
                             snapshot,
                         )
@@ -377,6 +412,7 @@ impl MetricsReducer {
             summary.last_context = context.zip(details.description).map(
                 |((input_tokens, max_output_tokens, input_capacity_tokens), description)| {
                     ContextUsage {
+                        composition: details.composition,
                         description,
                         max_output_tokens,
                         input_tokens,
