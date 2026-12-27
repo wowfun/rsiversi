@@ -2,15 +2,14 @@
 use rsi_pty_protocol::Appearance;
 
 fn index(value: &str) -> Option<u8> {
-    value
-        .bytes()
-        .all(|b| b.is_ascii_digit())
-        .then(|| value.parse().ok())
-        .flatten()
+    if value.starts_with('+') {
+        return None;
+    }
+    value.parse().ok()
 }
 
 fn channel(text: &str) -> Option<u32> {
-    if !(1..=4).contains(&text.len()) || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !(1..=4).contains(&text.len()) || text.starts_with('+') {
         return None;
     }
     u32::from_str_radix(text, 16).ok()
@@ -18,6 +17,10 @@ fn channel(text: &str) -> Option<u32> {
 
 // XParseColor takes the most significant bits of hash colors. rgb: scales
 // each channel across the available intensity range, including one-digit colors.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "A validated 4- to 16-bit channel is shifted or scaled into 0..=255."
+)]
 fn color(value: &str) -> Option<[u8; 3]> {
     let mut rgb = [0; 3];
     if let Some(hex) = value.strip_prefix('#') {

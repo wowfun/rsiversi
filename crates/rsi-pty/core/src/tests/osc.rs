@@ -46,6 +46,8 @@ fn clipboard_hyperlink_color_query_invalid_utf8_and_unterminated_commands_never_
         b"\x1b]4;1;#001122;2;?\x07",
         b"\x1b]4;256;#fff\x07",
         b"\x1b]4;+1;#fff\x07",
+        b"\x1b]10;rgb:+1/ff/00\x07",
+        b"\x1b]10;#ffzzff\x07",
         b"\x1b]10;#abcdef;rgb:f/ff/0\x07",
         b"\x1b]12;#fff;#fff\x07",
         b"\x1b]11;red\x07",
