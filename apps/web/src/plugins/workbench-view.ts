@@ -1083,7 +1083,7 @@ export function mountWorkbenchApp(
   leavePlan.type = "button";
   leavePlan.className = "rsi-plan-chip";
   const planButtonLabel = doc.createTextNode("");
-  leavePlan.append(icon(doc, "edit-sm"), planButtonLabel);
+  leavePlan.append(icon(doc, "edit-sm"), icon(doc, "close"), planButtonLabel);
   planStrip.append(planLabel, leavePlan);
   const planOutlet = doc.createElement("div");
   composerControls.insertBefore(planOutlet, rightComposerActions);
@@ -2687,7 +2687,7 @@ export function mountWorkbenchApp(
     planLabel.textContent = t("composer.planActive");
     planButtonLabel.data = t("composer.planChip");
     leavePlan.setAttribute("aria-label", t("composer.leavePlan"));
-    leavePlan.title = t("composer.leavePlan");
+    leavePlan.title = `${t("composer.leavePlan")} (/plan off)`;
     leavePlan.hidden = observations?.owner.getSnapshot() !== true;
     planLabel.hidden = !leavePlan.hidden;
     leavePlan.setAttribute("aria-disabled", String(leaving === observations));

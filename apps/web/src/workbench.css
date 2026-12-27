@@ -13702,7 +13702,9 @@ button.rsi-history-notice { cursor: pointer; }
   font-size: inherit;
   font-family: inherit;
 }
-.rsi-plan-chip:hover { background: var(--rsi-hover-bg); }
+.rsi-plan-chip:is(:hover, :focus-visible) { background: var(--rsi-hover-bg); }
+.rsi-plan-chip:is(:hover, :focus-visible) [data-icon="edit-sm"],
+.rsi-plan-chip:not(:hover, :focus-visible) [data-icon="close"] { display: none; }
 .rsi-plan-chip svg { width: 14px; height: 14px; }
 .rsi-plan-chip[aria-disabled="true"] { opacity: .6; cursor: default; }
 @media (pointer: coarse) {

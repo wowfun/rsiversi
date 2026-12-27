@@ -63,7 +63,13 @@ try {
   await openWorkspaceSession(page, workspace, id);
   await leave.waitFor();
   await page.setViewportSize({width:390,height:844});
-  await leave.focus();
+  await leave.press('Tab');
+  await page.keyboard.press('Shift+Tab');
+  assert(await leave.evaluate(el => el.matches(':focus-visible')));
+  assert.match(await leave.getAttribute('title'), /\/plan off/);
+  const glyph = leave.locator('svg:visible');
+  assert.equal(await glyph.count(), 1);
+  assert.equal(await glyph.getAttribute('data-icon'), 'close');
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await page.screenshot({path:join(report,'published-compact.png')});
   stage = 'published plan exit';
