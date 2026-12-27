@@ -39,7 +39,10 @@ impl AgentContributionCatalog {
                 ));
             }
             if !derived.factories.contains_key(&plugin)
-                && derived.factories.len() == MAXIMUM_CATALOG_FACTORIES
+                && rsi_counters::observe!(
+                    Budgets,
+                    derived.factories.len() == MAXIMUM_CATALOG_FACTORIES
+                )
             {
                 return Err(ProfileError::CapacityExceeded {
                     resource: "Agent catalog factories",
@@ -64,7 +67,7 @@ impl AgentContributionCatalog {
     ) -> rsi_meta_profile::Result<Self> {
         let mut by_plugin = BTreeMap::new();
         for factory in factories {
-            if by_plugin.len() >= MAXIMUM_CATALOG_FACTORIES {
+            if rsi_counters::observe!(Budgets, by_plugin.len() >= MAXIMUM_CATALOG_FACTORIES) {
                 return Err(ProfileError::CapacityExceeded {
                     resource: "Agent catalog factories",
                     maximum: MAXIMUM_CATALOG_FACTORIES,
@@ -128,7 +131,10 @@ impl AgentContributionCatalog {
     /// # Errors
     /// Rejects empty names and names exceeding the catalog byte limit.
     pub fn validate_portable_key(key: &str) -> rsi_meta_profile::Result<()> {
-        if key.is_empty() || key.len() > MAXIMUM_CATALOG_KEY_BYTES {
+        if rsi_counters::observe!(
+            Budgets,
+            key.is_empty() || key.len() > MAXIMUM_CATALOG_KEY_BYTES
+        ) {
             return Err(ProfileError::InvalidProgram(
                 "invalid Agent Portable isolation key".into(),
             ));
@@ -144,8 +150,10 @@ impl AgentContributionCatalog {
     pub fn isolate_portable(&mut self, key: impl Into<String>) -> rsi_meta_profile::Result<()> {
         let key = key.into();
         Self::validate_portable_key(&key)?;
-        if self.portable_isolations.len() >= MAXIMUM_CATALOG_MARKERS
-            && !self.portable_isolations.contains(&key)
+        if rsi_counters::observe!(
+            Budgets,
+            self.portable_isolations.len() >= MAXIMUM_CATALOG_MARKERS
+        ) && !self.portable_isolations.contains(&key)
         {
             return Err(ProfileError::CapacityExceeded {
                 resource: "Agent Portable isolation keys",
@@ -197,7 +205,7 @@ impl AgentContributionCatalog {
             .values()
             .chain(self.local_events.values())
         {
-            let mut hasher = DefaultHasher::new();
+            let mut hasher = rsi_counters::observe!(Hashing, DefaultHasher::new());
             nominal.hash(&mut hasher);
             digest.update(hasher.finish().to_le_bytes());
         }
@@ -211,7 +219,9 @@ impl AgentContributionCatalog {
             .collect();
         let local: Vec<_> = self.local_contracts.keys().collect();
         let events: Vec<_> = self.local_events.keys().collect();
-        let mut digest = Sha256::new();
+        rsi_counters::observe!(Fingerprinting);
+        let mut digest = rsi_counters::observe!(Hashing, Sha256::new());
+        rsi_counters::observe!(Serialization);
         serde_json::to_writer(
             &mut digest,
             &(
@@ -241,7 +251,7 @@ fn register_marker(
             ))
         };
     }
-    if markers.len() >= MAXIMUM_CATALOG_MARKERS {
+    if rsi_counters::observe!(Budgets, markers.len() >= MAXIMUM_CATALOG_MARKERS) {
         return Err(ProfileError::CapacityExceeded {
             resource: "Agent catalog markers",
             maximum: MAXIMUM_CATALOG_MARKERS,
@@ -296,4 +306,25 @@ impl ProfileResolver for AgentContributionCatalog {
 pub(crate) fn hash_field(digest: &mut Sha256, bytes: &[u8]) {
     digest.update((bytes.len() as u64).to_le_bytes());
     digest.update(bytes);
+}
+
+#[cfg(all(test, feature = "parity-counters"))]
+#[test]
+fn composing_a_catalog_counts_its_identity_digest_and_structured_write() {
+    let catalog = AgentContributionCatalog::new([]).unwrap();
+    // Other tests in the same process may add observations. Never reset theirs.
+    let before = rsi_counters::snapshot(false);
+    let identity = catalog.durable_digest();
+    let after = rsi_counters::snapshot(false);
+    assert_eq!(identity.len(), 64);
+    for category in [
+        rsi_counters::Category::Fingerprinting,
+        rsi_counters::Category::Hashing,
+        rsi_counters::Category::Serialization,
+    ] {
+        assert!(
+            after[category as usize] > before[category as usize],
+            "{category:?}"
+        );
+    }
 }

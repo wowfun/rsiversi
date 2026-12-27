@@ -4931,6 +4931,7 @@ dependencies = [
  "rsi-agent-prompt-assembly",
  "rsi-agent-session-protocol",
  "rsi-ai-protocol",
+ "rsi-counters",
  "rsi-meta",
  "rsi-meta-profile",
  "rsi-meta-scope",

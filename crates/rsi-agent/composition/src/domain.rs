@@ -4,13 +4,11 @@ use rsi_agent_composition_protocol::{
     DomainBinding, DomainCatalog, DomainCatalogBuilder, DomainError, DomainRegistrar,
     DomainRegistration,
 };
+use rsi_counters::Mutex;
 use rsi_meta::{
     MetaError, RegistrationContext, RegistrationLease, RegistrationPosition, RuntimeIdentity,
 };
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
+use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Debug)]
 struct State {
@@ -83,7 +81,7 @@ impl DomainRegistrar for Registrar {
         context: &RegistrationContext,
         definition: DomainRegistration,
     ) -> Result<(DomainBinding, RegistrationLease), DomainError> {
-        if context.runtime_identity() != self.runtime {
+        if rsi_counters::observe!(Verification, context.runtime_identity() != self.runtime) {
             return Err(DomainError::RegistrationUnavailable);
         }
         if self

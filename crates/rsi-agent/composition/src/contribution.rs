@@ -5,13 +5,11 @@ use rsi_agent_composition_protocol::{
     ContributionResult, MAXIMUM_AGENT_CONTRIBUTIONS,
 };
 use rsi_agent_session_protocol::ContributionId;
+use rsi_counters::Mutex;
 use rsi_meta::{
     MetaError, RegistrationContext, RegistrationLease, RegistrationPosition, RuntimeIdentity,
 };
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
+use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Debug)]
 struct Entry {
@@ -82,7 +80,7 @@ impl ContributionRegistrar for Registrar {
         context: &RegistrationContext,
         contribution: ContributionRegistration,
     ) -> ContributionResult<RegistrationLease> {
-        if context.runtime_identity() != self.runtime {
+        if rsi_counters::observe!(Verification, context.runtime_identity() != self.runtime) {
             return Err(ContributionError::RegistrationUnavailable);
         }
         if self
@@ -127,7 +125,10 @@ impl ContributionRegistrar for Registrar {
                         if entries.contains_key(&id) {
                             return Err(ContributionError::Duplicate(id.clone()));
                         }
-                        if entries.len() >= MAXIMUM_AGENT_CONTRIBUTIONS {
+                        if rsi_counters::observe!(
+                            Budgets,
+                            entries.len() >= MAXIMUM_AGENT_CONTRIBUTIONS
+                        ) {
                             return Err(ContributionError::Capacity);
                         }
                         entries.insert(

@@ -8,7 +8,8 @@ pub(super) fn identify(
     profile_digest: &str,
     application: bool,
 ) -> Result<GenerationSelection> {
-    let mut digest = Sha256::new();
+    rsi_counters::observe!(Fingerprinting);
+    let mut digest = rsi_counters::observe!(Hashing, Sha256::new());
     digest.update(b"rsi-agent-selection-v1\0");
     if application {
         digest.update(b"local-application\0");

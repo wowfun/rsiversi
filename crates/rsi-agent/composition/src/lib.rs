@@ -27,6 +27,7 @@ use rsi_agent_composition_protocol::{
 };
 use rsi_agent_context::{ModelContextBuilder, ModelContextBuilderContract};
 use rsi_agent_presets::{AgentPresetCatalog, AgentPresetId, PresetError};
+use rsi_counters::Mutex;
 use rsi_meta::{
     ActivationPlan, ConfigValue, Context, FiberState, MetaError, PluginFactory, PreparedActivation,
     ResolvedFactory, UpdateMode,
@@ -40,7 +41,7 @@ use rsi_tools_protocol::{
 use std::borrow::Cow;
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Weak};
 use tokio::sync::{Mutex as AsyncMutex, Notify, OwnedMutexGuard, OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 
@@ -216,7 +217,7 @@ impl AgentComposition for CompositionService {
             .iter()
             .flatten()
             .any(|generation| {
-                generation.pin.same_generation(current)
+                rsi_counters::observe!(Verification, generation.pin.same_generation(current))
                     && generation.identity.matches_source(
                         &prepared.snapshot.contributions,
                         &prepared.compiled.selection,
@@ -241,7 +242,7 @@ impl AgentComposition for CompositionService {
         let local = header.coordinates().location()
             == &rsi_agent_session_protocol::ExecutionLocation::Local;
         if let Some(pin) = self.state.source.session_pin(header, seed)? {
-            if pin.preset_id() != header.agent_preset_id() {
+            if rsi_counters::observe!(Verification, pin.preset_id() != header.agent_preset_id()) {
                 return Err(AgentCompositionError::InvalidInput(
                     "Session composition preset differs".into(),
                 ));
@@ -410,7 +411,7 @@ impl PresetRow {
             .lock()
             .expect("composition selection cache poisoned")
             .as_ref()
-            && Arc::ptr_eq(&cached.candidate, &candidate)
+            && rsi_counters::observe!(Verification, Arc::ptr_eq(&cached.candidate, &candidate))
             && cached.application == application
             && cached.catalog.same_identity(&snapshot.contributions)
         {
@@ -826,7 +827,7 @@ impl CompositionState {
     ) -> rsi_agent_composition_protocol::Result<PreparedGeneration> {
         let prepare_slot = tokio::select! {
             () = self.shutdown.cancelled() => return Err(AgentCompositionError::ShuttingDown),
-            permit = Arc::clone(&self.prepare_slots).acquire_owned() => {
+            permit = rsi_counters::observe!(Budgets, Arc::clone(&self.prepare_slots).acquire_owned()) => {
                 permit.map_err(|_| AgentCompositionError::ShuttingDown)?
             },
         };
@@ -899,7 +900,7 @@ impl CompositionState {
         let singleflight = tokio::select! {
             biased;
             () = self.shutdown.cancelled() => return Err(AgentCompositionError::ShuttingDown),
-            guard = Arc::clone(&row.build).lock_owned() => guard,
+            guard = rsi_counters::observe!(Locking, Arc::clone(&row.build).lock_owned()) => guard,
         };
         let preset_id = &preset_id;
         let restoring = restored.is_some();
@@ -933,7 +934,7 @@ impl CompositionState {
         let build_slot = tokio::select! {
             biased;
             () = self.shutdown.cancelled() => return Err(AgentCompositionError::ShuttingDown),
-            permit = Arc::clone(&self.build_slots).acquire_owned() => {
+            permit = rsi_counters::observe!(Budgets, Arc::clone(&self.build_slots).acquire_owned()) => {
                 permit.map_err(|_| AgentCompositionError::ShuttingDown)?
             },
         };
@@ -1138,7 +1139,7 @@ impl CompositionState {
             return Ok(row);
         }
         let mut retired = None;
-        if inner.rows.len() >= MAXIMUM_CURRENT_PRESETS {
+        if rsi_counters::observe!(Budgets, inner.rows.len() >= MAXIMUM_CURRENT_PRESETS) {
             let evictable = inner.recent.iter().find_map(|id| {
                 let row = &inner.rows[id];
                 (Arc::strong_count(row) == 1 && row.is_evictable()).then(|| id.clone())
@@ -1264,10 +1265,12 @@ impl CompositionState {
             inner.accepting = false;
         }
         self.shutdown.cancel();
+        rsi_counters::observe!(Budgets);
         let _preparations = Arc::clone(&self.prepare_slots)
             .acquire_many_owned(u32::try_from(MAXIMUM_CONCURRENT_BUILDS).unwrap())
             .await
             .map_err(|_| "Agent composition preparation admission closed".to_owned())?;
+        rsi_counters::observe!(Budgets);
         let all_build_slots = Arc::clone(&self.build_slots)
             .acquire_many_owned(
                 u32::try_from(MAXIMUM_CONCURRENT_BUILDS)

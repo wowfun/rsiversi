@@ -6,6 +6,9 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+parity-counters = ["rsi-counters/enabled"]
+
 [lib]
 path = "src/lib.rs"
 doctest = false
@@ -17,6 +20,7 @@ rsi-agent-context = { path = "../context" }
 rsi-agent-composition-protocol = { path = "../composition-protocol" }
 rsi-agent-session-protocol = { path = "../session-protocol" }
 rsi-agent-presets = { path = "../presets" }
+rsi-counters.workspace = true
 rsi-meta = { path = "../../rsi-meta/core" }
 rsi-meta-profile = { path = "../../rsi-meta/profile" }
 rsi-meta-scope = { path = "../../rsi-meta/scope" }

@@ -65,7 +65,9 @@ application code. Compare registrations with observed runtime process and worker
 lifetimes.
 The native Host uses its authenticated, feature-only management command.
 Its counts include work in generic Host composition, Profile compilation,
-Runtime and Scope. Charge an identity and the digest used to compute it at
+Runtime, Scope and Agent composition. Count admission to a shared preparation or
+build where the owner reserves the slot. A waiter joining the same preparation
+does no additional compilation. Charge an identity and the digest used to compute it at
 their respective sites. Reading an already computed identity is free.
 When a Profile parses a document, charge the structured decode and schema
 admission. Do not charge each field access as a separate parse.

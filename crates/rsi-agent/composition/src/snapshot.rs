@@ -210,7 +210,8 @@ impl GenerationIdentity {
         catalog: &AgentContributionCatalog,
         selection: &rsi_agent_session_protocol::GenerationSelection,
     ) -> bool {
-        &self.selection == selection && self.catalog.same_identity(catalog)
+        rsi_counters::observe!(Verification, &self.selection == selection)
+            && self.catalog.same_identity(catalog)
     }
 
     pub(crate) fn new(
@@ -219,7 +220,8 @@ impl GenerationIdentity {
         manifest: Arc<rsi_agent_composition_protocol::CompositionManifest>,
         selection: rsi_agent_session_protocol::GenerationSelection,
     ) -> Self {
-        let mut digest = Sha256::new();
+        rsi_counters::observe!(Fingerprinting);
+        let mut digest = rsi_counters::observe!(Hashing, Sha256::new());
         digest.update(b"rsi.agent.generation.v4");
         crate::catalog::hash_field(&mut digest, selection.sha256().as_bytes());
         catalog.hash_nominal_bindings(&mut digest);
@@ -241,6 +243,7 @@ impl GenerationIdentity {
         seed: &rsi_agent_composition_protocol::AgentGenerationSeed,
         selection: &rsi_agent_session_protocol::GenerationSelection,
     ) -> bool {
-        self.seed_sha256 == *seed.sha256() && self.matches_source(catalog, selection)
+        rsi_counters::observe!(Verification, self.seed_sha256 == *seed.sha256())
+            && self.matches_source(catalog, selection)
     }
 }

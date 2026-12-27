@@ -2720,6 +2720,7 @@ dependencies = [
  "rsi-agent-context",
  "rsi-agent-presets",
  "rsi-agent-session-protocol",
+ "rsi-counters",
  "rsi-meta",
  "rsi-meta-profile",
  "rsi-meta-scope",
