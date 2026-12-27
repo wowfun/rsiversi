@@ -1,5 +1,6 @@
 use super::*;
 use rsi_web_control::{Assets, Command as WebCommand, Reply};
+use tokio::io::AsyncReadExt as _;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn desktop_origin_survives_window_and_host_restart_and_rejects_invalid_identity() {
@@ -22,41 +23,17 @@ async fn desktop_origin_survives_window_and_host_restart_and_rejects_invalid_ide
         .await
     };
     // An interrupted first publication leaves only this bounded private staging name.
-    std::fs::write(state.join("desktop-port.pending"), [12]).unwrap();
+    let pending = state.join("desktop-port.pending");
+    std::fs::write(&pending, [12]).unwrap();
     let (mut first, reply) = open().await.unwrap();
     let Reply::Ready { address, .. } = reply else {
         panic!("Desktop readiness");
     };
     let record = state.join("desktop-port");
-    assert_eq!(
-        std::fs::read(&record).unwrap(),
-        address.port().to_be_bytes()
-    );
-    assert!(!state.join("desktop-port.pending").exists());
-    use tokio::io::AsyncReadExt as _;
-    let mut previous = rsi_desktop_bridge::protocol_descriptor();
-    previous.version -= 1;
-    for (assets, desktop_bridge) in [
-        (Assets::default(), previous),
-        (
-            Assets::Directory {
-                path: state.clone(),
-            },
-            rsi_desktop_bridge::protocol_descriptor(),
-        ),
-    ] {
-        assert!(
-            rsi_serve::request_listener(
-                &owner(),
-                WebCommand::Desktop {
-                    assets,
-                    desktop_bridge,
-                }
-            )
-            .await
-            .is_err()
-        );
-    }
+    let port = address.port().to_be_bytes();
+    assert_eq!(std::fs::read(&record).unwrap(), port);
+    assert!(!pending.exists());
+    assert_incompatible_desktop_refused(&owner(), &state).await;
     assert!(
         tokio::time::timeout(std::time::Duration::from_millis(50), first.read_u8())
             .await
@@ -91,10 +68,7 @@ async fn desktop_origin_survives_window_and_host_restart_and_rejects_invalid_ide
     };
     assert!(error.contains(&format!("port {}", address.port())));
     drop(blocker);
-    assert_eq!(
-        std::fs::read(&record).unwrap(),
-        address.port().to_be_bytes()
-    );
+    assert_eq!(std::fs::read(&record).unwrap(), port);
 
     for bytes in [&[][..], &[0][..], &[0, 0][..], &[1, 2, 3][..]] {
         std::fs::write(&record, bytes).unwrap();
@@ -108,13 +82,10 @@ async fn desktop_origin_survives_window_and_host_restart_and_rejects_invalid_ide
     #[cfg(unix)]
     {
         let unrelated = state.join("unrelated-port");
-        std::fs::write(&unrelated, address.port().to_be_bytes()).unwrap();
+        std::fs::write(&unrelated, port).unwrap();
         std::os::unix::fs::symlink(&unrelated, &record).unwrap();
         assert!(open().await.is_err(), "durable record symlinks must reject");
-        assert_eq!(
-            std::fs::read(&unrelated).unwrap(),
-            address.port().to_be_bytes()
-        );
+        assert_eq!(std::fs::read(&unrelated).unwrap(), port);
         std::fs::remove_file(&record).unwrap();
     }
     std::fs::create_dir(&record).unwrap();
@@ -123,17 +94,46 @@ async fn desktop_origin_survives_window_and_host_restart_and_rejects_invalid_ide
         "nonregular durable records must reject"
     );
     std::fs::remove_dir(&record).unwrap();
-    std::fs::write(&record, address.port().to_be_bytes()).unwrap();
+    std::fs::write(&record, port).unwrap();
     // Recovery must preserve unknown/nonregular entries rather than deleting them.
-    std::fs::create_dir(state.join("desktop-port.pending")).unwrap();
+    std::fs::create_dir(&pending).unwrap();
     assert!(open().await.is_err());
-    assert!(state.join("desktop-port.pending").is_dir());
-    std::fs::remove_dir(state.join("desktop-port.pending")).unwrap();
+    assert!(pending.is_dir());
+    std::fs::remove_dir(pending).unwrap();
     let (last, reply) = open().await.unwrap();
     assert!(matches!(reply, Reply::Ready { address: actual, .. } if actual == address));
     drop(last);
     retired(address).await;
     fixture.assert_success(&["host", "status"]);
+}
+
+async fn assert_incompatible_desktop_refused(
+    owner: &rsi_service_host::HostOwnerMetadata,
+    state: &std::path::Path,
+) {
+    let mut previous = rsi_desktop_bridge::protocol_descriptor();
+    previous.version -= 1;
+    for (assets, desktop_bridge) in [
+        (Assets::default(), previous),
+        (
+            Assets::Directory {
+                path: state.to_owned(),
+            },
+            rsi_desktop_bridge::protocol_descriptor(),
+        ),
+    ] {
+        assert!(
+            rsi_serve::request_listener(
+                owner,
+                WebCommand::Desktop {
+                    assets,
+                    desktop_bridge,
+                }
+            )
+            .await
+            .is_err()
+        );
+    }
 }
 
 async fn retired(address: std::net::SocketAddr) {

@@ -31,6 +31,12 @@ solely in the Credentials owner. When zero external plugin bundles are enabled i
 the managed [`HostProfileDocument`](../../crates/rsi/plugin-host/README.md),
 Serve runs with zero `node` child processes.
 
+Before publishing a listener, Serve uses the current plugin-host supplies.
+If the profile still reports that host as pending or loading, Serve follows
+the profile's status changes for up to ten seconds. An absent or failed
+plugin host does not delay the native workbench. Later plugin publications
+and withdrawals update the active Web modules and inline-style policy.
+
 Resident listeners with assets share the Service's
 [browser pairing owner](../../crates/rsi-api/device-api/README.md#owner-approved-browsers).
 Each exposes its own admitted Origin to pairing. A loopback launch does not
@@ -164,6 +170,10 @@ A watch invocation with an explicit source frontend recipe creates an independen
 connection-owned listener. Its exact frontend Origin is validated before HTTP
 activation; forwarded headers never select that authority.
 
+Each live listener applies a [plugin browser policy](../../crates/rsi/plugin-host/README.md)
+change immediately. It refreshes its module graph against the current
+Host supplies independently of the caller that announced the change.
+
 After a source package is admitted, `Refresh` re-resolves that package for all
 live listeners using its export. For a module change, staging leases the
 currently enabled modules once, including any newly selected generations.
@@ -223,8 +233,8 @@ Explicit startup rotates a product-managed browser device credential while
 retaining its `DeviceId`, then grants configuration access through the product's
 existing Local authority. The application retains one random 256-bit launch
 ticket for ten minutes, redeemable once at that listener via URL fragment
-(`#rsi-launch=`), never in a query string. `--no-open` skips automatic OS browser
-launch and leaves the printed-link channel. Under WSL, automatic browser launch
+(`#rsi-launch=`), never in a query string. `--no-open` prints the link
+without invoking the launcher's browser opener. Under WSL, automatic browser launch
 invokes Windows interop (`rundll32.exe` from `PATH` or `/mnt/c/Windows/System32/rundll32.exe`,
 run from its Windows directory), falling back to `wslview` and then `xdg-open`,
 so the Windows default browser opens directly.

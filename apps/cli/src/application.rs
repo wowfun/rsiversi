@@ -349,38 +349,59 @@ pub(super) fn web_environment() -> rsi::Result<rsi_serve::WebLaunchEnvironment> 
     let ssh = ["SSH_CONNECTION", "SSH_TTY"]
         .into_iter()
         .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()));
-    let environment = [
-        "PATH",
-        "HOME",
-        "SystemRoot",
-        "WINDIR",
-        "USERPROFILE",
-        "LOCALAPPDATA",
-        "APPDATA",
-        "DISPLAY",
-        "WAYLAND_DISPLAY",
-        "XDG_RUNTIME_DIR",
-        "DBUS_SESSION_BUS_ADDRESS",
-        "XAUTHORITY",
-        "WSL_INTEROP",
-        "WSL_DISTRO_NAME",
-        "WSLENV",
-    ]
-    .into_iter()
-    .filter_map(|key| std::env::var_os(key).map(|value| (std::ffi::OsString::from(key), value)))
-    .collect();
-    let (command, arguments, working_directory) = resolve_browser_opener()?;
     Ok(rsi_serve::WebLaunchEnvironment {
         frontend: None,
         assets,
         ssh,
-        opener: Some(std::sync::Arc::new(rsi_serve::SystemBrowserOpener {
-            command,
-            arguments,
-            working_directory,
-            environment,
-        })),
+        opener: Some(std::sync::Arc::new(SystemBrowserOpener)),
     })
+}
+
+#[derive(Debug)]
+struct SystemBrowserOpener;
+
+#[async_trait::async_trait]
+impl rsi_serve::BrowserOpener for SystemBrowserOpener {
+    async fn open(&self, url: &str) -> Result<(), String> {
+        let mut command = resolve_browser_opener().ok_or("browser opener unavailable")?;
+        let environment = [
+            "PATH",
+            "HOME",
+            "SystemRoot",
+            "WINDIR",
+            "USERPROFILE",
+            "LOCALAPPDATA",
+            "APPDATA",
+            "DISPLAY",
+            "WAYLAND_DISPLAY",
+            "XDG_RUNTIME_DIR",
+            "DBUS_SESSION_BUS_ADDRESS",
+            "XAUTHORITY",
+            "WSL_INTEROP",
+            "WSL_DISTRO_NAME",
+            "WSLENV",
+        ]
+        .into_iter()
+        .filter_map(|key| std::env::var_os(key).map(|value| (key, value)));
+        command
+            .arg(url)
+            .env_clear()
+            .envs(environment)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        let mut child = command
+            .spawn()
+            .map_err(|_| "browser opener unavailable".to_owned())?;
+        match tokio::time::timeout(std::time::Duration::from_secs(5), child.wait()).await {
+            Ok(Ok(status)) if status.success() => Ok(()),
+            _ => {
+                let _ = child.kill().await;
+                Err("browser opener failed or timed out".into())
+            }
+        }
+    }
 }
 
 fn is_executable_file(path: &std::path::Path) -> bool {
@@ -430,21 +451,14 @@ fn is_wsl() -> bool {
             .is_ok_and(|version| version.to_ascii_lowercase().contains("microsoft"))
 }
 
-fn resolve_browser_opener() -> rsi::Result<(
-    std::ffi::OsString,
-    Vec<std::ffi::OsString>,
-    Option<std::path::PathBuf>,
-)> {
+fn resolve_browser_opener() -> Option<tokio::process::Command> {
+    use tokio::process::Command;
+    let handler = "url.dll,FileProtocolHandler";
     if cfg!(windows) {
-        let system = std::env::var_os("SystemRoot")
-            .ok_or_else(|| RsiError::Boot("SystemRoot is missing".into()))?;
-        return Ok((
-            std::path::PathBuf::from(system)
-                .join("System32/rundll32.exe")
-                .into_os_string(),
-            vec!["url.dll,FileProtocolHandler".into()],
-            None,
-        ));
+        let system = std::path::PathBuf::from(std::env::var_os("SystemRoot")?);
+        let mut command = Command::new(system.join("System32/rundll32.exe"));
+        command.arg(handler);
+        return Some(command);
     }
     if is_wsl() {
         let rundll32 = find_in_path("rundll32.exe").or_else(|| {
@@ -452,26 +466,75 @@ fn resolve_browser_opener() -> rsi::Result<(
             is_executable_file(&fallback).then_some(fallback)
         });
         if let Some(rundll32) = rundll32 {
-            // Run Windows interop executables from their Windows directory so WSL
-            // does not inherit an inaccessible Linux/UNC working directory.
-            let cwd = rundll32.parent().map(std::path::Path::to_path_buf);
-            return Ok((
-                rundll32.into_os_string(),
-                vec!["url.dll,FileProtocolHandler".into()],
-                cwd,
-            ));
+            let mut command = Command::new(&rundll32);
+            // Windows interop programs cannot inherit a Linux/UNC working directory.
+            if let Some(dir) = rundll32.parent() {
+                command.current_dir(dir);
+            }
+            command.arg(handler);
+            return Some(command);
         }
         if let Some(wslview) = find_in_path("wslview") {
-            return Ok((wslview.into_os_string(), Vec::new(), None));
+            return Some(Command::new(wslview));
         }
     }
-    Ok(("xdg-open".into(), Vec::new(), None))
+    Some(Command::new("xdg-open"))
 }
 
 #[cfg(test)]
 mod opener_tests {
     use super::find_in_path_env;
     use std::ffi::OsString;
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn browser_handoff_resolves_on_demand_and_scrubs_environment() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        // Keep PATH and WSL detection private to this test process.
+        if std::env::var_os("RSI_OPENER_TEST_CHILD").is_none() {
+            let root = tempfile::tempdir().unwrap();
+            let early = root.path().join("first");
+            let late = root.path().join("fallback");
+            std::fs::create_dir(&early).unwrap();
+            std::fs::create_dir(&late).unwrap();
+            let fallback = late.join("rundll32.exe");
+            std::fs::write(&fallback, "#!/bin/sh\nexit 1\n").unwrap();
+            std::fs::set_permissions(fallback, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("browser_handoff_resolves_on_demand_and_scrubs_environment")
+                .env_clear()
+                .env("PATH", std::env::join_paths([&early, &late]).unwrap())
+                .env("WSL_DISTRO_NAME", "fixture")
+                .env("RSI_OPENER_TEST_CHILD", "1")
+                .current_dir(root.path())
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let launch = super::web_environment().unwrap();
+        let opener = std::path::Path::new("first/rundll32.exe");
+        std::fs::write(
+            opener,
+            r#"#!/bin/sh
+test "${RSI_OPENER_TEST_CHILD-unset}" = unset &&
+test "$WSL_DISTRO_NAME" = fixture &&
+test "${PWD##*/}" = first &&
+test "$#" -eq 2 &&
+test "$1" = url.dll,FileProtocolHandler &&
+test "$2" = 'http://127.0.0.1/#rsi-launch=fixture&test'
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(opener, std::fs::Permissions::from_mode(0o700)).unwrap();
+        launch
+            .opener
+            .unwrap()
+            .open("http://127.0.0.1/#rsi-launch=fixture&test")
+            .await
+            .unwrap();
+    }
 
     #[cfg(unix)]
     #[test]

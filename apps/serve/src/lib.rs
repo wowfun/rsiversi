@@ -7,9 +7,7 @@ mod arguments;
 mod desktop_port;
 mod local_web;
 pub use local_web::HELP as WEB_HELP;
-pub use local_web::{
-    BrowserOpener, LocalWebAssetsFactory, SystemBrowserOpener, WebLaunch, WebLaunchEnvironment,
-};
+pub use local_web::{BrowserOpener, LocalWebAssetsFactory, WebLaunch, WebLaunchEnvironment};
 mod frontend;
 mod remote;
 pub use frontend::{FrontendRecipe, FrontendRuntime, FrontendSession, register_frontend_contracts};
@@ -96,8 +94,7 @@ impl BootDiagnostic {
     fn record(&self, error: impl std::fmt::Display) -> String {
         let mut message = error.to_string();
         message.truncate(message.floor_char_boundary(4096));
-        *(self.0.lock())
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+        *(self.0.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) =
             Some(RsiError::Boot(message.clone()));
         message
     }
@@ -317,16 +314,12 @@ impl PluginFactory for ServeFactory {
             let watch_wb = workbench_handler.clone();
             if let Some(handle) =
                 workbench::on_plugin_web_modules_changed(&context, move |trusted_inline_styles| {
-                    let _ = watch_assets.reconfigure_inline_styles(trusted_inline_styles);
-                    let ctx = watch_ctx.clone();
-                    let control = Arc::clone(&watch_assets);
-                    let wb = watch_wb.clone();
-                    let _ = watch_ctx.runtime().execution().spawn(async move {
-                        workbench::sync_host_inline_styles(&ctx, &control);
-                        if let Some(wb) = wb {
-                            let _ = wb.refresh(None).await;
-                        }
-                    });
+                    workbench::apply_plugin_web_modules(
+                        &watch_ctx,
+                        Arc::clone(&watch_assets),
+                        watch_wb.clone(),
+                        trusted_inline_styles,
+                    );
                 })
             {
                 plan.defer(

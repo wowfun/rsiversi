@@ -1,7 +1,7 @@
 //! Local Web invocation, asset selection and browser handoff.
 use async_trait::async_trait;
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
-use std::{collections::BTreeMap, ffi::OsString, path::PathBuf, sync::Arc, time::Duration};
+use std::{ffi::OsString, path::PathBuf, sync::Arc};
 
 /// Default loopback port for `rsi web`; auto-increments on `AddrInUse`.
 pub const DEFAULT_PORT: u16 = 58100;
@@ -22,47 +22,6 @@ Equivalent: rsi run web -- [OPTIONS]\n";
 pub trait BrowserOpener: std::fmt::Debug + Send + Sync {
     /// Opens a launch URL; errors must never echo the URL or child output.
     async fn open(&self, url: &str) -> Result<(), String>;
-}
-
-/// OS opener with a launcher-supplied, scrubbed environment.
-#[derive(Debug)]
-pub struct SystemBrowserOpener {
-    /// Explicit executable, e.g. rundll32.exe on Windows/WSL or xdg-open on Linux.
-    pub command: OsString,
-    /// Fixed OS launcher arguments preceding the separately passed URL.
-    pub arguments: Vec<OsString>,
-    /// Optional working directory (used on WSL so Windows executables run from a Windows drive).
-    pub working_directory: Option<PathBuf>,
-    /// Only desktop/session discovery variables, never provider credentials.
-    pub environment: BTreeMap<OsString, OsString>,
-}
-#[async_trait]
-impl BrowserOpener for SystemBrowserOpener {
-    async fn open(&self, url: &str) -> Result<(), String> {
-        let mut command = tokio::process::Command::new(&self.command);
-        command
-            .args(&self.arguments)
-            .arg(url)
-            .env_clear()
-            .envs(&self.environment)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true);
-        if let Some(dir) = &self.working_directory {
-            command.current_dir(dir);
-        }
-        let mut child = command
-            .spawn()
-            .map_err(|_| "browser opener unavailable".to_owned())?;
-        match tokio::time::timeout(Duration::from_secs(5), child.wait()).await {
-            Ok(Ok(status)) if status.success() => Ok(()),
-            _ => {
-                let _ = child.kill().await;
-                Err("browser opener failed or timed out".into())
-            }
-        }
-    }
 }
 
 /// Explicit application inputs and optional live handoff; no Service identity.
@@ -329,7 +288,7 @@ mod tests {
             let runner = runner.clone();
             tokio::spawn(async move { runner.serve().await })
         };
-        tokio::time::timeout(Duration::from_secs(5), opener.0.notified())
+        tokio::time::timeout(std::time::Duration::from_secs(5), opener.0.notified())
             .await
             .unwrap();
         assert!(!serving.is_finished());

@@ -556,7 +556,7 @@ where
         .stdout(Stdio::from(log))
         .stderr(Stdio::from(stderr))
         .spawn()
-        .map_err(host_spawn_error)?;
+        .map_err(|error| host_spawn_error(&error))?;
     let mut child = DaemonChildGuard::new(child);
     drop(command); // Release the child endpoint so an early exit also wakes us.
     #[cfg(target_os = "linux")]
@@ -592,7 +592,7 @@ where
     }
 }
 
-fn host_spawn_error(error: std::io::Error) -> RsiError {
+fn host_spawn_error(error: &std::io::Error) -> RsiError {
     let hint = if cfg!(windows) && error.kind() == std::io::ErrorKind::PermissionDenied {
         ". If a Windows Job prevents breakaway, run rsi from an unrestricted terminal."
     } else {
@@ -797,7 +797,7 @@ mod launcher_tests {
             (ErrorKind::NotFound, false),
             (ErrorKind::PermissionDenied, cfg!(windows)),
         ] {
-            let error = host_spawn_error(Error::new(kind, "test failure")).to_string();
+            let error = host_spawn_error(&Error::new(kind, "test failure")).to_string();
             assert!(error.contains("test failure"));
             assert_eq!(error.contains("Windows Job"), hint);
         }

@@ -438,43 +438,27 @@ impl Manager {
             .as_ref()
             .map_or(Reply::Stopped {}, |active| active.ready(None)))
     }
+    fn active_assets(&self) -> Vec<Arc<ListenerAssets>> {
+        self.assets
+            .lock()
+            .expect("listener assets")
+            .iter()
+            .filter_map(std::sync::Weak::upgrade)
+            .collect()
+    }
     fn sync_plugin_web_modules(&self, trusted_inline_styles: bool) {
-        let listeners = {
-            let mut assets = self.assets.lock().expect("listener assets");
-            assets.retain(|value| value.strong_count() != 0);
-            assets
-                .iter()
-                .filter_map(std::sync::Weak::upgrade)
-                .collect::<Vec<_>>()
-        };
-        for active in listeners {
-            let _ = active
-                .control
-                .reconfigure_inline_styles(trusted_inline_styles);
-            let ctx = self.context.clone();
-            let control = Arc::clone(&active.control);
-            let workbench = active.workbench.clone();
-            let _ = self.context.runtime().execution().spawn(async move {
-                // Reconcile against the committed local contract once `activate()` finishes
-                // promoting its supplies from `Loading` to `Active`.
-                crate::workbench::sync_host_inline_styles(&ctx, &control);
-                if let Some(workbench) = workbench {
-                    let _ = workbench.refresh(None).await;
-                }
-            });
+        for active in self.active_assets() {
+            crate::workbench::apply_plugin_web_modules(
+                &self.context,
+                Arc::clone(&active.control),
+                active.workbench.clone(),
+                trusted_inline_styles,
+            );
         }
     }
     async fn refresh(&self, package: &str) -> rsi_meta::Result<Reply> {
-        let listeners = {
-            let mut assets = self.assets.lock().expect("listener assets");
-            assets.retain(|value| value.strong_count() != 0);
-            assets
-                .iter()
-                .filter_map(std::sync::Weak::upgrade)
-                .collect::<Vec<_>>()
-        };
         let mut restart_required = false;
-        for active in listeners {
+        for active in self.active_assets() {
             crate::workbench::sync_host_inline_styles(&self.context, &active.control);
             if let Assets::Package {
                 package: name,
@@ -795,63 +779,55 @@ impl Manager {
             None
         };
         let mut attachment = None;
-        let result = if request.epoch != self.epoch
-            || request.protocol != rsi_web_control::protocol_descriptor()
-        {
-            Err(failure("Web control Host generation or interface differs"))
-        } else {
+        let result = async {
+            if request.epoch != self.epoch
+                || request.protocol != rsi_web_control::protocol_descriptor()
+            {
+                return Err(failure("Web control Host generation or interface differs"));
+            }
             match request.command {
                 Command::Launch { port, assets } => self.launch(port, assets).await,
                 Command::Stop {} => self.stop().await.map(|()| Reply::Stopped {}),
                 Command::Status {} => self.status().await,
                 Command::Refresh { package } => self.refresh(&package).await,
                 Command::Serve { config, assets } => {
-                    match self.start(assets, None, Some(config), None).await {
-                        Ok(listener) => {
-                            let reply = listener.ready(None);
-                            attachment = Some(listener);
-                            Ok(reply)
-                        }
-                        Err(error) => Err(error),
-                    }
+                    let listener = self.start(assets, None, Some(config), None).await?;
+                    let reply = listener.ready(None);
+                    attachment = Some(listener);
+                    Ok(reply)
                 }
                 Command::Desktop {
                     assets,
                     desktop_bridge,
-                } => match self.attach_desktop(assets, desktop_bridge).await {
-                    Ok((listener, reply)) => {
-                        attachment = listener;
-                        Ok(reply)
-                    }
-                    Err(error) => Err(error),
-                },
+                } => {
+                    let (listener, reply) = self.attach_desktop(assets, desktop_bridge).await?;
+                    attachment = listener;
+                    Ok(reply)
+                }
                 Command::Watch {
                     assets,
                     frontend_origin,
-                } => match rsi_api_http::LoopbackBrowserOrigin::new(frontend_origin) {
-                    Err(error) => Err(failure(error)),
-                    Ok(origin) => match self
+                } => {
+                    let origin = rsi_api_http::LoopbackBrowserOrigin::new(frontend_origin)
+                        .map_err(failure)?;
+                    let listener = self
                         .start(
                             Some(assets),
                             Some(0),
                             None,
                             Some(rsi_api_http::LoopbackFrontend::Proxy(origin)),
                         )
+                        .await?;
+                    let reply = self
+                        .ticket(&listener)
                         .await
-                    {
-                        Ok(listener) => {
-                            let reply = self
-                                .ticket(&listener)
-                                .await
-                                .map(|ticket| listener.ready(Some(ticket)));
-                            attachment = Some(listener);
-                            reply
-                        }
-                        Err(error) => Err(error),
-                    },
-                },
+                        .map(|ticket| listener.ready(Some(ticket)));
+                    attachment = Some(listener);
+                    reply
+                }
             }
-        };
+        }
+        .await;
         let reply = result.unwrap_or_else(|error| Reply::Error {
             message: error.to_string().chars().take(2048).collect(),
         });

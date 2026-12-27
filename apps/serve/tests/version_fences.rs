@@ -650,13 +650,13 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     send({ kind: 'reply', id, result: { status: 'ok', value: { protocol: 3 } } });
     return;
   }
-  if (method === 'extension.ping' || method === 'plugin_host.release_view') {
+  if (method === 'plugin_host.release_view') {
     send({ kind: 'reply', id, result: { status: 'ok', value: { ok: true } } });
     return;
   }
-  if (method === 'extension.close') {
+  if (method === 'extension.ping' || method === 'extension.close') {
     send({ kind: 'reply', id, result: { status: 'ok', value: null } });
-    process.exit(0);
+    if (method === 'extension.close') process.exit(0);
     return;
   }
   if (method === 'plugin_host.activate') {
@@ -1086,11 +1086,7 @@ async fn real_plugin_host_activation_api_only_http_forwarding_and_live_refresh()
         )))
         .unwrap();
     let running = host.start(Profile::new(initial_entries)).await.unwrap();
-    assert!(
-        running.profile_status().diagnostic().is_none(),
-        "unexpected profile diagnostic: {:?}",
-        running.profile_status()
-    );
+    // A status query forces a refresh. Read the first response before requesting one.
     let owner = sh_paths.read_metadata().unwrap().unwrap();
 
     // 1. API-only Serve (`Command::Serve` with `assets: None`) forwards `/plugins-http/default/hook/ping` to real Node process!
@@ -1136,6 +1132,11 @@ async fn real_plugin_host_activation_api_only_http_forwarding_and_live_refresh()
             && http_str.contains(r#""path":"/ping""#)
             && !http_str.contains("must-be-stripped"),
         "API-only Serve must forward PublicWebhook /plugins-http AND strip Cookie in Rust, got: {http_str}"
+    );
+    let status = running.profile_status();
+    assert!(
+        status.diagnostic().is_none(),
+        "unexpected profile diagnostic: {status:?}"
     );
 
     // Non-PublicWebhook `/plugins-http` route without credentials still fails closed with 401!

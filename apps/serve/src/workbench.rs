@@ -114,14 +114,8 @@ pub(crate) fn sync_host_inline_styles(context: &Context, assets: &rsi_web_assets
     let _ = assets.reconfigure_inline_styles(trusted_inline_styles);
 }
 
-fn plugin_host_is_loading(context: &Context) -> bool {
-    if context.lookup_local::<PluginWebModulesContract>().is_some() {
-        return false;
-    }
-    let Some(control) = context.lookup_local::<rsi_host::ProfileControlContract>() else {
-        return false;
-    };
-    control.status().observed().iter().any(|node| {
+fn plugin_host_settled(status: &rsi_host::ProfileStatus) -> bool {
+    !status.observed().iter().any(|node| {
         let matches_host = matches!(
             node.factory(),
             rsi_meta::FactoryIdentity::Linked { plugin, .. }
@@ -142,39 +136,18 @@ fn plugin_host_is_loading(context: &Context) -> bool {
 /// cold-booted Web listener. Returns immediately when `rsi.plugin.host` is already active,
 /// disabled, absent, or failed.
 pub(crate) async fn wait_for_plugin_host_if_loading(context: &Context) {
-    if !plugin_host_is_loading(context) {
+    if context.lookup_local::<PluginWebModulesContract>().is_some() {
         return;
     }
-    #[derive(Debug)]
-    struct Wake(Arc<tokio::sync::Notify>);
-    impl rsi_meta::ContainedEmitEventHandler<rsi_plugin_host::PluginWebModulesChanged> for Wake {
-        fn handle(&self, _value: &bool) {
-            self.0.notify_waiters();
-        }
-    }
-    let notify = Arc::new(tokio::sync::Notify::new());
-    let _subscription = context
-        .on_contained_emit::<rsi_plugin_host::PluginWebModulesChanged, _>(
-            Arc::new(Wake(Arc::clone(&notify))),
-            rsi_meta::LocalEventOptions::default(),
-        )
-        .ok();
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
-    while plugin_host_is_loading(context) {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if remaining.is_zero() {
-            break;
-        }
-        let notified = notify.notified();
-        if !plugin_host_is_loading(context) {
-            break;
-        }
-        let _ = tokio::time::timeout(
-            remaining.min(std::time::Duration::from_millis(50)),
-            notified,
-        )
-        .await;
-    }
+    let Some(control) = context.lookup_local::<rsi_host::ProfileControlContract>() else {
+        return;
+    };
+    let mut status = control.subscribe();
+    let _ = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        status.wait_for(plugin_host_settled),
+    )
+    .await;
 }
 
 /// Subscribes to `PluginWebModulesChanged` if registered on `context`, invoking `callback`
@@ -207,6 +180,24 @@ where
             rsi_meta::LocalEventOptions::default(),
         )
         .ok()
+}
+
+pub(crate) fn apply_plugin_web_modules(
+    context: &Context,
+    assets: Arc<rsi_web_assets::WebAssetControl>,
+    workbench: Option<Arc<WorkbenchDocumentHandler>>,
+    trusted_inline_styles: bool,
+) {
+    let _ = assets.reconfigure_inline_styles(trusted_inline_styles);
+    let execution = context.runtime().execution();
+    let context = context.clone();
+    execution.spawn_detached(async move {
+        // The event can arrive before activation promotes the new supplies.
+        sync_host_inline_styles(&context, &assets);
+        if let Some(handler) = workbench {
+            let _ = handler.refresh(None).await;
+        }
+    });
 }
 
 fn is_plugin_http_path(path: &str) -> bool {
@@ -373,11 +364,13 @@ impl WorkbenchDocumentHandler {
         let candidate_input = match updated_lease {
             Some(lease) => {
                 let next = RetainedWorkbenchInput::Package(lease);
-                *(self.input.lock())
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = next.clone();
+                *(self.input.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) =
+                    next.clone();
                 next
             }
-            None => self.input.lock()
+            None => self
+                .input
+                .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone(),
         };

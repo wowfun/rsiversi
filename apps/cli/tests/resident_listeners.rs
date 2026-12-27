@@ -52,39 +52,12 @@ async fn watch_clients_share_existing_host_and_last_exit_stops_observation() {
         serde_json::from_slice(&std::fs::read(&owner_path).unwrap()).unwrap()
     };
     let initial = owner();
-    let output = fixture
-        .command()
-        .args(["web", "--no-open", "--port", "0"])
-        .env("DEEPSEEK_API_KEY", "fixture-secret-never-print")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    let origin = stdout
-        .trim()
-        .strip_prefix("rsi web: ")
-        .and_then(|link| link.split_once("#rsi-launch="))
-        .map(|(origin, _)| origin)
-        .expect("rsi web must print a local launch link");
-    assert!(origin.starts_with("http://127.0.0.1:"));
-    let response = reqwest::Client::new()
-        .get(format!("{origin}/index.html"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.text().await.unwrap(), "index.html");
+    assert_local_browser_access(&fixture).await;
     assert_eq!(
         owner()["pid"],
         initial["pid"],
         "rsi web must attach to the existing resident Host"
     );
-    let diagnostic = String::from_utf8(output.stderr).unwrap();
-    assert!(!diagnostic.contains("fixture-secret-never-print"));
-    assert!(!diagnostic.contains("DEEPSEEK_API_KEY"));
     let profile = fixture
         .temporary
         .path()
@@ -146,6 +119,37 @@ async fn watch_clients_share_existing_host_and_last_exit_stops_observation() {
         !status.success(),
         "Host loss terminates the observation attachment"
     );
+}
+
+async fn assert_local_browser_access(fixture: &CliFixture) {
+    let output = fixture
+        .command()
+        .args(["web", "--no-open", "--port", "0"])
+        .env("DEEPSEEK_API_KEY", "fixture-secret-never-print")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let origin = stdout
+        .trim()
+        .strip_prefix("rsi web: ")
+        .and_then(|link| link.split_once("#rsi-launch="))
+        .map(|(origin, _)| origin)
+        .expect("rsi web must print a local launch link");
+    assert!(origin.starts_with("http://127.0.0.1:"));
+    let response = reqwest::Client::new()
+        .get(format!("{origin}/index.html"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.text().await.unwrap(), "index.html");
+    let diagnostic = String::from_utf8(output.stderr).unwrap();
+    assert!(!diagnostic.contains("fixture-secret-never-print"));
+    assert!(!diagnostic.contains("DEEPSEEK_API_KEY"));
 }
 
 async fn watch_web(fixture: &CliFixture) -> tokio::process::Child {
