@@ -373,7 +373,10 @@ horizontal movement. Apply these effects to the New Session slot's rendered
 content as well. Expanding restores the wide controls immediately and fades
 them in. Rapid reversals retain the final choice, toggle focus, and expanded
 state for assistive technology.
-Viewport changes and `prefers-reduced-motion: reduce` settle immediately. A 24px bottom scroll-fade gradient masks overflowing rows
+The width transition ends the animation. A 600ms fallback covers interrupted
+or absent transitions. Direct resizing, viewport changes and
+`prefers-reduced-motion: reduce` settle immediately. A 24px bottom scroll-fade
+gradient masks overflowing rows
 above the footer, and `.quiet-scrollbars` tracks pointer box geometry so hover
 scrollbars remain visible during layout shifts.
 On Linux and Windows Desktop the window menu owns the toggle, so a collapsed

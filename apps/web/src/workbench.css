@@ -471,6 +471,7 @@ pre,
 
 .rsi-pane-left {
   width: var(--rsi-sidebar-width, 280px);
+  transition-property: none;
   min-width: 0;
   flex-shrink: 0;
   display: flex;

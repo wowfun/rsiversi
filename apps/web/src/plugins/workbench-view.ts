@@ -338,6 +338,7 @@ export function mountWorkbenchApp(
     className:"rsi-sidebar-divider", edge:"right", minimum:SIDEBAR_MIN,
     commit:saveSidebarWidth,
     resize(width) {
+      if (leftAside.dataset.animating === "expand") finishNavigation();
       sidebarWidth = width;
       leftAside.style.setProperty("--rsi-sidebar-width", width + "px");
       sidebarSize.divider.style.left = width - 4 + "px";
@@ -2272,8 +2273,11 @@ export function mountWorkbenchApp(
   function showRail() {
     leftAside.dataset.animating = "rail";
     renderLeftSidebar();
-    railSlideTimer = setTimeout(finishNavigation, 150);
+    railSlideTimer = setTimeout(finishNavigation, 450);
   }
+  leftAside.addEventListener("transitionend", event => {
+    if (event.target === leftAside && event.propertyName === "width") finishNavigation();
+  });
   function toggleNavigation() {
     const layout = dock.store.getSnapshot();
     clearTimeout(railSlideTimer);
@@ -2281,7 +2285,7 @@ export function mountWorkbenchApp(
       leftAside.dataset.animating = layout.leftOpen ? "fade" : "expand";
       railSlideTimer = layout.leftOpen && !desktopMenu
         ? setTimeout(showRail, 150)
-        : setTimeout(finishNavigation, 300);
+        : setTimeout(finishNavigation, 600);
     } else delete leftAside.dataset.animating;
     dock.toggleLeft();
     focusNavigation();
