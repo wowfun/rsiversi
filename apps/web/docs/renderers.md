@@ -1226,6 +1226,9 @@ that ID. The first matching launcher in registration order wins. A selected
 panel mounts with a localized title, a return control and a generation-bound
 `close()` callback. Withdrawing either contribution while open releases
 its body and restores the conversation. Icons alone never create empty pages.
+The built-in `rsi.action-cards` owner publishes a launcher only for a
+[personal page](presentation.md) approved in the selected Session. Its
+unpinned IDs never enter the saved preferences for stable plugin panels.
 
 The root list slot `sidebar.panellist.actions` adds ordered actions to the
 sidebar More menu after its built-in actions. It is mounted only while the

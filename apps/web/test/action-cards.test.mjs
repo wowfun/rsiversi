@@ -15,6 +15,13 @@ const entry = (text, extra = {}) => ({id:"assistant-1",turnId:"t",factSeq:4,role
 const card = text => proposedAction(entry(text));
 const policy = {viewMode:"standard",collapseTiming:"completion",foldedReplies:"all"};
 
+test("a final proposal leaves single-line prose without a dangling line break", () => {
+  for (const fence of [offer, "~~~action-card\n" + json]) {
+    const text = "My suggestion\r\n" + fence;
+    assert.equal(card(text).visibleText,"My suggestion");
+  }
+});
+
 test("changing Chat preferences invalidates reused turns without rewriting answers", () => {
   const rows = [entry("tool", {id:"tool", role:"tool"}), entry(offer)];
   const [normal] = assembleConversationTurns(rows);

@@ -1,65 +1,120 @@
 import type { CopyText } from "../features/conversation/copy-button.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
-import { ActionDecisions, CardIssue, PAGE_SLOTS, type PageSlot, type PluginReceipt } from "../models/action-decisions.ts";
+import type { SlotRegistry } from "../kernel/slots.ts";
+import { ACTION_CARDS, ActionDecisions, CardIssue, PAGE_SLOTS, type PageSlot, type PluginReceipt } from "../models/action-decisions.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
 import { packageOffer, selectedDigest } from "../models/package-market.ts";
+import { icon } from "../primitives/icon.ts";
 import { reviewPackage } from "./plugin-market.ts";
 import type { ActionCard } from "../features/conversation/action-cards.ts";
 import { renderSafeMarkdown } from "./markdown.ts";
 
+interface PageNavigation {
+  slots: SlotRegistry;
+  openView(id:string): void;
+  openPanel(id:string): void;
+  closePanel(): void;
+}
+
 export function createActionCards(panes: HTMLElement, controller: WorkbenchController,
-    copyCode: CopyText, inspect: () => void, appendDraft: (text:string) => void) {
+    copyCode: CopyText, navigation:PageNavigation, inspect: () => void, appendDraft: (text:string) => void) {
   const doc = panes.ownerDocument;
   const mounted = new Map<HTMLElement, {card:ActionCard; draw:() => void; locale:string}>();
   let selection: ReturnType<typeof select> | undefined;
-  let page: HTMLElement | undefined;
+  const entries = new Map<number, {slot:PageSlot; name?:string; release:() => void}>();
+  let sidebar: HTMLElement | undefined;
 
   function closePage() {
-    page?.remove();
-    page = undefined;
+    sidebar?.remove();
+    sidebar = undefined;
   }
 
-  function openPage(card: ActionCard, slot: PageSlot, row: HTMLElement) {
-    if (card.action.kind !== "page") return;
-    closePage();
+  function mountPage(host:HTMLElement, answer:number, title:string, content:string, slot:PageSlot) {
     const view = doc.createElement("section");
-    page = view;
     view.className = "rsi-card-page";
     view.dataset.placement = slot;
-    view.dataset.answer = String(card.answer);
-    view.setAttribute("aria-labelledby", "rsi-card-page-title");
-    const header = doc.createElement("header");
-    const title = doc.createElement("h2");
-    title.id = "rsi-card-page-title";
-    title.textContent = card.title;
-    const close = doc.createElement("button");
-    close.type = "button";
-    close.className = "rsi-btn";
-    close.dataset.action = "close-page";
-    close.textContent = t("settings.close");
-    close.onclick = () => {
-      closePage();
-      row.querySelector<HTMLButtonElement>('[data-action="open-page"]')?.focus({preventScroll:true});
-    };
+    view.dataset.answer = String(answer);
+    view.setAttribute("aria-label", title);
+    function close() {
+      if (slot === "sidebar-left") navigation.closePanel();
+      else if (slot === "page") navigation.openView("chat");
+      else closePage();
+      panes.querySelector<HTMLButtonElement>('[data-action-card="' + answer + '"] [data-action="open-page"]')
+        ?.focus({preventScroll:true});
+    }
     view.onkeydown = event => {
-      if (event.key === "Escape") {
-        event.stopPropagation();
-        close.click();
-      }
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      event.stopPropagation();
+      close();
     };
-    header.append(title, close);
+    let focus:HTMLElement = view;
+    if (slot === "sidebar-left") view.tabIndex = -1;
+    else {
+      const header = doc.createElement("header");
+      const heading = doc.createElement("h2");
+      heading.textContent = title;
+      const back = doc.createElement("button");
+      back.type = "button";
+      back.className = "rsi-btn";
+      back.dataset.action = "close-page";
+      back.textContent = t("settings.close");
+      back.onclick = close;
+      focus = back;
+      header.append(heading, back);
+      view.append(header);
+    }
     const body = doc.createElement("article");
     body.className = "rsi-entry-body";
-    renderSafeMarkdown(body, card.action.content, copyCode);
-    view.append(header, body);
-    panes.insertBefore(view, slot === "sidebar-right" ? null : panes.querySelector(".rsi-pane-main"));
-    close.focus();
+    renderSafeMarkdown(body, content, copyCode);
+    view.append(body);
+    host.append(view);
+    focus.focus();
+    if (slot === "sidebar-right") sidebar = view;
+    return () => view.remove();
+  }
+
+  function publishPage({answer, title, action}: ActionCard, slot:PageSlot, open = false) {
+    if (action.kind !== "page") return;
+    const {content, name} = action;
+    if (open) closePage();
+    if (slot === "sidebar-right") {
+      if (open) mountPage(panes, answer, title, content, slot);
+      return;
+    }
+    const id = ACTION_CARDS + "." + answer;
+    if (!entries.has(answer)) {
+      const entry = {id, title, pluginId:ACTION_CARDS, order:answer};
+      const render = (host:HTMLElement) => mountPage(host, answer, title, content, slot);
+      const {slots} = navigation;
+      if (slot === "page") {
+        const release = slots.register({...entry, slot:"conversation.view", render});
+        entries.set(answer, {slot, name, release});
+      } else {
+        const body = slots.register({...entry, id:id + ".body", slot:"main.panel", key:id, render});
+        const launcher = slots.register({...entry, slot:"sidebar.panellist", icon:"file",
+          render(host) { host.append(icon(doc,"file")); },
+        });
+        entries.set(answer, {slot, name, release() { launcher(); body(); }});
+      }
+    }
+    if (open) {
+      if (slot === "page") navigation.openView(id);
+      else navigation.openPanel(id);
+    }
   }
 
   function refresh(answer?: number) {
-    if (page) {
-      const phase = selection?.ledger.get(Number(page.dataset.answer))?.phase;
-      if (phase !== "created" && phase !== "installed") closePage();
+    if (sidebar) {
+      const state = selection?.ledger.get(Number(sidebar.dataset.answer));
+      if ((state?.phase !== "created" && state?.phase !== "installed") || state.slot !== "sidebar-right") closePage();
+    }
+    for (const [key, entry] of entries) {
+      if (answer !== undefined && answer !== key) continue;
+      const state = selection?.ledger.get(key);
+      if ((state?.phase === "created" && !entry.name || state?.phase === "installed" && state.name === entry.name)
+          && entry.slot === state.slot) continue;
+      entries.delete(key);
+      entry.release();
     }
     for (const row of mounted.values()) {
       if (answer === undefined || answer === row.card.answer) row.draw();
@@ -90,6 +145,8 @@ export function createActionCards(panes: HTMLElement, controller: WorkbenchContr
     selection = undefined;
     closePage();
     mounted.clear();
+    for (const entry of entries.values()) entry.release();
+    entries.clear();
   }
 
   function render(card: ActionCard, existing?: HTMLElement) {
@@ -128,7 +185,7 @@ export function createActionCards(panes: HTMLElement, controller: WorkbenchContr
       if (signal.aborted) return;
       row.removeAttribute("aria-busy");
       refresh(issue === "card.conflict" ? undefined : answer);
-      if (focused && !page && doc.activeElement === doc.body) {
+      if (focused && !sidebar && doc.activeElement === doc.body) {
         const control = row.querySelector("button");
         control?.focus({preventScroll:true});
         control?.scrollIntoView({block:"nearest"});
@@ -143,7 +200,7 @@ export function createActionCards(panes: HTMLElement, controller: WorkbenchContr
       const result = await reviewPackage(panes,controller.mux,signal,offer.item,offer.listing);
       if (!result || !("operation_id" in result)) return;
       await ledger.applyPlugin(answer,expected,result,signal,slot);
-      if (slot && !signal.aborted && row.isConnected) openPage(card,slot,row);
+      if (slot && !signal.aborted && row.isConnected) publishPage(card,slot,true);
     }
 
     async function remove(receipt:PluginReceipt) {
@@ -194,9 +251,10 @@ export function createActionCards(panes: HTMLElement, controller: WorkbenchContr
       } else if (state?.phase === "dismissed") {
         status.textContent = t("card.dismissed");
         button("restore-card", "card.restore", () => void run(() => ledger.save(answer,ledger.revision)));
-      } else if (state?.phase === "created" && action.kind === "page") {
+      } else if (state?.phase === "created" && action.kind === "page" && !action.name) {
+        publishPage(card,state.slot);
         status.textContent = t("card.created", {placement:t("card." + state.slot)});
-        button("open-page", "card.open", () => openPage(card,state.slot,row), true);
+        button("open-page", "card.open", () => publishPage(card,state.slot,true), true);
         button("undo-card", "card.undo", () => void run(() => ledger.save(answer,ledger.revision)));
       } else if (state?.phase === "changing") {
         status.textContent = t("card.uncertain");
@@ -205,7 +263,10 @@ export function createActionCards(panes: HTMLElement, controller: WorkbenchContr
       } else if (state?.phase === "installed" && action.kind !== "unavailable" && action.name === state.name) {
         const slot = state.slot;
         status.textContent = t("market.installed",{name:state.name});
-        if (slot) button("open-page","card.open",()=>openPage(card,slot,row),true);
+        if (slot && action.kind === "page") {
+          publishPage(card,slot);
+          button("open-page","card.open",()=>publishPage(card,slot,true),true);
+        }
         button("undo-card","card.undo",()=>void run(()=>remove(state)));
         button("inspect-plugins","card.inspect",inspect);
       } else {
@@ -246,7 +307,7 @@ export function createActionCards(panes: HTMLElement, controller: WorkbenchContr
             button("create-page",action.name ? "card.review" : "card.create", () => void run(async () => {
               if (action.name) return install(action.name,slot);
               await ledger.save(answer,ledger.revision,{phase:"created",slot});
-              if (!signal.aborted && row.isConnected) openPage(card,slot,row);
+              if (!signal.aborted && row.isConnected) publishPage(card,slot,true);
             }),true);
           }
         } else if (action.kind === "plugin") {

@@ -254,7 +254,7 @@ export function createConversationViews({controller, slots, actions, mainArea, t
   const releaseMenu = actions && slots.subscribe(actions.name, refresh);
   refresh();
   return {
-    element:row, refresh,
+    element:row, refresh, open,
     get panel() { return active?.panel; },
     syncVisibility() {
       if ((mainArea.hidden || covered()) && menu?.panel.matches(":popover-open")) menu.panel.hidePopover();

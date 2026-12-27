@@ -13480,16 +13480,14 @@ button.rsi-history-notice { cursor: pointer; }
 .rsi-card-controls textarea { flex-basis: 100%; min-height: 4.5em; resize: vertical; }
 .rsi-card-controls .rsi-select { inline-size: auto; max-inline-size: 100%; }
 .rsi-card-controls :is(button,select), .rsi-card-page button { min-block-size: 36px; scroll-margin-block: 12px; }
-.rsi-card-page {
+.rsi-card-page { min-inline-size: 0; overflow-wrap: anywhere; }
+.rsi-workbench-panes > .rsi-card-page {
   flex: 0 0 min(32vw, 360px);
-  min-inline-size: 0;
   border-inline: 1px solid var(--rsi-border);
   background: var(--rsi-surface);
   overflow-y: auto;
-  overflow-wrap: anywhere;
   overscroll-behavior: contain;
 }
-.rsi-card-page[data-placement="page"] { flex: 1 1 auto; }
 .rsi-card-page > header {
   position: sticky;
   top: 0;
@@ -13502,15 +13500,13 @@ button.rsi-history-notice { cursor: pointer; }
   background: var(--rsi-surface);
 }
 .rsi-card-page > article { max-width: 760px; padding: 16px; margin-inline: auto; }
-.rsi-card-page[data-placement="page"] + .rsi-pane-main,
-.rsi-pane-left:has(~ .rsi-card-page[data-placement="sidebar-left"]),
 :is(.rsi-pane-right, .rsi-inspector-divider):has(~ .rsi-card-page[data-placement="sidebar-right"]) {
   display: none;
 }
 @media (max-width: 800px) {
   .rsi-workbench-panes > :has(~ .rsi-card-page),
   .rsi-workbench-panes > .rsi-card-page ~ * { display: none; }
-  .rsi-card-page { flex: 1; }
+  .rsi-workbench-panes > .rsi-card-page { flex: 1; }
 }
 @media (pointer: coarse) {
   .rsi-card-controls :is(button,select), .rsi-card-page button { min-block-size: 44px; }

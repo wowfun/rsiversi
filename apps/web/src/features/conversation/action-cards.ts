@@ -61,7 +61,10 @@ function parse(text: string, answer: number): ActionCard | undefined {
       if (close && close[1]!.length <= fence.indent && close[2]![0] === fence.marker[0] &&
           close[2]!.length >= fence.marker.length) {
         const card = fence.offer && decode(text.slice(fence.body, at));
-        if (card) return {...card, answer, visibleText:text.slice(0, fence.start) + text.slice(end)};
+        if (card) {
+          const before = text.slice(0,fence.start);
+          return {...card, answer, visibleText:end === text.length ? before.trimEnd() : before + text.slice(end)};
+        }
         fence = undefined;
       }
     }
@@ -69,7 +72,7 @@ function parse(text: string, answer: number): ActionCard | undefined {
   }
   if (fence?.offer) {
     const card = decode(text.slice(fence.body));
-    if (card) return {...card, answer, visibleText:text.slice(0, fence.start)};
+    if (card) return {...card, answer, visibleText:text.slice(0, fence.start).trimEnd()};
   }
 }
 

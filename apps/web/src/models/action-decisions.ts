@@ -2,7 +2,7 @@ import { MuxCallError, randomHex, type MuxClient } from "../kernel/mux-client.ts
 import { SESSION_API } from "./session-store.ts";
 import { checkInstall, installPackage, marketCall, selectedDigest, type Package, type Review } from "./package-market.ts";
 
-const producer = "rsi.action-cards";
+export const ACTION_CARDS = "rsi.action-cards";
 export const PAGE_SLOTS = ["sidebar-left", "page", "sidebar-right"] as const;
 export type PageSlot = typeof PAGE_SLOTS[number];
 
@@ -41,7 +41,7 @@ export class ActionDecisions {
   #include(view: RecordView) {
     if (!Number.isSafeInteger(view.revision) || view.revision < 0) throw new CardIssue("card.readFailed");
     if (view.revision < this.revision) return;
-    const checkpoint = view.state.producers[producer]?.checkpoint;
+    const checkpoint = view.state.producers[ACTION_CARDS]?.checkpoint;
     const decisions = checkpoint?.session === this.session ? checkpoint.decisions : {};
     if (!decisions || typeof decisions !== "object" || Array.isArray(decisions)) throw new CardIssue("card.readFailed");
     this.#decisions = decisions;
@@ -75,7 +75,7 @@ export class ActionDecisions {
     else delete decisions[answer];
     const {target,body} = await this.#mux.call<{target:string;body:{status:"committed" | "conflict"; view:RecordView}}>(
       "/api/v2/" + SESSION_API + "/session/append-plugin-records/1/mutation",
-      {target:this.session, input:{producer, request_id:randomHex(), expected_revision:expected,
+      {target:this.session, input:{producer:ACTION_CARDS, request_id:randomHex(), expected_revision:expected,
         checkpoint:{session:this.session, decisions}}},
     );
     if (target !== this.session) throw new CardIssue("card.readFailed");

@@ -1120,9 +1120,18 @@ write or submit another prompt by proposing a card.
 The user can dismiss any proposal, including an unavailable action.
 `create_personalized_page` offers a right sidebar, Session tab, global page
 or a written placement request. A simple page renders the proposal's Markdown
-without executing code. It replaces only the selected pane on desktop and
-fills the workbench on compact screens. Closing it restores that pane and
-returns focus to Open page. A written request is editable before sending.
+without executing code. Right sidebar temporarily replaces the inspector and
+fills the workbench on compact screens. A Session tab opens beside Chat or in
+More views. A global page opens from the left sidebar alongside Plugins and
+Automation tasks. Escape returns to the conversation and the Open page button
+when available. A written request is editable before sending.
+
+After the approved answer loads, its navigation entry stays available even
+when the answer scrolls out of view. Undo, switching Sessions or disabling
+recommendations withdraws the entry and its content. Pin changes for these
+entries last only while the source Session is selected. Reopening the
+Session restores the approved placement without copying content or titles
+into browser preferences.
 `enable_official_plugin` and pages naming an installable package resolve only
 against a signed index selected by the operator. The card shows the actual
 repository, package and dependencies before installation. Installation uses

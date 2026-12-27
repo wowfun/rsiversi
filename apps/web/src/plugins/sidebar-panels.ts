@@ -1,6 +1,7 @@
 import type { EntryMenu } from "../features/entry-menu.ts";
 import { t } from "../kernel/i18n.ts";
 import { createSlotRefresh, type RegisteredSlotContribution, type SlotRegistry } from "../kernel/slots.ts";
+import { ACTION_CARDS } from "../models/action-decisions.ts";
 import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
 import { slotList } from "./slot-list.ts";
 
@@ -267,10 +268,13 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
     closeChoices(false);
     if (pinning) unpinned.delete(id);
     else unpinned.add(id);
-    try {
-      if (unpinned.size) localStorage.setItem(PANEL_PINS, JSON.stringify([...unpinned]));
-      else localStorage.removeItem(PANEL_PINS);
-    } catch { /* Keep this window's selection. */ }
+    if (entry.item?.pluginId !== ACTION_CARDS) {
+      const saved = [...unpinned].filter(id => entries.get(id)?.item?.pluginId !== ACTION_CARDS);
+      try {
+        if (saved.length) localStorage.setItem(PANEL_PINS, JSON.stringify(saved));
+        else localStorage.removeItem(PANEL_PINS);
+      } catch { /* Keep this window's selection. */ }
+    }
     entry.rename(entry.button.title);
     arrange();
     if (root.parentElement) root.parentElement.scrollLeft = 0;
@@ -296,6 +300,7 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
       entry.row.remove();
       entry.sync(undefined);
       entry.button.onclick = null;
+      if (entry.item?.pluginId === ACTION_CARDS) unpinned.delete(entry.id);
       if (entry.active) onWithdraw();
     }
     arrange();
@@ -314,6 +319,7 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
   localize();
   return {
     root, plugins, schedules: tasks.button, more, localize, syncMarks,
+    open(id:string) { entries.get(id)?.button.click(); },
     setLayout(expanded: boolean | undefined) {
       closeChoices(false);
       showActions(undefined);

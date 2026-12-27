@@ -3274,7 +3274,9 @@ export function mountWorkbenchApp(
     renderedLocale?: string;
   };
   const copyText = (text: string) => bridge.copyText(text);
-  const actionCards = createActionCards(panes, controller, copyText, () => openPanel("plugins"), text => {
+  const actionCards = createActionCards(panes, controller, copyText, {
+    slots, openView: id => views?.open(id), openPanel:panels.open, closePanel: () => showConversation(true),
+  }, () => openPanel("plugins"), text => {
     const draft = controller.store.getSnapshot().draft;
     setDraft((draft.text ? draft.text + "\n\n" : "") + text);
     promptInput.focus();
