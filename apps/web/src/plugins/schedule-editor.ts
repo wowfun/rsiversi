@@ -25,6 +25,8 @@ export type Draft = {
   original:Fields;
   entry?:TaskEntry;
   retry?:{target:string; input: CommandInput};
+  saving?:boolean;
+  failure?:string;
 };
 
 function defaults(controller: WorkbenchController, entry?:TaskEntry) {
@@ -96,8 +98,8 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
   pages:ScheduleGroup[][];
   pickWorkspace(picked:(id:string)=>void):HTMLDialogElement;
   retain(draft:Draft|undefined):void;
-  close():void;
-  saved(id?:string):void;
+  discard():void;
+  settled(draft:Draft,id?:string):void;
 }) {
   const entry=source.draft?.entry ?? source.entry;
   const original=source.draft?.original ?? defaults(controller,entry);
@@ -292,20 +294,20 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
   save.type="submit";
   actions.append(discard,save);
   form.append(fields,notice,actions);
-  let retry=source.draft?.retry;
-  let busy=false, available=true;
-  let dirty=!!source.draft;
+  let draft=source.draft;
+  let available=true;
+  if (draft?.failure) notice.textContent=draft.failure;
 
   function refresh(current=values()) {
+    const busy=!!draft?.saving;
+    const retry=draft?.retry;
     const missing=title.required && !current.title.trim() || !current.task.trim() ||
       (current.target==="linked" ? !current.session : !linked && !current.workspace);
     fields.disabled=busy || !!retry;
     const label=t(retry?"tasks.retry":entry?"schedule.saveChanges":"schedule.save");
     if (save.textContent!==label) save.textContent=label;
-    const unchanged=entry && (!workspace || current.workspace===original.workspace) &&
-      !Object.keys(changes(original,current)).length;
-    save.disabled=busy || !available || !retry && (missing || !!unchanged);
-    discard.disabled=busy || !!entry && !dirty;
+    discard.disabled=busy || !!entry && !draft;
+    save.disabled=discard.disabled || !available || !retry && missing;
   }
   function changed(event?:Event) {
     if (event?.target===frequency && frequency.value==="weekdays") {
@@ -313,54 +315,54 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
       week.replaceChildren();
     }
     if (event?.target===frequency || event?.target===delivery) reveal();
-    dirty=true;
     const current=values();
-    source.retain({values:current,original,entry,retry});
+    const unchanged=entry && (!workspace || current.workspace===original.workspace) &&
+      !Object.keys(changes(original,current)).length;
+    draft=unchanged?undefined:{values:current,original,entry};
+    source.retain(draft);
     notice.textContent="";
     refresh(current);
   }
-  discard.onclick=()=>{source.retain(undefined); source.close();};
+  discard.onclick=source.discard;
   form.oninput=changed;
   form.onkeydown=event=>{if(event.key==="Enter" && event.isComposing) event.preventDefault();};
   form.onsubmit=async event=>{
     event.preventDefault();
-    if(save.disabled) return;
-    const current=values();
+    if(!draft || save.disabled) return;
+    const submitted=draft;
+    const current=submitted.values;
     if(current.frequency==="weekly" && !mask) {notice.textContent=t("schedule.noWeekdays");return;}
-    busy=true;
-    refresh();
+    submitted.saving=true;
+    submitted.failure=undefined;
+    notice.textContent="";
+    refresh(current);
+    let id:string|undefined;
     try {
-      let id:string|undefined;
       if (linked || current.target==="linked") {
         const target=linked??current.session;
-        retry??={target,input:await reminderCommand(controller,target,entry
+        const retry=submitted.retry??={target,input:await reminderCommand(controller,target,entry
           ? {action:"edit",expected:entry.rule,...changes(original,current)}
           : {action:"create",title:current.title,prompt:current.task,rule:scheduleTiming(current)})};
         await controller.dispatchSessionCommand(retry.target,retry.input);
       } else {
-        const patch=changes(original,current);
         const receipt=await controller.mux.call<{id:string}>(workspaceSchedule+"change/1/mutation",workspace
           ? {action:"edit",id:workspace.reminder.id,revision:workspace.revision,
               ...(current.workspace!==workspace.workspace_id && {workspace_id:current.workspace}),
-              ...(current.target!==workspace.target && {target:current.target}),patch}
+              ...(current.target!==workspace.target && {target:current.target}),patch:changes(original,current)}
           : {action:"create",workspace_id:current.workspace,target:current.target,title:current.title,
               prompt:current.task,rule:scheduleTiming(current),...(current.target==="new" && {new_session_interval_secs:current.gap})});
         id=receipt.id;
       }
-      source.retain(undefined);
-      source.saved(id);
     } catch(error) {
-      if(!uncertainCommandOutcome(error)) retry=undefined;
-      source.retain({values:current,original,entry,retry});
-      notice.textContent=error instanceof Error?error.message:String(error);
-    } finally {
-      busy=false;
-      refresh();
+      if(!uncertainCommandOutcome(error)) submitted.retry=undefined;
+      submitted.failure=error instanceof Error?error.message:String(error);
     }
+    submitted.saving=false;
+    source.settled(submitted,id);
   };
   reveal();
   refresh();
-  return {form,focus(){title.focus();},get dirty(){return dirty;},
+  return {form,focus(){(draft?.retry?save:title).focus();},
     setAvailable(allowed:boolean){if (allowed!==available) {available=allowed;refresh();}},
     dispose(){release?.();picker?.close();form.remove();}};
 }

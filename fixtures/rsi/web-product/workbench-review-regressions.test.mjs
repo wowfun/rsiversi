@@ -19889,8 +19889,10 @@ async function checkWorkspaceSchedule(context, origin, locale) {
       const call=mux.call.bind(mux);
       const source=[...env.streams.values()].find(s=>s.path.endsWith("/schedule/observe/1/stream"));
       let task;
+      window.refreshWorkspaceTask=running=>source.handlers.onItem([{...structuredClone(task),running}]);
       const due_ms=Date.parse("2030-06-18T10:00:00Z");
       const delivery={message_id:"first",target_session_id:"sess_b",occurrence_ms:due_ms-120000,delivered_ms:due_ms-120000,available_ms:due_ms-60000};
+      window.atRunBoundary=offset=>{Date.now=()=>delivery.available_ms+offset;};
       window.workspaceChanges=[];
       mux.call=async (path,request,...rest)=>{
         if(path.endsWith("/schedule/history/1/read")) return {
@@ -19898,6 +19900,15 @@ async function checkWorkspaceSchedule(context, origin, locale) {
         };
         if(!path.endsWith("/schedule/change/1/mutation")) return call(path,request,...rest);
         window.workspaceChanges.push(request);
+        if(window.holdWorkspaceSave) {
+          window.holdWorkspaceSave=false;
+          await new Promise((resolve,reject)=>{
+            window.releaseWorkspaceSave=error=>{
+              delete window.releaseWorkspaceSave;
+              if(error) reject(new Error(error)); else resolve();
+            };
+          });
+        }
         if(request.action==="create"){
           task={workspace_id:request.workspace_id,target:request.target,revision:1,pending:false,running:false,
             reminder:{id:"task-1",title:request.title,prompt:request.prompt,active:true,consumed:false,due_ms,recurrence:request.rule}};
@@ -19955,15 +19966,48 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     assert.equal(await field("destination").locator("option").count(),0);
     const first=await page.evaluate(()=>window.workspaceChanges[0]);
     assert.deepEqual(first.rule,{kind:"weekly",weekdays_mask:66,time:"12:15",time_zone:"America/New_York"});
+    const command=action=>page.locator('#rsi-reminder-detail [data-action="'+action+'"]');
+    await field("title").focus();
+    for(const running of [false,true,false]) {
+      await page.evaluate(value=>window.refreshWorkspaceTask(value),running);
+      assert(await field("title").evaluate(input=>input===document.activeElement),"catalog refresh retains editor focus");
+      assert.equal(await command("run-reminder").isDisabled(),running);
+    }
     await field("frequency").selectOption("monthly");
     await field("day").fill("27");
+    await page.evaluate(()=>{window.holdWorkspaceSave=true;});
     await action("save-reminder").click();
-    await page.waitForFunction(()=>window.workspaceChanges.length===2);
+    await page.waitForFunction(()=>!!window.releaseWorkspaceSave);
+    const row=page.locator('[data-task-id="task-1"] button');
+    const other=page.locator('[data-action="select-reminder"]').filter({hasText:"Send the review notes"});
+    await other.click();
+    assert(await action("toggle-reminder").isEnabled());
+    await row.click();
+    assert(await field("day").isDisabled(),"reopening a pending draft cannot send a second save");
+    assert.equal(await field("day").inputValue(),"27");
+    await page.evaluate(()=>window.releaseWorkspaceSave());
+    await page.waitForFunction(()=>!document.querySelector(".rsi-schedule-editor fieldset").disabled);
+    assert(await action("save-reminder").isDisabled());
+    await field("title").fill("Unsaved title");
+    for(const op of ["run-reminder","toggle-reminder","delete-reminder"]) assert(await command(op).isDisabled());
+    await field("title").fill("Weekly status");
+    for(const op of ["run-reminder","toggle-reminder","delete-reminder"]) assert(await command(op).isEnabled());
+    assert(await action("discard-reminder").isDisabled());
     await field("frequency").selectOption("rrule");
     await field("rrule").fill("DTSTART:20300101T090000Z\nRRULE:FREQ=MONTHLY;BYDAY=1MO");
     await shot("rrule");
+    await page.evaluate(()=>{window.holdWorkspaceSave=true;});
     await action("save-reminder").click();
-    await page.waitForFunction(()=>window.workspaceChanges.length===3);
+    await page.waitForFunction(()=>!!window.releaseWorkspaceSave);
+    await other.click();
+    await page.evaluate(()=>window.releaseWorkspaceSave("Edit needs review"));
+    assert(await editor.getByText("Edit needs review").isHidden());
+    assert(await action("toggle-reminder").isEnabled());
+    await row.click();
+    await editor.getByText("Edit needs review").waitFor();
+    assert.match(await field("rrule").inputValue(),/BYDAY=1MO/);
+    await action("save-reminder").click();
+    await page.waitForFunction(()=>window.workspaceChanges.length===4);
     await action("reminder-actions").click();
     await action("run-reminder").click();
     await page.locator("#rsi-task-records-tab").click();
@@ -19971,12 +20015,25 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     await page.getByText("Prior status",{exact:true}).waitFor();
     await shot("saved-prompt");
     assert.equal(await page.evaluate(()=>window.__E2E__.controller.store.getSnapshot().sessions.find(s=>s.sessionId==="sess_b").schedule?.id),"task-1");
+    await page.evaluate(()=>window.atRunBoundary(-500));
     await action("reminder-actions").click();
+    assert(await action("run-reminder").isDisabled());
+    assert.match(await action("run-reminder").innerText(),/\d\d:\d\d/);
+    const [ink,fill,opacity]=await action("run-reminder").evaluate(el=>{
+      const style=getComputedStyle(el);
+      return [style.color,style.backgroundColor,style.opacity];
+    });
+    assert.equal(opacity,"1","the availability time stays readable while the action is disabled");
+    assert(colorContrast(ink,fill)>=4.5,ink+" on "+fill);
+    await shot("run-available");
+    await page.evaluate(()=>window.atRunBoundary(0));
+    await page.waitForFunction(()=>!document.querySelector('[data-action="run-reminder"]').disabled);
     await action("delete-reminder").click();
     await action("confirm-delete-reminder").click();
     await page.locator('[data-task-id="task-1"]').waitFor({state:"detached"});
     const changes=await page.evaluate(()=>window.workspaceChanges);
-    assert.deepEqual(changes.slice(1).map(c=>[c.action,c.revision]),[["edit",1],["edit",2],["run",3],["delete",4]]);
+    assert.deepEqual(changes.slice(1).map(c=>[c.action,c.revision]),[["edit",1],["edit",2],["edit",2],["run",3],["delete",4]]);
+    assert.deepEqual(changes[2],changes[3]);
     assert.equal(changes[1].patch.rule.day,27);
     assert.equal(changes[2].patch.rule.kind,"rrule");
   } finally {

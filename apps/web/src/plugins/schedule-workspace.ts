@@ -179,6 +179,11 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   const actionsMenu=moreMenu("reminder-actions","schedule.taskActions");
   const toggle = button("toggle-reminder", () => void mutate("toggle"));
   const run = button("run-reminder", () => void mutate("run"));
+  let runTimer:number|undefined;
+  actionsMenu.popover.onbeforetoggle=event=>{
+    if(event.newState==="open") syncActions(true);
+    else clearTimeout(runTimer);
+  };
   const remove = button("delete-reminder", () => {
     confirming.hidden = false;
     actionsMenu.trigger.hidden = true;
@@ -272,6 +277,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   const units = new Map<string, Intl.NumberFormat>();
 
   const drafts=new Map<string,Draft>();
+  function rowKey(id:string,session="") {return session+"\0"+id;}
   let editor:ReturnType<typeof scheduleEditor>|undefined;
   let creating=false;
   function mountEditor() {
@@ -282,23 +288,34 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     if(!owner.getSnapshot() || entry?.rule.consumed || !entry && !creating) return;
     editor=scheduleEditor(doc,controller,{
       entry,draft:drafts.get(key),slots,pages,pickWorkspace,
-      retain(draft){if(draft) drafts.set(key,draft);else drafts.delete(key);},
-      close(){
-        if(creating) detailBack.click();
-        else {mountEditor();editor?.focus();}
+      retain(draft){
+        const changed=drafts.has(key)!==!!draft;
+        if(draft) drafts.set(key,draft);else drafts.delete(key);
+        if(changed && selected?.key===key) syncActions();
       },
-      saved(id){
-        if(lifetime.signal.aborted || key!==(selected?.key??"new")) return;
-        if(creating) {
+      discard(){
+        drafts.delete(key);
+        if(creating) detailBack.click();
+        else {mountEditor();syncActions();editor?.focus();}
+      },
+      settled(draft,id){
+        if(lifetime.signal.aborted || drafts.get(key)!==draft) return;
+        const saved=draft.failure===undefined;
+        if(saved) drafts.delete(key);
+        if(key!==(creating?"new":selected?.key)) return;
+        if(creating && saved) {
+          const filtered=filter!=="active" || !!search.value;
           filter="active";
           search.value="";
-          select(null);
-          reveal=id ? {id} : undefined;
-          renderList();
+          const view=id ? rows.get(rowKey(id)) : undefined;
+          select(view ?? null);
+          if(id && !view) reveal={id};
+          if(filtered) renderList();
           (selected?name:search).focus();
         } else {
           mountEditor();
-          name.focus();
+          syncActions();
+          if(saved) name.focus(); else editor?.focus();
         }
       },
     });
@@ -384,7 +401,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
       if (!history.hidden) void loadHistory();
     }
   }
-  function syncActions() {
+  function syncActions(opening=false) {
     const before = (selected||creating) && !ready ? feedback : list;
     if (retry.parentNode !== before.parentNode) before.before( retry);
     if (!offerPresetsRef && notice.parentNode !== before.parentNode) before.before(notice);
@@ -407,12 +424,26 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
       (executing && !!rule.new_session_interval_secs);
     session.disabled=!!group?.archived;
     editor?.setAvailable(author && !busy && !selected.entry.workspace?.pending);
+    const held=busy || drafts.has(selected.key);
     toggle.hidden=!author || rule.consumed;
-    toggle.disabled=busy || !!selected.entry.workspace?.pending || !rule.active && !!group?.exhausted;
+    toggle.disabled=held || !!selected.entry.workspace?.pending || !rule.active && !!group?.exhausted;
     const label = t(rule.active ? "schedule.pause" : "schedule.resume");
     if (toggle.textContent !== label) toggle.textContent = label;
-    run.disabled = busy || executing || !!group?.archived;
-    remove.disabled = confirm.disabled = busy || !!selected.entry.workspace?.pending;
+    run.disabled = held || executing || !!group?.archived;
+    if(opening || actionsMenu.popover.matches(":popover-open")) {
+      clearTimeout(runTimer);
+      const last=rule.last_delivery;
+      const now=Date.now();
+      if(!run.disabled && last && last.delivered_ms<=now && now<last.available_ms) {
+        const time=new Date(last.available_ms).toLocaleString(localeStore.getSnapshot(),{
+          month:"short",day:"numeric",hour:"numeric",minute:"2-digit",second:"2-digit",
+        });
+        run.disabled=true;
+        run.textContent=t("schedule.runAfter",{time});
+        runTimer=window.setTimeout(syncActions,last.available_ms-now);
+      } else run.textContent=t("schedule.run");
+    }
+    remove.disabled = confirm.disabled = held || !!selected.entry.workspace?.pending;
   }
   function makeRow(key: string, entry: Entry) {
     const li = doc.createElement("li");
@@ -435,7 +466,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   const rows = new Map<string, Row>();
   function* entries():Generator<Entry> {
     for(const workspace of workspaceTasks) yield {
-      workspace,rule:{...workspace.reminder,last_delivery:workspace.last_delivery},
+      workspace,rule:workspace.last_delivery ? {...workspace.reminder,last_delivery:workspace.last_delivery} : workspace.reminder,
       executing:workspace.running || workspace.pending && !workspace.suspended,
     };
     for(const page of pages) for(const group of page) for(const {rule,executing} of group.reminders) yield {group,rule,executing};
@@ -453,9 +484,10 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
       if(rule.consumed && !executing && !workspace?.pending) canClear=true;
       const state = rule.consumed ? "ended" : rule.active ? "active" : "paused";
       if ((filter !== "all" && filter !== state) || (needle && !rule.prompt.toLocaleLowerCase().includes(needle) && !rule.title?.toLocaleLowerCase().includes(needle))) continue;
-      const key=(group?.position.session_id??"")+"\0"+rule.id;
+      const key=rowKey(rule.id,group?.position.session_id);
       let view = rows.get(key);
-      if (!view || view.entry.group !== group || view.entry.workspace!==workspace || relabel) {
+      const changed=workspace ? view?.entry.workspace?.revision!==workspace.revision : view?.entry.group!==group;
+      if (!view || changed || view.entry.executing!==executing || relabel) {
         if (!view) {
           view = makeRow(key, entry);
           rows.set(key, view);
@@ -466,7 +498,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
         view.metadata.textContent = summary(entry);
         if(view===selected) {
           showText(view);
-          if(!editor?.dirty) mountEditor();
+          if((changed || relabel) && !drafts.has(key)) mountEditor();
         }
       }
       if(reveal?.id===rule.id && reveal.session===group?.position.session_id){reveal=undefined;select(view);}
@@ -726,5 +758,16 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     if(!owner.getSnapshot()) {workspaceTasks=[];drafts.clear();select(null);}
     observe();
   });
-  return {dispose() { lifetime.abort(); historyRequest?.abort(); clearDialog?.close(); editor?.dispose();stopWorkspace?.();stop?.(); stopLocale(); stopOwner(); root.replaceChildren(); }};
+  return {dispose() {
+    lifetime.abort();
+    clearTimeout(runTimer);
+    historyRequest?.abort();
+    clearDialog?.close();
+    editor?.dispose();
+    stopWorkspace?.();
+    stop?.();
+    stopLocale();
+    stopOwner();
+    root.replaceChildren();
+  }};
 }

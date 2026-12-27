@@ -1857,7 +1857,9 @@ The linked Session catalog publishes changed pages together on completion.
 A Workspace catalog adds tasks with creating destinations. Both subscriptions
 close when the user leaves.
 Unrelated page updates and reselecting the current filter keep the selected
-reminder, text and keyboard focus intact.
+reminder, text and keyboard focus intact. Refreshing the Workspace catalog
+or changing execution status leaves the selected editor mounted while the
+task revision is unchanged.
 The list starts with active rules. Users can switch to paused, ended or all
 rules and search their prompts. Rows show the cadence, delivery state and next
 scheduled time in the reader’s labeled time zone. Paused rules show their
@@ -1888,8 +1890,18 @@ each time. Creating modes select a Workspace and save before the first
 conversation exists. The Workspace picker preserves the current draft.
 The editor provides date, clock and time-zone pickers, intervals,
 weekday selection, monthly dates, five-field Cron and two-line RRULE.
-A text-only edit preserves the existing schedule. Escape returns focus
-to the launcher. A stale save leaves the local text available for review.
+A text-only edit preserves the existing schedule. A task keeps its
+unsaved changes, pending save and failure message when switching rows.
+Returning to a pending edit shows the submitted values until the result
+arrives. The result belongs to that task and cannot replace a different
+draft. Save or discard local edits before running, toggling or deleting
+the saved rule. Restoring the original values also releases these actions.
+During a delivery interval, the actions menu shows when Run now becomes
+available in local time. The time retains readable contrast while the
+action is disabled. An open menu updates at that boundary. The Host
+decides eligibility, including when its clock is ahead of the browser.
+Escape returns focus to the launcher. A stale save leaves the local text
+available for review.
 
 Records list the receiving conversation, time, saved prompt when available
 and retention information. A pending delivery disables conflicting changes.

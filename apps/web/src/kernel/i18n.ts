@@ -1486,6 +1486,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "schedule.due": "Scheduled for {date}",
     "schedule.openSession": "Open conversation",
     "schedule.run": "Run now",
+    "schedule.runAfter": "Run after {time}",
     "schedule.confirm": "Delete this task?",
     "schedule.gone": "This task no longer exists.",
     "schedule.queued": "Queued in the linked conversation.",

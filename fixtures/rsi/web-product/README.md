@@ -105,8 +105,10 @@ itself negotiates the service connection.
 - The reminders workspace test checks keyboard and pointer access to manual
   setup, the selected target, preservation of the original schedule on a
   text-only edit, and command identity across a lost acknowledgement. It
-  also checks that disconnected catalogs retain the list and detail while
-  mutations are unavailable.
+  also checks draft ownership on row changes through delayed saves and
+  failures, keyboard focus through execution updates, restoring the
+  original values, Run now becoming available
+  in an open menu and retaining the list and detail while disconnected.
 
 - `plugin-settings-verify.mjs` exercises clearing unsaved credentials across
   disclosure, tab and page boundaries while retaining ordinary fields.

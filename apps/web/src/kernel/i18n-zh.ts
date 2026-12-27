@@ -1481,6 +1481,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "schedule.due": "原定 {date}",
     "schedule.openSession": "打开对话",
     "schedule.run": "立即运行",
+    "schedule.runAfter": "{time} 后可运行",
     "schedule.confirm": "删除此任务？",
     "schedule.gone": "此任务已不存在。",
     "schedule.queued": "已加入关联对话的队列。",
