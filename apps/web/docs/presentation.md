@@ -2307,7 +2307,9 @@ provider state is needed.
 Opening Models shows its section heading, intro, optional default conversation
 model selector, configured provider rows and a full-width dashed add action.
 The Auxiliary models card follows the provider list and uses the same model
-catalog. Route options stay mounted across saves. Loading effort choices
+catalog. Use a 22px heading line, 12px/18px guidance and 10px between
+sections. Keep both selector labels visible. Route options stay mounted
+across saves. Loading effort choices
 for another route preserves a provider draft and its focus. Its default
 follows the primary conversation model. The Installed
 pages for Session titles, Auto review, Timeline reports and Translation each
@@ -2374,7 +2376,9 @@ and credential status dot (with explicit text when a key is missing).
 Model identifiers appear in the route selector and the deployment editor.
 Long identifiers fit within the settings panel at desktop and phone widths.
 Visible field labels also name the provider controls for assistive technology.
-On touch screens the provider editor offers 44-pixel targets. Model rows start
+On touch screens the provider editor offers 44-pixel targets. Extend the hit
+area vertically while preserving the visible button width, including the
+outline of Cancel and Add model. Model rows start
 folded (showing the model ID followed by its optional display name, and
 supporting drag-and-drop reordering while folded) and expand on demand for
 Model ID and optional Display name side by side (stacking on narrow cards),
