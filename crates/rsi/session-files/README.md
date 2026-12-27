@@ -27,23 +27,10 @@ using the Session's immutable working directory and no-follow workspace Files
 binding. This path shares the transcript image MIME, pixel and byte checks.
 A workspace image remains a workspace-relative selection on each fresh read.
 
-The transcript document read `files/document/3` accepts a workspace-relative file path under the
-same Session grant. It opens through the confined workspace reader,
-including when a device supplies the request directly. It returns at most
-1 MiB of UTF-8 text without NUL, including empty documents. Display reads
-retain no file token or durable copy.
-
-The Files pane can read a complete workspace file through `files/workspace-body/2`.
-It uses the same confined reader and Session grant as the document operation.
-The reply is one binary part with `application/octet-stream` metadata, limited
-to 16 MiB. The selected viewer owns format decoding.
-
-Document and workspace-body replies carry JSON `{mime, version}` beside the
-binary part. MIME is respectively `text/plain` or `application/octet-stream`.
-The opaque version is the same encoding of the opened file stamp as
-`files/watch/2` entry readiness and mutation receipts. It is null on a
-provider without native observation. It is neither a retained file handle
-nor permission to write. The image operations retain their MIME string.
+The typed client uses the same [single-file reads](#reading-one-file) as
+the browser. `DisplayFile::Document` and `DisplayFile::WorkspaceBody`
+carry a path and execution location. Both request a complete bounded
+preview. Image reads retain their separate content and pixel checks.
 
 The endpoint plugin also publishes the same typed client for trusted embedded
 applications. Its private adapter admits these Files read operations
@@ -250,8 +237,8 @@ changes, so the caller must inspect the tree before retrying.
   `SandboxMode::ReadOnly`, workspace root deletion, and symlink targets.
 - `files/watch/2` (`Subscription` / `Stream`) takes a workspace-relative text
   `path` and a `scope`. `Ready` establishes the observation for the initial
-  listing or preview. A concurrent document or workspace-body read may
-  be reused when its version matches the opening entry stamp. Once the initial scan succeeds,
+  listing or preview. A concurrent preview may be reused when its
+  version matches the opening entry stamp. Once the initial scan succeeds,
   the subscription can deliver `Ready` without waiting for a timer.
   Coalesced `Changes` invalidate the observed data.
 
@@ -308,9 +295,17 @@ location of the Session. They require a [Session](../session/README.md)
 read grant for that one file. No client file handle or host pathname can
 redirect a grant. A line range uses a one-based offset and a line limit.
 A byte range uses a zero-based offset and byte length. Omission requests the
-bounded complete document or preview, including its final newline. Windows
-use raw binary frames with offset, total byte length, EOF and version metadata.
-Text rejects NUL and invalid UTF-8. An offset beyond EOF yields an empty page.
+bounded complete document or preview, including its final newline. A complete
+document is at most 1 MiB of UTF-8 text without NUL. A complete binary
+preview is at most 16 MiB. Empty documents are valid. An offset beyond
+EOF yields an empty page.
+
+The raw binary frame travels with JSON `{mime, offset, total, eof, version}`.
+MIME is `text/plain` for lines and `application/octet-stream` for bytes.
+`total` is the complete byte length. An opaque version from the opened file
+matches the encoding of watch readiness and mutation receipts. Providers
+without native observation return null. A version grants no write access.
+Preview reads retain no token or durable copy.
 
 The [HTTP download route](../../rsi-api/http/README.md) receives the same
 target and input, without a range object. The server retains one opened file

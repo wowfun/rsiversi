@@ -9518,7 +9518,7 @@ async function checkDocumentBodies(context, origin, locale) {
     },locale);
     const work=()=>page.evaluate(()=>{
       const env=window.__E2E__;
-      return [env.rpcLog.filter(c=>/files\/(read-lines|read-bytes|workspace-body|tree)\//.test(c.path)).length,
+      return [env.rpcLog.filter(c=>/files\/(read-lines|read-bytes|tree)\//.test(c.path)).length,
         env.fileWatches?.size??0,document.querySelectorAll(".rsi-file-viewer :is(iframe, .rsi-inline-preview):not([hidden])").length];
     });
     const cards=page.locator(".rsi-delivery-card");

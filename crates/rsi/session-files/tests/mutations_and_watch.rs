@@ -1046,8 +1046,14 @@ async fn entry_watch_observes_writes_and_recovers_after_parent_replacement() {
     };
     let relative = rsi_files_protocol::RelativePath::new(b"dir/note").unwrap();
     for request in [
-        DisplayFile::Document(relative.clone()),
-        DisplayFile::WorkspaceBody(relative),
+        DisplayFile::Document {
+            location: ExecutionLocation::Local,
+            path: relative.clone(),
+        },
+        DisplayFile::WorkspaceBody {
+            location: ExecutionLocation::Local,
+            path: relative,
+        },
     ] {
         let body = viewer.display(session.clone(), request).await.unwrap();
         assert_eq!(body.version.as_ref(), Some(&version));

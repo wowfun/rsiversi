@@ -8023,6 +8023,7 @@ dependencies = [
  "rsi-counters",
  "rsi-credentials-protocol",
  "rsi-execution",
+ "rsi-execution-protocol",
  "rsi-files",
  "rsi-files-native-fs",
  "rsi-files-protocol",

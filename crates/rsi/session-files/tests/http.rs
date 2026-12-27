@@ -385,9 +385,7 @@ impl Harness {
                     "list" => rsi_session_files::FilesOperation::List,
                     "release" => rsi_session_files::FilesOperation::Release,
                     "image" => rsi_session_files::FilesOperation::Image,
-                    "document" => rsi_session_files::FilesOperation::Document,
                     "workspace-image" => rsi_session_files::FilesOperation::WorkspaceImage,
-                    "workspace-body" => rsi_session_files::FilesOperation::WorkspaceBody,
                     _ => panic!("unknown fixture operation"),
                 }
                 .spec()
@@ -434,8 +432,14 @@ async fn transcript_documents_require_session_access_and_a_confined_text_file() 
         vec![b'a'; rsi_session_files::MAXIMUM_DOCUMENT_BYTES + 1],
     )
     .unwrap();
-    let document = |path: &[u8]| DisplayFile::Document(RelativePath::new(path).unwrap());
-    let body = |path: &[u8]| DisplayFile::WorkspaceBody(RelativePath::new(path).unwrap());
+    let document = |path: &[u8]| DisplayFile::Document {
+        location: ExecutionLocation::Local,
+        path: RelativePath::new(path).unwrap(),
+    };
+    let body = |path: &[u8]| DisplayFile::WorkspaceBody {
+        location: ExecutionLocation::Local,
+        path: RelativePath::new(path).unwrap(),
+    };
     let reply = harness
         .client
         .display(harness.target(), body(b"file"))
@@ -447,46 +451,39 @@ async fn transcript_documents_require_session_access_and_a_confined_text_file() 
         "the test Reader exposes paged files only"
     );
     assert_eq!(reply.bytes.as_bytes(), b"hello\0\xffworld");
-    assert!(
-        harness
-            .client
-            .display(harness.target(), body(b"link.txt"))
-            .await
-            .is_err()
-    );
-    let request =
-        |bytes: &[u8]| serde_json::json!({"target":harness.target(),"input":hex::encode(bytes)});
-    assert_eq!(
-        harness
-            .raw("workspace-body", request(b"file"), false)
-            .await
-            .status(),
-        401
-    );
     std::fs::File::create(root.join("oversized.xlsx"))
         .unwrap()
         .set_len(rsi_session_files::MAXIMUM_PREVIEW_BYTES as u64 + 1)
         .unwrap();
-    assert!(
-        harness
-            .client
-            .display(harness.target(), body(b"oversized.xlsx"))
-            .await
-            .is_err()
-    );
-    assert_eq!(
-        harness
-            .raw("document", request(b"report.md"), false)
-            .await
-            .status(),
-        401
-    );
+    for path in [b"link.txt".as_slice(), b"oversized.xlsx"] {
+        assert!(
+            harness
+                .client
+                .display(harness.target(), body(path))
+                .await
+                .is_err()
+        );
+    }
+    let request = |bytes: &[u8]| {
+        serde_json::json!({
+            "target":harness.target(), "input":{"path":hex::encode(bytes),"location":ExecutionLocation::Local}
+        })
+    };
+    for op in ["read-lines", "read-bytes"] {
+        assert_eq!(
+            harness.raw(op, request(b"report.md"), false).await.status(),
+            401
+        );
+    }
     for path in [
         b"../outside.txt".as_slice(),
         outside.path().as_os_str().as_encoded_bytes(),
     ] {
         assert_eq!(
-            harness.raw("document", request(path), true).await.status(),
+            harness
+                .raw("read-lines", request(path), true)
+                .await
+                .status(),
             400
         );
     }
@@ -752,7 +749,10 @@ async fn a_revoked_binary_display_keeps_its_session_read_until_the_provider_sett
     let harness = Harness::start().await;
     let read = harness.client.display(
         harness.target(),
-        DisplayFile::WorkspaceBody(RelativePath::new(b"file").unwrap()),
+        DisplayFile::WorkspaceBody {
+            location: ExecutionLocation::Local,
+            path: RelativePath::new(b"file").unwrap(),
+        },
     );
     revoke_during_read(&harness, read).await;
     harness.close().await;
@@ -1290,8 +1290,22 @@ async fn file_windows_bind_the_exact_host_and_reject_non_text() {
     assert_eq!(page.status(), 200);
     assert!(page.bytes().await.unwrap().ends_with(b"\0\xff"));
     let mut other = bytes;
-    other["input"]["location"] = serde_json::json!({"kind":"ssh","target":"remote"});
-    assert!(!h.raw("read-bytes", other, true).await.status().is_success());
+    let remote = ExecutionLocation::Ssh {
+        target: rsi_execution_protocol::ExecutionTargetId::parse(
+            "11111111111111111111111111111111",
+        )
+        .unwrap(),
+    };
+    other["input"]["location"] = serde_json::json!(&remote);
+    assert_eq!(h.raw("read-bytes", other, true).await.status(), 422);
+    let body = DisplayFile::WorkspaceBody {
+        location: remote,
+        path: RelativePath::new(b"file").unwrap(),
+    };
+    assert!(matches!(
+        h.client.display(h.target(), body).await,
+        Err(SessionFilesError::Files(FilesError::Invalid))
+    ));
     assert!(
         !h.raw("read-lines", window("file", serde_json::json!({})), true)
             .await

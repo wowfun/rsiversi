@@ -79,9 +79,19 @@ pub enum DisplayFile {
     /// A content-checked image confined to the Session workspace.
     WorkspaceImage(RelativePath),
     /// A document confined to the Session workspace.
-    Document(RelativePath),
+    Document {
+        /// Exact execution host of the Session.
+        location: rsi_execution_protocol::ExecutionLocation,
+        /// File relative to the Session workspace.
+        path: RelativePath,
+    },
     /// Original bytes confined to the Session workspace.
-    WorkspaceBody(RelativePath),
+    WorkspaceBody {
+        /// Exact execution host of the Session.
+        location: rsi_execution_protocol::ExecutionLocation,
+        /// File relative to the Session workspace.
+        path: RelativePath,
+    },
 }
 
 /// A local Host image reference cannot select a network share or device namespace.

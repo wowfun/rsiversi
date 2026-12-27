@@ -26,10 +26,6 @@ pub enum FilesOperation {
     Image,
     /// Read a content-checked image confined to the Session workspace.
     WorkspaceImage,
-    /// Read a UTF-8 document inside the Session workspace.
-    Document,
-    /// Read the original bytes of a workspace file for a viewer.
-    WorkspaceBody,
     /// Read UTF-8 lines from one Session file.
     ReadLines,
     /// Read bytes from one Session file.
@@ -64,8 +60,6 @@ impl FilesOperation {
             Self::Release => ("release", 2),
             Self::Image => ("image", 2),
             Self::WorkspaceImage => ("workspace-image", 1),
-            Self::Document => ("document", 3),
-            Self::WorkspaceBody => ("workspace-body", 2),
             Self::ReadLines => ("read-lines", 1),
             Self::ReadBytes => ("read-bytes", 1),
             Self::Tree => ("tree", 1),
@@ -102,8 +96,8 @@ impl FilesOperation {
                 Self::Image | Self::WorkspaceImage => {
                     rsi_files_protocol::MAXIMUM_FILE_BODY_BYTES + 1024
                 }
-                Self::Document | Self::ReadLines => crate::MAXIMUM_DOCUMENT_BYTES + 1024,
-                Self::WorkspaceBody | Self::ReadBytes => crate::MAXIMUM_PREVIEW_BYTES + 1024,
+                Self::ReadLines => crate::MAXIMUM_DOCUMENT_BYTES + 1024,
+                Self::ReadBytes => crate::MAXIMUM_PREVIEW_BYTES + 1024,
                 Self::Presence
                 | Self::CompleteReference
                 | Self::Create
@@ -117,9 +111,12 @@ impl FilesOperation {
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct PreviewMetadata<T> {
+pub(crate) struct PreviewPage<T> {
+    pub offset: u64,
+    pub total: u64,
+    pub eof: bool,
     pub mime: T,
-    pub version: Option<T>,
+    pub version: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

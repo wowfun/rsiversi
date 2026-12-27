@@ -17,7 +17,7 @@ use crate::{
     workspace_watch::validate_watch_request,
 };
 use async_trait::async_trait;
-use display_read::{DisplayHandler, DisplayKind};
+use display_read::{ImageHandler, ImageSource};
 use mutations::{execute_create, execute_delete, execute_rename, execute_write};
 use resources::{FileOwners, FilesView, execution_error};
 use rsi_api_protocol::{
@@ -589,24 +589,11 @@ impl SessionFilesApi {
             ),
             (
                 FilesOperation::Image,
-                Arc::new(DisplayHandler(services.clone(), DisplayKind::Image))
-                    as Arc<dyn ApiHandler>,
+                Arc::new(ImageHandler(services.clone(), ImageSource::Host)) as Arc<dyn ApiHandler>,
             ),
             (
                 FilesOperation::WorkspaceImage,
-                Arc::new(DisplayHandler(
-                    services.clone(),
-                    DisplayKind::WorkspaceImage,
-                )) as Arc<dyn ApiHandler>,
-            ),
-            (
-                FilesOperation::Document,
-                Arc::new(DisplayHandler(services.clone(), DisplayKind::Document))
-                    as Arc<dyn ApiHandler>,
-            ),
-            (
-                FilesOperation::WorkspaceBody,
-                Arc::new(DisplayHandler(services.clone(), DisplayKind::WorkspaceBody))
+                Arc::new(ImageHandler(services.clone(), ImageSource::Workspace))
                     as Arc<dyn ApiHandler>,
             ),
             (

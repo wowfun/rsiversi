@@ -1,6 +1,9 @@
 //! Read authority and one-version continuation shared by Mux windows and HTTP.
 use super::{Services, session_error};
-use crate::{MAXIMUM_DOCUMENT_BYTES, MAXIMUM_PREVIEW_BYTES, SessionFilesError, wire::Request};
+use crate::{
+    MAXIMUM_DOCUMENT_BYTES, MAXIMUM_PREVIEW_BYTES, SessionFilesError,
+    wire::{PreviewPage, Request},
+};
 use async_trait::async_trait;
 use rsi_api_protocol::{
     ApiContext, ApiError, ApiHandler, ApiMessage, ApiOutput, ApiResponseCapacity, CallOrigin,
@@ -11,7 +14,7 @@ use rsi_files_protocol::{
     FileKind, Files, FilesBinding, FilesError, MAXIMUM_FILE_PAGE_BYTES, OpenedFile, RelativePath,
 };
 use rsi_session_protocol::SessionReadFence;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
@@ -31,15 +34,6 @@ struct Window {
     offset: Option<u64>,
     limit: Option<usize>,
     length: Option<usize>,
-}
-
-#[derive(Serialize)]
-struct Page {
-    offset: u64,
-    total: u64,
-    eof: bool,
-    mime: &'static str,
-    version: Option<String>,
 }
 
 #[derive(Debug)]
@@ -268,7 +262,7 @@ impl PageHandler {
         &self,
         context: ApiContext,
         mut request: Request<Selector>,
-    ) -> Result<(Page, Vec<u8>), SessionFilesError> {
+    ) -> Result<(PreviewPage<&'static str>, Vec<u8>), SessionFilesError> {
         let lines = self.1;
         let range = request.input.range.take();
         let offset = range
@@ -304,7 +298,7 @@ impl PageHandler {
             )
             .await?;
         let (bytes, total, version, eof) = if range.is_some() {
-            let open = source.open(path).await?;
+            let mut open = source.open(path).await?;
             let (bytes, eof) = if lines {
                 open.lines(offset, count).await?
             } else {
@@ -317,7 +311,7 @@ impl PageHandler {
                 let eof = offset.saturating_add(bytes.len() as u64) >= total;
                 (bytes, eof)
             };
-            (bytes, open.file.length, open.file.version.clone(), eof)
+            (bytes, open.file.length, open.file.version.take(), eof)
         } else {
             let file = tokio::select! {
                 biased;
@@ -332,11 +326,14 @@ impl PageHandler {
                 true,
             )
         };
-        if lines && (bytes.contains(&0) || std::str::from_utf8(&bytes).is_err()) {
+        if lines
+            && (bytes.contains(&0)
+                || rsi_counters::observe!(Encoding, std::str::from_utf8(&bytes)).is_err())
+        {
             return Err(FilesError::Invalid.into());
         }
         Ok((
-            Page {
+            PreviewPage {
                 offset,
                 total,
                 eof,
@@ -360,6 +357,7 @@ impl ApiHandler for PageHandler {
         input: RetainedBytes,
         output: ApiResponseCapacity,
     ) -> rsi_api_protocol::Result<ApiOutput> {
+        rsi_counters::observe!(Serialization);
         let request: Request<Selector> = serde_json::from_slice(input.as_bytes())
             .map_err(|_| ApiError::Invalid("invalid Session file window".into()))?;
         let mut capacity = output.into_finite()?;

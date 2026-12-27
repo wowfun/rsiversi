@@ -239,8 +239,8 @@ impl SessionFiles for SessionFilesClient {
         let operation = match &file {
             crate::DisplayFile::Image(_) => FilesOperation::Image,
             crate::DisplayFile::WorkspaceImage(_) => FilesOperation::WorkspaceImage,
-            crate::DisplayFile::Document(_) => FilesOperation::Document,
-            crate::DisplayFile::WorkspaceBody(_) => FilesOperation::WorkspaceBody,
+            crate::DisplayFile::Document { .. } => FilesOperation::ReadLines,
+            crate::DisplayFile::WorkspaceBody { .. } => FilesOperation::ReadBytes,
         };
         let spec = operation.spec();
         let input = self.api.input_budget(spec.class).encode(
@@ -252,32 +252,35 @@ impl SessionFiles for SessionFilesClient {
         )?;
         match self.api.call(&spec, input).await {
             Ok(ApiOutput::Reply(message)) => {
+                let bytes = message.binary.ok_or_else(malformed)?;
                 rsi_counters::observe!(Serialization);
                 let (mime, version) = match file {
-                    crate::DisplayFile::Document(_) | crate::DisplayFile::WorkspaceBody(_) => {
-                        let body: wire::PreviewMetadata<String> =
+                    crate::DisplayFile::Document { .. }
+                    | crate::DisplayFile::WorkspaceBody { .. } => {
+                        let page: wire::PreviewPage<String> =
                             serde_json::from_slice(message.json.as_bytes())
                                 .map_err(|_| malformed())?;
-                        (body.mime, body.version)
-                    }
-                    crate::DisplayFile::Image(_) | crate::DisplayFile::WorkspaceImage(_) => (
-                        serde_json::from_slice(message.json.as_bytes()).map_err(|_| malformed())?,
-                        None,
-                    ),
-                };
-                let bytes = message.binary.ok_or_else(malformed)?;
-                let valid = match file {
-                    crate::DisplayFile::Document(_) => {
-                        mime == "text/plain" && bytes.len() <= crate::MAXIMUM_DOCUMENT_BYTES
-                    }
-                    crate::DisplayFile::WorkspaceBody(_) => {
-                        mime == "application/octet-stream"
-                            && bytes.len() <= crate::MAXIMUM_PREVIEW_BYTES
+                        let (mime, offset, maximum) = if operation == FilesOperation::ReadLines {
+                            ("text/plain", 1, crate::MAXIMUM_DOCUMENT_BYTES)
+                        } else {
+                            ("application/octet-stream", 0, crate::MAXIMUM_PREVIEW_BYTES)
+                        };
+                        if !page.eof
+                            || page.offset != offset
+                            || page.total != bytes.len() as u64
+                            || page.mime != mime
+                            || bytes.len() > maximum
+                        {
+                            return Err(malformed());
+                        }
+                        (page.mime, page.version)
                     }
                     crate::DisplayFile::Image(_) | crate::DisplayFile::WorkspaceImage(_) => {
-                        !bytes.is_empty()
-                            && bytes.len() <= rsi_files_protocol::MAXIMUM_FILE_BODY_BYTES
-                            && matches!(
+                        let mime: String = serde_json::from_slice(message.json.as_bytes())
+                            .map_err(|_| malformed())?;
+                        if bytes.is_empty()
+                            || bytes.len() > rsi_files_protocol::MAXIMUM_FILE_BODY_BYTES
+                            || !matches!(
                                 mime.as_str(),
                                 "image/png"
                                     | "image/jpeg"
@@ -287,11 +290,12 @@ impl SessionFiles for SessionFilesClient {
                                     | "image/x-icon"
                                     | "image/svg+xml"
                             )
+                        {
+                            return Err(malformed());
+                        }
+                        (mime, None)
                     }
                 };
-                if !valid {
-                    return Err(malformed());
-                }
                 Ok(crate::DisplayBody {
                     mime,
                     version,

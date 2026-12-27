@@ -12,6 +12,7 @@ import {
 } from "../src/kernel/mux-client.ts";
 import { GovernedModuleLoader } from "../src/kernel/module-loader.ts";
 import { SlotRegistry } from "../src/kernel/slots.ts";
+import { FILES_API } from "../src/kernel/wire-contracts.ts";
 import {
   MAXIMUM_BROWSER_EXPORT_BYTES,
   SESSION_API,
@@ -763,7 +764,7 @@ test("MuxClient.subscribe gates GrantCredit on async onItem completion and seria
     assert.equal(creditFrames().length, 1);
 
     // Multi-chunk Text (90/91/92) + BinaryChunk (0x8a) reassembly delivers intact JSON + tight ArrayBuffer.
-    const rawPromise = client.callRaw("/api/v2/rsi-session-files-api/9/files/read/1/read", { path: "a.bin" });
+    const rawPromise = client.callRaw(`/api/v2/${FILES_API}/files/read-bytes/1/read`, { path: "a.bin" });
     const dispatchStr = s => {
       const ev = new Event("message");
       Object.defineProperty(ev, "data", { value: s });
@@ -790,7 +791,7 @@ test("MuxClient.subscribe gates GrantCredit on async onItem completion and seria
     assert.equal(reassembled.binaryBytes.byteOffset, 0);
     assert.equal(reassembled.binaryBytes.buffer.byteLength, 6);
 
-    const small = client.callRaw("/api/v2/rsi-session-files-api/9/files/read/1/read", { path: "b.bin" });
+    const small = client.callRaw(`/api/v2/${FILES_API}/files/read-bytes/1/read`, { path: "b.bin" });
     dispatchStr('81:4:4\n"application/octet-stream"');
     const chunk = dispatchBin(4, [0, 128, 255, 42]);
     const { binaryBytes } = await small;

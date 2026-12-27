@@ -6,14 +6,12 @@ use rsi_api_protocol::{
 use rsi_files_protocol::{Files, FilesError, MAXIMUM_FILE_BODY_BYTES, ReadPath, RelativePath};
 
 #[derive(Debug)]
-pub(super) struct DisplayHandler(pub(super) std::sync::Arc<Services>, pub(super) DisplayKind);
+pub(super) struct ImageHandler(pub(super) std::sync::Arc<Services>, pub(super) ImageSource);
 
 #[derive(Clone, Copy, Debug)]
-pub(super) enum DisplayKind {
-    Image,
-    WorkspaceImage,
-    Document,
-    WorkspaceBody,
+pub(super) enum ImageSource {
+    Host,
+    Workspace,
 }
 
 enum BodyPath {
@@ -67,7 +65,7 @@ fn media_type(bytes: &[u8]) -> rsi_files_protocol::Result<&'static str> {
 }
 
 #[async_trait]
-impl ApiHandler for DisplayHandler {
+impl ApiHandler for ImageHandler {
     async fn invoke(
         &self,
         context: ApiContext,
@@ -77,13 +75,8 @@ impl ApiHandler for DisplayHandler {
         let mut capacity = output.into_finite()?;
         let kind = self.1;
         let invalid = |_| ApiError::Invalid("invalid Session file request".into());
-        let maximum = match kind {
-            DisplayKind::Image | DisplayKind::WorkspaceImage => MAXIMUM_FILE_BODY_BYTES,
-            DisplayKind::Document => crate::MAXIMUM_DOCUMENT_BYTES,
-            DisplayKind::WorkspaceBody => crate::MAXIMUM_PREVIEW_BYTES,
-        };
         let (target, path) = match kind {
-            DisplayKind::Image => {
+            ImageSource::Host => {
                 rsi_counters::observe!(Serialization);
                 let request: Request<ReadPath> =
                     serde_json::from_slice(input.as_bytes()).map_err(invalid)?;
@@ -92,7 +85,7 @@ impl ApiHandler for DisplayHandler {
                 }
                 (request.target, BodyPath::Host(request.input))
             }
-            DisplayKind::WorkspaceImage | DisplayKind::Document | DisplayKind::WorkspaceBody => {
+            ImageSource::Workspace => {
                 rsi_counters::observe!(Serialization);
                 let request: Request<RelativePath> =
                     serde_json::from_slice(input.as_bytes()).map_err(invalid)?;
@@ -104,8 +97,8 @@ impl ApiHandler for DisplayHandler {
         let read = async {
             let (lease, execution, binding) = self.0.access(&context.origin, &target).await?;
             let fence = lease.fence().clone();
-            let permits =
-                u32::try_from(maximum).expect("display byte ceilings fit the scratch pool");
+            let permits = u32::try_from(MAXIMUM_FILE_BODY_BYTES)
+                .expect("display byte ceilings fit the scratch pool");
             let scratch = tokio::select! {
                 biased;
                 () = fence.retired() => return Err(FilesError::Cancelled.into()),
@@ -118,31 +111,20 @@ impl ApiHandler for DisplayHandler {
                 .guarded_files(guard.clone())
                 .map_err(|_| FilesError::Cancelled)?;
             let work = async move {
-                let (body, stamp) = match path {
+                let body = match path {
                     BodyPath::Workspace(path) => {
-                        let file = files
-                            .read_workspace_file(binding, path, maximum, stop)
-                            .await?;
-                        (file.bytes, file.stamp)
+                        files
+                            .read_workspace_file(binding, path, MAXIMUM_FILE_BODY_BYTES, stop)
+                            .await?
+                            .bytes
                     }
-                    BodyPath::Host(path) => (
-                        files.read_host_file(binding, path, maximum, stop).await?,
-                        None,
-                    ),
-                };
-                let mime = match kind {
-                    DisplayKind::WorkspaceBody => "application/octet-stream",
-                    DisplayKind::Image | DisplayKind::WorkspaceImage => media_type(&body)?,
-                    DisplayKind::Document
-                        if !body.contains(&0)
-                            && rsi_counters::observe!(Encoding, std::str::from_utf8(&body))
-                                .is_ok() =>
-                    {
-                        "text/plain"
+                    BodyPath::Host(path) => {
+                        files
+                            .read_host_file(binding, path, MAXIMUM_FILE_BODY_BYTES, stop)
+                            .await?
                     }
-                    DisplayKind::Document => return Err(FilesError::Invalid),
                 };
-                Ok::<_, FilesError>((mime, body, stamp, guard))
+                Ok::<_, FilesError>((media_type(&body)?, body, guard))
             };
             tokio::select! {
                 biased;
@@ -151,19 +133,10 @@ impl ApiHandler for DisplayHandler {
             }
         };
         match read.await {
-            Ok((mime, body, stamp, _guard)) => {
+            Ok((mime, body, _guard)) => {
                 // Transfer the already scratch-admitted allocation into the response pool.
                 let binary = capacity.split(body.capacity())?.retain_vec(body)?;
-                let json = match kind {
-                    DisplayKind::Document | DisplayKind::WorkspaceBody => {
-                        let version = stamp.as_ref().map(rsi_files_native_fs::stamp_version);
-                        capacity.encode(&crate::wire::PreviewMetadata {
-                            mime,
-                            version: version.as_deref(),
-                        })?
-                    }
-                    DisplayKind::Image | DisplayKind::WorkspaceImage => capacity.encode(&mime)?,
-                };
+                let json = capacity.encode(&mime)?;
                 Ok(ApiOutput::Reply(ApiMessage {
                     json,
                     binary: Some(binary),
