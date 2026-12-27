@@ -2878,10 +2878,10 @@ Active Chat sessions expose a topbar `SessionPanel` toggle
 (`[data-action="toggle-session-panel"]`). A [Chat aside](renderers.md)
 can supply the panel body. The built-in details action and its meter give
 way to that body while it is visible. Panel buttons provide at least
-44 by 44 pixels on touch screens. In a touch overlay, the Environment
-disclosure sits beside the workspace and folder when its heading has no
-extension actions. The button retains its accessible name. Collapsing the
-section shows the name again. The Session island groups the panel toggle with the Jobs shortcut while
+44 by 44 pixels on touch screens. Keep the Environment heading visible
+above the workspace and folder in a touch overlay. The two lines share
+one details button beside Edit workspace. The Session island groups the
+panel toggle with the Jobs shortcut while
 work runs. Its border glows for running activity and respects reduced motion.
 In closed Chat it summarizes ongoing work with the source icon and count.
 Wider headers also name the source when only one kind of work is active.

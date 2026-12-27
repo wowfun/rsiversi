@@ -2320,8 +2320,10 @@ Object.assign(window.__E2E__, {
       const disclosure = touchPage.locator('[data-session-panel][data-mode=overlay]');
       assert.equal(await toggle.getAttribute('aria-controls'),await disclosure.getAttribute('id'));
       const summary = await disclosure.boundingBox();
-      assert.ok(summary.height <= 80 && summary.width === 280,'collapsed overlay keeps the first reply visible');
       const environment = disclosure.locator('[data-section-collapse="environment"]');
+      const label = await environment.locator('.rsi-panel-head-title').boundingBox();
+      assert.ok(label.height >= 20 && label.width > 20, 'Environment must be visible in the expanded panel');
+      assert.ok(summary.height <= 104 && summary.width === 280, 'compact panel leaves the first reply visible');
       assert.equal(await environment.getAttribute('aria-expanded'), 'true');
       await touchTargets(disclosure.locator('button:visible'), 3);
       await environment.tap();

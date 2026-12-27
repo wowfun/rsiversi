@@ -14139,19 +14139,9 @@ button.rsi-history-notice { cursor: pointer; }
 @media (pointer: coarse) {
   .rsi-panel-head-toggle { min-height: 44px; min-width: 44px; }
   .rsi-panel-head-chevron { opacity: 1; }
-  .rsi-session-panel[data-mode="overlay"] [data-panel-section="environment"]:not([data-section-collapsed]):has(.rsi-session-folder):not(:has(> .rsi-panel-heading > div:not(:empty))) {
-    position: relative;
+  .rsi-session-panel[data-mode="overlay"] [data-panel-section="environment"] {
     padding-block: 0;
-    & > .rsi-panel-heading { position: absolute; inset-inline-start: 0; }
-    & .rsi-panel-head-title {
-      position: absolute;
-      width: 1px;
-      height: 1px;
-      overflow: hidden;
-      clip-path: inset(50%);
-    }
-    & .rsi-panel-head-chevron { margin-inline: auto; }
-    & .rsi-session-environment { margin-inline-start: 44px; }
+    & .rsi-session-environment .rsi-session-folder { min-height: 22px; padding-block: 1px; }
   }
 }
 [data-section-collapsed] > .rsi-panel-heading .rsi-panel-head-chevron { opacity: 1; }
