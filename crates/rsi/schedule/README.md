@@ -35,6 +35,10 @@ reservation.
 When a Host Profile omits the navigation owner, enabled reminders continue to
 run, including reminders for Sessions archived in a previous Profile. Editing a
 running standard Host's navigation setting takes effect on Host restart.
+Restoring a calendar and starting deliveries are distinct. A controller
+that replaces the standard clock must also honor the
+[Host readiness boundary](../core/README.md) before dispatching restored
+work, including when the new Profile omits navigation.
 
 Tool mutation admission captures a Host epoch before persistence. Arming requires
 a matching canonical receipt and the same still-open epoch after persistence.

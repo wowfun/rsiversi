@@ -144,18 +144,21 @@ fn select_clock_profile(fixture: &Fixture) {
     std::fs::write(&fixture.profile, profile).unwrap();
 }
 async fn boot_with_clock(fixture: &Fixture, clock: Arc<ManualClock>) -> RunningRsi {
-    boot_controller(
-        fixture,
-        Arc::new(rsi_schedule::ScheduleControllerFactory::with_clock(clock)),
-    )
-    .await
+    boot_with_clock_at(fixture.paths.clone(), &fixture.profile, clock).await
 }
 
-async fn boot_controller(
-    fixture: &Fixture,
-    controller: Arc<dyn rsi_meta::PluginFactory>,
+async fn boot_with_clock_at(
+    paths: HostPaths,
+    profile: &std::path::Path,
+    clock: Arc<ManualClock>,
 ) -> RunningRsi {
-    boot_controller_at(fixture.paths.clone(), &fixture.profile, controller).await
+    // The fixture replaces the standard controller, including its Host readiness signal.
+    let (startup, ready) = tokio::sync::watch::channel(false);
+    let controller =
+        rsi_schedule::ScheduleControllerFactory::with_clock(clock).with_startup(Some(ready));
+    let running = boot_controller_at(paths, profile, Arc::new(controller)).await;
+    startup.send_replace(true);
+    running
 }
 
 async fn boot_controller_at(
@@ -1366,8 +1369,9 @@ async fn boot_blocking_disarm(
 ) -> (RunningRsi, Arc<ArmGate>) {
     let gate = Arc::new(ArmGate::default());
     gate.block_disarm.store(true, Ordering::SeqCst);
-    let running = boot_controller(
-        fixture,
+    let running = boot_controller_at(
+        fixture.paths.clone(),
+        &fixture.profile,
         Arc::new(GatedFactory {
             clock: clock.clone(),
             gate: gate.clone(),
@@ -1687,12 +1691,7 @@ async fn delivery_child() {
             .unwrap();
         let clock = ManualClock::new();
         clock.advance(1);
-        let running = boot_controller_at(
-            paths,
-            &dirs[5],
-            Arc::new(rsi_schedule::ScheduleControllerFactory::with_clock(clock)),
-        )
-        .await;
+        let running = boot_with_clock_at(paths, &dirs[5], clock).await;
         tokio::time::sleep(std::time::Duration::from_secs(10)).await;
         let _ = running.shutdown().await;
         panic!("delivery phase did not interrupt the process");
