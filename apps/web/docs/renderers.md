@@ -23,6 +23,33 @@ generation revisions, and tags each candidate module activation with a fresh
 on generation disposal) so any `register-then-throw` failure rolls back partial
 `SlotRegistry` contributions (`slots.discardGeneration`) and candidate
 `<link rel="stylesheet">` tags before sending `commit-modules(accept: false)`.
+Trusted workbench modules can navigate without changing the active Session.
+`settingsNavigation.open({section})` opens a [Settings section](presentation.md).
+`pluginNavigation.openList()`, `openItem(id)`, `openSection(sectionId, entryId)`
+and `openBundle(packageName)` open the installed list, a built-in, a contributed
+page or a selected package's settings. A missing destination leaves the
+corresponding list available. Navigation reuses the panel and its catalog.
+An unloaded editor or package cannot apply a retired request.
+`deviceInfo.getClientInfo()` reads the browser's platform, browser name and
+version, OS version and form factor on demand where available. These
+descriptions have no identity or authority. The service makes no request
+and keeps no record.
+
+`schemaForm.mount(host, {schema, value, onChange})` renders a labelled
+`SchemaForm` fieldset and returns its disposer. The root is an object with
+nested object properties, strings, string choices, booleans, numbers or
+integers. Paths have at most four components. A schema can describe at most
+64 controls. Unsupported types, deeper paths, excess controls and references
+are rejected before placement. There is no external schema resolution.
+Titles, descriptions and choices are text. Each committed valid change calls
+`onChange(path, value)` with a property path and a scalar, or `undefined` for
+an empty optional number. Required fields, bounds and string lengths use
+the control's validity feedback. A form has no storage or RPC authority.
+Its owner saves through the applicable Host contract. Disposal removes
+the form and its callbacks.
+
+Retiring a module invalidates all four services and releases its mounted
+forms. None of them is available to a `sandbox_esm` frame.
 Overriding `rightbar` or `rightbar.session` never intercepts native turn
 execution or approval cards; if an overlay unmounts or crashes mid-turn, its
 mount `AbortSignal` aborts immediately, keyboard focus recovers to a valid
@@ -594,6 +621,10 @@ and enforce the complete client composition contract:
   The selected item also owns `plugins.detail.actions` and
   `plugins.detail.badge` beside Back and `plugins.detail.section` after the
   page. Each ordered list receives `subject: {kind: "item", pluginId, id}`.
+  The optional keyed `plugins.item.preview` outlet follows the item heading
+  for native and contributed items. It uses the item ID. Its lifetime is
+  the selected item, independent of its editor's placement. The keyed
+  `plugins.item.control` receives `view: "detail"` on a built-in page.
   A contribution can decline by rendering nothing. A focused removal
   returns to Back. Replacing only the page keeps these lists in place.
   In the expanded Host inventory, `plugins.row.config` is keyed by
@@ -607,6 +638,9 @@ and enforce the complete client composition contract:
   `plugins.bundle.config` entry has a configuration action. Its key is the
   package name. It receives `view: "page"`. Detail lists get
   `subject: {kind: "bundle", pkg: {name, installed: true}}`.
+  The ordered list `plugins.bundle.settings` follows the installed bundle's
+  configuration and receives the same subject. Replacing a settings
+  contribution preserves the configuration draft.
   They receive no listing, key, digest or install handle. The row and bundle
   configurations both use `plugins.detail.shell`. Back preserves the list
   and search. If an open configuration disappears, the directory regains

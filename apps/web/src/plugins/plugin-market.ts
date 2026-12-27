@@ -151,7 +151,10 @@ export function mountPackageMarket(
     guide = undefined;
   }
   function syncActions() {
-    if (panel.hidden || catalog.hidden) clearGuide();
+    if (panel.hidden || catalog.hidden) {
+      pendingBundle = undefined;
+      clearGuide();
+    }
     extra?.show(source.open && !panel.hidden && !catalog.hidden && !controls.hidden);
   }
   source.addEventListener("toggle", syncActions, {signal:lifetime.signal});
@@ -179,19 +182,22 @@ export function mountPackageMarket(
   catalog.append(header, notice, progress, controls);
   panel.append(catalog);
 
+  let pendingBundle: string | undefined;
+  let closeConfig: (() => void) | undefined;
   let releaseConfig: (() => void) | undefined;
   function configure(name: string, trigger: HTMLButtonElement) {
     const scroll = panel.scrollTop;
     const detail = element("div", "", "rsi-plugin-detail");
     const back = button(t("plugins.backToTab", {name:t("plugins.discover")}), () => {
       releaseConfig?.();
-      releaseConfig = undefined;
+      releaseConfig = closeConfig = undefined;
       detail.remove();
       catalog.hidden = false;
       syncActions();
       panel.scrollTop = scroll;
       (trigger.isConnected ? trigger : search).focus();
     }, "rsi-btn-ghost");
+    closeConfig = () => back.click();
     catalog.hidden = true;
     syncActions();
     panel.append(detail);
@@ -507,7 +513,7 @@ export function mountPackageMarket(
         appendPackages(selection.installed);
         more.hidden = !selection.more;
         const added = filter(next)?.querySelector("button");
-        (added ?? (selection.more ? more : refresh)).focus();
+        if (!initial) (added ?? (selection.more ? more : refresh)).focus();
         return;
       }
       state = selection;
@@ -562,9 +568,30 @@ export function mountPackageMarket(
   }
   labels();
   const stop = localeStore.subscribe(labels);
-  void request("status", {}, true);
+  const ready = request("status", {}, true);
   return {
     syncActions,
+    async openBundle(packageName: string, signal?: AbortSignal) {
+      closeConfig?.();
+      pendingBundle = packageName;
+      if (!state) await ready;
+      while (state && !signal?.aborted && pendingBundle === packageName && !lifetime.signal.aborted) {
+        const entry = offers.querySelector<HTMLElement>('[data-package="' + CSS.escape(packageName) + '"]');
+        const action = entry?.querySelector<HTMLButtonElement>("[data-configure-package]");
+        if (entry && action) {
+          if (entry.hidden) {
+            search.value = "";
+            filter(0);
+          }
+          action.click();
+          return;
+        }
+        const after = state.installed.at(-1)?.name;
+        if (!state.more || !after || packageName <= after || refresh.disabled) break;
+        await request("status", {after}, true);
+        if (after === state.installed.at(-1)?.name) break;
+      }
+    },
     openSourceForm() {
       source.hidden = false;
       source.open = true;

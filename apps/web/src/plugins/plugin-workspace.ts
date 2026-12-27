@@ -1,3 +1,4 @@
+import type { PluginDestination } from "../kernel/module-loader.ts";
 import { tabList } from "../primitives/tab-list.ts";
 import { mountPluginProfile } from "./plugin-profile.ts";
 import { mountPluginEnhancements } from "./plugin-enhancements.ts";
@@ -794,6 +795,12 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     }
   }
 
+  function entryFor(section: string, entry: string) {
+    for (const row of contributed.querySelectorAll<HTMLButtonElement>("button[data-plugin-entry]")) {
+      if (row.dataset.pluginSection === section && row.dataset.pluginEntry === entry) return row;
+    }
+  }
+
   function openSettings(
     page: PluginPage | RegisteredSlotContribution | HostInstance,
     entry: HTMLButtonElement,
@@ -821,7 +828,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
       else (entry.hidden ? filter : entry).focus();
     }
     if (typeof page === "string") {
-      settings = {entry, ...mountPluginSettings(detail, page, controller.mux, slots, backToList, handles["plugins.item.control"])};
+      settings = {entry, ...mountPluginSettings(detail, page, controller.mux, slots, backToList, handles)};
       return;
     }
 
@@ -841,12 +848,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
       clearSelection() { if (active()) backToList(); },
       selectEntry(next: string) {
         if (!active()) return;
-        for (const target of contributed.querySelectorAll<HTMLButtonElement>("button[data-plugin-entry]")) {
-          if (target.dataset.pluginSection === pluginId && target.dataset.pluginEntry === next) {
-            target.click();
-            return;
-          }
-        }
+        entryFor(pluginId, next)?.click();
       },
     });
     const ownPage = (host: HTMLElement) =>
@@ -1321,8 +1323,23 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     updateWorkspace();
   });
   return {
-    showInstalled() { showOverview(); selectTopTab("installed"); },
-    showProfile: () => openSubView("profile", profileAux.button),
+    navigate(target: PluginDestination, request?: AbortSignal) {
+      if (target.kind === "bundle") {
+        selectTopTab("discover");
+        market?.openBundle(target.packageName, request);
+        return;
+      }
+      selectTopTab("installed");
+      const entry = target.kind === "section" ? entryFor(target.sectionId, target.entryId) :
+        target.kind === "item" ? entries.find(row => row.page === target.id)?.button : undefined;
+      if (!entry) return showOverview();
+      if (entry.hidden && filter.value) {
+        filter.value = "";
+        filterSettings();
+      }
+      if (entry.closest("[hidden]")) return showOverview();
+      entry.click();
+    },
     dispose() {
       lifetime.abort();
       workspaceActions?.abort();

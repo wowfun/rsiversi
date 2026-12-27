@@ -386,7 +386,8 @@ test("ScopedPluginClientContext converges to typed facade and auto-aborts subscr
           assert.ok(Object.isFrozen(ctx));
           assert.deepEqual(
             Object.keys(ctx).sort(),
-            ["hostRpc", "panels", "pluginGenerationId", "pluginId", "sessions", "signal", "slots"],
+            ["deviceInfo", "hostRpc", "panels", "pluginGenerationId", "pluginId", "pluginNavigation",
+              "schemaForm", "sessions", "settingsNavigation", "signal", "slots"],
           );
           const reply = await ctx.hostRpc.query("catalog/list", { q: "demo" });
           assert.equal(reply.host_generation, "gen-1");
@@ -425,4 +426,37 @@ test("ScopedPluginClientContext converges to typed facade and auto-aborts subscr
   sessionListener("sess-C");
   assert.equal(receivedSessions, 1, "retired generation listener must never fire after disposal");
   await assert.rejects(() => capturedCtx.hostRpc.query("catalog/list"), /retired/i);
+});
+
+test("navigation and device descriptions expire with a replaced renderer", async () => {
+  const navigation = [];
+  const contexts = [];
+  const loader = new GovernedModuleLoader({
+    slots:new SlotRegistry(),
+    openSettings: id => navigation.push(id),
+    openPlugins: (target, signal) => navigation.push([target, signal]),
+  }, {importer: async () => ({activate(ctx) { contexts.push(ctx); }})});
+  const replace = digest => loader.applyBootManifest(makeManifest(digest, [{
+    id:"settings", abi:"rsi-esm-v1", entry_url:"/settings.js", entry_sha256:digest,
+    module_digest:digest, style_urls:[],
+  }]));
+  await replace(DIGEST_A);
+  const first = contexts[0];
+  first.settingsNavigation.open({section:"models"});
+  first.pluginNavigation.openSection("books", "reader");
+  first.pluginNavigation.openBundle("paper");
+  first.pluginNavigation.openItem("shell");
+  assert.equal(first.deviceInfo.getClientInfo().source, "browser");
+  assert.deepEqual(navigation, ["models",
+    [{kind:"section", sectionId:"books", entryId:"reader"}, first.signal],
+    [{kind:"bundle", packageName:"paper"}, first.signal],
+    [{kind:"item", id:"shell"}, first.signal]]);
+  await replace(DIGEST_B);
+  first.settingsNavigation.open({section:"remote-connection"});
+  first.pluginNavigation.openList();
+  assert.ok(navigation[1][1].aborted);
+  assert.equal(first.deviceInfo.getClientInfo(), undefined);
+  assert.equal(navigation.length, 4);
+  contexts[1].pluginNavigation.openList();
+  assert.deepEqual(navigation[4], [{kind:"list"}, contexts[1].signal]);
 });

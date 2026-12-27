@@ -1849,6 +1849,7 @@ Object.assign(window.__E2E__, {
     await checkSettingsLauncher(context, serverOrigin, locale);
     await checkRemoteSections(context, serverOrigin, locale);
     await checkSectionFactory(context, serverOrigin, locale);
+    await checkClientServices(context, serverOrigin, locale);
     await checkProviderLifetime(context, serverOrigin, locale);
     await checkSettingsMarks(context, serverOrigin, locale);
     await checkRightbar(context, serverOrigin, locale);
@@ -7303,6 +7304,9 @@ async function checkBundleSettings(context,origin,locale) {
     await page.evaluate(()=>{
       const env=window.__E2E__,scope=env.slots.forGeneration("package@1","package");
       env.bundleVisits=[];
+      scope.register({id:"contributions",slot:"plugins.bundle.settings",order:0,render(host,ctx) {
+        host.textContent = "Options for " + ctx.props.subject.pkg.name;
+      }});
       for(const name of ["planner","paper"]) {
         scope.register({
           id:name,slot:"plugins.bundle.config",key:name,
@@ -7332,6 +7336,7 @@ async function checkBundleSettings(context,origin,locale) {
     await configure.click();
     const title=market.locator('[data-factory="plugins.detail.shell"] h2');
     assert.ok(await title.evaluate(el=>el===document.activeElement&&el.textContent==="planner"));
+    assert.ok(await market.getByText("Options for planner",{exact:true}).isVisible());
     const section=market.getByText("Local planner",{exact:true});
     assert.ok(await section.isVisible());
     const field=market.locator("#package-field");
@@ -7343,7 +7348,7 @@ async function checkBundleSettings(context,origin,locale) {
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"bundle-"+locale+".png")});
     await market.getByRole("button",{name:locale==="en"?"Back to Discover":"返回 发现",exact:true}).click();
     assert.ok(await configure.evaluate(el=>el===document.activeElement));
-    await configure.click();
+    await page.evaluate(()=>window.__E2E__.app.openPlugins({kind:"bundle",packageName:"planner"}));
     await field.focus();
     const reads=await page.evaluate(()=>{
       const env=window.__E2E__;
@@ -7651,6 +7656,10 @@ async function checkPluginDetail(context,origin,locale) {
           else render(host,ctx,"Book");
         },
       });
+      slots.forGeneration("book@1","book").register({
+        slot:"plugins.item.preview",id:"preview",key:"chapter",order:0,
+        render(host) { host.textContent = "Chapter preview"; },
+      });
       env.installDetail=()=>slots.forGeneration("extra@1","extra").register({
         slot:"plugins.section.detail",key:"book",id:"chapters",
         render(host,ctx) { render(host,ctx,"Report"); },
@@ -7658,7 +7667,8 @@ async function checkPluginDetail(context,origin,locale) {
     });
     const row=page.locator('[data-plugin-entry="chapter"]');
     const before=await row.elementHandle();
-    await row.click();
+    await page.evaluate(()=>window.__E2E__.app.openPlugins({kind:"section",sectionId:"book",entryId:"chapter"}));
+    assert.ok(await page.getByText("Chapter preview",{exact:true}).isVisible());
     const field=page.locator("#current-field"),title=page.locator("#current-detail");
     await field.focus();
     await page.evaluate(()=>{
@@ -8308,6 +8318,102 @@ async function checkRemoteSections(context, origin, locale) {
     assert(await dialog.isVisible());
     console.info("retired devices",await streams());
     assert.equal(await streams(),0);
+  } finally { await page.close(); }
+}
+
+async function checkClientServices(context, origin, locale) {
+  const page = await context.newPage();
+  const schemaRequests = [];
+  page.on("request", req => { if (req.url().includes("schema.invalid")) schemaRequests.push(req.url()); });
+  try {
+    await page.goto(origin + "/workbench");
+    await page.waitForFunction(() => window.__E2E__?.app);
+    const bounds = await page.evaluate(async () => {
+      const env = window.__E2E__, {app} = env;
+      const {GovernedModuleLoader} = await import("/document/assets/kernel/module-loader.js");
+      const {DESKTOP_BRIDGE_PROTOCOL} = await import("/document/assets/kernel/desktop-bridge.js");
+      const contexts = env.contexts = [];
+      const changes = env.changes = [];
+      const loader = new GovernedModuleLoader({
+        slots:app.slots, openSettings:app.openSettings, openPlugins:app.openPlugins,
+      }, {importer:async () => ({activate(ctx) {
+        contexts.push(ctx);
+        ctx.slots.register({
+          slot:"settings.section", id:"schema", order:41, title:"Reader settings",
+          render(host) {
+            return ctx.schemaForm.mount(host, {
+              schema:{type:"object", title:"Reader", properties:{
+                label:{type:"string",title:"Label",description:"Literal <b>text</b>",maxLength:32},
+                group:{type:"object",title:"Output",properties:{
+                  copies:{type:"integer",title:"Copies",minimum:1,maximum:10},
+                  mode:{type:"string",title:"Format",enum:["Text","PDF"]},
+                  show:{type:"boolean",title:"Show summary"}
+                }},
+              }},
+              value:{label:"Initial", group:{mode:"Text",copies:3,show:true}},
+              onChange:(path,value) => changes.push([path,value]),
+            });
+          }
+        });
+      }})});
+      env.replaceRenderer = async letter => {
+        const digest = letter.repeat(64);
+        await loader.applyBootManifest({
+          revision:digest, core_sha256:"f".repeat(64), trusted_inline_styles:false,
+          desktop_bridge:DESKTOP_BRIDGE_PROTOCOL, reload_required:false, modules:[{
+            id:"reader", abi:"rsi-esm-v1", entry_url:"/reader.js", entry_sha256:digest, module_digest:digest, style_urls:[]
+          }],
+        });
+      };
+      await env.replaceRenderer("a");
+      const initial = contexts[0];
+      const fields = count => ({type:"object",properties:Object.fromEntries(
+        Array.from({length:count}, (_,i) => ["control"+i,{type:"string"}]))});
+      const deep = n => n === 0 ? {type:"boolean"} : {type:"object",properties:{next:deep(n-1)}};
+      const probe = schema => {
+        const host = document.createElement("div");
+        try {
+          const stop = initial.schemaForm.mount(host,{schema,value:{},onChange(){}});
+          const count = host.querySelectorAll("input").length;
+          stop();
+          return [count,host.childElementCount];
+        } catch (error) { return [error.name,host.childElementCount]; }
+      };
+      initial.settingsNavigation.open({section:"schema"});
+      return [initial.deviceInfo.getClientInfo().source,probe(fields(64)),probe(fields(65)),probe(deep(4)),probe(deep(5)),
+        probe({type:"object",properties:{remote:{$ref:"https://schema.invalid/config"}}})];
+    });
+    assert.deepEqual(bounds,["browser",[64,0],["RangeError",0],[1,0],["RangeError",0],["TypeError",0]]);
+    assert.deepEqual(schemaRequests,[]);
+    const label = page.getByLabel(/Label.*Literal/);
+    await label.fill("Edited");
+    const copies = page.getByLabel("Copies");
+    await copies.fill("99");
+    await copies.press("Tab");
+    await copies.fill("7");
+    await copies.press("Tab");
+    await page.getByRole("combobox",{name:"Format",exact:true}).selectOption("PDF");
+    await page.getByLabel("Show summary").uncheck();
+    const changes = [[["label"],"Edited"],[["group","copies"],7],[["group","mode"],"PDF"],[["group","show"],false]];
+    assert.deepEqual(await page.evaluate(() => window.__E2E__.changes),changes);
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"schema-"+locale+".png")});
+    await label.fill("Uncommitted draft");
+    const after = await page.evaluate(async () => {
+      const env = window.__E2E__, old = env.contexts[0], input = document.activeElement;
+      await env.replaceRenderer("b");
+      input.dispatchEvent(new Event("change", {bubbles:true}));
+      old.settingsNavigation.open({section:"models"});
+      old.pluginNavigation.openList();
+      return [input.isConnected,env.changes,old.signal.aborted];
+    });
+    assert.deepEqual(after, [false,changes,true]);
+    assert.equal(await label.inputValue(),"Initial");
+    await page.evaluate(() => window.__E2E__.contexts[1].pluginNavigation.openItem("shell"));
+    await page.locator('[data-plugin-settings="shell"]').waitFor();
+    assert.equal(await page.locator("dialog.rsi-modal[open]").count(),0);
+    await page.evaluate(() => window.__E2E__.contexts[1].pluginNavigation.openList());
+    assert.equal(await page.locator('[data-plugin-settings="shell"]:visible').count(),0);
+    assert.equal(await page.evaluate(() => window.__E2E__.controller.store.getSnapshot().activeSessionId),"sess_a");
   } finally { await page.close(); }
 }
 

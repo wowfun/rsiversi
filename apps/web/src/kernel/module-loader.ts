@@ -1,3 +1,5 @@
+import { getClientInfo, type BrowserDeviceInfo } from "./device-info.ts";
+import { mountSchemaForm, type SchemaFormOptions } from "./schema-form.ts";
 import { MuxCallError, type MuxClient, randomHex } from "./mux-client.ts";
 import type { SlotRegistrar, SlotRegistry } from "./slots.ts";
 import { createStore } from "./store.ts";
@@ -89,7 +91,22 @@ export interface PluginHostRpcFacade {
   ): () => void;
 }
 
+export type PluginDestination =
+  | {kind:"list"}
+  | {kind:"item"; id:string}
+  | {kind:"section"; sectionId:string; entryId:string}
+  | {kind:"bundle"; packageName:string};
+
+export interface PluginNavigation {
+  openList(): void;
+  openItem(id: string): void;
+  openSection(sectionId: string, entryId: string): void;
+  openBundle(packageName: string): void;
+}
+
 export interface PluginClientContext {
+  openSettings?(section: string): void;
+  openPlugins?(target: PluginDestination, signal: AbortSignal): void;
   slots: SlotRegistry;
   sessions?: PluginSessionFacade;
   panels?: PluginPanelsFacade;
@@ -104,6 +121,10 @@ export interface ScopedPluginClientContext {
   readonly sessions: PluginSessionFacade;
   readonly panels: PluginPanelsFacade;
   readonly hostRpc: PluginHostRpcFacade;
+  readonly settingsNavigation: {open(target: {section:string}): void};
+  readonly pluginNavigation: PluginNavigation;
+  readonly deviceInfo: {getClientInfo(): BrowserDeviceInfo | undefined};
+  readonly schemaForm: {mount(host: HTMLElement, options: SchemaFormOptions): () => void};
 }
 
 export type ModuleDisposeFn = () => void;
@@ -442,7 +463,10 @@ export class GovernedModuleLoader {
     cleanups: Set<() => void>,
   ): ScopedPluginClientContext | undefined {
     if (!this.#context) return undefined;
-    const { slots, sessions: baseSessions, panels: basePanels, mux } = this.#context;
+    const { slots, sessions: baseSessions, panels: basePanels, mux, openSettings, openPlugins } = this.#context;
+    const navigate = (target: PluginDestination) => {
+      if (!signal.aborted) openPlugins?.(target, signal);
+    };
     const track = (stop: () => void) => {
       let stopped = false;
       const wrapped = () => {
@@ -532,8 +556,23 @@ export class GovernedModuleLoader {
         }));
       },
     };
-    return Object.freeze({
+    return Object.freeze<ScopedPluginClientContext>({
       slots: slots.forGeneration(generationId, pluginId),
+      settingsNavigation: {
+        open({section}) { if (!signal.aborted) openSettings?.(section); },
+      },
+      pluginNavigation: {
+        openList: () => navigate({kind:"list"}),
+        openItem: id => navigate({kind:"item", id}),
+        openSection: (sectionId, entryId) => navigate({kind:"section", sectionId, entryId}),
+        openBundle: packageName => navigate({kind:"bundle", packageName}),
+      },
+      deviceInfo: {getClientInfo: () => signal.aborted ? undefined : getClientInfo()},
+      schemaForm: {
+        mount(host, options) {
+          return signal.aborted ? () => {} : track(mountSchemaForm(host, options));
+        },
+      },
       pluginId,
       pluginGenerationId: generationId,
       signal,

@@ -48,6 +48,8 @@ export async function bootOwnedWorkbench(bootstrap?: WorkbenchBootPayload | null
     const bootManifest = bootstrap?.boot_manifest ?? readBootManifestFromDocument(document);
     const loader = new GovernedModuleLoader({
       slots: app.slots,
+      openSettings: app.openSettings,
+      openPlugins: app.openPlugins,
       mux,
       sessions: {
         activeSessionId: () => controller.store.getSnapshot().activeSessionId,

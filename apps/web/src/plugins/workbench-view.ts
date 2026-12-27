@@ -1,3 +1,4 @@
+import type { PluginDestination } from "../kernel/module-loader.ts";
 import { createdTask, scheduleCard } from "../features/conversation/schedule-card.ts";
 import type { ScheduleLink } from "../models/schedule.ts";
 import { appendEntry, flatEntries, type EntryList } from "../models/conversation-entries.ts";
@@ -233,7 +234,11 @@ import type { createSessionSurfacesCoordinator } from "./session-surfaces-view.t
 import { createSettingsDialogController } from "./settings-view.ts";
 import { installWorkbenchComposition } from "./core-factories.ts";
 
+type PanelContent = {dispose(): void; navigate?(target: PluginDestination, signal?: AbortSignal): void};
+
 export interface MountedWorkbench {
+  openSettings(section: string): void;
+  openPlugins(target: PluginDestination, signal?: AbortSignal): void;
   controller: WorkbenchController;
   slots: SlotRegistry;
   dock: ReturnType<typeof createDockStore>;
@@ -306,7 +311,7 @@ export function mountWorkbenchApp(
   panelArea.id = "rsi-main-panel";
   panelArea.className = "rsi-pane-main";
   panelArea.hidden = true;
-  let activePanel: {opener: HTMLButtonElement; dispose(): void; showInstalled?(): void; showProfile?(): void} | undefined;
+  let activePanel: (PanelContent & {opener: HTMLButtonElement}) | undefined;
 
   const rightAside = doc.createElement("aside");
   rightAside.id = "rsi-inspector";
@@ -1715,11 +1720,12 @@ export function mountWorkbenchApp(
 
   const pluginMenu = entryMenu(() => openPanel("plugins"), prompt => startDraftWith(prompt, true));
   const removeConversationMenu = registerConversationMenu(slots, pluginMenu);
-  const removePluginSettingsLink = registerPluginSettingsLink(slots, () => {
+  const removePluginSettingsLink = registerPluginSettingsLink(slots, () => openPlugins({kind:"list"}));
+  function openPlugins(target: PluginDestination, signal?: AbortSignal) {
     settingsDialog.close();
     openPanel("plugins");
-    activePanel?.showInstalled?.();
-  });
+    activePanel?.navigate?.(target, signal);
+  }
 
   modelButton.addEventListener("click", () => {
     if (!modelButton.isConnected || modelButton.popoverTargetElement) return;
@@ -1746,16 +1752,19 @@ export function mountWorkbenchApp(
     panels.syncMarks();
     workspaceBrowser.updateSelection();
     renderRightDock();
-    if (focus) (opener.checkVisibility() ? opener : panels.more.checkVisibility() ? panels.more : promptInput).focus();
+    if (focus) {
+      const target = leftAside.inert || leftAside.hidden ? promptInput : opener.checkVisibility() ? opener : panels.more;
+      target.focus();
+    }
   }
   function openPanel(kind: "plugins" | "schedules" | PluginPanel, task?: ScheduleLink) {
     actionCards.closePage();
     const opener = typeof kind === "string" ? panels[kind] : kind.opener;
     dock.closeCompactDrawers();
     clearHistorySearch();
-    let pendingView: "installed" | "profile" | undefined;
+    let pending: {target:PluginDestination; signal?:AbortSignal} | undefined;
     let disposed = false;
-    let resolved: {dispose(): void; showInstalled?(): void; showProfile?(): void} | undefined;
+    let resolved: PanelContent | undefined;
     if (activePanel?.opener === opener) {
       const heading = panelArea.querySelector("h1");
       if (heading) heading.focus();
@@ -1783,13 +1792,9 @@ export function mountWorkbenchApp(
         disposed = true;
         resolved?.dispose();
       },
-      showInstalled() {
-        if (resolved) resolved.showInstalled?.();
-        else pendingView = "installed";
-      },
-      showProfile() {
-        if (resolved) resolved.showProfile?.();
-        else pendingView = "profile";
+      navigate(target: PluginDestination, signal?: AbortSignal) {
+        if (resolved) resolved.navigate?.(target, signal);
+        else pending = {target, signal};
       },
     };
     activePanel = proxy;
@@ -1799,8 +1804,8 @@ export function mountWorkbenchApp(
       void loadPluginWorkspaceModule().then(({ mountPluginWorkspace }) => {
         if (disposed || activePanel !== proxy) return;
         resolved = mountPluginWorkspace(panelArea, controller, toggle, close, slots, composition.handles);
-        if (pendingView === "installed") resolved.showInstalled?.();
-        else if (pendingView === "profile") resolved.showProfile?.();
+        if (pending && !pending.signal?.aborted) resolved.navigate?.(pending.target, pending.signal);
+        pending = undefined;
       });
     } else {
       void loadScheduleWorkspaceModule().then(({ mountScheduleWorkspace }) => {
@@ -1823,7 +1828,7 @@ export function mountWorkbenchApp(
       draft.preset = {id:"creator", name:t("preset.creator.name"), source:"system"};
       preset.sync();
     }
-    setDraft((draft.text ? draft.text + "\n\n" : "") + prompt);
+    if (prompt) setDraft((draft.text ? draft.text + "\n\n" : "") + prompt);
     promptInput.focus();
   }
   function navigateToConversation() {
@@ -6536,6 +6541,8 @@ export function mountWorkbenchApp(
     slots,
     dock,
     bridge,
+    openSettings,
+    openPlugins,
     dispose() {
       clearTimeout(connectionDelay);
       clearTimeout(railSlideTimer);

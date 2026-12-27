@@ -1,4 +1,5 @@
-import type { SlotAuthorityHandle, SlotRegistry } from "../kernel/slots.ts";
+import type { SlotRegistry } from "../kernel/slots.ts";
+import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 import { t } from "../kernel/i18n.ts";
 import { LocalDiagnostics, type MuxClient } from "../kernel/mux-client.ts";
 import type { ModelRefWire } from "../models/setup-store.ts";
@@ -44,7 +45,7 @@ export function mountPluginSettings(
   mux: MuxClient,
   slots: SlotRegistry,
   back?: () => void,
-  control?: SlotAuthorityHandle,
+  handles?: InstalledWorkbenchComposition["handles"],
 ) {
   const doc = panel.ownerDocument;
   const { element, button } = pluginControls(doc);
@@ -59,11 +60,14 @@ export function mountPluginSettings(
   const heading = element("div", "", "rsi-plugin-heading");
   const actions = element("div");
   heading.append(title);
-  if (control) heading.append(actions);
+  heading.append(actions);
   const description = element("p", t("pluginSettings." + page + ".hint"), "rsi-muted-note rsi-plugin-hero-desc");
   hero.append(iconBox, heading, description);
-  panel.replaceChildren(hero, body);
-  const outlet = control?.mountOutlet(actions, { entryKey: page });
+  const preview = element("div");
+  panel.replaceChildren(hero, preview, body);
+  const placement = {entryKey:page, focusOnRemoval:() => title.focus()};
+  const outlet = handles?.["plugins.item.control"]?.mountOutlet(actions, {...placement, props:{view:"detail"}});
+  const sample = handles?.["plugins.item.preview"]?.mountOutlet(preview, placement);
   if (back) {
     const backBtn = button(t("pluginSettings.back"), back, "rsi-btn-ghost rsi-plugin-back");
     backBtn.prepend(icon(doc, "chevron-right"));
@@ -77,6 +81,7 @@ export function mountPluginSettings(
     dismiss: content.dismiss,
     dispose() {
       outlet?.dispose();
+      sample?.dispose();
       content.dispose();
     },
   };
