@@ -195,7 +195,7 @@ pub async fn encode_frame<T: Serialize>(
     let encode = || {
         let mut frame = Frame(vec![0; 4]);
         serde_json::to_writer(&mut frame, value).map_err(io::Error::other)?;
-        let length = u32::try_from(frame.0.len() - 4).expect("frame length bounded by MAX_FRAME");
+        let length = u32::try_from(frame.0.len() - 4).map_err(io::Error::other)?;
         frame.0[..4].copy_from_slice(&length.to_be_bytes());
         Ok::<_, io::Error>(frame.0)
     };
