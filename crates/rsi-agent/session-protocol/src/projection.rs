@@ -60,6 +60,16 @@ impl ProjectionValue {
     pub fn new(value: serde_json::Value) -> Result<Self> {
         Self::checked(DomainStateValue::new(value)?)
     }
+    /// Converts a typed view whose producer already bounds all fields and collections.
+    /// This allocates JSON directly and checks structure and canonical byte limits.
+    /// Use [`Self::encode`] if output size is unknown before serialization.
+    pub fn from_bounded<T: Serialize + ?Sized>(view: &T) -> Result<Self> {
+        rsi_counters::observe!(Serialization);
+        let value = serde_json::to_value(view)
+            .map_err(|error| SessionError::Encoding(error.to_string()))?;
+        Self::new(value)
+    }
+
     /// Encodes linked typed output through a bounded writer before JSON allocation.
     pub fn encode<T: Serialize + ?Sized>(value: &T) -> Result<Self> {
         Self::checked(DomainStateValue::encode(value)?)

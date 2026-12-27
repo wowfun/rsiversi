@@ -111,7 +111,7 @@ impl SessionProjection for Todo {
             return Err(ContributionError::Closed);
         }
         let (_, list) = self.state.current(context.domains()).map_err(invalid)?;
-        ProjectionValue::new(serde_json::to_value(list).map_err(invalid)?).map_err(invalid)
+        ProjectionValue::from_bounded(&list).map_err(invalid)
     }
 }
 #[async_trait]

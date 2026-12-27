@@ -5,6 +5,22 @@ use rsi_agent_session_protocol::{
 use serde_json::json;
 
 #[test]
+fn direct_views_preserve_serialized_content_and_apply_canonical_limits() {
+    use rsi_agent_session_protocol::MAXIMUM_PROJECTION_VALUE_BYTES;
+    let mut text = "\"".repeat((MAXIMUM_PROJECTION_VALUE_BYTES - 2) / 2);
+    let value = ProjectionValue::from_bounded(&text).unwrap();
+    assert_eq!(value, ProjectionValue::encode(&text).unwrap());
+    assert_eq!(value.value(), &text);
+    text.push('x');
+    assert!(ProjectionValue::from_bounded(&text).is_err());
+    assert!(ProjectionValue::encode(&text).is_err());
+
+    let nested = (0..=rsi_ai_protocol::MAX_JSON_DEPTH)
+        .fold(serde_json::Value::Null, |value, _| json!([value]));
+    assert!(ProjectionValue::from_bounded(&nested).is_err());
+}
+
+#[test]
 fn projection_values_are_complete_bounded_and_failures_are_isolated_entries() {
     let entry = ProjectionEntry::value(
         ContributionId::new("fixture.plan").unwrap(),

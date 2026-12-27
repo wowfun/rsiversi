@@ -125,7 +125,7 @@ impl SessionProjection for PolicyView {
         let (_, selected) = self.0.current(ctx.domains()).map_err(invalid)?;
         let state = selected.unwrap_or_default();
         let permission = state.selection.as_ref().or(header.settings().permission());
-        ProjectionValue::encode(&Effective {
+        let view = Effective {
             preset: permission.map(|value| value.preset.as_str()),
             sandbox: SessionPermission::bounded_sandbox(
                 header,
@@ -137,7 +137,12 @@ impl SessionProjection for PolicyView {
             ),
             auto_review: state.auto_review,
             rules: &state.rules,
-        })
+        };
+        if view.rules.is_empty() {
+            ProjectionValue::from_bounded(&view)
+        } else {
+            ProjectionValue::encode(&view)
+        }
         .map_err(invalid)
     }
 }

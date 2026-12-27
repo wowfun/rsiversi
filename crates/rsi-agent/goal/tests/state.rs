@@ -125,7 +125,7 @@ fn policy_codes_use_remaining_projection_space_and_leave_room_for_in_flight_evid
         },
     )
     .unwrap();
-    assert!(rsi_agent_session_protocol::ProjectionValue::encode(&state).is_ok());
+    assert!(rsi_agent_session_protocol::ProjectionValue::from_bounded(&state).is_ok());
     assert_eq!(state.goal.unwrap().block_code.unwrap().len(), 20 * 1024);
 }
 
@@ -260,7 +260,7 @@ fn editing_a_blocked_goal_keeps_space_only_for_outcomes_still_possible() {
     )
     .unwrap();
     state.validate().unwrap();
-    rsi_agent_session_protocol::ProjectionValue::encode(&state).unwrap();
+    rsi_agent_session_protocol::ProjectionValue::from_bounded(&state).unwrap();
 }
 
 #[test]
@@ -790,7 +790,7 @@ fn a_settled_blocked_goal_fits_the_public_projection_at_escaped_text_limits() {
         },
     )
     .unwrap();
-    let view = rsi_agent_session_protocol::ProjectionValue::encode(&state).unwrap();
+    let view = rsi_agent_session_protocol::ProjectionValue::from_bounded(&state).unwrap();
     let receipt = &view.value()["goal"]["reservation"];
     assert_eq!(receipt["message_id"], message.as_str());
     assert_eq!(receipt["input_sha256"], digest);

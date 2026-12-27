@@ -110,7 +110,7 @@ impl SessionProjection for Selection {
         if cancellation.is_cancelled() {
             return Err(ContributionError::Closed);
         }
-        ProjectionValue::encode(&resolve_selection(
+        ProjectionValue::from_bounded(&resolve_selection(
             context.header(),
             context.domains().iter().map(|view| &view.snapshot),
             None,

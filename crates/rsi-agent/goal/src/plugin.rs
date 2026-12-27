@@ -199,7 +199,7 @@ impl SessionProjection for GoalPlugin {
             return Err(ContributionError::Closed);
         }
         let (_, state) = self.state.current(context.domains()).map_err(invalid)?;
-        ProjectionValue::encode(&state).map_err(invalid)
+        ProjectionValue::from_bounded(&state).map_err(invalid)
     }
 }
 

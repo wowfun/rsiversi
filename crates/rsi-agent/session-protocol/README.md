@@ -576,6 +576,14 @@ failure fits 4 KiB of diagnostic text, and the complete envelope fits 5 MiB.
 Decode validates those bounds and identities. Snapshot admission uses the
 exact canonical length of each validated value without serializing it again.
 Only the surrounding fields and failed entries need measuring at assembly.
+`ProjectionValue::from_bounded` builds the JSON value directly for typed
+views whose fields and container lengths are bounded by their producer
+before serialization. This covers a model selection, validated Goal or
+TODO state and the effective permission view without saved rules. User
+text still passes through its domain's field limits. Structure and canonical
+projection size are checked on every conversion. Dynamic views including
+saved permission rules, schedule reminders, Team data and plan tools use
+`ProjectionValue::encode` with a bounded writer before JSON allocation.
 Consumers advance both durable cursors monotonically. A durable view never
 regresses to a draft.
 The optional bounded `generation_rejection` is current resident replacement

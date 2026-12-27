@@ -34,6 +34,14 @@ fn length_passes_and_domain_admission_count_attempted_operations_only() {
     assert_eq!(counts[Counting as usize], 0);
     assert_eq!(counts[Budgets as usize], 1);
 
+    let value = ProjectionValue::from_bounded("树").unwrap();
+    assert_eq!(value.value(), "树");
+    let counts = rsi_counters::snapshot(true);
+    assert_eq!(counts[Serialization as usize], 2);
+    assert_eq!(counts[Verification as usize], 1);
+    assert_eq!(counts[Counting as usize], 1);
+    assert_eq!(counts[Budgets as usize], 3);
+
     // A prebuilt value applies structure, domain size and projection size limits.
     let value = serde_json::Value::String("x".repeat(MAXIMUM_PROJECTION_VALUE_BYTES));
     assert!(ProjectionValue::new(value).is_err());
