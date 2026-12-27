@@ -502,7 +502,6 @@ impl DeferredLanguageCheckpoint {
                 "terminal deferred output requires terminal status and a sequence number",
             ));
         }
-        validate_deferred_provider_state(self.provider_state.as_ref())?;
         Ok(())
     }
 
@@ -562,27 +561,12 @@ impl DeferredLanguageCheckpoint {
                 "deferred checkpoint status or sequence regressed",
             ));
         }
-        validate_deferred_provider_state(provider_state.as_ref())?;
         self.status = status;
         self.event_stream_terminal = event_stream_terminal;
         self.sequence_number = Some(sequence_number);
         self.provider_state = provider_state;
         Ok(())
     }
-}
-
-fn validate_deferred_provider_state(
-    provider_state: Option<&ProviderExtension>,
-) -> Result<(), AiContractError> {
-    let Some(state) = provider_state else {
-        return Ok(());
-    };
-    if state.encoded_len() > MAX_EXTENSION_BYTES {
-        return Err(AiContractError::invalid(
-            "deferred provider state exceeds its byte bound",
-        ));
-    }
-    Ok(())
 }
 
 fn validate_deferred_status_transition(
@@ -897,7 +881,7 @@ impl LanguageCallOrigin {
             })
         }));
         entry.bytes += value.encoded_len();
-        if entry.bytes <= crate::MAX_EXTENSION_BYTES {
+        if entry.bytes <= MAX_EXTENSION_BYTES {
             entry.records.push(value);
             self.tool_replay = previous;
         }

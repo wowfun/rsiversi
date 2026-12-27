@@ -273,6 +273,34 @@ fn language_stream_requires_one_terminal_event() {
 }
 
 #[test]
+fn extension_weight_includes_the_wire_envelope_and_debug_hides_the_payload() {
+    let value = serde_json::from_str::<serde_json::Value>(
+        r#"{"signature":"opaque","key\"":[null,false,"世界\n",1.200e+17]}"#,
+    )
+    .unwrap();
+    for version in [0, 9, 10, u32::MAX] {
+        let extension = ProviderExtension::new("a\\b\"c", version, value.clone()).unwrap();
+        let wire = serde_json::to_vec(&extension).unwrap();
+        assert_eq!(extension.encoded_len(), wire.len());
+        assert_eq!(
+            serde_json::from_slice::<ProviderExtension>(&wire).unwrap(),
+            extension
+        );
+        assert!(!format!("{extension:?}").contains("opaque"));
+    }
+    let wrap = |n| ProviderExtension::new("fixture", 1, serde_json::json!("x".repeat(n)));
+    let room = rsi_ai_protocol::MAX_EXTENSION_BYTES - wrap(0).unwrap().encoded_len();
+    assert_eq!(
+        wrap(room).unwrap().encoded_len(),
+        rsi_ai_protocol::MAX_EXTENSION_BYTES
+    );
+    assert_eq!(
+        wrap(room + 1).unwrap_err().code(),
+        "stream.extension_too_large"
+    );
+}
+
+#[test]
 fn provider_extensions_obey_the_shared_json_complexity_bound() {
     let mut value = serde_json::Value::Null;
     for _ in 0..=rsi_ai_protocol::MAX_JSON_DEPTH {

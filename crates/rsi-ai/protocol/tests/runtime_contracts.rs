@@ -102,6 +102,9 @@ fn deferred_checkpoint_wire_is_stable_while_clones_share_immutable_state() {
     let decoded: DeferredLanguageCheckpoint =
         serde_json::from_str(&encoded).expect("stable wire decodes");
     assert_eq!(serde_json::to_string(&decoded).unwrap(), encoded);
+    let mut oversized = serde_json::to_value(&checkpoint).unwrap();
+    oversized["provider_state"]["value"] = json!("x".repeat(rsi_ai_protocol::MAX_EXTENSION_BYTES));
+    assert!(serde_json::from_value::<DeferredLanguageCheckpoint>(oversized).is_err());
 }
 
 #[test]

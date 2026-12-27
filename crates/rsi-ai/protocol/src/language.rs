@@ -280,8 +280,8 @@ impl fmt::Debug for ProviderExtension {
             .debug_struct("ProviderExtension")
             .field("namespace", &self.inner.namespace)
             .field("version", &self.inner.version)
-            .field("value", &self.inner.value)
-            .finish()
+            .field("encoded_len", &self.inner.encoded_len)
+            .finish_non_exhaustive()
     }
 }
 
@@ -319,25 +319,16 @@ impl ProviderExtension {
         version: u32,
         value: Value,
     ) -> Result<Self, StreamError> {
-        #[derive(Serialize)]
-        #[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
-        struct WireExtension<'a> {
-            namespace: &'a str,
-            version: u32,
-            value: &'a Value,
-        }
-
         let namespace = namespace.into();
         validation::identifier("provider_extension.namespace", &namespace)
             .map_err(|message| StreamError::invalid("stream.invalid_extension", message))?;
-        validation::validate_json_structure(&value)
+        let payload = validation::validated_compact_json_len(&value)
             .map_err(|error| StreamError::invalid("stream.invalid_extension", error.to_string()))?;
-        let encoded_len = validation::encoded_len(&WireExtension {
-            namespace: &namespace,
-            version,
-            value: &value,
-        })
-        .map_err(|error| StreamError::invalid("stream.invalid_extension", error))?;
+        let envelope = br#"{"namespace":,"version":,"value":}"#.len()
+            + validation::json_escaped_str_len(&namespace)
+            + version.checked_ilog10().unwrap_or(0) as usize
+            + 1;
+        let encoded_len = payload.saturating_add(envelope);
         if encoded_len > MAX_EXTENSION_BYTES {
             return Err(StreamError::invalid(
                 "stream.extension_too_large",

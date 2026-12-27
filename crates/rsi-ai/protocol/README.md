@@ -125,11 +125,15 @@ within them. A length that exceeds `usize` saturates at `usize::MAX`.
 `ProviderExtension` is a construction- and decode-validated closed value. Its
 namespace, version, JSON value, and exact encoded length are immutable and
 shared across clones; callers receive borrowed accessors rather than mutable
-fields or the internal `Arc`. Its JSON object shape and field order remain the
-durable wire contract. This package is also the sole authority for deferred
+fields or the internal `Arc`. Admission measures the envelope during the
+value's structure check. Debug output identifies the format and byte count
+and omits the payload, including private Tool continuations. The JSON object
+shape and field order remain the durable wire contract.
+
+This package is also the sole authority for deferred
 status, checkpoint, and batch types. Checkpoint clones share frozen call and
-operation identity while advance validates only the new monotonic transition
-and the typed extension's cached encoded bound. Creating or decoding the closed
+operation identity while advance validates only the new monotonic transition.
+Creating or decoding the closed
 extension performs its full identifier, JSON-structure, and size validation;
 trusted in-process checkpoint clones and batches do not serialize or revalidate
 that immutable state per event. Serialization preserves the existing six-field
