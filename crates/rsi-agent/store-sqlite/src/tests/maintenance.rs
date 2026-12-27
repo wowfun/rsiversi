@@ -39,11 +39,74 @@ async fn refused_maintenance_preserves_sessions_and_cas() {
     );
 }
 
+#[cfg(any(unix, windows))]
+#[tokio::test]
+async fn maintenance_reuses_receipts_within_each_transaction() {
+    static PURGE: AtomicU64 = AtomicU64::new(0);
+    static GC: AtomicU64 = AtomicU64::new(0);
+    fn count(event: TraceEvent<'_>) {
+        if let TraceEvent::Stmt(stmt, _) = event
+            && stmt.sql().contains("octet_length(payload)")
+            && let Some(sql) = stmt.expanded_sql()
+        {
+            if sql.contains("'po:purge-") {
+                PURGE.fetch_add(1, Ordering::Relaxed);
+            } else if sql.contains("'cd:gc-target'") {
+                GC.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let request = seed(&store, "maintenance-queries", 1).await;
+    let id = request.operation_id.clone();
+    store.begin_purge(request).await.unwrap().unwrap();
+    drop(store.put_cas(Arc::from(&b"gc-target"[..])).await.unwrap());
+    let target = store.preview_cas_gc(1).await.unwrap().remove(0);
+    store.with_reader(|_| Ok(())).await.unwrap();
+    trace_readers(&store, TraceEventCodes::SQLITE_TRACE_STMT, Some(count));
+    store
+        .with_writer(|writer| {
+            writer
+                .trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(count))
+                .unwrap();
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    store.purge_binding(id.as_str()).await.unwrap().unwrap();
+    let binding_reads = PURGE.swap(0, Ordering::Relaxed);
+    let receipt = store.purge_batch(id.as_str()).await.unwrap();
+    assert!(receipt.complete);
+    let batch_reads = PURGE.load(Ordering::Relaxed);
+    assert!(
+        store
+            .collect_cas("gc-target", target.clone())
+            .await
+            .unwrap()
+            .complete
+    );
+    let gc_reads = GC.load(Ordering::Relaxed);
+    assert!(
+        store
+            .collect_cas("gc-target", target)
+            .await
+            .unwrap()
+            .complete
+    );
+    assert_eq!((binding_reads, batch_reads, gc_reads), (1, 2, 1));
+}
+
 #[tokio::test]
 async fn completed_purge_retains_only_execution_locations_for_recovery() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
-    let request = seed(&store, "minimal-binding", 1).await;
+    let mut request = seed(&store, "minimal-binding", 1).await;
+    request
+        .targets
+        .extend(seed(&store, "second", 2).await.targets);
     store.begin_purge(request.clone()).await.unwrap().unwrap();
     assert!(
         store
@@ -59,22 +122,34 @@ async fn completed_purge_retains_only_execution_locations_for_recovery() {
         .unwrap();
     assert_eq!(original, request);
     assert_eq!(
-        serde_json::to_value(locations).unwrap(),
-        serde_json::json!([{"kind":"local"}])
+        serde_json::to_value(&locations).unwrap(),
+        serde_json::json!([{"kind":"local"},{"kind":"local"}])
+    );
+    let tombstones = store
+        .with_reader(|db| {
+            let mut stmt = db
+                .prepare("SELECT payload FROM store_records WHERE record_key >= 'st:' AND record_key < 'st;'")
+                .unwrap();
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0)).unwrap();
+            Ok(rows
+                .map(|raw| serde_json::from_str::<serde_json::Value>(&raw.unwrap()).unwrap())
+                .collect::<Vec<_>>())
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        tombstones,
+        vec![serde_json::json!({"op":request.operation_id.as_str(),"st":"purged"}); 2]
     );
     drop(store);
     let reopened = SqliteStore::open(root.path()).unwrap();
     assert_eq!(
-        serde_json::to_value(
-            reopened
-                .purge_binding(request.operation_id.as_str())
-                .await
-                .unwrap()
-                .unwrap()
-                .1
-        )
-        .unwrap(),
-        serde_json::json!([{"kind":"local"}])
+        reopened
+            .purge_binding(request.operation_id.as_str())
+            .await
+            .unwrap()
+            .unwrap(),
+        (request, locations)
     );
 }
 
@@ -1577,6 +1652,65 @@ async fn pending_operations_can_be_discovered_paged_and_resumed_after_restart() 
             .unwrap()
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn retirement_binding_checks_the_exact_selection_in_one_indexed_range() {
+    use rusqlite::StatementStatus;
+    static QUERIES: AtomicU64 = AtomicU64::new(0);
+    static SCANS: AtomicI64 = AtomicI64::new(0);
+    fn count(event: TraceEvent<'_>) {
+        if let TraceEvent::Profile(statement, _) = event {
+            QUERIES.fetch_add(1, Ordering::Relaxed);
+            SCANS.fetch_add(
+                i64::from(statement.get_status(StatementStatus::FullscanStep)),
+                Ordering::Relaxed,
+            );
+        }
+    }
+
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let mut request = seed(&store, "a", 1).await;
+    request.targets.extend(seed(&store, "b", 1).await.targets);
+    let id = request.operation_id.clone();
+    store.begin_purge(request).await.unwrap().unwrap();
+    let mut slot = store.test_catalog().writer.lock().unwrap();
+    let db = slot.connection.as_mut().unwrap();
+    let raw: String = db
+        .query_row(
+            "SELECT payload FROM store_records WHERE record_key='po:' || ?1",
+            [id.as_str()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let record = catalog_records::PurgeOperationRecord::decode(Some(&raw)).unwrap();
+    let validate =
+        |db: &Connection| reference_index::validate_retirement_binding(db, id.as_str(), &record);
+    db.execute_batch(
+        "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<512)
+         INSERT INTO store_records
+         SELECT 'st:old'||i, json_object('op','other'||i,'st','purged') FROM n;",
+    )
+    .unwrap();
+    for analyzed in [false, true] {
+        if analyzed {
+            db.execute_batch("ANALYZE").unwrap();
+        }
+        db.trace_v2(TraceEventCodes::SQLITE_TRACE_PROFILE, Some(count))
+            .unwrap();
+        validate(db).unwrap();
+        db.trace_v2(TraceEventCodes::empty(), None::<fn(TraceEvent<'_>)>)
+            .unwrap();
+        assert_eq!(QUERIES.swap(0, Ordering::Relaxed), 1, "analyzed={analyzed}");
+        assert_eq!(SCANS.swap(0, Ordering::Relaxed), 0, "analyzed={analyzed}");
+    }
+    db.execute(
+        "UPDATE store_records SET record_key='st:c' WHERE record_key='st:b'",
+        [],
+    )
+    .unwrap();
+    assert!(matches!(validate(db), Err(StoreError::Corrupt(_))));
 }
 
 #[tokio::test]

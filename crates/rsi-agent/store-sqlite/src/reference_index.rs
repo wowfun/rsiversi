@@ -1,14 +1,13 @@
 use super::catalog_records::{
-    MAXIMUM_RECORD_PAYLOAD_BYTES, PO_END, PO_PREFIX, ST_END, ST_PREFIX, SessionTombstoneRecord,
-    parse_ref_target, po_key, ref_source_key, ref_target_cas, ref_target_session, st_key,
-    strip_record_prefix,
+    MAXIMUM_PURGE_RECORD_PAYLOAD_BYTES, MAXIMUM_RECORD_PAYLOAD_BYTES, PO_END, PO_PREFIX,
+    PurgeOperationRecord, ST_END, ST_PREFIX, SessionTombstoneRecord, parse_ref_target,
+    ref_source_key, ref_target_cas, ref_target_session, st_key, strip_record_prefix,
 };
 use super::session_log;
 use super::{
-    AgentControlRecord, Connection, MAXIMUM_STORE_CONTROL_PAGE_BYTES, OptionalExtension, Path,
-    Result, SessionFact, SessionHeader, SessionId, StoreError, bounded_text, cas_ownership,
-    decode_u64, maintenance, optional_text, params, read_session_header_row, sql_error, sqlite_u64,
-    validation,
+    AgentControlRecord, Connection, MAXIMUM_SESSION_HEADER_BYTES, MAXIMUM_STORE_CONTROL_PAGE_BYTES,
+    OptionalExtension, Path, Result, SessionFact, SessionHeader, SessionId, StoreError,
+    bounded_text, cas_ownership, decode_u64, params, sql_error, sqlite_u64, validation,
 };
 use rsi_agent_session_protocol::{DurableReference, ReferenceCollector};
 use rsi_agent_store_protocol::{control_references, fact_references, header_references};
@@ -295,13 +294,14 @@ fn remaining_batches_start_after_the_cursor_and_stop_at_the_first_error() {
 }
 
 fn validate_retiring(root: &Path, connection: &Connection) -> Result<u64> {
-    validate_retirement_bindings(connection, None)?;
+    validate_retirement_bindings(connection)?;
     let mut statement = connection
         .prepare(
             "SELECT s.session_id,
-                    CASE WHEN octet_length(t.payload) <= ?3 THEN t.payload END
+                    CASE WHEN octet_length(t.payload) <= ?3 THEN t.payload END,
+                    CASE WHEN octet_length(s.header_json) <= ?4 THEN s.header_json END
              FROM store_records t
-             JOIN sessions s ON t.record_key = 'st:' || s.session_id
+             JOIN sessions s ON s.session_id = substr(t.record_key, 4)
              WHERE t.record_key >= ?1 AND t.record_key < ?2
                AND json_extract(t.payload, '$.st') = 'retiring'
              ORDER BY t.record_key",
@@ -311,7 +311,8 @@ fn validate_retiring(root: &Path, connection: &Connection) -> Result<u64> {
         .query(params![
             ST_PREFIX,
             ST_END,
-            i64::try_from(MAXIMUM_RECORD_PAYLOAD_BYTES).expect("bounded tombstone")
+            i64::try_from(MAXIMUM_RECORD_PAYLOAD_BYTES).expect("bounded tombstone"),
+            i64::try_from(MAXIMUM_SESSION_HEADER_BYTES).expect("bounded session Header")
         ])
         .map_err(sql_error)?;
     let mut edges = 0_u64;
@@ -319,16 +320,17 @@ fn validate_retiring(root: &Path, connection: &Connection) -> Result<u64> {
         let id = SessionId::new(bounded_text(row, 0, 256).map_err(sql_error)?)
             .map_err(|e| StoreError::Corrupt(e.to_string()))?;
         let tombstone = SessionTombstoneRecord::decode(
-            optional_text(row, 1, MAXIMUM_RECORD_PAYLOAD_BYTES)
-                .map_err(sql_error)?
-                .as_deref(),
+            super::text::optional_borrowed_text(row, 1, MAXIMUM_RECORD_PAYLOAD_BYTES)
+                .map_err(sql_error)?,
         )?;
         let purged_fact = tombstone.pf;
         let purged_control = tombstone.pc;
         let state = session_log::load_any_session_log_state(connection, &id)?;
         let mut reader = session_log::ControlReader::new(root, connection, &id);
-        let header = session_log::read_header_json(connection, &id)?;
-        edges += verify_stored_header(connection, &id, &header)?;
+        let header = super::text::optional_borrowed_text(row, 2, MAXIMUM_SESSION_HEADER_BYTES)
+            .map_err(sql_error)?
+            .ok_or_else(|| StoreError::Corrupt("session Header exceeds byte bound".into()))?;
+        edges += verify_stored_header(connection, &id, header)?;
         visit_remaining(purged_fact, state.durable_seq, |seqs| {
             for fact in session_log::read_facts_admitted(
                 root,
@@ -425,7 +427,7 @@ impl validation::CanonicalObserver for Rebuilder<'_> {
 }
 
 pub(super) fn rebuild(root: &Path, connection: &Connection) -> Result<u64> {
-    validate_retirement_bindings(connection, None)?;
+    validate_retirement_bindings(connection)?;
     connection
         .execute("DELETE FROM reference_edges", [])
         .map_err(sql_error)?;
@@ -447,120 +449,91 @@ pub(super) fn rebuild(root: &Path, connection: &Connection) -> Result<u64> {
     Ok(rebuilder.records)
 }
 
-pub(super) fn validate_retirement_bindings(
+fn validate_retirement_bindings(connection: &Connection) -> Result<()> {
+    let mut operations = connection
+        .prepare(
+            "SELECT record_key, CASE WHEN octet_length(payload) <= ?3 THEN payload END
+         FROM store_records WHERE record_key >= ?1 AND record_key < ?2 ORDER BY record_key",
+        )
+        .map_err(sql_error)?;
+    let mut rows = operations
+        .query(params![
+            PO_PREFIX,
+            PO_END,
+            i64::try_from(MAXIMUM_PURGE_RECORD_PAYLOAD_BYTES).expect("bounded purge op")
+        ])
+        .map_err(sql_error)?;
+    while let Some(row) = rows.next().map_err(sql_error)? {
+        let key = super::text::borrowed_text(row, 0, 260).map_err(sql_error)?;
+        let record = PurgeOperationRecord::decode(
+            super::text::optional_borrowed_text(row, 1, MAXIMUM_PURGE_RECORD_PAYLOAD_BYTES)
+                .map_err(sql_error)?,
+        )?;
+        validate_retirement_binding(connection, strip_record_prefix(key, PO_PREFIX)?, &record)?;
+    }
+    Ok(())
+}
+
+/// Returns whether the verified selection still contains any Session rows.
+pub(super) fn validate_retirement_binding(
     connection: &Connection,
-    operation: Option<&str>,
-) -> Result<()> {
-    let operation_ids: Vec<String> = if let Some(operation) = operation {
-        let key = po_key(operation);
-        let exists: bool = connection
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM store_records WHERE record_key = ?1)",
-                [&key],
-                |row| row.get(0),
-            )
-            .map_err(sql_error)?;
-        if exists {
-            vec![operation.to_owned()]
-        } else {
-            Vec::new()
+    operation: &str,
+    record: &PurgeOperationRecord,
+) -> Result<bool> {
+    static SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "SELECT t.record_key,
+                    CASE WHEN octet_length(t.payload) <= {MAXIMUM_RECORD_PAYLOAD_BYTES}
+                         THEN json_extract(t.payload, '$.st') = ?2 END,
+                    s.session_id IS NOT NULL, {}
+             FROM store_records t
+             LEFT JOIN sessions s ON s.session_id = substr(t.record_key, 4)
+             WHERE substr(t.record_key, 1, 3) = 'st:'
+               AND json_extract(t.payload, '$.op') = ?1
+             ORDER BY t.record_key",
+            validation::header_projection()
+        )
+    });
+    let (request, locations) = record.binding(operation)?;
+    let complete = record.c != 0;
+    let status = if complete { "purged" } else { "retiring" };
+    let invalid = || StoreError::Corrupt("retirement receipt state differs".into());
+    if complete && super::maintenance::has_pending_files(connection, operation)? {
+        return Err(invalid());
+    }
+    let mut statement = connection.prepare_cached(&SQL).map_err(sql_error)?;
+    let mut rows = statement
+        .query(params![operation, status])
+        .map_err(sql_error)?;
+    let mismatch = || StoreError::Corrupt("retirement selection differs".into());
+    let mut has_sessions = false;
+    for (target, location) in request.targets.into_iter().zip(locations) {
+        let row = rows.next().map_err(sql_error)?.ok_or_else(mismatch)?;
+        let key = super::text::borrowed_text(row, 0, 260).map_err(sql_error)?;
+        if strip_record_prefix(key, ST_PREFIX)? != target.session_id.as_str() {
+            return Err(mismatch());
         }
-    } else {
-        let mut operations = connection
-            .prepare(
-                "SELECT record_key FROM store_records
-                 WHERE record_key >= ?1 AND record_key < ?2
-                 ORDER BY record_key",
-            )
-            .map_err(sql_error)?;
-        let mut rows = operations
-            .query(params![PO_PREFIX, PO_END])
-            .map_err(sql_error)?;
-        let mut list = Vec::new();
-        while let Some(row) = rows.next().map_err(sql_error)? {
-            let key = bounded_text(row, 0, 260).map_err(sql_error)?;
-            list.push(strip_record_prefix(&key, PO_PREFIX)?.to_owned());
+        let present: bool = row.get(2).map_err(sql_error)?;
+        if row.get::<_, Option<bool>>(1).map_err(sql_error)? != Some(true) || (complete && present)
+        {
+            return Err(invalid());
         }
-        list
-    };
-    for operation in operation_ids {
-        let request = maintenance::operation_request(connection, &operation)?
-            .ok_or_else(|| StoreError::Corrupt("missing retirement binding".into()))?;
-        let op_key = po_key(&operation);
-        let invalid: bool = connection
-            .query_row(
-                "SELECT EXISTS(
-                    SELECT 1 FROM store_records t
-                    JOIN store_records p ON p.record_key = ?2
-                    WHERE substr(t.record_key, 1, 3) = 'st:'
-                      AND json_extract(t.payload, '$.op') = ?1
-                      AND (json_extract(t.payload, '$.st') = 'purged') != (json_extract(p.payload, '$.c') = 1)
-                 )
-                 OR EXISTS(
-                    SELECT 1 FROM store_records t
-                    JOIN sessions s ON t.record_key = 'st:' || s.session_id
-                    WHERE substr(t.record_key, 1, 3) = 'st:'
-                      AND json_extract(t.payload, '$.op') = ?1
-                      AND json_extract(t.payload, '$.st') = 'purged'
-                 )
-                 OR EXISTS(
-                    SELECT 1 FROM store_records r
-                    JOIN store_records p ON p.record_key = ?2
-                    WHERE r.record_key >= 'fr:' AND r.record_key < 'fr;'
-                      AND r.payload = ?1
-                      AND json_extract(p.payload, '$.c') = 1
-                 )",
-                params![&operation, &op_key],
-                |row| row.get(0),
-            )
-            .map_err(sql_error)?;
-        if invalid {
-            return Err(StoreError::Corrupt(
-                "retirement receipt state differs".into(),
-            ));
-        }
-        let count = connection
-            .query_row(
-                "SELECT COUNT(*) FROM store_records
-                 WHERE substr(record_key, 1, 3) = 'st:' AND json_extract(payload, '$.op') = ?1",
-                [&operation],
-                |row| row.get::<_, i64>(0),
-            )
-            .map_err(sql_error)?;
-        if usize::try_from(count).ok() != Some(request.targets.len()) {
-            return Err(StoreError::Corrupt("retirement selection differs".into()));
-        }
-        let locations = maintenance::operation_locations(connection, &request)?;
-        for (target, location) in request.targets.into_iter().zip(locations) {
-            let tomb_key = st_key(target.session_id.as_str());
-            let bound = connection
-                .query_row(
-                    "SELECT EXISTS(
-                        SELECT 1 FROM store_records
-                        WHERE record_key = ?1 AND json_extract(payload, '$.op') = ?2
-                    )",
-                    params![&tomb_key, &operation],
-                    |row| row.get::<_, bool>(0),
-                )
-                .map_err(sql_error)?;
-            if !bound {
+        if present {
+            has_sessions = true;
+            let projection = validation::read_header_projection(row, 3).map_err(sql_error)?;
+            let session = validation::decode_header_projection(&target.session_id, projection)?;
+            if session.header.fingerprint() != target.header_sha256
+                || session.durable_fact_seq != target.fact_seq
+                || session.header.coordinates().location() != &location
+            {
                 return Err(StoreError::Corrupt(
-                    "retirement tombstone binding differs".into(),
+                    "retiring Header differs from selection".into(),
                 ));
-            }
-            match read_session_header_row(connection, &target.session_id) {
-                Ok((header, tail))
-                    if header.fingerprint() == target.header_sha256 && tail == target.fact_seq
-                        && header.coordinates().location() == &location => {}
-                Err(StoreError::NotFound(_)) => {}
-                Ok(_) => {
-                    return Err(StoreError::Corrupt(
-                        "retiring Header differs from selection".into(),
-                    ));
-                }
-                Err(error) => return Err(error),
             }
         }
     }
-    Ok(())
+    if rows.next().map_err(sql_error)?.is_some() {
+        return Err(mismatch());
+    }
+    Ok(has_sessions)
 }

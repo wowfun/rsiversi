@@ -24,6 +24,48 @@ fn count(event: TraceEvent<'_>) {
 }
 
 #[test]
+fn cas_preview_seeks_deletion_receipts_for_republished_hashes() {
+    let mut db = Connection::open_in_memory().unwrap();
+    initialize_or_validate_schema(&mut db, true).unwrap();
+    db.execute_batch(
+        "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<512)
+         INSERT INTO store_records
+            SELECT 'cd:' || i,
+                   json_object('sha',printf('%064x', i),'gen',1,'len',1,'st','deleted')
+            FROM n;
+         INSERT INTO cas_objects VALUES(2,printf('%064x',512),1);",
+    )
+    .unwrap();
+    for analyzed in [false, true] {
+        if analyzed {
+            db.execute_batch("ANALYZE").unwrap();
+        }
+        let mut statement = db.prepare(crate::cas_gc::PREVIEW_SQL).unwrap();
+        let candidates = statement
+            .query_map([256], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(candidates, [format!("{:064x}", 512)]);
+        assert_eq!(
+            statement.get_status(StatementStatus::FullscanStep),
+            0,
+            "analyzed={analyzed}"
+        );
+    }
+    db.execute(
+        "INSERT INTO store_records VALUES('cd:pending',json_object('sha',printf('%064x',512),'gen',2,'len',1,'st','deleting'))",
+        [],
+    ).unwrap();
+    assert!(
+        !db.prepare(crate::cas_gc::PREVIEW_SQL)
+            .unwrap()
+            .exists([256])
+            .unwrap()
+    );
+}
+
+#[test]
 fn sparse_record_reads_do_not_scan_a_busy_family_after_analyze() {
     fn empty_page(db: &Connection, sql: &str, args: impl rusqlite::Params) -> i32 {
         let mut statement = db.prepare(sql).unwrap();
@@ -934,49 +976,25 @@ async fn ready_root_pages_seek_past_duplicates_with_and_without_statistics() {
                     .execute_batch("ANALYZE")
                     .unwrap();
             }
-            let plan = store
-                .test_catalog()
-                .readers
-                .lock()
-                .unwrap()
-                .last_mut()
-                .unwrap()
-                .1
-                .prepare(&format!(
-                    "EXPLAIN QUERY PLAN {}",
-                    session_store::LIST_READY_ROOTS_AFTER_SQL
-                ))
-                .unwrap()
-                .query_map(params!["a-root", 1_i64], |row| row.get::<_, String>(3))
-                .unwrap()
-                .collect::<rusqlite::Result<Vec<_>>>()
-                .unwrap()
-                .join("; ");
+            let explain = |sql: &str, after: Option<&str>| {
+                let mut readers = store.test_catalog().readers.lock().unwrap();
+                let (_, reader) = readers.last_mut().unwrap();
+                reader
+                    .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                    .unwrap()
+                    .query_map(params![after, 1_i64], |row| row.get::<_, String>(3))
+                    .unwrap()
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .unwrap()
+                    .join("; ")
+            };
+            let plan = explain(session_store::LIST_READY_ROOTS_AFTER_SQL, Some("a-root"));
             assert!(
                 plan.contains("INDEX ready_by_root") && plan.contains("<expr>>?"),
                 "{plan}"
             );
             eprintln!("ready roots statistics={statistics} duplicates={duplicates} plan={plan}");
-            let first_plan = store
-                .test_catalog()
-                .readers
-                .lock()
-                .unwrap()
-                .last_mut()
-                .unwrap()
-                .1
-                .prepare(&format!(
-                    "EXPLAIN QUERY PLAN {}",
-                    crate::session_store::LIST_READY_ROOTS_FIRST_SQL
-                ))
-                .unwrap()
-                .query_map(params![None::<String>, 1_i64], |row| {
-                    row.get::<_, String>(3)
-                })
-                .unwrap()
-                .collect::<rusqlite::Result<Vec<_>>>()
-                .unwrap()
-                .join("; ");
+            let first_plan = explain(session_store::LIST_READY_ROOTS_FIRST_SQL, None);
             eprintln!(
                 "ready roots first statistics={statistics} duplicates={duplicates} plan={first_plan}"
             );

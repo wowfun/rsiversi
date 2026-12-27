@@ -1,11 +1,10 @@
 //! Consistent closed-Store backup and physical byte-footprint accounting.
 
 use super::{Path, Result, StoreError, filesystem, io_error, offline_maintenance, session_log};
-use rsi_files_native_fs::EntryKind;
+use rsi_files_native_fs::{Directory, EntryKind};
 use serde::{Deserialize, Serialize};
-use std::io::Write as _;
 
-/// Physical byte breakdown of an Agent Store root across SQLite, WAL, Session logs,
+/// Physical byte breakdown of an Agent Store root across `SQLite`, WAL, Session logs,
 /// Context checkpoints, and immutable CAS objects.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct StoreFootprint {
@@ -94,19 +93,27 @@ pub fn store_footprint(root: impl AsRef<Path>) -> Result<StoreFootprint> {
         Err(error) => return Err(io_error(error)),
     }
 
-    let total_bytes = db_bytes
-        .saturating_add(wal_bytes)
-        .saturating_add(log_bytes)
-        .saturating_add(ckpt_bytes)
-        .saturating_add(cas_bytes);
-    Ok(StoreFootprint {
-        db_bytes,
-        wal_bytes,
-        log_bytes,
-        ckpt_bytes,
-        cas_bytes,
-        total_bytes,
-    })
+    Ok(StoreFootprint::new(
+        db_bytes, wal_bytes, log_bytes, ckpt_bytes, cas_bytes,
+    ))
+}
+
+impl StoreFootprint {
+    fn new(db_bytes: u64, wal_bytes: u64, log_bytes: u64, ckpt_bytes: u64, cas_bytes: u64) -> Self {
+        let total_bytes = db_bytes
+            .saturating_add(wal_bytes)
+            .saturating_add(log_bytes)
+            .saturating_add(ckpt_bytes)
+            .saturating_add(cas_bytes);
+        Self {
+            db_bytes,
+            wal_bytes,
+            log_bytes,
+            ckpt_bytes,
+            cas_bytes,
+            total_bytes,
+        }
+    }
 }
 
 /// Copies a cleanly closed, settled Agent Store (`sessions.sqlite3`, `sessions/` logs and
@@ -148,13 +155,49 @@ pub fn backup_closed_store(
     let src_dir =
         rsi_files_native_fs::open_absolute_directory_no_follow(&offline.root).map_err(io_error)?;
     let db_bytes = copy_private_file(&src_dir, &dst_dir, Path::new("sessions.sqlite3"))?;
+    let (log_bytes, ckpt_bytes) = copy_session_files(&src_dir, &dst_dir)?;
+    let mut cas_bytes = 0_u64;
+    match rsi_files_native_fs::open_relative_directory_no_follow(&src_dir, Path::new("cas")) {
+        Ok(src_cas) => {
+            let dst_cas = session_log::ensure_child_directory(&dst_dir, "cas", "CAS directory")?;
+            let mut copied_in_cas = false;
+            for entry in src_cas.entries().map_err(io_error)? {
+                let entry = entry.map_err(io_error)?;
+                let name = entry.file_name();
+                if name == "staging" || (cfg!(windows) && name == ".rsi-namespace-pin") {
+                    continue;
+                }
+                if !entry.file_type().map_err(io_error)?.is_file() {
+                    return Err(StoreError::Corrupt(
+                        "CAS entry in backup source is not a regular file".into(),
+                    ));
+                }
+                let copied = copy_private_file(&src_cas, &dst_cas, Path::new(&name))?;
+                cas_bytes = cas_bytes.saturating_add(copied);
+                copied_in_cas = true;
+            }
+            if copied_in_cas {
+                dst_cas.sync_all().map_err(io_error)?;
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(io_error(error)),
+    }
+
+    dst_dir.sync_all().map_err(io_error)?;
+    Ok(StoreFootprint::new(
+        db_bytes, 0, log_bytes, ckpt_bytes, cas_bytes,
+    ))
+}
+
+fn copy_session_files(src_dir: &Directory, dst_dir: &Directory) -> Result<(u64, u64)> {
     let mut log_bytes = 0_u64;
     let mut ckpt_bytes = 0_u64;
 
-    match rsi_files_native_fs::open_relative_directory_no_follow(&src_dir, Path::new("sessions")) {
+    match rsi_files_native_fs::open_relative_directory_no_follow(src_dir, Path::new("sessions")) {
         Ok(src_sessions) => {
             let dst_sessions =
-                session_log::ensure_child_directory(&dst_dir, "sessions", "Sessions directory")?;
+                session_log::ensure_child_directory(dst_dir, "sessions", "Sessions directory")?;
             for shard_entry in src_sessions.entries().map_err(io_error)? {
                 let shard_entry = shard_entry.map_err(io_error)?;
                 let shard_name = shard_entry.file_name();
@@ -214,50 +257,10 @@ pub fn backup_closed_store(
         Err(error) => return Err(io_error(error)),
     }
 
-    let mut cas_bytes = 0_u64;
-    match rsi_files_native_fs::open_relative_directory_no_follow(&src_dir, Path::new("cas")) {
-        Ok(src_cas) => {
-            let dst_cas = session_log::ensure_child_directory(&dst_dir, "cas", "CAS directory")?;
-            let mut copied_in_cas = false;
-            for entry in src_cas.entries().map_err(io_error)? {
-                let entry = entry.map_err(io_error)?;
-                let name = entry.file_name();
-                if name == "staging" || (cfg!(windows) && name == ".rsi-namespace-pin") {
-                    continue;
-                }
-                if !entry.file_type().map_err(io_error)?.is_file() {
-                    return Err(StoreError::Corrupt(
-                        "CAS entry in backup source is not a regular file".into(),
-                    ));
-                }
-                let copied = copy_private_file(&src_cas, &dst_cas, Path::new(&name))?;
-                cas_bytes = cas_bytes.saturating_add(copied);
-                copied_in_cas = true;
-            }
-            if copied_in_cas {
-                dst_cas.sync_all().map_err(io_error)?;
-            }
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(io_error(error)),
-    }
-
-    dst_dir.sync_all().map_err(io_error)?;
-    let total_bytes = db_bytes
-        .saturating_add(log_bytes)
-        .saturating_add(ckpt_bytes)
-        .saturating_add(cas_bytes);
-    Ok(StoreFootprint {
-        db_bytes,
-        wal_bytes: 0,
-        log_bytes,
-        ckpt_bytes,
-        cas_bytes,
-        total_bytes,
-    })
+    Ok((log_bytes, ckpt_bytes))
 }
 
-fn optional_regular_file_len(dir: &rsi_files_native_fs::Directory, name: &str) -> Result<u64> {
+fn optional_regular_file_len(dir: &Directory, name: &str) -> Result<u64> {
     let rel = Path::new(name);
     match dir.child_kind(rel) {
         Ok(EntryKind::File) => regular_file_len(dir, rel),
@@ -269,7 +272,7 @@ fn optional_regular_file_len(dir: &rsi_files_native_fs::Directory, name: &str) -
     }
 }
 
-fn regular_file_len(dir: &rsi_files_native_fs::Directory, name: &Path) -> Result<u64> {
+fn regular_file_len(dir: &Directory, name: &Path) -> Result<u64> {
     #[cfg(unix)]
     let file = rsi_files_native_fs::open_relative_file_no_follow(dir, name).map_err(io_error)?;
     #[cfg(windows)]
@@ -284,11 +287,7 @@ fn regular_file_len(dir: &rsi_files_native_fs::Directory, name: &Path) -> Result
     Ok(metadata.len())
 }
 
-fn copy_private_file(
-    src_dir: &rsi_files_native_fs::Directory,
-    dst_dir: &rsi_files_native_fs::Directory,
-    name: &Path,
-) -> Result<u64> {
+fn copy_private_file(src_dir: &Directory, dst_dir: &Directory, name: &Path) -> Result<u64> {
     #[cfg(unix)]
     let mut src =
         rsi_files_native_fs::open_relative_file_no_follow(src_dir, name).map_err(io_error)?;
@@ -298,16 +297,7 @@ fn copy_private_file(
     let expected = src.metadata().map_err(io_error)?.len();
     let mut dst = rsi_files_native_fs::create_relative_private_file_no_follow(dst_dir, name)
         .map_err(io_error)?;
-    let mut buffer = vec![0_u8; 64 * 1024];
-    let mut copied = 0_u64;
-    loop {
-        let read = filesystem::read_retry(&mut src, &mut buffer).map_err(io_error)?;
-        if read == 0 {
-            break;
-        }
-        dst.write_all(&buffer[..read]).map_err(io_error)?;
-        copied = copied.saturating_add(read as u64);
-    }
+    let copied = std::io::copy(&mut src, &mut dst).map_err(io_error)?;
     if copied != expected {
         return Err(StoreError::Corrupt(
             "source file length changed during closed Store backup".into(),

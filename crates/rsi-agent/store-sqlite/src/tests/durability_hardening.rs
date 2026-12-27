@@ -122,6 +122,76 @@ fn tool_intent_fact(seq: u64, turn_id: &TurnId, effect: &str) -> SessionFact {
     .unwrap()
 }
 
+fn write_crash_artifact(path: &Path, bytes: &[u8]) {
+    #[cfg(windows)]
+    let mut file = crate::filesystem::private_file(path, true).unwrap();
+    #[cfg(not(windows))]
+    let mut file = std::fs::File::create(path).unwrap();
+    file.write_all(bytes).unwrap();
+}
+
+async fn seed_sealed_history(store: &SqliteStore, header: SessionHeader) {
+    let turn = TurnId::new("turn-1").unwrap();
+    store
+        .append(AppendBatch {
+            session_id: header.session_id().clone(),
+            expected_seq: 0,
+            header: Some(header),
+            facts: vec![
+                test_fact(1).into(),
+                large_tool_result_fact(2, &turn, "eff-1", 40 * 1024).into(),
+            ],
+        })
+        .await
+        .unwrap();
+}
+
+fn check_crash_reconciliation(root: &Path, id: &SessionId, committed_len: u64) {
+    // 3. Simulate a hard crash between `.log.zst` extension and SQLite commit (leaving `.intent` +
+    //    trailing uncommitted bytes): `SqliteStore::verify` reconciles and succeeds!
+    let digest = session_digest_hex(id);
+    let staging_dir = root.join("sessions").join("staging");
+    std::fs::create_dir_all(&staging_dir).unwrap();
+    let intent_path = staging_dir.join(format!("{digest}.intent"));
+    write_crash_artifact(&intent_path, id.as_str().as_bytes());
+    {
+        let mut log_f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(session_log_path(root, id))
+            .unwrap();
+        log_f.write_all(b"uncommitted-crash-suffix").unwrap();
+    }
+    SqliteStore::verify(root).unwrap();
+    assert!(!intent_path.exists());
+    assert_eq!(
+        std::fs::metadata(session_log_path(root, id)).unwrap().len(),
+        committed_len
+    );
+
+    // A crash before publishing the next intent leaves the committed prefix untouched.
+    let temporary = staging_dir.join("intent.tmp");
+    write_crash_artifact(&temporary, b"incomplete");
+    SqliteStore::verify(root).unwrap();
+    assert!(!temporary.exists());
+    assert_eq!(
+        std::fs::metadata(session_log_path(root, id)).unwrap().len(),
+        committed_len
+    );
+
+    // 4. Missing bytes inside the committed prefix still fail closed even when `.intent` exists!
+    write_crash_artifact(&intent_path, id.as_str().as_bytes());
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(session_log_path(root, id))
+        .unwrap()
+        .set_len(committed_len - 8)
+        .unwrap();
+    assert!(matches!(
+        SqliteStore::verify(root),
+        Err(StoreError::Corrupt(_))
+    ));
+}
+
 /// R4 + R5: Multi-session `commit_agent` rollback cleans up uncommitted sealed `.log.zst` bytes
 /// so offline `SqliteStore::verify` succeeds without manual intervention, and crash-orphaned
 /// `.intent` files reconcile excess uncommitted bytes while rejecting truncated committed prefixes.
@@ -181,18 +251,7 @@ async fn rollback_and_crash_intents_reconcile_uncommitted_log_bytes_without_mask
     //    extends Session A's `.log.zst` past its committed watermark.
     let committed_len = {
         let store = SqliteStore::open(root.path()).unwrap();
-        store
-            .append(AppendBatch {
-                session_id: id_a.clone(),
-                expected_seq: 0,
-                header: Some(header_a.clone()),
-                facts: vec![
-                    test_fact(1).into(),
-                    large_tool_result_fact(2, &turn_a, "eff-1", 40 * 1024).into(),
-                ],
-            })
-            .await
-            .unwrap();
+        seed_sealed_history(&store, header_a).await;
         store
             .append(AppendBatch {
                 session_id: id_b.clone(),
@@ -242,71 +301,7 @@ async fn rollback_and_crash_intents_reconcile_uncommitted_log_bytes_without_mask
     );
     SqliteStore::verify(root.path()).unwrap();
 
-    // 3. Simulate a hard crash between `.log.zst` extension and SQLite commit (leaving `.intent` +
-    //    trailing uncommitted bytes): `SqliteStore::verify` reconciles and succeeds!
-    let digest = session_digest_hex(&id_a);
-    let staging_dir = root.path().join("sessions").join("staging");
-    std::fs::create_dir_all(&staging_dir).unwrap();
-    let intent_path = staging_dir.join(format!("{digest}.intent"));
-    {
-        #[cfg(windows)]
-        let mut f = crate::filesystem::private_file(&intent_path, true).unwrap();
-        #[cfg(not(windows))]
-        let mut f = std::fs::File::create(&intent_path).unwrap();
-        f.write_all(id_a.as_str().as_bytes()).unwrap();
-    }
-    {
-        let mut log_f = std::fs::OpenOptions::new()
-            .append(true)
-            .open(session_log_path(root.path(), &id_a))
-            .unwrap();
-        log_f.write_all(b"uncommitted-crash-suffix").unwrap();
-    }
-    SqliteStore::verify(root.path()).unwrap();
-    assert!(!intent_path.exists());
-    assert_eq!(
-        std::fs::metadata(session_log_path(root.path(), &id_a))
-            .unwrap()
-            .len(),
-        committed_len
-    );
-
-    // A crash before publishing the next intent leaves the committed prefix untouched.
-    let temporary = staging_dir.join("intent.tmp");
-    {
-        #[cfg(windows)]
-        let mut file = crate::filesystem::private_file(&temporary, true).unwrap();
-        #[cfg(not(windows))]
-        let mut file = std::fs::File::create(&temporary).unwrap();
-        file.write_all(b"incomplete").unwrap();
-    }
-    SqliteStore::verify(root.path()).unwrap();
-    assert!(!temporary.exists());
-    assert_eq!(
-        std::fs::metadata(session_log_path(root.path(), &id_a))
-            .unwrap()
-            .len(),
-        committed_len
-    );
-
-    // 4. Missing bytes inside the committed prefix still fail closed even when `.intent` exists!
-    {
-        #[cfg(windows)]
-        let mut f = crate::filesystem::private_file(&intent_path, true).unwrap();
-        #[cfg(not(windows))]
-        let mut f = std::fs::File::create(&intent_path).unwrap();
-        f.write_all(id_a.as_str().as_bytes()).unwrap();
-    }
-    std::fs::OpenOptions::new()
-        .write(true)
-        .open(session_log_path(root.path(), &id_a))
-        .unwrap()
-        .set_len(committed_len - 8)
-        .unwrap();
-    assert!(matches!(
-        SqliteStore::verify(root.path()),
-        Err(StoreError::Corrupt(_))
-    ));
+    check_crash_reconciliation(root.path(), &id_a, committed_len);
 }
 
 #[tokio::test]
@@ -384,18 +379,15 @@ async fn spilling_keeps_current_turn_requests_and_feedback_suffix() {
         .unwrap();
 }
 
-/// R6 + S10: Paged `session_index_pages` spills historical metadata cleanly, keeps `sessions.session_index`
-/// bounded across reopen/verify/fork, and `ForkTurnSelection::None` resolves without replaying history.
-#[tokio::test]
-async fn paged_session_index_spills_cleanly_across_reopen_and_none_fork_skips_turn_scan() {
+async fn seed_paged_history(root: &Path) -> SessionId {
     use rusqlite::trace::{TraceEvent, TraceEventCodes};
     static SPILL_ACTIVATION_LOOKUPS: AtomicU64 = AtomicU64::new(0);
-    let root = private_tempdir();
+
     let header = test_header("paged-index-session");
     let id = header.session_id().clone();
     {
         let _spill_guard = TestSpillThresholdGuard::enter(id.as_str(), 2048);
-        let store = SqliteStore::open(root.path()).unwrap();
+        let store = SqliteStore::open(root).unwrap();
         store
             .with_writer(|connection| {
                 connection
@@ -441,7 +433,7 @@ async fn paged_session_index_spills_cleanly_across_reopen_and_none_fork_skips_tu
                 expected_seq + 3,
                 turn_idx * 10 + 1,
                 SessionFactBody::TurnTerminal {
-                    turn_id: turn_id.clone(),
+                    turn_id,
                     outcome: TurnOutcome::Completed,
                     result: None,
                 },
@@ -485,6 +477,86 @@ async fn paged_session_index_spills_cleanly_across_reopen_and_none_fork_skips_tu
         );
     }
 
+    id
+}
+
+async fn check_page_lookups(store: &SqliteStore, id: &SessionId, end: u64) {
+    use rusqlite::trace::{TraceEvent, TraceEventCodes};
+    static POINT_LOOKUPS: AtomicU64 = AtomicU64::new(0);
+    static RANGE_SCANS: AtomicU64 = AtomicU64::new(0);
+    trace_readers(
+        store,
+        TraceEventCodes::SQLITE_TRACE_ROW,
+        Some(|event| {
+            if let TraceEvent::Row(statement) = event
+                && statement.sql().contains("FROM session_index_pages")
+            {
+                if statement.sql().contains("ORDER BY page_seq") {
+                    RANGE_SCANS.fetch_add(1, Ordering::Relaxed);
+                } else {
+                    POINT_LOOKUPS.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }),
+    );
+    let bytes = rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES;
+    for (seq, reads) in [(1, 1), (end, 2)] {
+        let row = store.read_facts(id, seq - 1, 1, bytes).await.unwrap();
+        assert_eq!(row.facts[0].seq(), seq);
+        assert_eq!(POINT_LOOKUPS.swap(0, Ordering::Relaxed), reads);
+        let window = store.read_fact_window(id, seq - 1, 1, bytes).await.unwrap();
+        assert_eq!(window.through_seq, seq);
+        assert_eq!(POINT_LOOKUPS.swap(0, Ordering::Relaxed), reads);
+    }
+    assert_eq!(
+        store
+            .read_facts_before(id, end + 2, 1, bytes)
+            .await
+            .unwrap()
+            .facts[0]
+            .seq(),
+        end + 1
+    );
+    assert_eq!(POINT_LOOKUPS.swap(0, Ordering::Relaxed), 1);
+    assert_eq!(RANGE_SCANS.load(Ordering::Relaxed), 0);
+
+    {
+        use crate::session_index_pages::{
+            PagedIndexCache, visit_fact_metas_backward, visit_fact_metas_forward,
+        };
+        use std::ops::ControlFlow;
+        let readers = store.test_catalog().readers.lock().unwrap();
+        let db = &readers.last().unwrap().1;
+        let state = crate::session_log::load_any_session_log_state(db, id).unwrap();
+        let mut pages = PagedIndexCache::default();
+        let (last, _) = pages.locate_fact(db, id, &state.index, end).unwrap();
+        let mut seen = Vec::new();
+        visit_fact_metas_forward(db, id, &state.index, &mut pages, end, end, |seq, meta| {
+            seen.push((seq, meta));
+            Ok(ControlFlow::Continue(()))
+        })
+        .unwrap();
+        visit_fact_metas_backward(db, id, &state.index, &mut pages, end, |seq, meta| {
+            seen.push((seq, meta));
+            Ok(ControlFlow::Break(()))
+        })
+        .unwrap();
+        assert_eq!(seen, [(end, last); 2]);
+    }
+    assert_eq!(
+        POINT_LOOKUPS.load(Ordering::Relaxed),
+        1,
+        "reuse the decoded page for both cursors"
+    );
+}
+
+/// R6 + S10: Paged `session_index_pages` spills historical metadata cleanly, keeps `sessions.session_index`
+/// bounded across reopen/verify/fork, and `ForkTurnSelection::None` resolves without replaying history.
+#[tokio::test]
+async fn paged_session_index_spills_cleanly_across_reopen_and_none_fork_skips_turn_scan() {
+    use rusqlite::trace::{TraceEvent, TraceEventCodes};
+    let root = private_tempdir();
+    let id = seed_paged_history(root.path()).await;
     SqliteStore::verify(root.path()).unwrap();
     let store = SqliteStore::open(root.path()).unwrap();
     {
@@ -559,101 +631,7 @@ async fn paged_session_index_spills_cleanly_across_reopen_and_none_fork_skips_tu
         let state = crate::session_log::load_any_session_log_state(&db, &id).unwrap();
         state.index.page_bounds.iter().find(|b| b.0 > 0).unwrap().1
     };
-    static POINT_LOOKUPS: AtomicU64 = AtomicU64::new(0);
-    static RANGE_SCANS: AtomicU64 = AtomicU64::new(0);
-    trace_readers(
-        &store,
-        TraceEventCodes::SQLITE_TRACE_ROW,
-        Some(|event| {
-            if let TraceEvent::Row(statement) = event
-                && statement.sql().contains("FROM session_index_pages")
-            {
-                if statement.sql().contains("ORDER BY page_seq") {
-                    RANGE_SCANS.fetch_add(1, Ordering::Relaxed);
-                } else {
-                    POINT_LOOKUPS.fetch_add(1, Ordering::Relaxed);
-                }
-            }
-        }),
-    );
-    let bytes = rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES;
-    assert_eq!(
-        store.read_facts(&id, 0, 1, bytes).await.unwrap().facts[0].seq(),
-        1
-    );
-    let first_forward = POINT_LOOKUPS.swap(0, Ordering::Relaxed);
-    assert_eq!(
-        store
-            .read_fact_window(&id, 0, 1, bytes)
-            .await
-            .unwrap()
-            .through_seq,
-        1
-    );
-    let first_window = POINT_LOOKUPS.swap(0, Ordering::Relaxed);
-    assert_eq!([first_forward, first_window], [1, 1]);
-    assert_eq!(
-        store
-            .read_facts(&id, end - 1, 1, bytes)
-            .await
-            .unwrap()
-            .facts[0]
-            .seq(),
-        end
-    );
-    let forward = POINT_LOOKUPS.swap(0, Ordering::Relaxed);
-    assert_eq!(
-        store
-            .read_fact_window(&id, end - 1, 1, bytes)
-            .await
-            .unwrap()
-            .through_seq,
-        end
-    );
-    let window = POINT_LOOKUPS.swap(0, Ordering::Relaxed);
-    assert_eq!(
-        store
-            .read_facts_before(&id, end + 2, 1, bytes)
-            .await
-            .unwrap()
-            .facts[0]
-            .seq(),
-        end + 1
-    );
-    let backward = POINT_LOOKUPS.load(Ordering::Relaxed);
-    assert_eq!(RANGE_SCANS.load(Ordering::Relaxed), 0);
-    assert_eq!([forward, window, backward], [2, 2, 1]);
-
-    POINT_LOOKUPS.store(0, Ordering::Relaxed);
-    {
-        use crate::session_index_pages::{
-            PagedIndexCache, visit_fact_metas_backward, visit_fact_metas_forward,
-        };
-        use std::ops::ControlFlow;
-        let readers = store.test_catalog().readers.lock().unwrap();
-        let db = &readers.last().unwrap().1;
-        let state = crate::session_log::load_any_session_log_state(db, &id).unwrap();
-        let mut pages = PagedIndexCache::default();
-        let (last, _) = pages.locate_fact(db, &id, &state.index, end).unwrap();
-        let mut seen = Vec::new();
-        visit_fact_metas_forward(db, &id, &state.index, &mut pages, end, end, |seq, meta| {
-            seen.push((seq, meta));
-            Ok(ControlFlow::Continue(()))
-        })
-        .unwrap();
-        visit_fact_metas_backward(db, &id, &state.index, &mut pages, end, |seq, meta| {
-            seen.push((seq, meta));
-            Ok(ControlFlow::Break(()))
-        })
-        .unwrap();
-        assert_eq!(seen, [(end, last); 2]);
-    }
-    assert_eq!(
-        POINT_LOOKUPS.load(Ordering::Relaxed),
-        1,
-        "reuse the decoded page for both cursors"
-    );
-
+    check_page_lookups(&store, &id, end).await;
     check_paged_forks(&store, &id).await;
     check_spilled_terminal(&store, &id);
 }
@@ -661,8 +639,8 @@ async fn paged_session_index_spills_cleanly_across_reopen_and_none_fork_skips_tu
 async fn check_paged_forks(store: &SqliteStore, id: &SessionId) {
     use rusqlite::trace::{TraceEvent, TraceEventCodes};
 
-    store.inner.fact_materializations.store(0, Ordering::SeqCst);
     static FORK_SCANS: AtomicU64 = AtomicU64::new(0);
+    store.inner.fact_materializations.store(0, Ordering::SeqCst);
     store
         .inner
         .validation_reader()
@@ -822,7 +800,7 @@ async fn closed_store_backup_copies_logs_checkpoints_and_cas_while_db_only_copy_
             .await
             .unwrap();
         let cas_prepared = store
-            .put_cas(Arc::from(b"cas-object-bytes".as_slice()))
+            .put_cas(Arc::from(vec![0x71; 256 * 1024 + 17]))
             .await
             .unwrap();
         store.retain_cas(cas_prepared.reference()).await.unwrap();
@@ -865,6 +843,7 @@ async fn closed_store_backup_copies_logs_checkpoints_and_cas_while_db_only_copy_
     assert_eq!(dst_fp.log_bytes, src_fp.log_bytes);
     assert_eq!(dst_fp.ckpt_bytes, src_fp.ckpt_bytes);
     assert_eq!(dst_fp.cas_bytes, src_fp.cas_bytes);
+    assert_eq!(dst_fp, crate::store_footprint(full_backup.path()).unwrap());
     SqliteStore::verify(full_backup.path()).unwrap();
 }
 
@@ -875,91 +854,52 @@ async fn closed_store_backup_copies_logs_checkpoints_and_cas_while_db_only_copy_
 async fn purge_and_checkpoint_reclamation_persist_pending_files_and_preserve_unrelated_tails() {
     let root = private_tempdir();
     let header_target = test_header("purge-target");
-    let header_other = test_header("keep-tail-unsealed");
     let id_target = header_target.session_id().clone();
-    let id_other = header_other.session_id().clone();
-    let turn = TurnId::new("turn-1").unwrap();
-
     let store = SqliteStore::open(root.path()).unwrap();
-    let f1 = test_fact(1);
-    let f2 = SessionFact::new(
+    let terminal = SessionFact::new(
         2,
         2,
         SessionFactBody::TurnTerminal {
-            turn_id: turn.clone(),
+            turn_id: TurnId::new("turn-1").unwrap(),
             outcome: TurnOutcome::Completed,
             result: None,
         },
     )
     .unwrap();
-
-    store
-        .append(AppendBatch {
+    for fact in [test_fact(1), terminal] {
+        let seq = fact.seq();
+        let append = AppendBatch {
             session_id: id_target.clone(),
-            expected_seq: 0,
-            header: Some(header_target.clone()),
-            facts: vec![f1.clone().into()],
-        })
-        .await
-        .unwrap();
-
-    // R9: Write checkpoint gen 1, then replace with gen 2 after appending terminal fact!
-    store
-        .write_context_checkpoint(WriteContextCheckpoint {
-            session_id: id_target.clone(),
-            expected_durable_seq: 1,
-            checkpoint: StoredContextCheckpoint {
-                header_fingerprint: header_target.fingerprint().to_owned(),
-                through_seq: 1,
-                bytes: rsi_api_protocol::ByteBudget::default()
-                    .copy(b"ckpt-v1")
-                    .unwrap(),
-            },
-        })
-        .await
-        .unwrap();
-    assert!(session_checkpoint_path(root.path(), &id_target, 1).exists());
-
-    rsi_agent_testkit::append_history_fixture(
-        &store,
-        AppendBatch {
-            session_id: id_target.clone(),
-            expected_seq: 1,
-            header: None,
-            facts: vec![f2.into()],
-        },
-    )
-    .await
-    .unwrap();
-    store
-        .write_context_checkpoint(WriteContextCheckpoint {
-            session_id: id_target.clone(),
-            expected_durable_seq: 2,
-            checkpoint: StoredContextCheckpoint {
-                header_fingerprint: header_target.fingerprint().to_owned(),
-                through_seq: 2,
-                bytes: rsi_api_protocol::ByteBudget::default()
-                    .copy(b"ckpt-v2")
-                    .unwrap(),
-            },
-        })
-        .await
-        .unwrap();
+            expected_seq: seq - 1,
+            header: (seq == 1).then(|| header_target.clone()),
+            facts: vec![fact.into()],
+        };
+        if seq == 1 {
+            store.append(append).await.unwrap();
+        } else {
+            rsi_agent_testkit::append_history_fixture(&store, append)
+                .await
+                .unwrap();
+        }
+        store
+            .write_context_checkpoint(WriteContextCheckpoint {
+                session_id: id_target.clone(),
+                expected_durable_seq: seq,
+                checkpoint: StoredContextCheckpoint {
+                    header_fingerprint: header_target.fingerprint().to_owned(),
+                    through_seq: seq,
+                    bytes: rsi_api_protocol::ByteBudget::default()
+                        .copy(format!("ckpt-v{seq}").as_bytes())
+                        .unwrap(),
+                },
+            })
+            .await
+            .unwrap();
+        assert!(session_checkpoint_path(root.path(), &id_target, seq).exists());
+    }
     assert!(!session_checkpoint_path(root.path(), &id_target, 1).exists());
-    assert!(session_checkpoint_path(root.path(), &id_target, 2).exists());
 
-    // Append a small open tail to `id_other` (< 32 KiB, stays in `sessions.tail_frame`!).
-    store
-        .append(AppendBatch {
-            session_id: id_other.clone(),
-            expected_seq: 0,
-            header: Some(header_other.clone()),
-            facts: vec![test_fact(1).into()],
-        })
-        .await
-        .unwrap();
-
-    // R12: `begin_purge` seals ONLY `id_target`, leaving `id_other`'s `tail_frame` unsealed!
+    let id_other = seed_session(&store, "keep-tail-unsealed").await;
     let wm = store.read_watermarks(&id_target).await.unwrap();
     let request = PurgeRequest {
         operation_id: MaintenanceOperationId::new("purge-op-r8").unwrap(),
@@ -1015,36 +955,12 @@ async fn purge_and_checkpoint_reclamation_persist_pending_files_and_preserve_unr
     SqliteStore::verify(root.path()).unwrap();
 }
 
-/// R10 + R11: Corrupt oversized segment metadata fails closed with `StoreError::Corrupt` before
-/// reserving memory, and appending model lifecycle Facts in a multi-tool open turn decodes zero
-/// unrelated Fact bodies.
-#[tokio::test]
-async fn corrupt_segment_extents_fail_before_allocation_and_model_append_decodes_zero_facts() {
-    let root = private_tempdir();
-    let header = test_header("model-uniqueness-and-bounds");
-    let id = header.session_id().clone();
-    let turn = TurnId::new("turn-1").unwrap();
-
-    let store = SqliteStore::open(root.path()).unwrap();
-    let mut initial_facts = vec![test_fact(1).into()];
-    let mut seq = 2_u64;
-    for idx in 0..8_u32 {
-        let eff = format!("tool-{idx}");
-        initial_facts.push(tool_intent_fact(seq, &turn, &eff).into());
-        initial_facts.push(large_tool_result_fact(seq + 1, &turn, &eff, 24 * 1024).into());
-        seq += 2;
-    }
-    store
-        .append(AppendBatch {
-            session_id: id.clone(),
-            expected_seq: 0,
-            header: Some(header.clone()),
-            facts: initial_facts,
-        })
-        .await
-        .unwrap();
-
-    // R11: Appending ModelIntent + ModelStarted decodes ZERO existing ToolResult Facts!
+async fn append_model_without_replaying_tools(
+    store: &SqliteStore,
+    id: &SessionId,
+    turn: &TurnId,
+    seq: u64,
+) -> EffectId {
     store.inner.fact_materializations.store(0, Ordering::SeqCst);
     let eff_id = EffectId::new("model-step-2").unwrap();
     let snapshot = PreparedCallSnapshot {
@@ -1100,6 +1016,39 @@ async fn corrupt_segment_extents_fail_before_allocation_and_model_append_decodes
         "appending model lifecycle facts must not replay or decode earlier turn Facts"
     );
 
+    eff_id
+}
+
+/// R10 + R11: Corrupt oversized segment metadata fails closed with `StoreError::Corrupt` before
+/// reserving memory, and appending model lifecycle Facts in a multi-tool open turn decodes zero
+/// unrelated Fact bodies.
+#[tokio::test]
+async fn corrupt_segment_extents_fail_before_allocation_and_model_append_decodes_zero_facts() {
+    let root = private_tempdir();
+    let header = test_header("model-uniqueness-and-bounds");
+    let id = header.session_id().clone();
+    let turn = TurnId::new("turn-1").unwrap();
+
+    let store = SqliteStore::open(root.path()).unwrap();
+    let mut initial_facts = vec![test_fact(1).into()];
+    let mut seq = 2_u64;
+    for idx in 0..8_u32 {
+        let eff = format!("tool-{idx}");
+        initial_facts.push(tool_intent_fact(seq, &turn, &eff).into());
+        initial_facts.push(large_tool_result_fact(seq + 1, &turn, &eff, 24 * 1024).into());
+        seq += 2;
+    }
+    store
+        .append(AppendBatch {
+            session_id: id.clone(),
+            expected_seq: 0,
+            header: Some(header.clone()),
+            facts: initial_facts,
+        })
+        .await
+        .unwrap();
+
+    let eff_id = append_model_without_replaying_tools(&store, &id, &turn, seq).await;
     let before = |model_intent_seq| ForkPoint::BeforeStep {
         turn_id: turn.clone(),
         model_intent_seq,
@@ -1176,42 +1125,13 @@ async fn corrupt_segment_extents_fail_before_allocation_and_model_append_decodes
 }
 
 #[tokio::test]
-async fn batch_intent_crash_reconciliation_and_multi_hundred_tail_seal() {
+async fn batch_intent_reconciles_uncommitted_file_and_suffix() {
     let root = private_tempdir();
     let id_sealed = SessionId::new("batch-intent-sealed").unwrap();
     let id_unsealed = SessionId::new("batch-intent-unsealed").unwrap();
-    let turn = TurnId::new("turn-batch-1").unwrap();
-
-    // 1. Seed one session that already has a committed `.log.zst` (large isolated record)
-    //    and one session whose 1-fact tail remains in SQLite (`log_bytes == 0`).
     let committed_len = {
         let store = SqliteStore::open(root.path()).unwrap();
-        let header_sealed = test_header(id_sealed.as_str());
-        store
-            .append(AppendBatch {
-                session_id: id_sealed.clone(),
-                expected_seq: 0,
-                header: Some(header_sealed),
-                facts: vec![
-                    SessionFact::new(
-                        1,
-                        1,
-                        SessionFactBody::TurnAccepted {
-                            turn_id: turn.clone(),
-                            text: "sealed seed".into(),
-                            model: None,
-                            reasoning_effort: None,
-                            sandbox: rsi_sandbox::SandboxMode::ReadOnly,
-                            require_approval: false,
-                        },
-                    )
-                    .unwrap()
-                    .into(),
-                    large_tool_result_fact(2, &turn, "eff-batch-1", 40 * 1024).into(),
-                ],
-            })
-            .await
-            .unwrap();
+        seed_sealed_history(&store, test_header(id_sealed.as_str())).await;
         let committed_len = std::fs::metadata(session_log_path(root.path(), &id_sealed))
             .unwrap()
             .len();
@@ -1224,16 +1144,7 @@ async fn batch_intent_crash_reconciliation_and_multi_hundred_tail_seal() {
     // (by inserting a fresh session row via SQLite transaction without sealing) plus a batch.intent.
     {
         let store = SqliteStore::open(root.path()).unwrap();
-        let header_unsealed = test_header(id_unsealed.as_str());
-        store
-            .append(AppendBatch {
-                session_id: id_unsealed.clone(),
-                expected_seq: 0,
-                header: Some(header_unsealed),
-                facts: vec![test_fact(1).into()],
-            })
-            .await
-            .unwrap();
+        seed_session(&store, id_unsealed.as_str()).await;
         // Force `sessions.sqlite3` WAL commit while keeping `id_unsealed` unsealed (`log_bytes == 0`),
         // then write a crash-simulated `batch.intent` + uncommitted `.log.zst` orphan/suffix before
         // calling `reconcile_staged_log_intents` directly via `with_writer`.
@@ -1241,13 +1152,7 @@ async fn batch_intent_crash_reconciliation_and_multi_hundred_tail_seal() {
         let unsealed_path = session_log_path(root.path(), &id_unsealed);
         assert!(!unsealed_path.exists());
         std::fs::create_dir_all(unsealed_path.parent().unwrap()).unwrap();
-        {
-            #[cfg(windows)]
-            let mut f = crate::filesystem::private_file(&unsealed_path, true).unwrap();
-            #[cfg(not(windows))]
-            let mut f = std::fs::File::create(&unsealed_path).unwrap();
-            f.write_all(b"uncommitted-new-log-file").unwrap();
-        }
+        write_crash_artifact(&unsealed_path, b"uncommitted-new-log-file");
         {
             let mut f = std::fs::OpenOptions::new()
                 .append(true)
@@ -1258,21 +1163,12 @@ async fn batch_intent_crash_reconciliation_and_multi_hundred_tail_seal() {
         let staging_dir = root.path().join("sessions").join("staging");
         std::fs::create_dir_all(&staging_dir).unwrap();
         let batch_intent_path = staging_dir.join("batch.intent");
-        {
-            #[cfg(windows)]
-            let mut f = crate::filesystem::private_file(&batch_intent_path, true).unwrap();
-            #[cfg(not(windows))]
-            let mut f = std::fs::File::create(&batch_intent_path).unwrap();
-            writeln!(f, "{}\n{}", id_sealed.as_str(), id_unsealed.as_str()).unwrap();
-        }
+        write_crash_artifact(
+            &batch_intent_path,
+            format!("{}\n{}\n", id_sealed.as_str(), id_unsealed.as_str()).as_bytes(),
+        );
         let temporary = staging_dir.join("intent.tmp");
-        {
-            #[cfg(windows)]
-            let mut file = crate::filesystem::private_file(&temporary, true).unwrap();
-            #[cfg(not(windows))]
-            let mut file = std::fs::File::create(&temporary).unwrap();
-            file.write_all(b"part of an unpublished manifest").unwrap();
-        }
+        write_crash_artifact(&temporary, b"part of an unpublished manifest");
         let root_path = root.path().to_path_buf();
         store
             .with_writer(move |db| crate::session_log::reconcile_staged_log_intents(&root_path, db))
@@ -1291,24 +1187,14 @@ async fn batch_intent_crash_reconciliation_and_multi_hundred_tail_seal() {
         );
     }
     SqliteStore::verify(root.path()).unwrap();
-
-    // 2. Seed 300 small sessions, seal across multiple batches via `seal_all_open_tails_with_limit(..., 128)`,
-    //    drop the Store cleanly, and verify every session sealed cleanly with zero leftover staging files.
+}
+#[tokio::test]
+async fn explicit_multi_batch_seal_drains_all_tails_and_cleans_staging() {
     let multi_root = private_tempdir();
     {
         let store = SqliteStore::open(multi_root.path()).unwrap();
         for i in 0..300_usize {
-            let id = SessionId::new(format!("batch-seal-{i:04}")).unwrap();
-            let header = test_header(id.as_str());
-            store
-                .append(AppendBatch {
-                    session_id: id,
-                    expected_seq: 0,
-                    header: Some(header),
-                    facts: vec![test_fact(1).into()],
-                })
-                .await
-                .unwrap();
+            seed_session(&store, &format!("batch-seal-{i:04}")).await;
         }
         let multi_path = multi_root.path().to_path_buf();
         let sealed = store
@@ -1327,7 +1213,7 @@ async fn batch_intent_crash_reconciliation_and_multi_hundred_tail_seal() {
     if staging.exists() {
         let leftover: Vec<_> = std::fs::read_dir(&staging)
             .unwrap()
-            .filter_map(|e| e.ok())
+            .map(std::result::Result::unwrap)
             .filter(|e| e.file_name() != ".rsi-namespace-pin")
             .collect();
         assert!(leftover.is_empty(), "leftover staging files: {leftover:?}");
@@ -1339,23 +1225,14 @@ async fn batch_intent_crash_reconciliation_and_multi_hundred_tail_seal() {
             "session {i} must be sealed on explicit multi-batch seal"
         );
     }
-
-    // 3. Clean Store drop retains sub-4 KiB plain-Zstandard tail frames inline in SQLite without
-    //    creating zero-gain tiny `.log.zst` files, and still passes verify + reopen intact.
+}
+#[tokio::test]
+async fn close_preserves_small_inline_tail_across_verify_and_reopen() {
     let inline_root = private_tempdir();
     let inline_id = SessionId::new("inline-small-tail").unwrap();
     {
         let store = SqliteStore::open(inline_root.path()).unwrap();
-        let header = test_header(inline_id.as_str());
-        store
-            .append(AppendBatch {
-                session_id: inline_id.clone(),
-                expected_seq: 0,
-                header: Some(header),
-                facts: vec![test_fact(1).into()],
-            })
-            .await
-            .unwrap();
+        seed_session(&store, inline_id.as_str()).await;
     }
     assert!(
         !session_log_path(inline_root.path(), &inline_id).exists(),

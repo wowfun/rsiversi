@@ -11,8 +11,7 @@ use super::session_log;
 use super::{
     BTreeSet, Connection, Digest, MAXIMUM_STORE_CONTROL_PAGE_BYTES, OptionalExtension, Path,
     Result, SessionId, Sha256, SqliteStore, StoreError, Transaction, async_trait, bounded_text,
-    decode_u64, filesystem, optional_text, params, read_session_header_row, reference_index,
-    sql_error,
+    decode_u64, filesystem, params, read_session_header_row, reference_index, sql_error,
 };
 use rsi_agent_session_protocol::ExecutionLocation;
 use rsi_agent_store_protocol::{
@@ -173,16 +172,13 @@ fn preview(
     Ok((PurgePreview { blockers }, locations))
 }
 
-fn location_digest(request: &PurgeRequest, locations: &str) -> Result<String> {
+fn location_digest(request: &str, locations: &str) -> String {
     rsi_counters::observe!(Fingerprinting);
     rsi_counters::observe!(Hashing);
     let mut digest = Sha256::new();
-    digest.update(
-        rsi_counters::observe!(Serialization, serde_json::to_vec(request))
-            .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-    );
+    digest.update(request.as_bytes());
     digest.update(locations.as_bytes());
-    Ok(format!("{:x}", digest.finalize()))
+    format!("{:x}", digest.finalize())
 }
 
 fn read_purge_operation(
@@ -198,45 +194,78 @@ fn read_purge_operation(
                 &key,
                 i64::try_from(MAXIMUM_PURGE_RECORD_PAYLOAD_BYTES).expect("bounded purge op")
             ],
-            |row| optional_text(row, 0, MAXIMUM_PURGE_RECORD_PAYLOAD_BYTES),
+            |row| {
+                Ok(PurgeOperationRecord::decode(
+                    super::text::optional_borrowed_text(
+                        row,
+                        0,
+                        MAXIMUM_PURGE_RECORD_PAYLOAD_BYTES,
+                    )?,
+                ))
+            },
         )
         .optional()
         .map_err(sql_error)?
-        .map(|raw| PurgeOperationRecord::decode(raw.as_deref()))
         .transpose()
 }
 
-pub(super) fn operation_locations(
-    connection: &Connection,
-    request: &PurgeRequest,
-) -> Result<Vec<ExecutionLocation>> {
-    let record = read_purge_operation(connection, request.operation_id.as_str())?
-        .ok_or_else(|| StoreError::NotFound(request.operation_id.to_string()))?;
-    if location_digest(request, &record.loc)? != record.sha {
-        return Err(StoreError::Corrupt(
-            "purge location binding digest differs".into(),
-        ));
+impl PurgeOperationRecord {
+    fn admitted(request: &PurgeRequest, locations: &[ExecutionLocation]) -> Result<Self> {
+        let req = rsi_counters::observe!(Serialization, serde_json::to_string(request))
+            .map_err(|e| StoreError::Invalid(e.to_string()))?;
+        let loc = rsi_counters::observe!(Serialization, serde_json::to_string(locations))
+            .map_err(|e| StoreError::Invalid(e.to_string()))?;
+        let sha = location_digest(&req, &loc);
+        Ok(Self {
+            req,
+            loc,
+            sha,
+            c: 0,
+            dr: 0,
+            db: 0,
+        })
     }
-    rsi_counters::observe!(Serialization);
-    let locations: Vec<ExecutionLocation> = serde_json::from_str(&record.loc)
-        .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-    if locations.len() != request.targets.len() {
-        return Err(StoreError::Corrupt(
-            "purge location binding count differs".into(),
-        ));
+    fn request(&self, operation: &str) -> Result<PurgeRequest> {
+        rsi_counters::observe!(Serialization);
+        let request: PurgeRequest =
+            serde_json::from_str(&self.req).map_err(|e| StoreError::Corrupt(e.to_string()))?;
+        request
+            .validate()
+            .map_err(|e| StoreError::Corrupt(e.to_string()))?;
+        if request.operation_id.as_str() != operation {
+            return Err(StoreError::Corrupt("purge request identity differs".into()));
+        }
+        Ok(request)
     }
-    Ok(locations)
-}
 
-fn receipt(connection: &Connection, operation: &str) -> Result<Option<PurgeReceipt>> {
-    let row = read_purge_operation(connection, operation)?;
-    row.map(|record| {
+    pub(super) fn binding(
+        &self,
+        operation: &str,
+    ) -> Result<(PurgeRequest, Vec<ExecutionLocation>)> {
+        if location_digest(&self.req, &self.loc) != self.sha {
+            return Err(StoreError::Corrupt(
+                "purge location binding digest differs".into(),
+            ));
+        }
+        let request = self.request(operation)?;
+        rsi_counters::observe!(Serialization);
+        let locations: Vec<ExecutionLocation> = serde_json::from_str(&self.loc)
+            .map_err(|error| StoreError::Corrupt(error.to_string()))?;
+        if locations.len() != request.targets.len() {
+            return Err(StoreError::Corrupt(
+                "purge location binding count differs".into(),
+            ));
+        }
+        Ok((request, locations))
+    }
+
+    fn receipt(&self, connection: &Connection, operation: &str) -> Result<PurgeReceipt> {
         Ok(PurgeReceipt {
             operation_id: MaintenanceOperationId::new(operation)
                 .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-            complete: record.c != 0,
-            deleted_records: record.dr,
-            deleted_payload_bytes: record.db,
+            complete: self.c != 0,
+            deleted_records: self.dr,
+            deleted_payload_bytes: self.db,
             free_pages: decode_u64(
                 "SQLite free pages",
                 connection
@@ -250,28 +279,19 @@ fn receipt(connection: &Connection, operation: &str) -> Result<Option<PurgeRecei
                     .map_err(sql_error)?,
             )?,
         })
-    })
-    .transpose()
-}
+    }
 
-pub(super) fn operation_request(
-    connection: &Connection,
-    operation: &str,
-) -> Result<Option<PurgeRequest>> {
-    read_purge_operation(connection, operation)?
-        .map(|record| {
-            rsi_counters::observe!(Serialization);
-            let request: PurgeRequest = serde_json::from_str(&record.req)
-                .map_err(|e| StoreError::Corrupt(e.to_string()))?;
-            request
-                .validate()
-                .map_err(|e| StoreError::Corrupt(e.to_string()))?;
-            if request.operation_id.as_str() != operation {
-                return Err(StoreError::Corrupt("purge request identity differs".into()));
-            }
-            Ok(request)
-        })
-        .transpose()
+    fn update(&self, tx: &Transaction<'_>, operation: &str) -> Result<()> {
+        tx.execute(
+            "UPDATE store_records SET payload=?2 WHERE record_key=?1",
+            params![po_key(operation), self.encode()?],
+        )
+        .map_err(sql_error)?;
+        if self.c != 0 {
+            mark_operation_tombstones_purged(tx, operation)?;
+        }
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -349,46 +369,20 @@ impl StoreMaintenance for SqliteStore {
         request: PurgeRequest,
     ) -> Result<std::result::Result<PurgeReceipt, PurgePreview>> {
         request.validate()?;
-        let original = request.clone();
-        let existing = if self.inner.connections.get().is_none() {
-            None
-        } else {
-            self.with_reader(move |connection| {
-                if let Some(previous) =
-                    operation_request(connection, original.operation_id.as_str())?
-                {
-                    if previous != original {
-                        return Err(StoreError::Invalid(
-                            "purge operation identity reused with different selection".into(),
-                        ));
-                    }
-                    receipt(connection, original.operation_id.as_str())
-                } else {
-                    Ok(None)
-                }
-            })
-            .await?
-        };
-        if let Some(existing) = existing {
-            return Ok(Ok(existing));
-        }
         let owner = self.inner.clone();
         let (outcome, promoted_any) = self
             .with_writer(move |connection| {
                 let audit = owner.track_references(connection)?;
                 let mut journal = session_log::LogRollbackJournal::new(&owner.root);
                 let transaction = crate::begin_write(connection)?;
-                if let Some(previous) =
-                    operation_request(&transaction, request.operation_id.as_str())?
-                {
-                    if previous != request {
+                let id = request.operation_id.as_str();
+                if let Some(existing) = read_purge_operation(&transaction, id)? {
+                    if existing.request(id)? != request {
                         return Err(StoreError::Invalid(
-                            "purge operation identity reused".into(),
+                            "purge operation identity reused with different selection".into(),
                         ));
                     }
-                    return receipt(&transaction, request.operation_id.as_str())?
-                        .map(|receipt| (Ok(receipt), false))
-                        .ok_or_else(|| StoreError::Corrupt("missing purge receipt".into()));
+                    return Ok((Ok(existing.receipt(&transaction, id)?), false));
                 }
                 audit.ensure(&owner, &transaction)?;
                 let promoted = owner.blanks.promote(
@@ -415,52 +409,30 @@ impl StoreMaintenance for SqliteStore {
                         "injected pre-commit admission failure".into(),
                     ));
                 }
-                rsi_counters::observe!(Serialization);
-                let json = serde_json::to_string(&request)
-                    .map_err(|e| StoreError::Invalid(e.to_string()))?;
-                rsi_counters::observe!(Serialization);
-                let locations = serde_json::to_string(&locations)
-                    .map_err(|e| StoreError::Invalid(e.to_string()))?;
-                let digest = location_digest(&request, &locations)?;
-                let purge_record = PurgeOperationRecord {
-                    req: json,
-                    loc: locations,
-                    sha: digest,
-                    c: 0,
-                    dr: 0,
-                    db: 0,
-                };
-                transaction
-                    .execute(
-                        "INSERT INTO store_records(record_key, payload) VALUES(?1, ?2)",
-                        params![
-                            po_key(request.operation_id.as_str()),
-                            purge_record.encode()?
-                        ],
-                    )
-                    .map_err(sql_error)?;
-                for target in &request.targets {
-                    session_log::seal_open_tail_in_tx(
-                        &transaction,
-                        &owner.root,
-                        &target.session_id,
-                        &mut journal,
-                    )?;
-                    let tombstone = SessionTombstoneRecord {
-                        op: request.operation_id.to_string(),
-                        st: "retiring".into(),
-                        pf: 0,
-                        pc: 0,
-                    };
-                    transaction
-                        .execute(
+                let purge_record = PurgeOperationRecord::admitted(&request, &locations)?;
+                let tombstone = tombstone_payload(id, "retiring")?;
+                {
+                    let mut insert = transaction
+                        .prepare_cached(
                             "INSERT INTO store_records(record_key, payload) VALUES(?1, ?2)",
-                            params![st_key(target.session_id.as_str()), tombstone.encode()?],
                         )
                         .map_err(sql_error)?;
+                    insert
+                        .execute(params![po_key(id), purge_record.encode()?])
+                        .map_err(sql_error)?;
+                    for target in &request.targets {
+                        session_log::seal_open_tail_in_tx(
+                            &transaction,
+                            &owner.root,
+                            &target.session_id,
+                            &mut journal,
+                        )?;
+                        insert
+                            .execute(params![st_key(target.session_id.as_str()), &tombstone])
+                            .map_err(sql_error)?;
+                    }
                 }
-                let result = receipt(&transaction, request.operation_id.as_str())?
-                    .ok_or_else(|| StoreError::Corrupt("missing new purge receipt".into()))?;
+                let result = purge_record.receipt(&transaction, id)?;
                 owner
                     .retirement_started
                     .store(true, std::sync::atomic::Ordering::Release);
@@ -507,11 +479,9 @@ impl StoreMaintenance for SqliteStore {
         }
         let operation = operation_id.to_owned();
         self.with_reader(move |connection| {
-            let Some(request) = operation_request(connection, &operation)? else {
-                return Ok(None);
-            };
-            let locations = operation_locations(connection, &request)?;
-            Ok(Some((request, locations)))
+            read_purge_operation(connection, &operation)?
+                .map(|record| record.binding(&operation))
+                .transpose()
         })
         .await
     }
@@ -522,197 +492,189 @@ impl StoreMaintenance for SqliteStore {
             return Ok(None);
         }
         let operation = operation_id.to_owned();
-        self.with_reader(move |connection| receipt(connection, &operation))
-            .await
+        self.with_reader(move |connection| {
+            read_purge_operation(connection, &operation)?
+                .map(|record| record.receipt(connection, &operation))
+                .transpose()
+        })
+        .await
     }
 
     async fn purge_batch(&self, operation_id: &str) -> Result<PurgeReceipt> {
         MaintenanceOperationId::validate_str(operation_id)?;
         let operation = operation_id.to_owned();
         let owner = Arc::clone(&self.inner);
-        let phase1_op = operation.clone();
-        let phase1 = self
+        let progress = self
             .with_writer(move |connection| {
                 let mut sync = filesystem::SynchronousFullGuard::enter(connection)?;
                 let transaction = crate::begin_write(&mut sync)?;
-                let mut op_record = read_purge_operation(&transaction, &phase1_op)?
-                    .ok_or_else(|| StoreError::NotFound(phase1_op.clone()))?;
-                reference_index::validate_retirement_bindings(&transaction, Some(&phase1_op))?;
-                if op_record.c != 0 {
-                    return Ok(None);
+                let mut record = read_purge_operation(&transaction, &operation)?
+                    .ok_or_else(|| StoreError::NotFound(operation.clone()))?;
+                let has_sessions = reference_index::validate_retirement_binding(
+                    &transaction,
+                    &operation,
+                    &record,
+                )?;
+                if record.c != 0 {
+                    return Ok(ControlFlow::Break(
+                        record.receipt(&transaction, &operation)?,
+                    ));
                 }
-
-                let has_sessions: bool = transaction
-                    .query_row(
-                        "SELECT EXISTS(
-                            SELECT 1 FROM store_records t
-                            JOIN sessions s ON s.session_id = substr(t.record_key, 4)
-                            WHERE substr(t.record_key, 1, 3) = 'st:'
-                              AND json_extract(t.payload, '$.op') = ?1
-                         )",
-                        [&phase1_op],
-                        |row| row.get(0),
-                    )
-                    .map_err(sql_error)?;
-
-                let (records, bytes) = if has_sessions {
-                    delete_batch(&owner.root, &transaction, &phase1_op)?
-                } else {
-                    (0, 0)
-                };
-
-                let pending_files =
-                    session_log::pending_reclamations(&transaction, Some(&phase1_op))?;
-                let remaining_sessions: bool = transaction
-                    .query_row(
-                        "SELECT EXISTS(
-                            SELECT 1 FROM store_records t
-                            JOIN sessions s ON s.session_id = substr(t.record_key, 4)
-                            WHERE substr(t.record_key, 1, 3) = 'st:'
-                              AND json_extract(t.payload, '$.op') = ?1
-                         )",
-                        [&phase1_op],
-                        |row| row.get(0),
-                    )
-                    .map_err(sql_error)?;
-
-                let settled_without_files = !remaining_sessions && pending_files.is_empty();
-                op_record.c = u8::from(settled_without_files);
-                op_record.dr = op_record
-                    .dr
-                    .checked_add(decode_u64("deleted records", records)?)
-                    .ok_or_else(|| StoreError::Corrupt("purge deleted_records overflow".into()))?;
-                op_record.db = op_record
-                    .db
-                    .checked_add(decode_u64("deleted payload bytes", bytes)?)
-                    .ok_or_else(|| {
-                        StoreError::Corrupt("purge deleted_payload_bytes overflow".into())
-                    })?;
-                transaction
-                    .execute(
-                        "UPDATE store_records SET payload=?2 WHERE record_key=?1",
-                        params![po_key(&phase1_op), op_record.encode()?],
-                    )
-                    .map_err(sql_error)?;
-                if settled_without_files {
-                    mark_operation_tombstones_purged(&transaction, &phase1_op)?;
+                if has_sessions {
+                    let (records, bytes) = delete_batch(&owner.root, &transaction, &operation)?;
+                    record.dr = record
+                        .dr
+                        .checked_add(decode_u64("deleted records", records)?)
+                        .ok_or_else(|| {
+                            StoreError::Corrupt("purge deleted_records overflow".into())
+                        })?;
+                    record.db = record
+                        .db
+                        .checked_add(decode_u64("deleted payload bytes", bytes)?)
+                        .ok_or_else(|| {
+                            StoreError::Corrupt("purge deleted_payload_bytes overflow".into())
+                        })?;
+                }
+                let files = session_log::pending_reclamations(&transaction, Some(&operation))?;
+                record.c = u8::from(
+                    files.is_empty()
+                        && (!has_sessions || !retiring_sessions_remain(&transaction, &operation)?),
+                );
+                record.update(&transaction, &operation)?;
+                if files.is_empty() {
+                    let receipt = record.receipt(&transaction, &operation)?;
+                    transaction.commit().map_err(sql_error)?;
+                    return Ok(ControlFlow::Break(receipt));
                 }
                 transaction.commit().map_err(sql_error)?;
-
-                if pending_files.is_empty() {
-                    Ok(None)
-                } else {
-                    let target_epoch = owner.advance_catalog_epoch();
-                    Ok(Some((pending_files, target_epoch)))
-                }
+                Ok(ControlFlow::Continue((
+                    operation,
+                    files,
+                    owner.advance_catalog_epoch(),
+                )))
             })
             .await?;
 
-        if let Some((pending_files, target_epoch)) = phase1 {
-            let phase2_owner = Arc::clone(&self.inner);
-            let pending_files = tokio::task::spawn_blocking(move || -> Result<_> {
-                phase2_owner.wait_for_readers_past(target_epoch);
-                for (session_id, generation) in &pending_files {
-                    session_log::reclaim_session_file(&phase2_owner.root, session_id, *generation)?;
-                }
-                Ok(pending_files)
-            })
+        let (operation, files, epoch) = match progress {
+            ControlFlow::Break(receipt) => return Ok(receipt),
+            ControlFlow::Continue(next) => next,
+        };
+        let owner = Arc::clone(&self.inner);
+        let files = tokio::task::spawn_blocking(move || -> Result<_> {
+            owner.wait_for_readers_past(epoch);
+            for (session_id, generation) in &files {
+                session_log::reclaim_session_file(&owner.root, session_id, *generation)?;
+            }
+            Ok(files)
+        })
+        .await
+        .map_err(|error| {
+            StoreError::Io(format!("purge file reclamation worker failed: {error}"))
+        })??;
+
+        self.with_writer(move |connection| acknowledge_reclamations(connection, &operation, &files))
             .await
-            .map_err(|error| {
-                StoreError::Io(format!("purge file reclamation worker failed: {error}"))
-            })??;
-
-            let phase3_op = operation.clone();
-            self.with_writer(move |connection| {
-                let transaction = crate::begin_write(connection)?;
-                {
-                    let mut acknowledge = transaction
-                        .prepare_cached(
-                            "DELETE FROM store_records WHERE record_key=?1 AND payload=?2",
-                        )
-                        .map_err(sql_error)?;
-                    for (session_id, generation) in pending_files {
-                        acknowledge
-                            .execute(params![fr_key(session_id.as_str(), generation), &phase3_op])
-                            .map_err(sql_error)?;
-                    }
-                }
-                let still_remaining: bool = transaction
-                    .query_row(
-                        "SELECT EXISTS(
-                            SELECT 1 FROM store_records t
-                            JOIN sessions s ON s.session_id = substr(t.record_key, 4)
-                            WHERE substr(t.record_key, 1, 3) = 'st:'
-                              AND json_extract(t.payload, '$.op') = ?1
-                         )
-                         OR EXISTS(
-                            SELECT 1 FROM store_records
-                            WHERE record_key >= 'fr:' AND record_key < 'fr;' AND payload = ?1
-                         )",
-                        [&phase3_op],
-                        |row| row.get(0),
-                    )
-                    .map_err(sql_error)?;
-                if !still_remaining {
-                    let mut op_record = read_purge_operation(&transaction, &phase3_op)?
-                        .ok_or_else(|| StoreError::Corrupt("missing purge operation".into()))?;
-                    op_record.c = 1;
-                    transaction
-                        .execute(
-                            "UPDATE store_records SET payload=?2 WHERE record_key=?1",
-                            params![po_key(&phase3_op), op_record.encode()?],
-                        )
-                        .map_err(sql_error)?;
-                    mark_operation_tombstones_purged(&transaction, &phase3_op)?;
-                }
-                transaction.commit().map_err(sql_error)?;
-                Ok(())
-            })
-            .await?;
-        }
-
-        self.purge_status(operation_id)
-            .await?
-            .ok_or_else(|| StoreError::Corrupt("purge receipt disappeared".into()))
     }
 }
 
-fn mark_operation_tombstones_purged(transaction: &Transaction<'_>, operation: &str) -> Result<()> {
-    let mut stmt = transaction
-        .prepare_cached(
-            "SELECT record_key, CASE WHEN octet_length(payload) <= ?2 THEN payload END
-             FROM store_records
-             WHERE substr(record_key, 1, 3) = 'st:' AND json_extract(payload, '$.op') = ?1",
+fn retiring_sessions_remain(connection: &Connection, operation: &str) -> Result<bool> {
+    connection
+        .query_row(
+            "SELECT EXISTS(
+            SELECT 1 FROM store_records t
+            JOIN sessions s ON s.session_id = substr(t.record_key, 4)
+            WHERE substr(t.record_key, 1, 3) = 'st:'
+              AND json_extract(t.payload, '$.op') = ?1
+        )",
+            [operation],
+            |row| row.get(0),
         )
-        .map_err(sql_error)?;
-    let updates: Vec<(String, String)> = stmt
-        .query_map(
-            params![
+        .map_err(sql_error)
+}
+
+pub(super) fn has_pending_files(connection: &Connection, operation: &str) -> Result<bool> {
+    connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM store_records
+             WHERE record_key >= 'fr:' AND record_key < 'fr;' AND payload = ?1)",
+            [operation],
+            |row| row.get(0),
+        )
+        .map_err(sql_error)
+}
+
+fn acknowledge_reclamations(
+    connection: &mut Connection,
+    operation: &str,
+    files: &[(SessionId, u64)],
+) -> Result<PurgeReceipt> {
+    let transaction = crate::begin_write(connection)?;
+    {
+        let mut acknowledge = transaction
+            .prepare_cached("DELETE FROM store_records WHERE record_key=?1 AND payload=?2")
+            .map_err(sql_error)?;
+        for (session_id, generation) in files {
+            acknowledge
+                .execute(params![fr_key(session_id.as_str(), *generation), operation])
+                .map_err(sql_error)?;
+        }
+    }
+    let mut record = read_purge_operation(&transaction, operation)?
+        .ok_or_else(|| StoreError::Corrupt("missing purge operation".into()))?;
+    if record.c == 0
+        && !retiring_sessions_remain(&transaction, operation)?
+        && !has_pending_files(&transaction, operation)?
+    {
+        record.c = 1;
+        record.update(&transaction, operation)?;
+    }
+    let receipt = record.receipt(&transaction, operation)?;
+    transaction.commit().map_err(sql_error)?;
+    Ok(receipt)
+}
+
+fn tombstone_payload(operation: &str, status: &str) -> Result<String> {
+    SessionTombstoneRecord {
+        op: operation.to_owned(),
+        st: status.to_owned(),
+        pf: 0,
+        pc: 0,
+    }
+    .encode()
+}
+
+fn mark_operation_tombstones_purged(transaction: &Transaction<'_>, operation: &str) -> Result<()> {
+    // Reclamation may have released the writer. Check the current durable records
+    // before replacing their spent cursors with a single completion payload.
+    {
+        let mut stmt = transaction
+            .prepare_cached(
+                "SELECT record_key, CASE WHEN octet_length(payload) <= ?2 THEN payload END
+                 FROM store_records
+                 WHERE substr(record_key, 1, 3) = 'st:' AND json_extract(payload, '$.op') = ?1",
+            )
+            .map_err(sql_error)?;
+        let mut rows = stmt
+            .query(params![
                 operation,
                 i64::try_from(MAXIMUM_RECORD_PAYLOAD_BYTES).expect("bounded tombstone")
-            ],
-            |row| {
-                Ok((
-                    bounded_text(row, 0, 260)?,
-                    optional_text(row, 1, MAXIMUM_RECORD_PAYLOAD_BYTES)?,
-                ))
-            },
-        )
-        .map_err(sql_error)?
-        .map(|entry| {
-            let (key, raw) = entry.map_err(sql_error)?;
-            let mut tombstone = SessionTombstoneRecord::decode(raw.as_deref())?;
-            tombstone.st = "purged".into();
-            Ok((key, tombstone.encode()?))
-        })
-        .collect::<Result<Vec<_>>>()?;
-    drop(stmt);
-    let mut update = transaction
-        .prepare_cached("UPDATE store_records SET payload=?2 WHERE record_key=?1")
-        .map_err(sql_error)?;
-    for (key, payload) in updates {
-        update.execute(params![key, payload]).map_err(sql_error)?;
+            ])
+            .map_err(sql_error)?;
+        while let Some(row) = rows.next().map_err(sql_error)? {
+            super::text::borrowed_text(row, 0, 260).map_err(sql_error)?;
+            SessionTombstoneRecord::decode(
+                super::text::optional_borrowed_text(row, 1, MAXIMUM_RECORD_PAYLOAD_BYTES)
+                    .map_err(sql_error)?,
+            )?;
+        }
     }
+    transaction
+        .execute(
+            "UPDATE store_records SET payload=?2
+         WHERE substr(record_key, 1, 3) = 'st:' AND json_extract(payload, '$.op') = ?1",
+            params![operation, tombstone_payload(operation, "purged")?],
+        )
+        .map_err(sql_error)?;
     Ok(())
 }
 
@@ -896,16 +858,11 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
         return Ok((removed, bytes));
     }
 
-    let targets: Vec<(
-        String,
-        SessionTombstoneRecord,
-        catalog_records::SessionCatalogMeta,
-    )> = {
+    let targets = {
         let mut stmt = transaction
-            .prepare(
+            .prepare_cached(
                 "SELECT s.session_id,
-                        CASE WHEN octet_length(t.payload) <= ?2 THEN t.payload END,
-                        CASE WHEN octet_length(s.meta_json) <= ?3 THEN s.meta_json END
+                        CASE WHEN octet_length(t.payload) <= ?2 THEN t.payload END
                  FROM store_records t
                  JOIN sessions s ON s.session_id = substr(t.record_key, 4)
                  WHERE substr(t.record_key, 1, 3) = 'st:'
@@ -917,36 +874,27 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
         let mut rows = stmt
             .query(params![
                 operation,
-                i64::try_from(MAXIMUM_RECORD_PAYLOAD_BYTES).expect("bounded tombstone"),
-                i64::try_from(catalog_records::MAXIMUM_SESSION_META_BYTES)
-                    .expect("bounded session meta"),
+                i64::try_from(MAXIMUM_RECORD_PAYLOAD_BYTES).expect("bounded tombstone")
             ])
             .map_err(sql_error)?;
         let mut list = Vec::new();
         while let Some(row) = rows.next().map_err(sql_error)? {
-            let id = bounded_text(row, 0, 256).map_err(sql_error)?;
-            let tomb_raw =
-                optional_text(row, 1, MAXIMUM_RECORD_PAYLOAD_BYTES).map_err(sql_error)?;
-            let meta_raw = optional_text(row, 2, catalog_records::MAXIMUM_SESSION_META_BYTES)
+            let id = SessionId::new(bounded_text(row, 0, 256).map_err(sql_error)?)
+                .map_err(|e| StoreError::Corrupt(e.to_string()))?;
+            let raw = super::text::optional_borrowed_text(row, 1, MAXIMUM_RECORD_PAYLOAD_BYTES)
                 .map_err(sql_error)?;
-            list.push((
-                id,
-                SessionTombstoneRecord::decode(tomb_raw.as_deref())?,
-                catalog_records::SessionCatalogMeta::decode(meta_raw.as_deref())?,
-            ));
+            list.push((id, SessionTombstoneRecord::decode(raw)?));
         }
         list
     };
 
     let mut full = false;
-    for (id_str, mut tombstone, mut meta) in targets {
-        let id = SessionId::new(&id_str).map_err(|e| StoreError::Corrupt(e.to_string()))?;
+    for (id, mut tombstone) in targets {
+        let id_str = id.as_str();
+        let mut state = session_log::load_any_session_log_state(transaction, &id)?;
         let mut purged_fact = tombstone.pf;
         let mut purged_control = tombstone.pc;
-        if let Some(ck) = meta.ck.clone()
-            && removed < 512
-            && !full
-        {
+        if let Some(ck) = state.meta.ck.take() {
             let ckpt_bytes = i64::try_from(ck.enc)
                 .unwrap_or(MAXIMUM_BATCH_PAYLOAD)
                 .saturating_add(i64::try_from(id_str.len()).unwrap_or(256))
@@ -957,22 +905,20 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
                 ));
             }
             if bytes + ckpt_bytes > MAXIMUM_BATCH_PAYLOAD {
-                full = true;
-            } else {
-                meta.ck = None;
-                catalog_records::write_session_meta(transaction, &id_str, &meta)?;
-                transaction
-                    .execute(
-                        "INSERT OR IGNORE INTO store_records (record_key, payload)
-                         VALUES (?1, ?2)",
-                        params![fr_key(&id_str, ck.generation), operation],
-                    )
-                    .map_err(sql_error)?;
-                bytes += ckpt_bytes;
-                removed += 1;
+                break;
             }
+            catalog_records::write_session_meta(transaction, id_str, &state.meta)?;
+            transaction
+                .execute(
+                    "INSERT OR IGNORE INTO store_records (record_key, payload)
+                         VALUES (?1, ?2)",
+                    params![fr_key(id_str, ck.generation), operation],
+                )
+                .map_err(sql_error)?;
+            bytes += ckpt_bytes;
+            removed += 1;
         }
-        let state = session_log::load_any_session_log_state(transaction, &id)?;
+
         let mut reader = session_log::ControlReader::new(root, transaction, &id);
 
         if purged_fact < state.durable_seq && removed < 512 && !full {
@@ -987,7 +933,7 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
                 |seq, meta| {
                     let item_bytes = i64::try_from(meta.logical_bytes())
                         .unwrap_or(MAXIMUM_BATCH_PAYLOAD + 1)
-                        .saturating_add(edge_payload_bytes(transaction, &id_str, "fact", seq)?);
+                        .saturating_add(edge_payload_bytes(transaction, id_str, "fact", seq)?);
                     if !(0..=MAXIMUM_BATCH_PAYLOAD).contains(&item_bytes) {
                         return Err(StoreError::Corrupt(
                             "purge Fact exceeds stored payload bound".into(),
@@ -1019,7 +965,7 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
                 for fact in facts {
                     let seq = fact.seq();
                     let expected = reference_index::verify_fact(transaction, &id, &fact)?;
-                    let source = ref_source_key(&id_str, "fact", seq)?;
+                    let source = ref_source_key(id_str, "fact", seq)?;
                     let deleted_edges = transaction
                         .prepare_cached("DELETE FROM reference_edges WHERE source_key=?1")
                         .map_err(sql_error)?
@@ -1040,7 +986,7 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
             let position = reader.locate(&state, seq, MAXIMUM_STORE_CONTROL_PAGE_BYTES)?;
             let item_bytes = i64::try_from(position.meta.encoded_bytes())
                 .unwrap_or(MAXIMUM_BATCH_PAYLOAD + 1)
-                .saturating_add(edge_payload_bytes(transaction, &id_str, "control", seq)?);
+                .saturating_add(edge_payload_bytes(transaction, id_str, "control", seq)?);
             if !(0..=MAXIMUM_BATCH_PAYLOAD).contains(&item_bytes) {
                 return Err(StoreError::Corrupt(
                     "purge control exceeds stored payload bound".into(),
@@ -1052,7 +998,7 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
             }
             let control = reader.read_at(&state, &position)?;
             let expected = reference_index::verify_control(transaction, &id, &control)?;
-            let source = ref_source_key(&id_str, "control", seq)?;
+            let source = ref_source_key(id_str, "control", seq)?;
             let deleted_edges = transaction
                 .prepare_cached("DELETE FROM reference_edges WHERE source_key=?1")
                 .map_err(sql_error)?
@@ -1068,14 +1014,16 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
             removed += 1;
         }
 
-        tombstone.pf = purged_fact;
-        tombstone.pc = purged_control;
-        transaction
-            .execute(
-                "UPDATE store_records SET payload=?2 WHERE record_key=?1",
-                params![st_key(&id_str), tombstone.encode()?],
-            )
-            .map_err(sql_error)?;
+        if (purged_fact, purged_control) != (tombstone.pf, tombstone.pc) {
+            tombstone.pf = purged_fact;
+            tombstone.pc = purged_control;
+            transaction
+                .execute(
+                    "UPDATE store_records SET payload=?2 WHERE record_key=?1",
+                    params![st_key(id_str), tombstone.encode()?],
+                )
+                .map_err(sql_error)?;
+        }
 
         if purged_fact == state.durable_seq
             && purged_control == state.control_seq
@@ -1094,14 +1042,14 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
             let pages_left: bool = transaction
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM session_index_pages WHERE session_id=?1)",
-                    [&id_str],
+                    [id_str],
                     |row| row.get(0),
                 )
                 .map_err(sql_error)?;
             if !pages_left {
                 let header = session_log::read_header_json(transaction, &id)?;
                 let header_bytes = i64::try_from(header.len()).unwrap_or(MAXIMUM_BATCH_PAYLOAD)
-                    + edge_payload_bytes(transaction, &id_str, "header", 0)?;
+                    + edge_payload_bytes(transaction, id_str, "header", 0)?;
                 if !(0..=MAXIMUM_BATCH_PAYLOAD).contains(&header_bytes) {
                     return Err(StoreError::Corrupt(
                         "purge header exceeds stored payload bound".into(),
@@ -1112,8 +1060,8 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
                 } else {
                     let expected =
                         reference_index::verify_stored_header(transaction, &id, &header)?;
-                    let header_source = ref_source_key(&id_str, "header", 0)?;
-                    let (src_lower, src_upper) = ref_source_session_bounds(&id_str);
+                    let header_source = ref_source_key(id_str, "header", 0)?;
+                    let (src_lower, src_upper) = ref_source_session_bounds(id_str);
                     let extra: bool = transaction
                         .query_row(
                             "SELECT EXISTS(
@@ -1140,13 +1088,13 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
                         ));
                     }
                     transaction
-                        .execute("DELETE FROM sessions WHERE session_id=?1", [&id_str])
+                        .execute("DELETE FROM sessions WHERE session_id=?1", [id_str])
                         .map_err(sql_error)?;
                     transaction
                         .execute(
                             "INSERT OR IGNORE INTO store_records (record_key, payload)
                              VALUES (?1, ?2)",
-                            params![fr_key(&id_str, 0), operation],
+                            params![fr_key(id_str, 0), operation],
                         )
                         .map_err(sql_error)?;
                     bytes += header_bytes;

@@ -54,8 +54,11 @@ are reserved for operations spanning multiple statements or staged writes. Turn 
 follow acceptance order, independently of terminal order. Session validation
 checks the open Turn rows in that order, walks Fact metadata for acceptance,
 terminal and command coverage, and matches each terminal control through its
-Fact's Turn ordinal. Offline verification reuses each decoded Fact's checked
-ordinal to verify Turn boundaries and derived indexes in sequence. A structurally valid edit to unindexed
+Fact's Turn ordinal. Settled offline verification reuses each decoded Fact's checked
+ordinal to verify Turn boundaries and derived indexes in sequence. The same
+pass checks indexed activity against the latest record and creation time.
+It sums the original page counts before merging each Session's index and
+compares the total with the physical rows. A structurally valid edit to unindexed
 message text can pass this audit.
 
 SQLite stores current Domain heads under Session and Domain names. The
@@ -488,7 +491,15 @@ canonical record and add no index rows. Purging that Session removes the
 source and target together.
 Maintenance retains a bounded, checksummed execution-location projection for purge
 recovery instead of complete Header copies. It is collected during the same
-admission read as the immutable selection; protected Headers are never admitted.
+admission read as the immutable selection. Protected Headers are never admitted.
+Each purge transaction reads its bounded operation record once and derives
+selection, execution locations, completion and counters from that record.
+A binding check uses the exact stored request and location bytes.
+It walks that operation's tombstones in immutable target order, checking the
+exact selection and status. A primary-key lookup joins any surviving Session's
+bounded Header projection. The same pass determines whether deletion work remains.
+Fact and control cursors live on retiring tombstones only. Completion replaces
+the selected tombstones together, retaining just their operation and final status.
 A single partial index orders pending purges, deleting CAS receipts
 and waiting activations by their existing record keys.
 Each family occupies a disjoint range. Membership depends only on that
@@ -556,6 +567,11 @@ validation and preparation still check availability before returning a lease.
 Indexed model-intent, creator, queue-slot and queue-count reads select the live
 Session row directly. Checkpoint publication checks that row in its writer
 transaction before creating the checkpoint file.
+The collection preview seeks the existing deletion index by object hash for
+each unreferenced candidate. A pending unlink excludes the hash. A completed
+deletion of an older generation leaves a republished object eligible.
+A collector checks the operation receipt in its writer transaction. A competing
+hash lease still permits replay of a completed receipt for the same target.
 GC authenticates the durable object generation and absence of references before
 unlinking its no-follow regular-file entry. Damaged bytes do not prevent disposal
 of an unreferenced object; file type, namespace and unlink failures remain errors.
@@ -987,8 +1003,9 @@ unlocks and closes the persistent writer-lock file. Ordinary operation never rem
 After the final Store handle and operation close, a complete Store backup copies
 `sessions.sqlite3`, `sessions/` (`.log.zst` logs and referenced `.ckpt.zst`
 checkpoints), and `cas/` preserving private permissions (`cas/staging`,
-`sessions/staging`, and `.writer.lock` may be omitted); a database-only copy omits
-canonical sealed history. A live backup must hold file reclamation or use an
+`sessions/staging`, and `.writer.lock` may be omitted). The copy uses open
+no-follow handles, checks each byte count and syncs each destination file.
+A database-only copy omits canonical sealed history. A live backup must hold file reclamation or use an
 atomic filesystem snapshot while capturing a checkpointed `sessions.sqlite3` via
 SQLite's backup API, each Session log through its captured `log_bytes` watermark,
 its referenced checkpoint generation, and every referenced `cas/` object. Open initializes only a missing or

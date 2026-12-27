@@ -111,6 +111,49 @@ async fn indexed_message_reads_query_pending_once_and_reject_a_missing_canonical
 }
 
 #[tokio::test]
+async fn offline_audit_reuses_replayed_index_and_checks_activity_and_orphan_pages() {
+    static LOG_READS: AtomicU64 = AtomicU64::new(0);
+    fn count(event: TraceEvent<'_>) {
+        if let TraceEvent::Stmt(statement, _) = event
+            && statement.sql().contains("log_blob")
+        {
+            LOG_READS.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let id = ready_fixture(&store).await;
+    drop(store);
+    let mut db = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
+    db.trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(count))
+        .unwrap();
+    let audit = || validation::validate_database(root.path(), &db);
+    audit().unwrap();
+    assert_eq!(LOG_READS.load(Ordering::Relaxed), 1);
+    db.execute(
+        "UPDATE sessions SET last_activity_ms = last_activity_ms + 1",
+        [],
+    )
+    .unwrap();
+    assert!(
+        matches!(audit(), Err(StoreError::Corrupt(message)) if message.contains("activity index"))
+    );
+    db.execute(
+        "UPDATE sessions SET last_activity_ms = last_activity_ms - 1",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO session_index_pages VALUES (?1, 0, x'00')",
+        [id.as_str()],
+    )
+    .unwrap();
+    assert!(
+        matches!(audit(), Err(StoreError::Corrupt(message)) if message.contains("session_index_pages"))
+    );
+}
+
+#[tokio::test]
 async fn inspection_reads_only_present_details_in_the_subtree_snapshot() {
     static READS: AtomicI64 = AtomicI64::new(0);
     fn count(event: TraceEvent<'_>) {
