@@ -978,12 +978,7 @@ impl SessionStore for SqliteStore {
         domain: Option<&str>,
     ) -> Result<rsi_agent_store_protocol::StoreDomainStatePage> {
         if self.is_blank(session_id)? {
-            let selected = at_control_seq.unwrap_or(0);
-            if selected > 0 {
-                return Err(StoreError::Invalid(
-                    "domain horizon exceeds current control tail".into(),
-                ));
-            }
+            rsi_agent_store_protocol::select_domain_horizon(0, at_control_seq)?;
             return Ok(rsi_agent_store_protocol::StoreDomainStatePage {
                 durable_fact_seq: 0,
                 durable_control_seq: 0,
@@ -1010,6 +1005,38 @@ impl SessionStore for SqliteStore {
             )?;
             transaction.commit().map_err(sql_error)?;
             Ok(states)
+        })
+        .await
+    }
+
+    async fn read_domain_versions(
+        &self,
+        session_id: &SessionId,
+        domain: &str,
+        at_control_seq: Option<u64>,
+        limit: usize,
+    ) -> Result<Vec<rsi_agent_store_protocol::StoreDomainState>> {
+        rsi_agent_store_protocol::validate_domain_version_limit(limit)?;
+        if self.is_blank(session_id)? {
+            rsi_agent_store_protocol::select_domain_horizon(0, at_control_seq)?;
+            return Ok(Vec::new());
+        }
+        self.ensure_catalog_validated(session_id).await?;
+        let session_id = session_id.clone();
+        let domain = domain.to_owned();
+        let owner = Arc::clone(&self.inner);
+        self.with_reader_named(StoreOperation::DomainStates, move |connection| {
+            let transaction = crate::read_snapshot(connection)?;
+            let rows = super::domain::read_versions(
+                &owner.root,
+                &transaction,
+                &session_id,
+                &domain,
+                at_control_seq,
+                limit,
+            )?;
+            transaction.commit().map_err(sql_error)?;
+            Ok(rows)
         })
         .await
     }

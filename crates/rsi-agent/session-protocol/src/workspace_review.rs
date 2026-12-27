@@ -8,31 +8,38 @@ pub const WORKSPACE_REVIEW_DOMAIN: &str = "rsi.workspace-review";
 /// Maximum encoded bundle, including paths and line statistics.
 pub const MAXIMUM_REVIEW_BYTES: usize = 2 * 1024 * 1024;
 
-/// Small head with an opaque product summary and a single canonical CAS edge.
+/// Small head with a product summary and a single canonical CAS edge.
+/// The kernel admits opaque state and the product codec reads its typed summary.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct WorkspaceReviewRef {
+pub struct WorkspaceReviewRef<T = DomainStateValue> {
     /// Product-owned summary, excluding file paths and patches.
-    pub summary: DomainStateValue,
+    pub summary: T,
     /// Store object identity.
     pub sha256: String,
     /// Exact encoded size.
     pub byte_len: u64,
 }
 
-impl WorkspaceReviewRef {
-    /// Validate the domain envelope and collect its edge during admission.
-    pub fn references(&self, output: &mut ReferenceCollector) -> std::result::Result<(), String> {
+impl<T> WorkspaceReviewRef<T> {
+    /// Validate the domain envelope and collect its edge when requested.
+    pub fn check_references(
+        &self,
+        output: Option<&mut ReferenceCollector>,
+    ) -> std::result::Result<(), String> {
         if !(1..=MAXIMUM_REVIEW_BYTES as u64).contains(&self.byte_len) {
             return Err("workspace review bundle size outside domain limits".into());
         }
-        output.cas(&self.sha256, self.byte_len)
+        ReferenceCollector::check_cas(&self.sha256, self.byte_len, output)
     }
+}
 
+impl WorkspaceReviewRef {
     /// Build the complete replacement without copying any earlier patch.
     pub fn snapshot(&self) -> Result<DomainSnapshot> {
         let mut refs = ReferenceCollector::default();
-        self.references(&mut refs).map_err(SessionError::Invalid)?;
+        self.check_references(Some(&mut refs))
+            .map_err(SessionError::Invalid)?;
         let state = serde_json::to_value(self)
             .map_err(|error| SessionError::Encoding(error.to_string()))?;
         Ok(DomainSnapshot::new(
@@ -41,6 +48,21 @@ impl WorkspaceReviewRef {
         )
         .with_references(refs))
     }
+}
+
+#[test]
+fn review_validation_checks_the_edge_without_collecting_it() {
+    let mut review = WorkspaceReviewRef {
+        summary: (),
+        sha256: "a".repeat(64),
+        byte_len: 1,
+    };
+    review.check_references(None).unwrap();
+    review.sha256.pop();
+    assert!(review.check_references(None).is_err());
+    review.sha256.push('a');
+    review.byte_len = MAXIMUM_REVIEW_BYTES as u64 + 1;
+    assert!(review.check_references(None).is_err());
 }
 
 #[test]

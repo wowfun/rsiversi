@@ -307,6 +307,14 @@ pub async fn assert_generation_store_contract(
                     .cloned()
                     .collect::<Vec<_>>()
             );
+            assert_eq!(
+                store
+                    .read_domain_versions(header.session_id(), id, Some(horizon), 2)
+                    .await
+                    .unwrap(),
+                named.states,
+                "versions cannot cross a removal and reintroduction of {id} at control {horizon}"
+            );
         }
         if horizon == 2 {
             assert_eq!(page.states[0].head.revision.get(), 1);
@@ -673,12 +681,32 @@ pub async fn assert_domain_store_contract(
         .read_domain_states(session, Some(1), None)
         .await
         .unwrap();
+    assert_eq!(
+        store
+            .read_domain_versions(session, "a", None, 3)
+            .await
+            .unwrap(),
+        [current.states[0].clone(), historical.states[0].clone()]
+    );
+    for (cut, limit) in [(None, 0), (None, usize::MAX), (Some(3), 1)] {
+        assert!(matches!(
+            store.read_domain_versions(session, "a", cut, limit).await,
+            Err(StoreError::Invalid(_))
+        ));
+    }
     for (cut, all) in [(None, &current), (Some(1), &historical)] {
         let selected = store
             .read_domain_states(session, cut, Some("a"))
             .await
             .unwrap();
         assert_eq!(selected.states.as_slice(), &all.states[..1]);
+        assert_eq!(
+            store
+                .read_domain_versions(session, "a", cut, 1)
+                .await
+                .unwrap(),
+            selected.states
+        );
         assert_eq!(
             (
                 selected.durable_fact_seq,

@@ -321,6 +321,14 @@ an explicit cursor must match exactly, and a current-state read must select the
 reported durable control tail. Structural page validation alone cannot distinguish
 a valid historical page returned in place of current state.
 
+A named version page reads a single Domain's snapshots newest first from
+one inclusive control cut. Each returned position resolves to a canonical
+replacement. A page includes at most the requested number of versions,
+bounded so even full-size snapshots fit a control page. Membership at that
+cut determines visibility. An absent name yields no versions, and a
+replacement with no predecessor ends the history of the current registration.
+Consumers can continue one control before the last replacement.
+
 A reader of an authorized Session's inherited history captures its parent
 intervals in replay order. Each interval contains its source Header, the
 authenticated parent's creation timestamp and a Store validation lease; the

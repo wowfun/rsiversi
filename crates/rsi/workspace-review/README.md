@@ -82,6 +82,12 @@ and unchanged intervals are runtime observations only. After restart,
 completed changed Turns resolve through the domain history. A read never
 reconstructs evidence from the current file.
 
+Native lists read one page of changed Turn summaries from the Store, with
+one extra version to decide whether another page exists. They skip runtime
+history and never open patches. Cold Turn lookups try the latest summary
+first and scan older versions in pages only when needed. File and patch
+requests resolve the advertised review ID through its canonical request.
+
 The service installs the review codec for native Session presets, excluding
 the protected Deploy Check preset. Only its authorized Goal and preview
 tools may run there. Source authority still belongs to the Session lease. Only the product

@@ -4448,6 +4448,13 @@ async fn domain_reads_batch_distinct_controls_and_reject_missing_canonical_rows(
             ),
             "case {case}"
         );
+        assert!(
+            matches!(
+                domain::read_versions(root.path(), &connection, &session, "b", None, 2),
+                Err(StoreError::Corrupt(_))
+            ),
+            "domain version page accepted corrupt control {case}"
+        );
         log_tamper::rewrite_raw_records(
             root.path(),
             &connection,

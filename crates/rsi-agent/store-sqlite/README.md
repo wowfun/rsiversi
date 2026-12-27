@@ -75,6 +75,13 @@ descending page range for membership and one for versions and the generation,
 independent of the number of selected names. A cold historical cut can
 require examining all pages.
 
+A named version page reads the membership once and walks that name's
+positions newest first, starting in the live Session index and continuing
+through older prefixes on disk. A single transaction and control reader
+resolve the canonical replacements through the requested limit or the
+registration's first version. Historical scans bypass the current-state
+control cache.
+
 Canonical replay verifies every membership change, including the initial
 possibly empty name set, additions and removals. A removal changes membership
 even when additions leave the count unchanged. This projection stores names

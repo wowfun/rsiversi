@@ -165,6 +165,8 @@ impl FileChange {
     }
 }
 
+/// Maximum summary count in one comparison list reply.
+pub const SUMMARY_PAGE_ROWS: usize = 32;
 const FILE_PAGE_ROWS: usize = 64;
 const FILE_PAGE_BODY_BYTES: usize = 240 * 1024;
 
@@ -446,45 +448,43 @@ impl Client {
         Ok(reply)
     }
 }
+fn check_intervals(
+    scope: &Scope,
+    after: Option<&str>,
+    items: &[Summary],
+    next: Option<&str>,
+) -> Result<()> {
+    if items.len() > SUMMARY_PAGE_ROWS {
+        return Err(invalid("too many interval summaries"));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for item in items {
+        item.validate()?;
+        if &item.scope != scope || after == Some(item.id.as_str()) || !seen.insert(&item.id) {
+            return Err(invalid("interval scope or order mismatch"));
+        }
+    }
+    if next.is_some_and(|n| Some(n) != items.last().map(|i| i.id.as_str())) {
+        return Err(invalid("interval continuation mismatch"));
+    }
+    Ok(())
+}
 /// Validates the reply to an admitted request before it enters a UI.
 pub fn validate_reply(request: &Request, reply: &Reply) -> Result<()> {
     match (request, reply) {
-        (
-            Request::Latest { scope, .. } | Request::List { scope, .. },
-            Reply::Summaries { items, next },
-        ) => {
-            if items.len() > 32 {
-                return Err(invalid("too many interval summaries"));
+        (Request::Latest { scope, turn }, Reply::Summaries { items, next }) => {
+            if items.len() > 1 || next.is_some() {
+                return Err(invalid("latest comparison must be a single finite result"));
             }
-            let after = if let Request::List { after, .. } = request {
-                after.as_deref()
-            } else {
-                if items.len() > 1 || next.is_some() {
-                    return Err(invalid("latest comparison must be a single finite result"));
-                }
-                None
-            };
-            let mut seen = std::collections::BTreeSet::new();
-            for item in items {
+            if let Some(item) = items.first() {
                 item.validate()?;
-                if let Request::Latest {
-                    turn: Some(turn), ..
-                } = request
-                    && item.turn.as_ref() != Some(turn)
-                {
-                    return Err(invalid("comparison turn mismatch"));
-                }
-                if &item.scope != scope || after == Some(item.id.as_str()) || !seen.insert(&item.id)
-                {
-                    return Err(invalid("interval scope or order mismatch"));
+                if &item.scope != scope || turn.is_some() && item.turn != *turn {
+                    return Err(invalid("comparison scope or turn mismatch"));
                 }
             }
-            if next
-                .as_deref()
-                .is_some_and(|n| Some(n) != items.last().map(|i| i.id.as_str()))
-            {
-                return Err(invalid("interval continuation mismatch"));
-            }
+        }
+        (Request::List { scope, after }, Reply::Summaries { items, next }) => {
+            check_intervals(scope, after.as_deref(), items, next.as_deref())?;
         }
         (
             Request::Preview { turn, path, .. },
@@ -572,8 +572,7 @@ mod tests {
             ),
         }
     }
-    #[test]
-    fn summary_and_diff_field_limits_fit_the_reply_envelope() {
+    fn maximal_summary() -> Summary {
         use OmissionKind as K;
         let scope = Scope {
             conversation: ConversationIdentity::Native(
@@ -582,9 +581,9 @@ mod tests {
             ..scope()
         };
         let max = u64::MAX.to_string();
-        let summary = Summary {
+        Summary {
             id: "a".repeat(32),
-            scope: scope.clone(),
+            scope,
             turn: Some(TurnId::new("t".repeat(256)).unwrap()),
             execution: max.clone(),
             accepted_seq: max.clone(),
@@ -612,7 +611,29 @@ mod tests {
                 count: u32::MAX,
             })
             .into(),
+        }
+    }
+
+    #[test]
+    fn latest_requires_the_requested_scope_and_turn() {
+        let summary = maximal_summary();
+        let target = summary.scope.clone();
+        let turn = summary.turn.clone();
+        let reply = Reply::Summaries {
+            items: vec![summary],
+            next: None,
         };
+        let read = |scope, turn| validate_reply(&Request::Latest { scope, turn }, &reply);
+        read(target.clone(), None).unwrap();
+        read(target.clone(), turn.clone()).unwrap();
+        assert!(read(scope(), turn).is_err());
+        assert!(read(target, Some(TurnId::new("different").unwrap())).is_err());
+    }
+
+    #[test]
+    fn summary_and_diff_field_limits_fit_the_reply_envelope() {
+        let summary = maximal_summary();
+        let scope = summary.scope.clone();
         summary.validate().unwrap();
         assert!(serde_json::to_vec(&summary).unwrap().len() < 2048);
         let items = (0..32)

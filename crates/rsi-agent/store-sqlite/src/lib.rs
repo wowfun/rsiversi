@@ -355,7 +355,7 @@ struct StoreInner {
     writer_admission: Arc<Semaphore>,
     reader_admission: Arc<Semaphore>,
     validated_sessions: Mutex<ValidatedSessionCache>,
-    domain_controls: Mutex<hashlink::LruCache<(u64, SessionId, u64), AgentControlRecord>>,
+    domain_controls: domain::DomainControlCache,
     fork_boundaries: ForkBoundaryCache,
     #[cfg(test)]
     fork_resolutions: AtomicU64,

@@ -2463,6 +2463,20 @@ pub trait SessionStore: fmt::Debug + Send + Sync + 'static {
             "this Agent Store does not support domain state reads".into(),
         ))
     }
+    /// Returns up to `limit` newest replacements of one Domain's selected registration.
+    /// The control horizon is inclusive. An absent registration has no versions.
+    async fn read_domain_versions(
+        &self,
+        session_id: &SessionId,
+        domain: &str,
+        at_control_seq: Option<u64>,
+        limit: usize,
+    ) -> Result<Vec<StoreDomainState>> {
+        let _ = (session_id, domain, at_control_seq, limit);
+        Err(StoreError::Invalid(
+            "this Agent Store does not support domain version reads".into(),
+        ))
+    }
     /// Resolves one request identity to its exact canonical `DomainStateCommitted` control.
     /// None denotes an uncommitted request; absence never licenses replay of external effects.
     async fn read_domain_request(
@@ -3282,6 +3296,29 @@ pub fn validate_read_limit(limit: usize) -> Result<()> {
     if limit == 0 || limit > MAXIMUM_FACTS_PER_READ {
         return Err(StoreError::Invalid(format!(
             "Fact read limit must be within 1..={MAXIMUM_FACTS_PER_READ}"
+        )));
+    }
+    Ok(())
+}
+
+/// Selects a Domain read cut within one durable control snapshot.
+pub fn select_domain_horizon(tail: u64, horizon: Option<u64>) -> Result<u64> {
+    let selected = horizon.unwrap_or(tail);
+    if selected > tail {
+        return Err(StoreError::Invalid(
+            "domain horizon exceeds current control tail".into(),
+        ));
+    }
+    Ok(selected)
+}
+
+/// Bounds even full-size Domain snapshots by the Store's control page capacity.
+pub fn validate_domain_version_limit(limit: usize) -> Result<()> {
+    const MAXIMUM: usize = MAXIMUM_STORE_CONTROL_PAGE_BYTES
+        / rsi_agent_session_protocol::MAXIMUM_DOMAIN_BASELINE_BYTES;
+    if !(1..=MAXIMUM).contains(&limit) {
+        return Err(StoreError::Invalid(format!(
+            "domain version count must be within 1..={MAXIMUM}"
         )));
     }
     Ok(())

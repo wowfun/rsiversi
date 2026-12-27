@@ -206,7 +206,6 @@ impl WorkspaceReview {
         request: &Request,
         cancellation: &CancellationToken,
     ) -> Result<Reply> {
-        request.validate()?;
         let state = self.state.lock().expect("review read admission");
         if state.closed || cancellation.is_cancelled() {
             return Err(ApiError::ShuttingDown);
@@ -216,15 +215,17 @@ impl WorkspaceReview {
             Request::Preview { scope, turn, path } => {
                 let changes = state
                     .newest(scope, Some(turn))
-                    .and_then(|entry| entry.runtime.as_deref());
-                Changes::preview(changes, turn.clone(), path.clone())
+                    .and_then(|entry| entry.runtime.clone());
+                drop(state);
+                Changes::preview(changes.as_deref(), turn.clone(), path.clone())
             }
             Request::List { scope, after } => Ok(state.summaries(scope, after.as_deref())),
             Request::Files { id, scope, .. } | Request::Diff { id, scope, .. } => {
                 let Some(entry) = state.finished(scope, id)? else {
                     return Ok(Reply::Expired { id: id.clone() });
                 };
-                if let Some(changes) = &entry.runtime {
+                if let Some(changes) = entry.runtime.clone() {
+                    drop(state);
                     return changes.reply(request.clone());
                 }
                 if let Request::Files { id, offset, .. } = request {
@@ -303,7 +304,7 @@ impl State {
             {
                 continue;
             }
-            if items.len() == 32 {
+            if items.len() == rsi_workspace_review_api::SUMMARY_PAGE_ROWS {
                 more = true;
                 break;
             }

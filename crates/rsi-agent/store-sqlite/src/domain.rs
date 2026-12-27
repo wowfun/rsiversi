@@ -6,7 +6,7 @@ use super::catalog_records::{
 };
 use super::session_index_pages::{
     DomainCut, PagedIndexCache, current_domain_cut, domain_cut, find_domain_request_seq,
-    hot_max_domain_seq, turn_domain_usage,
+    hot_max_domain_seq, turn_domain_usage, visit_domain_versions,
 };
 use super::session_log::{
     self, IndexedDomainRequest, IndexedDomainVersion, SessionIndex, SessionLogState,
@@ -21,9 +21,12 @@ use rsi_agent_session_protocol::{
 };
 use rsi_agent_store_protocol::{
     StoreDomainHead, StoreDomainState, StoreDomainStatePage, StoreDomainWatermarks,
-    domain_heads_after,
+    domain_heads_after, select_domain_horizon,
 };
 use std::collections::BTreeMap;
+
+pub(super) type DomainControlCache =
+    rsi_counters::Mutex<hashlink::LruCache<(u64, SessionId, u64), AgentControlRecord>>;
 
 pub(super) fn read_heads(
     connection: &Connection,
@@ -246,25 +249,49 @@ pub(super) fn read_states(
     read_states_cached(root, connection, session, horizon, domain, None)
 }
 
+pub(super) fn read_versions(
+    root: &Path,
+    connection: &Connection,
+    session: &SessionId,
+    domain: &str,
+    horizon: Option<u64>,
+    limit: usize,
+) -> Result<Vec<StoreDomainState>> {
+    use std::ops::ControlFlow;
+
+    let state = session_log::load_live_session_log_state(connection, session)?;
+    let horizon = select_domain_horizon(state.control_seq, horizon)?;
+    let mut reader = session_log::ControlReader::new(root, connection, session);
+    let mut states = Vec::new();
+    visit_domain_versions(connection, session, &state.index, horizon, domain, |head| {
+        let record = reader.read(&state, head.control_seq, MAXIMUM_DOMAIN_CONTROL_BYTES)?;
+        let update = head.update_from(&record)?;
+        states.push(StoreDomainState {
+            head,
+            snapshot: update.snapshot().clone(),
+        });
+        Ok(
+            if states.len() == limit || update.expected_revision().get() == 0 {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            },
+        )
+    })?;
+    Ok(states)
+}
+
 pub(super) fn read_states_cached(
     root: &Path,
     connection: &Connection,
     session: &SessionId,
     horizon: Option<u64>,
     domain: Option<&str>,
-    control_cache: Option<(
-        u64,
-        &rsi_counters::Mutex<hashlink::LruCache<(u64, SessionId, u64), AgentControlRecord>>,
-    )>,
+    control_cache: Option<(u64, &DomainControlCache)>,
 ) -> Result<StoreDomainStatePage> {
     let state = session_log::load_live_session_log_state(connection, session)?;
     let durable_control_seq = state.control_seq;
-    let selected_control_seq = horizon.unwrap_or(durable_control_seq);
-    if selected_control_seq > durable_control_seq {
-        return Err(StoreError::Invalid(
-            "domain horizon exceeds current control tail".into(),
-        ));
-    }
+    let selected_control_seq = select_domain_horizon(durable_control_seq, horizon)?;
     let DomainCut {
         domain_seq: domain_control_seq,
         mut generation,

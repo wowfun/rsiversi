@@ -887,4 +887,8 @@ fail with `DomainRequestConflict` if any field diverges.
 `DomainMutationSource::WorkspaceChangesRecorded` identifies one observer
 publication after an execution interval. The source names the observed Turn
 and may replace only the `rsi.workspace-review` head. It confers no live
-Turn authority and can settle after the Turn ends.
+Turn authority and can settle after the Turn ends. The kernel publishes
+the product summary as an opaque bounded value. Its owner decodes the
+same `WorkspaceReviewRef` envelope directly into a typed summary from
+the admitted Domain snapshot. Validation checks the bundle address
+and length even when the caller needs no collected object edges.

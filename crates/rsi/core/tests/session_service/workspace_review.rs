@@ -129,6 +129,14 @@ async fn workspace_review_api_waits_for_real_shell_work_and_retains_only_the_cha
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].phase, Phase::Pending);
     let reviewed_turn = items[0].turn.clone().expect("native comparison turn");
+    let pending = client
+        .call(Request::List {
+            scope: scope.clone(),
+            after: None,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(pending, Reply::Summaries { items, next: None } if items.is_empty()));
     let other = client
         .call(Request::Latest {
             scope: scope.clone(),
@@ -268,14 +276,35 @@ async fn workspace_review_api_waits_for_real_shell_work_and_retains_only_the_cha
     daemon.shutdown().await;
     let daemon = DaemonFixture::new(&fixture).await;
     let client = Client::new(daemon.connection.api_client());
-    let Reply::Summaries { items, .. } = client
-        .call(Request::List { scope, after: None })
+    let Reply::Summaries { items, next: None } = client
+        .call(Request::List {
+            scope: scope.clone(),
+            after: None,
+        })
         .await
         .unwrap()
     else {
         panic!("summaries")
     };
     assert_eq!(items, vec![summary.clone()]);
+    let tail = client
+        .call(Request::List {
+            scope: scope.clone(),
+            after: Some(summary.id.clone()),
+        })
+        .await
+        .unwrap();
+    assert!(matches!(tail, Reply::Summaries { items, next: None } if items.is_empty()));
+    assert!(
+        client
+            .call(Request::List {
+                scope,
+                after: Some("0".repeat(32))
+            })
+            .await
+            .is_err(),
+        "an unknown comparison cannot act as a history cursor"
+    );
     let Reply::Diff { text, .. } = client.call(diff_request).await.unwrap() else {
         panic!("cold diff");
     };

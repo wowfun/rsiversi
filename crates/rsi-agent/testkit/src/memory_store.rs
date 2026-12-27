@@ -16,8 +16,10 @@ use super::{
 };
 use rsi_agent_session_protocol::AgentMessageSource;
 use rsi_agent_session_protocol::SessionFactBody;
-use rsi_agent_store_protocol::MailboxRead;
 use rsi_agent_store_protocol::admit_page_record;
+use rsi_agent_store_protocol::{
+    MailboxRead, StoreDomainState, select_domain_horizon, validate_domain_version_limit,
+};
 
 fn first_prompt_title(facts: &[Arc<SessionFact>]) -> Option<String> {
     facts
@@ -790,7 +792,7 @@ impl SessionStore for MemoryStore {
         at_control_seq: Option<u64>,
         domain: Option<&str>,
     ) -> Result<rsi_agent_store_protocol::StoreDomainStatePage> {
-        use rsi_agent_store_protocol::{StoreDomainState, StoreDomainStatePage};
+        use rsi_agent_store_protocol::StoreDomainStatePage;
         let state = self
             .inner
             .lock()
@@ -800,43 +802,13 @@ impl SessionStore for MemoryStore {
             .get(session_id)
             .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?;
         let durable_control_seq = session.controls.last().map_or(0, AgentControlRecord::seq);
-        let selected_control_seq = at_control_seq.unwrap_or(durable_control_seq);
-        if selected_control_seq > durable_control_seq {
-            return Err(StoreError::Invalid(
-                "domain horizon exceeds current control tail".into(),
-            ));
-        }
-        let mut states = Vec::new();
+        let selected_control_seq = select_domain_horizon(durable_control_seq, at_control_seq)?;
         let generation = session
             .generation_selections
             .range(..=selected_control_seq)
             .next_back()
             .copied();
-        let bound = domain.map_or(std::ops::Bound::Unbounded, std::ops::Bound::Included);
-        for (_, versions) in session.domain_versions.range::<str, _>((bound, bound)) {
-            let Some(index) = versions
-                .partition_point(|head| head.control_seq <= selected_control_seq)
-                .checked_sub(1)
-            else {
-                continue;
-            };
-            let head = &versions[index];
-            if session
-                .domain_removals
-                .get(head.identity.id())
-                .is_some_and(|cuts| {
-                    cuts.iter()
-                        .any(|cut| *cut > head.control_seq && *cut <= selected_control_seq)
-                })
-            {
-                continue;
-            }
-            let record = domain_control(session, head.control_seq)?;
-            states.push(StoreDomainState {
-                head: head.clone(),
-                snapshot: head.snapshot_from(record)?.clone(),
-            });
-        }
+        let states = domain_states_at(session, domain, selected_control_seq, 1)?;
         let page = StoreDomainStatePage {
             durable_fact_seq: session.facts.last().map_or(0, |fact| fact.seq()),
             durable_control_seq,
@@ -854,6 +826,27 @@ impl SessionStore for MemoryStore {
         };
         page.validate_positions()?;
         Ok(page)
+    }
+
+    async fn read_domain_versions(
+        &self,
+        session_id: &SessionId,
+        domain: &str,
+        at_control_seq: Option<u64>,
+        limit: usize,
+    ) -> Result<Vec<StoreDomainState>> {
+        validate_domain_version_limit(limit)?;
+        let state = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let session = state
+            .sessions
+            .get(session_id)
+            .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?;
+        let tail = session.controls.last().map_or(0, AgentControlRecord::seq);
+        let horizon = select_domain_horizon(tail, at_control_seq)?;
+        domain_states_at(session, Some(domain), horizon, limit)
     }
 
     async fn read_domain_request(
@@ -2228,6 +2221,34 @@ impl SessionStore for MemoryStore {
             .and_then(|reservation| reservation.copy(&bytes))
             .map_err(StoreError::read_admission)
     }
+}
+
+fn domain_states_at(
+    session: &MemorySession,
+    domain: Option<&str>,
+    horizon: u64,
+    limit_per_domain: usize,
+) -> Result<Vec<StoreDomainState>> {
+    let mut states = Vec::new();
+    let bound = domain.map_or(std::ops::Bound::Unbounded, std::ops::Bound::Included);
+    for (name, versions) in session.domain_versions.range::<str, _>((bound, bound)) {
+        let end = versions.partition_point(|head| head.control_seq <= horizon);
+        let removed = session
+            .domain_removals
+            .get(name)
+            .and_then(|cuts| cuts[..cuts.partition_point(|seq| *seq <= horizon)].last());
+        for head in versions[..end].iter().rev().take(limit_per_domain) {
+            if removed.is_some_and(|seq| *seq > head.control_seq) {
+                break;
+            }
+            let record = domain_control(session, head.control_seq)?;
+            states.push(StoreDomainState {
+                head: head.clone(),
+                snapshot: head.snapshot_from(record)?.clone(),
+            });
+        }
+    }
+    Ok(states)
 }
 
 fn domain_cut(session: &MemorySession, horizon: u64) -> u64 {

@@ -3,7 +3,7 @@
 use crate::{Result, StoreError};
 use rsi_agent_session_protocol::{
     AgentControlRecord, AgentControlRecordBody, DomainFactSpanBuilder, DomainIdentity,
-    DomainMutationSource, DomainRevision, DomainSnapshot, DomainStateCommit,
+    DomainMutationSource, DomainRevision, DomainSnapshot, DomainStateCommit, DomainStateUpdate,
     MAXIMUM_DOMAIN_BASELINE_BYTES, MAXIMUM_SESSION_DOMAINS, SessionFact,
 };
 
@@ -102,6 +102,11 @@ pub struct StoreDomainHead {
 impl StoreDomainHead {
     /// Resolves this derived position against its canonical control.
     pub fn snapshot_from<'a>(&self, record: &'a AgentControlRecord) -> Result<&'a DomainSnapshot> {
+        Ok(self.update_from(record)?.snapshot())
+    }
+
+    /// Returns the canonical replacement, including the registration's predecessor revision.
+    pub fn update_from<'a>(&self, record: &'a AgentControlRecord) -> Result<&'a DomainStateUpdate> {
         let AgentControlRecordBody::DomainStateCommitted { commit } = record.body() else {
             return Err(StoreError::Corrupt(
                 "domain index points to another control kind".into(),
@@ -120,7 +125,7 @@ impl StoreDomainHead {
                 "domain position differs from its canonical snapshot".into(),
             ));
         }
-        Ok(snapshot)
+        Ok(update)
     }
 }
 

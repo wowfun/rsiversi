@@ -5,7 +5,7 @@ use rsi_api_protocol::{ApiError, ApiRegistrarContract, ApiRegistration, json_han
 use rsi_meta::{
     ActivationPlan, ConfigValue, LocalContract, MetaError, PluginFactory, PreparedActivation,
 };
-use rsi_workspace_review_api::{ConversationIdentity, Request};
+use rsi_workspace_review_api::{ConversationIdentity, Reply, Request};
 use serde::{Deserialize, Serialize};
 use std::{path::PathBuf, sync::Arc};
 use tokio_util::task::TaskTracker;
@@ -84,6 +84,74 @@ impl PluginFactory for WorkspaceReviewFactory {
 pub struct WorkspaceReviewApiFactory;
 #[derive(Serialize)]
 enum Never {}
+
+struct ReviewReads {
+    owner: Arc<WorkspaceReview>,
+    sessions: Arc<dyn rsi_session_protocol::SessionReads>,
+    workspaces: Arc<dyn rsi_workspace_protocol::WorkspaceRegistry>,
+    external: Arc<dyn rsi_acp_protocol::service::ExternalConversations>,
+    execution: Arc<dyn rsi_execution::ExecutionResolver>,
+    store: Arc<dyn rsi_agent_store_protocol::SessionStore>,
+    budget: rsi_api_protocol::ByteBudget,
+}
+
+impl ReviewReads {
+    async fn read(
+        &self,
+        context: rsi_api_protocol::ApiContext,
+        request: Request,
+    ) -> rsi_api_protocol::Result<Reply> {
+        request.validate()?;
+        let scope = request.scope();
+        let workspace = self
+            .workspaces
+            .find(&scope.workspace)
+            .await
+            .map_err(|_| ApiError::Unavailable)?
+            .ok_or(ApiError::Unavailable)?;
+        match &scope.conversation {
+            ConversationIdentity::Native(id) => {
+                let lease = self
+                    .sessions
+                    .acquire(context.origin, id)
+                    .await
+                    .map_err(|_| ApiError::Unavailable)?;
+                if lease.header().coordinates() != &workspace.coordinates {
+                    return Err(ApiError::Invalid("review source outside workspace".into()));
+                }
+                tokio::select! {
+                    biased;
+                    () = lease.fence().retired() => Err(ApiError::Unavailable),
+                    () = context.retiring.cancelled() => Err(ApiError::ShuttingDown),
+                    reply = crate::journal::stored(
+                        &self.owner, self.store.as_ref(), &self.budget,
+                        lease.header().session_id(), request, &context.retiring,
+                    ) => reply,
+                }
+            }
+            ConversationIdentity::External(id) => {
+                let _admission = self
+                    .execution
+                    .admit(&context.origin, workspace.coordinates.location())?;
+                let coordinates = rsi_workspace_protocol::ExecutionCoordinates::new(
+                    rsi_workspace_protocol::ExecutionLocation::Local,
+                    self.external
+                        .view(id)
+                        .await
+                        .map_err(|_| ApiError::Unavailable)?
+                        .snapshot
+                        .cwd,
+                )
+                .map_err(|_| ApiError::Unavailable)?;
+                if workspace.coordinates != coordinates {
+                    return Err(ApiError::Invalid("review source outside workspace".into()));
+                }
+                self.owner.current(&request, &context.retiring)
+            }
+        }
+    }
+}
+
 #[async_trait]
 impl PluginFactory for WorkspaceReviewApiFactory {
     fn prepare(&self, config: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
@@ -100,81 +168,34 @@ impl PluginFactory for WorkspaceReviewApiFactory {
             .requiring_local::<rsi_acp_protocol::service::ExternalConversationsContract>())
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let owner = plan.local::<WorkspaceReviewContract>()?;
-        let reads = plan.local::<rsi_session_protocol::SessionReadContract>()?;
-        let budget =
-            rsi_api_protocol::ByteBudget::new(8 * rsi_agent_session_protocol::MAXIMUM_REVIEW_BYTES)
-                .map_err(meta)?;
-        let store = plan.local::<rsi_agent_store_protocol::SessionStoreContract>()?;
-        let workspaces = plan.local::<rsi_workspace_protocol::WorkspaceRegistryContract>()?;
-        let external = plan.local::<rsi_acp_protocol::service::ExternalConversationsContract>()?;
+        let reads = Arc::new(ReviewReads {
+            owner: plan.local::<WorkspaceReviewContract>()?,
+            sessions: plan.local::<rsi_session_protocol::SessionReadContract>()?,
+            workspaces: plan.local::<rsi_workspace_protocol::WorkspaceRegistryContract>()?,
+            external: plan.local::<rsi_acp_protocol::service::ExternalConversationsContract>()?,
+            execution: plan.local::<rsi_execution::ExecutionResolverContract>()?,
+            store: plan.local::<rsi_agent_store_protocol::SessionStoreContract>()?,
+            budget: rsi_api_protocol::ByteBudget::new(
+                8 * rsi_agent_session_protocol::MAXIMUM_REVIEW_BYTES,
+            )
+            .map_err(meta)?,
+        });
         let registrar = plan.local::<ApiRegistrarContract>()?;
-        let execution = plan.local::<rsi_execution::ExecutionResolverContract>()?;
         let mut registrations = Vec::new();
         for spec in rsi_workspace_review_api::operations() {
-            let (reads, budget) = (reads.clone(), budget.clone());
-            let (owner, store, workspaces, external, execution) = (
-                owner.clone(),
-                store.clone(),
-                workspaces.clone(),
-                external.clone(),
-                execution.clone(),
-            );
+            let reads = Arc::clone(&reads);
             let expected = spec.id.name().to_owned();
-            registrations.push(
-                registrar
-                    .register(
-                        spec,
-                        json_handler(move |context, request: Request| {
-                            let matches = request.name() == expected;
-                            let (reads,budget)=(reads.clone(),budget.clone());
-            let (owner, store, workspaces, external, execution) = (
-                                owner.clone(),
-                                store.clone(),
-                                workspaces.clone(),
-                                external.clone(),
-                                execution.clone(),
-                            );
-                            async move {
-                                if !matches {
-                                    return Err(ApiError::Invalid(
-                                        "review operation mismatch".into(),
-                                    ));
-                                }
-                                let scope = request.scope();
-                                let workspace = workspaces
-                                    .find(&scope.workspace)
-                                    .await
-                                    .map_err(|_| ApiError::Unavailable)?
-                                    .ok_or(ApiError::Unavailable)?;
-                                match &scope.conversation {
-                                    ConversationIdentity::Native(id) => {
-                                        let lease=reads.acquire(context.origin.clone(),id).await.map_err(|_|ApiError::Unavailable)?;
-                                        if lease.header().coordinates()!=&workspace.coordinates{return Err(ApiError::Invalid("review source outside workspace".into()));}
-                                        let current=owner.current(&request,&context.retiring)?;
-                                        tokio::select!{
-                                            biased;
-                                            ()=lease.fence().retired()=>Err(ApiError::Unavailable),
-                                            ()=context.retiring.cancelled()=>Err(ApiError::ShuttingDown),
-                                            reply=crate::journal::stored(store.as_ref(),budget,request,current)=>reply,
-                                        }
-                                    }
-                                    ConversationIdentity::External(id) => {
-                                        let _admission=execution.admit(&context.origin,workspace.coordinates.location())?;
-                                        let coordinates=rsi_workspace_protocol::ExecutionCoordinates::new(
-                                            rsi_workspace_protocol::ExecutionLocation::Local,
-                                            external.view(id).await.map_err(|_| ApiError::Unavailable)?.snapshot.cwd,
-                                        ).map_err(|_| ApiError::Unavailable)?;
-                                        if workspace.coordinates!=coordinates{return Err(ApiError::Invalid("review source outside workspace".into()));}
-                                        owner.current(&request,&context.retiring)
-                                    }
-                                }
-                                    .map(Ok::<_, Never>)
-                            }
-                        }),
-                    )
-                    .map_err(meta)?,
-            );
+            let handler = json_handler(move |context, request: Request| {
+                let matches = request.name() == expected;
+                let reads = Arc::clone(&reads);
+                async move {
+                    if !matches {
+                        return Err(ApiError::Invalid("review operation mismatch".into()));
+                    }
+                    reads.read(context, request).await.map(Ok::<_, Never>)
+                }
+            });
+            registrations.push(registrar.register(spec, handler).map_err(meta)?);
         }
         plan.defer(
             "withdraw workspace review API",

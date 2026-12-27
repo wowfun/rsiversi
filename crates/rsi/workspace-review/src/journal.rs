@@ -6,13 +6,13 @@ use crate::{
 use rsi_agent_composition_protocol::{DomainDefinition, DomainForkPolicy, DomainValidation};
 use rsi_agent_session_protocol::{
     AgentControlRecordBody, DomainIdentity, DomainMutationSource, DomainRequestId, DomainSnapshot,
-    MAXIMUM_REVIEW_BYTES, ReferenceCollector, SessionId, WORKSPACE_REVIEW_DOMAIN,
-    WorkspaceReviewRef, write_bounded_compact_json,
+    MAXIMUM_REVIEW_BYTES, SessionId, WORKSPACE_REVIEW_DOMAIN, WorkspaceReviewRef,
+    write_bounded_compact_json,
 };
 use rsi_agent_store_protocol::{CasObjectRef, SessionStore};
 use rsi_api_protocol::{ApiError, ByteBudget, Result};
 use rsi_workspace_review_api::{
-    ConversationIdentity, FileChange, Omission, OmissionKind, Reply, Request, Scope, Summary,
+    FileChange, Omission, OmissionKind, Reply, Request, SUMMARY_PAGE_ROWS, Scope, Summary,
 };
 use serde::Deserialize;
 use std::{collections::BTreeMap, sync::Arc};
@@ -21,32 +21,26 @@ pub(super) fn key(id: &str) -> DomainRequestId {
     DomainRequestId::new(format!("workspace-review-{id}")).expect("validated review id")
 }
 
-fn summary(reference: &WorkspaceReviewRef) -> Result<Summary> {
-    let summary =
-        Summary::deserialize(reference.summary.value()).map_err(|_| ApiError::Unavailable)?;
+type Review = WorkspaceReviewRef<Summary>;
+
+fn validate_summary(summary: &Summary) -> Result<()> {
     summary.validate()?;
     if summary.changed_files == 0 || summary.finished_ms.is_none() {
         return Err(ApiError::Unavailable);
     }
-    Ok(summary)
-}
-
-fn validate(
-    reference: Option<&WorkspaceReviewRef>,
-    output: Option<&mut ReferenceCollector>,
-) -> std::result::Result<(), String> {
-    if let Some(reference) = reference {
-        summary(reference).map_err(|e| e.to_string())?;
-        reference.references(output.unwrap_or(&mut ReferenceCollector::default()))?;
-    }
     Ok(())
 }
-pub(super) fn definition() -> DomainDefinition<Option<WorkspaceReviewRef>> {
+
+pub(super) fn definition() -> DomainDefinition<Option<Review>> {
     DomainDefinition::new(
         DomainIdentity::WORKSPACE_REVIEW,
         &None,
-        DomainValidation::WithReferences(|reference: &Option<WorkspaceReviewRef>, output| {
-            validate(reference.as_ref(), output)
+        DomainValidation::WithReferences(|reference: &Option<Review>, output| {
+            if let Some(reference) = reference {
+                validate_summary(&reference.summary).map_err(|e| e.to_string())?;
+                reference.check_references(output)?;
+            }
+            Ok(())
         }),
     )
     .expect("empty workspace review")
@@ -159,23 +153,20 @@ impl Changes {
     }
 }
 
-fn selected(
-    snapshot: &DomainSnapshot,
-    scope: &Scope,
-) -> Result<Option<(Summary, WorkspaceReviewRef)>> {
+fn selected(snapshot: &DomainSnapshot, scope: &Scope) -> Result<Option<Review>> {
     if snapshot.identity() != &DomainIdentity::WORKSPACE_REVIEW {
         return Err(ApiError::Unavailable);
     }
-    let Some(reference) = Option::<WorkspaceReviewRef>::deserialize(snapshot.state().value())
+    let Some(reference) = Option::<Review>::deserialize(snapshot.state().value())
         .map_err(|_| ApiError::Unavailable)?
     else {
         return Ok(None);
     };
-    let summary = summary(&reference)?;
-    if &summary.scope != scope || reference.byte_len > MAXIMUM_REVIEW_BYTES as u64 {
+    validate_summary(&reference.summary)?;
+    if &reference.summary.scope != scope || reference.byte_len > MAXIMUM_REVIEW_BYTES as u64 {
         return Err(ApiError::Unavailable);
     }
-    Ok(Some((summary, reference)))
+    Ok(Some(reference))
 }
 
 async fn exact(
@@ -183,7 +174,7 @@ async fn exact(
     session: &SessionId,
     scope: &Scope,
     id: &str,
-) -> Result<Option<(u64, Summary, WorkspaceReviewRef)>> {
+) -> Result<Option<(u64, Review)>> {
     let Some(record) = store
         .read_domain_request(session, &key(id))
         .await
@@ -200,99 +191,133 @@ async fn exact(
     let [update] = commit.updates() else {
         return Err(ApiError::Unavailable);
     };
-    let (summary, reference) = selected(update.snapshot(), scope)?.ok_or(ApiError::Unavailable)?;
-    if summary.id != id || summary.turn.as_ref() != Some(turn_id) {
+    let reference = selected(update.snapshot(), scope)?.ok_or(ApiError::Unavailable)?;
+    if reference.summary.id != id || reference.summary.turn.as_ref() != Some(turn_id) {
         return Err(ApiError::Unavailable);
     }
-    Ok(Some((record.seq(), summary, reference)))
+    Ok(Some((record.seq(), reference)))
 }
 
 async fn read_changes(
     store: &dyn SessionStore,
-    budget: ByteBudget,
+    budget: &ByteBudget,
     request: Request,
-    summary: &Summary,
-    reference: WorkspaceReviewRef,
+    reference: Review,
 ) -> Result<Reply> {
     let object = CasObjectRef {
         sha256: reference.sha256,
         byte_len: reference.byte_len,
     };
     let bytes = store
-        .read_cas(&object, budget.into())
+        .read_cas(&object, budget.clone().into())
         .await
         .map_err(|_| ApiError::Unavailable)?;
     let selected = match &request {
         Request::Preview { path, .. } | Request::Diff { path, .. } => Some(path.as_str()),
         _ => None,
     };
-    Changes::decode(bytes.as_ref(), summary.changed_files, selected)?.reply(request)
+    Changes::decode(bytes.as_ref(), reference.summary.changed_files, selected)?.reply(request)
 }
 
-pub(super) async fn stored(
+async fn list(
     store: &dyn SessionStore,
-    budget: ByteBudget,
-    request: Request,
-    current: Reply,
+    session: &SessionId,
+    scope: &Scope,
+    after: Option<&str>,
 ) -> Result<Reply> {
-    let scope = request.scope();
-    let ConversationIdentity::Native(session) = &scope.conversation else {
-        return Ok(current);
-    };
-    let (turn, after, limit) = match (&request, &current) {
-        (Request::Files { id, .. } | Request::Diff { id, .. }, Reply::Expired { .. }) => {
-            let Some((_, summary, reference)) = exact(store, session, scope, id).await? else {
-                return Ok(current);
-            };
-            return read_changes(store, budget, request, &summary, reference).await;
-        }
-        (Request::Preview { turn, .. }, Reply::Preview { files, .. }) if files.is_empty() => {
-            (Some(turn), None, 1)
-        }
-        (Request::Latest { turn, .. }, Reply::Summaries { items, .. }) if items.is_empty() => {
-            (turn.as_ref(), None, 1)
-        }
-        (Request::List { after, .. }, _) => (None, after.as_deref(), 32),
-        _ => return Ok(current),
-    };
-    let mut at = if let Some(id) = after {
-        let Some((seq, _, _)) = exact(store, session, scope, id).await? else {
+    let horizon = if let Some(id) = after {
+        let Some((seq, _)) = exact(store, session, scope, id).await? else {
             return Err(ApiError::Invalid("stale review cursor".into()));
         };
         Some(seq - 1)
     } else {
         None
     };
-    let mut items = Vec::new();
+    let rows = store
+        .read_domain_versions(
+            session,
+            WORKSPACE_REVIEW_DOMAIN,
+            horizon,
+            SUMMARY_PAGE_ROWS + 1,
+        )
+        .await
+        .map_err(|_| ApiError::Unavailable)?;
+    let mut items = Vec::with_capacity(rows.len().min(SUMMARY_PAGE_ROWS));
     let mut next = None;
-    loop {
-        let page = store
-            .read_domain_states(session, at, Some(WORKSPACE_REVIEW_DOMAIN))
-            .await
-            .map_err(|_| ApiError::Unavailable)?;
-        let Some(row) = page.states.first() else {
+    for row in rows {
+        let Some(reference) = selected(&row.snapshot, scope)? else {
             break;
         };
-        let Some((summary, reference)) = selected(&row.snapshot, scope)? else {
-            break;
-        };
-        if items.len() == limit {
-            next = items.last().map(|s: &Summary| s.id.clone());
+        if items.len() == SUMMARY_PAGE_ROWS {
+            next = items.last().map(|item: &Summary| item.id.clone());
             break;
         }
-        if turn.is_none() || summary.turn.as_ref() == turn {
-            if matches!(request, Request::Preview { .. }) {
-                return read_changes(store, budget, request, &summary, reference).await;
-            }
-            items.push(summary);
-            if limit == 1 {
-                break;
-            }
-        }
-        at = Some(row.head.control_seq - 1);
-    }
-    if matches!(request, Request::Preview { .. }) {
-        return Ok(current);
+        items.push(reference.summary);
     }
     Ok(Reply::Summaries { items, next })
+}
+
+pub(super) async fn stored(
+    owner: &crate::WorkspaceReview,
+    store: &dyn SessionStore,
+    budget: &ByteBudget,
+    session: &SessionId,
+    request: Request,
+    cancellation: &tokio_util::sync::CancellationToken,
+) -> Result<Reply> {
+    if let Request::List { scope, after } = &request {
+        return list(store, session, scope, after.as_deref()).await;
+    }
+    let current = owner.current(&request, cancellation)?;
+    let scope = request.scope();
+    let turn = match (&request, &current) {
+        (Request::Files { id, .. } | Request::Diff { id, .. }, Reply::Expired { .. }) => {
+            let Some((_, reference)) = exact(store, session, scope, id).await? else {
+                return Ok(current);
+            };
+            return read_changes(store, budget, request, reference).await;
+        }
+        (Request::Preview { turn, .. }, Reply::Preview { files, .. }) if files.is_empty() => {
+            Some(turn)
+        }
+        (Request::Latest { turn, .. }, Reply::Summaries { items, .. }) if items.is_empty() => {
+            turn.as_ref()
+        }
+        _ => return Ok(current),
+    };
+    // Most cold lookups select the current head, also shared by Session reads.
+    let mut rows = store
+        .read_domain_states(session, None, Some(WORKSPACE_REVIEW_DOMAIN))
+        .await
+        .map_err(|_| ApiError::Unavailable)?
+        .states;
+    while let Some(oldest) = rows.last() {
+        let before = oldest.head.control_seq - 1;
+        for row in rows {
+            let Some(reference) = selected(&row.snapshot, scope)? else {
+                return Ok(current);
+            };
+            if turn.is_some() && reference.summary.turn.as_ref() != turn {
+                continue;
+            }
+            return if matches!(request, Request::Preview { .. }) {
+                read_changes(store, budget, request, reference).await
+            } else {
+                Ok(Reply::Summaries {
+                    items: vec![reference.summary],
+                    next: None,
+                })
+            };
+        }
+        rows = store
+            .read_domain_versions(
+                session,
+                WORKSPACE_REVIEW_DOMAIN,
+                Some(before),
+                SUMMARY_PAGE_ROWS,
+            )
+            .await
+            .map_err(|_| ApiError::Unavailable)?;
+    }
+    Ok(current)
 }

@@ -30,14 +30,37 @@ fn source() -> SessionHeader {
     .unwrap()
 }
 
-async fn publish(store: &SqliteStore, header: &SessionHeader) {
+async fn append(
+    store: &SqliteStore,
+    header: &SessionHeader,
+    expected: u64,
+    values: Vec<Arc<SessionFact>>,
+    bodies: Vec<AgentControlRecordBody>,
+) {
+    let controls = bodies
+        .into_iter()
+        .zip(expected + 1..)
+        .map(|(body, seq)| AgentControlRecord::new(seq, seq, body).unwrap())
+        .collect();
+    store
+        .commit_agent(AtomicAgentCommit {
+            sessions: vec![AtomicSessionAppend {
+                session_id: header.session_id().clone(),
+                expected_fact_seq: expected,
+                expected_control_seq: expected,
+                header: (expected == 0).then(|| header.clone()),
+                facts: values,
+                controls,
+            }],
+            required_active_activations: vec![],
+            quiescent_descendants_of: None,
+        })
+        .await
+        .unwrap();
+}
+
+async fn publish(store: &SqliteStore, header: &SessionHeader, turns: u64) {
     let prepared = store.put_cas(BUNDLE.into()).await.unwrap();
-    let turn_id = TurnId::new("write").unwrap();
-    let pointer = WorkspaceReviewRef {
-        summary: DomainStateValue::new(serde_json::json!({"turn":turn_id})).unwrap(),
-        sha256: prepared.sha256.clone(),
-        byte_len: prepared.byte_len,
-    };
     let baseline = DomainStateCommit::new(
         None,
         DomainMutationSource::Generation {
@@ -50,19 +73,14 @@ async fn publish(store: &SqliteStore, header: &SessionHeader) {
         ))],
     )
     .unwrap();
-    let change = DomainStateCommit::new(
-        Some(DomainRequestId::new("review-write").unwrap()),
-        DomainMutationSource::WorkspaceChangesRecorded {
-            turn_id: turn_id.clone(),
-        },
-        vec![DomainStateUpdate::new(DomainRevision::new(1), pointer.snapshot().unwrap()).unwrap()],
-    )
-    .unwrap();
-    let facts = vec![
-        Arc::new(
+    let mut prior = AgentControlRecordBody::DomainStateCommitted { commit: baseline };
+    for ordinal in 1..=turns {
+        let mut facts = Vec::new();
+        let turn_id = TurnId::new(format!("write-{ordinal}")).unwrap();
+        facts.push(Arc::new(
             SessionFact::new(
-                1,
-                1,
+                2 * ordinal - 1,
+                2 * ordinal - 1,
                 SessionFactBody::TurnAccepted {
                     turn_id: turn_id.clone(),
                     text: "write".into(),
@@ -73,11 +91,11 @@ async fn publish(store: &SqliteStore, header: &SessionHeader) {
                 },
             )
             .unwrap(),
-        ),
-        Arc::new(
+        ));
+        facts.push(Arc::new(
             SessionFact::new(
-                2,
-                2,
+                2 * ordinal,
+                2 * ordinal,
                 SessionFactBody::TurnTerminal {
                     turn_id: turn_id.clone(),
                     outcome: TurnOutcome::Completed,
@@ -85,57 +103,86 @@ async fn publish(store: &SqliteStore, header: &SessionHeader) {
                 },
             )
             .unwrap(),
-        ),
-    ];
-    let controls = [
-        AgentControlRecordBody::DomainStateCommitted { commit: baseline },
-        AgentControlRecordBody::TurnBoundaryRecorded {
-            turn_id,
-            terminal_fact_seq: 2,
-        },
-    ]
-    .into_iter()
-    .zip(1..)
-    .map(|(body, seq)| AgentControlRecord::new(seq, seq, body).unwrap())
-    .collect();
-    store
-        .commit_agent(AtomicAgentCommit {
-            sessions: vec![AtomicSessionAppend {
-                session_id: header.session_id().clone(),
-                expected_fact_seq: 0,
-                expected_control_seq: 0,
-                header: Some(header.clone()),
-                facts,
-                controls,
-            }],
-            required_active_activations: vec![],
-            quiescent_descendants_of: None,
-        })
-        .await
-        .unwrap();
-    store
-        .commit_agent(AtomicAgentCommit {
-            sessions: vec![AtomicSessionAppend {
-                session_id: header.session_id().clone(),
-                expected_fact_seq: 2,
-                expected_control_seq: 2,
-                header: None,
-                facts: vec![],
-                controls: vec![
-                    AgentControlRecord::new(
-                        3,
-                        3,
-                        AgentControlRecordBody::DomainStateCommitted { commit: change },
-                    )
+        ));
+        let boundary = AgentControlRecordBody::TurnBoundaryRecorded {
+            turn_id: turn_id.clone(),
+            terminal_fact_seq: 2 * ordinal,
+        };
+        append(
+            store,
+            header,
+            2 * (ordinal - 1),
+            facts,
+            vec![prior, boundary],
+        )
+        .await;
+        let pointer = WorkspaceReviewRef {
+            summary: DomainStateValue::new(serde_json::json!({"turn":turn_id})).unwrap(),
+            sha256: prepared.sha256.clone(),
+            byte_len: prepared.byte_len,
+        };
+        let commit = DomainStateCommit::new(
+            Some(DomainRequestId::new(format!("review-{ordinal}")).unwrap()),
+            DomainMutationSource::WorkspaceChangesRecorded { turn_id },
+            vec![
+                DomainStateUpdate::new(DomainRevision::new(ordinal), pointer.snapshot().unwrap())
                     .unwrap(),
-                ],
-            }],
-            required_active_activations: vec![],
-            quiescent_descendants_of: None,
-        })
-        .await
+            ],
+        )
         .unwrap();
+        prior = AgentControlRecordBody::DomainStateCommitted { commit };
+    }
+    append(store, header, 2 * turns, vec![], vec![prior]).await;
     drop(prepared);
+}
+
+#[tokio::test]
+async fn review_versions_page_after_restart_without_opening_bundles() {
+    #[derive(serde::Deserialize)]
+    struct TestSummary {
+        turn: TurnId,
+    }
+    use serde::Deserialize as _;
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("store");
+    let header = source();
+    let store = SqliteStore::open(&root).unwrap();
+    publish(&store, &header, 200).await;
+    drop(store);
+    let store = SqliteStore::open(&root).unwrap();
+    let mut at = None;
+    let mut controls = Vec::new();
+    loop {
+        let rows = store
+            .read_domain_versions(header.session_id(), WORKSPACE_REVIEW_DOMAIN, at, 33)
+            .await
+            .unwrap();
+        let visible = rows.len().min(32);
+        let page = &rows[..visible];
+        for row in page {
+            let seq = row.head.control_seq;
+            controls.push(seq);
+            let review = Option::<WorkspaceReviewRef<TestSummary>>::deserialize(
+                row.snapshot.state().value(),
+            )
+            .unwrap();
+            if let Some(review) = review {
+                assert_eq!(review.summary.turn.as_str(), format!("write-{}", seq / 2));
+                let mut refs = ReferenceCollector::default();
+                review.check_references(Some(&mut refs)).unwrap();
+                assert_eq!(&refs, row.snapshot.references());
+            } else {
+                assert_eq!(seq, 1);
+            }
+        }
+        if rows.len() <= visible {
+            break;
+        }
+        assert_eq!(rows.len(), 33);
+        at = Some(page.last().unwrap().head.control_seq - 1);
+    }
+    assert_eq!(controls, (1..=401).rev().step_by(2).collect::<Vec<_>>());
 }
 
 #[tokio::test]
@@ -168,7 +215,7 @@ async fn review_crash_before_commit_then_gc_and_purge_with_reader() {
             .complete
     );
     let header = source();
-    publish(&store, &header).await;
+    publish(&store, &header, 1).await;
     drop(store);
     SqliteStore::verify(&root).unwrap();
     let store = SqliteStore::open(&root).unwrap();

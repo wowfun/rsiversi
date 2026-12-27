@@ -21,8 +21,8 @@ defines how long these outcomes remain available.
 Reads confer no execution, rollback, staging or restore authority.
 
 `workspace_review/latest/1` returns zero or one summary for the authorized
-scope, optionally limited to one Turn. `workspace_review/list/2` pages recent
-summaries with an exclusive opaque cursor, newest committed changes first.
+scope, optionally limited to one Turn. `workspace_review/list/2` pages up to
+32 summaries with an exclusive opaque cursor, newest committed changes first.
 Files and Diff resolve the exact comparison ID.
 For a native Turn, `workspace_review/preview/1` takes the same scope, the
 Turn and one literal path. It resolves the latest retained comparison in

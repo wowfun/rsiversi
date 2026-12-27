@@ -1323,6 +1323,66 @@ fn check_membership(names: &[String]) -> Result<()> {
     Ok(())
 }
 
+fn indexed_domain_head(name: &str, selected: IndexedDomainVersion) -> Result<StoreDomainHead> {
+    if selected.control_seq == 0
+        || selected.codec_version == 0
+        || selected.revision == 0
+        || selected.snapshot_bytes == 0
+        || selected.update_index >= MAXIMUM_SESSION_DOMAINS
+    {
+        return Err(StoreError::Corrupt("invalid indexed domain version".into()));
+    }
+    Ok(StoreDomainHead {
+        identity: DomainIdentity::new(name, selected.codec_version)
+            .map_err(|error| StoreError::Corrupt(error.to_string()))?,
+        control_seq: selected.control_seq,
+        update_index: selected.update_index,
+        revision: DomainRevision::new(selected.revision),
+        snapshot_bytes: selected.snapshot_bytes,
+    })
+}
+
+pub(super) fn visit_domain_versions(
+    connection: &Connection,
+    session: &SessionId,
+    index: &SessionIndex,
+    horizon: u64,
+    domain: &str,
+    mut visit: impl FnMut(StoreDomainHead) -> Result<ControlFlow<()>>,
+) -> Result<()> {
+    let (_, names) = membership_at(connection, session, index, horizon)?;
+    check_membership(&names)?;
+    if !names.iter().any(|name| name == domain) {
+        return Ok(());
+    }
+
+    // Each name spills ordered prefixes independently of the page's control bounds.
+    let mut complete = false;
+    let mut scan = |versions: Option<&Vec<IndexedDomainVersion>>| {
+        if let Some(versions) = versions {
+            let end = versions.partition_point(|v| v.control_seq <= horizon);
+            for &version in versions[..end].iter().rev() {
+                if visit(indexed_domain_head(domain, version)?)?.is_break() {
+                    complete = true;
+                    return Ok(ControlFlow::Break(()));
+                }
+            }
+        }
+        Ok(ControlFlow::Continue(()))
+    };
+    if scan(index.domain_versions.get(domain))?.is_continue() {
+        stream_index_pages(connection, session, 0..index.page_count, true, |_, page| {
+            scan(page.domain_versions.get(domain))
+        })?;
+    }
+    if !complete {
+        return Err(StoreError::Corrupt(
+            "domain registration has no initial version".into(),
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn current_domain_cut(index: &SessionIndex, domain: Option<&str>) -> Result<DomainCut> {
     let (membership, names) = index
         .domain_memberships
@@ -1367,22 +1427,7 @@ fn project_domain_cut(
         if domain.is_some_and(|id| id != name) {
             continue;
         }
-        if selected.control_seq == 0
-            || selected.codec_version == 0
-            || selected.revision == 0
-            || selected.snapshot_bytes == 0
-            || selected.update_index >= MAXIMUM_SESSION_DOMAINS
-        {
-            return Err(StoreError::Corrupt("invalid indexed domain version".into()));
-        }
-        heads.push(StoreDomainHead {
-            identity: DomainIdentity::new(name.as_str(), selected.codec_version)
-                .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-            control_seq: selected.control_seq,
-            update_index: selected.update_index,
-            revision: DomainRevision::new(selected.revision),
-            snapshot_bytes: selected.snapshot_bytes,
-        });
+        heads.push(indexed_domain_head(name, selected)?);
     }
     Ok(DomainCut {
         domain_seq,
@@ -1641,6 +1686,24 @@ fn delayed_domain_and_generation_spills_preserve_every_historical_cut() {
                 assert_eq!(named.domain_seq, expected_seq);
                 assert!(named.generation.is_none());
                 assert_eq!(named.heads.first().map(|v| v.control_seq), expected);
+
+                let mut versions = Vec::new();
+                visit_domain_versions(&db, &id, index, horizon, name, |head| {
+                    versions.push(head.control_seq);
+                    Ok(if matches!(head.control_seq, 1 | 3 | 10) {
+                        ControlFlow::Break(())
+                    } else {
+                        ControlFlow::Continue(())
+                    })
+                })
+                .unwrap();
+                let mut history: Vec<_> = expected.into_iter().collect();
+                match expected {
+                    Some(7) => history.push(1),
+                    Some(5) => history.push(3),
+                    _ => {}
+                }
+                assert_eq!(versions, history, "version history of {name} at {horizon}");
             }
         }
     }
