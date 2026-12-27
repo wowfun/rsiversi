@@ -1951,7 +1951,10 @@ The linked Session catalog publishes changed pages together on completion.
 A Workspace catalog adds tasks with creating destinations. Both subscriptions
 close when the user leaves.
 Unrelated page updates and reselecting the current filter keep the selected
-reminder, text and keyboard focus intact. An unchanged Workspace list,
+reminder, text and keyboard focus intact. Searching or changing status
+keeps an open editor or Records tab while its task still matches. A task
+that leaves the results closes its detail and retains its unsaved draft.
+An unchanged Workspace list,
 including confirmation of an already applied deletion, leaves both the
 task panel and the sidebar untouched. Refreshing the Workspace catalog
 or changing execution status leaves the selected editor mounted while the

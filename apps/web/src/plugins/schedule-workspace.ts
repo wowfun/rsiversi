@@ -79,13 +79,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   filters.setAttribute("role", "group");
   let filter: Filter = reveal ? "all" : "active";
   const tabs = (["active", "paused", "ended", "all"] as const).map(value => {
-    const tab = button("filter-" + value, () => {
-      if (filter === value) return;
-      filter = value;
-      clearStatus.hidden = true;
-      select(null);
-      renderList();
-    }, "rsi-btn-ghost");
+    const tab = button("filter-" + value, () => filterRows(value), "rsi-btn-ghost");
     filters.append(tab);
     return {tab, value};
   });
@@ -99,17 +93,21 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   const clearQuery = button("clear-reminder-search", clearSearch, "rsi-btn-ghost");
   clearQuery.append(icon(doc, "close"));
   clearQuery.hidden = true;
-  function filterRows() {
+  function filterRows(status?: Filter) {
+    if (status === filter) return;
     if (!clearStatus.hidden) clearStatus.hidden = true;
-    select(null);
-    renderRows();
+    if (creating || reveal) select(null);
+    if (status) {
+      filter = status;
+      renderList();
+    } else renderRows();
   }
   function clearSearch() {
     search.value = "";
     filterRows();
     search.focus();
   }
-  search.oninput = filterRows;
+  search.oninput = () => filterRows();
   search.onkeydown = event => {
     if (event.key !== "Escape" || event.isComposing || event.defaultPrevented || !search.value) return;
     event.preventDefault();

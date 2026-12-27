@@ -21146,6 +21146,12 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     assert(await action("save-reminder").isDisabled());
     await field("title").fill("Unsaved title");
     for(const op of ["run-reminder","toggle-reminder","delete-reminder"]) assert(await command(op).isDisabled());
+    const draft=await field("title").elementHandle();
+    await query.fill("Weekly");
+    await action("filter-active").click();
+    await query.fill("");
+    assert(await draft.evaluate(el=>el.isConnected && el.value==="Unsaved title"),
+      "matching filters must leave the current draft mounted");
     await field("title").fill("Weekly status");
     for(const op of ["run-reminder","toggle-reminder","delete-reminder"]) assert(await command(op).isEnabled());
     assert(await action("discard-reminder").isDisabled());
@@ -21169,7 +21175,7 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     await query.fill("SESS_B");
     assert(await row.isVisible(),"a reused destination is searchable after delivery");
     await query.fill("");
-    await row.click();
+    assert.equal(await row.getAttribute("aria-current"),"true");
     await page.locator("#rsi-task-records-tab").click();
     await page.locator(".rsi-delivery-history details summary").click();
     await page.getByText("Prior status",{exact:true}).waitFor();
@@ -21231,13 +21237,16 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     await moved.click();
     assert(await action("open-reminder-session").isVisible(),"per-run tasks link to the latest delivery");
     await query.fill("");
-    await moved.click();
+    assert.equal(await moved.getAttribute("aria-current"),"true");
     await page.evaluate(()=>window.retargetWorkspaceTask("new_once"));
     assert(await action("open-reminder-session").isHidden(),"a new destination cannot link to the old Session");
     await page.locator("#rsi-task-records-tab").click();
     await action("open-delivery").waitFor();
+    await query.fill("task-3");
+    assert(await action("open-delivery").isVisible(),"matching searches retain delivery records");
     await query.fill("sess_b");
     assert(await moved.isHidden(),"Records do not make an old destination searchable");
+    assert(await action("open-delivery").isHidden());
     const prior=await page.evaluate(async()=>{
       const {MuxCallError}=await import("/document/assets/kernel/mux-client.js");
       window.lostCreation=new MuxCallError("outcome_unknown","Create acknowledgement missing");
