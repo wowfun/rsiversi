@@ -443,8 +443,8 @@ async fn selected_workspace_loads_project_and_user_sources_by_default() {
                         turn_id: TurnId::new("spawn").unwrap(),
                     },
                     resolved_after_seq: 0,
-                    resolved_terminal_seq: 0,
-                    resolved_terminal_control_seq: 0,
+                    resolved_fact_seq: 0,
+                    resolved_control_seq: 0,
                     requested_turns: ForkTurnSelection::None,
                     effective_turns: 0,
                 }
