@@ -221,7 +221,7 @@ async fn append_conflicts_precede_log_index_decoding() {
 
     // Exercise the writer after preflight succeeded but the row disappeared.
     let absent = SessionId::new("gone-before-write").unwrap();
-    store.mark_session_validated(absent.clone());
+    store.mark_session_validated(&absent);
     let mut stale = batch(1);
     stale.session_id = absent.clone();
     assert!(

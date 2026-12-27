@@ -739,7 +739,7 @@ impl SessionStore for SqliteStore {
         if promoted_any {
             self.inner.blanks.flush_prunes().await;
         }
-        self.mark_session_validated(session_id);
+        self.mark_session_validated(&session_id);
         Ok(commit)
     }
 
@@ -811,11 +811,11 @@ impl SessionStore for SqliteStore {
                     journal.commit();
                     *active = journal.active.take();
                     if let Ok(mut cache) = owner.validated_sessions.lock() {
-                        for id in proofs {
-                            cache.insert(id);
+                        for id in &proofs {
+                            cache.refresh(id);
                         }
                         for watermark in &sessions {
-                            cache.insert(watermark.session_id.clone());
+                            cache.refresh(&watermark.session_id);
                         }
                     }
                     Ok(Ok((AtomicAgentCommitResult { sessions }, promoted_any)))
@@ -3489,7 +3489,7 @@ impl StoreInner {
             return;
         };
         for id in subtree_session_ids(snapshot) {
-            validated.insert(id.clone());
+            validated.refresh(id);
         }
     }
 }

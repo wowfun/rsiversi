@@ -1138,13 +1138,13 @@ fn validation_cache_refreshes_only_hits_and_evicts_the_oldest_proof() {
     let mut cache = ValidatedSessionCache::default();
     let key = |index| SessionId::new(format!("{index:0256}")).unwrap();
     for index in 0..VALIDATED_SESSION_CACHE_CAPACITY {
-        cache.insert(key(index));
+        cache.refresh(&key(index));
     }
     assert!(cache.touch(&key(0)));
     assert!(!cache.touch(&key(4096)));
     assert!(!cache.touch(&key(4096)));
     assert_eq!(cache.proofs.len(), 4096);
-    cache.insert(key(4096));
+    cache.refresh(&key(4096));
     assert!(!cache.touch(&key(1)));
     assert!(cache.touch(&key(0)));
     assert!(cache.touch(&key(4096)));
@@ -1156,9 +1156,9 @@ fn repeated_validation_retains_one_entry_without_displacing_a_neighbor() {
     let id = SessionId::new("retained-proof").unwrap();
     let neighbor = SessionId::new("neighbor").unwrap();
     let mut cache = ValidatedSessionCache::default();
-    cache.insert(neighbor.clone());
+    cache.refresh(&neighbor);
     for _ in 0..=VALIDATED_SESSION_CACHE_CAPACITY {
-        cache.insert(id.clone());
+        cache.refresh(&id);
     }
     assert_eq!(cache.proofs.len(), 2);
     assert!(cache.touch(&neighbor));

@@ -287,6 +287,46 @@ async fn warm_access_and_cut_batches_have_three_measured_reader_operations() {
 
 #[cfg(feature = "test-support")]
 #[tokio::test]
+async fn appending_to_one_session_keeps_admitted_local_access_for_the_whole_batch() {
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let ids = [
+        seed_session(&store, "unchanged").await,
+        seed_session(&store, "changing").await,
+    ];
+    let access = store.session_access(&ids).await.unwrap();
+    assert!(access.iter().all(Result::is_ok));
+    store
+        .commit_agent(AtomicAgentCommit {
+            sessions: vec![AtomicSessionAppend {
+                session_id: ids[1].clone(),
+                expected_fact_seq: 1,
+                expected_control_seq: 0,
+                header: None,
+                facts: vec![],
+                controls: vec![
+                    AgentControlRecord::new(1, 2, AgentControlRecordBody::InboxPaused).unwrap(),
+                ],
+            }],
+            required_active_activations: vec![],
+            quiescent_descendants_of: None,
+        })
+        .await
+        .unwrap();
+    store.begin_store_measurements();
+    assert_eq!(store.session_access(&ids).await.unwrap(), access);
+    assert!(store.take_store_measurements().reader.is_empty());
+    assert!(
+        store
+            .read_inbox_control_state(&ids[1], false)
+            .await
+            .unwrap()
+            .inbox_paused
+    );
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
 async fn access_only_reuses_existing_started_local_proofs() {
     use rsi_agent_session_protocol::{
         ExecutionCoordinates, ExecutionLocation, ExecutionTargetId, SessionProtectionScope,

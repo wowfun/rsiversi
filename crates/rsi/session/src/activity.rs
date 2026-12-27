@@ -1,6 +1,6 @@
 use super::{LocalSessionService, Result, SessionError, SessionId, StoreError, map_turn_error};
 use rsi_agent_session_protocol::{ExecutionLocation, SessionProtectionScope, TurnId};
-use rsi_agent_store_protocol::StoreSessionAccess;
+use rsi_agent_store_protocol::{MAXIMUM_ACTIVITY_SELECTION, StoreSessionAccess};
 use rsi_execution::ExecutionLocations;
 use rsi_session_protocol::{ActivityRequest, ActivityStatus, SessionActivity, SessionActivityPage};
 use std::{
@@ -152,7 +152,10 @@ impl LocalSessionService {
             visible.push((index, route));
         }
         drop(routes);
-        for (batch, slots) in missing.chunks(64).zip(visible.chunks(64)) {
+        for (batch, slots) in missing
+            .chunks(MAXIMUM_ACTIVITY_SELECTION)
+            .zip(visible.chunks(MAXIMUM_ACTIVITY_SELECTION))
+        {
             match self.store.session_activity_cuts(batch).await {
                 Ok(rows) => {
                     for ((index, _), row) in slots.iter().zip(rows) {

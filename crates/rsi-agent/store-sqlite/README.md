@@ -29,7 +29,9 @@ one indexed statement. Access batches reuse that statement in one snapshot
 and keep each Header's decode result in its own slot. After a successful
 access read, an existing canonical validation proof may also remember that
 the Session has started, runs locally and has no protection scope. Those
-properties cannot change. A batch consisting entirely of such proofs needs
+properties cannot change. Successful appends refresh a proof's recency
+without clearing these properties. Eviction removes the entire proof.
+A batch consisting entirely of such proofs needs
 only the Store's availability check. It observes the retirement flag after
 reading the proofs. Opening a catalog with any tombstone or starting the
 first retirement before its writer commit disables this shortcut. Any miss

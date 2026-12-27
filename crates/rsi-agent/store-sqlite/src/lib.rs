@@ -683,8 +683,10 @@ impl ValidatedSessionCache {
         self.proofs.get(session_id).is_some()
     }
 
-    fn insert(&mut self, session_id: SessionId) {
-        self.proofs.insert(session_id, false);
+    fn refresh(&mut self, session_id: &SessionId) {
+        if !self.touch(session_id) {
+            self.proofs.insert(session_id.clone(), false);
+        }
     }
 }
 
@@ -977,9 +979,9 @@ impl SqliteStore {
         .await
     }
 
-    fn mark_session_validated(&self, session_id: SessionId) {
+    fn mark_session_validated(&self, session_id: &SessionId) {
         if let Ok(mut cache) = self.inner.validated_sessions.lock() {
-            cache.insert(session_id);
+            cache.refresh(session_id);
         }
     }
 

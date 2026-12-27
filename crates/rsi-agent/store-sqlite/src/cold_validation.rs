@@ -154,7 +154,7 @@ impl ProofJob {
                     let mut cache = owner.validated_sessions.lock().map_err(|_| {
                         StoreError::Io("SQLite Session proof cache mutex was poisoned".into())
                     })?;
-                    cache.insert(session.clone());
+                    cache.refresh(session);
                     Ok(())
                 },
             );
