@@ -465,12 +465,20 @@ mod tests {
             unreachable!("display ordering is not used by this fixture")
         }
 
-        async fn rename(
+        async fn check_folders(
+            &self,
+            _: &rsi_workspace_protocol::WorkspaceId,
+            _: Vec<String>,
+        ) -> rsi_workspace_protocol::Result<Vec<rsi_workspace_protocol::WorkspaceStatus>> {
+            unreachable!("folder checks are not used by this fixture")
+        }
+        async fn update(
             &self,
             _id: &rsi_workspace_protocol::WorkspaceId,
-            _name: rsi_workspace_protocol::WorkspaceName,
+            _name: Option<rsi_workspace_protocol::WorkspaceName>,
+            _: Option<Vec<String>>,
         ) -> rsi_workspace_protocol::Result<rsi_workspace_protocol::WorkspaceRecord> {
-            unreachable!("rename is not used by this fixture")
+            unreachable!("updates are not used by this fixture")
         }
         async fn order_seed(
             &self,
@@ -483,6 +491,8 @@ mod tests {
             path: &std::path::Path,
         ) -> rsi_workspace_protocol::Result<rsi_workspace_protocol::WorkspaceRecord> {
             Ok(rsi_workspace_protocol::WorkspaceRecord {
+                extra_paths: Vec::new(),
+                environment_revision: 1,
                 name: None,
                 created_at_ms: None,
                 renamed_at_ms: None,

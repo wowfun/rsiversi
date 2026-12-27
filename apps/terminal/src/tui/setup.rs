@@ -43,7 +43,6 @@ pub(super) enum Command {
     Compact,
     Markdown(Option<bool>),
     Plugins,
-    Workflows,
     Profiles,
     External,
     ExternalOpen(rsi_acp_protocol::observation::ConversationId),
@@ -84,7 +83,6 @@ pub(super) fn command(text: &str) -> Option<Command> {
     match words.as_slice() {
         ["/compact"] => Some(Command::Compact),
         ["/deploy-check"] => Some(Command::Automation),
-        ["/workflows"] => Some(Command::Workflows),
         ["/plugins"] => Some(Command::Plugins),
         ["/profiles"] => Some(Command::Profiles),
         ["/external"] => Some(Command::External),
@@ -1644,17 +1642,6 @@ impl Ui {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn workflow_command_uses_the_shared_workbench_and_rejects_extra_arguments() {
-        assert!(matches!(
-            super::command("/workflows"),
-            Some(super::Command::Workflows)
-        ));
-        assert!(matches!(
-            super::command("/workflows cancel"),
-            Some(super::Command::Invalid)
-        ));
-    }
     use super::*;
     #[test]
     fn export_dispatch_requires_a_complete_command_and_valid_options() {

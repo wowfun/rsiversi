@@ -121,10 +121,6 @@ source refresh without replay; runtime labels describe the state at completion.
 The bounded JSON editor passes text to Rust; leaving the panel does not cancel an
 admitted source operation. Saved source and runtime application have separate labels.
 
-`/workflows` opens the shared Workflow workbench within a Native conversation.
-Use its existing action menu to inspect a run, read children and frozen script/result
-pages, or request cancellation. The [Session UI contract](../../crates/rsi/session-ui/README.md)
-owns lifecycle feedback and readiness.
 Asynchronous standard surfaces retain the existing UI PresentationLease and one
 displayed snapshot. Opening a surface, including slash commands, cancels and
 fences the previous detail work before loading the requested presentation.
@@ -586,14 +582,6 @@ Fresh, resumed, forked and `/new` Sessions discover project instructions and
 skills from their selected workspace by default. `--trust-workspace` is not an
 application option; after `--`, it remains ordinary application input.
 
-`/history <session-id|external:id> <query>` opens lexical conversation text search
-in the current draft's workspace. Coverage and omissions remain visible before
-matches. Explicit actions advance one indexing batch, open and page an original,
-and select a displayed page or one of its first 128 nonempty lines for freezing.
-The reference preview then offers the ordinary Add-to-draft action. Querying or
-reading never sends a model prompt; the existing draft remains owned by its
-Session. This text search is separate from recent-session metadata navigation.
-
 The [service UI client](../../crates/rsi/service-ui/README.md) contributes Service extensions
 to actual Session surfaces with a negotiated API connection. Its standard views
 reuse the terminal form editor and generation-fenced actions.
@@ -636,9 +624,11 @@ followed by optional feedback.
 `/history <query>` searches saved text across currently authorized registered
 workspaces. `/history workspace <query>` narrows to the current workspace;
 `/history session:<id> <query>` and `/history external:<id> <query>` select one
-source. Global search first advances one discovery/index batch. Its action menu
-continues partial indexing, reports source coverage, resets a workspace in finite
-steps and opens verified originals for UTF-8 selection and draft references.
+source. A search advances one discovery and index batch with the query.
+The action menu continues partial indexing, reports coverage and omissions,
+resets a workspace in finite steps and opens verified originals. Select the
+displayed page or one of its first 128 nonempty lines for freezing. A reference
+preview offers Add to draft. Searches and reads never send a model prompt.
 The [History contract](../../crates/rsi/history-api/README.md) owns scope and bounds.
 
 The opt-in Session browser appears in Service extensions through the shared

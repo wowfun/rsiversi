@@ -1252,7 +1252,6 @@ async fn pending_menu_waits_for_transient_read_capacity_without_losing_the_draft
                 has_open_turn: false,
                 has_active_activation: false,
                 has_waking_message: false,
-                has_active_program: false,
             },
             descendants: Vec::new(),
         },
@@ -1409,7 +1408,6 @@ async fn stop_keeps_draft_and_pending_messages_and_targets_only_displayed_turn()
         has_open_turn: true,
         has_active_activation: false,
         has_waking_message: true,
-        has_active_program: false,
     };
     *handle.inspection.lock().unwrap() = Some(StoreSessionInspection {
         header,
@@ -1624,7 +1622,6 @@ async fn restoring_a_saved_anchor_reads_its_neighborhood_and_a_separate_live_tai
                 has_open_turn: false,
                 has_active_activation: false,
                 has_waking_message: false,
-                has_active_program: false,
             },
             descendants: vec![],
         },

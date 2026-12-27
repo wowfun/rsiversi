@@ -977,7 +977,6 @@ mod tests {
                     session_id: header.session_id().clone(),
                     durable_control_seq: 3,
                     has_waking_message: false,
-                    has_active_program: false,
                     has_open_turn: false,
                     has_active_activation: false,
                 },

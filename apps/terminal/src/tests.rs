@@ -482,6 +482,12 @@ impl SessionHandle for UnknownThenAcceptedHandle {
         self.released_references.lock().unwrap().push(snapshot);
         Ok(())
     }
+    async fn resume_queue(
+        &self,
+        _: rsi_agent_session_protocol::QueueResumeRequest,
+    ) -> rsi_session_protocol::Result<rsi_agent_session_protocol::QueueResumeReceipt> {
+        unreachable!("this fixture exercises queue edits")
+    }
     async fn mutate_queue(
         &self,
         request: rsi_agent_session_protocol::QueueMutationRequest,
@@ -1537,12 +1543,20 @@ impl rsi_workspace_protocol::WorkspaceRegistry for UnusedWorkspace {
         unreachable!("display ordering is not used by this fixture")
     }
 
-    async fn rename(
+    async fn check_folders(
+        &self,
+        _: &rsi_workspace_protocol::WorkspaceId,
+        _: Vec<String>,
+    ) -> rsi_workspace_protocol::Result<Vec<rsi_workspace_protocol::WorkspaceStatus>> {
+        unreachable!("folder checks are not used by this fixture")
+    }
+    async fn update(
         &self,
         _id: &rsi_workspace_protocol::WorkspaceId,
-        _name: rsi_workspace_protocol::WorkspaceName,
+        _name: Option<rsi_workspace_protocol::WorkspaceName>,
+        _: Option<Vec<String>>,
     ) -> rsi_workspace_protocol::Result<rsi_workspace_protocol::WorkspaceRecord> {
-        unreachable!("rename is not used by this fixture")
+        unreachable!("updates are not used by this fixture")
     }
     async fn order_seed(
         &self,

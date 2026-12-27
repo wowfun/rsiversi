@@ -209,7 +209,9 @@ async fn pending_menu_uses_shared_labels_and_keeps_nonhuman_inputs_readable() {
     let (mut client, _, runtime, surface) = client().await;
     for kind in [
         AgentMessageSourceKind::Human,
-        AgentMessageSourceKind::Program,
+        AgentMessageSourceKind::Command,
+        AgentMessageSourceKind::Continuation,
+        AgentMessageSourceKind::Application,
         AgentMessageSourceKind::Completion,
         AgentMessageSourceKind::Agent,
     ] {
