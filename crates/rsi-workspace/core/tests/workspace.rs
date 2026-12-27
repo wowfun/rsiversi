@@ -42,7 +42,7 @@ async fn storage_runtime(path: &std::path::Path) -> Runtime {
 }
 
 #[tokio::test]
-async fn application_rename_claims_visible_titles_under_the_registration_commit() {
+async fn workspace_edits_publish_atomic_folder_membership_and_permit_duplicate_titles() {
     use rsi_api_protocol::CallOrigin;
     use rsi_workspace_protocol::{WorkspaceError, WorkspaceIngressContract, WorkspaceName};
     let temp = tempfile::tempdir().unwrap();
@@ -70,44 +70,90 @@ async fn application_rename_claims_visible_titles_under_the_registration_commit(
         rows.push(registry.get_or_create(&path).await.unwrap());
     }
     let name = |value: &str| WorkspaceName::parse(value).unwrap();
+    let first = &rows[0].id;
+    let second = &rows[1].id;
+    let mut changes = ingress.directory_changes().unwrap();
     assert_eq!(
-        ingress
-            .rename_distinct(CallOrigin::Local, &rows[0].id, name("first"))
+        registry
+            .update(first, Some(name("first")), None)
             .await
             .unwrap(),
         rows[0]
     );
-    assert!(matches!(
-        ingress
-            .rename_distinct(CallOrigin::Local, &rows[0].id, name("second"))
-            .await,
-        Err(WorkspaceError::NameConflict)
-    ));
-    let mut changes = ingress.directory_changes().unwrap();
-    assert_eq!(*changes.borrow(), 2);
-    let (a, b) = tokio::join!(
-        ingress.rename_distinct(CallOrigin::Local, &rows[0].id, name("Shared")),
-        ingress.rename_distinct(CallOrigin::Local, &rows[1].id, name("Shared")),
-    );
-    assert!(matches!(
-        (&a, &b),
-        (Ok(_), Err(WorkspaceError::NameConflict)) | (Err(WorkspaceError::NameConflict), Ok(_))
-    ));
-    assert!(changes.has_changed().unwrap());
-    assert_eq!(*changes.borrow_and_update(), 3);
-    let other = if a.is_ok() { &rows[1].id } else { &rows[0].id };
-    registry.rename(other, name("Shared")).await.unwrap();
-    let revision = *changes.borrow_and_update();
-    assert_eq!(
-        ingress
-            .rename_distinct(CallOrigin::Local, other, name("Shared"))
-            .await
-            .unwrap()
-            .display_title(),
-        "Shared"
-    );
-    assert_eq!(*changes.borrow(), revision);
     assert!(!changes.has_changed().unwrap());
+    let (a, b) = tokio::join!(
+        registry.update(first, Some(name("Shared")), None),
+        registry.update(second, Some(name("Shared")), None),
+    );
+    let a = a.unwrap();
+    assert_eq!(a.display_title(), b.unwrap().display_title());
+    assert_eq!(a.environment_revision, 1);
+    assert_eq!(*changes.borrow_and_update(), 4);
+    let main = root.join("new");
+    fs::create_dir(&main).unwrap();
+    let path = main.to_str().unwrap().to_owned();
+    let previous = rows[0].coordinates.path().to_owned();
+    let missing = root.join("missing").to_str().unwrap().to_owned();
+    assert_eq!(
+        registry
+            .check_folders(first, vec![previous.clone(), missing.clone()])
+            .await
+            .unwrap(),
+        [WorkspaceStatus::Ok, WorkspaceStatus::MissingDirectory]
+    );
+    for invalid in [
+        vec![],
+        vec![previous.clone(), missing],
+        vec![previous.clone(), format!("{previous}/.")],
+        vec![rows[1].coordinates.path().to_owned()],
+        vec![previous.clone(); 17],
+    ] {
+        assert!(matches!(
+            registry
+                .update(first, Some(name("discarded")), Some(invalid))
+                .await,
+            Err(WorkspaceError::InvalidInput(_))
+        ));
+    }
+    assert_eq!(registry.get(first).await.unwrap(), a);
+    assert!(!changes.has_changed().unwrap());
+    let folders = vec![path.clone(), previous.clone()];
+    let updated = registry
+        .update(first, Some(name("Moved")), Some(folders.clone()))
+        .await
+        .unwrap();
+    assert_eq!(updated.id, *first);
+    assert_eq!(updated.folders().collect::<Vec<_>>(), folders);
+    assert_eq!(updated.environment_revision, 2);
+    assert_eq!(*changes.borrow_and_update(), 5);
+    assert_eq!(
+        registry.update(first, None, Some(folders)).await.unwrap(),
+        updated
+    );
+    assert!(!changes.has_changed().unwrap());
+    let old_key = rsi_workspace_protocol::WorkspaceKey::from_coordinates(&rows[0].coordinates);
+    assert!(registry.find(&old_key).await.unwrap().is_none());
+    assert_eq!(registry.get_or_create(&main).await.unwrap(), updated);
+    drop(ingress);
+    drop(registry);
+    assert!(runtime.shutdown().await.is_clean());
+    let runtime = storage_runtime(&state.join("store.sqlite3")).await;
+    runtime
+        .root()
+        .apply(
+            linked("workspace", Arc::new(WorkspaceFactory)),
+            json!({"backend":"sqlite"}),
+        )
+        .await
+        .unwrap();
+    let reopened = runtime
+        .root()
+        .lookup_local::<WorkspaceRegistryContract>()
+        .unwrap();
+    assert_eq!(reopened.get(first).await.unwrap(), updated);
+    assert_eq!(reopened.get_or_create(&main).await.unwrap(), updated);
+    assert!(reopened.find(&old_key).await.unwrap().is_none());
+    assert!(runtime.shutdown().await.is_clean());
 }
 
 #[tokio::test]
@@ -971,9 +1017,10 @@ async fn registration_is_atomic_and_invalid_allocation_is_rejected() {
     let changes = ingress.directory_changes().unwrap();
     assert_eq!(*changes.borrow(), 1);
     let kept = registry
-        .rename(
+        .update(
             &original.id,
-            rsi_workspace_protocol::WorkspaceName::parse("Renamed project").unwrap(),
+            Some(rsi_workspace_protocol::WorkspaceName::parse("Renamed project").unwrap()),
+            None,
         )
         .await
         .unwrap();
@@ -981,7 +1028,7 @@ async fn registration_is_atomic_and_invalid_allocation_is_rejected() {
     assert_eq!(kept.created_at_ms, original.created_at_ms);
     assert!(kept.renamed_at_ms >= original.created_at_ms);
     let unchanged = registry
-        .rename(&kept.id, kept.name.clone().unwrap())
+        .update(&kept.id, kept.name.clone(), None)
         .await
         .unwrap();
     assert_eq!(unchanged, kept);
@@ -1002,9 +1049,10 @@ async fn registration_is_atomic_and_invalid_allocation_is_rejected() {
         .store(true, std::sync::atomic::Ordering::SeqCst);
     assert!(
         registry
-            .rename(
+            .update(
                 &kept.id,
-                rsi_workspace_protocol::WorkspaceName::parse("Failed rename").unwrap()
+                Some(rsi_workspace_protocol::WorkspaceName::parse("Failed rename").unwrap()),
+                None
             )
             .await
             .is_err()
@@ -1187,6 +1235,97 @@ async fn assert_exhaustion_and_divergence(
         ))
     ));
     assert_eq!(registry.get(&kept.id).await.unwrap(), *kept);
+}
+
+#[cfg(any(unix, windows))]
+#[tokio::test]
+async fn version_seven_uses_the_real_consolidated_store_and_is_refused_without_rewriting() {
+    use rsi_storage_domain::{DomainFacilityContract, DomainSpec, Schema};
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().join("base");
+    let runtime = Runtime::default();
+    provide_access(&runtime).await;
+    for (name, factory, config) in [
+        (
+            "storage",
+            Arc::new(StorageFactory) as Arc<dyn rsi_meta::PluginFactory>,
+            Value::Null,
+        ),
+        (
+            "json",
+            Arc::new(JsonStorageFactory),
+            json!({"name":"json","path":base,"consolidate_single_units":true}),
+        ),
+        ("domains", Arc::new(DomainFactory), Value::Null),
+    ] {
+        let fiber = runtime
+            .root()
+            .apply(linked(name, factory), config)
+            .await
+            .unwrap();
+        assert_eq!(fiber.snapshot().state, rsi_meta::FiberState::Active);
+    }
+    let domain = runtime
+        .root()
+        .lookup_local::<DomainFacilityContract>()
+        .unwrap()
+        .open(
+            DomainSpec {
+                id: "rsi.workspace".into(),
+                backend: "json".into(),
+                version: 7,
+                ..DomainSpec::default()
+            },
+            Schema::default()
+                .global::<Value>()
+                .unwrap()
+                .table::<Value>("records")
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let previous: Value =
+        serde_json::from_str(include_str!("fixtures/persistence/records-v7.json")).unwrap();
+    let record: Value =
+        serde_json::from_str(previous["payload"]["samples"][0].as_str().unwrap()).unwrap();
+    domain
+        .table::<Value>("records")
+        .unwrap()
+        .put(&"02".repeat(32), record)
+        .await
+        .unwrap();
+    domain
+        .global::<Value>()
+        .unwrap()
+        .set(json!({"high_water":3,"display_order":[3]}))
+        .await
+        .unwrap();
+    domain.close().await;
+    drop(domain);
+    let file = base.join("store.json");
+    let original = fs::read(&file).unwrap();
+    let refused = runtime
+        .root()
+        .apply(
+            linked("workspace", Arc::new(WorkspaceFactory)),
+            json!({"backend":"json"}),
+        )
+        .await
+        .unwrap();
+    let state = refused.snapshot().state;
+    assert!(
+        matches!(&state,rsi_meta::FiberState::Failed(error) if error.to_string().contains("version 7, expected 8")),
+        "{state:?}"
+    );
+    assert!(
+        runtime
+            .root()
+            .lookup_local::<WorkspaceRegistryContract>()
+            .is_none()
+    );
+    assert_eq!(fs::read(&file).unwrap(), original);
+    assert!(runtime.shutdown().await.is_clean());
+    assert_eq!(fs::read(file).unwrap(), original);
 }
 
 #[cfg(any(unix, windows))]
@@ -1436,6 +1575,18 @@ async fn scoped_registry_filters_before_paging_and_seed_budget_and_rechecks_revo
             .await
             .map(|_| ()),
         scoped.status(&remote.id).await.map(|_| ()),
+        scoped
+            .check_folders(&remote.id, vec![remote.coordinates.path().into()])
+            .await
+            .map(|_| ()),
+        scoped
+            .update(
+                &remote.id,
+                None,
+                Some(vec![remote.coordinates.path().into()]),
+            )
+            .await
+            .map(|_| ()),
         scoped.delete_registration(&remote.id).await.map(|_| ()),
         scoped
             .register_at(&remote_location, &local_path)
@@ -1454,6 +1605,12 @@ async fn scoped_registry_filters_before_paging_and_seed_budget_and_rechecks_revo
         "offline remote path must not use existing Local directory"
     );
     assert!(matches!(
+        scoped
+            .check_folders(&remote.id, vec![remote.coordinates.path().into()])
+            .await,
+        Err(WorkspaceError::Api(ApiError::Unavailable))
+    ));
+    assert!(matches!(
         scoped.order_seed().await.unwrap(),
         WorkspaceOrderSeed::TooLarge { .. }
     ));
@@ -1470,8 +1627,8 @@ async fn scoped_registry_filters_before_paging_and_seed_budget_and_rechecks_revo
         std::slice::from_ref(&local)
     );
     let hidden_title = rsi_workspace_protocol::WorkspaceName::parse("313").unwrap();
-    let renamed = ingress
-        .rename_distinct(device.clone(), &local.id, hidden_title)
+    let renamed = scoped
+        .update(&local.id, Some(hidden_title), None)
         .await
         .unwrap();
     assert_eq!(renamed.display_title(), "313");

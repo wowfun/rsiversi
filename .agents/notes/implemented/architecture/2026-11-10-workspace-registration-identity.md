@@ -19,6 +19,14 @@ derived in memory. Current contracts belong to the
 History and review retain their coordinate scope using WorkspaceKey. Clients must
 resolve a current registration when they need a registration ID.
 
+Folders and the displayed title can change independently. Two directories
+can share the same final component. Requiring unique titles would introduce
+a second identity rule and a registry scan on rename. Updating the main
+coordinate in the same commit as the ordered extra folders keeps coordinate
+lookup unambiguous without duplicating the registration or its account.
+Only folder edits advance the environment revision so a rename leaves the
+next Turn's root selection unchanged.
+
 ## Alternatives considered
 
 A deletion hook clearing Navigation state would not repair DSH client tombstones.

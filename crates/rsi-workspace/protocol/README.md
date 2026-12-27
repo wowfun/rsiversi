@@ -5,18 +5,23 @@ of their latest display-name change in Unix milliseconds. The latter is absent
 until the first rename. Reads and unchanged names preserve both times. An
 absent name uses the path and an absent creation time remains unknown.
 Names are trimmed, nonempty UTF-8 strings of at most 256 bytes without control
-characters. Rename commits the display name and its timestamp together, retaining identity,
-coordinates, creation time and insertion order. New native registrations record
-their creation time. Rename and deletion require the same location admission as
-registration and retain admitted commits through durable publication.
-Authenticated registration can return the record and whether this call
-created it. The registry decides that result under its existing commit lock.
-The application rename command compares the proposed title with the displayed
-titles of registrations visible to its caller. It commits only if the new
-title is available. Repeating the current title, including a directory's
-default title, preserves the record and revision. The default is the final
-directory component or the root path itself. The registry's direct name
-setter permits duplicate display names.
+characters. Display titles may repeat. The default is the final directory
+component or the root path itself. New native registrations record creation time.
+
+An update can name a new display title, a complete ordered folder list, or
+both. Omitted fields retain their current values. Repeating the visible name
+or canonical folder list does no write. A changed title sets its timestamp.
+A folder change increments `environment_revision` exactly once. A single
+commit publishes both changes under the existing registration identity,
+execution location, creation time and order. Authorization and folder
+resolution use that location. Failure leaves both fields unchanged.
+
+The first of one to sixteen distinct canonical directories is the main
+directory. Another registration cannot already own that main coordinate.
+The remaining directories are ordered `extra_paths`. The folder check
+returns one status per supplied path in order, without changing the registry.
+An unavailable execution provider remains an error. Folder checks create
+no subscriptions or durable state.
 
 Registrations carry mandatory validated execution coordinates. `WorkspaceId`
 identifies one registration lifetime; it is opaque and independent of the path.

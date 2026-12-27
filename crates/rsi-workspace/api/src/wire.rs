@@ -22,8 +22,10 @@ pub enum Operation {
     InsertBefore,
     /// Register operation.
     Register,
-    /// Replace the display name.
-    Rename,
+    /// Edit the name, folders or both.
+    Update,
+    /// Read folder availability without a mutation.
+    CheckFolders,
     /// Status operation.
     Status,
     /// Delete operation.
@@ -31,7 +33,7 @@ pub enum Operation {
 }
 impl Operation {
     /// All operation identities owned by this protocol.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Get,
         Self::Find,
         Self::List,
@@ -39,7 +41,8 @@ impl Operation {
         Self::DisplayOrder,
         Self::InsertBefore,
         Self::Register,
-        Self::Rename,
+        Self::Update,
+        Self::CheckFolders,
         Self::Status,
         Self::Delete,
     ];
@@ -56,18 +59,21 @@ impl Operation {
             Self::DisplayOrder => ("display_order", OperationEffect::Read),
             Self::InsertBefore => ("insert_before", OperationEffect::Mutation),
             Self::Register => ("register", OperationEffect::Mutation),
-            Self::Rename => ("rename", OperationEffect::Mutation),
+            Self::Update => ("update", OperationEffect::Mutation),
+            Self::CheckFolders => ("check-folders", OperationEffect::Read),
             Self::Status => ("status", OperationEffect::Read),
             Self::Delete => ("delete", OperationEffect::Mutation),
         };
         OperationSpec {
             protocol: rsi_api_protocol::wire_contract!(),
-            id: OperationId::new("workspace", name, 6).expect("constant operation"),
+            id: OperationId::new("workspace", name, 7).expect("constant operation"),
             class: OperationClass::Data,
             effect,
             access: rsi_api_protocol::OperationAccess::Authenticated,
             encoding: RequestEncoding::Json,
-            maximum_request_bytes: if matches!(self, Self::Register | Self::Rename) {
+            maximum_request_bytes: if matches!(self, Self::Update | Self::CheckFolders) {
+                2 * 1024 * 1024
+            } else if matches!(self, Self::Register) {
                 128 * 1024
             } else if matches!(self, Self::InsertBefore) {
                 256
@@ -76,7 +82,15 @@ impl Operation {
             },
             maximum_response_bytes: if matches!(self, Self::List) {
                 32 * 1024 * 1024
-            } else if matches!(self, Self::DisplayOrder | Self::InsertBefore) {
+            } else if matches!(
+                self,
+                Self::DisplayOrder
+                    | Self::InsertBefore
+                    | Self::Register
+                    | Self::Get
+                    | Self::Find
+                    | Self::Update
+            ) {
                 2 * 1024 * 1024
             } else if matches!(self, Self::OrderSeed) {
                 128 * 1024 + 64
@@ -110,9 +124,17 @@ pub(crate) struct RegisterRequest {
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct RenameRequest {
+pub(crate) struct UpdateRequest {
     pub id: WorkspaceId,
-    pub name: rsi_workspace_protocol::WorkspaceName,
+    pub name: Option<rsi_workspace_protocol::WorkspaceName>,
+    pub folders: Option<Vec<String>>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CheckFoldersRequest {
+    pub id: WorkspaceId,
+    pub folders: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -129,7 +151,6 @@ pub(crate) enum Failure {
     ShuttingDown,
     InvalidInput,
     Unknown { id: WorkspaceId },
-    NameConflict,
     Corrupt,
 }
 pub(crate) fn result<T>(
@@ -142,7 +163,6 @@ pub(crate) fn result<T>(
             WorkspaceError::ShuttingDown => Failure::ShuttingDown,
             WorkspaceError::InvalidInput(_) => Failure::InvalidInput,
             WorkspaceError::Unknown(id) => Failure::Unknown { id },
-            WorkspaceError::NameConflict => Failure::NameConflict,
             WorkspaceError::Corrupt(_) => Failure::Corrupt,
             WorkspaceError::Storage(_) => {
                 return Err(ApiError::Backend(
@@ -160,7 +180,6 @@ impl From<Failure> for WorkspaceError {
             Failure::ShuttingDown => Self::ShuttingDown,
             Failure::InvalidInput => Self::InvalidInput("remote workspace rejected input".into()),
             Failure::Unknown { id } => Self::Unknown(id),
-            Failure::NameConflict => Self::NameConflict,
             Failure::Corrupt => Self::Corrupt("remote workspace state is invalid".into()),
         }
     }

@@ -34,7 +34,7 @@ serializes first use with ordinary registrations. The product policy checks
 Session history before creating a directory. The registry requests a fresh
 check after canonicalization. Readers can still use the committed snapshot.
 
-Domain version 7 stores typed Workspace records in the `records` table and the
+Domain version 8 stores typed Workspace records in the `records` table and the
 independent allocation high-water mark in the global value. Durable decoding
 validates each record once; activation checks cross-record identity and order.
 A new registration receives an opaque random identity
@@ -44,6 +44,12 @@ rejected rather than silently collapsed. Older domain records are rejected.
 Registration checks the coordinate index before and after acquiring the commit
 slot. Both identity and coordinate indexes are reconstructed from the same durable
 records; neither creates a second stored mapping.
+
+The domain envelope admits only version 8. In a v8 record
+`environment_revision` starts at 1 and is mandatory. An empty `extra_paths`
+list occupies no field on disk and decodes to an empty vector. A change of
+main directory moves the coordinate index entry when the record is published.
+No auxiliary index or folder check result is persisted.
 
 Cache availability follows [Storage generation health and recovery](../../rsi-storage/core/README.md).
 

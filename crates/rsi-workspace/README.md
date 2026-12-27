@@ -12,7 +12,11 @@ a new identity. The registry separately indexes the complete coordinate key for
 read-only `find` and idempotent registration. Neither index probes the filesystem.
 The coordinate index is reconstructed from records and is not persisted twice.
 
-Workspace state is not Agent context, a sandbox grant, or directory ownership.
+Each registration names one main directory and up to 15 other directories at
+the same execution location. Its opaque identity and insertion order survive
+changes to the main directory. Only the main directory participates in
+coordinate lookup. Directory membership supplies no filesystem authority.
+The [protocol](protocol/README.md) owns edit semantics.
 Deleting a registration removes only domain records; user directories, files,
 Sessions, and Agent facts are never removed. Missing directories are reported
 by status and do not mutate the registry.
@@ -23,7 +27,7 @@ and directory status. An exact `get` reads one registration without filesystem
 access. Listing takes a bounded page size and a stable insertion-order cursor;
 deleting the cursor's registration does not invalidate continuation. Returned
 paths identify the server's directory and confer no client filesystem authority.
-Domain version 7 retains execution coordinates and registration metadata in a typed `records`
+Domain version 8 retains execution coordinates and registration metadata in a typed `records`
 table and an allocation global independently of live registrations, including when the registry
 is empty. Older domains are rejected without mutation. Registrations and cursors
 must be recreated in a separate new state directory; the old backend remains
@@ -46,7 +50,7 @@ live SSH connection. Revocation denies new operations; an admitted bounded commi
 retains its permit until settlement, including after its waiter disappears.
 
 The native ingress publishes a process-local revision after registering,
-renaming, reordering or removing a workspace. Observers subscribe before
+editing folders or names, reordering or removing a workspace. Observers subscribe before
 reading their caller-scoped view. Multiple committed changes can coalesce.
 Failed and idempotent operations leave the observed revision unchanged.
 
@@ -60,7 +64,7 @@ Trusted application ingress can resolve a local directory under the same
 caller admission and filesystem checks without writing a registration.
 
 Workspace's API plugins own their versioned request DTOs, operation bounds and
-client proxy. The version-6 endpoint consumes trusted ingress and the API registrar; the client
+client proxy. The version-7 endpoint consumes trusted ingress and the API registrar; the client
 publishes the same Workspace contract over a negotiated connection. Generic
 transports do not classify Workspace operations. Transport failures preserve the
 API error taxonomy, including authentication and uncertain mutation outcomes.

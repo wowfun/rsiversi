@@ -11,8 +11,8 @@ independently of Session creation and provider configuration. An existing worksp
 Session prevents first-use creation. A recorded initialization survives removal
 of its registration; it never recreates a deliberately removed workspace.
 
-The version-3 response contains the current registration when available, with
-its opaque registration ID. The ordinary
+The version-4 response contains the current registration when available, including
+its opaque registration ID and ordered folders. Its 2 MiB ceiling includes path escaping. The ordinary
 client validates its coordinates and identity before exposing it to GUI code.
 The [native registry](../../rsi-workspace/core/README.md) commits the
 first-use marker with registration. Its existing mutation slot orders this

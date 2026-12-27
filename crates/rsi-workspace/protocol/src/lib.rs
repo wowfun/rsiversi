@@ -207,6 +207,9 @@ pub struct WorkspacePage {
 /// Latest Unix millisecond instant representable by a Workspace client.
 pub const MAXIMUM_WORKSPACE_TIMESTAMP_MS: u64 = 8_640_000_000_000_000;
 
+/// Maximum number of folders in one environment, including the main directory.
+pub const MAXIMUM_WORKSPACE_FOLDERS: usize = 16;
+
 /// Durable workspace registration.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -216,6 +219,11 @@ pub struct WorkspaceRecord {
     pub id: WorkspaceId,
     /// Machine and canonical physical absolute directory.
     pub coordinates: ExecutionCoordinates,
+    /// Other canonical directories on the same execution host, in display order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_paths: Vec<String>,
+    /// Starts at one and advances once for each committed folder edit.
+    pub environment_revision: u64,
     /// Custom display name; absence uses the directory name.
     #[serde(default)]
     pub name: Option<WorkspaceName>,
@@ -247,14 +255,38 @@ impl WorkspaceRecord {
         Self {
             id,
             coordinates,
+            extra_paths: Vec::new(),
+            environment_revision: 1,
             name: None,
             created_at_ms: None,
             renamed_at_ms: None,
         }
     }
 
+    /// Ordered canonical directories, main first.
+    pub fn folders(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.coordinates.path()).chain(self.extra_paths.iter().map(String::as_str))
+    }
+
     /// Validates a remote record without interpreting the host's path on this device.
     pub fn validate(&self) -> Result<()> {
+        if self.environment_revision == 0 || self.extra_paths.len() >= MAXIMUM_WORKSPACE_FOLDERS {
+            return Err(WorkspaceError::Corrupt(
+                "invalid workspace environment".into(),
+            ));
+        }
+        for (index, path) in self.extra_paths.iter().enumerate() {
+            if !rsi_workspace_path::is_normalized_absolute(path)
+                || matches!(self.coordinates.location(), ExecutionLocation::Ssh { .. })
+                    && !path.starts_with('/')
+                || path == self.coordinates.path()
+                || self.extra_paths[..index].contains(path)
+            {
+                return Err(WorkspaceError::Corrupt(
+                    "invalid or duplicate workspace folder".into(),
+                ));
+            }
+        }
         if self
             .created_at_ms
             .max(self.renamed_at_ms)
@@ -326,9 +358,6 @@ pub enum WorkspaceError {
     /// Unknown registry identity.
     #[error("workspace `{0}` is not registered")]
     Unknown(WorkspaceId),
-    /// Another visible registration already displays the requested title.
-    #[error("workspace display name is already in use")]
-    NameConflict,
     /// Durable state is malformed or inconsistent.
     #[error("workspace registry is corrupt: {0}")]
     Corrupt(String),
@@ -373,8 +402,19 @@ pub trait WorkspaceRegistry: fmt::Debug + Send + Sync + 'static {
     ) -> Result<WorkspaceRecord>;
     /// Returns current filesystem status without mutating state.
     async fn status(&self, id: &WorkspaceId) -> Result<WorkspaceStatus>;
-    /// Replaces only the custom display name, preserving identity and user files.
-    async fn rename(&self, id: &WorkspaceId, name: WorkspaceName) -> Result<WorkspaceRecord>;
+    /// Atomically changes the supplied fields. An ordered folder list replaces the entire environment.
+    async fn update(
+        &self,
+        id: &WorkspaceId,
+        name: Option<WorkspaceName>,
+        folders: Option<Vec<String>>,
+    ) -> Result<WorkspaceRecord>;
+    /// Checks directory availability in order on the registration's execution host.
+    async fn check_folders(
+        &self,
+        id: &WorkspaceId,
+        folders: Vec<String>,
+    ) -> Result<Vec<WorkspaceStatus>>;
     /// Deletes only the registration and returns whether it existed.
     async fn delete_registration(&self, id: &WorkspaceId) -> Result<bool>;
 }
@@ -442,13 +482,6 @@ pub trait WorkspaceIngress: fmt::Debug + Send + Sync + 'static {
         origin: rsi_api_protocol::CallOrigin,
         path: &Path,
     ) -> Result<(WorkspaceRecord, bool)>;
-    /// Renames a registration only when the proposed display title is available to this caller.
-    async fn rename_distinct(
-        &self,
-        origin: rsi_api_protocol::CallOrigin,
-        id: &WorkspaceId,
-        name: WorkspaceName,
-    ) -> Result<WorkspaceRecord>;
 }
 /// Server-only Workspace caller binding.
 #[derive(Debug)]

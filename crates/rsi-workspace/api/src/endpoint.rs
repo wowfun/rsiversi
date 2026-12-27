@@ -1,6 +1,6 @@
 use crate::wire::{
-    FindRequest, IdRequest, InsertBeforeRequest, ListRequest, Operation, RegisterRequest,
-    RenameRequest, result,
+    CheckFoldersRequest, FindRequest, IdRequest, InsertBeforeRequest, ListRequest, Operation,
+    RegisterRequest, UpdateRequest, result,
 };
 use async_trait::async_trait;
 use rsi_api_protocol::{ApiRegistrar, ApiRegistrarContract, ApiRegistration, Result, json_handler};
@@ -96,10 +96,18 @@ impl WorkspaceApi {
         )?);
         let service = workspace.clone();
         registrations.push(registrar.register(
-            Operation::Rename.spec(),
-            json_handler(move |context, input: RenameRequest| {
+            Operation::Update.spec(),
+            json_handler(move |context, input: UpdateRequest| {
                 let service = service.scoped(context.origin);
-                async move { result(service.rename(&input.id, input.name).await) }
+                async move { result(service.update(&input.id, input.name, input.folders).await) }
+            }),
+        )?);
+        let service = workspace.clone();
+        registrations.push(registrar.register(
+            Operation::CheckFolders.spec(),
+            json_handler(move |context, input: CheckFoldersRequest| {
+                let service = service.scoped(context.origin);
+                async move { result(service.check_folders(&input.id, input.folders).await) }
             }),
         )?);
         registrations.push(registrar.register(

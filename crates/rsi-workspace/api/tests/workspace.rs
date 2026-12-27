@@ -245,15 +245,28 @@ async fn exercise_workspace(
 ) {
     let one = workspace.get_or_create(first).await.unwrap();
     let one = workspace
-        .rename(
+        .update(
             &one.id,
-            rsi_workspace_protocol::WorkspaceName::parse("HTTP project").unwrap(),
+            Some(rsi_workspace_protocol::WorkspaceName::parse("HTTP project").unwrap()),
+            Some(vec![
+                first.to_str().unwrap().to_owned(),
+                second.to_str().unwrap().to_owned(),
+            ]),
         )
         .await
         .unwrap();
     assert_eq!(
         workspace.get_or_create(&first.join(".")).await.unwrap(),
         one
+    );
+    assert_eq!(one.extra_paths.len(), 1);
+    assert_eq!(one.environment_revision, 2);
+    assert_eq!(
+        workspace
+            .check_folders(&one.id, one.folders().map(String::from).collect())
+            .await
+            .unwrap(),
+        [WorkspaceStatus::Ok, WorkspaceStatus::Ok]
     );
     let two = workspace.get_or_create(second).await.unwrap();
     assert_display_moves(workspace, &one.id, &two.id).await;

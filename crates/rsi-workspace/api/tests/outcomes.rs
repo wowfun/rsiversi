@@ -51,7 +51,19 @@ impl WorkspaceRegistry for Provider {
         }
     }
 
-    async fn rename(&self, id: &WorkspaceId, name: WorkspaceName) -> Result<WorkspaceRecord> {
+    async fn check_folders(
+        &self,
+        _: &rsi_workspace_protocol::WorkspaceId,
+        _: Vec<String>,
+    ) -> rsi_workspace_protocol::Result<Vec<rsi_workspace_protocol::WorkspaceStatus>> {
+        unreachable!("folder checks are not used by this fixture")
+    }
+    async fn update(
+        &self,
+        id: &WorkspaceId,
+        name: Option<rsi_workspace_protocol::WorkspaceName>,
+        _: Option<Vec<String>>,
+    ) -> Result<WorkspaceRecord> {
         self.writes.fetch_add(1, Ordering::SeqCst);
         if self.bad_record {
             let coordinates = ExecutionCoordinates::new(
@@ -64,9 +76,11 @@ impl WorkspaceRegistry for Provider {
             )
             .unwrap();
             Ok(WorkspaceRecord {
+                extra_paths: Vec::new(),
+                environment_revision: 1,
                 id: id.clone(),
                 coordinates,
-                name: Some(name),
+                name,
                 created_at_ms: Some(u64::MAX),
                 renamed_at_ms: None,
             })
@@ -101,6 +115,8 @@ impl WorkspaceRegistry for Provider {
         self.writes.fetch_add(1, Ordering::SeqCst);
         if self.bad_record {
             Ok(WorkspaceRecord {
+                extra_paths: Vec::new(),
+                environment_revision: 1,
                 name: None,
                 created_at_ms: Some(u64::MAX),
                 renamed_at_ms: None,
@@ -203,7 +219,7 @@ async fn commit_result_loss_and_invalid_registration_reply_stay_unknown_without_
         assert_eq!(provider.writes.load(Ordering::SeqCst), 2);
         assert!(matches!(
             client
-                .rename(&id, WorkspaceName::parse("Renamed").unwrap())
+                .update(&id, Some(WorkspaceName::parse("Renamed").unwrap()), None)
                 .await,
             Err(WorkspaceError::Api(ApiError::OutcomeUnknown))
         ));
@@ -226,14 +242,6 @@ impl WorkspaceIngress for Provider {
         _: &dyn rsi_workspace_protocol::DefaultWorkspacePolicy,
     ) -> rsi_workspace_protocol::Result<Option<WorkspaceRecord>> {
         unreachable!("first use belongs to the default workspace operation")
-    }
-    async fn rename_distinct(
-        &self,
-        _: CallOrigin,
-        _: &WorkspaceId,
-        _: rsi_workspace_protocol::WorkspaceName,
-    ) -> Result<WorkspaceRecord> {
-        unreachable!("the registry wire API sets names directly")
     }
     async fn local_coordinates(
         &self,

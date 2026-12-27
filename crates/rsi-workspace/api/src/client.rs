@@ -1,6 +1,6 @@
 use crate::wire::{
-    Failure, FindRequest, IdRequest, InsertBeforeRequest, ListRequest, Operation, RegisterRequest,
-    RenameRequest,
+    CheckFoldersRequest, Failure, FindRequest, IdRequest, InsertBeforeRequest, ListRequest,
+    Operation, RegisterRequest, UpdateRequest,
 };
 use async_trait::async_trait;
 use rsi_api_protocol::{ApiClient, ApiClientContract, ApiError, call_json};
@@ -146,21 +146,50 @@ impl WorkspaceRegistry for WorkspaceClient {
         self.call(Operation::Status, &IdRequest { id: id.clone() })
             .await
     }
-    async fn rename(
+    async fn update(
         &self,
         id: &WorkspaceId,
-        name: rsi_workspace_protocol::WorkspaceName,
+        name: Option<rsi_workspace_protocol::WorkspaceName>,
+        folders: Option<Vec<String>>,
     ) -> Result<WorkspaceRecord> {
-        let request = RenameRequest {
+        let request = UpdateRequest {
             id: id.clone(),
             name,
+            folders,
         };
-        let record: WorkspaceRecord = self.call(Operation::Rename, &request).await?;
+        let record: WorkspaceRecord = self.call(Operation::Update, &request).await?;
         record.validate().map_err(crate::wire::invalid_record)?;
-        if record.id != *id || record.name.as_ref() != Some(&request.name) {
+        if record.id != *id
+            || request
+                .name
+                .is_some_and(|name| record.display_title() != name.as_str())
+            || request
+                .folders
+                .is_some_and(|folders| record.extra_paths.len() + 1 != folders.len())
+        {
             return Err(WorkspaceError::Api(ApiError::OutcomeUnknown));
         }
         Ok(record)
+    }
+    async fn check_folders(
+        &self,
+        id: &WorkspaceId,
+        folders: Vec<String>,
+    ) -> Result<Vec<WorkspaceStatus>> {
+        let count = folders.len();
+        let statuses: Vec<WorkspaceStatus> = self
+            .call(
+                Operation::CheckFolders,
+                &CheckFoldersRequest {
+                    id: id.clone(),
+                    folders,
+                },
+            )
+            .await?;
+        if statuses.len() != count {
+            return Err(WorkspaceError::Corrupt("wrong status count".into()));
+        }
+        Ok(statuses)
     }
     async fn delete_registration(&self, id: &WorkspaceId) -> Result<bool> {
         self.call(Operation::Delete, &IdRequest { id: id.clone() })

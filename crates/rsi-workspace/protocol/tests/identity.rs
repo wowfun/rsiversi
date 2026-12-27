@@ -93,13 +93,35 @@ fn custom_names_are_bounded_and_absent_metadata_stays_unknown() {
         },
     )
     .unwrap();
-    let record: WorkspaceRecord =
-        serde_json::from_value(serde_json::json!({"id":"a".repeat(64),"coordinates":coordinates}))
-            .unwrap();
+    let record: WorkspaceRecord = serde_json::from_value(
+        serde_json::json!({"id":"a".repeat(64),"coordinates":coordinates,"environment_revision":1}),
+    )
+    .unwrap();
     record.validate().unwrap();
     assert!(record.name.is_none());
     assert!(record.created_at_ms.is_none());
     assert!(record.renamed_at_ms.is_none());
+    assert!(record.extra_paths.is_empty());
+    let mut value = serde_json::to_value(&record).unwrap();
+    assert!(value.get("extra_paths").is_none());
+    value
+        .as_object_mut()
+        .unwrap()
+        .remove("environment_revision");
+    assert!(serde_json::from_value::<WorkspaceRecord>(value).is_err());
+    let mut record = record;
+    for paths in [
+        vec![record.coordinates.path().to_owned()],
+        vec![".".into()],
+        vec!["/a".into(), "/a".into()],
+        (0..16).map(|n| format!("/{n}")).collect(),
+    ] {
+        record.extra_paths = paths;
+        assert!(record.validate().is_err());
+    }
+    record.extra_paths.clear();
+    record.environment_revision = 0;
+    assert!(record.validate().is_err());
 }
 
 #[test]
@@ -109,6 +131,8 @@ fn external_records_bound_paths_and_keep_host_paths_opaque() {
     };
     let path = std::path::PathBuf::from(r"C:\server\project");
     let mut record = WorkspaceRecord {
+        extra_paths: Vec::new(),
+        environment_revision: 1,
         name: None,
         created_at_ms: None,
         renamed_at_ms: None,

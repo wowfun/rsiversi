@@ -15,9 +15,9 @@ use rsi_storage_domain::{Domain, DomainFacilityContract, DomainSpec, Schema};
 use rsi_workspace_protocol::{DefaultWorkspacePolicy, WorkspaceIngress, WorkspaceIngressContract};
 use rsi_workspace_protocol::{
     ExecutionCoordinates, ExecutionLocation, MAXIMUM_REGISTERED_WORKSPACES,
-    MAXIMUM_WORKSPACES_PER_PAGE, Result, WorkspaceCursor, WorkspaceDisplayOrder, WorkspaceError,
-    WorkspaceId, WorkspaceKey, WorkspacePage, WorkspaceRecord, WorkspaceRegistry,
-    WorkspaceRegistryContract, WorkspaceStatus,
+    MAXIMUM_WORKSPACE_FOLDERS, MAXIMUM_WORKSPACES_PER_PAGE, Result, WorkspaceCursor,
+    WorkspaceDisplayOrder, WorkspaceError, WorkspaceId, WorkspaceKey, WorkspacePage,
+    WorkspaceRecord, WorkspaceRegistry, WorkspaceRegistryContract, WorkspaceStatus,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -30,7 +30,7 @@ use tokio::sync::{Mutex, RwLock};
 
 const DOMAIN_ID: &str = "rsi.workspace";
 /// Current durable Workspace registry format.
-pub const WORKSPACE_STORAGE_VERSION: u32 = 7;
+pub const WORKSPACE_STORAGE_VERSION: u32 = 8;
 const RECORDS: &str = "records";
 const MAXIMUM_WORKSPACES: usize = MAXIMUM_REGISTERED_WORKSPACES;
 const MAXIMUM_WORKSPACE_DOMAIN_BYTES: usize = 128 * 1024 * 1024;
@@ -232,6 +232,7 @@ impl WorkspaceRegistry for Service {
         let start = after.map_or(0, |cursor| cursor.after_order);
         let mut permissions = Permissions::new(self);
         let mut records = Vec::with_capacity(limit);
+        let mut remaining = MAXIMUM_WORKSPACES_PER_PAGE;
         let mut last = start;
         let mut next = None;
         for (order, id) in state
@@ -246,10 +247,11 @@ impl WorkspaceRegistry for Service {
             if !permissions.permits(record.coordinates.location())? {
                 continue;
             }
-            if records.len() == limit {
+            if records.len() == limit || remaining <= record.extra_paths.len() {
                 next = Some(WorkspaceCursor { after_order: last });
                 break;
             }
+            remaining -= record.extra_paths.len() + 1;
             records.push(record.clone());
             last = *order;
         }
@@ -266,12 +268,48 @@ impl WorkspaceRegistry for Service {
             .map(|(record, _)| record)
     }
 
-    async fn rename(
+    async fn update(
         &self,
         id: &WorkspaceId,
-        name: rsi_workspace_protocol::WorkspaceName,
+        name: Option<rsi_workspace_protocol::WorkspaceName>,
+        folders: Option<Vec<String>>,
     ) -> Result<WorkspaceRecord> {
-        self.set_name(id, name, false).await
+        // Slow target I/O must not hold the registry's global mutation slot.
+        let environment = if let Some(folders) = folders {
+            let mut resolved = self.resolve_folders(id, &folders).await?.into_iter();
+            let main = resolved.next().flatten().ok_or_else(invalid_folder)?;
+            let mut extras = Vec::with_capacity(resolved.len());
+            for folder in resolved {
+                let folder = folder.ok_or_else(invalid_folder)?;
+                if folder == main || extras.iter().any(|other| other == folder.path()) {
+                    return Err(WorkspaceError::InvalidInput("duplicate folder".into()));
+                }
+                extras.push(folder.path().to_owned());
+            }
+            Some((main, extras))
+        } else {
+            None
+        };
+        self.commit_update(id, name, environment).await
+    }
+
+    async fn check_folders(
+        &self,
+        id: &WorkspaceId,
+        folders: Vec<String>,
+    ) -> Result<Vec<WorkspaceStatus>> {
+        Ok(self
+            .resolve_folders(id, &folders)
+            .await?
+            .into_iter()
+            .map(|folder| {
+                if folder.is_some() {
+                    WorkspaceStatus::Ok
+                } else {
+                    WorkspaceStatus::MissingDirectory
+                }
+            })
+            .collect())
     }
 
     async fn status(&self, id: &WorkspaceId) -> Result<WorkspaceStatus> {
@@ -572,6 +610,10 @@ fn load_registry(domain: &Domain) -> Result<RegistryData> {
     Ok(state)
 }
 
+fn invalid_folder() -> WorkspaceError {
+    WorkspaceError::InvalidInput("workspace folder is unavailable".into())
+}
+
 fn storage_error(error: StorageError) -> WorkspaceError {
     WorkspaceError::Api(rsi_storage_domain::storage_error(error))
 }
@@ -581,39 +623,95 @@ fn storage_meta(error: &StorageError) -> MetaError {
 }
 
 impl Service {
-    async fn set_name(
+    async fn resolve_folders(
         &self,
         id: &WorkspaceId,
-        name: rsi_workspace_protocol::WorkspaceName,
-        distinct: bool,
+        folders: &[String],
+    ) -> Result<Vec<Option<ExecutionCoordinates>>> {
+        if !(1..=MAXIMUM_WORKSPACE_FOLDERS).contains(&folders.len()) {
+            return Err(WorkspaceError::InvalidInput(
+                "expected 1 to 16 folders".into(),
+            ));
+        }
+        let location = {
+            let state = self.state.read().await;
+            let (_, record) = state
+                .records
+                .get(id)
+                .ok_or_else(|| WorkspaceError::Unknown(id.clone()))?;
+            record.coordinates.location().clone()
+        };
+        let _permit = self.admit(&location)?;
+        let remote = match &location {
+            ExecutionLocation::Local => None,
+            ExecutionLocation::Ssh { .. } => Some(
+                self.resolver
+                    .lease(self.origin.clone(), &location)
+                    .map_err(WorkspaceError::Api)?,
+            ),
+        };
+        let mut resolved = Vec::with_capacity(folders.len());
+        for path in folders {
+            let directory = if let Some(remote) = &remote {
+                rsi_workspace_protocol::validate_registration_path(&location, Path::new(path))?;
+                remote.canonicalize(path).await.map_err(execution_error)
+            } else {
+                self.registration_coordinates(&location, Path::new(path))
+                    .await
+            };
+            resolved.push(match directory {
+                Ok(coordinates) => Some(coordinates),
+                Err(WorkspaceError::InvalidInput(_)) => None,
+                Err(error) => return Err(error),
+            });
+        }
+        Ok(resolved)
+    }
+
+    async fn commit_update(
+        &self,
+        id: &WorkspaceId,
+        name: Option<rsi_workspace_protocol::WorkspaceName>,
+        environment: Option<(ExecutionCoordinates, Vec<String>)>,
     ) -> Result<WorkspaceRecord> {
         let commit = Arc::clone(&self.commit).lock_owned().await;
         let state = self.state.read().await;
-        self.ensure_available()?;
         let (order, current) = state
             .records
             .get(id)
             .ok_or_else(|| WorkspaceError::Unknown(id.clone()))?;
         let permit = self.admit(current.coordinates.location())?;
         let order = *order;
-        if current.name.as_ref() == Some(&name)
-            || distinct && current.display_title() == name.as_str()
-        {
-            return Ok(current.clone());
-        }
-        if distinct {
-            let mut permissions = Permissions::new(self);
-            for (_, candidate) in state.records.values() {
-                if candidate.display_title() == name.as_str()
-                    && permissions.permits(candidate.coordinates.location())?
-                {
-                    return Err(WorkspaceError::NameConflict);
-                }
-            }
-        }
         let mut record = current.clone();
-        record.name = Some(name);
-        record.renamed_at_ms = Some(unix_millis()?);
+        let mut moved = None;
+        if let Some(name) = name.filter(|name| current.display_title() != name.as_str()) {
+            record.name = Some(name);
+            record.renamed_at_ms = Some(unix_millis()?);
+        }
+        if let Some((main, extras)) = environment
+            && (main != current.coordinates || extras != current.extra_paths)
+        {
+            if main != current.coordinates {
+                let key = WorkspaceKey::from_coordinates(&main);
+                if state.coordinates.contains_key(&key) {
+                    return Err(WorkspaceError::InvalidInput(
+                        "main directory already registered".into(),
+                    ));
+                }
+                moved = Some((WorkspaceKey::from_coordinates(&current.coordinates), key));
+                record.coordinates = main;
+            }
+            record.extra_paths = extras;
+            record.environment_revision =
+                current.environment_revision.checked_add(1).ok_or_else(|| {
+                    WorkspaceError::InvalidInput("environment revision exhausted".into())
+                })?;
+        }
+        if record.environment_revision == current.environment_revision
+            && record.name == current.name
+        {
+            return Ok(record);
+        }
         drop(state);
         let value = DurableWorkspaceRecord {
             order,
@@ -631,9 +729,12 @@ impl Service {
                     .put(record.id.as_str(), value)
                     .await
                     .map_err(storage_error)?;
+                let mut state = state.write().await;
+                if let Some((previous, next)) = moved {
+                    state.coordinates.remove(&previous);
+                    state.coordinates.insert(next, record.id.clone());
+                }
                 state
-                    .write()
-                    .await
                     .records
                     .insert(record.id.clone(), (order, record.clone()));
                 revision.send_modify(|value| *value = value.wrapping_add(1));
@@ -739,7 +840,6 @@ impl Service {
         let id = WorkspaceId::from_bytes(bytes);
         let mut record = WorkspaceRecord::new(id.clone(), coordinates);
         record.created_at_ms = Some(unix_millis()?);
-        record.validate()?;
         let order = state
             .allocation
             .high_water
@@ -829,20 +929,6 @@ impl WorkspaceIngress for Service {
             ..self.clone()
         }
         .initialize(policy)
-        .await
-    }
-
-    async fn rename_distinct(
-        &self,
-        origin: CallOrigin,
-        id: &WorkspaceId,
-        name: rsi_workspace_protocol::WorkspaceName,
-    ) -> Result<WorkspaceRecord> {
-        Self {
-            origin,
-            ..self.clone()
-        }
-        .set_name(id, name, true)
         .await
     }
 
@@ -947,11 +1033,20 @@ fn execution_error(error: rsi_process::ProcessError) -> WorkspaceError {
 }
 
 #[cfg(test)]
-fn read_prior_payload<T: serde::de::DeserializeOwned>(path: &Path, _version: u32) {
-    let fixture: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    for sample in fixture["payload"]["samples"].as_array().unwrap() {
-        serde_json::from_str::<T>(sample.as_str().unwrap()).unwrap();
-    }
+fn reject_prior_payload(_path: &Path, version: u32) {
+    let descriptor = rsi_storage::UnitDescriptor::new(
+        DOMAIN_ID.into(),
+        WORKSPACE_STORAGE_VERSION,
+        Default::default(),
+        BTreeMap::from([(RECORDS.into(), rsi_storage::RecordPolicy::Reject)]),
+        true,
+        rsi_storage::Layout::Single,
+    )
+    .unwrap();
+    assert!(matches!(
+        descriptor.admit_version(version),
+        Err(StorageError::DomainVersionMismatch { .. })
+    ));
 }
 
 #[cfg(test)]
@@ -980,7 +1075,7 @@ rsi_persistence_testkit::payload_contract!(
 
         samples
     },
-    read_prior_payload::<Allocation>
+    reject_prior_payload
 );
 
 #[cfg(test)]
@@ -993,7 +1088,7 @@ rsi_persistence_testkit::payload_contract!(
         WORKSPACE_STORAGE_VERSION
     ),
     {
-        let samples: Vec<DurableWorkspaceRecord> = vec![DurableWorkspaceRecord {
+        let mut sample = DurableWorkspaceRecord {
             order: 3,
             record: WorkspaceRecord {
                 id: rsi_workspace_protocol::WorkspaceId::from_bytes([2; 32]),
@@ -1002,13 +1097,17 @@ rsi_persistence_testkit::payload_contract!(
                     "/fixture/中",
                 )
                 .unwrap(),
+                extra_paths: Vec::new(),
+                environment_revision: 1,
                 name: Some(rsi_workspace_protocol::WorkspaceName::parse("fixture 中🦀").unwrap()),
                 created_at_ms: Some(123_456),
                 renamed_at_ms: Some(123_789),
             },
-        }];
-
-        samples
+        };
+        let single = sample.clone();
+        sample.record.extra_paths = vec!["/other".into(), "/資料".into()];
+        sample.record.environment_revision = 3;
+        vec![single, sample]
     },
-    read_prior_payload::<DurableWorkspaceRecord>
+    reject_prior_payload
 );
