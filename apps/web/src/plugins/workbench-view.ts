@@ -30,6 +30,7 @@ import type { SessionMetrics } from "../models/usage.ts";
 import { createSessionPanel } from "../features/conversation/session-panel.ts";
 import {
   assembleConversationTurns,
+  focusedStep,
   projectFoldedChatItems,
   turnOutcome,
   type AssembledTurn,
@@ -4047,8 +4048,13 @@ export function mountWorkbenchApp(
       const detailed = ownHistory && controller.preferences.displayStore.getSnapshot().performance_usage === "detailed";
       const focused = doc.activeElement?.closest<HTMLElement>(".rsi-reasoning");
       if (focused && root.contains(focused)) {
-        const turn = focused.parentElement!.dataset.turnId;
-        if (turn) manualDisclosures.set("turn:" + turn, true);
+        const reply = reconciledEntries.get(focused.parentElement!.dataset.entryId!)?.entry;
+        const turn = reply && lastTurns.findLast(item => item.turnId === reply.turnId);
+        if (reply && turn) {
+          manualDisclosures.set(turn.turnKey, true);
+          const step = focusedStep(turn,reply);
+          if (step) manualDisclosures.set(step,true);
+        }
       }
       return projectFoldedChatItems(lastTurns, policy, manualDisclosures, {
         previous:previousTurns, lastTurnRunning:lastRunning,

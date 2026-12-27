@@ -395,6 +395,30 @@ export function stepSummary(item: Extract<FoldedChatItem, {kind:"turn-fold"}>, o
   return t("fold.withSteps", {status,steps});
 }
 
+function showsReply(entry: ConversationEntry) {
+  return entry.role === "assistant" && (entry.text || entry.historicalSurface);
+}
+
+function isWork(entry: ConversationEntry) {
+  return entry.role === "tool" || entry.notice?.kind === "context" || entry.notice?.kind === "system_prompt"
+    || entry.role === "assistant" && !!entry.reasoning && /\S/.test(entry.reasoning);
+}
+
+/** A streaming reply may finish a group that started with an earlier call. */
+export function focusedStep(turn:AssembledTurn, reply:ConversationEntry) {
+  const index = turn.body.findLastIndex(entry => entry.id === reply.id ||
+    (reply.effectId && entry.role === "assistant" && reply.effectId === entry.effectId));
+  if (index < 0) return;
+  let first = turn.body[index]!;
+  for (let i = index - 1; i >= 0; i--) {
+    const earlier = turn.body[i]!;
+    if (earlier.subcall && turn.subcallsByEffect?.has(earlier.subcall.parent_effect_id)) continue;
+    if (!isWork(earlier) || showsReply(earlier)) break;
+    first = earlier;
+  }
+  return "step:" + first.id;
+}
+
 /**
  * Projects assembled turns into a flat virtualizable Chat item list according to
  * `Compact | Standard | Detailed | Verbose` policy without mutating or re-folding turns.
@@ -497,9 +521,10 @@ export function projectFoldedChatItems(
           appendCall(entry, 0);
           continue;
         }
-        const reasoning = entry.role === "assistant" && entry.reasoning && /\S/.test(entry.reasoning);
-        const response = entry.role === "assistant" && (entry.text || entry.historicalSurface);
-        if (reasoning || entry.role === "tool" || entry.notice?.kind === "context" || entry.notice?.kind === "system_prompt") {
+        const response = showsReply(entry);
+        const work = isWork(entry);
+        const reasoning = work && entry.role === "assistant";
+        if (work) {
           if (!step) {
             const key = "step:" + entry.id;
             step = {kind:"step-fold", key, turnNumber:turn.turnNumber,

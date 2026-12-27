@@ -13759,7 +13759,7 @@ async function checkToolResults(page, locale) {
     assert.deepEqual(external, []);
     await page.evaluate(() => {
       const {store} = window.__E2E__.controller;
-      store.setState(s => ({...s,viewMode:'chat', entries:[{...s.entries[10], intentSeq:9,turnId:"inspect"}]}));
+      store.setState(s => ({...s,viewMode:'chat', entries:[{...s.entries[10], intentSeq:9,turnId:"inspect-tool"}]}));
     });
     const inspect = details(10).locator('[data-action="inspect-tool"]');
     async function revealStep() {

@@ -282,7 +282,7 @@ except in Compact. Opening the disclosure renders the full reasoning as
 Markdown indented beneath the title without a left border bar. Closing it releases the rendered body. Reasoning updates with
 the same reply text leave the message body untouched. The disclosure
 retains keyboard focus through updates and settlement. Automatic folding
-keeps the enclosing work open when it would hide that focus.
+keeps the enclosing Turn and step open when either would hide that focus.
 Context injection and system prompt rows render as compact 24px disclosures
 with leading icons (`Context injection · <source>` and `System prompt`, without
 trailing angle brackets or button hover frames). Turn-fold headers use a 0.5px
