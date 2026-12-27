@@ -20469,14 +20469,23 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     await page.evaluate(()=>window.atRunBoundary(0));
     await page.waitForFunction(()=>!document.querySelector('[data-action="run-reminder"]').disabled);
     await action("delete-reminder").click();
+    await page.evaluate(()=>{
+      window.deferWorkspaceCatalog=true;
+      window.holdWorkspaceSave=true;
+    });
     await action("confirm-delete-reminder").click();
-    await page.locator('[data-task-id="task-1"]').waitFor({state:"detached"});
+    const deletedTask=page.locator('[data-task-id="task-1"]');
+    assert(await deletedTask.isVisible(),"a pending deletion must retain the last confirmed view");
+    await page.evaluate(()=>window.releaseWorkspaceSave());
+    assert.equal(await deletedTask.count(),0,"a durable Workspace delete must retire the row before the catalog catches up");
+    assert(await query.evaluate(field=>field===document.activeElement),"return focus to Search after deletion");
+    assert.equal(await page.evaluate(()=>window.__E2E__.controller.store.getSnapshot().sessions.find(s=>s.sessionId==="sess_b").schedule?.id),
+      undefined,"the deleted task cannot leave a stale clock mark");
     const changes=await page.evaluate(()=>window.workspaceChanges);
     assert.deepEqual(changes.slice(1).map(c=>[c.action,c.revision]),[["edit",1],["edit",2],["edit",2],["run",3],["delete",4]]);
     assert.deepEqual(changes[2],changes[3]);
     assert.equal(changes[1].patch.rule.day,27);
     assert.equal(changes[2].patch.rule.kind,"rrule");
-    await page.evaluate(()=>{window.deferWorkspaceCatalog=true;});
     for(const id of ["task-2","task-3"]) {
       await action("reminder-options").click();
       await action("manual-reminder").click();

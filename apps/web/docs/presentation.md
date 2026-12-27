@@ -1951,6 +1951,11 @@ Clear the search, switch to All and keep the submitted detail in view
 until the saved task appears, even when it has already run. Switching
 tasks, filtering or closing the detail cancels automatic selection.
 Updates to the linked Session catalog cannot dismiss a saved Workspace task.
+Confirming deletion dismisses the prompt. The task remains visible until
+the Host confirms its removal through the change receipt or the catalog.
+Either result retires the deleted task immediately. Search receives focus
+when the deleted detail held it. A pending or failed request cannot close
+another task or take focus from it.
 Save or discard local edits before running, toggling or deleting
 the saved rule. Restoring the original values also releases these actions.
 During a delivery interval, the actions menu shows when Run now becomes

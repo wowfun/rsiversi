@@ -194,12 +194,16 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   detailBar.append(detailTabs, detailActions);
   const confirming = doc.createElement("div");
   const question = doc.createElement("p");
-  const cancel = button("cancel-delete-reminder", () => {
+  function dismissDelete() {
     confirming.hidden = true;
     actionsMenu.trigger.hidden = false;
     actionsMenu.trigger.focus();
+  }
+  const cancel = button("cancel-delete-reminder", dismissDelete);
+  const confirm = button("confirm-delete-reminder", () => {
+    dismissDelete();
+    void mutate("delete");
   });
-  const confirm = button("confirm-delete-reminder", () => void mutate("delete"));
   confirming.append(question, cancel, confirm);
   detail.addEventListener("keydown", event => {
     if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
@@ -693,7 +697,16 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
         await mux.call(workspaceSchedule+"change/1/mutation",{
           id:entry.rule.id,revision,...(action==="toggle"?{action:"edit",patch:{active:!entry.rule.active}}:{action}),
         });
-        if(selected?.key===key && action==="run")feedback.textContent=t(entry.workspace.target==="new"?"schedule.freshQueued":"schedule.queued");
+        if (disposed) return;
+        if (action === "delete") {
+          // The published catalog can arrive before the durable receipt.
+          const index = workspaceTasks.findIndex(task => task.reminder.id === entry.rule.id);
+          if (index >= 0) {
+            workspaceTasks.splice(index, 1);
+            if (entry.workspace.reused_session_id) reflectCatalog(controller, pages, workspaceTasks);
+            renderList();
+          }
+        } else if(selected?.key===key && action==="run")feedback.textContent=t(entry.workspace.target==="new"?"schedule.freshQueued":"schedule.queued");
         return;
       }
       if (action === "toggle") {
@@ -710,8 +723,6 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
       if (selected?.key === key) {
         feedback.textContent = t(!changed ? "schedule.gone" : action === "delete" ? "schedule.deleted"
           : entry.rule.new_session_interval_secs ? "schedule.freshQueued" : "schedule.queued");
-        confirming.hidden = true;
-        actionsMenu.trigger.hidden = false;
       }
     } catch (error) {
       if (selected?.key === key) feedback.textContent = error instanceof Error ? error.message : String(error);
