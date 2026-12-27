@@ -38,9 +38,20 @@ fn sqlite_work_delta(event: &TraceEvent<'_>, counter: rusqlite::StatementStatus)
     }
 }
 
+fn observe_sqlite_work(event: &TraceEvent<'_>, steps: &AtomicI64, scans: &AtomicI64) {
+    use rusqlite::StatementStatus;
+    steps.fetch_add(
+        sqlite_work_delta(event, StatementStatus::VmStep),
+        Ordering::Relaxed,
+    );
+    scans.fetch_add(
+        sqlite_work_delta(event, StatementStatus::FullscanStep),
+        Ordering::Relaxed,
+    );
+}
+
 #[test]
 fn sql_work_trace_counts_each_execution_of_a_cached_scan() {
-    use rusqlite::StatementStatus;
     static STEPS: AtomicI64 = AtomicI64::new(0);
     static SCANS: AtomicI64 = AtomicI64::new(0);
     let mut db = Connection::open_in_memory().unwrap();
@@ -53,16 +64,7 @@ fn sql_work_trace_counts_each_execution_of_a_cached_scan() {
             .unwrap()
     };
     assert_eq!(scan(&db), 6);
-    fn count(event: TraceEvent<'_>) {
-        STEPS.fetch_add(
-            sqlite_work_delta(&event, StatementStatus::VmStep),
-            Ordering::Relaxed,
-        );
-        SCANS.fetch_add(
-            sqlite_work_delta(&event, StatementStatus::FullscanStep),
-            Ordering::Relaxed,
-        );
-    }
+    let count: fn(TraceEvent<'_>) = |event| observe_sqlite_work(&event, &STEPS, &SCANS);
     db.trace_v2(STATEMENT_WORK, Some(count)).unwrap();
     let mut samples = Vec::new();
     for _ in 0..2 {
@@ -296,94 +298,38 @@ async fn control_fact_cuts_survive_reopen_and_reject_corrupt_anchors() {
         drop(store);
         if case > 0 {
             let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
-            let (facts, mut controls) = log_tamper::load_raw_records(root.path(), &connection, id);
-            match case {
-                1 => {
-                    controls[1].fact_seq = 0;
-                    log_tamper::rewrite_raw_records(
-                        root.path(),
-                        &connection,
-                        id,
-                        true,
-                        facts,
-                        controls,
-                    );
+            if matches!(case, 6 | 7) {
+                let tail = if case == 6 { 2 } else { 4 };
+                connection
+                    .execute(
+                        "UPDATE sessions SET meta_json = json_set(meta_json, '$.cs', ?1)",
+                        [tail],
+                    )
+                    .unwrap();
+            } else {
+                let (facts, mut controls) =
+                    log_tamper::load_raw_records(root.path(), &connection, id);
+                match case {
+                    1 => controls[1].fact_seq = 0,
+                    2 => controls[1].fact_seq = 3,
+                    3..=5 => {
+                        controls.remove(usize::from(case - 3));
+                    }
+                    _ => {
+                        let mut c3: serde_json::Value =
+                            serde_json::from_str(&controls[2].json).unwrap();
+                        c3["seq"] = serde_json::json!(4);
+                        controls[2].replace_json(serde_json::to_string(&c3).unwrap());
+                    }
                 }
-                2 => {
-                    controls[1].fact_seq = 3;
-                    log_tamper::rewrite_raw_records(
-                        root.path(),
-                        &connection,
-                        id,
-                        true,
-                        facts,
-                        controls,
-                    );
-                }
-                3 => {
-                    controls.remove(0);
-                    log_tamper::rewrite_raw_records(
-                        root.path(),
-                        &connection,
-                        id,
-                        true,
-                        facts,
-                        controls,
-                    );
-                }
-                4 => {
-                    controls.remove(1);
-                    log_tamper::rewrite_raw_records(
-                        root.path(),
-                        &connection,
-                        id,
-                        true,
-                        facts,
-                        controls,
-                    );
-                }
-                5 => {
-                    controls.remove(2);
-                    log_tamper::rewrite_raw_records(
-                        root.path(),
-                        &connection,
-                        id,
-                        true,
-                        facts,
-                        controls,
-                    );
-                }
-                6 => {
-                    connection
-                        .execute(
-                            "UPDATE sessions SET meta_json = json_set(meta_json, '$.cs', 2)",
-                            [],
-                        )
-                        .unwrap();
-                }
-                7 => {
-                    connection
-                        .execute(
-                            "UPDATE sessions SET meta_json = json_set(meta_json, '$.cs', 4)",
-                            [],
-                        )
-                        .unwrap();
-                }
-                _ => {
-                    let mut c3: serde_json::Value =
-                        serde_json::from_str(&controls[2].json).unwrap();
-                    c3["seq"] = serde_json::json!(4);
-                    controls[2].json = serde_json::to_string(&c3).unwrap();
-                    controls[2].encoded_bytes = controls[2].json.len() as u32;
-                    log_tamper::rewrite_raw_records(
-                        root.path(),
-                        &connection,
-                        id,
-                        true,
-                        facts,
-                        controls,
-                    );
-                }
+                log_tamper::rewrite_raw_records(
+                    root.path(),
+                    &connection,
+                    id,
+                    true,
+                    facts,
+                    controls,
+                );
             }
         }
         let store = SqliteStore::open(root.path()).unwrap();
@@ -396,16 +342,10 @@ async fn control_fact_cuts_survive_reopen_and_reject_corrupt_anchors() {
             )
             .await;
         if case > 0 {
-            if case == 6 {
-                // In Schema 63, `read_controls` also checks `index.control_count() == durable_seq`,
-                // so a truncated `sessions.control_seq` fails closed immediately as corruption!
-                assert!(matches!(page, Err(StoreError::Corrupt(_))));
-            } else {
-                assert!(
-                    matches!(page, Err(StoreError::Corrupt(_))),
-                    "accepted case {case}"
-                );
-            }
+            assert!(
+                matches!(page, Err(StoreError::Corrupt(_))),
+                "accepted case {case}"
+            );
             assert!(
                 matches!(store.prepare_session(id).await, Err(StoreError::Corrupt(_))),
                 "prepared case {case}"
@@ -819,19 +759,9 @@ async fn factory_retains_only_safe_startup_facts_for_its_owner() {
 #[cfg(unix)]
 async fn online_validation_sql_work() {
     use rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES;
-    use rusqlite::StatementStatus;
     static VM: AtomicI64 = AtomicI64::new(0);
     static SCANS: AtomicI64 = AtomicI64::new(0);
-    fn count(event: TraceEvent<'_>) {
-        VM.fetch_add(
-            sqlite_work_delta(&event, StatementStatus::VmStep),
-            Ordering::Relaxed,
-        );
-        SCANS.fetch_add(
-            sqlite_work_delta(&event, StatementStatus::FullscanStep),
-            Ordering::Relaxed,
-        );
-    }
+    let count: fn(TraceEvent<'_>) = |event| observe_sqlite_work(&event, &VM, &SCANS);
     for (facts, controls) in [(1, 0), (1000, 0), (1000, 1000)] {
         for size in [256, 257, 512] {
             let root = private_tempdir();
@@ -2760,6 +2690,29 @@ async fn a_guard_reads_activity_once_and_does_not_publish_proofs_on_rollback() {
     assert!(store.inner.touch_validated_session(&other));
 }
 
+#[cfg(unix)]
+async fn exercise_foreground_read_and_write(store: &SqliteStore, other: SessionId) {
+    store.header(&other).await.unwrap();
+    store
+        .read_facts(
+            &other,
+            0,
+            1,
+            rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES,
+        )
+        .await
+        .unwrap();
+    store
+        .append(AppendBatch {
+            session_id: other,
+            expected_seq: 1,
+            header: None,
+            facts: vec![test_fact(2).into()],
+        })
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 #[cfg(unix)]
 async fn cold_subtree_inspection_and_quiescence_use_the_validation_lane() {
@@ -2775,7 +2728,7 @@ async fn cold_subtree_inspection_and_quiescence_use_the_validation_lane() {
                 session_id: child.session_id().clone(),
                 expected_seq: 0,
                 header: Some(child),
-                facts: (vec![test_fact(1)]).into_iter().map(Into::into).collect(),
+                facts: vec![test_fact(1).into()],
             })
             .await
             .unwrap();
@@ -2803,38 +2756,21 @@ async fn cold_subtree_inspection_and_quiescence_use_the_validation_lane() {
                             expected_fact_seq: 1,
                             expected_control_seq: 0,
                             header: None,
-                            facts: (vec![test_fact(2)]).into_iter().map(Into::into).collect(),
+                            facts: vec![test_fact(2).into()],
                             controls: vec![],
                         }],
                         required_active_activations: vec![],
-                        quiescent_descendants_of: Some((candidate).into()),
+                        quiescent_descendants_of: Some(candidate.into()),
                     })
                     .await
                     .map(|_| None),
             }
         });
         entered.await.unwrap();
-        let progress = tokio::time::timeout(Duration::from_secs(2), async {
-            store.header(&other).await.unwrap();
-            store
-                .read_facts(
-                    &other,
-                    0,
-                    1,
-                    rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES,
-                )
-                .await
-                .unwrap();
-            store
-                .append(AppendBatch {
-                    session_id: other,
-                    expected_seq: 1,
-                    header: None,
-                    facts: (vec![test_fact(2)]).into_iter().map(Into::into).collect(),
-                })
-                .await
-                .unwrap();
-        })
+        let progress = tokio::time::timeout(
+            Duration::from_secs(2),
+            exercise_foreground_read_and_write(&store, other),
+        )
         .await;
         release.send(()).unwrap();
         let result = task.await.unwrap();
@@ -4030,7 +3966,8 @@ async fn checkpoint_codec_rejects_damaged_frames_and_clears_encoding_on_raw_repl
             |row| row.get(0),
         )
         .unwrap();
-    let ckpt_path = session_log::session_checkpoint_path(root.path(), &id, ckpt_gen as u64);
+    let ckpt_path =
+        session_log::session_checkpoint_path(root.path(), &id, u64::try_from(ckpt_gen).unwrap());
     std::fs::write(&ckpt_path, [0x12, 0x34]).unwrap();
     connection
         .execute(
@@ -4055,7 +3992,7 @@ async fn checkpoint_codec_rejects_damaged_frames_and_clears_encoding_on_raw_repl
     let raw_bytes = std::fs::read(session_log::session_checkpoint_path(
         root.path(),
         &id,
-        next_gen as u64,
+        u64::try_from(next_gen).unwrap(),
     ))
     .unwrap();
     assert_eq!(encoded_len, 3);
@@ -4488,14 +4425,12 @@ async fn domain_reads_batch_distinct_controls_and_reject_missing_canonical_rows(
             2 => {
                 let mut c2: serde_json::Value = serde_json::from_str(&controls[1].json).unwrap();
                 c2["seq"] = serde_json::json!(3);
-                controls[1].json = serde_json::to_string(&c2).unwrap();
-                controls[1].encoded_bytes = controls[1].json.len() as u32;
+                controls[1].replace_json(serde_json::to_string(&c2).unwrap());
             }
             _ => {
-                controls[1]
-                    .json
-                    .extend(std::iter::repeat_n(' ', 2 * 1024 * 1024));
-                controls[1].encoded_bytes = controls[1].json.len() as u32;
+                let mut json = std::mem::take(&mut controls[1].json);
+                json.extend(std::iter::repeat_n(' ', 2 * 1024 * 1024));
+                controls[1].replace_json(json);
             }
         }
         log_tamper::rewrite_raw_records(

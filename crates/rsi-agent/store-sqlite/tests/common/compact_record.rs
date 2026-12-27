@@ -19,6 +19,20 @@ pub struct RawControlRow {
     pub json: String,
 }
 
+impl RawFactRow {
+    pub fn replace_json(&mut self, json: String) {
+        self.logical_bytes = u32::try_from(json.len()).unwrap();
+        self.json = json;
+    }
+}
+
+impl RawControlRow {
+    pub fn replace_json(&mut self, json: String) {
+        self.encoded_bytes = u32::try_from(json.len()).unwrap();
+        self.json = json;
+    }
+}
+
 pub fn read_rows(
     raw: &[u8],
     mut fact_meta: impl Iterator<Item = (u32, u32, u64)>,
@@ -26,13 +40,13 @@ pub fn read_rows(
     controls: &mut Vec<RawControlRow>,
 ) {
     for line in std::str::from_utf8(raw).unwrap().lines() {
-        let row: Value = serde_json::from_str(line).unwrap();
+        let mut row: Value = serde_json::from_str(line).unwrap();
         let seq = row["s"].as_u64().unwrap();
         let mut logical = json!({"seq":seq, "timestamp_ms":row["ms"]});
-        logical
-            .as_object_mut()
-            .unwrap()
-            .extend(row["d"].as_object().unwrap().clone());
+        let Value::Object(details) = row["d"].take() else {
+            panic!("record body is not an object")
+        };
+        logical.as_object_mut().unwrap().extend(details);
         let json = logical.to_string();
         match row["k"].as_str().unwrap() {
             "f" => {
@@ -48,7 +62,7 @@ pub fn read_rows(
             "c" => controls.push(RawControlRow {
                 seq,
                 fact_seq: row["fs"].as_u64().unwrap(),
-                encoded_bytes: json.len() as u32,
+                encoded_bytes: u32::try_from(json.len()).unwrap(),
                 json,
             }),
             other => panic!("unexpected record kind {other}"),
