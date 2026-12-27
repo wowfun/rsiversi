@@ -1,8 +1,8 @@
 #![cfg(unix)]
 
 use rsi_api_protocol::{AuthenticatedDevice, CallOrigin, DeviceId};
-use rsi_deploy_check::*;
 use rsi_browser::{Assertion, CheckSpec};
+use rsi_deploy_check::*;
 use serde_json::json;
 use std::{collections::BTreeMap, sync::Arc};
 use tokio_util::sync::CancellationToken;
@@ -32,10 +32,10 @@ fn rule() -> DeployCheckRule {
     }
 }
 fn device(id: &str) -> CallOrigin {
-    CallOrigin::Device(AuthenticatedDevice {
-        id: DeviceId::from_bytes([if id == "viewer" { 1 } else { 2 }; 16]),
-        revoked: CancellationToken::new(),
-    })
+    CallOrigin::Device(AuthenticatedDevice::new(
+        DeviceId::from_bytes([if id == "viewer" { 1 } else { 2 }; 16]),
+        CancellationToken::new(),
+    ))
 }
 fn now() -> u64 {
     u64::try_from(

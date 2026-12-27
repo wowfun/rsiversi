@@ -72,10 +72,10 @@ async fn simultaneous_activity_readers_wait_for_capacity_and_recheck_their_acces
     let service = activity_service(store.clone(), roster, approvals.clone());
     let revoked = CancellationToken::new();
     let device = service.scoped(rsi_api_protocol::CallOrigin::Device(
-        rsi_api_protocol::AuthenticatedDevice {
-            id: rsi_api_protocol::DeviceId::from_bytes([1; 16]),
-            revoked: revoked.clone(),
-        },
+        rsi_api_protocol::AuthenticatedDevice::new(
+            rsi_api_protocol::DeviceId::from_bytes([1; 16]),
+            revoked.clone(),
+        ),
     ));
     let mut first = service.activity();
     let mut second = service.activity();
@@ -161,10 +161,10 @@ async fn activity_revocation_during_collection_refuses_protected_and_device_deli
         assert_eq!(service.activity().await.unwrap().entries.len(), 1);
         let gate = approvals.pending.lock().await;
         let scoped = service.scoped(rsi_api_protocol::CallOrigin::Device(
-            rsi_api_protocol::AuthenticatedDevice {
-                id: rsi_api_protocol::DeviceId::from_bytes([1; 16]),
-                revoked: device_stop.clone(),
-            },
+            rsi_api_protocol::AuthenticatedDevice::new(
+                rsi_api_protocol::DeviceId::from_bytes([1; 16]),
+                device_stop.clone(),
+            ),
         ));
         assert_eq!(
             scoped

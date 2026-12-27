@@ -380,10 +380,10 @@ async fn expired_owners_recover_capacity_after_lost_release() {
     let lease = provider.lease(Arc::new(metadata::Gate::default())).unwrap();
     let owners = Arc::new(FileOwners::default());
     *backend.owners.lock().unwrap() = Arc::downgrade(&owners);
-    let origin = CallOrigin::Device(AuthenticatedDevice {
-        id: DeviceId::from_bytes([1; 16]),
-        revoked: CancellationToken::new(),
-    });
+    let origin = CallOrigin::Device(AuthenticatedDevice::new(
+        DeviceId::from_bytes([1; 16]),
+        CancellationToken::new(),
+    ));
     let target = SessionId::new("expiry").unwrap();
     let binding = FilesBinding::new(
         FilesCaller::default(),
@@ -630,10 +630,10 @@ async fn a_foreign_principal_cannot_describe_or_release_an_owned_token() {
         )
         .await
         .unwrap();
-    let foreign = CallOrigin::Device(AuthenticatedDevice {
-        id: DeviceId::from_bytes([7; 16]),
-        revoked: CancellationToken::new(),
-    });
+    let foreign = CallOrigin::Device(AuthenticatedDevice::new(
+        DeviceId::from_bytes([7; 16]),
+        CancellationToken::new(),
+    ));
     let foreign_view = FilesView::new(
         fixture.owners.clone(),
         fixture.lease.clone(),

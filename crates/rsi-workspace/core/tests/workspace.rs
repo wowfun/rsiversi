@@ -1544,10 +1544,10 @@ async fn scoped_registry_filters_before_paging_and_seed_budget_and_rechecks_revo
             .unwrap();
     }
     let revoked = tokio_util::sync::CancellationToken::new();
-    let device = CallOrigin::Device(AuthenticatedDevice {
-        id: DeviceId::from_bytes([7; 16]),
-        revoked: revoked.clone(),
-    });
+    let device = CallOrigin::Device(AuthenticatedDevice::new(
+        DeviceId::from_bytes([7; 16]),
+        revoked.clone(),
+    ));
     let ingress = runtime
         .root()
         .lookup_local::<WorkspaceIngressContract>()

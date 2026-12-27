@@ -899,10 +899,10 @@ fn retiring_a_rule_keeps_historical_view_authority_without_execution_authority()
     let tmp = crate::test_directory();
     let owner = crate::PolicyOwner::open(tmp.path().join("policy")).unwrap();
     let device = rsi_api_protocol::DeviceId::from_bytes([3; 16]);
-    let origin = rsi_api_protocol::CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice {
-        id: device.clone(),
-        revoked: tokio_util::sync::CancellationToken::new(),
-    });
+    let origin = rsi_api_protocol::CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice::new(
+        device.clone(),
+        tokio_util::sync::CancellationToken::new(),
+    ));
     let p = crate::Policy {
         rules: std::collections::BTreeMap::from([("source".into(), vec![rule()])]),
         grants: vec![crate::DeployCheckGrant {

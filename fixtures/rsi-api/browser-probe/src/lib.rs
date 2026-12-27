@@ -244,10 +244,10 @@ async fn delivery_probe(execution: Execution) {
     gate.release.add_permits(DEVICE_DATA_CALLS);
     let operation = spec(OperationEffect::Read);
     let registration = registry.register(operation.clone(), gate.clone()).unwrap();
-    let origin = CallOrigin::Device(AuthenticatedDevice {
-        id: DeviceId::from_bytes([9; 16]),
-        revoked: tokio_util::sync::CancellationToken::new(),
-    });
+    let origin = CallOrigin::Device(AuthenticatedDevice::new(
+        DeviceId::from_bytes([9; 16]),
+        tokio_util::sync::CancellationToken::new(),
+    ));
     let mut leases = Vec::new();
     for _ in 0..DEVICE_DATA_CALLS {
         let call = registry.admit(&operation.call(), origin.clone()).unwrap();
@@ -273,10 +273,10 @@ async fn mutation_probe(execution: Execution) {
     let gate = gate();
     let operation = spec(OperationEffect::Mutation);
     let registration = registry.register(operation.clone(), gate.clone()).unwrap();
-    let origin = CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice {
-        id: DeviceId::parse("a".repeat(32)).unwrap(),
-        revoked: tokio_util::sync::CancellationToken::new(),
-    });
+    let origin = CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice::new(
+        DeviceId::parse("a".repeat(32)).unwrap(),
+        tokio_util::sync::CancellationToken::new(),
+    ));
     for _ in 0..DEVICE_DATA_CALLS {
         let call = registry.admit(&operation.call(), origin.clone()).unwrap();
         let input = call.input_budget().copy(b"null").unwrap();

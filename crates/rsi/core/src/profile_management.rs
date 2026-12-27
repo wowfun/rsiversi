@@ -314,7 +314,7 @@ impl Manager {
         let lease = self.configuration.admit(origin)?;
         let principal = match origin {
             CallOrigin::Local => Principal::Local,
-            CallOrigin::Device(device) => Principal::Device(device.id.clone()),
+            CallOrigin::Device(device) => Principal::Device(device.credential_id().clone()),
             CallOrigin::Ingress(_) => return Err(ApiError::Unauthorized),
         };
         Ok((principal, lease))
@@ -375,7 +375,7 @@ impl Manager {
                     return Err(ApiError::Unauthorized);
                 }
                 self.grant_token(&Grant {
-                    principal: Principal::Device(device.id.clone()),
+                    principal: Principal::Device(device.credential_id().clone()),
                     scope: scope(),
                 })
                 .ok_or(ApiError::Unauthorized)

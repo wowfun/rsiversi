@@ -41,10 +41,10 @@ async fn check_discovery_continuation(running: &RunningRsi, range: QueryScope) {
     assert_eq!(progress.visible_sources, 1);
     assert!(progress.discovery_complete && progress.pending_sources == 1);
     let token = progress.continuation.unwrap();
-    let foreign = CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice {
-        id: rsi_api_protocol::DeviceId::from_bytes([7; 16]),
-        revoked: tokio_util::sync::CancellationToken::new(),
-    });
+    let foreign = CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice::new(
+        rsi_api_protocol::DeviceId::from_bytes([7; 16]),
+        tokio_util::sync::CancellationToken::new(),
+    ));
     assert!(
         matches!(call_as(running, foreign, Request::Discover { scope: range.clone(), after: Some(token.clone()) }).await, Err(ApiError::Invalid(reason)) if reason.contains("Stale discovery"))
     );

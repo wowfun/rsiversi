@@ -42,10 +42,10 @@ struct StubAuth {
 
 impl DeviceAuthentication for StubAuth {
     fn authenticate(&self, _token: &SecretValue) -> rsi_api_protocol::Result<AuthenticatedDevice> {
-        Ok(AuthenticatedDevice {
-            id: self.device.clone(),
-            revoked: CancellationToken::new(),
-        })
+        Ok(AuthenticatedDevice::new(
+            self.device.clone(),
+            CancellationToken::new(),
+        ))
     }
 }
 

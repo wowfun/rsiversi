@@ -166,16 +166,13 @@ pub(crate) async fn handle(
     }
 
     let mut origin = caller.origin;
-    let mut credential_id = None;
     if !headers.contains_key(http::header::AUTHORIZATION)
         && let CallOrigin::Device(ref mut device) = origin
     {
-        let owner = state.browser_principal().await?;
-        credential_id = Some(std::mem::replace(&mut device.id, owner));
+        device.bind_browser_owner(state.browser_principal().await?);
     }
     let context = ApiContext {
         origin,
-        credential_id,
         retiring: CancellationToken::new(),
     };
     let lease = state.upload_quotas.admit(&context.credential_origin())?;

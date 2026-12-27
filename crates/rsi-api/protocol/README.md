@@ -2,7 +2,14 @@
 
 An operation registered with credential access receives the authenticated device
 identity, including for browser cookies. Shared browser ownership applies to
-ordinary authenticated operations. Trusted local calls retain their local origin.
+ordinary authenticated operations. The trusted `AuthenticatedDevice` on
+`CallOrigin::Device` retains the original revocable credential when the
+transport binds the shared domain owner. `id` selects shared domain state.
+`credential_id()` selects the device for explicit grants and managed slots,
+including downstream operations and retained execution scopes.
+`ApiContext::credential_origin()` supplies that identity to credential-only
+handlers. Neither identity comes from the domain request. Trusted local calls
+retain their local origin.
 Admitted external webhook/ingress submissions carry `CallOrigin::Ingress(IngressPrincipal)`,
 a non-owner, non-local, revocable provenance bound to `(host_id, ingress_id, route_generation)`
 that is default-denied across all `OperationAccess` levels (`Local`, `Credential`, and
@@ -180,8 +187,6 @@ Conditional rotation compares the expected principal (or expected absence)
 under the same commit lock as publication. A changed slot fails before token
 replacement. Readers and failed grants never revoke the existing credential.
 These operations are not registered on the remote device API.
-
-A handler serving shared browser data receives the domain principal and can recover the original revocable credential for Host-owner actions. The browser cannot supply either identity in the domain request.
 
 A `StreamingDownloadContract` owner opens one revocable byte source from an
 opaque domain selector and authenticated caller. HTTP owns authentication,

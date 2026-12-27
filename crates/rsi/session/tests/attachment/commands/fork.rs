@@ -25,10 +25,10 @@ async fn revoking_a_device_releases_a_fork_waiting_for_its_preset() {
         turns: rsi_agent_session_protocol::ForkTurnSelection::None,
     });
     let target = request.session_id.clone();
-    let device = rsi_api_protocol::AuthenticatedDevice {
-        id: rsi_api_protocol::DeviceId::from_bytes([9; 16]),
-        revoked: CancellationToken::new(),
-    };
+    let device = rsi_api_protocol::AuthenticatedDevice::new(
+        rsi_api_protocol::DeviceId::from_bytes([9; 16]),
+        CancellationToken::new(),
+    );
     let caller = fixture
         .service
         .scoped(rsi_api_protocol::CallOrigin::Device(device.clone()));
@@ -215,10 +215,10 @@ async fn create_enumerated_fork(
     fixture: &Fixture,
     request: &CreateSession,
 ) -> Arc<dyn SessionHandle> {
-    let owner = rsi_api_protocol::AuthenticatedDevice {
-        id: rsi_api_protocol::DeviceId::from_bytes([11; 16]),
-        revoked: CancellationToken::new(),
-    };
+    let owner = rsi_api_protocol::AuthenticatedDevice::new(
+        rsi_api_protocol::DeviceId::from_bytes([11; 16]),
+        CancellationToken::new(),
+    );
     let draft = fixture
         .service
         .scoped(rsi_api_protocol::CallOrigin::Device(owner.clone()))

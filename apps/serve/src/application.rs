@@ -252,10 +252,10 @@ async fn start_process(
             .ok_or_else(|| failure("missing application connection"))?;
         let disconnected = connection.disconnect_token();
         let owner_callback = public_upstream
-            .open_callback(&rsi_api_protocol::AuthenticatedDevice {
-                id: owner.owner_id().await.map_err(failure)?,
-                revoked: disconnected.clone(),
-            })
+            .open_callback(&rsi_api_protocol::AuthenticatedDevice::new(
+                owner.owner_id().await.map_err(failure)?,
+                disconnected.clone(),
+            ))
             .map_err(failure)?;
         let payload = serde_json::json!({
             "protocol": APPLICATION_PROTOCOL,

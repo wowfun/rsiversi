@@ -17,10 +17,10 @@ async fn fixed_session_grant_tracks_route_replacement_without_broadening_authori
             endpoint_id: EndpointId::from_bytes([1; 16]),
             host_epoch: HostEpoch::from_bytes([2; 16]),
         },
-        CallOrigin::Device(AuthenticatedDevice {
-            id: DeviceId::from_bytes([7; 16]),
-            revoked: tokio_util::sync::CancellationToken::new(),
-        }),
+        CallOrigin::Device(AuthenticatedDevice::new(
+            DeviceId::from_bytes([7; 16]),
+            tokio_util::sync::CancellationToken::new(),
+        )),
         SessionId::new("allowed").unwrap(),
     )
     .unwrap();
@@ -115,10 +115,10 @@ async fn actual_dispatch_rejects_cross_session_and_origin_forgery_before_invocat
                 .unwrap()
         })
         .collect();
-    let device = AuthenticatedDevice {
-        id: DeviceId::from_bytes([7; 16]),
-        revoked: tokio_util::sync::CancellationToken::new(),
-    };
+    let device = AuthenticatedDevice::new(
+        DeviceId::from_bytes([7; 16]),
+        tokio_util::sync::CancellationToken::new(),
+    );
     let local = SessionTargetClient::from_dispatch(
         registry.clone(),
         ConnectionDescription {

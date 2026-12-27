@@ -548,10 +548,10 @@ async fn graduation_delivery_hash_mtime_spoof_interrupted_stage_non_owner_403_an
     );
 
     // 2. Paired non-owner device MUST receive 403 Unauthorized on BOTH `graduate/1` and `set-approval/1`!
-    let non_owner = CallOrigin::Device(AuthenticatedDevice {
-        id: DeviceId::from_bytes([9; 16]),
-        revoked: CancellationToken::new(),
-    });
+    let non_owner = CallOrigin::Device(AuthenticatedDevice::new(
+        DeviceId::from_bytes([9; 16]),
+        CancellationToken::new(),
+    ));
     let grad_spec = graduate_operation();
     let grad_req = GraduateSurfaceRequest {
         session_id: s1.as_str().into(),
@@ -607,10 +607,10 @@ async fn graduation_delivery_hash_mtime_spoof_interrupted_stage_non_owner_403_an
     assert_eq!(stale_grad_err.code, "stale_surface_revision");
 
     // 3. Rapid concurrent double-click graduation (`overwrite: false`) by `browser_owner` device serializes cleanly!
-    let browser_owner = CallOrigin::Device(AuthenticatedDevice {
-        id: owner_dev_id,
-        revoked: CancellationToken::new(),
-    });
+    let browser_owner = CallOrigin::Device(AuthenticatedDevice::new(
+        owner_dev_id,
+        CancellationToken::new(),
+    ));
     let (g1, g2) = tokio::join!(
         invoke_op(&registry1, &grad_spec, browser_owner.clone(), &grad_req),
         invoke_op(&registry1, &grad_spec, browser_owner.clone(), &grad_req),

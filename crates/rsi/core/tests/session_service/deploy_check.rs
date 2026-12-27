@@ -450,10 +450,10 @@ async fn exercise_frozen_protected_goal(fail_after_report: bool) {
             .is_err()
     );
     let origin = |id: &str| {
-        rsi_api_protocol::CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice {
-            id: rsi_api_protocol::DeviceId::from_bytes([if id == "viewer" { 1 } else { 2 }; 16]),
-            revoked: CancellationToken::new(),
-        })
+        rsi_api_protocol::CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice::new(
+            rsi_api_protocol::DeviceId::from_bytes([if id == "viewer" { 1 } else { 2 }; 16]),
+            CancellationToken::new(),
+        ))
     };
     assert!(
         ingress

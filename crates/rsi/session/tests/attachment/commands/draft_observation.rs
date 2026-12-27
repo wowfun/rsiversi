@@ -8,10 +8,7 @@ async fn directory_watch_observes_device_drafts_and_external_publication() {
     use rsi_api_protocol::{AuthenticatedDevice, CallOrigin, DeviceId};
     use rsi_session_protocol::SessionIngress as _;
     let fixture = Fixture::new().await;
-    let device = AuthenticatedDevice {
-        id: DeviceId::from_bytes([7; 16]),
-        revoked: CancellationToken::new(),
-    };
+    let device = AuthenticatedDevice::new(DeviceId::from_bytes([7; 16]), CancellationToken::new());
     let mut changes = fixture.service.watch_directory(&device).unwrap().unwrap();
     let request = Fixture::request("observed-draft");
     let _draft = fixture
@@ -122,10 +119,7 @@ async fn directory_watch_rechecks_permissions_without_a_session_write() {
         }
     }
     let fixture = Fixture::new().await;
-    let device = AuthenticatedDevice {
-        id: DeviceId::from_bytes([9; 16]),
-        revoked: CancellationToken::new(),
-    };
+    let device = AuthenticatedDevice::new(DeviceId::from_bytes([9; 16]), CancellationToken::new());
     let policy = Arc::new(Policy::default());
     let execution = Arc::new(crate::access::Access::default());
     let service = (*fixture.service)

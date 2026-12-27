@@ -503,16 +503,16 @@ async fn observe_and_get_authorize_session_access_detach_reattach_and_revoke_imm
 
     let dev_ok_id = DeviceId::from_bytes([1; 16]);
     let dev_revoked = CancellationToken::new();
-    let origin_ok = CallOrigin::Device(AuthenticatedDevice {
-        id: dev_ok_id.clone(),
-        revoked: dev_revoked.clone(),
-    });
+    let origin_ok = CallOrigin::Device(AuthenticatedDevice::new(
+        dev_ok_id.clone(),
+        dev_revoked.clone(),
+    ));
     reads.allowed_devices.lock().unwrap().insert(dev_ok_id);
 
-    let origin_denied = CallOrigin::Device(AuthenticatedDevice {
-        id: DeviceId::from_bytes([2; 16]),
-        revoked: CancellationToken::new(),
-    });
+    let origin_denied = CallOrigin::Device(AuthenticatedDevice::new(
+        DeviceId::from_bytes([2; 16]),
+        CancellationToken::new(),
+    ));
 
     let api =
         SessionSurfacesApi::register(&registry, surfaces.clone(), reads, ReadAccess::new(), None)

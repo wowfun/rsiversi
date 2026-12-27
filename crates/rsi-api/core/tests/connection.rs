@@ -24,10 +24,10 @@ async fn caller_identity_is_derived_from_authenticated_origin_and_rejects_body_c
     for (origin, expected) in [
         (CallOrigin::Local, serde_json::json!({"kind":"local"})),
         (
-            CallOrigin::Device(AuthenticatedDevice {
-                id: device.clone(),
-                revoked: CancellationToken::new(),
-            }),
+            CallOrigin::Device(AuthenticatedDevice::new(
+                device.clone(),
+                CancellationToken::new(),
+            )),
             serde_json::json!({"kind":"device", "device_id":device}),
         ),
     ] {

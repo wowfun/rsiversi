@@ -32,7 +32,7 @@ impl Manager {
         if device.revoked.is_cancelled() {
             return Err(ApiError::Unauthorized);
         }
-        let principal = Principal::Device(device.id.clone());
+        let principal = Principal::Device(device.credential_id().clone());
         state
             .gates
             .iter()
@@ -100,7 +100,7 @@ impl Manager {
         if device.revoked.is_cancelled() {
             return Err(ApiError::Unauthorized);
         }
-        let principal = Principal::Device(device.id.clone());
+        let principal = Principal::Device(device.credential_id().clone());
         let mut locations = std::collections::BTreeSet::from([ExecutionLocation::Local]);
         let mut permits = Vec::new();
         for (grant, gate) in &state.gates {

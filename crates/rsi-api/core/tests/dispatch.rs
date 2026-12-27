@@ -89,10 +89,10 @@ async fn filtered_discovery_does_not_reveal_denied_protocol_or_retirement() {
         rsi_api_protocol::HostEpoch::from_bytes([3; 16]),
     )
     .unwrap();
-    let device = CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice {
-        id: DeviceId::from_bytes([4; 16]),
-        revoked: tokio_util::sync::CancellationToken::new(),
-    });
+    let device = CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice::new(
+        DeviceId::from_bytes([4; 16]),
+        tokio_util::sync::CancellationToken::new(),
+    ));
     let held = registry.admit(&private.call(), CallOrigin::Local).unwrap();
     let mut closing = Box::pin(registration.close());
     for retired in [false, true] {
@@ -129,10 +129,10 @@ async fn denied_callers_cannot_probe_registered_protocol_or_shape() {
     let mut operation = spec("local", OperationClass::Data, OperationEffect::Read);
     operation.access = rsi_api_protocol::OperationAccess::Local;
     let registration = registry.register(operation.clone(), Gate::new()).unwrap();
-    let origin = CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice {
-        id: DeviceId::parse("a".repeat(32)).unwrap(),
-        revoked: tokio_util::sync::CancellationToken::new(),
-    });
+    let origin = CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice::new(
+        DeviceId::parse("a".repeat(32)).unwrap(),
+        tokio_util::sync::CancellationToken::new(),
+    ));
     for shape in [
         rsi_api_protocol::CallShape::Read,
         rsi_api_protocol::CallShape::Mutation,
@@ -350,10 +350,10 @@ async fn local_operation_authority_precedes_admission_and_is_filtered_from_disco
         rsi_api_protocol::HostEpoch::from_bytes([3; 16]),
     )
     .unwrap();
-    let device = CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice {
-        id: DeviceId::from_bytes([4; 16]),
-        revoked: tokio_util::sync::CancellationToken::new(),
-    });
+    let device = CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice::new(
+        DeviceId::from_bytes([4; 16]),
+        tokio_util::sync::CancellationToken::new(),
+    ));
     // Rejected calls consume neither work nor any of the sixteen local control slots.
     for _ in 0..32 {
         assert!(matches!(
@@ -435,10 +435,10 @@ async fn delivery_admission_lasts_to_last_clone_without_delaying_registration_re
     gate.release.add_permits(8);
     let operation = spec("delivery", OperationClass::Data, OperationEffect::Read);
     let registration = registry.register(operation.clone(), gate.clone()).unwrap();
-    let origin = CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice {
-        id: DeviceId::from_bytes([1; 16]),
-        revoked: tokio_util::sync::CancellationToken::new(),
-    });
+    let origin = CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice::new(
+        DeviceId::from_bytes([1; 16]),
+        tokio_util::sync::CancellationToken::new(),
+    ));
     let mut deliveries = Vec::new();
     for _ in 0..8 {
         let invocation = registry.admit(&operation.call(), origin.clone()).unwrap();
@@ -492,10 +492,10 @@ async fn device_finite_quotas_and_shared_subscription_slots_preserve_independent
     ] {
         let operation = spec("quota", class, OperationEffect::Read);
         let registration = registry.register(operation.clone(), gate.clone()).unwrap();
-        let origin = CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice {
-            id: DeviceId::parse("a".repeat(32)).unwrap(),
-            revoked: tokio_util::sync::CancellationToken::new(),
-        });
+        let origin = CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice::new(
+            DeviceId::parse("a".repeat(32)).unwrap(),
+            tokio_util::sync::CancellationToken::new(),
+        ));
         let mut admitted = Vec::new();
         for _ in 0..device {
             admitted.push(registry.admit(&operation.call(), origin.clone()).unwrap());
@@ -504,10 +504,10 @@ async fn device_finite_quotas_and_shared_subscription_slots_preserve_independent
             registry.admit(&operation.call(), origin),
             Err(ApiError::Capacity)
         ));
-        let other = CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice {
-            id: DeviceId::parse("b".repeat(32)).unwrap(),
-            revoked: tokio_util::sync::CancellationToken::new(),
-        });
+        let other = CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice::new(
+            DeviceId::parse("b".repeat(32)).unwrap(),
+            tokio_util::sync::CancellationToken::new(),
+        ));
         admitted.push(registry.admit(&operation.call(), other).unwrap());
         for _ in admitted.len()..global {
             admitted.push(
@@ -550,10 +550,10 @@ async fn disconnected_mutations_retain_device_admission_until_actual_completion(
     let gate = Gate::new();
     let operation = spec("write", OperationClass::Data, OperationEffect::Mutation);
     let registration = registry.register(operation.clone(), gate.clone()).unwrap();
-    let origin = CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice {
-        id: DeviceId::parse("a".repeat(32)).unwrap(),
-        revoked: tokio_util::sync::CancellationToken::new(),
-    });
+    let origin = CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice::new(
+        DeviceId::parse("a".repeat(32)).unwrap(),
+        tokio_util::sync::CancellationToken::new(),
+    ));
     for _ in 0..8 {
         drop(start(&registry, &operation, origin.clone()));
     }
@@ -660,10 +660,10 @@ async fn device_turnover_keeps_outstanding_delivery_quotas() {
     let admit = |id| {
         registry.admit(
             &operation.call(),
-            CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice {
-                id: DeviceId::from_bytes([id; 16]),
-                revoked: tokio_util::sync::CancellationToken::new(),
-            }),
+            CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice::new(
+                DeviceId::from_bytes([id; 16]),
+                tokio_util::sync::CancellationToken::new(),
+            )),
         )
     };
     let mut occupied: Vec<_> = (0..4)

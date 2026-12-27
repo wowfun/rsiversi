@@ -52,10 +52,10 @@ impl DeviceAuthentication for MultiAuth {
         if self.revoked[idx].is_cancelled() {
             return Err(ApiError::Unauthorized);
         }
-        Ok(AuthenticatedDevice {
-            id: DeviceId::from_bytes([id_byte; 16]),
-            revoked: self.revoked[idx].clone(),
-        })
+        Ok(AuthenticatedDevice::new(
+            DeviceId::from_bytes([id_byte; 16]),
+            self.revoked[idx].clone(),
+        ))
     }
 }
 
@@ -562,10 +562,10 @@ async fn mux_tls_quotas_and_control_latency() {
 
         let mut admitted_waiters = Vec::new();
         for dev_idx in 1..=4_u8 {
-            let origin = rsi_api_protocol::CallOrigin::Device(AuthenticatedDevice {
-                id: DeviceId::from_bytes([dev_idx; 16]),
-                revoked: CancellationToken::new(),
-            });
+            let origin = rsi_api_protocol::CallOrigin::Device(AuthenticatedDevice::new(
+                DeviceId::from_bytes([dev_idx; 16]),
+                CancellationToken::new(),
+            ));
             for _ in 0..4 {
                 let inv = registry.admit(&ctrl_spec.call(), origin.clone()).unwrap();
                 let input = inv.input_budget().copy(&payload).unwrap();

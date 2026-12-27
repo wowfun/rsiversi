@@ -221,7 +221,6 @@ async fn follow_wakes_for_visible_changes_and_coalesces_private_and_repeated_eve
     let ApiOutput::Stream(mut updates) = follow
         .invoke(
             ApiContext {
-                credential_id: None,
                 origin: CallOrigin::Local,
                 retiring: retiring.clone(),
             },
@@ -493,10 +492,10 @@ async fn cold_reminders_are_filtered_at_the_callers_session_boundary() {
             failed: false,
         });
     }
-    let origin = CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice {
-        id: rsi_api_protocol::DeviceId::from_bytes([9; 16]),
-        revoked: tokio_util::sync::CancellationToken::new(),
-    });
+    let origin = CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice::new(
+        rsi_api_protocol::DeviceId::from_bytes([9; 16]),
+        tokio_util::sync::CancellationToken::new(),
+    ));
     let page = owner.read(&origin).await.unwrap();
     page.validate().unwrap();
     let native = page
@@ -582,10 +581,10 @@ async fn external_marks_are_shared_and_keep_their_epoch_fence() {
         .unwrap()
         .entries
         .remove(0);
-    let device = CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice {
-        id: rsi_api_protocol::DeviceId::from_bytes([1; 16]),
-        revoked: tokio_util::sync::CancellationToken::new(),
-    });
+    let device = CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice::new(
+        rsi_api_protocol::DeviceId::from_bytes([1; 16]),
+        tokio_util::sync::CancellationToken::new(),
+    ));
     let mut mark = Mark {
         host_epoch: owner.epoch.clone(),
         action: ReadAction::Read,

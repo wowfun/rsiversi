@@ -139,10 +139,10 @@ async fn remote_session_reads_are_offline_caller_bound_and_live_streams_recheck_
     )
     .with_execution(access.clone());
     let revoked = CancellationToken::new();
-    let origin = CallOrigin::Device(AuthenticatedDevice {
-        id: DeviceId::from_bytes([1; 16]),
-        revoked: revoked.clone(),
-    });
+    let origin = CallOrigin::Device(AuthenticatedDevice::new(
+        DeviceId::from_bytes([1; 16]),
+        revoked.clone(),
+    ));
     let scoped = service.scoped(origin.clone());
     let remote = headers[1].session_id();
     {
@@ -591,10 +591,10 @@ async fn ssh_draft_requires_current_use_without_resolving_connection_or_local_pa
         Arc::new(NoApprovalControl),
     )
     .with_execution(access.clone());
-    let scoped = service.scoped(CallOrigin::Device(AuthenticatedDevice {
-        id: DeviceId::from_bytes([8; 16]),
-        revoked: CancellationToken::new(),
-    }));
+    let scoped = service.scoped(CallOrigin::Device(AuthenticatedDevice::new(
+        DeviceId::from_bytes([8; 16]),
+        CancellationToken::new(),
+    )));
     let request = CreateSession {
         fork: None,
         workspace_id: workspace_id(),

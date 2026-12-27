@@ -63,10 +63,10 @@ fn discovery_principals_use_canonical_device_identity() {
     use sha2::{Digest as _, Sha256};
     let device = DeviceId::from_bytes([0xab; 16]);
     let authority = |id| {
-        HistoryAuthority::Caller(CallOrigin::Device(AuthenticatedDevice {
+        HistoryAuthority::Caller(CallOrigin::Device(AuthenticatedDevice::new(
             id,
-            revoked: CancellationToken::new(),
-        }))
+            CancellationToken::new(),
+        )))
     };
     let principal = authority(device.clone()).principal();
     let identity = format!("device:{}", device.as_str());
@@ -88,10 +88,10 @@ fn discovery_principals_use_canonical_device_identity() {
 fn offline_history_rechecks_the_actual_principal_without_opening_a_connection() {
     let access = Access::default();
     let revoked = CancellationToken::new();
-    let authority = HistoryAuthority::Caller(CallOrigin::Device(AuthenticatedDevice {
-        id: DeviceId::from_bytes([1; 16]),
-        revoked: revoked.clone(),
-    }));
+    let authority = HistoryAuthority::Caller(CallOrigin::Device(AuthenticatedDevice::new(
+        DeviceId::from_bytes([1; 16]),
+        revoked.clone(),
+    )));
     let coords = coordinates("/remote-only");
     assert!(matches!(
         authority.admit(&access, &coords, ExecutionAdmissionKind::Scope),
@@ -242,10 +242,10 @@ fn a_prepared_source_reply_is_not_published_after_use_withdrawal() {
     let access = Access {
         granted: AtomicBool::new(true),
     };
-    let authority = HistoryAuthority::Caller(CallOrigin::Device(AuthenticatedDevice {
-        id: DeviceId::from_bytes([4; 16]),
-        revoked: CancellationToken::new(),
-    }));
+    let authority = HistoryAuthority::Caller(CallOrigin::Device(AuthenticatedDevice::new(
+        DeviceId::from_bytes([4; 16]),
+        CancellationToken::new(),
+    )));
     let admission = authority
         .admit(&access, &coords, ExecutionAdmissionKind::Scope)
         .unwrap();
@@ -327,10 +327,10 @@ async fn undelivered_freezes_release_the_exact_pending_capture() {
         id: "source".into(),
         epoch: 1,
     };
-    let authority = HistoryAuthority::Caller(CallOrigin::Device(AuthenticatedDevice {
-        id: DeviceId::from_bytes([4; 16]),
-        revoked: CancellationToken::new(),
-    }));
+    let authority = HistoryAuthority::Caller(CallOrigin::Device(AuthenticatedDevice::new(
+        DeviceId::from_bytes([4; 16]),
+        CancellationToken::new(),
+    )));
     let access = Access::default();
     let scope = rsi_history_api::Scope {
         workspace: rsi_workspace_protocol::WorkspaceKey::from_coordinates(header.coordinates()),

@@ -48,6 +48,39 @@ pub struct AuthenticatedDevice {
     pub id: DeviceId,
     /// Cancels read/stream access after revocation or authentication-provider retirement.
     pub revoked: CancellationToken,
+    credential: Option<DeviceId>,
+}
+
+impl AuthenticatedDevice {
+    /// A freshly authenticated caller has one identity for ownership and grants.
+    #[must_use]
+    pub const fn new(id: DeviceId, revoked: CancellationToken) -> Self {
+        Self {
+            id,
+            revoked,
+            credential: None,
+        }
+    }
+
+    /// Share browser data without changing the credential that grants access.
+    pub fn bind_browser_owner(&mut self, owner: DeviceId) {
+        if self.id != owner {
+            let previous = std::mem::replace(&mut self.id, owner);
+            self.credential.get_or_insert(previous);
+        }
+    }
+
+    /// Verified identity for credential-specific permissions.
+    #[must_use]
+    pub fn credential_id(&self) -> &DeviceId {
+        self.credential.as_ref().unwrap_or(&self.id)
+    }
+
+    /// Transfer the verified identity to an operation retaining only this principal.
+    #[must_use]
+    pub fn into_credential_id(self) -> DeviceId {
+        self.credential.unwrap_or(self.id)
+    }
 }
 
 /// Revocable non-owner ingress principal bound to an operator-admitted public route generation.
@@ -92,7 +125,7 @@ pub trait DeviceAdministration: fmt::Debug + Send + Sync + 'static {
             }
             crate::CallOrigin::Device(device) => Ok(self
                 .managed_device(slot)?
-                .is_some_and(|owner| owner == device.id)),
+                .is_some_and(|owner| &owner == device.credential_id())),
             crate::CallOrigin::Ingress(ingress) if ingress.revoked.is_cancelled() => {
                 Err(ApiError::Unauthorized)
             }

@@ -101,10 +101,10 @@ impl DeviceAuthentication for Authentication {
         if ![TOKEN, OTHER_TOKEN].contains(&token.expose_secret()) || self.0.is_cancelled() {
             return Err(ApiError::Unauthorized);
         }
-        Ok(AuthenticatedDevice {
-            id: DeviceId::from_bytes([if token.expose_secret() == TOKEN { 1 } else { 2 }; 16]),
-            revoked: self.0.clone(),
-        })
+        Ok(AuthenticatedDevice::new(
+            DeviceId::from_bytes([if token.expose_secret() == TOKEN { 1 } else { 2 }; 16]),
+            self.0.clone(),
+        ))
     }
 }
 #[derive(Debug)]

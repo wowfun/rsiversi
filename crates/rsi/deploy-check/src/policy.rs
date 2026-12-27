@@ -543,10 +543,10 @@ mod tests {
             watermark: None,
             limit: 50,
         };
-        let denied = CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice {
-            id: rsi_api_protocol::DeviceId::from_bytes([1; 16]),
-            revoked: CancellationToken::new(),
-        });
+        let denied = CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice::new(
+            rsi_api_protocol::DeviceId::from_bytes([1; 16]),
+            CancellationToken::new(),
+        ));
         assert!(
             owner.api(denied, request(), None).await.unwrap()["entries"]
                 .as_array()

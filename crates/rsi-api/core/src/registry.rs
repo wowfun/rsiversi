@@ -283,11 +283,10 @@ impl ApiDispatch for ApiRegistry {
         if entry.retired.load(Ordering::Acquire) {
             return Err(ApiError::OperationRetiring);
         }
-        let mut credential_id = None;
         if entry.spec.access == rsi_api_protocol::OperationAccess::Authenticated
             && let (CallOrigin::Device(device), Some(owner)) = (&mut origin, browser_owner)
         {
-            credential_id = Some(std::mem::replace(&mut device.id, owner));
+            device.bind_browser_owner(owner);
         }
         let lane = entry.spec.class.lane();
         if !self.state.calls.try_acquire(lane, GLOBAL_CALLS[lane]) {
@@ -323,11 +322,7 @@ impl ApiDispatch for ApiRegistry {
             device_quota,
             class: entry.spec.class,
         });
-        let owner = CallOwner {
-            entry,
-            credential_id,
-            quota,
-        };
+        let owner = CallOwner { entry, quota };
         let spec = &owner.entry.spec;
         let output = if spec.class == OperationClass::Subscription {
             ApiResponseCapacity::Subscription {
@@ -395,7 +390,6 @@ impl Entry {
 #[derive(Debug)]
 pub(crate) struct CallOwner {
     pub entry: Arc<Entry>,
-    pub credential_id: Option<rsi_api_protocol::DeviceId>,
     pub quota: Arc<QuotaOwner>,
 }
 impl CallOwner {

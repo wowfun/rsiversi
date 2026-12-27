@@ -965,7 +965,6 @@ async fn thousand_sessions_cold_batch_warm_query_resumption_and_post_revocation_
         .invoke(
             ApiContext {
                 origin: CallOrigin::Local,
-                credential_id: None,
                 retiring: CancellationToken::new(),
             },
             ByteBudget::default().encode(&request, 16384).unwrap(),

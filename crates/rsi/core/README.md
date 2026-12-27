@@ -250,8 +250,12 @@ before durable publication. A Profile catalog page joins open grants
 to sorted leaf targets under one read of the live gates. A scope already
 closed for revocation is absent even if the durable writer is still running.
 Device grants check the requested identity
-through [registry membership](../../rsi-api/protocol/README.md). Removal is
-independent of continued registration. MCP SSH configuration uses schema 3 with
+through [registry membership](../../rsi-api/protocol/README.md).
+Browser callers share domain state, while their authenticating credential
+selects the exact grant for Profile changes, SSH target visibility and use,
+and SSH stdio. An existing Session, workspace or file handle cannot transfer
+that grant to another credential. Removal is independent of continued
+registration. MCP SSH configuration uses schema 3 with
 one revision and a list of [SSH servers](../../rsi-mcp/protocol/README.md).
 Only target stdio inputs are durable in this domain. The MCP owner validates the
 combined catalog before activation. Older domains require a reset. SSH candidates use

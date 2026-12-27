@@ -288,10 +288,10 @@ async fn an_application_cannot_compact_with_a_paired_devices_session_handle() {
     let id = request.session_id.clone();
     let guest = fixture
         .service
-        .scoped(CallOrigin::Device(AuthenticatedDevice {
-            id: DeviceId::from_bytes([7; 16]),
-            revoked: CancellationToken::new(),
-        }))
+        .scoped(CallOrigin::Device(AuthenticatedDevice::new(
+            DeviceId::from_bytes([7; 16]),
+            CancellationToken::new(),
+        )))
         .create(request)
         .await
         .unwrap();

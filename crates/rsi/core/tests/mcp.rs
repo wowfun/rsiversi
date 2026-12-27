@@ -343,10 +343,10 @@ async fn real_grants_fence_status_and_hold_refresh_through_reply_loss_and_revoca
         .register("mcp-fixture")
         .await
         .unwrap();
-    let origin = CallOrigin::Device(AuthenticatedDevice {
-        id: registered.record.id.clone(),
-        revoked: CancellationToken::new(),
-    });
+    let origin = CallOrigin::Device(AuthenticatedDevice::new(
+        registered.record.id.clone(),
+        CancellationToken::new(),
+    ));
     let client = Arc::new(Client {
         description: (*host
             .lookup_local::<ConnectionDescriptionContract>()
@@ -539,10 +539,10 @@ async fn remote_mcp_credentials_bind_current_http_reference_and_stdio_remains_ob
         .register("mcp-credentials")
         .await
         .unwrap();
-    let origin = CallOrigin::Device(AuthenticatedDevice {
-        id: registered.record.id.clone(),
-        revoked: CancellationToken::new(),
-    });
+    let origin = CallOrigin::Device(AuthenticatedDevice::new(
+        registered.record.id.clone(),
+        CancellationToken::new(),
+    ));
     let grant = host
         .lookup_local::<rsi_configuration_access::ConfigurationAccessContract>()
         .unwrap();
@@ -688,10 +688,10 @@ async fn remote_exa_credential_uses_fixed_owner_and_grant_without_enabling_or_qu
         .clone(),
         operations: dispatch.operations().unwrap().clone(),
         dispatch,
-        origin: CallOrigin::Device(AuthenticatedDevice {
-            id: registered.record.id.clone(),
-            revoked: CancellationToken::new(),
-        }),
+        origin: CallOrigin::Device(AuthenticatedDevice::new(
+            registered.record.id.clone(),
+            CancellationToken::new(),
+        )),
     });
     let api = ExaClient::new(raw);
     assert!(matches!(api.status().await, Err(ApiError::Unauthorized)));

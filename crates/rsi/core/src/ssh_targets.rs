@@ -107,7 +107,7 @@ fn principal(origin: &CallOrigin) -> rsi_api_protocol::Result<Principal> {
     match origin {
         CallOrigin::Local => Ok(Principal::Local),
         CallOrigin::Device(device) if !device.revoked.is_cancelled() => {
-            Ok(Principal::Device(device.id.clone()))
+            Ok(Principal::Device(device.credential_id().clone()))
         }
         CallOrigin::Device(_) | CallOrigin::Ingress(_) => Err(ApiError::Unauthorized),
     }

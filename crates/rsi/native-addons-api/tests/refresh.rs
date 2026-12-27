@@ -50,10 +50,10 @@ async fn refresh_validates_before_owner_and_drain_keeps_abandoned_mutation_owned
     assert!(matches!(
         registry.admit(
             &operation.call(),
-            CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice {
-                id: rsi_api_protocol::DeviceId::from_bytes([9; 16]),
-                revoked: tokio_util::sync::CancellationToken::new()
-            })
+            CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice::new(
+                rsi_api_protocol::DeviceId::from_bytes([9; 16]),
+                tokio_util::sync::CancellationToken::new()
+            ))
         ),
         Err(ApiError::Unauthorized)
     ));

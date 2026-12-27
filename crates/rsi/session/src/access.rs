@@ -566,10 +566,10 @@ mod recent_tests {
     use super::*;
     use rsi_api_protocol::{AuthenticatedDevice, CallOrigin, DeviceId};
     fn origin(id: u8) -> CallOrigin {
-        CallOrigin::Device(AuthenticatedDevice {
-            id: DeviceId::from_bytes([id; 16]),
-            revoked: tokio_util::sync::CancellationToken::new(),
-        })
+        CallOrigin::Device(AuthenticatedDevice::new(
+            DeviceId::from_bytes([id; 16]),
+            tokio_util::sync::CancellationToken::new(),
+        ))
     }
     fn cut() -> super::super::StoreRecentSessionCursor {
         super::super::StoreRecentSessionCursor {

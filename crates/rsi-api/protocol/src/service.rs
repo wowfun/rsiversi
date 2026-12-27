@@ -137,8 +137,6 @@ impl CallOrigin {
 pub struct ApiContext {
     /// Authenticated caller used for domain-specific ownership policy.
     pub origin: CallOrigin,
-    /// Original credential when browser admission substituted a shared domain principal.
-    pub credential_id: Option<crate::DeviceId>,
     /// Registration retirement signal; mutation ownership is independent of waiter drop.
     pub retiring: CancellationToken,
 }
@@ -146,11 +144,11 @@ pub struct ApiContext {
 impl ApiContext {
     /// Resolves the original authenticated credential for an owner-only action.
     pub fn credential_origin(&self) -> CallOrigin {
-        match (&self.origin, &self.credential_id) {
-            (CallOrigin::Device(device), Some(id)) => CallOrigin::Device(AuthenticatedDevice {
-                id: id.clone(),
-                revoked: device.revoked.clone(),
-            }),
+        match &self.origin {
+            CallOrigin::Device(device) => CallOrigin::Device(AuthenticatedDevice::new(
+                device.credential_id().clone(),
+                device.revoked.clone(),
+            )),
             _ => self.origin.clone(),
         }
     }

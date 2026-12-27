@@ -98,7 +98,7 @@ pub(crate) async fn handle(
     let permit = crate::delivery::reserve_slot(&state.asset_deliveries)?;
     connection.admit(ApiAdmission::new(Arc::new(permit)));
     let revoked = device.revoked.clone();
-    device.id = state.browser_principal().await?;
+    device.bind_browser_owner(state.browser_principal().await?);
     let file = tokio::select! {
         biased;
         () = revoked.cancelled() => return Err(ApiError::Unauthorized),

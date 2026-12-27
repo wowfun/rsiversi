@@ -363,10 +363,10 @@ async fn purge_scenario(scenario: u8) {
         service
     };
     let device = service.scoped(rsi_api_protocol::CallOrigin::Device(
-        rsi_api_protocol::AuthenticatedDevice {
-            id: rsi_api_protocol::DeviceId::from_bytes([7; 16]),
-            revoked: tokio_util::sync::CancellationToken::new(),
-        },
+        rsi_api_protocol::AuthenticatedDevice::new(
+            rsi_api_protocol::DeviceId::from_bytes([7; 16]),
+            tokio_util::sync::CancellationToken::new(),
+        ),
     ));
     assert!(matches!(
         device.preview_cas_gc(1).await,
@@ -579,10 +579,10 @@ async fn purge_scenario(scenario: u8) {
             let revoked = tokio_util::sync::CancellationToken::new();
             revoked.cancel();
             let denied = service.scoped(rsi_api_protocol::CallOrigin::Device(
-                rsi_api_protocol::AuthenticatedDevice {
-                    id: rsi_api_protocol::DeviceId::from_bytes([8; 16]),
+                rsi_api_protocol::AuthenticatedDevice::new(
+                    rsi_api_protocol::DeviceId::from_bytes([8; 16]),
                     revoked,
-                },
+                ),
             ));
             assert!(matches!(
                 denied.purge_status("unrelated-operation").await,

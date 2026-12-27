@@ -818,10 +818,10 @@ async fn archive_workspace_commits_all_enrolled_sessions_atomically_and_wakes_ob
     changes.changed().await.unwrap();
 
     // Unauthorized ordinary device cannot bulk-archive.
-    let device = rsi_api_protocol::AuthenticatedDevice {
-        id: rsi_api_protocol::DeviceId::from_bytes([9; 16]),
-        revoked: tokio_util::sync::CancellationToken::new(),
-    };
+    let device = rsi_api_protocol::AuthenticatedDevice::new(
+        rsi_api_protocol::DeviceId::from_bytes([9; 16]),
+        tokio_util::sync::CancellationToken::new(),
+    );
     assert!(matches!(
         owner.archive_workspace(
             CallOrigin::Device(device),

@@ -689,8 +689,8 @@ mod tests {
     use futures_util::TryStreamExt as _;
     use rsi_api::ApiRegistry;
     use rsi_api_protocol::{
-        ApiDispatch as _, AuthenticatedDevice, CallShape, DeviceId, DeviceRecord,
-        IngressPrincipal, OperationCall, OperationKey, RegisteredDevice,
+        ApiDispatch as _, AuthenticatedDevice, CallShape, DeviceId, DeviceRecord, IngressPrincipal,
+        OperationCall, OperationKey, RegisteredDevice,
     };
     use rsi_credentials_protocol::{
         CredentialRef, CredentialSource, CredentialsResolve, ResolvedCredential, SecretValue,
@@ -874,14 +874,14 @@ mod tests {
         )
         .unwrap();
 
-        let owner_origin = CallOrigin::Device(AuthenticatedDevice {
-            id: owner_id.clone(),
-            revoked: CancellationToken::new(),
-        });
-        let paired_origin = CallOrigin::Device(AuthenticatedDevice {
-            id: paired_id.clone(),
-            revoked: CancellationToken::new(),
-        });
+        let owner_origin = CallOrigin::Device(AuthenticatedDevice::new(
+            owner_id.clone(),
+            CancellationToken::new(),
+        ));
+        let paired_origin = CallOrigin::Device(AuthenticatedDevice::new(
+            paired_id.clone(),
+            CancellationToken::new(),
+        ));
         let ingress_origin = CallOrigin::Ingress(IngressPrincipal {
             host_id: "default".into(),
             ingress_id: "webhook-1".into(),
@@ -1025,10 +1025,10 @@ mod tests {
             &registry,
             "observe",
             CallShape::Stream,
-            CallOrigin::Device(AuthenticatedDevice {
-                id: owner_id.clone(),
-                revoked: CancellationToken::new(),
-            }),
+            CallOrigin::Device(AuthenticatedDevice::new(
+                owner_id.clone(),
+                CancellationToken::new(),
+            )),
             Some(owner_id.clone()),
             json!({ "topic": "pluginManager/holdOpen", "payload": {} }),
         )
@@ -1087,10 +1087,10 @@ mod tests {
         // Owner `request_id` rejects unauthorized credential key and permits explicitly authorized key!
         let owner_handle = RequestScopedHandle::new(
             registry.clone(),
-            CallOrigin::Device(AuthenticatedDevice {
-                id: owner_id.clone(),
-                revoked: CancellationToken::new(),
-            }),
+            CallOrigin::Device(AuthenticatedDevice::new(
+                owner_id.clone(),
+                CancellationToken::new(),
+            )),
             Some(owner_id),
             CancellationToken::new(),
         );

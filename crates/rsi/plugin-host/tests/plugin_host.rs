@@ -237,10 +237,10 @@ async fn multi_principal_authority_and_reader_revocation() {
     // 1. Owner RequestScopedHandle can write configuration AND sessions.
     let owner_handle = RequestScopedHandle::new(
         dispatch.clone(),
-        CallOrigin::Device(AuthenticatedDevice {
-            id: owner_id.clone(),
-            revoked: CancellationToken::new(),
-        }),
+        CallOrigin::Device(AuthenticatedDevice::new(
+            owner_id.clone(),
+            CancellationToken::new(),
+        )),
         Some(owner_id.clone()),
         CancellationToken::new(),
     );
@@ -273,10 +273,10 @@ async fn multi_principal_authority_and_reader_revocation() {
     // 2. Ordinary Device RequestScopedHandle can write shared sessions, but configuration write is rejected (403 / Unauthorized).
     let ordinary_handle = RequestScopedHandle::new(
         dispatch.clone(),
-        CallOrigin::Device(AuthenticatedDevice {
-            id: peer_device_id,
-            revoked: CancellationToken::new(),
-        }),
+        CallOrigin::Device(AuthenticatedDevice::new(
+            peer_device_id,
+            CancellationToken::new(),
+        )),
         Some(owner_id.clone()),
         CancellationToken::new(),
     );
@@ -530,10 +530,10 @@ async fn lost_reply_and_disabled_cold_tool_receipt_recovery() {
     let owner_id = DeviceId::from_bytes([9; 16]);
     let handle = RequestScopedHandle::new(
         dispatch,
-        CallOrigin::Device(AuthenticatedDevice {
-            id: owner_id.clone(),
-            revoked: CancellationToken::new(),
-        }),
+        CallOrigin::Device(AuthenticatedDevice::new(
+            owner_id.clone(),
+            CancellationToken::new(),
+        )),
         Some(owner_id),
         CancellationToken::new(),
     );

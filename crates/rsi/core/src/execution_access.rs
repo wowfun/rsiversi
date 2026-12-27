@@ -263,10 +263,10 @@ mod tests {
         let revoked = CancellationToken::new();
         let slots = Arc::new(ExecutionSlots::new(1));
         let gate = LocalAdmission {
-            origin: CallOrigin::Device(AuthenticatedDevice {
-                id: DeviceId::from_bytes([1; 16]),
-                revoked: revoked.clone(),
-            }),
+            origin: CallOrigin::Device(AuthenticatedDevice::new(
+                DeviceId::from_bytes([1; 16]),
+                revoked.clone(),
+            )),
             slots: slots.clone(),
         };
         let accepted = gate.admit(ExecutionAdmissionKind::Scope).unwrap();

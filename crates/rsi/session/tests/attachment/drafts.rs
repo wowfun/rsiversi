@@ -32,10 +32,10 @@ async fn explicit_release_rejects_construction_and_expires_escaped_draft_handles
 }
 
 fn device(byte: u8) -> rsi_api_protocol::CallOrigin {
-    rsi_api_protocol::CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice {
-        id: rsi_api_protocol::DeviceId::from_bytes([byte; 16]),
-        revoked: CancellationToken::new(),
-    })
+    rsi_api_protocol::CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice::new(
+        rsi_api_protocol::DeviceId::from_bytes([byte; 16]),
+        CancellationToken::new(),
+    ))
 }
 
 #[tokio::test(start_paused = true)]

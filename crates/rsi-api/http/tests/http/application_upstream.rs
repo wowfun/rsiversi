@@ -60,10 +60,8 @@ async fn stalled_applications_release_unclassified_admission() {
                 let request = request();
                 requests.spawn(async move { request.send().await });
             }
-            let device = AuthenticatedDevice {
-                id: DeviceId::from_bytes([1; 16]),
-                revoked: CancellationToken::new(),
-            };
+            let device =
+                AuthenticatedDevice::new(DeviceId::from_bytes([1; 16]), CancellationToken::new());
             let saturated = tokio::time::timeout(Duration::from_secs(5), async {
                 loop {
                     match app.open_callback(&device) {
@@ -151,6 +149,7 @@ async fn browser_domains_share_an_owner_while_credential_negotiation_and_bearers
         else {
             unreachable!()
         };
+        assert_eq!(actor.credential_id(), &actual.id);
         Ok(Ok::<_, ()>((actor.id, actual.id)))
     });
     let registration = h

@@ -37,10 +37,10 @@ fn bundle(root: &Path, version: u8) -> Vec<String> {
         .to_vec()
 }
 fn device(id: u8) -> CallOrigin {
-    CallOrigin::Device(AuthenticatedDevice {
-        id: DeviceId::from_bytes([id; 16]),
-        revoked: CancellationToken::new(),
-    })
+    CallOrigin::Device(AuthenticatedDevice::new(
+        DeviceId::from_bytes([id; 16]),
+        CancellationToken::new(),
+    ))
 }
 struct Fixture {
     root: tempfile::TempDir,

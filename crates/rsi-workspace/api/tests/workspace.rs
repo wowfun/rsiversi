@@ -26,10 +26,10 @@ impl DeviceAuthentication for Auth {
         if token.expose_secret() != TOKEN {
             return Err(ApiError::Unauthorized);
         }
-        Ok(AuthenticatedDevice {
-            id: DeviceId::from_bytes([1; 16]),
-            revoked: CancellationToken::new(),
-        })
+        Ok(AuthenticatedDevice::new(
+            DeviceId::from_bytes([1; 16]),
+            CancellationToken::new(),
+        ))
     }
 }
 fn linked(name: &str, factory: Arc<dyn PluginFactory>) -> ResolvedFactory {

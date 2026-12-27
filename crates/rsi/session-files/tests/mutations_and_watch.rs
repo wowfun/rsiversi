@@ -832,10 +832,10 @@ async fn watch_streams_live_updates_stops_on_revocation_and_marks_rescan_on_over
     let reader = source.insert("sess-watch-ro", &root, SandboxMode::ReadOnly, false);
 
     let revoked = CancellationToken::new();
-    let device_origin = CallOrigin::Device(AuthenticatedDevice {
-        id: DeviceId::from_bytes([7; 16]),
-        revoked: revoked.clone(),
-    });
+    let device_origin = CallOrigin::Device(AuthenticatedDevice::new(
+        DeviceId::from_bytes([7; 16]),
+        revoked.clone(),
+    ));
     let watcher_client = client(registry.clone(), device_origin);
     let writer_client = client(registry, CallOrigin::Local);
 

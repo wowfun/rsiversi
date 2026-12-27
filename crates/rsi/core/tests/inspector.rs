@@ -476,10 +476,10 @@ async fn assert_local_access_and_requests(local: &Local) {
         .filter(|value| value.id.domain() == "inspector")
     {
         assert_eq!(operation.access, OperationAccess::Local);
-        let remote = CallOrigin::Device(AuthenticatedDevice {
-            id: DeviceId::from_bytes([7; 16]),
-            revoked: tokio_util::sync::CancellationToken::new(),
-        });
+        let remote = CallOrigin::Device(AuthenticatedDevice::new(
+            DeviceId::from_bytes([7; 16]),
+            tokio_util::sync::CancellationToken::new(),
+        ));
         assert!(local.dispatch.admit(&operation.call(), remote).is_err());
         for invalid in [json!({"unknown": true}), json!({"maximum_items": 0})] {
             let bytes = ByteBudget::new(1024)

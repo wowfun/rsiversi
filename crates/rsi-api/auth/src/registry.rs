@@ -195,10 +195,10 @@ impl DeviceAuthentication for DeviceRegistry {
             .iter()
             .find(|device| !device.credential_retired && device.token_hash == hash)
             .ok_or(ApiError::Unauthorized)?;
-        Ok(AuthenticatedDevice {
-            id: device.record.id.clone(),
-            revoked: state.leases[&device.record.id].clone(),
-        })
+        Ok(AuthenticatedDevice::new(
+            device.record.id.clone(),
+            state.leases[&device.record.id].clone(),
+        ))
     }
 }
 

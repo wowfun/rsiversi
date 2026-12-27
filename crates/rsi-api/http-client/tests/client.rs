@@ -24,10 +24,10 @@ impl DeviceAuthentication for Authentication {
         if token.expose_secret() != TOKEN || self.0.is_cancelled() {
             return Err(ApiError::Unauthorized);
         }
-        Ok(AuthenticatedDevice {
-            id: DeviceId::from_bytes([1; 16]),
-            revoked: self.0.clone(),
-        })
+        Ok(AuthenticatedDevice::new(
+            DeviceId::from_bytes([1; 16]),
+            self.0.clone(),
+        ))
     }
 }
 struct Harness {

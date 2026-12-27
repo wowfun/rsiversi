@@ -147,10 +147,7 @@ impl BackgroundOwnerHandle {
     ) -> Self {
         Self {
             dispatch,
-            device: AuthenticatedDevice {
-                id: background_device_id,
-                revoked: host_retired,
-            },
+            device: AuthenticatedDevice::new(background_device_id, host_retired),
             browser_owner,
         }
     }
@@ -210,10 +207,7 @@ impl ScopedReaderHandle {
     ) -> Self {
         Self {
             dispatch,
-            device: AuthenticatedDevice {
-                id: reader_id,
-                revoked,
-            },
+            device: AuthenticatedDevice::new(reader_id, revoked),
             browser_owner,
             allowed_sessions: Arc::new(allowed_sessions.into_iter().collect()),
         }

@@ -241,3 +241,67 @@ async fn ssh_target_candidates_require_separate_use_manage_and_local_trust_acros
     );
     assert!(running.shutdown().await.is_clean());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn shared_browser_workspaces_enforce_current_ssh_grants_per_credential() {
+    use rsi_api_protocol::{ByteBudget, RegisteredDevice};
+    let fixture = fixture("http://127.0.0.1:1");
+    let running =
+        RunningRsi::boot_host_profile(composition(fixture.paths.clone()), &host_profile(&fixture))
+            .await
+            .unwrap();
+    let devices = running.device_administration().unwrap();
+    let owner = devices.register("Browser owner").await.unwrap();
+    let paired = devices.register("Paired browser").await.unwrap();
+    let auth = running.device_authentication().unwrap();
+    let api = running.api_dispatch().unwrap();
+    let target = rsi_execution_protocol::ExecutionTargetId::parse("b".repeat(32)).unwrap();
+    let spec = rsi_workspace_api::Operation::Register.spec();
+    let bytes = ByteBudget::default()
+        .encode(
+            &json!({"location":{"kind":"ssh","target":target},"path":"/remote"}),
+            spec.maximum_request_bytes,
+        )
+        .unwrap();
+    let register = |caller: &RegisteredDevice| {
+        api.admit_with_browser_owner(
+            &spec.call(),
+            CallOrigin::Device(auth.authenticate(&caller.token).unwrap()),
+            Some(owner.record.id.clone()),
+        )
+        .unwrap()
+    };
+    let use_target = |caller: &RegisteredDevice| Grant {
+        principal: Principal::Device(caller.record.id.clone()),
+        scope: GrantScope::SshUse {
+            target: target.clone(),
+        },
+    };
+
+    // A granted caller reaches provider selection. No helper is connected.
+    grant(&running, use_target(&paired), true).await;
+    assert!(matches!(
+        register(&paired).invoke(bytes.clone()).await,
+        Err(ApiError::Unavailable)
+    ));
+    assert!(matches!(
+        register(&owner).invoke(bytes.clone()).await,
+        Err(ApiError::Unauthorized)
+    ));
+    let held = register(&paired);
+    grant(&running, use_target(&paired), false).await;
+    grant(&running, use_target(&owner), true).await;
+    assert!(matches!(
+        held.invoke(bytes.clone()).await,
+        Err(ApiError::Unauthorized)
+    ));
+    assert!(matches!(
+        register(&paired).invoke(bytes.clone()).await,
+        Err(ApiError::Unauthorized)
+    ));
+    assert!(matches!(
+        register(&owner).invoke(bytes).await,
+        Err(ApiError::Unavailable)
+    ));
+    assert!(running.shutdown().await.is_clean());
+}

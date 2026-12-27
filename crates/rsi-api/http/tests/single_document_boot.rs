@@ -37,7 +37,7 @@ impl DeviceAuthentication for FakeAuth {
         if revoked.is_cancelled() {
             return Err(ApiError::Unauthorized);
         }
-        Ok(AuthenticatedDevice { id, revoked })
+        Ok(AuthenticatedDevice::new(id, revoked))
     }
 }
 

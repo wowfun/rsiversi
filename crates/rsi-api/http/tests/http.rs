@@ -111,10 +111,7 @@ impl DeviceAuthentication for Authentication {
         if revoked.is_cancelled() {
             return Err(ApiError::Unauthorized);
         }
-        Ok(AuthenticatedDevice {
-            id,
-            revoked: revoked.clone(),
-        })
+        Ok(AuthenticatedDevice::new(id, revoked.clone()))
     }
 }
 

@@ -1973,10 +1973,10 @@ async fn visibility_filters_before_order_capacity_cursors_pins_and_exact_summari
     use rsi_navigation_api::{OrderMembership, OrderScope, SummaryRequest};
     let owner = owner().await;
     let hidden = hidden_sessions(&owner).await;
-    let origin = CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice {
-        id: rsi_api_protocol::DeviceId::from_bytes([1; 16]),
-        revoked: tokio_util::sync::CancellationToken::new(),
-    });
+    let origin = CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice::new(
+        rsi_api_protocol::DeviceId::from_bytes([1; 16]),
+        tokio_util::sync::CancellationToken::new(),
+    ));
     let page = owner
         .query(&origin, NavigationFilter::default(), None)
         .unwrap()
@@ -2225,10 +2225,10 @@ async fn protected_scope_is_hidden_in_pages_pins_order_membership_and_exact_summ
         })
         .await
         .unwrap();
-    let device = CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice {
-        id: rsi_api_protocol::DeviceId::from_bytes([9; 16]),
-        revoked: tokio_util::sync::CancellationToken::new(),
-    });
+    let device = CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice::new(
+        rsi_api_protocol::DeviceId::from_bytes([9; 16]),
+        tokio_util::sync::CancellationToken::new(),
+    ));
     let local = owner
         .query(&CallOrigin::Local, NavigationFilter::default(), None)
         .unwrap()
@@ -2371,10 +2371,10 @@ async fn scan_cursors_hide_store_cuts_and_reject_forgery_foreign_callers_and_evi
         .unwrap();
     let cursor = page.next.unwrap();
     assert_eq!(cursor.token.len(), 32);
-    let foreign = CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice {
-        id: rsi_api_protocol::DeviceId::from_bytes([8; 16]),
-        revoked: tokio_util::sync::CancellationToken::new(),
-    });
+    let foreign = CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice::new(
+        rsi_api_protocol::DeviceId::from_bytes([8; 16]),
+        tokio_util::sync::CancellationToken::new(),
+    ));
     assert!(
         owner
             .query(&foreign, cursor.filter.clone(), Some(cursor.clone()))
@@ -2418,10 +2418,10 @@ async fn one_principal_cannot_evict_another_principals_scan() {
         .unwrap()
         .next
         .unwrap();
-    let foreign = CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice {
-        id: rsi_api_protocol::DeviceId::from_bytes([8; 16]),
-        revoked: tokio_util::sync::CancellationToken::new(),
-    });
+    let foreign = CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice::new(
+        rsi_api_protocol::DeviceId::from_bytes([8; 16]),
+        tokio_util::sync::CancellationToken::new(),
+    ));
     for _ in 0..130 {
         owner
             .query(&foreign, NavigationFilter::default(), None)
@@ -2526,10 +2526,10 @@ async fn cursor_successors_and_refreshes_preserve_both_caps_at_global_capacity()
     for id in 1..=120 {
         issue(
             &mut book,
-            &CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice {
-                id: rsi_api_protocol::DeviceId::from_bytes([id; 16]),
-                revoked: tokio_util::sync::CancellationToken::new(),
-            }),
+            &CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice::new(
+                rsi_api_protocol::DeviceId::from_bytes([id; 16]),
+                tokio_util::sync::CancellationToken::new(),
+            )),
             None,
         )
         .unwrap();

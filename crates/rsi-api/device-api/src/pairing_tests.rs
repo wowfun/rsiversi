@@ -72,12 +72,7 @@ async fn only_the_active_owner_credential_can_manage_devices() {
     let hub = &endpoint.service;
     let owner = DeviceId::from_bytes([1; 16]);
     let revoked = CancellationToken::new();
-    let device = |id| {
-        CallOrigin::Device(AuthenticatedDevice {
-            id,
-            revoked: revoked.clone(),
-        })
-    };
+    let device = |id| CallOrigin::Device(AuthenticatedDevice::new(id, revoked.clone()));
     assert!(matches!(
         hub.authorize(&device(DeviceId::from_bytes([2; 16]))),
         Err(ApiError::Unauthorized)

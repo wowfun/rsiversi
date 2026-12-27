@@ -554,6 +554,33 @@ async fn directory_excludes_only_the_named_slot_and_tracks_registration_across_r
 }
 
 #[tokio::test]
+async fn a_shared_browser_owner_confers_no_managed_slot_on_a_paired_credential() {
+    use rsi_api_protocol::CallOrigin;
+    let registry = open(TestDomain::new().await).await;
+    let owner = registry
+        .rotate_managed_if("local-web", "Local Web", None)
+        .await
+        .unwrap();
+    let guest = registry.register("Paired browser").await.unwrap();
+    let mut actor = registry.authenticate(&guest.token).unwrap();
+    actor.bind_browser_owner(owner.record.id.clone());
+    assert_eq!(actor.id, owner.record.id);
+    assert_eq!(actor.credential_id(), &guest.record.id);
+    let held = CallOrigin::Device(actor);
+    let current = CallOrigin::Device(registry.authenticate(&owner.token).unwrap());
+    assert!(!registry.owns_managed_slot("local-web", &held).unwrap());
+    assert!(registry.owns_managed_slot("local-web", &current).unwrap());
+
+    assert!(registry.revoke(&guest.record.id).await.unwrap());
+    assert!(matches!(
+        registry.owns_managed_slot("local-web", &held),
+        Err(ApiError::Unauthorized)
+    ));
+    assert!(registry.owns_managed_slot("local-web", &current).unwrap());
+    registry.close().await;
+}
+
+#[tokio::test]
 async fn managed_rotation_checks_observed_identity_without_revoking_on_conflict() {
     let registry = open(TestDomain::new().await).await;
     assert!(registry.managed_device("local-web").unwrap().is_none());

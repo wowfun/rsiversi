@@ -583,7 +583,7 @@ impl ApplicationUpstream {
             .map(|request| {
                 let mut device = request.device.clone();
                 if !credential && let Some(id) = &request.domain_id {
-                    device.id = id.clone();
+                    device.bind_browser_owner(id.clone());
                 }
                 device
             })
@@ -1260,10 +1260,10 @@ mod request_resource_tests {
 
     #[test]
     fn replacing_a_process_keeps_the_browser_and_retires_every_old_request() {
-        let device = AuthenticatedDevice {
-            id: rsi_api_protocol::DeviceId::generate().unwrap(),
-            revoked: CancellationToken::new(),
-        };
+        let device = AuthenticatedDevice::new(
+            rsi_api_protocol::DeviceId::generate().unwrap(),
+            CancellationToken::new(),
+        );
         let process = |key: &str| {
             Arc::new(
                 ApplicationUpstream::preparing(
@@ -1298,10 +1298,10 @@ mod request_resource_tests {
             CancellationToken::new(),
         )
         .unwrap();
-        let device = AuthenticatedDevice {
-            id: rsi_api_protocol::DeviceId::generate().unwrap(),
-            revoked: CancellationToken::new(),
-        };
+        let device = AuthenticatedDevice::new(
+            rsi_api_protocol::DeviceId::generate().unwrap(),
+            CancellationToken::new(),
+        );
         let first = upstream.open_callback(&device).unwrap();
         let other = upstream.open_callback(&device).unwrap();
         upstream
@@ -1345,14 +1345,11 @@ mod request_resource_tests {
             CancellationToken::new(),
         )
         .unwrap();
-        let owner = AuthenticatedDevice {
-            id: rsi_api_protocol::DeviceId::generate().unwrap(),
-            revoked: CancellationToken::new(),
-        };
-        let browser = AuthenticatedDevice {
-            id: owner.id.clone(),
-            revoked: CancellationToken::new(),
-        };
+        let owner = AuthenticatedDevice::new(
+            rsi_api_protocol::DeviceId::generate().unwrap(),
+            CancellationToken::new(),
+        );
+        let browser = AuthenticatedDevice::new(owner.id.clone(), CancellationToken::new());
         let background = upstream.open_callback(&owner).unwrap();
         let request = upstream.open_callback(&browser).unwrap();
         let request_id = request.id().to_owned();
@@ -1396,10 +1393,10 @@ mod request_resource_tests {
 
     #[test]
     fn in_process_upstream_publishes_and_swaps_cleanly_with_loopback_generation() {
-        let device = AuthenticatedDevice {
-            id: rsi_api_protocol::DeviceId::generate().unwrap(),
-            revoked: CancellationToken::new(),
-        };
+        let device = AuthenticatedDevice::new(
+            rsi_api_protocol::DeviceId::generate().unwrap(),
+            CancellationToken::new(),
+        );
         let in_proc = Arc::new(
             ApplicationUpstream::in_process(
                 Arc::new(EchoHandler),

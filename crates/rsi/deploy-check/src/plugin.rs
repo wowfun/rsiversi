@@ -497,10 +497,10 @@ mod tests {
     #[test]
     fn return_of_protected_evidence_requires_both_transport_and_policy_to_remain_live() {
         let revoked = tokio_util::sync::CancellationToken::new();
-        let origin = CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice {
-            id: rsi_api_protocol::DeviceId::from_bytes([9; 16]),
-            revoked: revoked.clone(),
-        });
+        let origin = CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice::new(
+            rsi_api_protocol::DeviceId::from_bytes([9; 16]),
+            revoked.clone(),
+        ));
         let grant = tokio_util::sync::CancellationToken::new();
         authorize_read_return(&origin, &grant).unwrap();
         revoked.cancel();

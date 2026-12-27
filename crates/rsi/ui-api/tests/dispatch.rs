@@ -28,10 +28,10 @@ fn action(application: &str, item: &Item) -> Invoke {
     }
 }
 fn device(id: u8) -> CallOrigin {
-    CallOrigin::Device(AuthenticatedDevice {
-        id: DeviceId::from_bytes([id; 16]),
-        revoked: CancellationToken::new(),
-    })
+    CallOrigin::Device(AuthenticatedDevice::new(
+        DeviceId::from_bytes([id; 16]),
+        CancellationToken::new(),
+    ))
 }
 
 #[tokio::test]
