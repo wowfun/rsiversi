@@ -226,10 +226,9 @@ function createAppControls(host: HTMLElement, launcher: ReturnType<typeof create
     primary.type = "button";
     primary.className = "rsi-btn rsi-open-in-primary";
     primary.dataset.action = "open-in-app";
-    let primaryGlyph: Element = icon(doc, "open-external");
     let primaryGlyphUrl: string | null = null;
     const caption = doc.createElement("span");
-    primary.append(primaryGlyph, caption);
+    primary.append(icon(doc, "open-external"), caption);
     const toggle = doc.createElement("button");
     toggle.type = "button";
     toggle.className = "rsi-btn rsi-open-in-caret";
@@ -311,7 +310,7 @@ function createAppControls(host: HTMLElement, launcher: ReturnType<typeof create
     function showMenu(last = false) {
       const {busy} = launcher.state.getSnapshot();
       const path = target();
-      if (!path || busy || toggle.hidden || anchor?.toggle === toggle) return;
+      if (!path || busy || !toggle.parentNode || anchor?.toggle === toggle) return;
       const apps = appsForTarget();
       closeMenu();
       anchor = {toggle, path};
@@ -340,18 +339,17 @@ function createAppControls(host: HTMLElement, launcher: ReturnType<typeof create
       const {choice, busy} = launcher.state.getSnapshot();
       const apps = appsForTarget();
       chosen = apps.find(app => app.id === choice && !isReveal(app)) ?? apps[0];
-      if (anchor?.toggle === toggle && (busy || anchor.path !== path || !host.contains(root))) closeMenu();
+      if (anchor?.toggle === toggle && (busy || apps.length < 2 || anchor.path !== path || !host.contains(root))) closeMenu();
       root.hidden = !path || !chosen;
       if (!path || !chosen) {
         if (primary.parentNode) root.replaceChildren();
         return;
       }
-      if (!primary.parentNode) root.append(primary, toggle);
+      if (!primary.parentNode) root.append(primary);
       const nextUrl = launcher.iconUrl(chosen);
       if (nextUrl !== primaryGlyphUrl) {
         const replacement: Element = nextUrl ? makeIconImg(nextUrl) : icon(doc, "open-external");
         primary.replaceChildren(replacement, caption);
-        primaryGlyph = replacement;
         primaryGlyphUrl = nextUrl;
       }
       const label = isReveal(chosen) ? labelFor(chosen) : t("openIn.prefix") + " " + labelFor(chosen);
@@ -362,7 +360,9 @@ function createAppControls(host: HTMLElement, launcher: ReturnType<typeof create
       primary.title = label + "\n" + path;
       toggle.title = t("openIn.choose") + suffix;
       toggle.setAttribute("aria-label", toggle.title);
-      toggle.hidden = apps.length <= 1;
+      if (apps.length > 1) {
+        if (!toggle.parentNode) root.append(toggle);
+      } else if (toggle.parentNode) toggle.remove();
       for (const control of [primary, toggle]) {
         if (busy) control.setAttribute("aria-disabled", "true");
         else control.removeAttribute("aria-disabled");

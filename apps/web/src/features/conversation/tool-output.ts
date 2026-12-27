@@ -658,13 +658,17 @@ export function createToolDisclosure(
       const detail = doc.createElement("span");
       detail.className = "rsi-process-summary";
       summaryDetailEl = detail;
-      summary.insertBefore(sep, exitBadgeEl ?? inspect ?? null);
-      summary.insertBefore(detail, exitBadgeEl ?? inspect ?? null);
+      summary.insertBefore(sep, exitBadgeEl ?? null);
+      summary.insertBefore(detail, exitBadgeEl ?? null);
     }
     if (summaryDetailEl.textContent !== line) summaryDetailEl.textContent = line;
   }
 
   function sync() {
+    if (inspect) {
+      const parent = element.open ? element : summary;
+      if (inspect.parentNode !== parent) parent.append(inspect);
+    }
     if (element.open && mounted && phase !== "preparing") {
       if (outlet || output.childNodes.length) return;
       const cwd = getCwd?.();

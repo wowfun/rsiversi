@@ -49,7 +49,8 @@ export function workDisclosures(
       labelEl.className = "rsi-turn-fold-label";
       const chevronEl = icon(doc, "chevron-down");
       chevronEl.classList.add("rsi-turn-fold-chevron");
-      btn.append(labelEl, chevronEl);
+      if (step) btn.append(chevronEl, labelEl);
+      else btn.append(labelEl, chevronEl);
       el.append(btn);
     }
     const btn = el.firstElementChild as HTMLButtonElement;

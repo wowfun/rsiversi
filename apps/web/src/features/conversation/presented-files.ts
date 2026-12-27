@@ -86,7 +86,9 @@ export function renderPresentedFiles(
       const description = doc.createElement("small");
       description.textContent = file.description || fileExtension(name).toUpperCase() || t("files.genericFile");
       card.setAttribute("aria-label", t("files.previewDelivery", {name}) + " · " + description.textContent);
-      card.append(tile, title, description);
+      const details = doc.createElement("span");
+      details.append(title, description);
+      card.append(tile, details);
       const preview = () => { if (card.isConnected && (!more || more.open)) open(file.path, name); };
       card.onclick = preview;
       row.append(card);
