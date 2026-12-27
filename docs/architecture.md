@@ -45,7 +45,7 @@ target connection inputs and transport mechanics under product-issued authority.
 The [Node runtime family](../crates/rsi-node/README.md) (`crates/rsi-node/core`,
 package `rsi-node-runtime`) owns bounded native Node executable configuration,
 strict platform environment allowlisting and startup version/architecture
-probing without product, Agent, Jobs or Workflow semantics. Its startup probe
+probing without product, Agent, Jobs or program execution semantics. Its startup probe
 validates only an operator-configured native binary (never model input, with
 zero workspace, Session or credential authority) under `env_clear()`, a strict
 platform allowlist, null `stdin`/`stderr`, a 1 MiB output cap, a five-second

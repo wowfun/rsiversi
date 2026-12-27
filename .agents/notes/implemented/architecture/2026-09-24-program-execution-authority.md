@@ -13,6 +13,9 @@ mailbox, whose 64-message bound is independent of workflow concurrency.
 
 ## Decision
 
+The [foreground coordinator decision](../simplification/2026-12-27-foreground-program-tools.md)
+supersedes detached ownership and its continuation admission.
+
 The protocol uses explicit Model and Program Tool origins. A foreground program call records
 its exact started coordinator effect and monotonically admitted call ordinal.
 The sealed Local Tool definition declares Unavailable, Callable, Coordinator or Workflow;

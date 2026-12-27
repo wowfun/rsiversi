@@ -25,14 +25,14 @@ chat UI at compile time. RSIversi is architected for **runtime malleability and
 closed-loop capability evolution**:
 
 - **Live-extensible capability kernel**: Every model adapter, Agent Kernel
-  service, context builder, tool provider, workflow engine, and UI surface is an
+  service, context builder, tool provider, program runtime, and UI surface is an
   ordinary [`rsi-meta`](crates/rsi-meta/README.md) plugin governed by live
   generation-fenced scopes rather than ad-hoc global state.
 - Choose a sandbox and approval policy for the work you grant to the Agent.
   The developer preview runs tools and plugins with access to your workspace.
   Read the [safety guidance](SAFETY.md) before connecting credentials.
 - **Recursive self-improvement trajectory**: Because capabilities, Skills,
-  Workflows, and Web UI slot contributions mount dynamically on one resident
+  program tools, and Web UI slot contributions mount dynamically on one resident
   Host, agents and operators can turn recurring project friction into verified
   tools, domain-specific views, and standing automations inside the workspace.
 
@@ -55,9 +55,9 @@ Choose the [Web interface](apps/serve/README.md#local-web-launch),
 integration with another client, use [Headless](apps/terminal/docs/line-application.md)
 or [ACP](apps/acp/README.md).
 
-Optional [Workflows](examples/rsi/workflow/README.md) coordinate agent tasks
-through JavaScript. They require explicitly enabling the Node runtime in the
-Host Profile and selecting the `workflow` Agent preset.
+[Programmatic tool calling](examples/rsi/ptc/README.md) lets the agent
+combine tool calls in TypeScript. Both editions include the `ptc` preset.
+Enable the Node runtime in the Host Profile before selecting it.
 
 ## Everything is a plugin
 
@@ -88,7 +88,7 @@ By default, the installers below build and install the slim **`core` edition**
 (`serve`, TUI, ACP, MCP, Web support, scheduling, goals, and plugin host)
 together with the **Web interface**. Pass `--no-web` (`-NoWeb` on PowerShell) to
 skip Web and install the CLI/TUI core without Node.js. Optional built-in
-enhancements—LSP, Workflow Program, Extension Agent, and Linux Browser, Deploy
+enhancements—LSP, Extension Agent, and Linux Browser, Deploy
 Check, and SSH targets—require the **`full` edition** (`--edition full`; see
 [choosing an edition and upgrading](docs/user/source-install.md#upgrade-and-transfer-existing-data)).
 

@@ -11,6 +11,9 @@ succeeded. Schedule had the same source of future drift.
 
 ## Decision
 
+The [foreground coordinator decision](../simplification/2026-12-27-foreground-program-tools.md)
+supersedes detached ownership and its continuation admission.
+
 Goal and Schedule export their codec versions. Their domain registrations and
 the workflow allowlist consume those values. Kernel retains exact identity
 matching. Tests issue real continuation leases, reserve and claim automatic

@@ -5105,8 +5105,6 @@ dependencies = [
  "getrandom 0.3.4",
  "rsi-agent-composition-protocol",
  "rsi-agent-context",
- "rsi-agent-goal",
- "rsi-agent-schedule",
  "rsi-agent-session-protocol",
  "rsi-agent-store-protocol",
  "rsi-agent-store-sqlite",
@@ -5220,9 +5218,6 @@ version = "0.0.1"
 dependencies = [
  "async-trait",
  "futures-util",
- "rsi-agent-goal",
- "rsi-agent-plan-policy",
- "rsi-agent-schedule",
  "rsi-agent-session-protocol",
  "rsi-agent-turn-protocol",
  "rsi-api-protocol",
@@ -5346,6 +5341,7 @@ dependencies = [
  "rsi-sandbox",
  "rsi-tools-protocol",
  "rsi-workspace-path",
+ "rsi-workspace-protocol",
  "schemars 1.2.2",
  "serde",
  "serde_json",
@@ -6608,6 +6604,8 @@ dependencies = [
  "hex",
  "libc",
  "libloading 0.8.9",
+ "reqwest 0.12.28",
+ "rsi-api-http",
  "rsi-counters",
  "rsi-desktop-bridge",
  "rsi-files-native-fs",
@@ -6637,10 +6635,13 @@ name = "rsi-desktop-bridge"
 version = "0.0.1"
 dependencies = [
  "rsi-api-protocol",
+ "rsi-execution-protocol",
  "rsi-files-protocol",
  "rsi-session-protocol",
+ "rsi-workspace-protocol",
  "serde",
  "serde_json",
+ "url",
 ]
 
 [[package]]
@@ -6919,6 +6920,7 @@ dependencies = [
 name = "rsi-history-api"
 version = "0.0.1"
 dependencies = [
+ "futures-util",
  "rsi-agent-session-protocol",
  "rsi-api-protocol",
  "rsi-conversation",
@@ -7703,6 +7705,7 @@ dependencies = [
  "async-trait",
  "rsi-meta-contract",
  "rsi-workspace-path",
+ "rustix 1.1.4",
  "schemars 1.2.2",
  "serde",
  "serde_json",
@@ -7732,16 +7735,24 @@ dependencies = [
 name = "rsi-schedule"
 version = "0.0.1"
 dependencies = [
+ "async-stream",
  "async-trait",
  "futures-util",
+ "getrandom 0.3.4",
+ "hex",
  "rsi-agent-schedule",
  "rsi-agent-session-protocol",
  "rsi-agent-store-protocol",
  "rsi-agent-turn-protocol",
+ "rsi-api-protocol",
  "rsi-meta",
  "rsi-navigation",
+ "rsi-persistence-testkit",
+ "rsi-sandbox",
  "rsi-session-protocol",
+ "rsi-storage-domain",
  "rsi-workspace-protocol",
+ "schemars 1.2.2",
  "serde",
  "serde_json",
  "tokio",
@@ -9011,11 +9022,13 @@ dependencies = [
  "getrandom 0.3.4",
  "hex",
  "rsi-acp-protocol",
+ "rsi-agent-composition-protocol",
  "rsi-agent-session-protocol",
  "rsi-agent-store-protocol",
  "rsi-agent-turn-protocol",
  "rsi-ai-protocol",
  "rsi-api-protocol",
+ "rsi-apply-patch",
  "rsi-execution",
  "rsi-files",
  "rsi-files-native-fs",
@@ -9025,6 +9038,7 @@ dependencies = [
  "rsi-process-local",
  "rsi-sandbox",
  "rsi-sandbox-local",
+ "rsi-session-protocol",
  "rsi-workspace-protocol",
  "rsi-workspace-review-api",
  "rustix 1.1.4",

@@ -17,7 +17,7 @@ RSIversi 目前处于**预发布阶段**。API、插件契约和保存格式都�
 
 传统编码代理往往在编译期固化提示词循环、工具集与单一聊天窗口；RSIversi 则面向**运行时动态可塑性与闭环能力自演进（Recursive Self-Improvement）**而设计：
 
-- **可热扩展的插件化能力内核**：模型适配器、Agent 内核、上下文构建器、工具提供方、工作流引擎乃至前端插槽贡献，全部是受 [`rsi-meta`](crates/rsi-meta/README.md) 生命周期代数管理的普通插件。
+- **可热扩展的插件化能力内核**：模型适配器、Agent 内核、上下文构建器、工具提供方、程序运行时乃至前端插槽贡献，全部是受 [`rsi-meta`](crates/rsi-meta/README.md) 生命周期代数管理的普通插件。
 - 按任务为 Agent 选择沙箱模式和审批策略。开发者预览版中的工具和插件可以访问工作区，接入凭据前请阅读[安全使用说明](SAFETY.md)。
 - **面向自演进的闭环工作台**：依托同一常驻 Host 的多端同步与实时插槽（`SlotRegistry`）热插拔能力，人类与 Agent 可以将高频工程摩擦沉淀为经验证的原生工具、技能、工作流与专属交互面板。
 
@@ -33,8 +33,8 @@ RSIversi 目前处于**预发布阶段**。API、插件契约和保存格式都�
 脚本调用或与其他客户端集成时，可使用[无界面模式（Headless）](apps/terminal/docs/line-application.md)
 或 [ACP](apps/acp/README.md)。
 
-可选的[工作流](examples/rsi/workflow/README.md)通过 JavaScript 协调 Agent 任务。
-使用前需要在宿主组合配置（Host Profile）中显式启用 Node 运行时，并选择 `workflow` Agent 预设。
+[编程式工具调用](examples/rsi/ptc/README.md)让 Agent 使用 TypeScript 组合多个工具调用。
+两个版本均提供 `ptc` 预设。使用前请在宿主组合配置（Host Profile）中启用 Node 运行时。
 
 ## Everything is a plugin
 
@@ -57,7 +57,7 @@ git clone https://github.com/wowfun/rsiversi.git
 cd rsiversi
 ```
 
-下方安装脚本默认一并构建并安装精简的 **`core` 版本**（含 `serve`、TUI、ACP、MCP、Web 支持、定时与目标调度及插件宿主）与 **Web 界面**。传入 `--no-web`（PowerShell 为 `-NoWeb`）可跳过 Web，无需 Node.js 仅安装 CLI/TUI 核心。可选内置增强能力（LSP、工作流脚本运行时、扩展 Agent 以及 Linux 浏览器、部署检查与 SSH 目标）需使用 **`full` 完整版本**（`--edition full`，详见[版本选择与升级](docs/i18n/zh-CN/user/source-install.md#升级与导入已有数据)）。
+下方安装脚本默认一并构建并安装精简的 **`core` 版本**（含 `serve`、TUI、ACP、MCP、Web 支持、定时与目标调度及插件宿主）与 **Web 界面**。传入 `--no-web`（PowerShell 为 `-NoWeb`）可跳过 Web，无需 Node.js 仅安装 CLI/TUI 核心。可选内置增强能力（LSP、扩展 Agent 以及 Linux 浏览器、部署检查与 SSH 目标）需使用 **`full` 完整版本**（`--edition full`，详见[版本选择与升级](docs/i18n/zh-CN/user/source-install.md#升级与导入已有数据)）。
 
 Windows 使用 Windows 11 24H2 或更新版本的 x64 系统，
 将仓库放在固定本地 NTFS 磁盘上，然后在 PowerShell 中执行：
