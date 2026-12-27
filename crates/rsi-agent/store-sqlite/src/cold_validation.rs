@@ -343,6 +343,31 @@ impl SqliteStore {
         .map_err(|error| StoreError::Io(format!("SQLite worker failed: {error}")))?
     }
 
+    pub(super) async fn validated_activity_selection(
+        &self,
+        sessions: &[SessionId],
+    ) -> Vec<(SessionId, Result<()>)> {
+        let mut missing = Vec::new();
+        {
+            let mut cache = self.inner.validated_sessions.lock().ok();
+            for (slot, id) in sessions.iter().enumerate() {
+                if !cache.as_mut().is_some_and(|cache| cache.has_proof(id)) {
+                    missing.push(slot);
+                }
+            }
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        self.inner.cold_validation.metrics.cache_hits.fetch_add(
+            u64::try_from(sessions.len() - missing.len()).expect("bounded selection"),
+            Ordering::Relaxed,
+        );
+        let mut selected: Vec<_> = sessions.iter().cloned().map(|id| (id, Ok(()))).collect();
+        for slot in missing {
+            selected[slot].1 = self.ensure_session_validated(&sessions[slot]).await;
+        }
+        selected
+    }
+
     pub(super) async fn ensure_session_validated(&self, id: &SessionId) -> Result<()> {
         if self.is_blank(id)? {
             return Ok(());

@@ -200,9 +200,11 @@ async fn warm_access_and_cut_batches_have_three_measured_reader_operations() {
     }
     store.begin_store_measurements();
     assert_eq!(store.session_access(&ids).await.unwrap().len(), 128);
+    let hits = store.cold_validation_metrics().cache_hits;
     for batch in ids.chunks(64) {
         assert_eq!(store.session_activity_cuts(batch).await.unwrap().len(), 64);
     }
+    assert_eq!(store.cold_validation_metrics().cache_hits, hits + 128);
     let measurements = store.take_store_measurements();
     assert!(measurements.validation.is_empty());
     assert_eq!(

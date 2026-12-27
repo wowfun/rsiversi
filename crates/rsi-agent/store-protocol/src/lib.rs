@@ -3271,19 +3271,21 @@ pub fn validate_activity_cut_selection(sessions: &[SessionId]) -> Result<()> {
     validate_unique_selection(sessions, "activity-cut", 64)
 }
 
+fn unique_sessions(sessions: &[SessionId]) -> bool {
+    sessions.is_sorted_by(|a, b| a < b)
+        || sessions
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+            == sessions.len()
+}
+
 fn validate_unique_selection(
     sessions: &[SessionId],
     operation: &str,
     maximum: usize,
 ) -> Result<()> {
-    if sessions.is_empty()
-        || sessions.len() > maximum
-        || sessions
-            .iter()
-            .collect::<std::collections::BTreeSet<_>>()
-            .len()
-            != sessions.len()
-    {
+    if sessions.is_empty() || sessions.len() > maximum || !unique_sessions(sessions) {
         return Err(StoreError::Invalid(format!(
             "{operation} selection must contain 1..={maximum} unique Sessions"
         )));
@@ -3577,6 +3579,13 @@ mod tests {
                 );
             }
             assert_eq!(validate(&sessions[..maximum]), Ok(()));
+            let mut ordered = sessions[..maximum].to_vec();
+            ordered.sort_unstable();
+            assert_eq!(validate(&ordered), Ok(()));
+            ordered.reverse();
+            assert_eq!(validate(&ordered), Ok(()));
+            ordered[0] = ordered[maximum - 1].clone();
+            assert!(validate(&ordered).is_err());
         }
     }
 

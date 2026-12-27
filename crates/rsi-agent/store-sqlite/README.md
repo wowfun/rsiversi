@@ -477,9 +477,10 @@ referenced and inline claim encodings, alternating read order and reporting
 database bytes and latency without a nondeterministic timing gate. Its cold
 samples reopen the Store and validate the Session; they do not flush OS caches.
 
-An activity-cut batch obtains up to 64 canonical-history proofs sequentially
-before its single snapshot query. Warm proofs reuse the cache; a fully cold batch
-can require 64 validation jobs, with latency dependent on each Session's history.
+An activity-cut batch checks up to 64 canonical-history proofs under one
+short cache lock before its single snapshot query. Misses follow the existing
+validation path sequentially after the guard drops. A fully cold batch can
+require 64 validation jobs, with latency dependent on each Session's history.
 The batch retains each validation result with its Session ID through the query.
 It neither takes pin slots nor repopulates the cache after eviction.
 

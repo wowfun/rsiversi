@@ -27,13 +27,7 @@ impl<'a> ActivityScope<'a> {
 
 /// Validates one exact summary request before Store access.
 pub fn validate_activity_summaries(sessions: &[SessionId]) -> Result<()> {
-    if sessions.len() > 64
-        || sessions
-            .iter()
-            .collect::<std::collections::BTreeSet<_>>()
-            .len()
-            != sessions.len()
-    {
+    if sessions.len() > 64 || !crate::unique_sessions(sessions) {
         return Err(StoreError::Invalid(
             "activity summary request exceeds 64 unique identities".into(),
         ));

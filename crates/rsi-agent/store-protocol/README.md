@@ -227,6 +227,9 @@ return ordered per-item location/protection results from one metadata snapshot.
 Activity-cut batches likewise require 1..=64 unique identities and return each
 Session's durable Fact tail and whether an open Turn exists. Successful cuts in
 one batch share one read snapshot; separate batches need not share a horizon.
+These batches and exact activity summaries accept distinct identities in caller
+order. Strictly increasing input establishes uniqueness in a single pass
+without allocating a set.
 Providers establish canonical-history validation before reading Turn indexes.
 Missing, retired or corrupt Sessions are per-item errors; failure to admit or
 read the batch is an outer error. Neither operation grants product authority.

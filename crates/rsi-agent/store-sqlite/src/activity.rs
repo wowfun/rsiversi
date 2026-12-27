@@ -125,10 +125,7 @@ impl SqliteStore {
                 .map(|id| compact_cut(&blanks, id.clone()))
                 .collect());
         }
-        let mut selected = Vec::with_capacity(sessions.len());
-        for id in sessions {
-            selected.push((id.clone(), self.ensure_session_validated(id).await));
-        }
+        let selected = self.validated_activity_selection(sessions).await;
         let owner = std::sync::Arc::clone(&self.inner);
         #[cfg(test)]
         let pause = self.inner.activity_cut_pause.lock().unwrap().take();
