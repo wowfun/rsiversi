@@ -398,11 +398,8 @@ impl ModelAttemptLog {
         if data.v != 2 {
             return Err(invalid("unsupported version"));
         }
-        let mut encoded = STREAM_ENVELOPE_BASE_BYTES - usize::from(data.retain_context)
-            + match &data.scheduled_retry {
-                Some(retry) => 19 + compact_json_len(retry)?,
-                None => 0,
-            };
+        // The settlement envelope reserve covers the retry chosen after the terminal.
+        let mut encoded = STREAM_ENVELOPE_BASE_BYTES - usize::from(data.retain_context);
         let mut starts = Vec::with_capacity(data.records.len());
         let mut validator = LanguageStreamValidator::new();
         let mut elapsed = 0_u64;
@@ -2184,6 +2181,83 @@ mod tests {
         let (answer, _, more) = attempt.visible_text_prefixes(5, false);
         assert_eq!(answer, "界al");
         assert!(more);
+    }
+
+    #[test]
+    fn scheduled_retry_round_trips_when_the_failed_terminal_fills_the_stream() {
+        use crate::{
+            EffectId, MAXIMUM_AGENT_IDENTIFIER_BYTES, ModelEventPurpose, SessionFact,
+            SessionFactBody, TurnId,
+        };
+        let mut builder = ModelAttemptBuilder::new();
+        builder
+            .push(
+                0,
+                LanguageEvent::ContentStarted {
+                    index: 0,
+                    content: ContentStart::Text,
+                },
+            )
+            .unwrap();
+        let failed = LanguageEvent::Failed {
+            error: AiError::new(
+                ErrorKind::RateLimited,
+                ErrorPhase::Stream,
+                DispatchStatus::Dispatched,
+                "provider.rate_limit",
+            )
+            .unwrap(),
+            replay: Some(
+                rsi_ai_protocol::ProviderExtension::new(
+                    "replay",
+                    1,
+                    serde_json::Value::String("r".repeat(MODEL_ATTEMPT_TERMINAL_RESERVE)),
+                )
+                .unwrap(),
+            ),
+        };
+        // Fill the last run exactly, including both commas and the terminal.
+        let fixed = builder.encoded_len()
+            + 2
+            + delta_run_json_len(DeltaKind::Text, 0, 0, &[], &[SmolStr::default()])
+            + event_record_json_len(0, &failed).unwrap();
+        builder
+            .push(
+                0,
+                LanguageEvent::ContentDelta {
+                    index: 0,
+                    delta: ContentDelta::Text("x".repeat(STREAM_BYTES - fixed)),
+                },
+            )
+            .unwrap();
+        // A second timestamp digit would exceed the event budget by one.
+        assert!(builder.push(10, failed.clone()).is_err());
+        builder.push(0, failed).unwrap();
+        assert_eq!(builder.encoded_len(), STREAM_BYTES);
+        let retry = ScheduledModelRetry {
+            effect_id: EffectId::new("n".repeat(MAXIMUM_AGENT_IDENTIFIER_BYTES)).unwrap(),
+            number: 16,
+            delay_ms: 60_000,
+        };
+        let attempt = builder.finish_with_retry(false, Some(retry)).unwrap();
+        let fact = SessionFact::new(
+            u64::MAX,
+            u64::MAX,
+            SessionFactBody::ModelAttemptSettled {
+                turn_id: TurnId::new("t".repeat(MAXIMUM_AGENT_IDENTIFIER_BYTES)).unwrap(),
+                effect_id: EffectId::new("e".repeat(MAXIMUM_AGENT_IDENTIFIER_BYTES)).unwrap(),
+                attempt,
+                purpose: ModelEventPurpose::ContextCompaction,
+            },
+        )
+        .unwrap();
+        let encoded = fact.encoded_body().unwrap();
+        assert!(encoded.len() <= MAXIMUM_MODEL_ATTEMPT_BYTES);
+        let reopened: SessionFactBody = serde_json::from_slice(encoded).unwrap();
+        assert!(
+            reopened.eq(fact.body()),
+            "the full settlement changed on replay"
+        );
     }
 
     #[test]

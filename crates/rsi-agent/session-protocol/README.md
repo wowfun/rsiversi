@@ -425,8 +425,11 @@ with slices of the normalized event's compact JSON text. Each part carries the
 original time, a nonempty `s` and `more`. Only the final part advances the event
 cursor. Parts must be contiguous with the same kind, time and block where
 applicable. A structural event cannot contain a packed delta.
-The complete settlement body is limited to 32 MiB, including 64 KiB reserved for a terminal
-event. Capacity failure cancels the provider and settles the accepted prefix
+The complete settlement body is limited to 32 MiB. The builder and reader
+leave 4 KiB of that allowance for the settlement envelope, bounded identities,
+purpose and optional scheduled retry. Within the remaining event allowance
+the builder reserves 64 KiB for a terminal event. The complete body writer
+also enforces the 32 MiB limit. Capacity failure cancels the provider and settles the accepted prefix
 with `model_output.capacity`; it never silently drops evidence or authorizes
 tools. The existing 36 MiB Fact and 64 MiB Store transaction bounds remain.
 Exactly one settlement must match a started effect, including after controlled
