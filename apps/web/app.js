@@ -12,16 +12,19 @@ const LAUNCHER_COPY = {
     initFailed: "Workbench initialization failed. Check the Host configuration and reload.",
     reload: "Reload",
     continueSession: "Continue with existing session",
-    pairCode: "Six-digit invitation code",
-    pairAsk: "Request access",
+    pairCode: "Invitation code (optional)",
+    pairAsk: "Request to pair",
+    pairCreating: "Requesting approval…",
+    pairLimit: "Too many requests. Wait a moment before requesting again.",
     pairCheck: "Check request",
     pairCancel: "Cancel request",
-    pairWait: "Ask the owner to approve only if this number matches.",
+    pairWaiting: "Waiting for approval…",
+    pairWait: "Ask the owner to open Settings → Remote connection. Approve only if the codes match.",
     pairLost: "The request could not be confirmed. Check its status before trying again.",
     pairUnavailable: "Pairing is unavailable here. Use a device receipt.",
     pairOutcome: {
       invalid: "Incorrect code. Check the invitation and try again.",
-      expired: "This invitation has expired. Ask the owner for a new code.",
+      expired: "This request expired. Request to pair again.",
       used: "Another browser has claimed this code. Ask for a new one.",
       cancelled: "The pairing request was cancelled.",
       exhausted: "Too many incorrect attempts. Ask for a new code.",
@@ -57,16 +60,19 @@ const LAUNCHER_COPY = {
     initFailed: "工作台初始化失败。请检查主机配置后重新加载。",
     reload: "重新加载",
     continueSession: "继续使用现有会话",
-    pairCode: "六位邀请码",
-    pairAsk: "申请连接",
+    pairCode: "邀请码（可选）",
+    pairAsk: "申请配对",
+    pairCreating: "正在申请配对…",
+    pairLimit: "申请过于频繁，请稍候再试。",
     pairCheck: "查看申请状态",
     pairCancel: "取消申请",
-    pairWait: "请让所有者核对下方号码，仅在两端号码一致时批准连接。",
+    pairWaiting: "正在等待批准…",
+    pairWait: "请让所有者打开「设置 → 远程连接」，仅在两端配对码一致时批准连接。",
     pairLost: "暂时无法确认结果。请先查看申请状态。",
     pairUnavailable: "此地址不支持配对，请使用设备凭据连接。",
     pairOutcome: {
       invalid: "邀请码有误，请核对后重试。",
-      expired: "邀请已过期，请向所有者获取新的邀请码。",
+      expired: "申请已过期，请重新申请配对。",
       used: "其他浏览器已使用此邀请码，请获取新的邀请码。",
       cancelled: "配对申请已取消。",
       exhausted: "错误次数过多，请获取新的邀请码。",
@@ -341,8 +347,10 @@ function bindPairing() {
       "x-rsi-pairing-key": key,
       "x-rsi-pairing-action": action,
     };
-    if (action === "claim") {
-      headers["x-rsi-pairing-code"] = input.value;
+    const starting = action === "claim" || action === "request";
+    if (starting) {
+      if (action === "claim") headers["x-rsi-pairing-code"] = input.value;
+      showStatus(copy.pairCreating);
       input.value = "";
       form.hidden = loginHeading.hidden = loginForm.hidden = true;
       request.hidden = false;
@@ -352,10 +360,12 @@ function bindPairing() {
     showError("");
     try {
       const response = await fetch("/api/v2/browser-pairing", {
-        method: "POST", credentials: "same-origin", signal: current.signal, headers,
+        method: "POST", credentials: "same-origin", signal: AbortSignal.any([current.signal, AbortSignal.timeout(10000)]), headers,
       });
       if (!response.ok) {
-        if (action === "claim" && [401, 404, 503].includes(response.status)) {
+        if (current.signal.aborted) return;
+        if (response.status === 429) return finish(copy.pairLimit);
+        if (starting && [401, 404, 503].includes(response.status)) {
           return finish(copy.pairUnavailable);
         }
         throw new Error();
@@ -365,6 +375,7 @@ function bindPairing() {
       if (result.status === "completed") {
         location.replace("/");
       } else if (result.status === "pending") {
+        if (statusEl.textContent !== copy.pairWaiting) showStatus(copy.pairWaiting);
         if (number.textContent !== result.confirmation) {
           instruction.textContent = copy.pairWait;
           number.textContent = result.confirmation;
@@ -375,20 +386,21 @@ function bindPairing() {
       }
     } catch {
       if (current.signal.aborted) return;
+      showStatus(copy.connectPrompt);
       showError(copy.pairLost);
       check.hidden = false;
     } finally {
       if (active === current) {
         active = undefined;
         cancel.disabled = false;
-        if (action === "claim" && !request.hidden) (check.hidden ? cancel : check).focus();
+        if (starting && !request.hidden) (check.hidden ? cancel : check).focus();
       }
     }
   }
   form.addEventListener("submit", ev => {
     ev.preventDefault();
     key = Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, "0")).join("");
-    void exchange("claim");
+    void exchange(input.value ? "claim" : "request");
   });
   check.addEventListener("click", () => exchange("status"));
   cancel.addEventListener("click", () => exchange("cancel"));

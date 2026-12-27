@@ -2,7 +2,6 @@ import type { DesktopBridgeClient } from "../kernel/desktop-bridge.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
 import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
 import { DEVICE_API } from "../kernel/wire-contracts.ts";
-import type { SlotRegistry } from "../kernel/slots.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 import { icon } from "../primitives/icon.ts";
 
@@ -11,7 +10,7 @@ type Invitation = { id: number; label: string; remaining_ms: number } & (
   | { status: "pending"; confirmation: string }
   | { status: "saving" | "approved" | "cancelled" | "expired" | "exhausted" | "revoked" }
 );
-interface Listener { id: number; origin: string; invitation: Invitation | null }
+interface Listener { id: number; origin: string; invitation: Invitation | null; requests: Invitation[] }
 interface Presence {
   name: string | null;
   major: number | null;
@@ -24,11 +23,11 @@ interface Device { id: string; label: string; browser?: Presence }
 interface Snapshot { listeners: Listener[]; devices: Device[] }
 const path = `/api/v2/${DEVICE_API}/browser-pairing/`;
 
-function drawCode(doc: Document, link: string, invitation: Invitation & { status: "waiting" }) {
+function drawCode(doc: Document, link: string) {
   const canvas = doc.createElement("canvas");
   canvas.setAttribute("role", "img");
-  canvas.setAttribute("aria-label", t("remote.qr", { label: invitation.label }));
-  canvas.width = canvas.height = 168;
+  canvas.setAttribute("aria-label", t("remote.qr"));
+  canvas.hidden = true;
   void import("uqr").then(({ encode }) => {
     const { data, size } = encode(link, { border: 4 });
     const scale = Math.max(1, Math.floor(168 / size));
@@ -43,6 +42,7 @@ function drawCode(doc: Document, link: string, invitation: Invitation & { status
         if (black) context.fillRect(x * scale, y * scale, scale, scale);
       }
     }
+    canvas.hidden = false;
   });
   return canvas;
 }
@@ -126,7 +126,7 @@ export function createRemoteSettingsSection(
     const doc = host.ownerDocument;
     const {close} = ctx.props as {close(): void};
     const props = (valid: () => boolean) => ({close() { if (valid()) close(); }});
-    const focusOnRemoval = () => doc.querySelector<HTMLElement>('[data-settings-tab="remote"][aria-selected="true"]')?.focus();
+    const focusOnRemoval = () => doc.querySelector<HTMLElement>('[data-settings-tab="remote-connection"][aria-selected="true"]')?.focus();
     const mountFallback = (body: HTMLElement) => mountRemoteSettings(body, mux, bridge, copyInvitation);
     const body = doc.createElement("div");
     const after = doc.createElement("div");
@@ -149,15 +149,6 @@ export function createRemoteSettingsSection(
   };
 }
 
-export function registerRemoteSettings(slots: SlotRegistry, handles: InstalledWorkbenchComposition["handles"],
-  mux: MuxClient, bridge: DesktopBridgeClient, shell: HTMLElement) {
-  const section = createRemoteSettingsSection(handles, mux, bridge, shell);
-  const unregister = slots.forGeneration("rsi.remote", "rsi.remote").register({
-    slot: "settings.section", id: "remote", order: 30, title: t("remote.title"),
-    render: (host, ctx) => section.render(host, ctx),
-  });
-  return () => { section.dispose(); unregister(); };
-}
 
 function localDeviceName(doc: Document, isDesktop: boolean): string {
   const ua = doc.defaultView?.navigator.userAgent ?? "";
@@ -246,7 +237,13 @@ function mountRemoteSettings(host: HTMLElement, mux: MuxClient, bridge: DesktopB
   origins.setAttribute("aria-label", t("remote.address"));
   const addressRow = element("div", "", "rsi-remote-address");
   addressRow.append(endpointWrap, origins);
-  address.append(element("h4", t("remote.address")), addressRow);
+  const heading = element("div", "", "rsi-remote-row");
+  const invite = button("remote.invite", () => {
+    if (selected) void request("invite", { listener: selected.id });
+  });
+  invite.dataset.action = "create-qr";
+  heading.append(element("h4", t("remote.address")), invite);
+  address.append(heading, addressRow);
   const outcome = element("p");
   outcome.setAttribute("role", "status");
   if (bridge.isDesktop || doc.defaultView?.navigator.clipboard) {
@@ -267,16 +264,10 @@ function mountRemoteSettings(host: HTMLElement, mux: MuxClient, bridge: DesktopB
   }
   const pairing = element("section", "", "rsi-remote-card");
   const pairDesc = element("p", t("remote.pairDescription"), "rsi-remote-pair-desc");
-  const form = element("form", "", "rsi-remote-row rsi-remote-invite-form");
-  const label = element("label");
-  const name = element("input", "", "rsi-input");
-  name.setAttribute("aria-label", t("remote.label"));
-  name.autocomplete = "off";
-  name.placeholder = t("remote.example");
-  name.required = true;
-  label.append(name);
-  const invite = element("button", t("remote.invite"), "rsi-btn");
-  form.append(label, invite);
+  const applicants = element("div", "", "rsi-remote-requests");
+  const approvedOnly = element("div", "", "rsi-remote-hint");
+  renderCaution(approvedOnly, doc, t("remote.pending"));
+  approvedOnly.hidden = true;
   const risk = element("div", "", "rsi-remote-hint");
   renderCaution(risk, doc, t("remote.shareRisk"));
   const offer = element("div");
@@ -293,8 +284,9 @@ function mountRemoteSettings(host: HTMLElement, mux: MuxClient, bridge: DesktopB
   devices.append(local);
   const guidance = element("p");
   guidance.setAttribute("role", "status");
-  pairing.append(element("h4", t("remote.pair")), pairDesc, guidance, risk, offer);
-  controls.append(hint, address, pairing, element("h4", t("remote.devices")), devices, form);
+  address.append(guidance, risk, offer);
+  pairing.append(element("h4", t("remote.pair")), pairDesc, approvedOnly, applicants);
+  controls.append(hint, address, pairing, element("h4", t("remote.devices")), devices);
   section.append(title, notice, controls);
   host.append(section);
 
@@ -358,6 +350,43 @@ function mountRemoteSettings(host: HTMLElement, mux: MuxClient, bridge: DesktopB
     }
   }
 
+  function comparison(listener: number, id: number, code: string) {
+    const approve = button("remote.approve", () =>
+      request("decide", { listener, invitation:id, decision:{kind:"approve", confirmation:code} }), "rsi-btn-primary");
+    const deny = button("remote.deny", () =>
+      request("decide", { listener, invitation:id, decision:{kind:"cancel"} }));
+    const actions = element("div", "", "rsi-remote-row");
+    actions.append(approve, deny);
+    return actions;
+  }
+
+  const pending = new Map<number, HTMLElement>();
+  function renderRequests() {
+    const keep = new Set<number>();
+    for (const listener of listeners) {
+      for (const item of listener.requests) {
+        if (item.status !== "pending") continue;
+        keep.add(item.id);
+        if (pending.has(item.id)) continue;
+        const row = element("div");
+        row.dataset.state = "requested";
+        const code = element("strong", item.confirmation);
+        code.setAttribute("role", "group");
+        code.setAttribute("aria-label", t("remote.comparison"));
+        row.append(element("b", item.label), code, comparison(listener.id, item.id, item.confirmation));
+        pending.set(item.id, row);
+        applicants.append(row);
+      }
+    }
+    for (const [id, row] of pending) {
+      if (keep.has(id)) continue;
+      if (row.contains(doc.activeElement)) title.focus();
+      row.remove();
+      pending.delete(id);
+    }
+    approvedOnly.hidden = !pending.size;
+  }
+
   function renderInvitation(listener: Listener | undefined) {
     const next = listener?.invitation;
     const previous = selected?.invitation;
@@ -371,13 +400,13 @@ function mountRemoteSettings(host: HTMLElement, mux: MuxClient, bridge: DesktopB
     renderCaution(hint, doc, !listener ? t("remote.empty") :
       /\/{2}(?:localhost|127\.[\d.]+|\[::1\])(?::|$)/.test(listener.origin) ? t("remote.loopback") :
       listener.origin.startsWith("http:") ? t("remote.httpRisk") : "");
-    const restore = offer.contains(doc.activeElement) || form.contains(doc.activeElement);
-    form.hidden = !listener || active(next);
+    const restore = offer.contains(doc.activeElement) || invite === doc.activeElement;
+    invite.hidden = !listener || active(next);
     offer.replaceChildren();
     offer.dataset.state = next?.status ?? "";
     if (!listener || !next) return;
     if (next.status !== "pending" && next.status !== "waiting") {
-      if (restore) name.focus();
+      if (restore) (invite.hidden ? title : invite).focus();
       return;
     }
 
@@ -386,23 +415,20 @@ function mountRemoteSettings(host: HTMLElement, mux: MuxClient, bridge: DesktopB
     const number = element("strong", pending ? next.confirmation : next.code);
     number.setAttribute("role", "group");
     number.setAttribute("aria-label", t(pending ? "remote.comparison" : "remote.code"));
-    const actions = element("div", "", "rsi-remote-row");
-    const decide = (decision: { kind: "cancel" } | { kind: "approve"; confirmation: string }) =>
-      request("decide", { listener: listener.id, invitation: next.id, decision });
-    const cancel = button("remote.cancel", () => decide({ kind: "cancel" }));
     if (pending) {
-      actions.append(button("remote.approve", () => decide({ kind: "approve", confirmation: next.confirmation }), "rsi-btn-primary"));
+      body.append(element("b", next.label), number, countdown, comparison(listener.id, next.id, next.confirmation));
     } else {
       const link = listener.origin + "/#rsi-pair=" + next.code;
-      offer.append(drawCode(doc, link, next));
+      offer.append(drawCode(doc, link));
+      const actions = element("div", "", "rsi-remote-row");
       const copy = button("remote.copyLink", () => copyInvitation(link, copy), "rsi-btn-primary");
       copy.dataset.action = "copy-invitation";
-      actions.append(copy);
+      actions.append(copy, button("remote.cancel", () =>
+        request("decide", { listener:listener.id, invitation:next.id, decision:{kind:"cancel"} })));
+      body.append(number, countdown, actions);
     }
-    actions.append(cancel);
-    body.append(element("b", next.label), number, countdown, actions);
     offer.append(body);
-    if (restore) cancel.focus();
+    if (restore) body.querySelector<HTMLButtonElement>("button:last-child")?.focus();
   }
 
   function countdownTick() {
@@ -441,6 +467,7 @@ function mountRemoteSettings(host: HTMLElement, mux: MuxClient, bridge: DesktopB
       }
     }
     renderDevices(result.devices);
+    renderRequests();
     renderInvitation(listener);
   }
 
@@ -478,15 +505,10 @@ function mountRemoteSettings(host: HTMLElement, mux: MuxClient, bridge: DesktopB
     notice.textContent = "";
     try {
       await mux.call(path + action + "/1/mutation", input, job.signal);
-      if (action === "invite") name.value = "";
-    } catch (error) {
+    } catch {
       if (job.signal.aborted || !unsubscribe) return;
-      const code = error instanceof MuxCallError ? (error.detail as { code?: string })?.code : undefined;
-      if (action === "invite" && code === "invalid") notice.textContent = t("remote.invalid");
-      else {
-        notice.textContent = t("remote.unknown");
-        notice.after(refresh);
-      }
+      notice.textContent = t("remote.unknown");
+      notice.after(refresh);
     } finally {
       current = undefined;
       controls.disabled = !unsubscribe;
@@ -494,20 +516,16 @@ function mountRemoteSettings(host: HTMLElement, mux: MuxClient, bridge: DesktopB
       if (host.isConnected) {
         if (refresh.isConnected) refresh.focus();
         else if (controls.hidden) title.focus();
-        else (offer.querySelector<HTMLButtonElement>("button:last-child") ?? (form.hidden ? title : name)).focus();
+        else (offer.querySelector<HTMLButtonElement>("button:last-child") ?? (invite.hidden ? title : invite)).focus();
       }
     }
   }
 
-  form.onsubmit = event => {
-    event.preventDefault();
-    if (selected) void request("invite", { listener: selected.id, label: name.value.trim() });
-  };
   origins.onchange = () => renderInvitation(listeners.find(row => row.id === Number(origins.value)));
   doc.addEventListener("visibilitychange", countdownTick);
   observe();
   return () => {
-    form.onsubmit = origins.onchange = null;
+    origins.onchange = null;
     window.clearTimeout(timer);
     unsubscribe?.();
     current?.abort();
