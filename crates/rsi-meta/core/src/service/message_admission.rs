@@ -3,8 +3,9 @@ use super::message_waiter::{MessageChannel, WaitRegistration, Waiter};
 use crate::Deadline;
 use crate::runtime::ResourceLedger;
 use crate::{MetaError, Result};
+use rsi_counters::Mutex;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Debug)]
@@ -49,6 +50,7 @@ impl BufferedMessageAdmission {
         deadline: Deadline,
     ) -> Result<BufferedMessagePermit> {
         debug_assert!(bytes <= self.byte_limit && capabilities <= self.capability_limit);
+        rsi_counters::observe!(Budgets);
         if let Some(permit) = self.try_acquire(channel, bytes, capabilities) {
             return Ok(permit);
         }

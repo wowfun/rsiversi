@@ -177,6 +177,9 @@ pub(super) fn encoded_json_size_bounded<T: Serialize + ?Sized>(
         }
     }
 
+    rsi_counters::observe!(Serialization);
+    rsi_counters::observe!(Counting);
+    rsi_counters::observe!(Budgets);
     let mut counter = Counter { bytes: 0, maximum };
     serde_json::to_writer(&mut counter, value)?;
     Ok(counter.bytes)

@@ -194,6 +194,7 @@ impl ValidatedRuntimeLimits {
     }
 
     pub(super) fn validate(limits: &RuntimeLimits) -> Result<usize> {
+        rsi_counters::observe!(Verification);
         validate_nonzero(limits)?;
         let maximum_attempt_bytes = validate_relationships(limits)?;
         validate_tokio_bounds(limits)?;
@@ -523,6 +524,7 @@ impl ResourceLedger {
     }
 
     pub(crate) fn try_reserve(self: &Arc<Self>, amount: usize) -> Option<ResourceReservation> {
+        rsi_counters::observe!(Budgets);
         let mut current = self.current.load(Ordering::Acquire);
         loop {
             let Some(next) = current.checked_add(amount) else {

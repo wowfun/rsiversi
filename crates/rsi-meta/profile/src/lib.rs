@@ -713,7 +713,9 @@ fn file_matches(
     else {
         return false;
     };
-    canonical == path && Sha256::digest(bytes).as_slice() == fingerprint
+    rsi_counters::observe!(Verification);
+    canonical == path
+        && rsi_counters::observe!(Hashing, Sha256::digest(bytes)).as_slice() == fingerprint
 }
 
 /// Pure compiled candidate before factory resolution or Runtime preparation.
@@ -1121,6 +1123,8 @@ struct CompileState<'a> {
 }
 
 fn source_hasher(environment: &ProfileEnvironment) -> Sha256 {
+    rsi_counters::observe!(Fingerprinting);
+    rsi_counters::observe!(Hashing);
     let mut digest = Sha256::new();
     digest_component(&mut digest, b"format", b"rsi-meta-profile-source-v1");
     if let Some(paths) = &environment.paths {
@@ -1148,6 +1152,7 @@ fn source_hasher(environment: &ProfileEnvironment) -> Sha256 {
     let bytes = if environment.defines.is_empty() {
         b"{}".as_slice()
     } else {
+        rsi_counters::observe!(Serialization);
         defines = serde_json::to_vec(&environment.defines)
             .expect("JSON-compatible defines always serialize");
         &defines
@@ -1183,6 +1188,7 @@ fn hash_config(digest: &mut Sha256, tag: &[u8], value: &Value) {
     if value.is_null() {
         digest_component(digest, tag, b"null");
     } else {
+        rsi_counters::observe!(Serialization);
         let bytes =
             serde_json::to_vec(value).expect("JSON-compatible Profile configs always serialize");
         digest_component(digest, tag, &bytes);
@@ -1344,12 +1350,14 @@ impl<'a> CompileState<'a> {
             {
                 let (canonical, _, _) =
                     native_source::open_profile_source(requested, maximum).map_err(source_error)?;
-                let text = std::str::from_utf8(edit).map_err(|_| invalid_utf8())?;
+                let text = rsi_counters::observe!(Encoding, std::str::from_utf8(edit))
+                    .map_err(|_| invalid_utf8())?;
                 return Ok((canonical, Cow::Borrowed(text), None));
             }
             let (canonical, bytes, stamp) =
                 read_profile_source_with_stamp(requested, maximum).map_err(source_error)?;
-            let text = String::from_utf8(bytes).map_err(|_| invalid_utf8())?;
+            let text = rsi_counters::observe!(Encoding, String::from_utf8(bytes))
+                .map_err(|_| invalid_utf8())?;
             Ok((canonical, Cow::Owned(text), Some(stamp)))
         }
     }
@@ -1362,6 +1370,7 @@ impl<'a> CompileState<'a> {
     }
 
     fn execute_source(&mut self, requested: &Path, depth: usize) -> Result<()> {
+        rsi_counters::observe!(Budgets);
         if depth > self.compiler.limits.maximum_include_depth {
             return Err(ProfileError::CapacityExceeded {
                 resource: "include depth",
@@ -1381,6 +1390,7 @@ impl<'a> CompileState<'a> {
                 maximum: self.compiler.limits.maximum_source_files,
             });
         }
+        rsi_counters::observe!(Budgets);
         self.source_bytes =
             self.source_bytes
                 .checked_add(bytes.len())
@@ -1394,6 +1404,8 @@ impl<'a> CompileState<'a> {
                 maximum: self.compiler.limits.maximum_source_bytes,
             });
         }
+        rsi_counters::observe!(Verification);
+        rsi_counters::observe!(Serialization);
         let document =
             toml::from_str::<RawDocument>(&source).map_err(|_| ProfileError::Source {
                 message: "invalid Profile TOML document".to_owned(),
@@ -1412,7 +1424,9 @@ impl<'a> CompileState<'a> {
         if self.bundle.is_none() {
             self.source_paths
                 .insert(requested.to_owned(), canonical.clone());
-            let fingerprint: [u8; 32] = Sha256::digest(bytes).into();
+            rsi_counters::observe!(Fingerprinting);
+            let fingerprint: [u8; 32] =
+                rsi_counters::observe!(Hashing, Sha256::digest(bytes)).into();
             if let Some(previous) = self
                 .source_fingerprints
                 .insert(canonical.clone(), fingerprint)
@@ -1921,12 +1935,14 @@ impl<'a> CompileState<'a> {
         } else if let Some(expression) = expression {
             self.evaluate_config(id, expression)?
         } else if let Some(json) = json {
+            rsi_counters::observe!(Budgets);
             if json.len() > self.compiler.limits.maximum_config_bytes {
                 return Err(ProfileError::CapacityExceeded {
                     resource: "literal JSON bytes",
                     maximum: self.compiler.limits.maximum_config_bytes,
                 });
             }
+            rsi_counters::observe!(Serialization);
             serde_json::from_str(json).map_err(|_| {
                 ProfileError::InvalidProgram(format!("node `{id}` has invalid literal JSON"))
             })?
@@ -1938,6 +1954,7 @@ impl<'a> CompileState<'a> {
 
     fn retain_config(&self, value: &Value) -> Result<usize> {
         let bytes = bounded_json_bytes(value, self.compiler.limits.maximum_config_bytes)?;
+        rsi_counters::observe!(Budgets);
         let maximum = self.compiler.limits.maximum_config_bytes * 2;
         let next = self
             .live_config_bytes
@@ -2391,6 +2408,7 @@ fn toml_to_json(value: toml::Value, field: &'static str) -> Result<Value> {
     if contains_datetime(&value) {
         return Err(ProfileError::NonJsonToml { field });
     }
+    rsi_counters::observe!(Serialization);
     serde_json::to_value(value).map_err(|_| ProfileError::NonJsonToml { field })
 }
 
@@ -2404,9 +2422,10 @@ fn contains_datetime(value: &toml::Value) -> bool {
 }
 
 fn bounded_json_bytes(value: &Value, maximum: usize) -> Result<usize> {
-    if value.is_null() && maximum >= b"null".len() {
+    if value.is_null() && rsi_counters::observe!(Budgets, maximum >= b"null".len()) {
         return Ok(b"null".len());
     }
+    rsi_counters::observe!(Verification);
     validate_json(value, 1, false)?;
     encoded_size(value, maximum)
 }
@@ -2429,6 +2448,9 @@ fn encoded_size(value: &impl serde::Serialize, maximum: usize) -> Result<usize> 
             Ok(())
         }
     }
+    rsi_counters::observe!(Serialization);
+    rsi_counters::observe!(Counting);
+    rsi_counters::observe!(Budgets);
     let mut counter = Counter { bytes: 0, maximum };
     serde_json::to_writer(&mut counter, value).map_err(|_| ProfileError::CapacityExceeded {
         resource: "config bytes",

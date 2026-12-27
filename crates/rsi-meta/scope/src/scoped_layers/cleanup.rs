@@ -2,10 +2,11 @@ use super::diagnostics::BoundedDiagnostic;
 use super::panic_boundary::caught_panic;
 use super::{LayerSlot, ScopeLayer, ScopedCell, ScopedLayersInner};
 use crate::{ScopeKey, ScopeUndo};
+use rsi_counters::Mutex;
 use rsi_meta::Cleanup;
 use std::panic::AssertUnwindSafe;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 
 pub(super) struct CleanupPlan {
     undos: Mutex<Vec<ScopeUndo>>,

@@ -149,11 +149,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rsi-counters"
+version = "0.0.1"
+
+[[package]]
 name = "rsi-meta"
 version = "0.0.1"
 dependencies = [
  "async-trait",
  "futures-util",
+ "rsi-counters",
  "rsi-meta-contract",
  "rsi-meta-execution",
  "serde",

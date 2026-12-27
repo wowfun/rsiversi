@@ -6938,6 +6938,7 @@ version = "0.0.1"
 dependencies = [
  "async-trait",
  "hex",
+ "rsi-counters",
  "rsi-host-paths",
  "rsi-meta",
  "rsi-meta-native-loader",
@@ -7281,6 +7282,7 @@ version = "0.0.1"
 dependencies = [
  "async-trait",
  "futures-util",
+ "rsi-counters",
  "rsi-meta-contract",
  "rsi-meta-execution",
  "serde",
@@ -7345,6 +7347,7 @@ dependencies = [
  "futures-util",
  "libc",
  "rhai",
+ "rsi-counters",
  "rsi-meta",
  "same-file",
  "serde",
@@ -7363,6 +7366,7 @@ version = "0.0.1"
 dependencies = [
  "async-trait",
  "futures-util",
+ "rsi-counters",
  "rsi-meta",
  "serde_json",
  "thiserror 2.0.20",

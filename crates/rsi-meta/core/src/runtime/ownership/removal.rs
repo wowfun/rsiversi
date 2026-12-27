@@ -1,8 +1,9 @@
 use super::super::{Cleanup, EventListenerId, MetaError, Owner, Result, Runtime, RuntimeInner};
 use futures_util::FutureExt as _;
+use rsi_counters::Mutex;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Weak};
 use tokio::sync::Notify;
 
 type LocalUndo = Box<dyn FnOnce() -> std::result::Result<(), String> + Send>;

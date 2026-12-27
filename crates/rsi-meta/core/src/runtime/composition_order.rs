@@ -1,7 +1,8 @@
 use super::{Context, FiberId, MetaError, Owner, Result, Runtime};
+use rsi_counters::Mutex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 /// Stable identity of one direct child's composition position.
 ///

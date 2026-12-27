@@ -60,7 +60,8 @@ impl WatchPlan {
                     maximum: limits.maximum_source_bytes,
                 });
             }
-            let digest: [u8; 32] = Sha256::digest(&bytes).into();
+            rsi_counters::observe!(Fingerprinting);
+            let digest: [u8; 32] = rsi_counters::observe!(Hashing, Sha256::digest(&bytes)).into();
             fingerprints.insert(path.clone(), digest);
             stamps.insert(path.clone(), stamp);
         }

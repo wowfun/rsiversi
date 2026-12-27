@@ -1,5 +1,6 @@
 use crate::{ProfileError, Result};
-use std::sync::{Arc, Mutex};
+use rsi_counters::Mutex;
+use std::sync::Arc;
 use tokio::sync::watch;
 
 const MAX_LEASES: usize = 256;

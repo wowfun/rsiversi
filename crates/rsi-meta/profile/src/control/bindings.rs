@@ -1,12 +1,13 @@
 use super::{ProfileError, ProfileResolver, Result};
 use crate::{IsolationLane, IsolationSpec};
+use rsi_counters::Mutex;
 use rsi_meta::{
     ChildPosition, Context, FiberGeneration, FiberId, InstanceId, IsolationId, LocalIsolationId,
     RuntimeIdentity,
 };
 use std::any::TypeId;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Weak};
 
 /// Activation-local identity, never a configuration input or a Runtime owner.
 #[derive(Debug)]

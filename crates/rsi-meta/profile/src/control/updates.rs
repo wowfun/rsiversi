@@ -212,7 +212,7 @@ impl Controller {
                 },
             };
             // Only this worker mutates input. The lock also serializes retirement.
-            let _reload = self.reload_lock.lock().await;
+            let _reload = rsi_counters::observe!(Locking, self.reload_lock.lock().await);
             let result = if *stop.borrow() || self.command_stop.is_cancelled() {
                 Err(ProfileError::Stopped)
             } else if command.origin == ProfileAttemptOrigin::Watcher

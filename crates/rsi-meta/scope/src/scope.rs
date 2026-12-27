@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use rsi_counters::Mutex;
 use rsi_meta::{
     ActivationPlan, CleanupReport, ConfigValue, Context, FiberHandle, IsolationId, LocalContract,
     LocalEvent, LocalIsolationId, MetaError, PluginFactory, PreparedActivation, ResolvedFactory,
@@ -9,7 +10,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Weak};
 use thiserror::Error;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;

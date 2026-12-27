@@ -2,13 +2,14 @@ use crate::store::ScopeUndoCapture;
 use crate::{NamedEntries, ScopeError, ScopeKey, ScopeRoot, ScopeUndo, ScopedContext};
 use futures_util::FutureExt as _;
 use futures_util::future::BoxFuture;
+use rsi_counters::Mutex;
 use rsi_meta::{Context, EffectHandle, MetaError, RegistrationLease};
 use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use tokio::sync::OnceCell;
 
 mod sealed {

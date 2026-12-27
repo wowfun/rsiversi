@@ -1,5 +1,6 @@
 use crate::{ContractId, ContractVersion, FiberGeneration, FiberId, ServiceKey, SupplyId};
-use std::sync::{Arc, Mutex};
+use rsi_counters::Mutex;
+use std::sync::Arc;
 
 mod admission;
 mod call;

@@ -1,6 +1,7 @@
+use rsi_counters::Mutex;
 use std::cell::RefCell;
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 type UndoAction = Box<dyn FnOnce() + Send + 'static>;
 

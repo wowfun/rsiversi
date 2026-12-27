@@ -6,9 +6,13 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+parity-counters = ["rsi-counters/enabled"]
+
 [dependencies]
 async-trait.workspace = true
 hex.workspace = true
+rsi-counters.workspace = true
 rsi-host-paths = { path = "../paths" }
 rsi-meta = { path = "../../rsi-meta/core" }
 rsi-meta-profile = { path = "../../rsi-meta/profile" }

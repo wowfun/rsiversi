@@ -525,6 +525,7 @@ impl Runtime {
     }
 
     async fn acquire_reconciliation_slot(&self) -> ReconciliationSlot {
+        rsi_counters::observe!(Budgets);
         let admission = Arc::clone(&self.inner.reconciliation_admission)
             .acquire_owned()
             .await
@@ -813,7 +814,7 @@ impl Runtime {
         };
         // Waiting duplicates do not consume the global scheduler budget. The
         // transition mutex is the authoritative one-active-transition fence.
-        let _transition = fiber.transition.lock().await;
+        let _transition = rsi_counters::observe!(Locking, fiber.transition.lock().await);
         if fiber.disposal_requested.is_cancelled() {
             self.run_scheduled_disposal(Arc::clone(&fiber)).await;
             let snapshot = fiber.watch.borrow().clone();

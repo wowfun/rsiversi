@@ -17,6 +17,7 @@ fn field(digest: &mut Sha256, value: &str) {
     digest.update(value.as_bytes());
 }
 fn json_field(digest: &mut Sha256, value: &impl serde::Serialize) -> Result<()> {
+    rsi_counters::observe!(Serialization);
     serde_json::to_writer(DigestWriter(digest), value)
         .map_err(|_| ProfileError::InvalidProgram("evaluated Profile hashing failed".into()))?;
     // Literal NUL cannot occur in JSON text, so adjacent JSON fields cannot alias.
@@ -27,6 +28,8 @@ fn json_field(digest: &mut Sha256, value: &impl serde::Serialize) -> Result<()> 
 impl ProfileCandidate {
     /// Hashes evaluated values without copying configuration or reevaluating sources.
     pub fn evaluated_digest(&self) -> Result<String> {
+        rsi_counters::observe!(Fingerprinting);
+        rsi_counters::observe!(Hashing);
         let mut digest = Sha256::new();
         digest.update(b"rsi-profile-evaluated-v1\0");
         let mut pending: Vec<_> = self.tree.iter().rev().map(|node| (node, 0_u64)).collect();

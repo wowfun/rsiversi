@@ -187,6 +187,7 @@ impl Runtime {
         caller_owner: Owner,
         caller_fiber: &Arc<Fiber>,
     ) -> Result<Arc<AdmissionLease>> {
+        rsi_counters::observe!(Verification);
         let data = caller_fiber.data.lock().expect("fiber state poisoned");
         // Existing holders retain call authority through their own cleanup.
         // Structural mutations still require Loading or Active ownership.

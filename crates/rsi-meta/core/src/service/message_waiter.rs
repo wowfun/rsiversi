@@ -1,8 +1,9 @@
 use super::message_admission::{BufferedMessageAdmission, BufferedMessagePermit};
 use crate::runtime::{ResourceLedger, ResourceReservation};
+use rsi_counters::Mutex;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8};
-use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]

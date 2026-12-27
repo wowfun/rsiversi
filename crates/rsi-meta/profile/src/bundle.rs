@@ -61,9 +61,12 @@ impl ProfileBundle {
             sources.total_bytes += bytes.len();
             sources.longest_document = sources.longest_document.max(bytes.len());
             sources.longest_id = sources.longest_id.max(id.len());
-            let text = String::from_utf8(bytes).map_err(|_| ProfileError::Source {
-                message: "bundle source is not UTF-8".into(),
-            })?;
+            let text =
+                rsi_counters::observe!(Encoding, String::from_utf8(bytes)).map_err(|_| {
+                    ProfileError::Source {
+                        message: "bundle source is not UTF-8".into(),
+                    }
+                })?;
             sources.documents.insert(id, text.into_boxed_str());
         }
         let root = root.into();

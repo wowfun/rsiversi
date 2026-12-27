@@ -11,11 +11,12 @@ use crate::{
 use futures_util::FutureExt as _;
 use futures_util::future::BoxFuture;
 use futures_util::stream::StreamExt as _;
+use rsi_counters::Mutex;
 use std::any::{Any, TypeId};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Weak};
 use tokio::sync::{Mutex as AsyncMutex, Notify, Semaphore, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 

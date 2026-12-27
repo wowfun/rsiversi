@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 async-trait.workspace = true
 futures-util.workspace = true
+rsi-counters.workspace = true
 rsi-meta = { path = "../core" }
 serde_json.workspace = true
 thiserror.workspace = true

@@ -647,6 +647,7 @@ impl FiberHandle {
                 self.runtime.inner.limits.payloads.maximum_diagnostic_bytes;
             let runtime = self.runtime.clone();
             let fiber = Arc::clone(&self.fiber);
+            rsi_counters::observe!(Locking);
             let configuration =
                 Arc::clone(&fiber.configuration)
                     .try_lock_owned()

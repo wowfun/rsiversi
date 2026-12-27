@@ -192,6 +192,8 @@ impl Host {
     pub fn composition_digest(&self) -> Result<String> {
         let frozen = ProfileCompiler::new(self.environment.clone(), self.limits.profile.clone())
             .frozen_source_digest(&self.catalog.fragments, &self.catalog.launch_patches);
+        rsi_counters::observe!(Fingerprinting);
+        rsi_counters::observe!(Hashing);
         let mut digest = Sha256::new();
         hash_component(&mut digest, b"domain", b"rsi.host.composition.v3");
         hash_component(

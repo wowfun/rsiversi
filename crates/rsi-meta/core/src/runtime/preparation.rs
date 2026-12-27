@@ -216,6 +216,7 @@ impl Runtime {
 
     pub(super) fn begin_preparation(&self) -> Result<PreparationAdmission> {
         let runtime = self.begin_admission()?;
+        rsi_counters::observe!(Budgets);
         let admission = Arc::clone(&self.inner.preparation_admission)
             .try_acquire_owned()
             .map_err(|_| {
@@ -241,6 +242,7 @@ impl Runtime {
 
     async fn wait_for_preparation(&self) -> Result<PreparationAdmission> {
         let runtime = self.begin_admission()?;
+        rsi_counters::observe!(Budgets);
         let admission = Arc::clone(&self.inner.preparation_admission)
             .acquire_owned()
             .await

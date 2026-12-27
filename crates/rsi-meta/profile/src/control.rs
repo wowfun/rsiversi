@@ -39,6 +39,7 @@ impl WatchPlan {
     }
 }
 
+use rsi_counters::Mutex;
 use rsi_meta::{
     ActivationPlan, ConfigValue, Context, FactoryIdentity, FiberHandle, FiberState, LocalContract,
     MetaError, PendingReport, PluginFactory, PluginId, PreparedActivation, PreparedPlugin,
@@ -48,7 +49,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Weak};
 #[cfg(not(target_family = "wasm"))]
 use std::time::Duration;
 use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc, watch};
@@ -1795,7 +1796,7 @@ impl Controller {
     async fn stop(&self) {
         self.accepting.store(false, Ordering::Release);
         self.command_stop.cancel();
-        let reload = self.reload_lock.lock().await;
+        let reload = rsi_counters::observe!(Locking, self.reload_lock.lock().await);
         let mut stopped = self.state.lock().expect("Profile state poisoned").take();
         if let Some(stopped) = stopped.as_mut() {
             stopped.health = ProfileHealth::Stopped;
@@ -1899,7 +1900,7 @@ impl PluginFactory for ProfileFactory {
         })?;
         // Owner close joins initial convergence and worker installation just as
         // it joins later reloads; it cannot remove state halfway through startup.
-        let _initial = control.reload_lock.lock().await;
+        let _initial = rsi_counters::observe!(Locking, control.reload_lock.lock().await);
         if control.command_stop.is_cancelled() {
             return Err(MetaError::Cancelled);
         }

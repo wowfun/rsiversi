@@ -1,11 +1,12 @@
 use crate::{ScopeError, ScopeKey, ScopeRoot};
+use rsi_counters::Mutex;
 use rsi_meta::{
     MetaError, RegistrationContext, RegistrationLease, RegistrationOrderSnapshot,
     RegistrationPosition, RuntimeIdentity,
 };
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 struct Entry<V: ?Sized> {
     scope: Option<ScopeKey>,
