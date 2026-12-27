@@ -21,6 +21,10 @@ step and new Tools use the selected directory. If it disappears, the Kernel
 returns to the creation directory and notifies the model. Processes already
 launched retain their original cwd.
 
+A resident activity row carries its tree root for subagents. This local roster
+grants no visibility. Consumers must admit both the root and the descendant
+before reporting running subagents.
+
 The optional Session archive service supplies committed membership to the
 executor at model admission. The navigation owner resolves subagent ancestry.
 A blocked Turn records its terminal outcome before creating a model intent.
@@ -95,8 +99,7 @@ Session change notification, and ends on Kernel shutdown or caller cancellation.
 `CancelTarget::Session { keep_inbox }` stops the Session's inbox and every
 accepted nonterminal Turn captured under submission admission. One atomic append
 pauses the inbox, requests Turn cancellation and, unless `keep_inbox`, discards
-pending messages. Discarding a Program child's initial message includes its
-exclusive parent settlement in that transaction. If either Session's inbox
+pending messages. If either Session's inbox
 is stopped when an ordinary subagent settles as cancelled, the parent records
 the completion and its cancellation together. The receipt remains in history.
 It cannot queue another model Turn. Later waking inputs resume
@@ -107,8 +110,7 @@ idempotence. A Session stop is a new capture on each explicit call and must not
 be automatically retried after an unknown transport outcome.
 
 `CancelTarget::Inbox` clears all pending input captured by that same admission,
-without cancelling any accepted Turn or changing inbox suspension. It includes
-the same exclusive settlement for a discarded Program initial message. An empty
+without cancelling any accepted Turn or changing inbox suspension. An empty
 inbox is a no-op. Like a Session stop, it captures a new cut and is not replayed
 automatically after an unknown outcome.
 
@@ -128,6 +130,10 @@ location; Kernel rechecks its immutable identity, resolves the exact Fact/contro
 cut, pins the target preset and transforms its baseline. The payload retains the
 same Store validation proof used to read the source Header. The caller retains Session lifecycle ownership through
 publication or release to block source retirement. No Agent execution owner is inherited.
+
+The started Tool caller seals its producing Conversation intent position
+for a `BeforeStep` subagent fork. Nested calls inherit the coordinator's cut.
+This authority is separate from independent draft creation.
 
 An exact started Tool caller can request a bounded, read-only durable Fact prefix. The owner revalidates its live claim and effect across the watermark read. The prefix remains clamped to that captured horizon; it grants neither Store access nor Step preparation while effects are active.
 
@@ -220,16 +226,6 @@ never equal serialized coordinates. Admission preserves Capacity as pre-effect
 contention and ExecutionOutcomeUnknown as a non-replayable failure; neither is
 reported as missing execution authority.
 
-`read_program` observes one run in the exact live caller's Session, including
-complete verified result data and the run control revision. `cancel_program`
-revokes that same Session's live run, without reviving the creator Tool. Neither
-operation grants child or cross-Session control. Every cancellation receipt carries
-the exact run identity, including terminal and orphaned replies. Model adapters page the complete
-rendered observation within 8 KiB by default (16 KiB maximum) and bind continuation
-offsets to the returned revision; a changed run requires a fresh first page.
-Missing Program script/result objects report a Store failure with their CAS
-identity rather than a missing Session.
-
 `ExecutionObserver` is an optional, explicitly composed effect-interval observer.
 It receives the exact claim execution lease separately from durable coordinates.
 The observer may use that revocable lease for bounded source capture; it cannot
@@ -268,6 +264,8 @@ a current resident is not evidence of running work.
 For an already selected set of identities, `running_sessions` returns exactly
 the members with resident nonterminal work in one observation, including
 identities beyond the first roster page. Callers own visibility selection.
+The Host stop summary uses `running_count` to count all resident Sessions
+with open Turns in one read, without copying identities or reading history.
 
 `TurnService::controlled_work` reads process-local Executor settlement evidence
 for an exact Session/Turn. `Running` includes the claim drive and retained Tool
@@ -285,6 +283,12 @@ an unknown or unsettled result as safe completion of controlled work.
 generation. It does not read a cold Store, await a load or invoke composition
 resolution. `NotResident` and `Loading` are explicit observations. This operation
 is distinct from derived domain snapshot capture, which may resolve a cold pin.
+
+`TurnJobs::watch_output` binds a foreground Tool effect in its current
+Turn to the original job and output notifications. It waits on the
+claim's roster when the Tool start precedes process publication.
+The caller uses that claim generation and job ID for subsequent peeks.
+Retirement or a promoted process cannot be rebound under that request.
 
 `TurnJobs::peek_job` samples process-local output through the original executor's
 weak Jobs source. The returned page identifies the Session, active Turn, nonzero claim
@@ -434,24 +438,21 @@ sandbox, approval and delegation policy. It allocates the child in the same
 tree without waking the parent. The application supplies its first prompt
 through normal mailbox admission after plugin setup.
 
-Mailbox admission, message state, dual-stream reconnectable observation, and
-the six source-authorized Agent operations share this seam. Spawn creates a
-durable continuable fork child; send/followup address only a direct parent-child
-edge. Send has a fixed next-Step horizon and remains held while the target is
-idle; followup always queues a waking next Turn, even when one is already
-running. List and wait observe descendants; interrupt cancels only the target's
-current Turn. A wait classifies a changed descendant as completion only from
-the exact changed control interval, paging through that interval when it exceeds
-one Store page. If every current descendant is already idle (or none exists),
-the call performs one revalidated observation and returns `NoProgress` or
-`Changed` without recording a park/resume pair because no live supervision wait
-began. Cancellation while a durable wait is parked records a cancel-caused
-resume and returns `TurnError::Cancelled`, rather than classifying cancellation
-as malformed Tool input. A cancelled wait returns without reacquiring execution
-capacity. Its caller must end execution and may only settle already admitted
-effects and publish the terminal outcome; it cannot start further effects with
-that wait's released lane. The standard executor maps cancellation/timeout to a
-terminal drive failure. An unforgeable `AgentCallerAuthority` is derived from a live
+The [Agent Tools](../tools/README.md) share this seam with mailbox admission
+and reconnectable observation. A child may start fresh or inherit a sealed
+Step prefix. A roster read grants no authority. Sending to another member of
+the same tree resolves steering or waking atomically under the recipient's
+submission admission. Interrupt requires an exact live strict ancestor and
+addresses only the selected target's current Turn.
+
+An Agent wait subscribes to its own inbox before reading pending next-Step
+identities. It returns on a previously unreported identity or timeout.
+Input is neither claimed nor consumed. The Kernel keeps the latest reported
+set only for the live root Tool call, including all its program subcalls.
+A durable park releases execution capacity while the caller awaits input.
+Cancellation closes that wait without reacquiring execution capacity and
+permits only settlement of admitted effects and the terminal outcome.
+An unforgeable `AgentCallerAuthority` is derived from a live
 claim for internal domain and supervision operations. Trusted Tools receive
 `tool_caller` authority bound to their exact active effect and authenticated
 source request settings; child creation requires that binding. The generic
@@ -591,8 +592,12 @@ the demand pending without consuming an allocation. Idle waits subscribe to
 current descendants and tree membership before rechecking state.
 
 `ProgramToolCalls` is an executor-injected Local extension for one live coordinator
-Tool. Its catalog contains only Callable definitions from that claim's pin. The
-executor assigns call ordinals and identities, bounds outstanding requests to 16,
+Tool. Its catalog contains only Callable definitions from that claim's pin.
+`ToolStartAuthorities` also supplies the resident Session's transient `ProgramScope`
+to the started coordinator. The scope carries JSON bindings across successful
+calls under the same confinement and workspace. It cannot authorize work.
+The
+executor assigns call ordinals and identities, bounds outstanding requests to 10,
 and owns settlement even if a request waiter disappears. It grants neither Agent
 control nor detached authority, and it is never encoded in portable Tool input.
 
@@ -603,22 +608,6 @@ started coordinator, which must be the sole active effect. Ordinary contribution
 capture requires the Turn to have no active effects. Nested
 PostTool callbacks run in settled source order after coordinator settlement, so
 no context input or callback domain write enters during the active coordinator.
-
-`TurnService::prepare_program` validates an exact started workflow Tool and returns
-an opaque `ProgramRun` owner. Its implementation retains the frozen composition,
-parent horizon and actual Turn permission; serializable descriptors grant no
-execution authority. Preparation reserves live capacity but creates no run record.
-After Jobs admission, `accept` checks the creator again, then `start` records the
-run before opening the external process latch. Detached operations use the owner
-instead of a retired Tool claim. `detach` and creator cancellation serialize on
-one run transition. Workbench cancellation rechecks canonical state after observing
-owner retirement, so completed runs receive terminal receipts. Explicit workbench
-cancellation establishes its durable request before
-signalling the live run. Known capacity or validation refusal before that write
-retains its typed error and does not signal cancellation. A failed admitted
-commit with an uncertain outcome still signals the run and requires reconciliation.
-Child waits read the exact initial-activation receipt and
-return full verified structured output, or a bounded final public reply.
 
 Continuation commands retain their lease after Session busy, precommit capacity
 rejection, or command revision conflict, including settlement commands. Callers
@@ -649,13 +638,10 @@ message. A claim that wins admission makes these operations reject; withdrawal
 never becomes Turn cancellation. Replacement and conversion require Human
 provenance. Withdrawal also accepts command context, Agent messages, completion
 notices and continuations: removing pending input does not impersonate its
-producer. A ProgramRun-owned child's initial input uses Program cancellation,
-which settles its operation graph, and rejects ordinary withdrawal as
-`program_owned`. This is determined by the immutable execution owner and its
-child admission, not the message source; Program completion notices are removable.
+producer.
 
 `CancelTarget::Message` retains its stronger request-cancellation contract for
-ACP, Program and message-driving clients: pending input is discarded and claimed
+ACP and message-driving clients. pending input is discarded and claimed
 input can cancel its Turn. A superseded MessageId is terminal and never redirects
 cancellation to its successor. GUI/TUI Stop remains exact-Turn cancellation.
 
@@ -667,6 +653,13 @@ authorization and capacity failures before admission have no receipt. Once
 admitted, both success and domain rejection commit a receipt atomically with any
 mailbox change. The [Store contract](../store-protocol/README.md) owns receipt
 retention and canonical index validation.
+
+`resume_queue` admits a frozen operation identity and the displayed durable
+control sequence under the same Session gate. The prior receipt wins before
+checking the current cursor. A current request commits a single resume
+receipt that also clears suspension. A stale request commits rejection.
+Scheduling is signaled only after a successful durable change. An identical
+retry therefore cannot override a later Stop, including after restart.
 
 A converted message whose bound Turn ends before claim follows normal terminal
 or recovery promotion to NextTurn, retaining its original queue ordering. The
@@ -694,22 +687,14 @@ and completion blockers. Executor proposes an interrupted Turn; the Kernel's
 [terminal policy](../docs/subsystems/turns-and-agent-trees.md) still classifies
 a durably cancelled Turn as `Cancelled`. This category carries no provider diagnostic.
 
-Trusted callers own their typed workflow pages. History returns at most 16
-overviews. The validated run fields and page sizes bound each projection.
-Only the external adapter encodes a response and enforces its wire limit.
-Holding a typed page consumes no CAS capacity. Script and result buffers
-keep their byte admission through the last owner.
-
-Local workbench detail reads capture one canonical run revision, then clone only
-the requested child page (at most 16 entries). Child pages start at multiples
-of 16. A script or result reader can instead supply the exact child count as
-its offset to omit the rows, including a final partial page. The Kernel checks
-the offset against the selected revision. Optional script and result bodies
-are authenticated against that same snapshot and retain separate CAS admission.
-A supplied revision must match before CAS reads; lifecycle changes after the
-snapshot do not mix newer references into its reply. Live owners refresh their
-cached suffix; historical runs replay canonical records once per detail read.
-
 A directory observer may subscribe before reading a baseline. Kernel publication and confirmed Session retirement coalesce into a signal carrying no Session data. Subscription ends when the Kernel retires.
 
 A selected domain read returns its state and the durable control sequence from the same read. A controller proposing work from that state uses this sequence as its command precondition.
+
+A first claim carries its Session's optional Workspace registration identity.
+The Session owner admits additional canonical directories through that claim's
+execution lease. They remain scoped to the Turn, including subsequent Steps.
+
+An execution interval can observe admitted Tool intents after durable start
+and before execution. A changed interval submits one validated Workspace
+Review proposal through the owner. A review never controls Turn outcome.

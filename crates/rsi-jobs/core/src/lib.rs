@@ -359,6 +359,15 @@ pub struct JobOutputRead {
     pub lossy: bool,
 }
 
+/// Existing producer signals for an exact process-local job.
+#[derive(Debug)]
+pub struct JobOutputWatch {
+    /// Process-local ID bound to the invoking effect.
+    pub id: String,
+    /// Notifications from stdout and stderr when the producer supports them.
+    pub changes: Option<[tokio::sync::watch::Receiver<()>; 2]>,
+}
+
 /// Display identity of an unsettled job.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct ActiveJob {
@@ -685,13 +694,13 @@ pub trait Jobs: fmt::Debug + Send + Sync + 'static {
     fn list(&self, scope: &JobScopeAuthority) -> Result<Vec<JobSummary>>;
     /// Lists the status and timing needed by a visible panel, oldest first.
     fn roster(&self, scope: &JobScopeAuthority) -> Result<Vec<JobRosterRow>>;
-    /// Observes a producer's captured streams under the same identity check as a peek.
-    fn output_changes(
+    /// Resolves the visible invoking effect. A supplied ID must match it exactly.
+    fn output_watch(
         &self,
         scope: &JobScopeAuthority,
-        id: &str,
+        id: Option<&str>,
         origin: &str,
-    ) -> Result<Option<[tokio::sync::watch::Receiver<()>; 2]>>;
+    ) -> Result<Option<JobOutputWatch>>;
     /// Requests a human stop without waiting or consuming the terminal result.
     fn request_stop(&self, scope: &JobScopeAuthority, id: &str, origin: &str) -> Result<()>;
     /// Counts all admitted work still awaiting producer settlement.

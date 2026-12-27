@@ -818,11 +818,11 @@ impl SessionHandle for Handle {
     async fn is_host_owner(&self) -> rsi_session_protocol::Result<bool> {
         self.call(Operation::IsHostOwner, &()).await
     }
-    async fn observe_background_output(
+    async fn observe_job_output(
         &self,
-        job: rsi_session_protocol::BackgroundJobId,
-    ) -> rsi_session_protocol::Result<rsi_session_protocol::BackgroundOutputStream> {
-        crate::client_stream::background_output(self, &job).await
+        job: rsi_session_protocol::JobOutputTarget,
+    ) -> rsi_session_protocol::Result<rsi_session_protocol::JobOutputStream> {
+        crate::client_stream::job_output(self, &job).await
     }
     async fn stop_background_job(
         &self,

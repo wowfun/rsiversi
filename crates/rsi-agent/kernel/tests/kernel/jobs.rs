@@ -36,7 +36,17 @@ impl Source {
         })
     }
 }
+#[async_trait::async_trait]
 impl TurnJobStatusSource for Source {
+    async fn watch_output(
+        &self,
+        _: &rsi_agent_session_protocol::EffectId,
+    ) -> rsi_agent_turn_protocol::Result<rsi_jobs::JobOutputWatch> {
+        Ok(rsi_jobs::JobOutputWatch {
+            id: self.rows[0].id.clone(),
+            changes: None,
+        })
+    }
     fn peek(
         &self,
         _: &rsi_agent_turn_protocol::JobPreviewRequest,

@@ -56,7 +56,7 @@ impl SessionApi {
             Operation::GoalObserve,
             Operation::TerminalOutput,
             Operation::JobsObserve,
-            Operation::ObserveBackgroundOutput,
+            Operation::ObserveJobOutput,
         ] {
             registrations.push(registrar.register(
                 operation.spec(),

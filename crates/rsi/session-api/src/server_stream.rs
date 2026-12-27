@@ -53,17 +53,16 @@ impl ApiHandler for Handler {
                 .await;
                 stream_updates(request.target, result, budget, maximum)
             }
-            Operation::ObserveBackgroundOutput => {
+            Operation::ObserveJobOutput => {
                 rsi_counters::observe!(Serialization);
-                let request: HandleRequest<rsi_session_protocol::BackgroundJobId> =
-                    serde_json::from_slice(input.as_bytes()).map_err(|_| {
-                        ApiError::Invalid("invalid background output request".into())
-                    })?;
+                let request: HandleRequest<rsi_session_protocol::JobOutputTarget> =
+                    serde_json::from_slice(input.as_bytes())
+                        .map_err(|_| ApiError::Invalid("invalid job output request".into()))?;
                 let result = async {
                     service
                         .attach(&request.target)
                         .await?
-                        .observe_background_output(request.input)
+                        .observe_job_output(request.input)
                         .await
                 }
                 .await;

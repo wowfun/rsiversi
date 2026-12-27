@@ -31,8 +31,11 @@ The Session panel observes the roster of background commands belonging to its
 authenticated Session and immutable Header. Its initial snapshot includes
 promoted and explicit background jobs, including retained terminal rows.
 Attached foreground calls remain in the Turn status and preview surface. Hosts without Jobs omit this observation.
-Later snapshots follow roster changes. Expanding a row opens a non-consuming
-output observation. It delivers the current retained stdout and stderr, wakes
+Later snapshots follow roster changes. Expanding a background row or a
+running command opens a non-consuming output observation. A background
+target identifies its exact job and origin. A foreground target identifies
+the Turn and admitted Tool effect. The Host binds the current claim and
+watches only that job. It delivers the current retained stdout and stderr, wakes
 when output changes and drains the terminal sample. Collapsing the row releases
 the observation. A quiet native command produces no output reads over the transport.
 Stopping a published Session's work requires Host owner access. This applies to
@@ -126,6 +129,14 @@ standalone row when the attempt produced no text. A retry conveys no final
 Turn outcome. No prompt, summary or raw model stream is duplicated in the
 conversation projection.
 
+Conversation Tool entries and pending intents carry optional `tool_meta`
+display fields selected from their intent. These include the task name,
+message target, command or program description, skill name, or a file,
+document input, search or Web target. They confer no access to that target. The projection leaves
+program bodies, commands, task instructions and file contents in the
+original intent. A pending intent carries `started` after its Tool
+start in the scanned window. It is never a success receipt.
+
 One finite `SessionHandle::recorded_tool` read pairs the exact Tool argument and result
 source coordinates in one attached Session. Turn, effect and retained identity
 must agree. Read-only consumers use the same coordinate check before
@@ -149,8 +160,9 @@ recorded category code. All other outcomes carry just the classification.
 Readers can join adjacent pages and explain failures without retaining
 diagnostic messages, replaying attempts or consulting wall time.
 
-A surface can follow durable records, model prefixes, interactions, projections
-and live Goal state through one caller-scoped Session attachment. Each item
+A surface can follow durable records, model prefixes, interactions, projections,
+live Goal state, background jobs and Agent terminal openings through one
+caller-scoped Session attachment. Each item
 identifies its source. Durable replay resumes at the last delivered Fact and
 control cursors. Model prefixes and replacement snapshots start from a fresh
 baseline on reconnect. An unavailable optional source reports its own failure
@@ -643,7 +655,12 @@ live bindings for the requesting caller. Each binding joins its original
 creation key, selected shell ID, and optional trimmed user title (1–120
 non-control characters) to the current terminal status, including size and
 controller epoch. This lets a reconnected application rediscover shells without
-allocating one.
+allocating one. A displayed Session can request opening notices for the
+caller's live Agent shells over the same surface. The initial nonempty set
+and subsequent openings carry the creation key, shell ID, title and terminal
+ID only. The client attaches by terminal ID for current status and output.
+Notices can repeat after reconnect or coalesce around simultaneous opens.
+They confer no controller rights.
 An in-process consumer can borrow an attachment for the lifetime of its
 request. Dropping that capability releases only its issued attachment, even
 after revocation. The process survives until an explicit terminal close or

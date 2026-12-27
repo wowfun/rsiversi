@@ -15,7 +15,7 @@ async fn remote_job_preview_follows_actual_tool_origin_and_leaves_the_durable_re
     let app=Router::new().route("/v1/chat/completions",post(move |_: Bytes| {
         let index=requests.fetch_add(1,Ordering::SeqCst);let command=command.clone();
         async move {
-            let delta=if index==0 {serde_json::json!({"choices":[{"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"bash-preview","type":"function","function":{"name":"bash","arguments":serde_json::to_string(&serde_json::json!({"command":command,"timeout_ms":15000})).unwrap()}}]},"finish_reason":null}]})}
+            let delta=if index==0 {serde_json::json!({"choices":[{"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"bash-preview","type":"function","function":{"name":"bash","arguments":serde_json::to_string(&serde_json::json!({"command":command,"foreground_wait_ms":15000})).unwrap()}}]},"finish_reason":null}]})}
                 else {serde_json::json!({"choices":[{"delta":{"role":"assistant","content":"done"},"finish_reason":null}]})};
             let finish=serde_json::json!({"choices":[{"delta":{},"finish_reason":if index==0 {"tool_calls"} else {"stop"}}],"usage":{"prompt_tokens":5,"completion_tokens":2}});
             Response::builder().status(200).header("content-type","text/event-stream").body(Body::from(format!("data: {delta}\n\ndata: {finish}\n\ndata: [DONE]\n\n"))).unwrap()
@@ -35,7 +35,12 @@ async fn remote_job_preview_follows_actual_tool_origin_and_leaves_the_durable_re
     let task = tokio::spawn(async move {
         run_message_to_terminal(&task_handle, "run-preview").await;
     });
-    approve_job(&handle).await;
+    let approval = approve_job(&handle).await;
+    assert_eq!(approval["foreground_wait_ms"], 15_000);
+    assert_eq!(
+        approval.get("hard_execution_limit_ms"),
+        Some(&serde_json::Value::Null)
+    );
     let (mut socket, _) = tokio::time::timeout(std::time::Duration::from_secs(10), gate.accept())
         .await
         .unwrap()
@@ -68,6 +73,8 @@ async fn remote_job_preview_follows_actual_tool_origin_and_leaves_the_durable_re
     .unwrap();
     let job = &status.page().jobs[0];
     assert!(!job.reported);
+    let mut roster = handle.observe_background_jobs().await.unwrap();
+    assert!(roster.next().await.unwrap().unwrap().is_empty());
     let request = rsi_agent_turn_protocol::JobPreviewRequest {
         turn_id: turn,
         generation: status.page().generation,
@@ -76,6 +83,30 @@ async fn remote_job_preview_follows_actual_tool_origin_and_leaves_the_durable_re
         stdout_bytes: 1024,
         stderr_bytes: 1024,
     };
+    let mut live = handle
+        .observe_job_output(rsi_session_protocol::JobOutputTarget::Foreground {
+            turn_id: request.turn_id.clone(),
+            effect_id: request.effect_id.clone(),
+        })
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while let Some(sample) = live.next().await {
+            let sample = sample.unwrap();
+            if sample.stdout.bytes(8192).unwrap() == b"preview-before-exit" {
+                return;
+            }
+        }
+        panic!("foreground output was not observed");
+    })
+    .await
+    .unwrap();
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(150), live.next())
+            .await
+            .is_err()
+    );
+    drop(live);
     let mut ticks = tokio::time::interval(std::time::Duration::from_millis(260));
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
@@ -115,6 +146,17 @@ async fn remote_job_preview_follows_actual_tool_origin_and_leaves_the_durable_re
         "preview-before-exit-completed"
     );
     assert_eq!(result.value["stderr"]["text"], "warning");
+    assert!(
+        handle
+            .observe_background_jobs()
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .is_empty()
+    );
     let outcome = history.facts.iter().find_map(|fact| match fact.body() {
         SessionFactBody::TurnTerminal { outcome, .. } => Some(outcome),
         _ => None,
@@ -175,7 +217,7 @@ async fn job_session(
         .unwrap()
 }
 
-async fn approve_job(handle: &Arc<dyn rsi_session_protocol::SessionHandle>) {
+async fn approve_job(handle: &Arc<dyn rsi_session_protocol::SessionHandle>) -> serde_json::Value {
     let mut interactions = handle.observe_interactions().await.unwrap();
     let approval = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
@@ -204,17 +246,37 @@ async fn approve_job(handle: &Arc<dyn rsi_session_protocol::SessionHandle>) {
             .await
             .unwrap()
     );
+    approval.review.unwrap().arguments
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn explicit_background_bash_survives_turn_and_wakes_its_session_once() {
+    background_round_trip(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn deadline_promotes_the_same_live_process_and_wakes_its_session_once() {
+    background_round_trip(false).await;
+}
+
+async fn background_round_trip(explicit: bool) {
     let gate = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let command = format!(
         "exec 3<>/dev/tcp/127.0.0.1/{}; printf ready >&3; IFS= read -r -u 3; printf 'progress' >&2; IFS= read -r -u 3; printf 'fixture complete'",
         gate.local_addr().unwrap().port()
     );
     let requests = Arc::new(Mutex::new(Vec::new()));
-    let app = background_chat(command, requests.clone());
+    let mut arguments = serde_json::json!({
+        "command":command,
+        "description":"Track gated shell",
+        "hard_execution_limit_ms":30_000,
+    });
+    if explicit {
+        arguments["run_in_background"] = true.into();
+    } else {
+        arguments["foreground_wait_ms"] = 25.into();
+    }
+    let app = background_chat(arguments, requests.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let fixture = fixture(&format!(
         "http://localhost:{}",
@@ -223,7 +285,7 @@ async fn explicit_background_bash_survives_turn_and_wakes_its_session_once() {
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let daemon = DaemonFixture::new(&fixture).await;
     let handle = job_session(&daemon, &fixture, "background-session").await;
-    let mut child = launch_background_bash(&handle, gate).await;
+    let mut child = launch_background_bash(&handle, gate, explicit).await;
     assert_eq!(requests.lock().unwrap().len(), 2);
     let mut roster = handle.observe_background_jobs().await.unwrap();
     let rows = futures_util::StreamExt::next(&mut roster)
@@ -232,12 +294,15 @@ async fn explicit_background_bash_survives_turn_and_wakes_its_session_once() {
         .unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].status, rsi_jobs::JobStatus::Running);
+    assert_eq!(rows[0].description.as_deref(), Some("Track gated shell"));
     let identity = rsi_session_protocol::BackgroundJobId {
         id: rows[0].id.clone(),
         origin: rsi_agent_session_protocol::EffectId::new(rows[0].origin.clone().unwrap()).unwrap(),
     };
     let mut output = handle
-        .observe_background_output(identity.clone())
+        .observe_job_output(rsi_session_protocol::JobOutputTarget::Background(
+            identity.clone(),
+        ))
         .await
         .unwrap();
     let start = output.next().await.unwrap().unwrap();
@@ -257,7 +322,9 @@ async fn explicit_background_bash_survives_turn_and_wakes_its_session_once() {
     assert_eq!(progress.stderr.bytes(8192).unwrap(), b"progress");
     drop(output);
     let mut reopened = handle
-        .observe_background_output(identity.clone())
+        .observe_job_output(rsi_session_protocol::JobOutputTarget::Background(
+            identity.clone(),
+        ))
         .await
         .unwrap();
     assert_eq!(reopened.next().await.unwrap().unwrap(), progress);
@@ -265,6 +332,19 @@ async fn explicit_background_bash_survives_turn_and_wakes_its_session_once() {
     drop(roster);
     let before = handle.history_before(None, 128).await.unwrap();
     assert_eq!(terminals(&before.facts), 1);
+    let receipt = before
+        .facts
+        .iter()
+        .find_map(|fact| match fact.body() {
+            SessionFactBody::ToolResult { result, .. } => Some(&result.value),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(receipt["job_id"], identity.id);
+    assert_eq!(
+        receipt["status"],
+        if explicit { "running" } else { "promoted" }
+    );
     child.write_all(b"finish\n").await.unwrap();
     let final_output = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
@@ -287,14 +367,17 @@ async fn explicit_background_bash_survives_turn_and_wakes_its_session_once() {
     let _ = server.await;
 }
 
-fn background_chat(command: String, recorded: Arc<Mutex<Vec<serde_json::Value>>>) -> Router {
+fn background_chat(
+    arguments: serde_json::Value,
+    recorded: Arc<Mutex<Vec<serde_json::Value>>>,
+) -> Router {
     Router::new().route("/v1/chat/completions", post(move |Json(body): Json<serde_json::Value>| {
         let mut recorded = recorded.lock().unwrap();
         let index = recorded.len();
         recorded.push(body);
         let (delta, reason) = match index {
             0 => (serde_json::json!({"tool_calls":[{"index":0,"id":"bash-background","type":"function","function":{
-                "name":"bash","arguments":serde_json::json!({"command":command,"run_in_background":true}).to_string()
+                "name":"bash","arguments":arguments.to_string()
             }}]}), "tool_calls"),
             1 => (serde_json::json!({"content":"Job started."}), "stop"),
             _ => (serde_json::json!({"content":"Completion received."}), "stop"),
@@ -310,11 +393,18 @@ fn background_chat(command: String, recorded: Arc<Mutex<Vec<serde_json::Value>>>
 async fn launch_background_bash(
     handle: &Arc<dyn rsi_session_protocol::SessionHandle>,
     gate: tokio::net::TcpListener,
+    explicit: bool,
 ) -> tokio::net::TcpStream {
     let sender = handle.clone();
     let launching =
         tokio::spawn(async move { run_message_to_terminal(&sender, "start-background").await });
-    approve_job(handle).await;
+    let approval = approve_job(handle).await;
+    assert_eq!(approval["description"], "Track gated shell");
+    assert_eq!(
+        approval["foreground_wait_ms"],
+        if explicit { 0 } else { 25 }
+    );
+    assert_eq!(approval["hard_execution_limit_ms"], 30_000);
     let (mut child, _) = tokio::time::timeout(std::time::Duration::from_secs(10), gate.accept())
         .await
         .unwrap()
@@ -331,7 +421,7 @@ async fn assert_job_control_access(
     handle: &Arc<dyn rsi_session_protocol::SessionHandle>,
     identity: &rsi_session_protocol::BackgroundJobId,
 ) {
-    use rsi_session_api::Operation::{IsHostOwner, StopBackgroundJob};
+    use rsi_session_api::Operation::{IsHostOwner, JobKill};
     let header = handle.header().await.unwrap();
     let target = serde_json::json!(header.session_id());
     let admin = running.device_administration().unwrap();
@@ -381,7 +471,7 @@ async fn assert_job_control_access(
         session_wire(
             running,
             viewer,
-            StopBackgroundJob,
+            JobKill,
             &target,
             serde_json::json!(identity)
         )

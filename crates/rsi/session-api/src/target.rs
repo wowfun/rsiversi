@@ -83,7 +83,7 @@ pub(crate) fn operations() -> Vec<OperationSpec> {
             | Operation::Jobs
             | Operation::IsHostOwner
             | Operation::JobsObserve
-            | Operation::ObserveBackgroundOutput
+            | Operation::ObserveJobOutput
             | Operation::JobKill
             | Operation::PeekJob
             | Operation::AgentSubtree

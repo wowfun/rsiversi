@@ -108,8 +108,14 @@ impl TurnJobsPage {
 }
 
 /// Executor-owned source retaining only its original exact authority clone.
-/// Implementations are synchronous, bounded to 256 summaries, and never report.
+/// Status reads are synchronous, bounded to 256 summaries, and never report.
+#[async_trait]
 pub trait TurnJobStatusSource: fmt::Debug + Send + Sync + 'static {
+    /// Waits for the original effect's job to publish in this claim.
+    async fn watch_output(
+        &self,
+        effect: &rsi_agent_session_protocol::EffectId,
+    ) -> Result<rsi_jobs::JobOutputWatch>;
     /// Whether the exact original Jobs authority remains live.
     fn is_active(&self) -> bool;
     /// Samples status only; no read, wait, kill or scope acquisition is permitted.
@@ -125,6 +131,14 @@ pub trait TurnJobStatusSource: fmt::Debug + Send + Sync + 'static {
 pub trait TurnJobs: fmt::Debug + Send + Sync + 'static {
     /// Samples unsettled Jobs of an already authorized Session without activating it.
     fn active_jobs(&self, session: &SessionId) -> Result<Vec<rsi_jobs::ActiveJob>>;
+    /// Binds the current claim and effect to producer output signals.
+    async fn watch_output(
+        &self,
+        session: &SessionId,
+        header_sha256: &str,
+        turn: &TurnId,
+        effect: &rsi_agent_session_protocol::EffectId,
+    ) -> Result<(u64, rsi_jobs::JobOutputWatch)>;
     /// Peeks one exact origin, validating current claim before and after capture.
     async fn peek_job(
         &self,

@@ -199,11 +199,11 @@ pub(super) async fn jobs(
     }))
 }
 
-pub(super) async fn background_output(
+pub(super) async fn job_output(
     handle: &Handle,
-    job: &rsi_session_protocol::BackgroundJobId,
-) -> rsi_session_protocol::Result<rsi_session_protocol::BackgroundOutputStream> {
-    let operation = Operation::ObserveBackgroundOutput;
+    job: &rsi_session_protocol::JobOutputTarget,
+) -> rsi_session_protocol::Result<rsi_session_protocol::JobOutputStream> {
+    let operation = Operation::ObserveJobOutput;
     let (session, mut source) = open(handle, operation, job).await?;
     Ok(Box::pin(async_stream::try_stream! {
         while let Some(message) = source.next().await {

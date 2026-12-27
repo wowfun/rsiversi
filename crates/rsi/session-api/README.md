@@ -20,7 +20,9 @@ chosen Header so the client can address the actual Session in its next request.
 One read subscription carries tagged Session updates under the authenticated
 Session ID. A draft receives projections and Goal state. A
 durable reader also supplies its Fact/control cursors and receives history,
-interactions and incremental model pages. Each source keeps the bounds and
+interactions and incremental model pages. Optional source bit 6 follows Agent
+terminal openings. An `agent_terminals` frame carries up to eight
+`{key,id,shell,title}` records scoped to that Session and caller. Each source keeps the bounds and
 validation of its individual read. Live history and direct observation reuse
 the admitted Fact or control body inside their existing, independently bounded
 JSON envelopes. Each outgoing message owns its API byte reservation and
@@ -31,8 +33,9 @@ the encoded message in this adapter. Cancelling the surface releases every sourc
 background jobs. Combined surfaces subscribe to this roster alongside other
 sources in one request. A row may include the approved description.
 `session/job-kill/1` requests a Host-authorized stop by job and effect ID.
-Opening a background job starts a `background-job-output` subscription for its
-attached Session and originating Tool invocation. Its bounded initial sample,
+The `session/job-output/1` read subscription accepts a `background` target
+with job `id` and `origin` or a `foreground` target with `turn_id` and
+`effect_id` under its attached Session. Its bounded initial sample,
 subsequent changes and cancellation follow the [Session contract](../session-protocol/README.md).
 
 The Host owner can author reminders through `execute-command` using the
@@ -120,7 +123,7 @@ selected identities and uniqueness, without mirroring a per-target server count.
 `session/model-observe` v6 carries incremental packed UTF-8 JSON `ModelLiveRecord`
 entries inline in `ModelLivePage.records` with no binary attachment, so `rsi-mux-v2`
 delivers live model deltas as pure WebSocket Text frames.
-`session/surface-observe` v8 uses the same pure-JSON model update payload.
+`session/surface-observe` v9 uses the same pure-JSON model update payload.
 Both operations support [split structural events](../../rsi-agent/session-protocol/README.md)
 so a provider replay extension can use the full language protocol bound.
 A status-only page has an empty `records` array. A connection starts at event offset
@@ -230,7 +233,7 @@ They use the caller's scoped Session service and echo that ID. Read-message is v
 discard-draft-inputs is v2 and mutate-queue is v3.
 Direct submitted messages and their consumed Facts retain optional original
 application attribution under the Session protocol contract. Interactions v3, questions v3, approvals v2
-and surface-observe v8 return each live item as `{request, deadline_ms}`.
+and surface-observe v9 return each live item as `{request, deadline_ms}`.
 The timestamp is null while held. Answer-question v2 still carries the exact
 closed-review binding. `session/hold-interaction/1/mutation` accepts a
 question ID or an approval ID and owning Session. Its boolean reply says

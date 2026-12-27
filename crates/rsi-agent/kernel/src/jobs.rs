@@ -225,6 +225,17 @@ impl TurnJobs for AgentKernel {
         }
     }
 
+    async fn watch_output(
+        &self,
+        session: &SessionId,
+        header_sha256: &str,
+        turn: &TurnId,
+        effect: &rsi_agent_session_protocol::EffectId,
+    ) -> TurnResult<(u64, rsi_jobs::JobOutputWatch)> {
+        let (generation, source) = self.job_source(session, header_sha256, turn)?;
+        Ok((generation, source.watch_output(effect).await?))
+    }
+
     async fn peek_job(
         &self,
         session: &SessionId,

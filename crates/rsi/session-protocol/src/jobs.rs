@@ -76,8 +76,23 @@ impl JobsCollection {
 pub type BackgroundJobsStream =
     futures_util::stream::BoxStream<'static, Result<Vec<rsi_jobs::JobRosterRow>>>;
 
+/// An already running command selected under a single Session.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum JobOutputTarget {
+    /// An expanded command in the active Turn.
+    Foreground {
+        /// Current Turn.
+        turn_id: rsi_agent_session_protocol::TurnId,
+        /// Originating durable Tool effect.
+        effect_id: rsi_agent_session_protocol::EffectId,
+    },
+    /// A published Session roster row.
+    Background(BackgroundJobId),
+}
+
 /// Current bounded output, followed by updates through terminal settlement.
-pub type BackgroundOutputStream =
+pub type JobOutputStream =
     futures_util::stream::BoxStream<'static, Result<rsi_agent_turn_protocol::JobPreview>>;
 
 /// An observed job and the exact Tool invocation that started it.

@@ -173,6 +173,9 @@ pub struct ConversationEntryView {
     /// Registered Tool name for tool entries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_name: Option<String>,
+    /// Selected intent field for the compact Tool summary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_meta: Option<ConversationToolMeta>,
     /// Recorded parent and admission order of a Program subcall.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subcall: Option<ConversationSubcall>,
@@ -187,6 +190,56 @@ pub struct ConversationEntryView {
     pub is_error: bool,
 }
 
+/// A compact label extracted from the Tool's original top-level arguments.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ConversationToolMeta {
+    /// Authored program or shell description or skill name.
+    Description(String),
+    /// Submitted subagent name.
+    TaskName(String),
+    /// Destination of a child message or interruption.
+    Target(String),
+    /// File path as authored.
+    Path(String),
+    /// Search expression.
+    Pattern(String),
+    /// Requested Web page.
+    Url(String),
+    /// Submitted search query.
+    Query(String),
+}
+
+impl ConversationToolMeta {
+    fn take(name: &str, arguments: &mut serde_json::Value) -> Option<Self> {
+        let object = arguments.as_object_mut()?;
+        let (field, wrap): (_, fn(String) -> Self) = match name {
+            "run_code" | "bash" | "pwsh" => ("description", Self::Description),
+            "skill" => ("name", Self::Description),
+            "document_render" | "document_convert" | "document_recalculate" => {
+                ("input", Self::Path)
+            }
+            "subagent" | "subagent_fork" => ("task_name", Self::TaskName),
+            "send_message" | "interrupt_agent" => ("target", Self::Target),
+            "read" | "write" | "edit" if object.contains_key("file_path") => {
+                ("file_path", Self::Path)
+            }
+            "read" | "file_read" => ("path", Self::Path),
+            "grep" | "glob" => ("pattern", Self::Pattern),
+            "web_fetch" => ("url", Self::Url),
+            "web_search" => ("query", Self::Query),
+            _ => return None,
+        };
+        let serde_json::Value::String(mut value) = object.remove(field)? else {
+            return None;
+        };
+        if !matches!(field, "path" | "file_path" | "input" | "url") {
+            value.truncate(value.floor_char_boundary(512));
+        }
+        Some(wrap(value))
+    }
+}
+
 /// Unsettled Tool intent at the end of a page.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -199,6 +252,12 @@ pub struct ConversationToolIntentView {
     pub effect_id: EffectId,
     /// Registered Tool name.
     pub name: String,
+    /// Selected intent field for the compact Tool summary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_meta: Option<ConversationToolMeta>,
+    /// The start of execution was recorded in this window.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub started: bool,
     /// Recorded parent and admission order, carried across page boundaries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subcall: Option<ConversationSubcall>,
@@ -410,6 +469,7 @@ impl ConversationEntryView {
             files: Vec::new(),
             reasoning: None,
             tool_name: None,
+            tool_meta: None,
             tool_result: None,
             subcall: None,
             historical_surface: None,
@@ -601,6 +661,8 @@ fn claimed_content(content: Vec<AgentMessageContent>) -> (String, Option<String>
 
 struct ToolIntent {
     intent_seq: u64,
+    tool_meta: Option<ConversationToolMeta>,
+    started: bool,
     name: String,
     historical_surface: Option<serde_json::Value>,
     subcall: Option<ConversationSubcall>,
@@ -610,7 +672,7 @@ impl ToolIntent {
     fn new(
         intent_seq: u64,
         name: String,
-        arguments: serde_json::Value,
+        mut arguments: serde_json::Value,
         origin: ToolOrigin,
     ) -> Self {
         let subcall = match origin {
@@ -623,6 +685,7 @@ impl ToolIntent {
             }),
             ToolOrigin::Model { .. } => None,
         };
+        let tool_meta = ConversationToolMeta::take(&name, &mut arguments);
         let historical_surface = if name == "ui_mount" {
             extract_historical_surface(arguments)
         } else {
@@ -631,6 +694,8 @@ impl ToolIntent {
         Self {
             intent_seq,
             name,
+            tool_meta,
+            started: false,
             historical_surface,
             subcall,
         }
@@ -642,6 +707,8 @@ impl ToolIntent {
             turn_id,
             effect_id,
             name: self.name,
+            tool_meta: self.tool_meta,
+            started: self.started,
             subcall: self.subcall,
             historical_surface: self.historical_surface,
         }
@@ -655,20 +722,22 @@ impl ToolIntent {
         effect: EffectId,
         result: rsi_tools_protocol::ToolResult,
     ) -> ConversationEntryView {
-        let (intent_seq, name, historical_surface, subcall) = match intent {
+        let (intent_seq, name, tool_meta, historical_surface, subcall) = match intent {
             Some(intent) => (
                 Some(intent.intent_seq),
                 intent.name,
+                intent.tool_meta,
                 intent.historical_surface,
                 intent.subcall,
             ),
-            None => (None, "tool".into(), None, None),
+            None => (None, "tool".into(), None, None, None),
         };
         ConversationEntryView {
             timestamp_ms: Some(ms),
             intent_seq,
             effect_id: Some(effect),
             tool_name: Some(name),
+            tool_meta,
             subcall,
             historical_surface: if result.is_error {
                 None
@@ -852,6 +921,13 @@ impl ConversationHistoryPage {
                         (turn_id, effect_id),
                         ToolIntent::new(seq, name, arguments, origin),
                     );
+                }
+                SessionFactBody::ToolStarted {
+                    turn_id, effect_id, ..
+                } => {
+                    if let Some(intent) = tool_intents.get_mut(&(turn_id, effect_id)) {
+                        intent.started = true;
+                    }
                 }
                 SessionFactBody::ToolResult {
                     turn_id,
@@ -1280,6 +1356,37 @@ mod tests {
     }
 
     #[test]
+    fn tool_metadata_moves_only_the_selected_display_field() {
+        let mut args = json!({"task_name":"Run tests","message":"private details"});
+        let meta = ConversationToolMeta::take("subagent_fork", &mut args).unwrap();
+        assert_eq!(
+            serde_json::to_value(meta).unwrap(),
+            json!({"taskName":"Run tests"})
+        );
+        assert_eq!(args, json!({"message":"private details"}));
+        let label = "测".repeat(600);
+        let mut args = json!({"description":label,"code":"return 42"});
+        let Some(ConversationToolMeta::Description(text)) =
+            ConversationToolMeta::take("run_code", &mut args)
+        else {
+            panic!()
+        };
+        assert_eq!(text, "测".repeat(170));
+        assert_eq!(args, json!({"code":"return 42"}));
+        assert_eq!(ConversationToolMeta::take("plugin", &mut args), None);
+        let mut args = json!({"input":"draft.odt","output":"temp.pdf"});
+        assert_eq!(
+            ConversationToolMeta::take("document_convert", &mut args),
+            Some(ConversationToolMeta::Path("draft.odt".into()))
+        );
+        let mut args = json!({"name":"workspace-review","description":"unrelated"});
+        assert_eq!(
+            ConversationToolMeta::take("skill", &mut args),
+            Some(ConversationToolMeta::Description("workspace-review".into()))
+        );
+    }
+
+    #[test]
     fn page_moves_settled_tool_output_and_returns_only_unmatched_intents() {
         let turn = TurnId::new("turn").unwrap();
         let identity = |id: &str| ToolResultIdentity::new("owner", id, id, "b".repeat(64)).unwrap();
@@ -1323,6 +1430,19 @@ mod tests {
             vec![intent(1, "a", "ui_mount"), terminal],
         );
         assert!(closed.unmatched_tool_intents.is_empty());
+
+        let started = SessionFact::new(
+            2,
+            2,
+            SessionFactBody::ToolStarted {
+                turn_id: turn.clone(),
+                effect_id: EffectId::new("a").unwrap(),
+                identity: identity("a"),
+            },
+        )
+        .unwrap();
+        let running = project_facts(true, 0, 3, 2, None, vec![intent(1, "a", "bash"), started]);
+        assert!(running.unmatched_tool_intents[0].started);
 
         let read = intent(1, "a", "read_file");
         let mount = intent(2, "b", "ui_mount");
@@ -1370,6 +1490,7 @@ mod tests {
         let [pending] = page.unmatched_tool_intents.as_slice() else {
             panic!("expected one intent")
         };
+        assert!(!pending.started);
         assert_eq!(pending.intent_seq, 2);
         assert_eq!(pending.turn_id.as_str(), "turn");
         assert_eq!(pending.effect_id.as_str(), "b");

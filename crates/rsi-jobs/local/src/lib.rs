@@ -654,22 +654,33 @@ impl Jobs for Service {
         Ok(record.summary(id))
     }
 
-    fn output_changes(
+    fn output_watch(
         &self,
         scope: &JobScopeAuthority,
-        id: &str,
+        id: Option<&str>,
         origin: &str,
-    ) -> Result<Option<[tokio::sync::watch::Receiver<()>; 2]>> {
-        let control = {
+    ) -> Result<Option<rsi_jobs::JobOutputWatch>> {
+        let (id, control) = {
             let registry = lock(&self.registry);
             self.validate_scope(&registry, scope)?;
-            let record = originating_record(&registry, scope, id, origin)?;
-            record.control.clone()
+            if let Some(id) = id {
+                let record = originating_record(&registry, scope, id, origin)?;
+                (id.to_owned(), record.control.clone())
+            } else {
+                let Some((id, record)) = registry
+                    .scope_records(scope.generation())
+                    .find(|(_, record)| record.origin.as_deref() == Some(origin))
+                else {
+                    return Ok(None);
+                };
+                (id.clone(), record.control.clone())
+            }
         };
-        std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let changes = std::panic::catch_unwind(AssertUnwindSafe(|| {
             control.and_then(|control| control.output_changes())
         }))
-        .map_err(|_| JobsError::Execution("job output subscription panicked".into()))
+        .map_err(|_| JobsError::Execution("job output subscription panicked".into()))?;
+        Ok(Some(rsi_jobs::JobOutputWatch { id, changes }))
     }
 
     fn peek(
@@ -1527,6 +1538,8 @@ impl Service {
                         ));
                     }
                     compact_for_admission(&mut registry, &self.config, turn.generation())?;
+                    // A subscriber cannot inspect the record until publication releases this lock.
+                    turn.notify_roster();
                     Retention::Attached(turn.generation())
                 } else {
                     Retention::Background(None)

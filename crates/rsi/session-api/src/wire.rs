@@ -35,6 +35,7 @@ pub(crate) const fn surface_frame_limit(source: rsi_session_protocol::SurfaceSou
         SurfaceSource::Projections => PROJECTION_REPLY,
         SurfaceSource::Goal => GOAL_REPLY,
         SurfaceSource::BackgroundJobs => JOB_ROSTER_REPLY,
+        SurfaceSource::AgentTerminals => 16 * 1024,
     };
     maximum + 256
 }
@@ -118,7 +119,7 @@ pub enum Operation {
     PeekJob,
     IsHostOwner,
     JobsObserve,
-    ObserveBackgroundOutput,
+    ObserveJobOutput,
     JobKill,
     AgentSubtree,
     Inspect,
@@ -208,7 +209,7 @@ impl Operation {
         Self::PeekJob,
         Self::IsHostOwner,
         Self::JobsObserve,
-        Self::ObserveBackgroundOutput,
+        Self::ObserveJobOutput,
         Self::JobKill,
         Self::AgentSubtree,
         Self::Inspect,
@@ -370,9 +371,7 @@ impl Operation {
             Self::TreeMetrics => ("tree-metrics", Data, Read, 8192, 256 * 1024),
             Self::IsHostOwner => ("is-host-owner", Control, Read, 8192, 4096),
             Self::JobsObserve => ("jobs-observe", Subscription, Read, 8192, JOB_ROSTER_REPLY),
-            Self::ObserveBackgroundOutput => {
-                ("background-job-output", Subscription, Read, 8192, 32768)
-            }
+            Self::ObserveJobOutput => ("job-output", Subscription, Read, 8192, 32768),
             Self::JobKill => ("job-kill", Control, Mutation, 8192, 4096),
             Self::PeekJob => ("peek-job", Data, Read, 8192, 64 * 1024),
             Self::Evidence => ("evidence", Data, Read, 8192, 2 * 1024 * 1024),
@@ -424,7 +423,7 @@ impl Operation {
             Self::History | Self::Recent => 11,
             Self::InheritedHistory | Self::TeamTasks => 2,
             Self::ModelObserve => 6,
-            Self::SurfaceObserve => 8,
+            Self::SurfaceObserve => 9,
             Self::Interactions | Self::Questions => 3,
             Self::Cancel | Self::Terminal => 5,
             Self::TerminalOutput => 6,
@@ -789,7 +788,7 @@ mod setup_tests {
     fn closed_review_operations_advertise_the_new_wire_version() {
         assert_eq!(Operation::ConversationHistory.spec().id.version(), 14);
         assert_eq!(Operation::ModelObserve.spec().id.version(), 6);
-        assert_eq!(Operation::SurfaceObserve.spec().id.version(), 8);
+        assert_eq!(Operation::SurfaceObserve.spec().id.version(), 9);
         assert_eq!(Operation::Projections.spec().id.version(), 4);
         assert_eq!(Operation::HoldInteraction.spec().id.version(), 1);
         assert_eq!(Operation::Interactions.spec().id.version(), 3);

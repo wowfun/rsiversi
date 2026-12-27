@@ -25,6 +25,12 @@ Explicit background starts publish directly. The producer's existing waiter
 delivers uncollected background completion outside the registry lock.
 Scope and producer teardown suppress delivery.
 
+An output observer can bind a known job and origin, or find the first
+visible job for the invoking Tool effect within its exact scope. The
+binding returns its process-local identity and change receivers. An
+attached submission wakes foreground observers when it publishes.
+This lookup neither reports the job nor retains the control.
+
 A live scope can observe changes to its job roster. The first subscription
 allocates the generation's signal. Each wait borrows it from the scope
 and starts before reading the snapshot so changes before the first poll

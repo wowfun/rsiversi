@@ -48,7 +48,8 @@ mod conversation_history;
 pub use conversation_history::{
     ContextSource, ConversationEntryRole, ConversationEntryView, ConversationHistoryPage,
     ConversationNotice, ConversationQueuedInput, ConversationSubcall, ConversationToolIntentView,
-    ConversationTurnEnd, ConversationTurnUsage, ImportedRow, project_conversation_window,
+    ConversationToolMeta, ConversationTurnEnd, ConversationTurnUsage, ImportedRow,
+    project_conversation_window,
 };
 mod source;
 pub use source::{SessionSource, SessionSourceContract, SessionSourceLease};
@@ -58,8 +59,8 @@ pub use surface::{SurfaceSource, SurfaceStream, SurfaceUpdate, SurfaceView};
 mod interactions;
 mod jobs;
 pub use jobs::{
-    BackgroundJobId, BackgroundJobsStream, BackgroundOutputStream, JobsCollection, JobsRetention,
-    JobsSnapshot,
+    BackgroundJobId, BackgroundJobsStream, JobOutputStream, JobOutputTarget, JobsCollection,
+    JobsRetention, JobsSnapshot,
 };
 pub use rsi_jobs::{JobRosterRow, MAXIMUM_JOBS_PER_LIST as MAXIMUM_BACKGROUND_JOBS};
 mod projections;
@@ -1097,10 +1098,7 @@ pub trait SessionHandle: fmt::Debug + Send + Sync + 'static {
         Err(SessionError::NotFound("background jobs".into()))
     }
     /// Observes changes without reporting the job or cancelling it on disconnect.
-    async fn observe_background_output(
-        &self,
-        _job: BackgroundJobId,
-    ) -> Result<BackgroundOutputStream> {
+    async fn observe_job_output(&self, _job: JobOutputTarget) -> Result<JobOutputStream> {
         Err(SessionError::NotFound("background job".into()))
     }
     /// Checks whether this caller is the Host owner for Session controls.

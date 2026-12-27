@@ -6,7 +6,24 @@ pub(super) struct StatusSource {
     pub(super) jobs: Arc<dyn Jobs>,
     pub(super) scope: JobScopeAuthority,
 }
+#[async_trait::async_trait]
 impl TurnJobStatusSource for StatusSource {
+    async fn watch_output(
+        &self,
+        effect: &rsi_agent_session_protocol::EffectId,
+    ) -> std::result::Result<rsi_jobs::JobOutputWatch, TurnError> {
+        loop {
+            let published = self.scope.roster_changed();
+            if let Some(output) = self
+                .jobs
+                .output_watch(&self.scope, None, effect.as_str())
+                .map_err(status_error)?
+            {
+                return Ok(output);
+            }
+            published.await;
+        }
+    }
     fn peek(
         &self,
         request: &rsi_agent_turn_protocol::JobPreviewRequest,

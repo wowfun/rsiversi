@@ -1724,6 +1724,11 @@ impl SessionHandle for LocalSessionHandle {
     async fn terminal_catalog(&self) -> Result<rsi_session_protocol::terminal::Catalog> {
         self.read_until_retired(self.read_terminal_catalog()).await
     }
+    async fn observe_agent_terminals(
+        &self,
+    ) -> Result<rsi_session_protocol::terminal::AgentTerminalStream> {
+        self.agent_terminal_openings()
+    }
     async fn wait_terminal_closed(&self, key: &str) -> Result<()> {
         self.read_until_retired(self.wait_for_terminal(key)).await
     }
@@ -1853,26 +1858,61 @@ impl SessionHandle for LocalSessionHandle {
             }
         }))
     }
-    async fn observe_background_output(
+    async fn observe_job_output(
         &self,
-        job: rsi_session_protocol::BackgroundJobId,
-    ) -> Result<rsi_session_protocol::BackgroundOutputStream> {
-        let (jobs, scope) = self.background_scope().await?;
-        let changes = jobs
-            .output_changes(&scope, &job.id, job.origin.as_str())
-            .map_err(background_job_error)?;
+        target: rsi_session_protocol::JobOutputTarget,
+    ) -> Result<rsi_session_protocol::JobOutputStream> {
+        use rsi_session_protocol::JobOutputTarget;
+        enum Binding {
+            Background(
+                Arc<dyn rsi_jobs::Jobs>,
+                rsi_jobs::JobScopeAuthority,
+                rsi_session_protocol::BackgroundJobId,
+            ),
+            Foreground(rsi_agent_turn_protocol::JobPreviewRequest),
+        }
         let owner = self.clone();
         Ok(Box::pin(async_stream::try_stream! {
-            let mut changes = changes;
             let mut previous = None;
+            let (binding,mut changes) = match target {
+                JobOutputTarget::Background(job) => {
+                    let (jobs, scope) = owner.background_scope().await?;
+                    let watch = jobs.output_watch(&scope,Some(&job.id),job.origin.as_str())
+                        .map_err(background_job_error)?
+                        .ok_or_else(||SessionError::NotFound("background job".into()))?;
+                    (Binding::Background(jobs,scope,job),watch.changes)
+                }
+                JobOutputTarget::Foreground {turn_id,effect_id} => {
+                    let header = owner.header_snapshot().await?;
+                    let jobs = owner.jobs.as_ref().ok_or_else(||SessionError::NotFound("live job output".into()))?;
+                    let watch = jobs.watch_output(owner.session_id(),header.fingerprint(),&turn_id,&effect_id);
+                    let (generation, watch) = tokio::select! {
+                        () = owner.projection_stopped.cancelled() => return,
+                        result = watch => result,
+                    }.map_err(map_turn_error)?;
+                    (Binding::Foreground(rsi_agent_turn_protocol::JobPreviewRequest {
+                        turn_id,generation,job_id:watch.id,effect_id,stdout_bytes:8192,stderr_bytes:8192,
+                    }),watch.changes)
+                }
+            };
             loop {
-                let roster = scope.roster_changed();
+                let roster = match &binding {
+                    Binding::Background(_,scope,_) => Some(scope.roster_changed()),
+                    Binding::Foreground(_) => None,
+                };
                 if let Some(streams) = &mut changes {
                     for stream in streams { stream.borrow_and_update(); }
                 }
-                let sample = {
-                    let _admission = owner.admit()?;
-                    background_sample(jobs.as_ref(), &scope, &job)?
+                let sample = match &binding {
+                    Binding::Background(jobs,scope,job) => {
+                        let _admission = owner.admit()?;
+                        background_sample(jobs.as_ref(),scope,job)?
+                    }
+                    Binding::Foreground(request) => match owner.peek_job(request.clone()).await {
+                        Ok(page) => page.preview,
+                        Err(SessionError::NotFound(_)) => None,
+                        Err(error) => Err(error)?,
+                    }
                 };
                 let Some(sample) = sample else {break};
                 let terminal = sample.status.is_terminal();
@@ -1881,10 +1921,12 @@ impl SessionHandle for LocalSessionHandle {
                     previous = Some(position);
                     yield sample;
                 }
-                if terminal {break}
+                if terminal || (roster.is_none() && changes.is_none()) {break}
                 tokio::select! {
                     () = owner.projection_stopped.cancelled() => break,
-                    () = roster => {},
+                    () = async {
+                        if let Some(changed) = roster { changed.await; } else { std::future::pending().await }
+                    } => {},
                     closed = async {
                         let Some([stdout, stderr]) = &mut changes else { return std::future::pending().await };
                         tokio::select! { update = stdout.changed() => update.is_err(), update = stderr.changed() => update.is_err() }
@@ -1892,7 +1934,7 @@ impl SessionHandle for LocalSessionHandle {
                         if closed {changes = None;}
                     }
                 }
-                // Match the Job controller's burst window without waking an idle stream.
+                // Coalesce bursts without waking an idle stream.
                 tokio::select! {
                     () = owner.projection_stopped.cancelled() => break,
                     () = tokio::time::sleep(std::time::Duration::from_millis(100)) => {}
