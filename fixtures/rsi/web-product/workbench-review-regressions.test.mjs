@@ -2264,6 +2264,7 @@ Object.assign(window.__E2E__, {
     try {
       await checkSidebarPanels(touch, serverOrigin, locale, true);
       await checkComposerControls(touch, serverOrigin, locale);
+      await checkUsageControls(touch, serverOrigin, locale);
       await checkReadingArea(touch, serverOrigin, locale);
       await checkHeaderSelection(touch, serverOrigin, locale);
       await checkDecisionControls(touch, serverOrigin, locale);
@@ -15832,6 +15833,17 @@ async function checkUsageControls(context, origin, locale) {
     await turn.waitFor();
     for (const width of [320,390]) {
       await page.setViewportSize({width,height:844});
+      if (await page.evaluate(() => matchMedia("(pointer:coarse)").matches)) {
+        const heights = await dock.evaluate(dock => {
+          const composer = dock.previousElementSibling;
+          const editor = composer.querySelector("[data-composer-input]").getBoundingClientRect();
+          const bar = composer.querySelector(".rsi-composer-bar").getBoundingClientRect();
+          const readings = dock.getBoundingClientRect();
+          return [editor.height, bar.height, readings.height, bar.top-editor.bottom, readings.top-bar.bottom,
+            composer.getBoundingClientRect().height];
+        });
+        assert.deepEqual(heights,[44,44,44,0,0,88], "separate phone targets without external padding");
+      }
       const readings = await dock.locator("button").evaluateAll(buttons => {
         const size = matchMedia("(pointer:coarse)").matches ? 44 : 24;
         return buttons.map(button => {

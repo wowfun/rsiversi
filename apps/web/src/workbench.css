@@ -6099,12 +6099,13 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
 @media (pointer: coarse) and (width < 768px) {
   .rsi-composer-bar { margin-inline: -6px; }
   .rsi-composer-bar .rsi-composer-icon { background-clip: padding-box; border: 6px solid transparent; }
+  .rsi-stat-dock { margin-block-end: env(safe-area-inset-bottom, 0px); }
   .rsi-composer:has(+ .rsi-stat-dock:not([hidden])) {
     margin-block-end: 0;
-    padding-block: 8px 4px;
+    padding-block: 0;
     gap: 0;
     & > :not(.rsi-composer-input, .rsi-composer-bar) { margin-block: 4px; }
-    & .rsi-composer-input { padding-top: 4px; }
+    & .rsi-composer-input { padding-block: 14px 6px; }
   }
   .rsi-pane-left:not(.is-rail, [hidden], [inert]) ~ .rsi-pane-main {
     & .rsi-new-conversation .rsi-empty-state {

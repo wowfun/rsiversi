@@ -2970,7 +2970,11 @@ and token icons identify these static readings. They have no button styling
 or focus stop. Updating other metrics retains the icons and unchanged text.
 Each detailed control has a full accessible label. On narrow layouts the activity
 button prioritizes turns and speed, keeping the model attempt count in
-the breakdown. Narrow touch targets remain separate from Send.
+the breakdown. On phones with visible usage controls, keep the text editor,
+the action strip and the readings in three separate touch rows. Each needs
+44 CSS pixels at the default text size. Keep the padding inside these rows,
+leaving room below them for the device safe area. Give attachments and
+additional content their own space.
 An empty conversation has no statistics row. Its optional workspace
 cards share the centered width of the composer. Transcript cards follow
 the messages in the same scroll area. They leave the input and statistics
