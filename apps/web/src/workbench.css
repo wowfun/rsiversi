@@ -14770,6 +14770,7 @@ button.rsi-history-notice { cursor: pointer; }
 .rsi-quote-chip > span { color: var(--rsi-text-muted); }
 .rsi-text-interaction {
   position: absolute;
+  pointer-events: auto;
   z-index: 20;
   width: max-content;
   max-width: calc(100% - 8px);

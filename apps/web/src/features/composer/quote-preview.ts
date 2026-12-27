@@ -56,6 +56,7 @@ export interface QuotePreviewController {
 export interface QuotePreviewOptions {
   doc: Document;
   stage: HTMLElement;
+  scrollPort: HTMLElement;
   transcript: HTMLElement;
   input: HTMLTextAreaElement;
   quotes: string[];
@@ -84,7 +85,7 @@ function selectionAnchor(range: Range, bounds: DOMRect) {
 }
 
 export function createQuotePreviewController(options: QuotePreviewOptions): QuotePreviewController {
-  const { doc, stage, transcript, input, onQuotesChange } = options;
+  const { doc, stage, scrollPort, transcript, input, onQuotesChange } = options;
   let quotes = options.quotes;
 
   const quoteStrip = doc.createElement("div");
@@ -171,18 +172,17 @@ export function createQuotePreviewController(options: QuotePreviewOptions): Quot
     if (selection?.getRangeAt(0) === range) return selection;
   }
 
-  function place(anchor: Pick<DOMRect, "left" | "width" | "top" | "bottom">, bounds: DOMRect) {
-    const parent = stage.getBoundingClientRect();
+  function place(anchor: Pick<DOMRect, "left" | "width" | "top" | "bottom">, bounds: DOMRect, parent: DOMRect) {
     const {width, height} = surface.getBoundingClientRect();
     const right = anchor.left + anchor.width + 8;
     const above = anchor.top - height - 8;
-    const beside = above < bounds.top && right + width + 4 <= bounds.right;
+    const beside = above < parent.top && right + width + 4 <= bounds.right;
     const center = anchor.left + (anchor.width - width) / 2;
     const left = beside ? right : Math.max(bounds.left + 4, Math.min(bounds.right - width - 4, center));
-    const y = above >= bounds.top ? above : beside ? (anchor.top + anchor.bottom - height) / 2 : anchor.bottom + 8;
-    const top = Math.min(bounds.bottom - height, y);
+    const y = above >= parent.top ? above : beside ? (anchor.top + anchor.bottom - height) / 2 : anchor.bottom + 8;
+    const top = Math.min(parent.bottom - height, y);
     surface.style.left = Math.round(left - parent.left) + "px";
-    surface.style.top = Math.round(Math.max(bounds.top, top) - parent.top + stage.scrollTop) + "px";
+    surface.style.top = Math.round(Math.max(parent.top, top) - parent.top) + "px";
   }
 
   function inspectSelection(event: Event) {
@@ -197,8 +197,9 @@ export function createQuotePreviewController(options: QuotePreviewOptions): Quot
     if (menu && !owner) return;
     hideFloating();
     range = target && selectionRange && !target.contains(selectionRange.commonAncestorContainer) ? undefined : selectionRange;
+    const parent = stage.getBoundingClientRect();
     const bounds = transcript.getBoundingClientRect();
-    const anchor = menu ? new DOMRect(menu.clientX, menu.clientY) : selectionAnchor(selectionRange!, bounds);
+    const anchor = menu ? new DOMRect(menu.clientX, menu.clientY) : selectionAnchor(selectionRange!, parent);
     if (!anchor) { range = undefined; return; }
     floatingAction.hidden = false;
     surface.hidden = false;
@@ -215,7 +216,7 @@ export function createQuotePreviewController(options: QuotePreviewOptions): Quot
         fallback:menu ? undefined : floatingAction,
         onSelection(layer, focused) {
           if (!layer && menu) return hideFloating();
-          place(anchor, bounds);
+          place(anchor, bounds, parent);
           if (focused) surface.querySelector<HTMLElement>("button, a, [tabindex]")?.focus({preventScroll:true});
         },
       });
@@ -224,12 +225,12 @@ export function createQuotePreviewController(options: QuotePreviewOptions): Quot
       if (menu) menu.preventDefault();
     } else {
       surface.replaceChildren(floatingAction);
-      place(anchor, bounds);
+      place(anchor, bounds, parent);
     }
     doc.addEventListener("pointerdown", outside, true);
     doc.addEventListener("keydown", escape, true);
     doc.addEventListener("selectionchange", changed);
-    transcript.addEventListener("scroll", hideFloating, {passive:true});
+    scrollPort.addEventListener("scroll", hideFloating, {passive:true});
     doc.defaultView!.addEventListener("resize", hideFloating);
   }
 
@@ -260,7 +261,7 @@ export function createQuotePreviewController(options: QuotePreviewOptions): Quot
     doc.removeEventListener("pointerdown", outside, true);
     doc.removeEventListener("keydown", escape, true);
     doc.removeEventListener("selectionchange", changed);
-    transcript.removeEventListener("scroll", hideFloating);
+    scrollPort.removeEventListener("scroll", hideFloating);
     doc.defaultView!.removeEventListener("resize", hideFloating);
     range = undefined;
     floatingAction.hidden = true;

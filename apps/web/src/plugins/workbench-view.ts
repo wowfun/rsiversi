@@ -854,9 +854,10 @@ export function mountWorkbenchApp(
 
   const quotePreview = createQuotePreviewController({
     doc,
-    stage: conversationBody,
+    stage: transcriptArea,
     input: promptInput,
-    transcript: scrollBody,
+    scrollPort: scrollBody,
+    transcript,
     quotes: controller.store.getSnapshot().draft.quotes,
     interaction(trigger) {
       const name = "conversation.chat.text-interaction";

@@ -2490,7 +2490,7 @@ test("QuotePreview, searchable ModelSelection (0 RPCs), and PermissionPresets ri
 
   const quoteInput = doc.createElement("textarea");
   const quotes = [];
-  const qp = createQuotePreviewController({ doc, stage, transcript, input: quoteInput, quotes });
+  const qp = createQuotePreviewController({ doc, stage, scrollPort:stage, transcript, input: quoteInput, quotes });
   doc.body.append(qp.quoteStrip);
   const range = {getClientRects: () => [{left:100, top:120, width:120, height:20, bottom:140, right:220}]};
   let reads = 0;
