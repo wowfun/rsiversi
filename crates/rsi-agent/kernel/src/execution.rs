@@ -1417,18 +1417,10 @@ fn try_publish_once(
             unpublished: facts.into_iter().map(SessionFact::into_body).collect(),
         }));
     }
-    match reserve_atomic_capacity(
-        &kernel.inner.process_pending_bytes,
-        added_bytes,
-        kernel.inner.limits.maximum_process_pending_fact_bytes,
-    ) {
-        Ok(()) => {}
-        Err(KernelError::Capacity(_)) => {
-            return Ok(PublishAdmission::ProcessPressure(
-                facts.into_iter().map(SessionFact::into_body).collect(),
-            ));
-        }
-        Err(error) => return Err(turn_kernel_error(error)),
+    if !reserve_pending(&kernel.inner, added_bytes) {
+        return Ok(PublishAdmission::ProcessPressure(
+            facts.into_iter().map(SessionFact::into_body).collect(),
+        ));
     }
     rsi_counters::observe!(Verification);
     let receipt = kernel

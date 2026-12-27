@@ -1078,7 +1078,7 @@ use recovery::{
 use turn_state::{
     apply_executor_body, apply_recovered_fact, bounded_diagnostic, canonicalize_terminal,
     clone_turn_control, deregister_executor, enqueue, install_staged_turn, kernel_turn_error,
-    lock_state, next_fact, publish_live_watermarks, push_pending, reserve_atomic_capacity,
+    lock_state, next_fact, publish_live_watermarks, push_pending, reserve_pending,
     submission_conflict, turn_composition_error, turn_kernel_error, turn_not_found,
     turn_store_error,
 };

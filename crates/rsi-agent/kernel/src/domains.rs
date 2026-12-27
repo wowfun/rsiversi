@@ -16,12 +16,9 @@ impl RetainedBytes {
                 "mixed domain request exceeds its byte bound".into(),
             ));
         }
-        reserve_atomic_capacity(
-            &inner.process_pending_bytes,
-            bytes,
-            inner.limits.maximum_process_pending_fact_bytes,
-        )
-        .map_err(turn_kernel_error)?;
+        if !reserve_pending(inner, bytes) {
+            return Err(TurnError::Capacity);
+        }
         Ok(Self {
             inner: Arc::clone(inner),
             bytes,

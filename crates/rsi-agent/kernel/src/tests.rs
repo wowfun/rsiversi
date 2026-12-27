@@ -766,6 +766,29 @@ async fn same_session_waiters_do_not_consume_unrelated_active_slots() {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn write_behind_sleeps_until_the_first_reservation_and_keeps_its_deadline() {
+    let (kernel, _, _) = claimed_model_effect().await;
+    let inner = &kernel.inner;
+    let mut tick = Instant::now() + WRITE_BEHIND_INTERVAL;
+    let mut wait = std::pin::pin!(kernel.wait_write_behind_tick(&mut tick));
+    assert!(futures_util::poll!(&mut wait).is_pending());
+    tokio::time::advance(WRITE_BEHIND_INTERVAL * 4).await;
+    assert!(futures_util::poll!(&mut wait).is_pending());
+
+    let first = inner.process_pending_changed.notified();
+    assert!(reserve_pending(inner, 1));
+    assert!(futures_util::poll!(std::pin::pin!(first)).is_ready());
+    assert!(futures_util::poll!(&mut wait).is_pending());
+    tokio::time::advance(WRITE_BEHIND_INTERVAL / 2).await;
+    let later = inner.process_pending_changed.notified();
+    assert!(reserve_pending(inner, 1));
+    assert!(futures_util::poll!(std::pin::pin!(later)).is_pending());
+    assert!(futures_util::poll!(&mut wait).is_pending());
+    tokio::time::advance(WRITE_BEHIND_INTERVAL / 2).await;
+    assert!(futures_util::poll!(&mut wait).is_ready());
+}
+
 #[test]
 fn write_behind_deadline_rebases_after_a_slow_or_early_scan() {
     let origin = Instant::now();
@@ -1220,7 +1243,7 @@ async fn flush_releases_and_cancels_only_the_committed_prefix() {
     session.turns.insert(next.clone(), TurnControl::new(3, 3));
     let pending = &kernel.inner.process_pending_bytes;
     let unrelated = 11;
-    reserve_atomic_capacity(pending, unrelated, MAXIMUM_PENDING_FACT_BYTES).unwrap();
+    assert!(reserve_pending(&kernel.inner, unrelated));
     for body in bodies {
         let fact = next_fact(&kernel.inner, session, body).unwrap();
         push_pending(&kernel.inner, session, fact).unwrap();

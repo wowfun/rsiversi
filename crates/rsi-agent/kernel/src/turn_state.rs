@@ -876,11 +876,11 @@ pub(super) fn push_pending(
             "speculative Fact buffer capacity is exhausted".into(),
         ));
     }
-    reserve_atomic_capacity(
-        &inner.process_pending_bytes,
-        bytes,
-        inner.limits.maximum_process_pending_fact_bytes,
-    )?;
+    if !reserve_pending(inner, bytes) {
+        return Err(KernelError::Capacity(
+            "process speculative Fact capacity is exhausted".into(),
+        ));
+    }
     session.pending_bytes = projected;
     session.pending.push_back(fact);
     Ok(())
@@ -896,28 +896,19 @@ pub(super) fn publish_live_watermarks(session: &SessionRuntime) {
     });
 }
 
-pub(super) fn reserve_atomic_capacity(
-    counter: &AtomicUsize,
-    amount: usize,
-    limit: usize,
-) -> Result<()> {
+pub(super) fn reserve_pending(inner: &KernelInner, amount: usize) -> bool {
     rsi_counters::observe!(Budgets);
-    let mut current = counter.load(Ordering::Acquire);
-    loop {
-        let projected = current
-            .checked_add(amount)
-            .ok_or_else(|| KernelError::Capacity("process capacity counter overflowed".into()))?;
-        if projected > limit {
-            return Err(KernelError::Capacity(
-                "process speculative Fact capacity is exhausted".into(),
-            ));
-        }
-        match counter.compare_exchange_weak(current, projected, Ordering::AcqRel, Ordering::Acquire)
-        {
-            Ok(_) => return Ok(()),
-            Err(observed) => current = observed,
-        }
+    let limit = inner.limits.maximum_process_pending_fact_bytes;
+    let previous =
+        inner
+            .process_pending_bytes
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+                used.checked_add(amount).filter(|total| *total <= limit)
+            });
+    if previous == Ok(0) {
+        inner.process_pending_changed.notify_waiters();
     }
+    previous.is_ok()
 }
 
 pub(super) fn enqueue(state: &mut KernelState, session_id: SessionId, turn_id: TurnId) {

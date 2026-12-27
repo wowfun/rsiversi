@@ -342,10 +342,23 @@ impl AgentKernel {
         drop(finalizers);
     }
 
+    pub(super) async fn wait_write_behind_tick(&self, next_tick: &mut Instant) {
+        loop {
+            // Subscribe before sampling. notify_waiters also reaches unpolled futures.
+            let changed = self.inner.process_pending_changed.notified();
+            if self.inner.process_pending_bytes.load(Ordering::Acquire) != 0 {
+                tokio::time::sleep_until(*next_tick).await;
+                return;
+            }
+            changed.await;
+            *next_tick = Instant::now() + WRITE_BEHIND_INTERVAL;
+        }
+    }
+
     pub(super) async fn flush_loop(self, mut next_tick: Instant) {
         let mut running = futures_util::stream::FuturesUnordered::new();
         let mut stopping = false;
-        let mut scan = true;
+        let mut scan = self.inner.process_pending_bytes.load(Ordering::Acquire) != 0;
         loop {
             if scan {
                 let batches = {
@@ -381,7 +394,7 @@ impl AgentKernel {
                     if let Some(batch) = batch { running.push(self.flush_prepared(batch)); }
                 },
                 () = self.inner.stop_worker.cancelled(), if !stopping => { stopping = true; scan = true; },
-                () = tokio::time::sleep_until(next_tick) => {
+                () = self.wait_write_behind_tick(&mut next_tick) => {
                     next_tick = rebase_write_behind_tick(next_tick, Instant::now());
                     scan = true;
                 },

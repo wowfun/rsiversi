@@ -641,8 +641,12 @@ Recovery streams lexical pages of sessions selected by the Store's open-turn
 index, retains only nonterminal control, repairs it, and releases the idle
 session. Closed historical sessions are not visited. Runtime terminal commits prune turn
 control and evict idle sessions; historical queries page through the Store on
-demand. The periodic worker rebases its next 200 ms deadline after every scan;
-slow Store I/O never causes back-to-back catch-up ticks. Permanent flush
+demand. The write-behind worker parks without a periodic timer at zero
+reserved bytes. It subscribes to process-capacity changes before checking
+that counter. The first reservation from zero wakes it to arm a 200 ms
+deadline. Further reservations leave the deadline in place. Explicit
+durability barriers still request an immediate scan, and slow Store I/O
+cannot cause back-to-back catch-up ticks. Permanent flush
 failure is sticky on the session and terminates both explicit durability waits
 and attached observations with `TurnError::Flush`; later submissions to that
 session receive the same failure. Store diagnostics crossing the Turn seam are
