@@ -1998,7 +1998,8 @@ removable quote without overwriting or sending the parent's draft.
 
 An activation-owned subagent or a root opened beside another conversation
 supports follow-up messages. Its side composer offers file attachments and a
-model override for one message. The prompt identifies the follow-up target.
+model override for one message. The prompt identifies the follow-up target
+and shares the main composer's hint contrast in both themes.
 Long model labels truncate before the attachment and send controls.
 Interaction cards belong to their displayed
 conversation. Show timing and token counts only when supplied by the Host. Stop addresses the displayed running Turn, keeping queued inputs intact.

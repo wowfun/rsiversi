@@ -348,6 +348,10 @@ html[data-input-modality="keyboard"] :is(
 }
 
 ::placeholder { color: var(--rsi-text-tertiary); opacity: 1; }
+.rsi-composer-input::after,
+.rsi-child-composer textarea::placeholder {
+  color: light-dark(rgb(100, 108, 119), rgb(162, 167, 174));
+}
 .rsi-composer-input[data-empty]:not(:has(.rsi-quote-chip, .rsi-token-pill))::after {
   content: attr(placeholder);
   position: absolute;
@@ -356,7 +360,6 @@ html[data-input-modality="keyboard"] :is(
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  color: light-dark(rgb(100, 108, 119), rgb(162, 167, 174));
   pointer-events: none;
 }
 
@@ -3101,10 +3104,6 @@ html[data-input-modality="keyboard"] .rsi-child-composer-card:has(textarea:focus
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-.rsi-child-composer textarea::placeholder {
-  color: light-dark(rgb(173, 178, 184), rgb(129, 133, 140));
-  opacity: 1;
 }
 .rsi-child-composer-bar {
   display: flex;

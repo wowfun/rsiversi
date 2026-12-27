@@ -19031,6 +19031,14 @@ async function checkChildFollowUp(context, origin, locale, compact = false) {
       await tree.locator('[data-agent-id="' + id + '"]').press("Enter");
     };
     assert(await input.evaluate(el => el.placeholder === el.getAttribute("aria-label")));
+    for (const scheme of ["dark","light"]) {
+      await emulateTheme(page,scheme);
+      const hint = await input.evaluate(el => [
+        getComputedStyle(el,"::placeholder").color,
+        getComputedStyle(el.closest(".rsi-child-composer-card")).backgroundColor,
+      ]);
+      assert(colorContrast(...hint) >= 4.5, hint.join(" on "));
+    }
     await input.fill("Review the changes");
     assert.deepEqual(await streamTargets(), ["sess_a","sess_child_1"]);
     await page.evaluate(() => window.__E2E__.app.dock.openChatTab(
