@@ -176,8 +176,10 @@ Core upgrade and recovery emit one JSON receipt on stdout; Host progress goes to
 stderr. `host stop` reports stale metadata without claiming it stopped a dead PID,
 and graceful failure also names its explicit `--force` escape hatch.
 
-The managed core-upgrade fixture uses Node to assemble a real devtools package
-before admitting it through the CLI; build `rsi-uninstall` first.
+The single-executable upgrade fixture declares the integration target's
+compiled edition and capabilities, including on invalid replacement bytes,
+so the CLI reaches executable validation. The managed upgrade fixture uses
+Node to assemble a complete devtools package from the selected artifacts.
 
 `rsi plugin install --importer PACKAGE/EXPORT --program ABSOLUTE_EXE SPEC...`
 executes an installed importer in a short-lived generic Host containing only
