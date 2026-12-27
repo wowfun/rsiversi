@@ -479,10 +479,23 @@ async function checkGuestChords(context,origin) {
       await draw();
       panel.style.left="10px";
       await draw();
+
+      // Hover cards can leave the document without a closing toggle event.
+      const tip=document.createElement("div");
+      tip.popover="manual";
+      tip.textContent="Session preview";
+      document.body.append(tip);
+      const shown=new Promise(resolve=>tip.addEventListener("toggle",resolve,{once:true}));
+      tip.showPopover();
+      await shown;
+      await draw();
+      tip.remove();
+      await draw();
+
       guest.dispose();
       return frames.map(x=>x===null ? x : x/devicePixelRatio);
     });
-    assert.deepEqual(layouts,[10,null,30,10]);
+    assert.deepEqual(layouts,[10,null,30,10,null,10]);
   } finally {await page.close();}
 }
 

@@ -35,8 +35,17 @@ export function nativeBrowser(
     }).catch(() => { if (!stopped) failed(); });
   }
   const covered = () => doc.querySelector("dialog[open], :popover-open, [data-dock-motion]");
+  let overlay: Element | null = null;
   function bounds() {
-    if (!viewport.isConnected || covered()) return null;
+    if (!viewport.isConnected) return null;
+    const next = covered();
+    if (next !== overlay) {
+      // A removed popover loses its box without dispatching a closing toggle.
+      if (overlay) size.unobserve(overlay);
+      overlay = next;
+      if (overlay) size.observe(overlay);
+    }
+    if (overlay) return null;
     const rect = viewport.getBoundingClientRect();
     const dpr = win.devicePixelRatio;
     const x = Math.ceil(Math.max(0, rect.left) * dpr);
@@ -56,11 +65,20 @@ export function nativeBrowser(
       send({kind:"layout", bounds:next});
     });
   }
-  const size = new ResizeObserver(layout);
+  const size = new ResizeObserver(() => {
+    if (!overlay?.isConnected) layout();
+  });
   const position = new IntersectionObserver(layout);
   const placement = new MutationObserver(records => {
-    if (last || !records.every(({attributeName}) => attributeName === "style")) layout();
+    for (const {attributeName,target} of records) {
+      if (attributeName === "open" && target.nodeName !== "DIALOG") continue;
+      if (attributeName === "style" && !last) continue;
+      return layout();
+    }
   });
+  const toggle = (event:Event) => {
+    if (event.target instanceof HTMLElement && event.target.hasAttribute("popover")) layout();
+  };
   const visible = () => last && viewport.isConnected && viewport.getClientRects().length && !covered();
   const popup = (event:Event) => {
     const detail = (event as CustomEvent<{tab:number,url:string}>).detail;
@@ -94,7 +112,7 @@ export function nativeBrowser(
         placement.observe(doc.body, {attributes:true, attributeFilter:["open","data-dock-motion"], subtree:true});
         const panel = viewport.closest(".rsi-dock-host");
         if (panel) placement.observe(panel, {attributes:true,attributeFilter:["style"]});
-        doc.addEventListener("toggle", layout, true);
+        doc.addEventListener("toggle", toggle, true);
         win.addEventListener("resize", layout);
         win.addEventListener("rsi-browser", update);
         win.addEventListener("rsi-browser-shortcut", accelerator);
@@ -111,7 +129,7 @@ export function nativeBrowser(
       size.disconnect();
       position.disconnect();
       placement.disconnect();
-      doc.removeEventListener("toggle", layout, true);
+      doc.removeEventListener("toggle", toggle, true);
       win.removeEventListener("resize", layout);
       win.removeEventListener("rsi-browser", update);
       win.removeEventListener("rsi-browser-shortcut", accelerator);
