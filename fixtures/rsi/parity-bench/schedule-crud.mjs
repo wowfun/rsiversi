@@ -61,7 +61,7 @@ try {
   const section = page.locator('[data-testid="task-manager-page"]');
   const button = name => page.getByRole('button', { name, exact: true });
   const menuItem = name => page.getByRole('menuitem', { name, exact: true });
-  const detail = native ? '#rsi-selected-reminder'
+  const detail = native ? '#rsi-reminder-detail:has(#rsi-task-records-tab:enabled) #rsi-selected-reminder'
     : 'aside[aria-label="Task details"]';
   const catalog = async () => {
     if (native) {

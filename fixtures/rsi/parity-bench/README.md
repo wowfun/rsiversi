@@ -771,8 +771,9 @@ verified on both products):
   initial provider editor. Save a distinct valid Shell timeout in Plugins
   and wait for the clean Save state. Read the timeout back from each Host
   after the timed transition.
-- `--schedule-crud` measures manual creation through the task detail pane
-  and confirmed deletion through its dismissal. Both products create one
+- `--schedule-crud` measures manual creation until the saved task detail
+  is available and confirmed deletion through its dismissal. A submitted
+  draft waiting for its catalog entry does not qualify. Both products create one
   future delivery targeting a new reusable conversation. Read the Host
   catalog after each transition to verify the task, its destination and
   an empty catalog after deletion.
