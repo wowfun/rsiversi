@@ -257,9 +257,10 @@ Back, Forward, Reload, Go, Open in system browser and
 [explicit restoration of saved pages](runtime.md). Web frames have a
 temporary per-tab sandbox toggle, an amber warning and guidance for sites
 that refuse embedding or change address. The Desktop child uses native
-navigation history and always retains its isolation. Narrow
-panes give the address its own row when navigation buttons leave too little
-typing space. Touch controls in the browser toolbar and tab strip have a
+navigation history and always retains its isolation. Go and Enter submit
+the same address. Compact panes hide the unavailable Back and Forward pair
+until navigation creates history. When these actions or the changed-address
+warning would crowd the field, the address and Go share their own row. Touch controls in the browser toolbar and tab strip have a
 44 px target. After successful submission the address field yields focus to
 the page and shows the leading scheme and host. A rejected address keeps
 focus for correction. The tab strip reveals the selected tab after navigation.

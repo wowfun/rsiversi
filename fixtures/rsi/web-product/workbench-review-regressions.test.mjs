@@ -912,13 +912,16 @@ async function checkSidebarBrowser(browser, origin, locale) {
     await openWorkbench(page, origin);
     await open();
     assert.equal(await address.evaluate(el => el === document.activeElement), true);
+    const go = action("go");
+    assert.equal(await go.textContent(),locale === "en" ? "Go" : "前往");
     await address.fill("javascript:alert(1)");
-    await address.press("Enter");
+    await go.click();
     assert(await address.evaluate(el => el === document.activeElement));
     assert.equal(await page.locator(".rsi-browser-frame").count(),0);
     for (const site of ["one.example","blocked.example"]) {
       await address.fill(site);
-      await address.press("Enter");
+      if (site === "one.example") await go.click();
+      else await address.press("Enter");
       await page.waitForSelector(`iframe[title="${site}"]`);
       assert(await address.evaluate(el => el !== document.activeElement && el.scrollLeft === 0));
       assert.equal(await page.locator(".rsi-dock-header [aria-selected=true]").textContent(), site);
@@ -935,6 +938,8 @@ async function checkSidebarBrowser(browser, origin, locale) {
         .filter(r => r.width).every(r => r.top >= bar.top && r.bottom <= bar.bottom && r.height >= 44 && r.width >= 44);
     });
     assert(targets, "touch controls fit between the dock header and guest page");
+    assert(await action("back").isVisible() && await action("forward").isVisible());
+    assert((await address.boundingBox()).width >= 128);
     await page.setViewportSize({width:1440,height:900});
     assert.deepEqual(await writes(),Array(4).fill("setItem"));
     for (const site of ["two.example","three.example"]) {
@@ -972,6 +977,9 @@ async function checkSidebarBrowser(browser, origin, locale) {
     await open();
     assert.equal(await columns.count(),3);
     assert.equal(await address.inputValue(),"");
+    assert(await action("back").isHidden() && await action("forward").isHidden());
+    assert((await address.boundingBox()).width >= 128);
+    assert((await page.locator("#rsi-inspector-content .rsi-browser-toolbar").boundingBox()).height <= 46);
     await page.locator("[data-close-browser-tab]").last().click();
     await action("restore").waitFor();
     assert.equal(await page.locator(".rsi-browser-frame").count(),0);
@@ -1000,6 +1008,13 @@ async function checkSidebarBrowser(browser, origin, locale) {
     await action("restore").click();
     await page.frameLocator("#rsi-inspector-content .rsi-browser-frame").getByText("Local fixture").waitFor();
     assert.deepEqual(requests.slice(before),["three.example"]);
+    await page.locator("#rsi-inspector-content .rsi-browser-frame").dispatchEvent("load");
+    await page.locator("#rsi-inspector-content .rsi-browser-changed").waitFor();
+    assert(await action("external").isDisabled());
+    for (const width of [420, 320]) {
+      await page.setViewportSize({width, height:640});
+      assert((await address.boundingBox()).width >= 128);
+    }
     assert.deepEqual(await writes(),[]);
     await page.evaluate(() => {
       window.__E2E__.app.dock.store.setState(s => ({

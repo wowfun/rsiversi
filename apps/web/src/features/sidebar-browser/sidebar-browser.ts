@@ -95,7 +95,12 @@ export function mountSidebarBrowserPane(
   changedBadge.textContent = t("browser.addressChanged");
   changedBadge.hidden = true;
 
-  addressBox.append(addressInput, changedBadge);
+  const go = doc.createElement("button");
+  go.type = "submit";
+  go.className = "rsi-btn-ghost rsi-browser-tool";
+  go.dataset.browserAction = "go";
+  go.textContent = t("browser.go");
+  addressBox.append(addressInput, changedBadge, go);
 
   const externalBtn = makeToolBtn(t("browser.openExternal"), "open-external", "external");
   const sandboxBtn = makeToolBtn(t("browser.sandboxDisable"), "shield", "sandbox");
@@ -302,7 +307,9 @@ export function mountSidebarBrowserPane(
   toolbar.addEventListener("submit", event => {
     event.preventDefault();
     loadUrl(addressInput.value);
-    if (!addressFailure && doc.activeElement === addressInput) viewport.focus({preventScroll:true});
+    if (event.submitter === go || doc.activeElement === addressInput) {
+      (addressFailure ? addressInput : viewport).focus({ preventScroll: true });
+    }
   });
   backBtn.addEventListener("click", () => native ? native.history("back") : executeRequest(nav.back()));
   forwardBtn.addEventListener("click", () => native ? native.history("forward") : executeRequest(nav.forward()));
