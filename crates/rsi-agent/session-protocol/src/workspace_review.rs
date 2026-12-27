@@ -21,12 +21,6 @@ pub struct WorkspaceReviewRef {
 }
 
 impl WorkspaceReviewRef {
-    /// Codec identity shared by composition and the settlement lane.
-    #[must_use]
-    pub fn identity() -> DomainIdentity {
-        DomainIdentity::new(WORKSPACE_REVIEW_DOMAIN, 1).expect("static workspace review identity")
-    }
-
     /// Validate the domain envelope and collect its edge during admission.
     pub fn references(&self, output: &mut ReferenceCollector) -> std::result::Result<(), String> {
         if !(1..=MAXIMUM_REVIEW_BYTES as u64).contains(&self.byte_len) {
@@ -41,9 +35,33 @@ impl WorkspaceReviewRef {
         self.references(&mut refs).map_err(SessionError::Invalid)?;
         let state = serde_json::to_value(self)
             .map_err(|error| SessionError::Encoding(error.to_string()))?;
-        Ok(
-            DomainSnapshot::new(Self::identity(), DomainStateValue::new(state)?)
-                .with_references(refs),
+        Ok(DomainSnapshot::new(
+            DomainIdentity::WORKSPACE_REVIEW,
+            DomainStateValue::new(state)?,
         )
+        .with_references(refs))
     }
+}
+
+#[test]
+fn settlement_only_replaces_the_registered_review_codec() {
+    use crate::{
+        DomainMutationSource, DomainRequestId, DomainRevision, DomainStateCommit,
+        DomainStateUpdate, TurnId,
+    };
+
+    let publish = |id: DomainIdentity| {
+        let snapshot =
+            DomainSnapshot::new(id, DomainStateValue::new(serde_json::Value::Null).unwrap());
+        DomainStateCommit::new(
+            Some(DomainRequestId::new("review").unwrap()),
+            DomainMutationSource::WorkspaceChangesRecorded {
+                turn_id: TurnId::new("write").unwrap(),
+            },
+            vec![DomainStateUpdate::new(DomainRevision::new(1), snapshot).unwrap()],
+        )
+    };
+    publish(DomainIdentity::new(WORKSPACE_REVIEW_DOMAIN, 1).unwrap()).unwrap();
+    assert!(publish(DomainIdentity::new(WORKSPACE_REVIEW_DOMAIN, 2).unwrap()).is_err());
+    assert!(publish(DomainIdentity::new("other", 1).unwrap()).is_err());
 }

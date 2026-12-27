@@ -45,7 +45,7 @@ async fn publish(store: &SqliteStore, header: &SessionHeader) {
             turn_id: None,
         },
         vec![DomainStateUpdate::initial(DomainSnapshot::new(
-            WorkspaceReviewRef::identity(),
+            DomainIdentity::WORKSPACE_REVIEW,
             DomainStateValue::new(serde_json::Value::Null).unwrap(),
         ))],
     )

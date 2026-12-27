@@ -34,6 +34,12 @@ pub struct DomainIdentity {
 }
 
 impl DomainIdentity {
+    /// Exact built-in workspace review codec, shared by admission and composition.
+    pub const WORKSPACE_REVIEW: Self = Self {
+        id: SmolStr::new_static(crate::WORKSPACE_REVIEW_DOMAIN),
+        version: 1,
+    };
+
     /// Validates one name and nonzero version. Versions have no implicit compatibility.
     pub fn new(id: impl Into<SmolStr>, version: u32) -> Result<Self> {
         let id = id.into();
@@ -339,8 +345,16 @@ impl DomainMutationSource {
         }
     }
 
-    fn validate(&self) -> Result<()> {
+    fn validate(&self, updates: &[DomainStateUpdate]) -> Result<()> {
+        let replaces = |domain: &DomainIdentity| matches!(updates, [update] if update.snapshot().identity() == domain);
         match self {
+            Self::WorkspaceChangesRecorded { .. }
+                if !replaces(&DomainIdentity::WORKSPACE_REVIEW) =>
+            {
+                Err(SessionError::Invalid(
+                    "review publication requires one review head".into(),
+                ))
+            }
             Self::Baseline
             | Self::WorkspaceChangesRecorded { .. }
             | Self::WorkspaceEnvironmentChanged { .. }
@@ -348,17 +362,17 @@ impl DomainMutationSource {
             | Self::Generation { .. }
             | Self::Recovery { .. } => Ok(()),
             Self::PluginRecords { request_sha256, .. } => {
-                if request_sha256.len() != 64
-                    || !request_sha256
-                        .bytes()
-                        .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
-                {
+                crate::validate_sha256("plugin-records request_sha256", request_sha256)?;
+                if !replaces(&crate::PluginRecords::domain_identity()) {
                     return Err(SessionError::Invalid(
-                        "plugin-records request_sha256 must be 64 lowercase hex characters".into(),
+                        "plugin-records commit must replace exactly rsi.plugin-records".into(),
                     ));
                 }
                 Ok(())
             }
+            Self::Continuation { domain, .. } if !replaces(domain) => Err(SessionError::Invalid(
+                "continuation commit must replace exactly its owning domain".into(),
+            )),
             Self::Command { invocation } | Self::Continuation { invocation, .. } => {
                 if let Self::Continuation {
                     owner,
@@ -706,7 +720,7 @@ impl DomainStateCommit {
         command_inputs: Vec<crate::CommandMessage>,
         trusted_sha256: Option<String>,
     ) -> Result<Self> {
-        source.validate()?;
+        source.validate(&updates)?;
         let baseline = source.is_initial();
         if !baseline && source.is_generation() != request_id.is_none() {
             return Err(SessionError::Invalid(
@@ -724,31 +738,6 @@ impl DomainStateCommit {
         if updates.len() > MAXIMUM_SESSION_DOMAINS {
             return Err(SessionError::Invalid(
                 "domain commit exceeds 64 complete replacements".into(),
-            ));
-        }
-        if let DomainMutationSource::Continuation { domain, .. } = &source
-            && (updates.len() != 1 || updates[0].snapshot().identity() != domain)
-        {
-            return Err(SessionError::Invalid(
-                "continuation commit must replace exactly its owning domain".into(),
-            ));
-        }
-        if matches!(
-            &source,
-            DomainMutationSource::WorkspaceChangesRecorded { .. }
-        ) && (updates.len() != 1
-            || updates[0].snapshot().identity() != &crate::WorkspaceReviewRef::identity())
-        {
-            return Err(SessionError::Invalid(
-                "review publication requires one review head".into(),
-            ));
-        }
-        if matches!(&source, DomainMutationSource::PluginRecords { .. })
-            && (updates.len() != 1
-                || updates[0].snapshot().identity() != &crate::PluginRecords::domain_identity())
-        {
-            return Err(SessionError::Invalid(
-                "plugin-records commit must replace exactly rsi.plugin-records".into(),
             ));
         }
         if updates

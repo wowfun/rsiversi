@@ -5,7 +5,7 @@ use crate::{
 };
 use rsi_agent_composition_protocol::{DomainDefinition, DomainForkPolicy, DomainValidation};
 use rsi_agent_session_protocol::{
-    AgentControlRecordBody, DomainMutationSource, DomainRequestId, DomainSnapshot,
+    AgentControlRecordBody, DomainIdentity, DomainMutationSource, DomainRequestId, DomainSnapshot,
     MAXIMUM_REVIEW_BYTES, ReferenceCollector, SessionId, WORKSPACE_REVIEW_DOMAIN,
     WorkspaceReviewRef, write_bounded_compact_json,
 };
@@ -43,7 +43,7 @@ fn validate(
 }
 pub(super) fn definition() -> DomainDefinition<Option<WorkspaceReviewRef>> {
     DomainDefinition::new(
-        WorkspaceReviewRef::identity(),
+        DomainIdentity::WORKSPACE_REVIEW,
         &None,
         DomainValidation::WithReferences(|reference: &Option<WorkspaceReviewRef>, output| {
             validate(reference.as_ref(), output)
@@ -163,7 +163,7 @@ fn selected(
     snapshot: &DomainSnapshot,
     scope: &Scope,
 ) -> Result<Option<(Summary, WorkspaceReviewRef)>> {
-    if snapshot.identity() != &WorkspaceReviewRef::identity() {
+    if snapshot.identity() != &DomainIdentity::WORKSPACE_REVIEW {
         return Err(ApiError::Unavailable);
     }
     let Some(reference) = Option::<WorkspaceReviewRef>::deserialize(snapshot.state().value())
