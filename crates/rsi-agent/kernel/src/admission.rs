@@ -651,11 +651,17 @@ impl AgentKernel {
                 () = tokio::time::sleep_until(next) => {},
                 () = self.inner.settlement_requested.notified() => {},
             }
-            let page = tokio::select! {
-                biased;
-                () = self.inner.stop_settlement.cancelled() => break,
-                page = self.inner.store.list_waiting_activations(cursor.as_ref(), 16) => page.and_then(|page| { page.validate()?; Ok(page) }),
-            };
+            // Join admitted reads. Dropping the future can strand a blocking
+            // database task with the Store writer lease after shutdown.
+            let page = self
+                .inner
+                .store
+                .list_waiting_activations(cursor.as_ref(), 16)
+                .await
+                .and_then(|page| {
+                    page.validate()?;
+                    Ok(page)
+                });
             let page = match page {
                 Ok(page) => {
                     backoff = Duration::from_millis(100);

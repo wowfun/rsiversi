@@ -450,3 +450,32 @@ async fn activation_terminal_accepts_a_turn_submitted_during_preparation() {
     );
     kernel.shutdown(worker).await.unwrap();
 }
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_joins_an_admitted_settlement_page_before_releasing_store_ownership() {
+    let observed = Arc::new(FactReadRaceStore::new(Arc::new(MemoryStore::new())));
+    let kernel =
+        AgentKernel::recover_with_clock(observed.clone(), composition(), Arc::new(FixedClock))
+            .await
+            .unwrap();
+    let (release, hold) = tokio::sync::oneshot::channel();
+    *observed.hold_waiting_page.lock().unwrap() = Some(hold);
+    let workers = kernel.start_workers();
+    tokio::time::timeout(std::time::Duration::from_secs(6), async {
+        while observed.hold_waiting_page.lock().unwrap().is_some() {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let mut drain = std::pin::pin!(kernel.shutdown(workers));
+    tokio::select! {
+        result = &mut drain => panic!("shutdown abandoned an admitted Store read: {result:?}"),
+        () = tokio::time::sleep(std::time::Duration::from_millis(1)) => {}
+    }
+    release
+        .send(())
+        .expect("settlement must retain its admitted read");
+    drain.await.unwrap();
+}

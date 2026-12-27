@@ -605,10 +605,13 @@ and exposes bounded read-only health; startup recovery remains fail-closed.
 Global diagnostics clear only after a complete error-free scan, while an
 enumerator failure backs off independently of wake notifications.
 Finite admitted tasks share one task tracker. Shutdown closes producers and
-admission before draining that tracker with flush still running. The public
-shutdown wait has one five-second budget for the whole drain, including worker
-joins. Slow admitted work can outlive that budget; background drain retains all
-live resources through final flush, worker exit, and resident quiescence.
+admission before draining that tracker with flush still running. The
+settlement worker finishes its admitted Store page read before exiting.
+Abandoning an asynchronous reader can leave its blocking database task
+holding the writer lease. The public shutdown wait has one five-second budget
+for the whole drain, including worker joins. Slow admitted work can outlive
+that budget. Background drain retains all live resources through final
+flush, worker exit, and resident quiescence.
 Parent settlement that becomes eligible after the settlement producer exits
 remains a durable waiting activation for the next recovery. Shutdown drains
 accepted commits, not every subsequently eligible ancestor transition.

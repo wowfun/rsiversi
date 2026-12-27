@@ -187,6 +187,7 @@ struct FactReadRaceStore {
     fail_wait_park_after_apply: AtomicBool,
     fail_waiting_pages: AtomicBool,
     waiting_page_reads: AtomicUsize,
+    hold_waiting_page: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     failed_subtree: Mutex<Option<SessionId>>,
     failed_validation: Mutex<Option<SessionId>>,
     active_recheck_mismatches: Mutex<Option<(SessionId, usize, bool)>>,
@@ -282,6 +283,7 @@ impl FactReadRaceStore {
             fail_wait_park_after_apply: AtomicBool::new(false),
             fail_waiting_pages: AtomicBool::new(false),
             waiting_page_reads: AtomicUsize::new(0),
+            hold_waiting_page: Mutex::new(None),
             failed_subtree: Mutex::new(None),
             failed_validation: Mutex::new(None),
             active_recheck_mismatches: Mutex::new(None),
@@ -1318,6 +1320,10 @@ impl SessionStore for FactReadRaceStore {
         limit: usize,
     ) -> rsi_agent_store_protocol::Result<StoreWaitingActivationPage> {
         self.waiting_page_reads.fetch_add(1, Ordering::AcqRel);
+        let release = self.hold_waiting_page.lock().unwrap().take();
+        if let Some(release) = release {
+            release.await.unwrap();
+        }
         if self.fail_waiting_pages.load(Ordering::Acquire) {
             return Err(StoreError::Io(
                 "persistent waiting enumeration failure".into(),
