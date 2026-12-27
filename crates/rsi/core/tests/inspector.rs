@@ -56,12 +56,13 @@ impl ApiClient for Local {
     reason = "One sequential public-seam scenario preserves causality and exact evidence"
 )]
 async fn actual_host_inspection_is_redacted_paginated_local_and_withdrawn() {
+    let provider = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
     std::fs::create_dir_all(root.join("config")).unwrap();
     std::fs::write(
         root.join("config/settings.json"),
-        br#"{"rsi.agent":{"default_model":{"deployment":"fixture","model":"unused"}}}"#,
+        br#"{"rsi.auxiliary-models":{"generate_titles":false},"rsi.agent":{"default_model":{"deployment":"fixture","model":"fixture-model"}}}"#,
     )
     .unwrap();
     let prepares = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -93,7 +94,10 @@ async fn actual_host_inspection_is_redacted_paginated_local_and_withdrawn() {
             root.join("tmp"),
         )
         .unwrap(),
-        BTreeMap::new(),
+        BTreeMap::from([(
+            "RSI_OPENAI_COMPATIBLE_API_KEY".into(),
+            rsi_credentials_protocol::SecretValue::new("inspection-fixture").unwrap(),
+        )]),
         None,
         rsi::ApplicationCatalogMetadata::default(),
     )
@@ -102,6 +106,21 @@ async fn actual_host_inspection_is_redacted_paginated_local_and_withdrawn() {
         .build()
         .unwrap()
         .start(Profile::program([
+            ProfileStep::Node(ProfileNode::Plugin(ProfileEntry::new(
+                "fixture-provider",
+                "rsi.ai.provider.openai-compatible",
+                json!({
+                    "deployment":"fixture",
+                    "endpoint":format!("http://{}", provider.local_addr().unwrap()),
+                    "path":"/v1/chat/completions",
+                    "allow_image_input":false,
+                    "credential":{"owner":"rsi.ai.provider.openai-compatible","slot":"default"},
+                    "language_models":{"fixture-model":{
+                        "context_window_tokens":128000, "default_output_reserve_tokens":4096,
+                        "max_output_reserve_tokens":16384,
+                    }}
+                }),
+            ))),
             ProfileStep::Node(ProfileNode::Plugin(ProfileEntry::new(
                 "visible",
                 "fixture.inspect",
@@ -178,7 +197,7 @@ async fn actual_host_inspection_is_redacted_paginated_local_and_withdrawn() {
         offset = next;
     }
     assert!(saw_visible && saw_disabled);
-    assert_preset_and_resident_views(&configuration, &host, &root, &prepares).await;
+    assert_preset_and_resident_views(&configuration, &host, &root, &prepares, &provider).await;
     #[cfg(unix)]
     {
         let native = client.native().await.unwrap();
@@ -223,6 +242,7 @@ async fn assert_preset_and_resident_views(
     host: &rsi_host::RunningHost,
     root: &std::path::Path,
     prepares: &std::sync::atomic::AtomicUsize,
+    provider: &tokio::net::TcpListener,
 ) {
     use rsi_agent_session_protocol::{
         AgentPresetId, FrozenAgentSettings, SessionHeader, SessionId, TurnId,
@@ -256,7 +276,7 @@ async fn assert_preset_and_resident_views(
         FrozenAgentSettings::new(
             "default",
             "system",
-            rsi_ai_protocol::ModelRef::new("fixture", "unused").unwrap(),
+            rsi_ai_protocol::ModelRef::new("fixture", "fixture-model").unwrap(),
             rsi_sandbox::SandboxMode::ReadOnly,
             false,
         )
@@ -267,7 +287,7 @@ async fn assert_preset_and_resident_views(
     let turns = host
         .lookup_local::<rsi_agent_turn_protocol::TurnServiceContract>()
         .unwrap();
-    turns
+    let submitted = turns
         .submit(SubmitTurn {
             session: SubmitSession::Fresh(
                 rsi_agent_composition_protocol::PreparedFreshSession::new(header, pin).unwrap(),
@@ -279,6 +299,11 @@ async fn assert_preset_and_resident_views(
             sandbox: None,
         })
         .await
+        .unwrap();
+    // Hold the live model request through inspection. A settled Session may be evicted.
+    let _request = tokio::time::timeout(std::time::Duration::from_secs(10), provider.accept())
+        .await
+        .expect("model request")
         .unwrap();
     write_inspected_preset(root, "source-b");
     let count = prepares.load(Ordering::SeqCst);
@@ -312,6 +337,20 @@ async fn assert_preset_and_resident_views(
         assert!(!bytes.contains("do-not-serialize-agent-config"));
         assert!(!bytes.contains(root.to_str().unwrap()));
     }
+    turns
+        .cancel(&target, &submitted.turn_id, None)
+        .await
+        .unwrap();
+    turns.wait_idle(&target).await.unwrap();
+    let cold = client
+        .plugins(PluginStatusRequest {
+            target: PluginStatusTarget::Session { target },
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(cold.context.availability, PluginAvailability::NotResident);
+    assert!(cold.plugins.is_empty());
     let presets = root.join("config/agent-presets");
     for index in 0..=256 {
         std::fs::create_dir(presets.join(format!("unrelated-{index}"))).unwrap();
