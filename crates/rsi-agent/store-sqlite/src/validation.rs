@@ -329,6 +329,7 @@ pub(super) fn read_selected_header(
     decode_header_projection(session_id, projected)
 }
 
+const MAXIMUM_CACHED_HEADER_BYTES: usize = 4 * 1024;
 type CachedHeaderMap = hashlink::LruCache<Box<[u8]>, SessionHeader>;
 static HEADER_CACHE: std::sync::LazyLock<rsi_counters::Mutex<CachedHeaderMap>> =
     std::sync::LazyLock::new(|| rsi_counters::Mutex::new(hashlink::LruCache::new(2048)));
@@ -342,16 +343,15 @@ pub(super) fn decode_cached_session_header(header_json: Option<&[u8]>) -> Result
             "session header exceeds {MAXIMUM_SESSION_HEADER_BYTES} encoded bytes"
         ))
     })?;
-    if bytes.len() <= MAXIMUM_SESSION_HEADER_BYTES
+    let cacheable = bytes.len() <= MAXIMUM_CACHED_HEADER_BYTES;
+    if cacheable
         && let Ok(mut cache) = HEADER_CACHE.lock()
         && let Some(cached) = cache.get(bytes)
     {
         return Ok(cached.clone());
     }
     let header: SessionHeader = super::cas::decode_json_bytes("session header", bytes)?;
-    if bytes.len() <= MAXIMUM_SESSION_HEADER_BYTES
-        && let Ok(mut cache) = HEADER_CACHE.lock()
-    {
+    if cacheable && let Ok(mut cache) = HEADER_CACHE.lock() {
         cache.insert(Box::from(bytes), header.clone());
     }
     Ok(header)
@@ -1549,4 +1549,21 @@ fn validate_terminal_control(index: &SessionIndex, record: &AgentControlRecord) 
         ));
     }
     Ok(true)
+}
+
+#[test]
+fn large_header_bypasses_retention_and_still_checks_every_byte() {
+    let expected = crate::tests::test_header("long-header");
+    let mut encoded = serde_json::to_vec(&expected).unwrap();
+    encoded.resize(MAXIMUM_CACHED_HEADER_BYTES + 1, b' ');
+    assert_eq!(
+        decode_cached_session_header(Some(&encoded)).unwrap(),
+        expected
+    );
+    assert!(!HEADER_CACHE.lock().unwrap().contains_key(&encoded[..]));
+    encoded.push(b'!');
+    assert!(matches!(
+        decode_cached_session_header(Some(&encoded)),
+        Err(StoreError::Corrupt(_))
+    ));
 }

@@ -44,6 +44,10 @@ over syntax-checked non-reference Facts and materializes the bodies used by hist
 The durable index and frame readers check coordinate coverage and record lengths before
 delivering either a projection or a canonical window.
 Header reads and recent-session lists use the stored watermarks.
+The process reuses at most 2,048 immutable decoded headers with exact
+encoded keys of at most 4 KiB each (8 MiB of keys). Larger headers retain
+the full durable input limit and skip both the lookup and the retained key.
+Every projection still checks its own identity and metadata against the header.
 The recent-session page has a single SQLite statement snapshot. It captures
 the compact blank view at the statement's first step. Explicit transactions
 are reserved for operations spanning multiple statements or staged writes. Turn ordinals
