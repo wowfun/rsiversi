@@ -70,6 +70,15 @@ fn receipt_file_name(session_id: &str, effect_id: &str) -> String {
     format!("{:x}.json", hasher.finalize())
 }
 
+fn is_receipt_file_name(name: &str) -> bool {
+    name.strip_suffix(".json").is_some_and(|digest| {
+        digest.len() == 64
+            && digest
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
 fn ensure_child_dir(parent: &Directory, name: &str) -> std::io::Result<Directory> {
     match open_relative_directory_no_follow(parent, Path::new(name)) {
         Ok(dir) => Ok(dir),
@@ -110,7 +119,7 @@ fn rename_in_dir(dir: &Directory, from: &Path, to: &Path) -> std::io::Result<()>
 fn read_bounded_receipt(
     host_dir: &Directory,
     file_name: &str,
-) -> Result<StoredColdReceipt, KernelError> {
+) -> Result<(StoredColdReceipt, std::fs::File), KernelError> {
     let mut file = open_relative_file_no_follow(host_dir, Path::new(file_name))
         .map_err(|e| KernelError::Invariant(format!("open cold receipt: {e}")))?;
     let mut buf = Vec::new();
@@ -123,8 +132,9 @@ fn read_bounded_receipt(
             "cold tool receipt exceeds maximum size".into(),
         ));
     }
-    serde_json::from_slice(&buf)
-        .map_err(|e| KernelError::Invariant(format!("corrupt cold tool receipt: {e}")))
+    let stored = serde_json::from_slice(&buf)
+        .map_err(|e| KernelError::Invariant(format!("corrupt cold tool receipt: {e}")))?;
+    Ok((stored, file))
 }
 
 /// Host-scoped cold tool receipt writer under `{state}/plugin-receipts/<host_id>/`.
@@ -211,11 +221,13 @@ impl ColdReceiptStore {
         let Ok(state_dir) = open_absolute_directory_no_follow(&self.state_root) else {
             return;
         };
-        let Ok(receipts_dir) = open_relative_directory_no_follow(&state_dir, Path::new("plugin-receipts"))
+        let Ok(receipts_dir) =
+            open_relative_directory_no_follow(&state_dir, Path::new("plugin-receipts"))
         else {
             return;
         };
-        let Ok(host_dir) = open_relative_directory_no_follow(&receipts_dir, Path::new(&self.host_id))
+        let Ok(host_dir) =
+            open_relative_directory_no_follow(&receipts_dir, Path::new(&self.host_id))
         else {
             return;
         };
@@ -276,7 +288,10 @@ impl ColdToolReceiptSink for ColdReceiptSink {
 }
 
 fn is_stale_temp_receipt_file(name: &str, current_pid: u32) -> bool {
-    let Some(rest) = name.strip_prefix(".tmp-").and_then(|s| s.strip_suffix(".json")) else {
+    let Some(rest) = name
+        .strip_prefix(".tmp-")
+        .and_then(|s| s.strip_suffix(".json"))
+    else {
         return false;
     };
     let Some((pid_str, seq_str)) = rest.split_once('-') else {
@@ -316,9 +331,6 @@ impl ColdReceiptReader {
     }
 
     fn open_receipts_root(&self) -> Result<Option<Directory>, KernelError> {
-        if !self.state_root.exists() {
-            return Ok(None);
-        }
         let state_dir = match open_absolute_directory_no_follow(&self.state_root) {
             Ok(dir) => dir,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -375,7 +387,7 @@ impl ColdReceiptReader {
             if kind != EntryKind::File {
                 continue;
             }
-            let stored = read_bounded_receipt(&host_dir, &target_file)?;
+            let (stored, _) = read_bounded_receipt(&host_dir, &target_file)?;
             if stored.version != 1
                 || stored.host_id != host_str
                 || stored.session_id != query.session_id.as_str()
@@ -543,17 +555,17 @@ impl ColdReceiptReader {
                     }
                     continue;
                 }
-                if name_str.starts_with(".tmp-") || !name_str.ends_with(".json") {
+                if !is_receipt_file_name(name_str) {
                     continue;
                 }
                 match read_bounded_receipt(&host_dir, name_str) {
-                    Ok(stored)
+                    Ok((stored, file))
                         if stored.version == 1
                             && stored.host_id == host_str
                             && is_settled(host_str, &stored.session_id, &stored.effect_id) =>
                     {
-                        let mtime = open_relative_file_no_follow(&host_dir, Path::new(name_str))
-                            .and_then(|f| f.metadata())
+                        let mtime = file
+                            .metadata()
                             .and_then(|m| m.modified())
                             .unwrap_or(SystemTime::UNIX_EPOCH);
                         settled_files.push((mtime, name_str.to_owned()));
@@ -701,7 +713,13 @@ mod tests {
             application_registration: Some(("owner-1".into(), "other.tool".into())),
             ..query_ok.clone()
         };
-        assert!(reader.read_receipt(&query_wrong_reg).await.unwrap().is_none());
+        assert!(
+            reader
+                .read_receipt(&query_wrong_reg)
+                .await
+                .unwrap()
+                .is_none()
+        );
 
         // Safe GC deletes settled eff-2 while strictly preserving unsettled eff-1
         let report = reader
@@ -744,7 +762,10 @@ mod tests {
             })
             .await
             .unwrap_err();
-        assert!(err.to_string().contains("corrupt cold tool receipt"), "{err}");
+        assert!(
+            err.to_string().contains("corrupt cold tool receipt"),
+            "{err}"
+        );
     }
 
     #[tokio::test]
@@ -759,15 +780,34 @@ mod tests {
         let id_old = sample_identity("call-old");
         let id_new = sample_identity("call-new");
         store
-            .write_blocking(sess.as_str(), eff_old.as_str(), None, &id_old, &sample_result("old"))
+            .write_blocking(
+                sess.as_str(),
+                eff_old.as_str(),
+                None,
+                &id_old,
+                &sample_result("old"),
+            )
             .unwrap();
-        // Ensure distinct mtime on filesystems with coarse timestamp resolution.
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        let host_dir = dir.path().join("plugin-receipts/default");
+        let old_receipt = host_dir.join(receipt_file_name(sess.as_str(), eff_old.as_str()));
+        std::fs::File::options()
+            .write(true)
+            .open(&old_receipt)
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000))
+            .unwrap();
+        let unrelated = host_dir.join("unrelated.json");
+        std::fs::copy(&old_receipt, &unrelated).unwrap();
         store
-            .write_blocking(sess.as_str(), eff_new.as_str(), None, &id_new, &sample_result("new"))
+            .write_blocking(
+                sess.as_str(),
+                eff_new.as_str(),
+                None,
+                &id_new,
+                &sample_result("new"),
+            )
             .unwrap();
 
-        let host_dir = dir.path().join("plugin-receipts/default");
         let dead_pid = std::process::id().wrapping_add(99_999);
         let stale_tmp = host_dir.join(format!(".tmp-{dead_pid}-1.json"));
         let live_tmp = host_dir.join(format!(".tmp-{}-1.json", std::process::id()));
@@ -776,11 +816,21 @@ mod tests {
 
         let reader = ColdReceiptReader::new(dir.path());
         let report = reader.prune_settled(1, |_, _, _| true).unwrap();
+        assert!(
+            unrelated.exists(),
+            "a copy with a non-receipt name is unrelated"
+        );
         assert_eq!(report.removed_files, 1);
         assert_eq!(report.removed_temp_files, 1);
         assert_eq!(report.kept_files, 1);
-        assert!(!stale_tmp.exists(), "stale foreign-PID tmp file must be swept");
-        assert!(live_tmp.exists(), "current-PID active tmp file must not be swept");
+        assert!(
+            !stale_tmp.exists(),
+            "stale foreign-PID tmp file must be swept"
+        );
+        assert!(
+            live_tmp.exists(),
+            "current-PID active tmp file must not be swept"
+        );
 
         // Oldest receipt was removed; newest receipt was retained!
         assert!(
@@ -813,7 +863,13 @@ mod tests {
         );
 
         // release_settled deletes the exact remaining receipt immediately.
-        reader.release_settled(sess.as_str(), eff_new.as_str()).await;
-        assert!(!host_dir.join(receipt_file_name(sess.as_str(), eff_new.as_str())).exists());
+        reader
+            .release_settled(sess.as_str(), eff_new.as_str())
+            .await;
+        assert!(
+            !host_dir
+                .join(receipt_file_name(sess.as_str(), eff_new.as_str()))
+                .exists()
+        );
     }
 }

@@ -35,7 +35,8 @@ Neutral, standing cold tool-receipt storage and recovery crate (`rsi.plugin.rece
   (`PluginToolReceiptReader::release_settled`) delete each settled receipt once
   its `ToolResult` is durably committed to the Store. On startup,
   `PluginReceiptsFactory::activate` sweeps crash-orphaned `.tmp-<pid>-*` staging
-  files from dead processes. `ColdReceiptReader::prune_settled` removes only
-  confirmed-settled receipts in oldest-mtime-first order (retaining the newest
-  `retain_settled_per_host` per host) and sweeps stale `.tmp-*` files while
-  never deleting unsettled receipts.
+  files from dead processes. `ColdReceiptReader::prune_settled` considers only
+  receipt names of the form `<64 lowercase hex digits>.json` and leaves unrelated
+  files alone. It removes confirmed-settled receipts oldest first, retaining the
+  newest `retain_settled_per_host` per host by the modification time of the file
+  it read. It also sweeps stale staging files.
