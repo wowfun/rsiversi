@@ -645,6 +645,34 @@ export async function readSessionHistory(page, sessionId, limit = 128) {
   return resp.body.body;
 }
 
+/** For a single submitted turn with one top-level tool. */
+export async function revealTool(page, name) {
+  const tool = page.locator(`.rsi-tool-result[data-tool-name="${name}"]`);
+  const closed = page.locator('.rsi-turn-fold-toggle[aria-expanded=false]:visible');
+  await tool.or(closed).first().waitFor();
+  for (const action of ['toggle-turn-fold', 'toggle-step-fold', 'toggle-subcalls']) {
+    if (await tool.isVisible()) break;
+    const fold = closed.and(page.locator(`[data-action="${action}"]`));
+    if (await fold.isVisible()) await fold.click();
+  }
+  await tool.waitFor();
+  return tool;
+}
+
+/** Follow the displayed tool into the recorded result's value.data fields. */
+export async function inspectToolData(page, tool) {
+  await tool.locator('[data-action=inspect-tool]').press('Enter');
+  const inspector = page.locator('.rsi-entry-tool .rsi-record-inspector');
+  await inspector.locator(':scope > button').click();
+  const result = inspector.locator('.rsi-record-detail > details');
+  await result.locator(':scope > summary').click();
+  await result.getByText('"value": {…}', {exact:true}).click();
+  await result.getByText('"data": {…}', {exact:true}).click();
+  const data = result.locator('.rsi-json-fields details[open] .rsi-json-fields details[open] > .rsi-json-fields');
+  await data.waitFor();
+  return data;
+}
+
 export async function isSessionSettled(page, sessionId) {
   const history = await readSessionHistory(page, sessionId, 128);
   const facts = Array.isArray(history?.facts) ? history.facts : [];

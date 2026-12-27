@@ -12,6 +12,7 @@ import {
   createWorkspaceSession,
   launchBrowserOptions,
   readSessionHistory,
+  revealTool,
   rsiApi, protocols,
   waitForWorkbench,
   submitSessionPrompt,
@@ -150,13 +151,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     await connectWithLocalLaunch(page, service.launchUrl);
     await openWorkspaceSession(page, workspace, sessionId);
     assert.deepEqual(await verifyResult(), restored);
-    const tool = page.locator('.rsi-tool-result[data-tool-name="run_code"]');
-    const fold = page.locator('.rsi-turn-fold-toggle[aria-expanded="false"]');
-    await tool.or(fold).first().waitFor();
-    for (const action of ['toggle-turn-fold','toggle-step-fold','toggle-subcalls']) {
-      const closed = page.locator('[data-action="'+action+'"][aria-expanded="false"]');
-      if (await closed.isVisible()) await closed.click();
-    }
+    const tool = await revealTool(page, 'run_code');
     assert.equal(await tool.locator(':scope > summary').innerText(), 'Source and result');
     const group = page.locator('.rsi-tool-fold');
     assert.equal(await group.locator('.rsi-process-summary').innerText(), 'Count the input lines');

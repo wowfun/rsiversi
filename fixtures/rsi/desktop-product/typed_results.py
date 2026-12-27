@@ -1,6 +1,8 @@
 """Inspect an approved Tool's saved declaration across document lifetimes."""
 import json
 
+from controls import open_tool
+from document_api import check_document, protocol
 from provider_input import current_input
 
 PROMPT = 'desktop typed profile catalog'
@@ -34,38 +36,32 @@ def approve(script, click, until):
     """))
 
 
-def inspect(script, click, until, screenshot, report, requests, phase):
+def inspect(script, async_script, click, until, screenshot, report, requests, phase, epoch, target):
     fold = '.rsi-turn-fold-toggle[aria-expanded="false"]'
     until(lambda: script('return !!document.querySelector(arguments[0])', [TOOL + ', ' + fold]))
-    if not script('return !!document.querySelector(arguments[0])', [TOOL]):
-        click(fold)
-    click(TOOL + ' > summary')
-    raw = TOOL + ' .rsi-recorded-result'
-    click(raw + ' summary')
-    until(lambda: script('return !!document.querySelector(arguments[0])', [raw + ' pre']))
-    observed = script("""
-        const result = document.querySelector(arguments[0]);
-        const status = result.querySelector('[role=status]').textContent;
-        const pre = result.querySelector('pre');
-        const payload = JSON.parse(pre.textContent);
-        result.scrollIntoView({block: 'center'});
-        return {locale:document.documentElement.lang, contract:status, operation:payload.operation, leaves:Array.isArray(payload.data?.leaves),
-            fits:[result, pre, document.documentElement].every(el => el.scrollWidth <= el.clientWidth + 1)};
-    """, [raw])
-    assert script("return !document.querySelector(arguments[0]).getClientRects().length", [TOOL + " .rsi-tool-preview"])
+    open_tool(script, click, TOOL)
+    until(lambda: script('return document.querySelector(arguments[0])?.checkVisibility()', [TOOL + ' .rsi-tool-preview']))
+    click(TOOL + ' [data-action=inspect-tool]')
+    row = '.rsi-entry-tool .rsi-record-inspector'
+    click(row + ' > button')
+    result = row + ' .rsi-record-detail > details'
+    click(result + ' > summary')
+    click(result + ' .rsi-json-fields details > summary', '"value": {…}')
+    click(result + ' .rsi-json-fields details > summary', '"data": {…}')
+    data = result + ' .rsi-json-fields details[open] .rsi-json-fields details[open] > .rsi-json-fields'
+    until(lambda: script("return !!document.querySelector(arguments[0])", [data]))
+    observed = check_document(async_script, 'desktop-product/typed-contract.mjs',
+                              protocol=protocol('rsi/session-api'), epoch=epoch, target=target)
     screenshot(f'typed-recorded-{phase}.png')
-    click(raw + ' summary')
-    until(lambda: script('return document.querySelector(arguments[0])?.getClientRects().length', [TOOL + ' .rsi-tool-preview']))
-    click(TOOL + ' > summary')
-    until(lambda: script('return !document.querySelector(arguments[0])', [raw]))
+    click('[data-view-mode=chat]')
+    until(lambda: script("return !!document.querySelector('[data-view-mode=chat][aria-selected=true]')"))
     check(observed, report, requests, phase)
 
 
 def check(observed, report, requests, phase):
-    language = observed['locale']
-    version = {'en': 'version 2', 'zh-CN': '第 2 版'}[language]
-    assert observed == {'locale': language, 'contract': 'rsi.profile-leaves · ' + version, 'operation': 'catalog',
-                        'leaves': True, 'fits': True}, observed
+    assert observed['locale'] in ('en', 'zh-CN')
+    assert observed == {'locale': observed['locale'], 'contract': {'id': 'rsi.profile-leaves', 'version': 2},
+                        'operation': 'catalog', 'leaves': True, 'fits': True}, observed
     assert len(requests) == 2 and requests[0].get('call') == 'host_profile' and requests[1].get('catalog_returned'), requests
     (report / f'typed-results-{phase}.json').write_text(json.dumps(
         {**observed, 'phase': phase, 'invocations': 1, 'provider_requests': len(requests)}, indent=2))

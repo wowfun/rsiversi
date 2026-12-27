@@ -322,14 +322,14 @@ approval, the output returned to the provider, and removal of both settled cards
 The provider handles two calls and two replies. Desktop restart reopens the saved
 conversation without another invocation.
 
-`--typed-results` executes the real `host_profile` catalog Tool and opens its
-recorded `rsi.profile-leaves` version 2 result through the native bridge.
-On WebKitGTK and WebView2 it checks the canonical catalog response, opens
-it again after a document refresh and, with `--restart`, checks it after a
-native restart. No subsequent inspection should submit another invocation
-or require approval. The generic preview returns on collapse. Portable
-addon execution and the independently linked addon are covered by their own
-fixtures; this scenario establishes the desktop recorded-contract presentation.
+`--typed-results` executes the real `host_profile` catalog Tool. The
+authenticated Session API resolves its original `rsi.profile-leaves` version 2
+declaration. On WebKitGTK and WebView2 the fixture follows Inspect into
+Trajectory and opens the recorded result tree. It checks the response
+again after a document refresh and, with `--restart`, after a native
+restart. Inspection must never submit another invocation or require
+approval. Separate fixtures exercise portable and independently linked
+add-ons.
 
 `--history` starts with a saved conversation and an unsent draft in a second
 session. It checks keyboard dismissal and draft retention, then submits a
@@ -493,9 +493,11 @@ terminal tab in view. Floating requires desktop width. The fullscreen action
 is available on desktop pointers and at desktop widths. Split requires both
 desktop width and at least 560 pixels of panel content.
 
-`--ptc` requires explicit `RSI_TEST_NODE=/absolute/node`. It enables the
-runtime in a private Host and checks the PTC preset and recorded `run_code`
-result before and after restart with a deterministic local provider.
+Single-tool scenarios open the collapsed turn, step and subcalls as needed,
+once each, through the displayed controls. `--ptc --restart` requires explicit
+`RSI_TEST_NODE=/absolute/node`. It enables the runtime in a private Host
+and checks that the PTC preset shows the exact returned object from
+`run_code` before and after restart with a deterministic local provider.
 Windows passes the host SystemRoot to Node. Run each scenario in its own
 private Desktop session.
 

@@ -51,8 +51,11 @@ Browser checks require the [shared paired-publication supervisor](../web-product
 fixtures/rsi/acp/browser.mjs /absolute/report` runs Chromium and Firefox against
 the real service and independent SDK Agent. A real conversation with the
 deterministic provider must render the started external conversation's identity
-once in its Tool result, with the endpoint and recorded state. Raw result
-retains the full snapshot. The authenticated external conversation API checks that
+once in its Tool result, with the endpoint and recorded state. Inspect must
+open the saved snapshot in Trajectory with that same identity, endpoint,
+generation and capabilities. At 430 px, Wrap JSON must reveal long identities
+without horizontal clipping and keep the capabilities row reachable.
+The authenticated external conversation API checks that
 same peer's four permission choices, a repeated permission, literal reply,
 source window, cancel, resume and paged Load. A new remote session is created
 exactly once. The fixture waits for every observed peer to exit. Only the

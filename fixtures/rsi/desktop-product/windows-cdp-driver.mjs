@@ -1,4 +1,8 @@
-import { checkPreviewThemes, fixtureDefaultWorkspace, openSidebarSettings } from '../web-product/workbench-browser.mjs';
+import {
+  checkPreviewThemes, ensureHostEpoch, fixtureDefaultWorkspace, inspectToolData, openSidebarSettings,
+  protocols, revealTool,
+} from '../web-product/workbench-browser.mjs';
+import { recordedCatalog } from './typed-contract.mjs';
 import { chromium } from '../web-product/node_modules/playwright/index.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -274,11 +278,7 @@ async function verifySession(page) {
     );
   };
   async function openTool(name) {
-    const tool = page.locator(`.rsi-tool-result[data-tool-name="${name}"]`);
-    for (const action of ['toggle-turn-fold', 'toggle-step-fold']) {
-      const fold = page.locator('[data-action="'+action+'"][aria-expanded=false]:visible').first();
-      if (!await tool.isVisible() && await fold.isVisible()) await fold.click();
-    }
+    const tool = await revealTool(page, name);
     await tool.locator(':scope > summary').press('Enter');
     return tool;
   }
@@ -411,29 +411,14 @@ async function verifySession(page) {
   const typed = {};
   async function inspectTool(phase) {
     const tool = await openTool('host_profile');
-    const preview = tool.locator('.rsi-tool-preview');
-    await preview.waitFor();
-    const raw = tool.locator('.rsi-recorded-result');
-    await raw.locator('summary').click();
-    await raw.locator('pre').waitFor();
-    await preview.waitFor({state:'hidden'});
-    typed[phase] = await raw.evaluate(result => {
-      const pre = result.querySelector('pre');
-      const payload = JSON.parse(pre.textContent);
-      result.scrollIntoView({block:'center'});
-      return {
-        locale:document.documentElement.lang,
-        contract:result.querySelector('[role=status]').textContent,
-        operation:payload.operation,
-        leaves:Array.isArray(payload.data?.leaves),
-        fits:[result,pre,document.documentElement].every(el => el.scrollWidth <= el.clientWidth + 1),
-      };
+    await tool.locator('.rsi-tool-preview').waitFor();
+    await inspectToolData(page, tool);
+    typed[phase] = await page.evaluate(recordedCatalog, {
+      protocol:protocols.session, epoch:await ensureHostEpoch(page), target:sessionId,
     });
     await page.screenshot({path:join(reportDir, 'typed-recorded-' + phase + '.png')});
-    await raw.locator('summary').click();
-    await preview.waitFor();
-    await tool.locator(':scope > summary').press('Enter');
-    await raw.waitFor({state:'detached'});
+    await page.locator('[data-view-mode=chat]').click();
+    await page.locator('[data-view-mode=chat][aria-selected=true]').waitFor();
   }
 
   let ptc;

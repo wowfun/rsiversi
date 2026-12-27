@@ -3,6 +3,7 @@ import json
 import os
 from threading import Event
 
+from controls import open_tool
 from provider_input import current_input
 from workspace_review import PATCH_TEXT
 
@@ -121,11 +122,7 @@ def verify(script, click, enter, until, screenshot, workspace, report, provider)
 
     until(lambda: 'Native task stream released.' in text('.rsi-transcript'))
     settled()
-    for action in ('toggle-turn-fold', 'toggle-step-fold'):
-        folded = f'[data-action={action}][aria-expanded=false]'
-        if script('return document.querySelector(arguments[0])?.checkVisibility()', [folded]):
-            click(folded)
-    click(tool + ' > summary')
+    open_tool(script, click, tool)
     diff = until(lambda: script("""
         const pre = document.querySelector(arguments[0]);
         if (!pre) return;

@@ -3,10 +3,24 @@ import unittest
 from pathlib import Path
 import tempfile
 from unittest.mock import Mock, patch
-from controls import FOCUS_INPUT, fill, click, file_has_bytes, configure_live_limits
+from controls import FOCUS_INPUT, fill, click, file_has_bytes, configure_live_limits, open_tool
 
 
 class InputControlTest(unittest.TestCase):
+    def test_tool_reveals_only_closed_ancestors_in_order(self):
+        turn = '[data-action=toggle-turn-fold][aria-expanded=false]'
+        step = '[data-action=toggle-step-fold][aria-expanded=false]'
+        calls = '[data-action=toggle-subcalls][aria-expanded=false]'
+        for closed in ([turn, step, calls], [step], []):
+            with self.subTest(closed=closed):
+                clicks = []
+                def visible(_, arguments):
+                    summary, fold = arguments
+                    self.assertEqual(summary, '.tool > summary')
+                    return fold in closed
+                open_tool(visible, clicks.append, '.tool')
+                self.assertEqual(clicks, [*closed, '.tool > summary'])
+
     def test_input_contrast_uses_the_same_painted_background_for_both_checks(self):
         from presentation import input_contrast
 

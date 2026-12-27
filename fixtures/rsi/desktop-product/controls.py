@@ -29,6 +29,18 @@ def click(resolve, dispatch, until):
     until(attempt)
 
 
+def open_tool(script, click, tool):
+    summary = tool + ' > summary'
+    for action in ('toggle-turn-fold', 'toggle-step-fold', 'toggle-subcalls'):
+        folded = f'[data-action={action}][aria-expanded=false]'
+        if script("""
+            return !document.querySelector(arguments[0])?.checkVisibility() &&
+                document.querySelector(arguments[1])?.checkVisibility()
+        """, [summary, folded]):
+            click(folded)
+    click(summary)
+
+
 def fill(script, keys, until, css, value):
     def ready():
         try:

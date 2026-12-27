@@ -936,11 +936,15 @@ try:
         reopen_conversation()
 
     if args.typed_results:
+        def inspect_catalog(stage):
+            inspect_typed(script, async_script, click, until, screenshot, args.report, requests,
+                          stage, daemon_metadata['host_epoch'], session_id)
+
         phase = 'typed-recorded'
-        inspect_typed(script, click, until, screenshot, args.report, requests, 'first')
+        inspect_catalog('first')
         phase = 'typed-after-reload'
         reload_conversation()
-        inspect_typed(script, click, until, screenshot, args.report, requests, 'reload')
+        inspect_catalog('reload')
     if args.profiles or args.automation_fixture:
         from document_api import caller_device
         device = caller_device(async_script, daemon_metadata['host_epoch'])
@@ -1192,7 +1196,7 @@ try:
             inspect_ptc(script, click, until, screenshot, args.report, 'restart')
         if args.typed_results:
             phase = 'typed-after-restart'
-            inspect_typed(script, click, until, screenshot, args.report, requests, 'restart')
+            inspect_catalog('restart')
         if args.action_cards:
             phase = 'undo-page'
             check(script, click, until, screenshot, reopened=True)

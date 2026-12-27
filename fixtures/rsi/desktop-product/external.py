@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import shutil
 
+from controls import open_tool
 from document_api import check_document, protocol
 from provider_input import current_input
 
@@ -40,9 +41,7 @@ MCP_SECRET={{kind='literal',value='private-fixture-secret'}}
 
 def verify(script, async_script, click, until, screenshot, epoch, workspace, report):
     tool = '.rsi-tool-result[data-tool-name=external_agent]'
-    if not script('return !!document.querySelector(arguments[0])', [tool]):
-        click('.rsi-turn-fold-toggle[aria-expanded=false]')
-    click(tool + ' > summary')
+    open_tool(script, click, tool)
     until(lambda: script("return !!document.querySelector(arguments[0])", [tool + ' .rsi-tool-output pre']))
     screenshot('delegation.png')
     result = check_document(async_script, 'acp/external-conversation.mjs',

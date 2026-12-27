@@ -26,13 +26,13 @@ class PtcControlTest(unittest.TestCase):
             payload = {
                 'fits': True,
                 'locale': 'zh-CN',
-                'result': '{"value":{"value":{"total":42}},"is_error":false}',
+                'result': '{"total":42}',
             }
             check(payload, Path(directory), 'first')
             for key, value in [
                 ('fits', False),
-                ('result', '{"value":{"value":{"total":43}},"is_error":false}'),
-                ('result', '{"value":{"value":{"total":42}},"is_error":true}'),
+                ('result', '{"total":43}'),
+                ('result', '{"error":"failed"}'),
             ]:
                 with self.subTest(key=key), self.assertRaises(AssertionError):
                     check({**payload, key: value}, Path(directory), 'restart')

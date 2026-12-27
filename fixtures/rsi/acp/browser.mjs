@@ -9,10 +9,12 @@ import { startService, waitUntil } from '../web-product/service.mjs';
 import {
   connectWithDeviceReceipt,
   disconnectBrowser,
+  inspectToolData,
   openBrowserPage,
   protocols,
   readCallerIdentity,
   registerWorkspace,
+  revealTool,
   selectBlankWorkspace,
   waitForWorkbench,
 } from '../web-product/workbench-browser.mjs';
@@ -86,10 +88,9 @@ MCP_SECRET={kind='literal',value='private-fixture-secret'}
     await page.locator('.rsi-entry-assistant .rsi-entry-body').first().waitFor();
     await page.locator('[data-action=stop-turn]').waitFor({ state: 'hidden' });
     assert.equal(service.provider.requests.length, 2);
-    const receipt = page.locator('.rsi-tool-result[data-tool-name=external_agent]');
-    if (!await receipt.isVisible()) await page.locator('.rsi-turn-fold-toggle[aria-expanded=false]').click();
+    const receipt = await revealTool(page, 'external_agent');
     await receipt.locator(':scope > summary').click();
-    await receipt.locator('.rsi-tool-output pre').waitFor();
+    const identity = await receipt.locator('.rsi-tool-output pre').innerText();
     await page.screenshot({ path: join(destination, 'delegation.png') });
     await page.setViewportSize({ width: 430, height: 900 });
     await page.screenshot({ path: join(destination, 'narrow.png') });
@@ -107,10 +108,20 @@ MCP_SECRET={kind='literal',value='private-fixture-secret'}
       catch (error) { if (error.code !== 'ESRCH') throw error; return true; }
     }), 'external process reaping');
 
-    const raw = receipt.locator('.rsi-recorded-result');
-    await raw.locator('summary').press('Enter');
-    const literal = await raw.locator('pre').innerText();
-    assert(literal.includes('sdk-agent') && literal.includes('capabilities') && literal.includes('generation'));
+    const data = await inspectToolData(page, receipt);
+    for (const [field,value] of [['id',identity], ['endpoint','sdk-agent']]) {
+      await data.getByText(JSON.stringify(field) + ': ' + JSON.stringify(value), {exact:true}).waitFor();
+    }
+    const capabilities = data.getByText('"capabilities": {…}', {exact:true});
+    await capabilities.waitFor();
+    await data.getByText(/^"generation": "[1-9]\d*"$/).waitFor();
+    await page.locator('[data-trajectory=wrap]').click();
+    await capabilities.evaluate(row => row.scrollIntoView({block:'center'}));
+    await capabilities.click({trial:true});
+    assert(await data.evaluate(row => [row, row.closest('.rsi-record-detail'), document.documentElement]
+      .every(element => element.scrollWidth <= element.clientWidth + 1)));
+    await page.screenshot({ path: join(destination, 'snapshot.png') });
+    assert.equal(service.provider.requests.length, 2);
     await disconnectBrowser(page);
     assert.deepEqual(errors, []);
     results.push({

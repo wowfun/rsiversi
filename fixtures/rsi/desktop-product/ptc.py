@@ -1,5 +1,6 @@
 """Opt-in Node PTC through native Desktop controls."""
 import json
+from controls import open_tool
 from provider_input import current_input
 import os
 import re
@@ -57,9 +58,7 @@ def inspect(script, click, until, screenshot, report, phase):
         return document.querySelector('[data-action="stop-turn"]')?.hidden &&
             !!document.querySelector(arguments[0]);
     """, [TOOL + ', ' + fold]))
-    if not script('return !!document.querySelector(arguments[0])', [TOOL]):
-        click(fold)
-    click(TOOL + ' > summary')
+    open_tool(script, click, TOOL)
     until(lambda: script('return !!document.querySelector(arguments[0])', [TOOL + ' > div .rsi-tool-output']))
     details = script("""
         const el = document.querySelector(arguments[0]);
@@ -75,8 +74,7 @@ def inspect(script, click, until, screenshot, report, phase):
 def check(details, report, phase):
     assert details['fits']
     result = json.loads(details['result'])
-    assert result['value']['value'] == {'total': 42}, result
-    assert not result['is_error'], result
+    assert result == {'total': 42}, result
     (report / f'ptc-{phase}.json').write_text(json.dumps({
         'status': 'passed', 'phase': phase, 'locale': details['locale'], 'result': result,
     }, indent=2))
