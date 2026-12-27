@@ -1,21 +1,12 @@
 """Paired cold product and browser launches over one seeded workspace conversation."""
-from math import isfinite
 import json
 import os
-from statistics import median
 import subprocess
 import sys
 
 from process_family import family_comparison, measure, measured_disks, prepare_home, temporary_home
-from paired_evidence import blank_adjusted, paired_timing, sample_median
-
-
-def _signed_median(samples, count=3):
-    if not isinstance(samples, list) or len(samples) != count:
-        return None
-    if not all(type(ms) in (int, float) and isfinite(ms) for ms in samples):
-        return None
-    return median(samples)
+from paired_evidence import residuals, paired_timing, sample_median
+from suite import WORKFLOW_RATIO, RESIDUAL_MS
 
 
 def benchmark(directory, reference, binary, assets, screenshots, *, browser_operations=False, active_memory=False, ceremony=False):
@@ -49,7 +40,7 @@ def benchmark(directory, reference, binary, assets, screenshots, *, browser_oper
     if active_memory:
         products = {product: samples[0] for product, samples in runs.items()}
         products["blank"] = measure(directory, "blank", reference, binary, assets, screenshots, active=True)
-        memory = family_comparison(products, web=True)
+        memory = family_comparison(products, web=True, active=True)
         return {"workload": "active_web_memory", "platform": sys.platform, "runs": products, **memory,
                 "memory_metric": "Private Working Set" if os.name == "nt" else "PSS",
                 "passed": memory["memory_passed"]}
@@ -64,9 +55,9 @@ def benchmark(directory, reference, binary, assets, screenshots, *, browser_oper
 
 def evaluate_milestones(runs):
     timings = {milestone: paired_timing({name: [sample["times"].get(milestone) for sample in samples]
-                                         for name, samples in runs.items()}, 3, 50)
+                                         for name, samples in runs.items()}, 3, WORKFLOW_RATIO)
                for milestone in ("settled", "durable")}
-    limits = {name: timing["median_ms"]["reference"] / 50 if timing["median_ms"]["reference"] else None
+    limits = {name: timing["median_ms"]["reference"] / WORKFLOW_RATIO if timing["median_ms"]["reference"] else None
               for name, timing in timings.items()}
     reopened = all(run.get("durable", {}).get("reopened") is True for samples in runs.values() for run in samples)
     native = (run.get("durable", {}) for run in runs["native"])
@@ -83,63 +74,24 @@ def evaluate_milestones(runs):
             "passed": ordered and reopened and acknowledged and all(timing["passed"] for timing in timings.values())}
 
 
-def evaluate_cold(runs):
+def evaluate_cold(runs, *, desktop=False):
     report = evaluate_milestones(runs)
-    driver = sample_median([sample["times"].get("driver") for sample in runs["native"]], 3)
-    adjusted = {name: blank_adjusted(**timing["median_ms"], blank=driver, target_ratio=timing["target_ratio"])
-                for name, timing in report["milestones"].items()}
-    return {"workload": "cold_workflow", **report, "driver_median_ms": driver,
-            "driver_exceeds_target": {name: driver >= limit if driver and limit else None
-                                      for name, limit in report["reference_target_ms"].items()},
+    name = "desktop-workflow" if desktop else "cold-workflow"
+    floors = {side: [sample["times"].get("driver") for sample in samples] for side, samples in runs.items()}
+    if not desktop:
+        # Chromium uses one shared driver per pair. Desktop uses two different engines.
+        floors["reference"] = floors["native"]
+    adjusted = {key: residuals(timing["median_ms"], floors, 3, WORKFLOW_RATIO, RESIDUAL_MS[name])
+                for key, timing in report["milestones"].items()}
+    drivers = {side: sample_median(samples, 3) for side, samples in floors.items()}
+    driver = drivers["native"]
+    return {"workload": name.replace("-", "_"), **report, "driver_median_ms": drivers if desktop else driver,
+            "driver_exceeds_target": {key: driver >= limit if driver and limit else None
+                                      for key, limit in report["reference_target_ms"].items()},
             "blank_adjusted": adjusted,
             "passed": (report["ordered"] and report["reopened"] and report["acknowledged"]
                        and all(timing["passed"] for timing in adjusted.values()))}
 
 
 def evaluate_desktop_cold(runs):
-    report = evaluate_milestones(runs)
-    drivers = {
-        side: sample_median([sample["times"].get("driver") for sample in runs[side]], 3)
-        for side in ("native", "reference")
-    }
-    if all(value is not None for value in drivers.values()):
-        adjusted = {}
-        for name, timing in report["milestones"].items():
-            deltas = {
-                side: _signed_median(
-                    [
-                        sample["times"].get(name) - sample["times"].get("driver")
-                        if type(sample["times"].get(name)) in (int, float)
-                        and type(sample["times"].get("driver")) in (int, float)
-                        else None
-                        for sample in runs[side]
-                    ],
-                    3,
-                )
-                for side in ("native", "reference")
-            }
-            n_adj = deltas["native"]
-            r_adj = deltas["reference"]
-            ratio = (
-                r_adj / n_adj
-                if None not in (n_adj, r_adj) and min(n_adj, r_adj) > 0
-                else None
-            )
-            adjusted[name] = {
-                "blank_native": drivers["native"],
-                "blank_reference": drivers["reference"],
-                "native": n_adj,
-                "reference": r_adj,
-                "ratio": ratio,
-                "target_ratio": timing["target_ratio"],
-                "passed": ratio is not None and ratio >= timing["target_ratio"],
-            }
-        report["driver_median_ms"] = drivers
-        report["blank_adjusted"] = adjusted
-        report["passed"] = (
-            report["ordered"]
-            and report["reopened"]
-            and report["acknowledged"]
-            and all(item["passed"] for item in adjusted.values())
-        )
-    return report
+    return evaluate_cold(runs, desktop=True)

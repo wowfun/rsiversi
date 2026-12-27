@@ -5,9 +5,24 @@ from functools import cache
 import io
 import json
 from pathlib import Path
+import re
 import sqlite3
 
 from process_family import disk_path
+
+CATALOG = "state/rsiversi/agent/sessions.sqlite3"
+SEARCH_CACHE = "cache/rsiversi/history/v1/history.sqlite3"
+
+
+def native_schema(schema, populated=False):
+    allowed = {CATALOG}
+    if populated:
+        allowed.add(SEARCH_CACHE)
+    tables = schema.get(CATALOG, {}).get("tables", {})
+    return set(schema) == allowed and tables == {
+        "sessions": 7, "session_index_pages": 3, "reference_edges": 3, "cas_objects": 3, "store_records": 2,
+    } and not schema[CATALOG].get("shadow_tables")
+
 
 # Positions in these Session index tuples are distinct fields. Vector lengths are data.
 INDEX_TUPLES = {"facts", "controls", "page_bounds", "records", "domain_memberships"}
@@ -125,25 +140,33 @@ def stopped_fields(product, home, roots, reference_market=None):
     for root in roots:
         directory = disk_path(root)
         for entry in directory.rglob("*"):
-            if entry.suffix not in {".sqlite", ".sqlite3", ".db"} or not entry.is_file():
+            if not entry.is_file():
                 continue
+            if entry.suffix.lower() not in {".sqlite", ".sqlite3", ".db"}:
+                if not native or entry.stat().st_size < 16:
+                    continue
+                with entry.open("rb") as data:
+                    if data.read(16) != b"SQLite format 3\0":
+                        continue
             path = root / entry.relative_to(directory)
+            relative = path.relative_to(home).as_posix()
+            search = relative == SEARCH_CACHE if native else re.fullmatch(r"cache/session-search/[a-f0-9]{64}\.sqlite", relative)
             with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
-                tables, shadows = {}, []
+                tables, shadows = {}, {}
                 for namespace, name, kind, columns, *_ in db.execute("PRAGMA table_list"):
                     if namespace != "main" or name.startswith("sqlite_"):
                         continue
                     if kind in ("table", "virtual"):
                         tables[name] = columns
                     elif kind == "shadow":
-                        shadows.append(name)
+                        shadows[name] = columns
                 root_pages, = db.execute("SELECT count(*) FROM sqlite_schema WHERE rootpage > 0").fetchone()
                 if native and path == state / "agent/sessions.sqlite3":
                     count += catalog(db, nested, log_fields)
-                elif tables:
+                elif tables and not search:
                     unsupported.add("database")
-            schema[path.relative_to(home).as_posix()] = {
-                "tables": tables, "shadow_tables": sorted(shadows), "root_pages": root_pages}
+            schema[relative] = {"tables": tables, "shadow_tables": sorted(shadows), "root_pages": root_pages,
+                                "search_shadow_columns": sum(shadows.values()) if search else 0}
     documents = 0
     settings = disk_path(home / "config/rsiversi/settings.json")
     if native and settings.is_file():

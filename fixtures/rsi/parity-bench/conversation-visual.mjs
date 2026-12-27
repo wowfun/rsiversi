@@ -99,9 +99,9 @@ async function showChecklist(page, native, first) {
   assert.equal(await dock.locator('li').count(), todos.length);
 }
 
-async function enableTeam(page, native) {
+export async function enableTeam(page, native, fresh = true) {
   if (native) {
-    await page.locator('[data-action="new-session"]').click();
+    if (fresh) await page.locator('[data-action="new-session"]').click();
     await page.locator('[data-action="model-options"]').click();
     await page.locator('[data-model-menu-pane="agent-team"]:visible').click();
   } else {
@@ -141,7 +141,7 @@ async function publish(page, native, workspace, tool, reply) {
   return '[' + attribute + '=' + JSON.stringify(identity) + ']';
 }
 
-async function showPanel(page, native) {
+export async function showPanel(page, native) {
   const panel = native ? page.locator('[data-session-panel] [data-panel-section="environment"]')
     : page.locator('[data-session-panel]').getByText(/^(Environment|环境)$/);
   if (!await panel.isVisible()) {
@@ -197,7 +197,7 @@ async function openTerminal(page, native) {
   }, selector);
 }
 
-async function showDiffReview(page, native) {
+export async function showDiffReview(page, native) {
   if (native) {
     await chooseConversationAction(page, '[data-dock-tab="review"]');
     await page.locator('#rsi-inspector [data-diff-view="unified"] .rsi-diff-add').first().waitFor();
@@ -258,7 +258,7 @@ async function openSessionHoverCard(page, native, compact, rowSelector) {
   }
 }
 
-async function openHistorySearch(page, native, compact) {
+export async function openHistorySearch(page, native, compact, query = seed.slice(0, 12)) {
   if (compact) {
     const toggle = native ? page.locator('[data-action="toggle-navigation"]:visible')
       : page.getByRole('button', { name: /^(Open sidebar|打开侧边栏)$/ });
@@ -267,14 +267,14 @@ async function openHistorySearch(page, native, compact) {
   if (native) {
     await page.locator('[data-action="search-history"]').click();
     const box = page.locator('search.rsi-history-search').getByRole('searchbox');
-    await box.fill(seed.slice(0, 12));
+    await box.fill(query);
     await page.locator('search.rsi-history-search [data-history="recent"] button[data-session-id]').first().waitFor();
     await page.locator('search.rsi-history-search .rsi-history-title-skeleton').waitFor({ state: 'hidden' });
   } else {
     await page.getByRole('button', { name: /^(Search sessions|搜索会话)$/ }).click();
     const box = page.getByPlaceholder(/Search session|搜索会话/i).first();
-    await box.fill(seed.slice(0, 12));
-    await page.getByRole('treeitem').filter({ hasText: seed.slice(0, 12) }).first().waitFor();
+    await box.fill(query);
+    await page.getByRole('treeitem').filter({ hasText: query }).first().waitFor();
     await page.locator('[class*="skeletonRow"]').first().waitFor({ state: 'hidden' });
   }
 }

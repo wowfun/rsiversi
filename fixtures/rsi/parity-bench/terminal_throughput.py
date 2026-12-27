@@ -2,6 +2,7 @@
 from statistics import median
 import sys
 
+from suite import FEATURE_RATIO
 from paired_evidence import sample_median
 
 
@@ -37,8 +38,8 @@ def evaluate_report(runs):
         }
 
     passed = (
-        ratio_1m is not None and ratio_1m >= 10.0
-        and ratio_5m is not None and ratio_5m >= 10.0
+        ratio_1m is not None and ratio_1m >= FEATURE_RATIO
+        and ratio_5m is not None and ratio_5m >= FEATURE_RATIO
         and screen_equal_1m
         and screen_equal_5m
 
@@ -46,7 +47,7 @@ def evaluate_report(runs):
     return {
         "workload": "terminal_throughput",
         "platform": sys.platform,
-        "target_ratio": 10.0,
+        "target_ratio": FEATURE_RATIO,
         "median_1mib_ms": med_1m,
         "ratio_1mib": ratio_1m,
         "screen_equal_1mib": screen_equal_1m,

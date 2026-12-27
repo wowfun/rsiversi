@@ -1,6 +1,7 @@
 """Paired 3,000-session list and 1,000-session cold/warm FTS5 search benchmark."""
 import sys
 
+from suite import FEATURE_RATIO
 from paired_evidence import evaluate_timings
 
 SUB_MODES = (
@@ -17,7 +18,7 @@ SEARCH_INVARIANTS = (
 )
 
 
-def evaluate_report(runs, *, target_ratio=10.0, platform=None):
+def evaluate_report(runs, *, target_ratio=FEATURE_RATIO, platform=None):
     medians_ms, ratios, work_equivalent, sub_modes_passed = evaluate_timings(runs, SUB_MODES, target_ratio)
 
     raw_invariants = runs["native"].get("search_invariants") or {}

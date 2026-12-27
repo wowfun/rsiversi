@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from process_family import allocation, measured_disks, temporary_home
-from storage_fields import dictionary, log_records, paths
+from storage_fields import CATALOG, SEARCH_CACHE, dictionary, log_records, native_schema, paths
 from session_storage import RECOVERY_PHASES, column_count, shared_blank_delta, snapshot, storage_report
 
 
@@ -63,6 +63,29 @@ class StorageSchemaTest(unittest.TestCase):
             self.assertEqual(report["logical"], 3)
             self.assertEqual(report["files"], 1)
 
+    def test_catalog_shape_and_cache_are_independent_of_total_columns(self):
+        tables = {"sessions": 7, "session_index_pages": 3, "reference_edges": 3, "cas_objects": 3, "store_records": 2}
+        schema = {CATALOG: {"tables": tables}}
+        self.assertTrue(native_schema(schema))
+        for change in ({"sessions": 8}, {"extra": 1}, {"sessions": 6, "extra": 1}):
+            with patch.dict(tables, change):
+                self.assertFalse(native_schema(schema))
+        for path in ("state/rsiversi/other.sqlite3", "config/rsiversi/test.db", "data/rsiversi/extra"):
+            self.assertFalse(native_schema({**schema, path: {"tables": {}}}))
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory).resolve()
+            for side, path in (("native", SEARCH_CACHE), ("reference", "cache/session-search/" + "d" * 64 + ".sqlite")):
+                location = home / path
+                location.parent.mkdir(parents=True, exist_ok=True)
+                with closing(sqlite3.connect(location)) as db:
+                    db.execute("CREATE VIRTUAL TABLE entries USING fts5(body, title)")
+                observed = snapshot(side, home, True)["schema"][path]
+                self.assertGreater(observed["search_shadow_columns"], 0)
+                self.assertGreater(column_count({"schema": {path: observed}}), 4)
+            populated = {**schema, SEARCH_CACHE: observed}
+            self.assertTrue(native_schema(populated, populated=True))
+            self.assertFalse(native_schema(populated))
+
     def test_mixed_volumes_and_memory_filesystems_fail_disk_comparison(self):
         disk = {"type": "NTFS", "local_disk": True}
         for volume, expected in ((disk, True), ({"type": "ext4", "local_disk": True}, False),
@@ -92,7 +115,8 @@ class StorageSchemaTest(unittest.TestCase):
 
     def test_field_gates_require_complete_pairs_independent_of_the_design_budget(self):
         native = {"managed_allocated": 100, "managed": {"state": {"allocated": 100}},
-                  "schema": {"one.sqlite": {"tables": {"sessions": 18}}}}
+                  "schema": {CATALOG: {"tables": {"sessions": 7, "session_index_pages": 3, "reference_edges": 3,
+                                                 "cas_objects": 3, "store_records": 2}}}}
         reference = {"home": {"allocated": 110}, "schema": {"two.db": {"tables": {"session": 18}}}}
         runs, blanks = {}, {}
         for product, row in (("native", native), ("reference", reference)):
@@ -125,6 +149,17 @@ class StorageSchemaTest(unittest.TestCase):
         for product, run in runs.items():
             run["extensions"]["market"] = {"sources": 2, "listings": 2, "reopened": True, "signed": product == "native"}
         self.assertTrue(report(extended=True)["passed"])
+        for run in runs.values():
+            run["extensions"].update(team=True, dock=True, search=True, diff=True)
+        self.assertFalse(report(populated=True)["passed"])
+        index = {"tables": {"entries": 4}, "search_shadow_columns": 12}
+        with patch.dict(native["schema"], {SEARCH_CACHE: index}), patch.dict(reference["schema"], {"search": index}):
+            self.assertTrue(report(populated=True)["passed"])
+            self.assertEqual(report(populated=True)["observed_fields"]["native"]["columns"], 34)
+            with patch.dict(runs["reference"]["extensions"], {"dock": False}):
+                self.assertFalse(report(populated=True)["passed"])
+            with patch.dict(index, {"search_shadow_columns": 0}):
+                self.assertFalse(report(populated=True)["passed"])
         with patch.dict(runs["native"]["extensions"]["market"], {"signed": False}):
             self.assertFalse(report(extended=True)["passed"])
         with patch.dict(runs["reference"]["extensions"]["schedule"], {"deliveries": 2}):
@@ -135,7 +170,7 @@ class StorageSchemaTest(unittest.TestCase):
             self.assertTrue(report()["passed"])
             self.assertEqual(report()["field_costs"]["columns"]["extra"], 18)
             self.assertEqual(report()["field_costs"]["log"]["extra"], -18)
-        with patch.dict(native["schema"]["one.sqlite"]["tables"], {"extra": 1}):
+        with patch.dict(native["schema"][CATALOG]["tables"], {"extra": 1}):
             self.assertTrue(report()["design_budget"]["within_columns"])
             self.assertFalse(report()["checks"]["native_schema"])
         with patch.dict(native["fields"], {"nested": True}):

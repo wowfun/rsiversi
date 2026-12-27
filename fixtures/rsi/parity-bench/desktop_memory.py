@@ -53,7 +53,7 @@ def benchmark(directory, reference, binary, assets, screenshots, active=False):
                 shutil.copyfile(report / f"{mode}-desktop.png", screenshots / (product + ".png"))
         artifacts = json.loads((native_report / "native-artifacts.json").read_text(encoding="utf-8"))
 
-    memory = family_comparison(runs, desktop=True)
+    memory = family_comparison(runs, desktop=True, active=active)
     return {"workload": f"{mode}_desktop_memory", "platform": sys.platform,
             "reference_distribution": "Electron development project with prepared primary runtime",
             "native_desktop_sha256": artifacts["desktop"]["sha256"], "runs": runs,

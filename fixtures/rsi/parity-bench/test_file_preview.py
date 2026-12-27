@@ -15,6 +15,7 @@ def _passing_inputs():
         },
     }
     for run in runs.values():
+        run["floor_samples_ms"] = {mode: [0.01]*5 for mode in SUB_MODES}
         run["diff_rows"] = {
             "unified_diff": [["-", 1, "old"], ["+", 1, "new"], ["+", 2, "extra"]],
             "split_diff": [[[1, "old"], [1, "new"]], [None, [2, "extra"]]],

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import visual from './visual-contract.json' with {type:'json'};
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { launchBrowserOptions } from '../web-product/workbench-browser.mjs';
@@ -11,6 +12,7 @@ import { openSettings, waitForTheme } from './workbench-settings.mjs';
 const { chromium } = createRequire(new URL('../web-product/package.json', import.meta.url))('playwright');
 const [product, home, reference, binary, assets, output, surface = 'blank'] = process.argv.slice(2);
 const native = product === 'native';
+const contract = visual.surfaces[surface];
 const preset = surface === 'agent-presets' || surface === 'preset-source';
 const pairing = surface === 'remote-pairing';
 const models = surface === 'models-settings';
@@ -116,25 +118,50 @@ try {
     shell = launchShell({ product, home, reference, binary, assets });
   }
   const ticket = await shell.ticket;
-  browser = await chromium.launch(launchBrowserOptions());
+  browser = await chromium.launch(launchBrowserOptions({args:['--force-color-profile=' + visual.colorProfile]}));
   const views = [];
   let storageState;
   let workbench;
-  for (const locale of ['en', 'zh-CN']) {
+  const displayTime = Number(process.env.RSI_PARITY_DISPLAY_MS ?? Date.now());
+  for (const preference of visual.locales) {
+    const locale = preference === 'Automatic' ? 'en' : preference;
+    const browserLocale = preference === 'en' ? 'zh-CN' : 'en-US';
     for (const viewport of viewports) {
       for (const density of [1, 2]) {
         const compact = viewport.width <= 390;
-        const name = `${locale}-${viewport.width}x${viewport.height}-${density}x`;
+        const name = `${preference}-${viewport.width}x${viewport.height}-${density}x`;
         let page;
         try {
           const context = await browser.newContext({
-            locale, viewport, deviceScaleFactor: density, isMobile: compact, hasTouch: compact,
+            locale:browserLocale, viewport, deviceScaleFactor: density, isMobile: compact, hasTouch: compact,
             colorScheme: 'light', reducedMotion: 'reduce', storageState,
           });
           page = await context.newPage();
+          if (process.platform === 'linux') {
+            const {sansSerif, simplifiedChinese} = visual.fontFamilies;
+            const session = await context.newCDPSession(page);
+            await session.send('Page.setFontFamilies', {
+              fontFamilies:{sansSerif},
+              forScripts:[{script:'Hans', fontFamilies:{sansSerif:simplifiedChinese}}],
+            });
+          }
+          await page.clock.setFixedTime(displayTime);
           const {composer, workspace} = conversation
             ? await shell.enter(page, workbench ?? ticket)
             : await openIdleWorkbench(page, workbench ?? ticket, native, !views.length);
+          if (preference !== 'Automatic' && !views.some(view => view.locale === preference)) {
+            const initial = await page.locator('html').getAttribute('lang');
+            const dialog = await openSettings(page, native, initial.startsWith('zh') ? 'zh-CN' : 'en');
+            if (native) {
+              await dialog.locator('#rsi-setting-lang').selectOption(locale);
+            } else {
+              await dialog.getByRole('button', {name:/^(中文|简体中文|English)$/}).first().click();
+              await page.getByRole('menu').getByText(locale === 'en' ? 'English' : /^(中文|简体中文)$/, {exact:true}).click();
+            }
+            await page.waitForFunction(code => document.documentElement.lang.split('-')[0] === code, locale.split('-')[0]);
+            await page.keyboard.press('Escape');
+            await dialog.waitFor({state:'hidden'});
+          }
           const language = await page.locator('html').getAttribute('lang');
           assert.equal(language.split('-')[0], locale.split('-')[0]);
           if (locale === 'zh-CN' && !views.some(view => view.locale === locale)) {
@@ -233,20 +260,20 @@ try {
               await document.fonts.ready;
               await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
             });
-            const brand = page.locator(native
-              ? '[data-slot="sidebar.brand.mark"] img, .rsi-brand-bar > strong, [data-slot="conversation.hero.brand.mark"] img'
-              : '[class*="brandMark"] svg, [class*="brandName"] svg, [class*="localBuildTitle"], [class*="fishHitbox"] svg');
-            const masks = await pixelRects(brand);
+            const components = [];
+            for (const spec of contract.components) {
+              const [rect] = await pixelRects(page.locator(spec[product]));
+              assert.ok(rect, 'Missing component ' + spec.name);
+              components.push({name:spec.name, rect});
+            }
+            const masks = await pixelRects(page.locator(contract.masks.map(key => visual[key][product]).join(', ')));
             const dialogs = overlay ? await pixelRects(overlay) : [];
-            const dialog_masks = surface === 'preset-source' && overlay
-              ? await pixelRects(overlay.locator('pre'), 12)
-              : [];
             const id = `${name}-${theme}`;
-            const link = pairing && !native ? overlay.locator('code') : null;
+            const link = contract.redact?.[product] ? page.locator(contract.redact[product]) : null;
             const redactions = link ? await pixelRects(link) : [];
             if (link) assert.equal(redactions.length, 1);
-            await page.screenshot({path:join(output, id + '.png'), animations:'disabled', mask:link ? [link] : []});
-            views.push({ id, locale, language, viewport, density, theme, masks, dialogs, dialog_masks, redactions, workspace });
+            await page.screenshot({path:join(output, id + '.png'), animations:'disabled', caret:'hide', mask:link ? [link] : []});
+            views.push({ id, locale:preference, language, viewport, density, theme, masks, dialogs, components, redactions, workspace });
           }
           if (conversation) await shell.leave(page, surface);
           if (sourceTrigger) {

@@ -1,6 +1,7 @@
 """Paired 200-turn/500k process folding and 100k live streaming benchmark."""
 import sys
 
+from suite import FEATURE_RATIO
 from paired_evidence import evaluate_timings
 
 SUB_MODES = (
@@ -11,7 +12,7 @@ SUB_MODES = (
 )
 
 
-def evaluate_report(runs, *, target_ratio=10.0, platform=None):
+def evaluate_report(runs, *, target_ratio=FEATURE_RATIO, platform=None):
     medians_ms, ratios, work_equivalent, sub_modes_passed = evaluate_timings(runs, SUB_MODES, target_ratio)
 
     passed = all(sub_modes_passed.values())

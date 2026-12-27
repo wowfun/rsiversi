@@ -5,7 +5,7 @@ import { writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { startService } from '../web-product/service.mjs';
+import { startService, reviewedToolReply } from '../web-product/service.mjs';
 import { finishFixture } from '../web-product/cleanup.mjs';
 import { connectWithLocalLaunch, launchBrowserOptions, protocols, readSessionHistory,
   fixtureDefaultWorkspace, rsiApi, waitForWorkbench } from '../web-product/workbench-browser.mjs';
@@ -14,7 +14,8 @@ import { measureBrowserFields } from './browser-storage.mjs';
 import { nativeReminder, referenceReminder } from './schedule.mjs';
 import { messagesProvider } from './messages-provider.mjs';
 import { sendReferenceSeed, navigateShell } from './idle-workbench.mjs';
-import { launchShell, readReferenceMarket, referenceMarketBundle } from './shell-process.mjs';
+import { enableTeam, openHistorySearch, showDiffReview, showPanel } from './conversation-visual.mjs';
+import { configureReferenceWorkspace, launchShell, readReferenceMarket, referenceMarketBundle } from './shell-process.mjs';
 import {
   measureConversationOpen,
   measureConversationOpenFloor,
@@ -35,6 +36,17 @@ const measureSwitch = process.argv.includes('--trajectory-switch');
 const measureTiming = measureOpen || measureSwitch;
 const measureBlank = process.argv.includes('--shared-blank');
 const extended = process.argv.includes('--extended');
+const populated = process.argv.includes('--populated');
+const boardTask = {subject:'Inspect the storage report', description:'Review the file before delivery.'};
+const populatedTurn = populated ? {
+  seed:'Prepare a storage report and record one review task.',
+  tool:{calls:[
+    {name:'team_task_create', input:boardTask},
+    product === 'native'
+      ? {name:'apply_patch', input:{patch:'*** Begin Patch\n*** Add File: storage.txt\n+storage report\n*** End Patch\n'}}
+      : {name:'write', input:{file_path:'storage.txt', content:'storage report\n'}},
+  ]},
+} : undefined;
 const sampler = fileURLToPath(new URL('./session_storage.py', import.meta.url));
 const turns = measureBlank ? 1 : measureTiming ? 240 : 45;
 const prompts = Array.from({ length: turns }, (_, index) => 'Storage corpus turn ' + String(index + 1).padStart(2, '0'));
@@ -111,8 +123,30 @@ async function selectNativeSession(page, sessionId) {
   await page.locator('[aria-current="page"][data-session-id="' + sessionId + '"]').waitFor();
 }
 
+async function populate(page, editor, id, provider) {
+  const native = product === 'native';
+  const before = provider.requests.length;
+  await enableTeam(page, native, false);
+  await editor.fill(populatedTurn.seed);
+  const send = native ? page.locator('[data-action="send-prompt"]') : page.getByRole('button', {name:'Send message', exact:true});
+  await send.click();
+  await page.getByText(reviewedToolReply, {exact:true}).last().waitFor();
+  await showPanel(page, native);
+  await page.locator('[data-session-panel]').getByText(boardTask.subject, {exact:true}).waitFor();
+  await showDiffReview(page, native);
+  await page.getByText('storage report', {exact:true}).last().waitFor();
+  await page.waitForFunction(() => Object.keys(localStorage).some(key =>
+    key.includes('.sidebar-right.v1') && localStorage.getItem(key)?.length > 2));
+  await openHistorySearch(page, native, false, prompts[0]);
+  await page.keyboard.press('Escape');
+  const scheduled = provider.requests.length;
+  const schedule = await (native ? nativeReminder : referenceReminder)(page, id);
+  schedule.provider_requests = provider.requests.length - scheduled;
+  return {team:true, diff:true, dock:true, search:true, schedule, provider_requests:provider.requests.length-before};
+}
+
 async function nativeCorpus(page) {
-  const service = await startService({ binary, assets, report, localWeb: true, defaultWorkspace: true, foregroundHost: measureBlank });
+  const service = await startService({ binary, assets, report, localWeb: true, defaultWorkspace: true, foregroundHost: measureBlank, scriptedTurn:populatedTurn });
   const root = dirname(service.home);
   let finished = false;
   let failure;
@@ -180,6 +214,7 @@ async function nativeCorpus(page) {
       return {previous_session:fresh, shared_blank_session:id, reopened:[id,fresh], requests:seedRequests};
     }
     let extensions;
+    if (populated) extensions = await populate(page, editor, fresh, service.provider);
     if (extended) {
       await rememberDenial(page, fresh, workspace.coordinates);
       const sidebar_delta = await resizeSidebar(page);
@@ -201,7 +236,7 @@ async function nativeCorpus(page) {
       ? await timeConversation(page, page.locator('[data-session-id="' + fresh + '"]'),
         () => waitForWorkbench(page), before => nativeHistory(page, fresh, before))
       : { durable_seq: (await readSessionHistory(page, fresh)).durable_seq };
-    assert.equal(service.provider.requests.length, seedRequests + (extensions?.schedule.provider_requests ?? 0));
+    assert.equal(service.provider.requests.length, seedRequests + (extensions?.provider_requests ?? extensions?.schedule.provider_requests ?? 0));
     if (!measureTiming) assert.equal(seedRequests, prompts.length);
     sample(root, 'running');
     if (!measureTiming) snapshots.running.browser_fields = await measureBrowserFields(page);
@@ -221,7 +256,11 @@ async function nativeCorpus(page) {
 }
 
 async function referenceCorpus(page) {
-  const provider = await messagesProvider();
+  if (populated) {
+    const workspace = await configureReferenceWorkspace(home, {enableHistorySearch:true});
+    populatedTurn.tool.calls[1].input.file_path = join(workspace, 'storage.txt');
+  }
+  const provider = await messagesProvider(undefined, populatedTurn);
   let history, extensions;
   try {
     const shell = launchShell({ product, home, reference, environment: {
@@ -263,6 +302,10 @@ async function referenceCorpus(page) {
         await page.close();
         return {previous_session:previous, shared_blank_session:blank, requests:seedRequests};
       }
+      if (populated) {
+        const id = await selected.getAttribute('data-row-key');
+        extensions = await populate(page, editor, id.slice('session:'.length), provider);
+      }
       if (extended) {
         const id = await selected.getAttribute('data-row-key');
         const sidebar_delta = await resizeSidebar(page);
@@ -283,7 +326,7 @@ async function referenceCorpus(page) {
         history = await timeConversation(page, row, () => editor.waitFor(),
           (before, cursor) => referenceHistory(page, sessionId, before, cursor));
       }
-      assert.equal(provider.requests.length, seedRequests + (extensions?.schedule.provider_requests ?? 0), 'viewing saved history sent a model request');
+      assert.equal(provider.requests.length, seedRequests + (extensions?.provider_requests ?? extensions?.schedule.provider_requests ?? 0), 'viewing saved history sent a model request');
       sample(home, 'running');
       if (!measureTiming) snapshots.running.browser_fields = await measureBrowserFields(page);
       if (!measureTiming) await captureConversation(page);

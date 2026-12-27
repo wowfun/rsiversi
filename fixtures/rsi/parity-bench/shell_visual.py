@@ -7,49 +7,79 @@ import os
 import subprocess
 import sys
 import threading
+import time
 
 from PIL import Image, ImageChops
 
 from process_family import prepare_home, temporary_home
+from suite import MASK_LIMIT, VISUAL, VISUAL_LIMIT
 
 
-def compare(root, native, reference):
+def rgb_difference(images):
+    red, green, blue = ImageChops.difference(*images).split()
+    return ImageChops.lighter(ImageChops.lighter(red, green), blue)
+
+
+def compare_components(views, images, mask, surface):
+    specs = VISUAL["surfaces"][surface]["components"]
+    names = [spec["name"] for spec in specs]
+    if not names or any([c["name"] for c in view.get("components", [])] != names for view in views):
+        raise ValueError(f"{surface}: missing or reordered component")
+    pairs = []
+    for i, name in enumerate(names):
+        boxes = [view["components"][i]["rect"] for view in views]
+        for x, y, right, bottom in boxes:
+            if not (0 <= x < right <= mask.width and 0 <= y < bottom <= mask.height):
+                raise ValueError(f"{surface}: invalid {name} bounds")
+        geometry = max(abs(a - b) / dim for a, b, dim in zip(*boxes, mask.size * 2))
+        width = min(r - x for x, _, r, _ in boxes)
+        height = min(b - y for _, y, _, b in boxes)
+        clips = [(x, y, x + width, y + height) for x, y, _, _ in boxes]
+        visible = ImageChops.darker(*(mask.crop(rect) for rect in clips))
+        histogram = rgb_difference([im.crop(rect) for im, rect in zip(images, clips)]).histogram(visible)
+        area = sum(histogram)
+        if not area:
+            raise ValueError(f"{surface}: fully masked {name}")
+        ratio = (area - histogram[0]) / area
+        pairs.append(dict(name=name, bounds=boxes, geometry=geometry, ratio=ratio,
+                          passed=max(geometry, ratio) <= VISUAL_LIMIT))
+    return pairs
+
+
+def compare(root, native, reference, surface=None):
     width, height = native["viewport"]["width"], native["viewport"]["height"]
     density = native["density"]
     size = width * density, height * density
     mask = Image.new("L", size, 255)
     images = []
-    for product, view in (("native", native), ("reference", reference)):
+    views = (native, reference)
+    for product, view in zip(("native", "reference"), views):
         with Image.open(root / product / (view["id"] + ".png")) as image:
             if image.size != size:
                 raise ValueError(f"{product} {view['id']} capture was {image.size}, expected {size}")
             images.append(image.convert("RGB"))
         for rect in view["masks"]:
             mask.paste(0, tuple(rect))
-    for view in (native, reference):
+    for view in views:
         for rect in view["dialogs"]:
             mask.paste(255, tuple(rect))
-    for view in (native, reference):
-        for rect in view.get("dialog_masks", []):
+    compared = mask.histogram()[255]
+    for view in views:
+        for rect in view.get("redactions", []):
             mask.paste(0, tuple(rect))
-    red, green, blue = ImageChops.difference(*images).split()
-    difference = ImageChops.lighter(ImageChops.lighter(red, green), blue)
-    redactions = [rect for view in (native, reference) for rect in view.get("redactions", [])]
-    if redactions:
-        compared = mask.histogram()[255]
-        for rect in redactions:
-            mask.paste(0, tuple(rect))
-    histogram = difference.histogram(mask)
+    histogram = rgb_difference(images).histogram(mask)
     visible = sum(histogram)
-    if not redactions:
-        compared = visible
+    total = size[0] * size[1]
+    if total - visible > total * MASK_LIMIT:
+        raise ValueError(f"{native['id']}: masks exceed 5% of viewport")
+    pairs = compare_components(views, images, mask, surface) if surface else []
     redacted = compared - visible
     changed = compared - histogram[0]
-    return {"id": native["id"], "compared": compared, "changed": changed,
+    return {"id": native["id"], "compared": compared, "changed": changed, "components": pairs,
             "workspace": {"native": native["workspace"], "reference": reference["workspace"]},
-            "masked": size[0] * size[1] - compared, "ratio": changed / compared,
-            "redacted": redacted, "minimum_ratio": (changed - redacted) / compared,
-            "passed": changed * 100 <= compared * 3}
+            "masked": total - compared, "ratio": changed / compared, "redacted": redacted,
+            "minimum_ratio": (changed - redacted) / compared,
+            "passed": changed / compared <= VISUAL_LIMIT and all(c["passed"] for c in pairs)}
 
 
 def surface_viewports(surface="blank"):
@@ -61,7 +91,7 @@ def surface_viewports(surface="blank"):
 def capture_matrix(views, surface="blank"):
     required = {
         f"{locale}-{width}x{height}-{density}x-{theme}"
-        for locale in ("en", "zh-CN")
+        for locale in VISUAL["locales"]
         for width, height in surface_viewports(surface)
         for density in (1, 2)
         for theme in ("light", "dark")
@@ -114,7 +144,7 @@ def browser_fixture_url(enabled):
 def benchmark(directory, reference, binary, assets, screenshots, surface="blank"):
     with temporary_home("rsi-shell-visual-") as root, browser_fixture_url(surface == "sidebar-browser") as page_url:
         captures = (screenshots or root).resolve()
-        env = dict(os.environ)
+        env = dict(os.environ, RSI_PARITY_DISPLAY_MS=str(time.time_ns() // 1_000_000))
         if page_url:
             env["RSI_PARITY_BROWSER_URL"] = page_url
         runs = {}
@@ -131,8 +161,8 @@ def benchmark(directory, reference, binary, assets, screenshots, surface="blank"
             raise ValueError("Captured different Chromium versions")
         native = capture_matrix(runs["native"]["views"], surface)
         baseline = capture_matrix(runs["reference"]["views"], surface)
-        paired = [compare(captures, view, baseline[name]) for name, view in native.items()]
+        paired = [compare(captures, view, baseline[name], surface) for name, view in native.items()]
         workload = "idle_shell_visual" if surface == "blank" else surface.replace("-", "_") + "_visual"
         return {"workload": workload, "platform": sys.platform,
-                "browser": runs["native"]["browser"], "target_ratio": 0.03, "views": paired,
+                "browser": runs["native"]["browser"], "target_ratio": VISUAL_LIMIT, "views": paired,
                 "passed": all(view["passed"] for view in paired)}

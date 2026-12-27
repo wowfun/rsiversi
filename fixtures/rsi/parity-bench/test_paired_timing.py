@@ -4,7 +4,7 @@ from unittest.mock import patch
 import paired_workload
 import session_storage
 
-from paired_evidence import paired_timing
+from paired_evidence import paired_timing, residuals
 
 
 class PairedTimingTest(unittest.TestCase):
@@ -25,6 +25,8 @@ class PairedTimingTest(unittest.TestCase):
         for mode, metric in (("conversation_open", "open_ms"), ("trajectory_switch", "switch_ms")):
             runs = {product: {metric: [sample] * 7, "turns": 240, "verified_turns": 240}
                     for product, sample in (("native", 1), ("reference", 10))}
+            for run in runs.values():
+                run["floor_samples_ms"] = [0.1] * 7
             with patch.object(session_storage, "run_pair", return_value=runs):
                 def report():
                     return session_storage.benchmark(None, None, None, None, None, timing=mode)
@@ -81,7 +83,7 @@ class PairedTimingTest(unittest.TestCase):
         self.assertAlmostEqual(open_report["blank_adjusted"]["reference"], 140.0)
         self.assertGreaterEqual(open_report["blank_adjusted"]["ratio"], 10.0)
 
-    def test_desktop_cold_uses_within_sample_paired_driver_deltas(self):
+    def test_desktop_cold_uses_median_floor_for_each_engine(self):
         from cold_workflow import evaluate_desktop_cold
 
         runs = {
@@ -103,7 +105,19 @@ class PairedTimingTest(unittest.TestCase):
             ],
         }
         report = evaluate_desktop_cold(runs)
-        self.assertTrue(report["passed"])
-        self.assertAlmostEqual(report["blank_adjusted"]["settled"]["native"], 27.4)
-        self.assertAlmostEqual(report["blank_adjusted"]["durable"]["native"], 46.9)
-        self.assertGreaterEqual(report["blank_adjusted"]["durable"]["ratio"], 50.0)
+        self.assertFalse(report["passed"])
+        self.assertEqual(report["blank_adjusted"]["durable"]["status"], "over_ceiling")
+        self.assertAlmostEqual(report["blank_adjusted"]["settled"]["native"], 71.1)
+        self.assertAlmostEqual(report["blank_adjusted"]["durable"]["native"], 89.8)
+        self.assertLess(report["blank_adjusted"]["durable"]["ratio"], 50.0)
+
+    def test_absolute_and_noise_bounds_apply_even_with_large_raw_ratio(self):
+        def compare(native, reference, blank):
+            return residuals(dict(native=native, reference=reference), dict(native=blank, reference=blank), 5, 10, 35)
+        floors = [8, 9, 10, 11, 40]
+        self.assertEqual(compare(11, 16, floors)["status"], "measurement_unstable")
+        self.assertEqual(compare(12, 17, floors)["status"], "below_noise")
+        self.assertEqual(compare(13, 39, floors)["status"], "below_target")
+        self.assertEqual(compare(46, 999, floors)["status"], "over_ceiling")
+        self.assertTrue(compare(45, 360, floors)["passed"])
+        self.assertFalse(compare(11, 100, floors[:-1])["passed"])

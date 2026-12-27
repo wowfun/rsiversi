@@ -1,20 +1,26 @@
 """Run independent paired measurements and combine their acceptance evidence."""
 
 import subprocess
+import json
+from pathlib import Path
 
 from paired_evidence import evaluate_lifecycle
-from process_family import family_comparison
+FEATURE_RATIO = 10
+WORKFLOW_RATIO = 50
+MEMORY_RATIO = 10
+VISUAL_LIMIT = 0.03
+MASK_LIMIT = 0.05
+# Maximum application time after removing matching engine and driver costs.
+RESIDUAL_MS = {"cold-workflow": 35, "desktop-workflow": 80, "cold-boot": 35,
+               "sidebar-browser": 35, "settings-and-plugins": 35, "schedule-crud": 35,
+               "attachment-upload": 80, "conversation-open": 35, "trajectory-switch": 35,
+               "file-preview": 45}
+MEMORY_RESIDUAL = {"idle": 16 * 1024**2, "active": 32 * 1024**2}
 
 
-REQUIRED_SURFACES = ("blank", "shortcuts", "settings", "models-settings", "agent-presets", "preset-source",
-                  "sidebar-more", "schedule", "remote-pairing", "plugins", "discover", "connectors",
-                  "narrow-rail-1024", "conversation", "session-panel", "terminal", "file-preview",
-                  "diff-review", "sidebar-browser", "approval-and-questions", "history-search",
-                  "agent-team", "deliverables", "todo-and-plan", "trajectory", "sidebar-guide", "subagent-sidechat",
-                  "workspace-view-options", "session-hover-card", "command-execution-block",
-                  "background-jobs-live", "subagent-split-tabs", "settings-agent-loop",
-                  "settings-subagent", "settings-shell", "settings-web-search")
-WORKLOADS = ("credential-matching", "shell", "cold-boot", "session-storage", "session-storage-extended",
+VISUAL = json.loads(Path(__file__).with_name("visual-contract.json").read_text(encoding="utf-8"))
+REQUIRED_SURFACES = tuple(VISUAL["surfaces"])
+WORKLOADS = ("credential-matching", "shell", "cold-boot", "session-storage", "session-storage-extended", "session-storage-populated",
              "conversation-open", "trajectory-switch",
              "cold-workflow", "desktop-workflow", "terminal-throughput", "file-preview", "conversation-scale", "session-scale",
              "sidebar-browser", "attachment-upload", "settings-and-plugins", "schedule-crud",
@@ -71,6 +77,7 @@ def run_ceremony(measure):
 
 
 def run_all(measure, screenshots):
+    from process_family import family_comparison
     results = collect(measure, (*WORKLOADS, *("visual-" + surface for surface in REQUIRED_SURFACES)), screenshots)
     for item in results.values():
         item["status"] = "passed" if item.get("report", {}).get("passed") is True else "failed"
@@ -78,7 +85,7 @@ def run_all(measure, screenshots):
                          if name.startswith("visual-") and "report" in item}
     memory = {surface: family_comparison(results.get(owner, {}).get("report", {}).get("runs", {}),
                                          web=surface.startswith("web_"),
-                                         desktop=surface.startswith("desktop_"))
+                                         desktop=surface.startswith("desktop_"), active=surface.endswith("_active"))
               for surface, owner in MEMORY_CASES.items()}
     missing = sorted(set(REQUIRED_SURFACES) - measured_surfaces)
     passed = (not missing and all(item["status"] != "failed" for item in results.values())

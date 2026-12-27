@@ -1,7 +1,7 @@
 """Evaluate timing samples and full-lifecycle counts for paired workloads."""
 
 from math import isfinite
-from statistics import median
+from statistics import median, quantiles
 
 CEREMONY_CATEGORIES = (
     "locking",
@@ -33,16 +33,37 @@ def paired_timing(samples, count, target_ratio):
             "passed": ratio is not None and ratio >= target_ratio}
 
 
-def blank_adjusted(native, reference, blank, target_ratio):
-    def subtract(value):
-        return value - blank if value is not None and blank is not None else None
+def floor_noise(samples):
+    center = median(samples)
+    q1, _, q3 = quantiles(samples, n=4, method="inclusive")
+    return max(q3 - q1, median(abs(x - center) for x in samples))
 
-    native, reference = subtract(native), subtract(reference)
-    ratio = reference / native if native and reference and min(native, reference) > 0 else None
+
+def residuals(values, floors, count, target_ratio, ceiling, statistic=median):
+    """Preserve signed measurements and report why a ratio cannot establish a pass."""
+    sides = ("native", "reference")
+    if any(values.get(side) is None or sample_median(floors.get(side), count) is None for side in sides):
+        return {"status": "missing_samples", "passed": False, "ratio": None}
+    noise = {side: floor_noise(floors[side]) for side in sides}
+    blanks = {side: statistic(floors[side]) for side in sides}
+    native, reference = (values[side] - blanks[side] for side in sides)
+    ratio = reference / native if native > 0 and reference > 0 else None
     if ratio is not None and not isfinite(ratio):
         ratio = None
-    return {"blank": blank, "native": native, "reference": reference, "ratio": ratio,
-            "target_ratio": target_ratio, "passed": ratio is not None and ratio >= target_ratio}
+    if reference <= 3 * noise["reference"]:
+        status = "measurement_unstable"
+    elif native > ceiling:
+        status = "over_ceiling"
+    elif native <= noise["native"]:
+        status = "below_noise"
+    elif ratio is not None and ratio >= target_ratio:
+        status = "passed"
+    else:
+        status = "below_target"
+    return {"blank_native": blanks["native"], "blank_reference": blanks["reference"],
+            "native": native, "reference": reference, "noise": noise, "ratio": ratio,
+            "target_ratio": target_ratio, "ceiling": ceiling, "status": status,
+            "passed": status in ("passed", "below_noise")}
 
 
 def evaluate_timings(runs, modes, target_ratio):

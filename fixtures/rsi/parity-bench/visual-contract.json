@@ -1,0 +1,513 @@
+{
+  "locales": [
+    "Automatic",
+    "en",
+    "zh-CN"
+  ],
+  "colorProfile": "srgb",
+  "fontFamilies": {
+    "sansSerif": "DejaVu Sans",
+    "simplifiedChinese": "Noto Sans CJK SC"
+  },
+  "brand": {
+    "native": "[data-slot=\"sidebar.brand.mark\"] img, .rsi-brand-bar > strong, [data-slot=\"conversation.hero.brand.mark\"] img",
+    "reference": "[class*=\"brandMark\"] svg, [class*=\"brandName\"] svg, [class*=\"localBuildTitle\"], [class*=\"fishHitbox\"] svg"
+  },
+  "surfaces": {
+    "blank": {
+      "components": [
+        {
+          "name": "editor",
+          "native": ".rsi-composer-input",
+          "reference": "[data-composer-input][contenteditable=true]"
+        },
+        {
+          "name": "workspace",
+          "native": "[data-action=\"select-blank-workspace\"]",
+          "reference": "button[aria-label=\"Choose workspace\"], button[aria-label=\"选择工作区\"]"
+        }
+      ],
+      "masks": [
+        "brand"
+      ]
+    },
+    "shortcuts": {
+      "components": [
+        {
+          "name": "dialog",
+          "native": "[role=dialog]:visible, dialog[open]",
+          "reference": "[role=dialog]:visible, dialog[open]"
+        }
+      ],
+      "masks": [
+        "brand"
+      ]
+    },
+    "settings": {
+      "components": [
+        {
+          "name": "dialog",
+          "native": "[role=dialog]:visible, dialog[open]",
+          "reference": "[role=dialog]:visible, dialog[open]"
+        },
+        {
+          "name": "language",
+          "native": "#rsi-setting-lang + button, #rsi-setting-lang:visible, #rsi-setting-lang ~ button",
+          "reference": "button[aria-haspopup=menu]:text-matches(\"^(中文|简体中文|English)$\")"
+        }
+      ],
+      "masks": [
+        "brand"
+      ]
+    },
+    "models-settings": {
+      "components": [
+        {
+          "name": "dialog",
+          "native": "[role=dialog]:visible, dialog[open]",
+          "reference": "[role=dialog]:visible, dialog[open]"
+        }
+      ],
+      "masks": [
+        "brand"
+      ]
+    },
+    "agent-presets": {
+      "components": [
+        {
+          "name": "dialog",
+          "native": "[role=dialog]:visible, dialog[open]",
+          "reference": "[role=dialog]:visible, dialog[open]"
+        }
+      ],
+      "masks": [
+        "brand"
+      ]
+    },
+    "preset-source": {
+      "components": [
+        {
+          "name": "dialog",
+          "native": "[role=dialog]:visible, dialog[open]",
+          "reference": "[role=dialog]:visible, dialog[open]"
+        },
+        {
+          "name": "source",
+          "native": "[role=dialog] pre, dialog[open] pre",
+          "reference": "[role=dialog] pre, dialog[open] pre"
+        }
+      ],
+      "masks": [
+        "brand"
+      ]
+    },
+    "sidebar-more": {
+      "components": [
+        {
+          "name": "menu",
+          "native": "[role=menu]:visible",
+          "reference": "[role=menu]:visible"
+        }
+      ],
+      "masks": [
+        "brand"
+      ]
+    },
+    "schedule": {
+      "components": [
+        {
+          "name": "search",
+          "native": "input[type=search], input[role=searchbox], input[placeholder*=\"Search tasks\"], input[placeholder*=\"搜索任务\"]",
+          "reference": "input[type=search], input[role=searchbox], input[placeholder*=\"Search tasks\"], input[placeholder*=\"搜索任务\"]"
+        }
+      ],
+      "masks": [
+        "brand"
+      ]
+    },
+    "remote-pairing": {
+      "components": [
+        {
+          "name": "dialog",
+          "native": "[role=dialog]:visible, dialog[open]",
+          "reference": "[role=dialog]:visible, dialog[open]"
+        }
+      ],
+      "masks": [
+        "brand"
+      ],
+      "redact": {
+        "reference": "[role=dialog] code"
+      }
+    },
+    "plugins": {
+      "components": [
+        {
+          "name": "plugins",
+          "native": "[data-plugin-panel]",
+          "reference": "[data-plugin-panel]"
+        }
+      ],
+      "masks": [
+        "brand"
+      ]
+    },
+    "discover": {
+      "components": [
+        {
+          "name": "plugins",
+          "native": "[data-plugin-panel]",
+          "reference": "[data-plugin-panel]"
+        }
+      ],
+      "masks": [
+        "brand"
+      ]
+    },
+    "connectors": {
+      "components": [
+        {
+          "name": "plugins",
+          "native": "[data-plugin-panel]",
+          "reference": "[data-plugin-panel]"
+        }
+      ],
+      "masks": [
+        "brand"
+      ]
+    },
+    "narrow-rail-1024": {
+      "components": [
+        {
+          "name": "editor",
+          "native": ".rsi-composer-input",
+          "reference": "[data-composer-input][contenteditable=true]"
+        },
+        {
+          "name": "workspace",
+          "native": "[data-action=\"select-blank-workspace\"]",
+          "reference": "button[aria-label=\"Choose workspace\"], button[aria-label=\"选择工作区\"]"
+        }
+      ],
+      "masks": [
+        "brand"
+      ]
+    },
+    "conversation": {
+      "components": [
+        {
+          "name": "editor",
+          "native": ".rsi-composer-input",
+          "reference": "[data-composer-input][contenteditable=true]"
+        },
+        {
+          "name": "usage",
+          "native": "[data-composer-stat=\"usage\"]",
+          "reference": "[data-composer-stat=\"usage\"]"
+        }
+      ],
+      "masks": [
+        "brand"
+      ]
+    },
+    "session-panel": {
+      "components": [
+        {
+          "name": "panel",
+          "native": "[data-session-panel]",
+          "reference": "[data-session-panel]"
+        }
+      ],
+      "masks": [
+        "brand"
+      ]
+    },
+    "terminal": {
+      "components": [
+        {
+          "name": "screen",
+          "native": ".rsi-terminal-view",
+          "reference": "[data-sidebar-terminal] .xterm-rows"
+        }
+      ],
+      "masks": [
+        "brand"
+      ]
+    },
+    "file-preview": {
+      "components": [
+        {
+          "name": "file",
+          "native": ".rsi-file-preview",
+          "reference": "[data-sidebar-document-preview], [data-sidebar-doc], [data-code-viewer], [class*=\"codeViewer\"]"
+        }
+      ],
+      "masks": [
+        "brand"
+      ]
+    },
+    "diff-review": {
+      "components": [
+        {
+          "name": "review",
+          "native": "[data-diff-view=\"unified\"]",
+          "reference": "[data-review-view=\"unified\"]"
+        }
+      ],
+      "masks": [
+        "brand"
+      ]
+    },
+    "sidebar-browser": {
+      "components": [
+        {
+          "name": "browser",
+          "native": "iframe.rsi-browser-frame",
+          "reference": "iframe[data-sidebar-browser-frame=\"iframe\"]"
+        }
+      ],
+      "masks": [
+        "brand"
+      ]
+    },
+    "approval-and-questions": {
+      "components": [
+        {
+          "name": "question",
+          "native": "form.rsi-interaction-card[data-question-id]",
+          "reference": "[data-question-key]"
+        }
+      ],
+      "masks": [
+        "brand"
+      ]
+    },
+    "history-search": {
+      "components": [
+        {
+          "name": "search",
+          "native": "search.rsi-history-search input",
+          "reference": "input[placeholder*=\"Search session\"], input[placeholder*=\"搜索会话\"]"
+        },
+        {
+          "name": "result",
+          "native": "search.rsi-history-search button[data-session-id]",
+          "reference": "[role=treeitem]:has-text(\"Storage\"), [role=treeitem][data-row-key^=\"session:\"]"
+        }
+      ],
+      "masks": [
+        "brand"
+      ]
+    },
+    "agent-team": {
+      "components": [
+        {
+          "name": "panel",
+          "native": "[data-session-panel]",
+          "reference": "[data-session-panel]"
+        }
+      ],
+      "masks": [
+        "brand"
+      ]
+    },
+    "deliverables": {
+      "components": [
+        {
+          "name": "file",
+          "native": ".rsi-delivery-card",
+          "reference": "[data-presented-file]"
+        }
+      ],
+      "masks": [
+        "brand"
+      ]
+    },
+    "todo-and-plan": {
+      "components": [
+        {
+          "name": "checklist",
+          "native": ".rsi-todo-dock",
+          "reference": "[data-testid=\"todo-panel\"]"
+        }
+      ],
+      "masks": [
+        "brand"
+      ]
+    },
+    "trajectory": {
+      "components": [
+        {
+          "name": "trajectory",
+          "native": ".rsi-transcript[aria-labelledby=\"rsi-tab-trajectory\"]",
+          "reference": "[data-trajectory-scroll]"
+        }
+      ],
+      "masks": [
+        "brand"
+      ]
+    },
+    "sidebar-guide": {
+      "components": [
+        {
+          "name": "files",
+          "native": "[data-guide=\"files\"]",
+          "reference": "[data-sidebar-right-guide-entry=\"files\"]"
+        },
+        {
+          "name": "terminal",
+          "native": "[data-guide=\"terminal\"]",
+          "reference": "[data-sidebar-right-guide-entry=\"terminal\"]"
+        }
+      ],
+      "masks": [
+        "brand"
+      ]
+    },
+    "subagent-sidechat": {
+      "components": [
+        {
+          "name": "child",
+          "native": ".rsi-child-chat",
+          "reference": "[data-sidebar-chat]"
+        }
+      ],
+      "masks": [
+        "brand"
+      ]
+    },
+    "workspace-view-options": {
+      "components": [
+        {
+          "name": "menu",
+          "native": "[role=menu]:visible",
+          "reference": "[role=menu]:visible"
+        }
+      ],
+      "masks": [
+        "brand"
+      ]
+    },
+    "session-hover-card": {
+      "components": [
+        {
+          "name": "session",
+          "native": "[data-session-id][aria-current=page]",
+          "reference": "[data-row-key^=\"session:\"][aria-selected=true]"
+        }
+      ],
+      "masks": [
+        "brand"
+      ]
+    },
+    "command-execution-block": {
+      "components": [
+        {
+          "name": "output",
+          "native": "[data-terminal], .rsi-job-output pre, .rsi-tool-output",
+          "reference": "[data-terminal]"
+        }
+      ],
+      "masks": [
+        "brand"
+      ]
+    },
+    "background-jobs-live": {
+      "components": [
+        {
+          "name": "panel",
+          "native": "[data-session-panel]",
+          "reference": "[data-session-panel]"
+        },
+        {
+          "name": "output",
+          "native": "[data-terminal], .rsi-job-output pre, .rsi-tool-output",
+          "reference": "[data-terminal]"
+        }
+      ],
+      "masks": [
+        "brand"
+      ]
+    },
+    "subagent-split-tabs": {
+      "components": [
+        {
+          "name": "child",
+          "native": ".rsi-child-chat",
+          "reference": "[data-sidebar-chat]"
+        }
+      ],
+      "masks": [
+        "brand"
+      ]
+    },
+    "settings-agent-loop": {
+      "components": [
+        {
+          "name": "plugins",
+          "native": "[data-plugin-panel]",
+          "reference": "[data-plugin-panel]"
+        },
+        {
+          "name": "setting",
+          "native": "[name=\"max_parallel_tool_calls\"], #plugin-config-agent-loop-parallel",
+          "reference": "#plugin-config-agent-loop-parallel"
+        }
+      ],
+      "masks": [
+        "brand"
+      ]
+    },
+    "settings-subagent": {
+      "components": [
+        {
+          "name": "plugins",
+          "native": "[data-plugin-panel]",
+          "reference": "[data-plugin-panel]"
+        },
+        {
+          "name": "setting",
+          "native": "[name=\"max_depth\"], #plugin-config-subagent-depth",
+          "reference": "#plugin-config-subagent-depth"
+        }
+      ],
+      "masks": [
+        "brand"
+      ]
+    },
+    "settings-shell": {
+      "components": [
+        {
+          "name": "plugins",
+          "native": "[data-plugin-panel]",
+          "reference": "[data-plugin-panel]"
+        },
+        {
+          "name": "setting",
+          "native": "[name=\"timeout_ms\"], #plugin-config-shell-timeout",
+          "reference": "#plugin-config-shell-timeout"
+        }
+      ],
+      "masks": [
+        "brand"
+      ]
+    },
+    "settings-web-search": {
+      "components": [
+        {
+          "name": "plugins",
+          "native": "[data-plugin-panel]",
+          "reference": "[data-plugin-panel]"
+        },
+        {
+          "name": "setting",
+          "native": "[name=\"web_fetch\"], #plugin-config-web-search-provider",
+          "reference": "#plugin-config-web-search-provider"
+        }
+      ],
+      "masks": [
+        "brand"
+      ]
+    }
+  }
+}

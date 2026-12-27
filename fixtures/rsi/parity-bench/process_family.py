@@ -11,14 +11,15 @@ import subprocess
 import sys
 import tempfile
 
-from paired_evidence import blank_adjusted
+from paired_evidence import residuals
+from suite import MEMORY_RATIO, MEMORY_RESIDUAL
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from process_memory import SAMPLES, sample_family
 from product_home import create_product_home, disk_path
 
 
-def family_comparison(runs, *, web=False, desktop=False):
+def family_comparison(runs, *, web=False, desktop=False, active=False):
     products = {}
     for product in ("native", "reference"):
         rows = runs.get(product, {}).get("memory_samples", [])
@@ -35,8 +36,8 @@ def family_comparison(runs, *, web=False, desktop=False):
     native, reference = products["native"], products["reference"]
     avg = reference["mean_bytes"] / native["mean_bytes"]
     peak = reference["sampled_peak_bytes"] / native["sampled_peak_bytes"]
-    passed = min(avg, peak) >= 10
-    report = {"mean_memory_ratio": avg, "peak_memory_ratio": peak, "memory_target": 10, "products": products,
+    passed = min(avg, peak) >= MEMORY_RATIO
+    report = {"mean_memory_ratio": avg, "peak_memory_ratio": peak, "memory_target": MEMORY_RATIO, "products": products,
               "samples_per_product": SAMPLES, "interval_ms": 500, "full_family_passed": passed}
     if web:
         blank = runs.get("blank", {})
@@ -46,38 +47,13 @@ def family_comparison(runs, *, web=False, desktop=False):
                 or any(type(row.get("browser_bytes")) is not int or row["browser_bytes"] <= 0 for row in samples)):
             return {**report, "status": "untested", "memory_passed": False}
         report.update(browser_diagnostics(runs))
-        adjusted = {
-            key: blank_adjusted(native[key], reference[key], floor, report["memory_target"])
-            for key, floor in (("mean_bytes", report["about_blank_mean_bytes"]),
-                               ("sampled_peak_bytes", report["about_blank_range_bytes"][1]))
-        }
-        report["blank_adjusted"] = adjusted
-        passed = all(value["passed"] for value in adjusted.values())
-    elif desktop and ("blank_native" in runs or "blank_reference" in runs):
-        floors = {}
-        for side in ("native", "reference"):
-            blank_rows = runs.get(f"blank_{side}", {}).get("memory_samples", [])
-            if len(blank_rows) != SAMPLES or any(
-                type(row.get("browser_bytes")) is not int or row["browser_bytes"] <= 0
-                for row in blank_rows
-            ):
-                return {**report, "status": "untested", "memory_passed": False}
-            values = [row["browser_bytes"] for row in blank_rows]
-            floors[side] = {"mean_bytes": statistics.mean(values), "sampled_peak_bytes": max(values)}
-        adjusted = {}
-        for key in ("mean_bytes", "sampled_peak_bytes"):
-            n_adj = native[key] - floors["native"][key]
-            r_adj = reference[key] - floors["reference"][key]
-            ratio = r_adj / n_adj if min(n_adj, r_adj) > 0 else None
-            adjusted[key] = {
-                "blank_native": floors["native"][key],
-                "blank_reference": floors["reference"][key],
-                "native": n_adj,
-                "reference": r_adj,
-                "ratio": ratio,
-                "target_ratio": report["memory_target"],
-                "passed": ratio is not None and ratio >= report["memory_target"],
-            }
+    if web or desktop:
+        floors = {side: [row.get("browser_bytes") for row in
+                         runs.get(f"blank_{side}" if desktop else "blank", {}).get("memory_samples", [])]
+                  for side in products}
+        adjusted = {key: residuals({s: row[key] for s, row in products.items()}, floors, SAMPLES, MEMORY_RATIO,
+                                   MEMORY_RESIDUAL["active" if active else "idle"], statistic)
+                    for key, statistic in (("mean_bytes", statistics.mean), ("sampled_peak_bytes", max))}
         report["blank_adjusted"] = adjusted
         passed = all(value["passed"] for value in adjusted.values())
     return {**report, "status": "passed" if passed else "failed", "memory_passed": passed}

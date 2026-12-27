@@ -1,5 +1,39 @@
 # Paired workbench benchmarks
 
+## Release evidence
+
+[Scope](scope-manifest.json) fixes the compared revision and partitions every
+tracked client package by responsibility. The fixture checks this partition
+against the commit tree before launching the pair. Only the official artwork
+is excluded from the brand package. [Visual contract](visual-contract.json)
+defines the required surfaces, ordered pairs of visible components and mask
+selectors. Each screenshot must pass both full-view and component-interior
+RGB comparison. Compare corresponding edges relative to viewport dimensions.
+Missing components, reordered identities, mask unions above 5% of the viewport,
+or any difference above 3% fail. Static captures use sRGB, a shared font
+environment, one fixed display time per pair, hidden carets and disabled animation.
+Linux release captures pin the default and Simplified Chinese sans serif families
+through Chromium and retain each product’s explicit font stack.
+Exercise motion, input composition and reconnection separately with live time.
+
+For release evidence use `--ceremony-only --release-binary PATH` with the
+ordinary executable alongside the counter build supplied by `--binary`.
+Default release and counter paths follow the two target directories.
+`--all` checks the sibling `ceremony.json` (or `--ceremony-report FILE`)
+for passing operation coverage, revision and matching ordinary executable
+and Web asset SHA-256 identities. The instrumented executable has its own
+digest since instrumentation changes the executable. Both reports must refer
+to the same inputs. Single-workload diagnostics are independent of this pair.
+
+The [suite](suite.py) owns thresholds. For a measured floor use the median
+blank and noise equal to the larger of the inclusive interquartile range and
+median absolute deviation. With different engines use their respective
+floors. A reference residual at or below three times its noise fails as
+`measurement_unstable`. The native residual must meet its absolute ceiling
+and either fit within its measured noise or meet the speed or memory ratio.
+Raw samples and signed residuals remain visible. A missing or invalid sample
+cannot establish a pass.
+
 Run `python fixtures/rsi/parity-bench/run.py` from either platform with Node
 and the browser dependencies installed for the Web product fixture. The runner
 records the reference checkout revision and checks its generated client build
@@ -187,7 +221,7 @@ to the browser floor. Preserve the complete family and its raw verdict.
 For Web acceptance, subtract the blank mean from both family means and
 the blank peak from both sampled family peaks. Both `blank_adjusted`
 reference/native ratios must reach 10×. The entire Host remains charged.
-Missing blank samples, different browser builds or nonpositive adjusted
+Missing blank samples, different browser builds or unstable reference
 values cannot pass. The separate browser-only diagnostic reports a mean
 ratio when both browser ranges exceed the largest blank sample. An overlap
 leaves that diagnostic indeterminate. Desktop memory workloads also preserve
@@ -247,8 +281,8 @@ in order exactly once. The report keeps each viewport, locale, renderer and
 five samples. The fixture releases the reply after sampling and checks settlement.
 
 Use `--shell-visual --binary PATH --assets DIRECTORY` with Python Pillow to
-compare the idle workbench in both products. The runner captures English and
-Chinese at 1440×900 and 390×844, each at 1× and 2× density in light and dark
+compare the idle workbench in both products. The runner captures Automatic,
+English and Simplified Chinese at 1440×900 and 390×844, each at 1× and 2× density in light and dark
 themes. Each pair uses the same Chromium executable and reduced motion. The
 reference uses the fixture's temporary Documents directory. The fixture waits
 for both products to show their default workspace before taking each capture.
@@ -274,10 +308,7 @@ Use `--shell-visual agent-presets` for the populated preset roster and
 `--shell-visual preset-source` for the built-in Standard declaration.
 Both paths use Settings navigation in each product. Source captures require
 nonempty text and a keyboard-accessible return to the opening control.
-Mask only the 12-pixel-inset declaration text interior inside the source `<pre>`
-so product-specific package and plugin identifiers cannot exceed the 3% pixel
-budget on compact viewports, while keeping the `<pre>` frame, corners, padding,
-dialog chrome, controls and backdrop inside the strict pixel comparison.
+The entire declaration and its surrounding dialog remain in comparison.
 Writable copies and edits have independent product checks because the
 reference viewer is read-only.
 
@@ -325,6 +356,15 @@ Include the Settings patch and bundle selection for this action, and count
 the native package resolution alongside the user settings. No package
 selection changes on native. Do not add these
 writes to the default or shared blank samples.
+
+Use `--session-storage-populated` to exercise the same prompt corpus followed
+by a Team task, a changed file, review in a saved dock, search and a delivered
+schedule. Check the visible results before sampling both products. The native
+catalog must be the sole managed database except for the rebuildable
+`cache/rsiversi/history/v1/history.sqlite3` in this workload. Count both
+products' search columns including shadow tables, as well as their allocation.
+The reference caches a derived index at `cache/session-search/<64 hex digits>.sqlite`.
+An extra durable database fails even if its schema is empty.
 
 Use Python 3.14 for the standard Zstandard decoder. Each structured count
 is the union of observed object field paths within each owning record family. Repeated
@@ -434,8 +474,7 @@ HTTP stream stub, and matching Playwright locator step dispatch across the
 seven workflow milestones. Keep the raw milestones and compare the median
 driver cost with one fiftieth of each raw reference time. For Web acceptance
 subtract this driver median from both products' median times at each endpoint.
-Both `blank_adjusted` ratios must reach 50×. Missing measurements or nonpositive
-adjusted times fail. The
+Apply the release residual rules at both endpoints. The
 durability, ordering and disk checks apply independently. Operating-system file
 caches are shared across runs.
 

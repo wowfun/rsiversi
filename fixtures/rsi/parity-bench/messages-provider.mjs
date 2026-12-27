@@ -40,8 +40,13 @@ export async function messagesProvider(holdPrompt, scriptedTurn) {
       for await (const chunk of request) chunks.push(chunk);
       const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       const last = body.messages.at(-1);
-      const input = JSON.stringify(last);
       const seed = scriptedTurn?.seed;
+      // The current Step may end with a separate context injection. Never match a seed
+      // quoted by a prior answer, a summary, or a title request without Tools.
+      const current = seed && body.tools?.length
+        ? body.messages.slice(body.messages.findLastIndex(message => message.role === 'assistant') + 1)
+        : [last];
+      const input = JSON.stringify(current);
       const children = scriptedTurn?.children ?? (scriptedTurn?.child ? [scriptedTurn.child] : []);
       const matchedChild = children.find(item => input.includes(item.prompt));
       const prompt = matchedChild ? matchedChild.prompt
@@ -50,8 +55,8 @@ export async function messagesProvider(holdPrompt, scriptedTurn) {
         : input.match(/Storage corpus turn [0-9]+/)?.[0];
       const titleRequest = Array.isArray(last?.content) && last.content.some(
         part => part.type === 'text' && part.text.startsWith('Generate the session title from this JSON array of human messages:'));
-      const completed = scriptedTurn?.tool && Array.isArray(last?.content)
-        && last.content.some(part => part.type === 'tool_result' && String(part.tool_use_id).startsWith('fixture-tool') && !part.is_error);
+      const completed = scriptedTurn?.tool && current.some(message => Array.isArray(message.content)
+        && message.content.some(part => part.type === 'tool_result' && String(part.tool_use_id).startsWith('fixture-tool') && !part.is_error));
       const toolSpec = !titleRequest && !completed && prompt === seed ? scriptedTurn?.tool : null;
       const toolCalls = toolSpec?.calls ?? (toolSpec ? [toolSpec] : []);
       for (const entryTool of toolCalls) assert(body.tools.some(entry => entry.name === entryTool.name));

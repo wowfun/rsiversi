@@ -20,6 +20,9 @@ def complete_case(name, _captures):
             for product, total in (("native", 100), ("reference", 1000))}
         if name in ("shell", "active-web-memory"):
             runs["blank"] = {"browser": "same", "memory_samples": [{"browser_bytes": 50}] * 5}
+        else:
+            for side in ("native", "reference"):
+                runs["blank_" + side] = {"memory_samples": [{"browser_bytes": 50}] * 5}
         return {"passed": True, "runs": runs}
     return {"passed": True}
 
@@ -60,7 +63,8 @@ class SuiteTest(unittest.TestCase):
         report = evaluate_cold(runs)
         self.assertTrue(report["driver_exceeds_target"]["durable"])
         self.assertIsNone(report["blank_adjusted"]["durable"]["ratio"])
-        self.assertFalse(report["passed"])
+        self.assertEqual(report["blank_adjusted"]["durable"]["status"], "below_noise")
+        self.assertTrue(report["passed"])
         for sample in runs["native"]:
             sample["times"]["driver"] = 0.5
         for sample in runs["reference"]:
@@ -236,7 +240,7 @@ class SuiteTest(unittest.TestCase):
     def test_saved_workbench_surfaces_run_independently(self):
         report = run_all(complete_case, Path("captures"))
         self.assertEqual(len(REQUIRED_SURFACES), 36)
-        self.assertEqual(len(WORKLOADS), 20)
+        self.assertEqual(len(WORKLOADS), 21)
         for surface in ("models-settings", "narrow-rail-1024", "diff-review", "sidebar-browser",
                         "approval-and-questions", "history-search",
                         "conversation", "session-panel", "terminal", "file-preview",

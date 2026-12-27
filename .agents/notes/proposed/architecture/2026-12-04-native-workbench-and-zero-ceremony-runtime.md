@@ -39,7 +39,7 @@ excluding black-box non-Node OS tool subprocesses (`git`, `rg`, `sh`) as
 `out_of_scope` while flushing Node worker and child counts before exit.
 
 Follow each interaction from intent through the owning protocol to the state
-visible after a reconnect across all 36 workbench surfaces at `<= 3%` exact RGB
+visible after a reconnect across the [paired surfaces](../../../../fixtures/rsi/parity-bench/README.md#release-evidence) at `<= 3%` exact RGB
 and interaction-detail parity (excluding brand artwork, product name and
 official cloud-account surfaces).
 
@@ -57,7 +57,7 @@ product code.
 
 Compare both release products with the same inputs, device, browser and session
 history across `Automatic`, `en` and `zh-CN` (`<= 3%` pixel and interaction
-difference across all 36 surfaces), per-operation counts (`native <= reference`
+difference on every paired surface), per-operation counts (`native <= reference`
 with zero `unknown` across all 8 categories and 10 lifecycles), engine-adjusted
 latency (`>= 10x` per feature and `>= 50x` end-to-end), process-family memory
 (`>= 10x` mean and peak reduction) and physical storage (`<=` reference fields

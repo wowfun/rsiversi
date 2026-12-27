@@ -6,8 +6,9 @@ import subprocess
 import sys
 
 from process_family import allocation, measured_disks, prepare_home, temporary_home
-from paired_evidence import blank_adjusted, paired_timing, sample_median
-from storage_fields import field_costs, stopped_fields
+from suite import FEATURE_RATIO, RESIDUAL_MS
+from paired_evidence import residuals, paired_timing
+from storage_fields import field_costs, native_schema, stopped_fields
 
 
 def snapshot(product, home, stopped, reference_market=None):
@@ -29,7 +30,7 @@ def snapshot(product, home, stopped, reference_market=None):
 
 
 def column_count(stopped):
-    return sum(sum(db["tables"].values()) for db in stopped["schema"].values())
+    return sum(sum(db["tables"].values()) + db.get("search_shadow_columns", 0) for db in stopped["schema"].values())
 
 
 def run_pair(directory, reference, binary, assets, screenshots, mode):
@@ -62,52 +63,33 @@ def shared_blank_delta(run, product):
     return blank["home"]["allocated"] - prepared["home"]["allocated"]
 
 
-def benchmark(directory, reference, binary, assets, screenshots, *, timing=None, extended=False):
-    mode = "extended" if extended else timing
+def benchmark(directory, reference, binary, assets, screenshots, *, timing=None, extended=False, populated=False):
+    mode = "populated" if populated else "extended" if extended else timing
     runs = run_pair(directory, reference, binary, assets, screenshots, mode)
 
     if timing:
         metric = "switch_ms" if timing == "trajectory_switch" else "open_ms"
-        measurement = paired_timing({name: run.get(metric) for name, run in runs.items()}, 7, 10)
+        measurement = paired_timing({name: run.get(metric) for name, run in runs.items()}, 7, FEATURE_RATIO)
         equivalent = all(run.get("verified_turns") == run.get("turns") == 240 for run in runs.values())
         report = {"workload": timing, "turns": runs["native"].get("turns"),
                   "platform": sys.platform, "runs": runs, **measurement, "work_equivalent": equivalent,
                   "passed": equivalent and measurement["passed"]}
-        if all("floor_samples_ms" in runs[product] for product in ("native", "reference")):
-            floor_native = sample_median(runs["native"].get("floor_samples_ms"), 7)
-            floor_reference = sample_median(runs["reference"].get("floor_samples_ms"), 7)
-            n_raw = measurement["median_ms"]["native"]
-            r_raw = measurement["median_ms"]["reference"]
-            if None not in (floor_native, floor_reference, n_raw, r_raw):
-                n_adj = n_raw - floor_native
-                r_adj = r_raw - floor_reference
-                ratio = r_adj / n_adj if min(n_adj, r_adj) > 0 else None
-                adjusted = {
-                    "blank": min(floor_native, floor_reference),
-                    "blank_native": floor_native,
-                    "blank_reference": floor_reference,
-                    "native": n_adj,
-                    "reference": r_adj,
-                    "ratio": ratio,
-                    "target_ratio": 10,
-                    "passed": ratio is not None and ratio >= 10,
-                }
-            else:
-                adjusted = blank_adjusted(n_raw, r_raw, None, 10)
-            report["blank_adjusted"] = adjusted
-            report["passed"] = equivalent and adjusted["passed"]
+        adjusted = residuals(measurement["median_ms"], {s: r.get("floor_samples_ms") for s, r in runs.items()},
+                             7, FEATURE_RATIO, RESIDUAL_MS[timing.replace("_", "-")])
+        report["blank_adjusted"] = adjusted
+        report["passed"] = equivalent and adjusted["passed"]
         return report
 
     blanks = run_pair(directory, reference, binary, assets, screenshots / "shared-blank" if screenshots else None,
                      "shared_blank")
-    return storage_report(runs, blanks, measured_disks(reference, binary, assets), extended=extended)
+    return storage_report(runs, blanks, measured_disks(reference, binary, assets), extended=extended, populated=populated)
 
 
 RECOVERY_PHASES = ("inputs", "ready", "removed", "after_removal_kill", "empty_restart", "prepared", "blank_1",
                    "blank_2", "after_blanks_kill", "selected", "stopped")
 
 
-def storage_report(runs, blanks, disks, *, extended=False):
+def storage_report(runs, blanks, disks, *, extended=False, populated=False):
     native = runs["native"]["snapshots"]
     baseline = runs["reference"]["snapshots"]
     columns = column_count(native["stopped"])
@@ -119,7 +101,6 @@ def storage_report(runs, blanks, disks, *, extended=False):
     stopped = native["stopped"]["managed_allocated"]
     blank = blanks["native"]
     fields, costs = field_costs(runs, {"native": columns, "reference": reference_columns})
-    tables = sum(len(db["tables"]) for db in native["stopped"]["schema"].values())
     recovery = blank.get("recovery", {})
     ids = recovery.get("created", [])
     files = recovery.get("files", {})
@@ -132,17 +113,24 @@ def storage_report(runs, blanks, disks, *, extended=False):
               "revoked_device": recovery.get("login") == [200, 401, 401],
               "recovery_files": all(files.get(phase, {}).get("entries") for phase in RECOVERY_PHASES),
               "shared_blank": blank_delta <= min(110, reference_blank_delta),
-              "native_schema": 0 < tables <= 5 and 0 < columns <= 18,
+              "native_schema": native_schema(native["stopped"]["schema"], populated),
               "total_fields": costs["total"]["within_reference"],
               "stopped_storage": stopped <= baseline["stopped"]["home"]["allocated"]}
-    if extended:
-        checks["sidebar_reopened"] = all(run.get("extensions", {}).get("sidebar_delta") == 48 for run in runs.values())
-        checks["remembered_denial"] = runs["native"].get("extensions", {}).get("remembered_denial") is True
+    if extended or populated:
         checks["scheduled_delivery"] = all(
             bool(task.get("target") and task.get("message")) and task.get("deliveries") == 1
             and task.get("history_reopened") is True and task.get("provider_requests", 0) > 0
             for task in (run.get("extensions", {}).get("schedule", {}) for run in runs.values())
         )
+    if populated:
+        for feature in ("team", "diff", "dock", "search"):
+            checks[feature] = all(run.get("extensions", {}).get(feature) is True for run in runs.values())
+        checks["derived_indexes"] = all(
+            any(db.get("search_shadow_columns", 0) for db in run["snapshots"]["stopped"]["schema"].values())
+            for run in runs.values())
+    elif extended:
+        checks["sidebar_reopened"] = all(run.get("extensions", {}).get("sidebar_delta") == 48 for run in runs.values())
+        checks["remembered_denial"] = runs["native"].get("extensions", {}).get("remembered_denial") is True
         checks["market_sources"] = all(
             market.get("sources") == market.get("listings") == 2 and market.get("reopened") is True
             and market.get("signed") is (product == "native")
@@ -150,7 +138,7 @@ def storage_report(runs, blanks, disks, *, extended=False):
         )
     else:
         checks["default_storage_target"] = stopped <= 60_000
-    return {"workload": "session_storage_extended" if extended else "session_storage",
+    return {"workload": "session_storage_populated" if populated else "session_storage_extended" if extended else "session_storage",
             "platform": sys.platform, **disks, "observed_fields": fields, "field_costs": costs,
             "design_budget": {"columns": 41, "within_columns": columns <= 41},
             "runs": runs, "private_draft_delta": draft_delta, "reference_private_draft_delta": reference_draft_delta,

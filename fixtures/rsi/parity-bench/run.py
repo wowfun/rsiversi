@@ -10,9 +10,10 @@ import sys
 
 from paired_evidence import paired_timing
 from process_family import measure_pair
-from suite import PROBE_WORKLOADS, REQUIRED_SURFACES, WORKLOADS, run_all, run_ceremony
+from suite import FEATURE_RATIO, PROBE_WORKLOADS, REQUIRED_SURFACES, WORKLOADS, run_all, run_ceremony
 
 
+SCOPE = json.loads(Path(__file__).with_name("scope-manifest.json").read_text(encoding="utf-8"))
 CLIENT_BUILD_RECORD = Path(".dsh-build/client-build-environment.json")
 BUILD_COMMIT_KEY = "DSH_CLIENT_COMMIT_HASH"
 
@@ -37,6 +38,43 @@ def reference_revision(reference, source):
     return revision
 
 
+def verify_scope(paths):
+    actual = {parts[2] for path in paths if len(parts := path.split("/")) == 4
+              and parts[:2] == ["packages", "client"] and parts[3] == "package.json"}
+    expected = [*SCOPE["foundation"], *SCOPE["ui"], *SCOPE["excluded"]]
+    if len(expected) != len(actual) or set(expected) != actual:
+        raise ValueError(f"client package scope mismatch: {sorted(actual.symmetric_difference(expected))}")
+
+
+def file_digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").digest()
+
+
+def assets_digest(directory):
+    digest = hashlib.sha256()
+    files = sorted(p for p in directory.rglob("*") if p.is_file())
+    if not files:
+        raise ValueError("missing Web assets")
+    for path in files:
+        digest.update(path.relative_to(directory).as_posix().encode("utf-8") + b"\0")
+        digest.update(file_digest(path))
+    return digest.hexdigest()
+
+
+def check_ceremony(path, identity):
+    report = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(report, dict):
+        raise ValueError("invalid ceremony report")
+    for key, required in identity.items():
+        if report.get(key) != required:
+            raise ValueError(f"ceremony report mismatched {key}")
+    if (report.get("mode") != "ceremony_only" or report.get("passed") is not True
+            or not report.get("instrumented_binary_sha256")
+            or not run_ceremony(lambda name, _: report["results"][name]["report"])["passed"]):
+        raise ValueError("ceremony report missing passing coverage")
+
+
 def check_binary(version, ceremony):
     if version.strip().endswith("+parity-counters") != ceremony:
         raise ValueError("only --ceremony-only requires and accepts the parity-counters build")
@@ -47,15 +85,15 @@ def measure(name, directory, reference, binary, assets, captures, *, ceremony=Fa
         raw = subprocess.check_output(["node", str(directory / "credential-matching.mjs"), str(reference)],
                                       cwd=directory.parents[2], text=True)
         result = json.loads(raw)
-        timing = paired_timing(result["samples_ms"], 9, 10)
+        timing = paired_timing(result["samples_ms"], 9, FEATURE_RATIO)
         result.update(timing, native_median_ms=timing["median_ms"]["native"],
                       reference_median_ms=timing["median_ms"]["reference"])
         return result
     options = {}
     if name.startswith("visual-"):
         module, options["surface"] = "shell_visual", name.removeprefix("visual-")
-    elif name == "session-storage-extended":
-        module, options["extended"] = "session_storage", True
+    elif name in ("session-storage-extended", "session-storage-populated"):
+        module, options[name.removeprefix("session-storage-")] = "session_storage", True
     elif name in ("conversation-open", "trajectory-switch"):
         module, options["timing"] = "session_storage", name.replace("-", "_")
     elif name == "browser-operations":
@@ -93,6 +131,8 @@ def main():
     workloads.add_argument("--shell-visual", nargs="?", const="blank", choices=REQUIRED_SURFACES,
                            help="compare a workbench surface across locales, sizes, densities and themes")
     parser.add_argument("--binary", type=Path)
+    parser.add_argument("--release-binary", type=Path, help="ordinary companion of the counter build")
+    parser.add_argument("--ceremony-report", type=Path, help="matching operation evidence for --all")
     parser.add_argument("--assets", type=Path)
     parser.add_argument("--screenshots", type=Path, help="retain browser captures for the selected workload")
     args = parser.parse_args()
@@ -113,11 +153,22 @@ def main():
 
     try:
         revision = reference_revision(reference, source)
-        digest = None
+        if revision != SCOPE["revision"]:
+            raise ValueError(f"expected reference {SCOPE['revision']}, got {revision}")
+        verify_scope(subprocess.check_output(["git", "-C", str(reference), "ls-tree", "-r", "--name-only",
+                                               revision, "--", "packages/client"], text=True).splitlines())
+        identity = {"reference_revision": revision}
         if binary:
             check_binary(subprocess.check_output([binary, "--version"], text=True), ceremony)
-            with binary.open("rb") as executable:
-                digest = hashlib.file_digest(executable, "sha256").hexdigest()
+            ordinary = binary
+            if ceremony:
+                ordinary = (args.release_binary or root / "target/release" / binary.name).resolve()
+                check_binary(subprocess.check_output([ordinary, "--version"], text=True), False)
+                identity["instrumented_binary_sha256"] = file_digest(binary).hex()
+            identity.update(native_binary_sha256=file_digest(ordinary).hex(), web_assets_sha256=assets_digest(assets))
+            if name == "all":
+                check_ceremony(args.ceremony_report or (args.output or Path("all.json")).with_name("ceremony.json"),
+                               identity)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         if name != "all" and not ceremony:
             parser.error(str(error))
@@ -130,9 +181,7 @@ def main():
             result = run_ceremony(run_case)
         else:
             result = run_all(run_case, args.screenshots) if name == "all" else run_case(name, args.screenshots)
-        result["reference_revision"] = revision
-        if digest:
-            result["native_binary_sha256"] = digest
+        result.update(identity)
     result["native_checkout_revision"] = checkout_revision(root)
     report = json.dumps(result, indent=2) + "\n"
     if args.output:
