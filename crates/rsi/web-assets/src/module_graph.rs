@@ -491,12 +491,12 @@ fn collect_directory_assets(
         &mut entries,
     )?;
     let mut out = BTreeMap::new();
+    let mut reader = shared_pool.reader();
     for item in entries {
-        let file = super::AssetFile::open(
+        let file = reader.open(
             &item.dir_handle,
             item.rel.rsplit('/').next().expect("file name"),
             workbench_inline_styles.is_some() && super::deferred::cold(&item.rel),
-            shared_pool,
             None,
         )?;
         let policy = workbench_inline_styles

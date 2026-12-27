@@ -84,7 +84,8 @@ math and optional import scripts defer byte retention until first use.
 Directory admission checks the file type and size of each entry. For a
 [content-addressed source map](../../../apps/web/docs/runtime.md) the basename
 supplies the expected digest. That claim cannot enter the shared file-stamp
-cache. A mismatched map fails on first request without exposing its bytes.
+cache. Only admission that can reuse verified contents constructs a file
+stamp. A mismatched map fails on first request without exposing its bytes.
 All other directory assets, including maps without a complete digest in the
 name, are hashed at admission. Archives validate every entry against the header.
 Leased `web_assets` workbenches use the package's declared paths, lengths and
@@ -152,6 +153,9 @@ across `WebAssetControl` (`/assets/...`) and `WebModuleGraph`
 grouped by length. Live files sharing one pool and matching the opened regular
 file's exact OS identity, byte length, mtime and ctime also reuse the admitted
 resident buffer or deferred SHA-256 digest without rereading unchanged bytes.
+A directory reader takes the weak file index once and returns it on completion
+or failure. Concurrent staging proceeds independently, sharing the byte pool
+even when another reader is using the index. No pool lock spans a file read.
 Compare the exact bytes against all live candidates of
 that length before charging for new content. A matching file still fits
 when there is no room for another copy, regardless of how many files have

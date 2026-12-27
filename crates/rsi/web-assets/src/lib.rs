@@ -173,64 +173,44 @@ impl SharedAssetPool {
         shared
     }
 
-    fn lookup_resident_stamp(&self, stamp: FileStamp) -> Option<Arc<AdmittedFile>> {
-        let mut table = self
-            .by_stamp
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match table.get(&stamp) {
-            Some(StampedFile::Resident(weak)) => {
-                if let Some(file) = weak.upgrade() {
-                    Some(file)
-                } else {
-                    table.remove(&stamp);
-                    None
-                }
-            }
-            _ => None,
-        }
-    }
-
-    fn lookup_digest_stamp(&self, stamp: FileStamp) -> Option<[u8; 32]> {
-        let mut table = self
-            .by_stamp
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let outcome = match table.get(&stamp) {
-            Some(StampedFile::Resident(weak)) => weak.upgrade().map(|file| file.digest),
-            Some(StampedFile::Deferred(weak)) => weak.upgrade().map(|file| file.digest()),
-            None => return None,
+    fn reader(&self) -> DirectoryReader<'_> {
+        let stamps = if cfg!(unix) {
+            std::mem::take(
+                &mut *self
+                    .by_stamp
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            )
+        } else {
+            BTreeMap::new()
         };
-        if outcome.is_none() {
-            table.remove(&stamp);
-        }
-        outcome
+        DirectoryReader { pool: self, stamps }
     }
+}
 
-    fn record_stamp(&self, stamp: FileStamp, asset: &AssetFile) {
-        let mut table = self
-            .by_stamp
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if table.len() > 4096 {
-            table.retain(|_, entry| match entry {
-                StampedFile::Resident(weak) => weak.strong_count() != 0,
-                StampedFile::Deferred(weak) => weak.strong_count() != 0,
+struct DirectoryReader<'a> {
+    pool: &'a SharedAssetPool,
+    stamps: BTreeMap<FileStamp, StampedFile>,
+}
+
+impl Drop for DirectoryReader<'_> {
+    fn drop(&mut self) {
+        if self.stamps.is_empty() {
+            return;
+        }
+        if self.stamps.len() > 4096 {
+            self.stamps.retain(|_, file| match file {
+                StampedFile::Resident(file) => file.strong_count() != 0,
+                StampedFile::Deferred(file) => file.strong_count() != 0,
             });
         }
-        match asset {
-            AssetFile::Resident(file) => {
-                table.insert(stamp, StampedFile::Resident(Arc::downgrade(file)));
-            }
-            AssetFile::Deferred(file) => {
-                if !matches!(
-                    table.get(&stamp),
-                    Some(StampedFile::Resident(existing)) if existing.strong_count() != 0
-                ) {
-                    table.insert(stamp, StampedFile::Deferred(Arc::downgrade(file)));
-                }
-            }
-        }
+        let mut index = self
+            .pool
+            .by_stamp
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // An overlapping directory read can return its own entries first.
+        index.append(&mut self.stamps);
     }
 }
 
@@ -429,6 +409,7 @@ fn load(
         }
     }
     let mut files = BTreeMap::new();
+    let mut reader = shared_pool.reader();
     let mut next = 0;
     while let Some(name) = config.files.get(next) {
         if stop.is_some_and(CancellationToken::is_cancelled) {
@@ -436,7 +417,7 @@ fn load(
         }
         next += 1;
         let path = format!("/{name}");
-        let file = AssetFile::open(&directory, name, deferred::cold(name), shared_pool, stop)?;
+        let file = reader.open(&directory, name, deferred::cold(name), stop)?;
         let asset = StoredAsset {
             policy: workbench_policy(name, config.trusted_inline_styles),
             kind: kind(name).expect("validated extension"),
@@ -555,34 +536,34 @@ fn discover_renderer_files(config: &mut Config, asset: &StoredAsset) -> AssetRes
         .validate()
         .map_err(|error| AssetError::Invalid(error.to_string()))
 }
-fn asset_metadata(file: &File) -> AssetResult<(usize, Option<FileStamp>)> {
+fn asset_metadata(file: &File) -> AssetResult<(usize, std::fs::Metadata)> {
     let metadata = file.metadata().map_err(io_error)?;
-    if !metadata.is_file() || metadata.len() > MAXIMUM_API_BYTES as u64 {
+    if !metadata.is_file()
+        || rsi_counters::observe!(Budgets, metadata.len() > MAXIMUM_API_BYTES as u64)
+    {
         return Err(AssetError::Invalid(
             "Web asset must be a regular file within 64 MiB".into(),
         ));
     }
-    let size = usize::try_from(metadata.len()).expect("bounded asset length");
-    #[cfg(unix)]
-    let stamp = {
-        use std::os::unix::fs::MetadataExt as _;
-        Some(FileStamp {
-            dev: metadata.dev(),
-            ino: metadata.ino(),
-            size: metadata.len(),
-            mtime: metadata.mtime(),
-            mtime_nsec: metadata.mtime_nsec(),
-            ctime: metadata.ctime(),
-            ctime_nsec: metadata.ctime_nsec(),
-        })
-    };
-    #[cfg(not(unix))]
-    let stamp = None;
-    Ok((size, stamp))
+    Ok((
+        usize::try_from(metadata.len()).expect("bounded asset length"),
+        metadata,
+    ))
 }
 
-fn asset_size(file: &File) -> AssetResult<usize> {
-    asset_metadata(file).map(|(size, _)| size)
+#[cfg(unix)]
+fn file_stamp(metadata: &std::fs::Metadata) -> FileStamp {
+    use std::os::unix::fs::MetadataExt as _;
+    rsi_counters::observe!(Fingerprinting);
+    FileStamp {
+        dev: metadata.dev(),
+        ino: metadata.ino(),
+        size: metadata.len(),
+        mtime: metadata.mtime(),
+        mtime_nsec: metadata.mtime_nsec(),
+        ctime: metadata.ctime(),
+        ctime_nsec: metadata.ctime_nsec(),
+    }
 }
 
 fn read_asset_bytes(

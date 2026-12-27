@@ -2,7 +2,7 @@
 
 use super::{
     AdmittedFile, AssetDirectory, AssetError, AssetResult, SharedAssetPool, asset_metadata,
-    asset_size, check_eof, io_error, open_file, read_asset_bytes,
+    check_eof, io_error, open_file, read_asset_bytes,
 };
 use rsi_api_protocol::{ApiError, RetainedBytes};
 use sha2::{Digest as _, Sha256};
@@ -65,42 +65,71 @@ fn named_map_digest(name: &str) -> Option<[u8; 32]> {
     hex::FromHex::from_hex(stem.strip_prefix("sha256-")?).ok()
 }
 
-impl AssetFile {
+impl super::DirectoryReader<'_> {
     pub(super) fn open(
+        &mut self,
         directory: &Arc<AssetDirectory>,
         name: &str,
         defer: bool,
-        pool: &SharedAssetPool,
         stop: Option<&CancellationToken>,
-    ) -> AssetResult<Self> {
+    ) -> AssetResult<AssetFile> {
+        use super::StampedFile;
+
         let file = open_file(directory, name).map_err(io_error)?;
-        let (size, stamp) = asset_metadata(&file)?;
+        let (size, metadata) = asset_metadata(&file)?;
         let source = || Source::Directory {
             directory: Arc::clone(directory),
             name: name.to_owned(),
         };
         // A filename supplies an expectation, never a verified stamp for a hard link.
         if defer && let Some(digest) = named_map_digest(name) {
-            return Ok(Self::deferred(source(), size, digest, pool));
+            return Ok(AssetFile::deferred(source(), size, digest, self.pool));
         }
-        if let Some(stamp) = stamp {
-            if !defer {
-                if let Some(admitted) = pool.lookup_resident_stamp(stamp) {
-                    return Ok(Self::Resident(admitted));
+        #[cfg(unix)]
+        let stamp = Some(super::file_stamp(&metadata));
+        #[cfg(not(unix))]
+        let stamp = {
+            let _ = metadata;
+            None
+        };
+        if let Some(stamp) = stamp
+            && let Some(entry) = self.stamps.get_mut(&stamp)
+        {
+            match entry {
+                StampedFile::Resident(weak) => {
+                    if let Some(resident) = weak.upgrade() {
+                        return Ok(if defer {
+                            AssetFile::deferred(source(), size, resident.digest, self.pool)
+                        } else {
+                            AssetFile::Resident(resident)
+                        });
+                    }
                 }
-            } else if let Some(digest) = pool.lookup_digest_stamp(stamp) {
-                let asset = Self::deferred(source(), size, digest, pool);
-                pool.record_stamp(stamp, &asset);
-                return Ok(asset);
+                StampedFile::Deferred(weak) if defer => {
+                    if let Some(previous) = weak.upgrade() {
+                        let asset = DeferredAsset::new(source(), size, previous.digest, self.pool);
+                        *weak = Arc::downgrade(&asset);
+                        return Ok(AssetFile::Deferred(asset));
+                    }
+                }
+                StampedFile::Deferred(_) => {}
             }
         }
-        let admitted = Self::admit(file, size, defer.then(source), pool, stop)?;
+        let admitted = AssetFile::admit(file, size, defer.then(source), self.pool, stop)?;
         if let Some(stamp) = stamp {
-            pool.record_stamp(stamp, &admitted);
+            self.stamps.insert(
+                stamp,
+                match &admitted {
+                    AssetFile::Resident(file) => StampedFile::Resident(Arc::downgrade(file)),
+                    AssetFile::Deferred(file) => StampedFile::Deferred(Arc::downgrade(file)),
+                },
+            );
         }
         Ok(admitted)
     }
+}
 
+impl AssetFile {
     pub(super) fn admit(
         mut file: impl Read,
         size: usize,
@@ -134,13 +163,7 @@ impl AssetFile {
         digest: [u8; 32],
         pool: &SharedAssetPool,
     ) -> Self {
-        Self::Deferred(Arc::new(DeferredAsset {
-            source,
-            size,
-            digest,
-            pool: pool.clone(),
-            loaded: OnceCell::new(),
-        }))
+        Self::Deferred(DeferredAsset::new(source, size, digest, pool))
     }
 
     pub(super) fn digest(&self) -> [u8; 32] {
@@ -191,15 +214,21 @@ impl AssetFile {
 }
 
 impl DeferredAsset {
-    pub(super) fn digest(&self) -> [u8; 32] {
-        self.digest
+    fn new(source: Source, size: usize, digest: [u8; 32], pool: &SharedAssetPool) -> Arc<Self> {
+        Arc::new(Self {
+            source,
+            size,
+            digest,
+            pool: pool.clone(),
+            loaded: OnceCell::new(),
+        })
     }
 
     fn load(&self) -> AssetResult<Arc<AdmittedFile>> {
         let loaded = match &self.source {
             Source::Directory { directory, name } => {
                 let file = open_file(directory, name).map_err(io_error)?;
-                if asset_size(&file)? != self.size {
+                if asset_metadata(&file)?.0 != self.size {
                     return Err(AssetError::Invalid("changed Web asset length".into()));
                 }
                 read_asset_bytes(file, self.size, &self.pool, None)?
@@ -234,4 +263,30 @@ impl Read for TreeReader<'_> {
         self.offset += read as u64;
         Ok(read)
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn overlapping_readers_share_live_bytes_and_return_both_indexes_on_failure() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("first.js"), b"one").unwrap();
+    std::fs::write(root.path().join("other.js"), b"two").unwrap();
+    let directory = Arc::new(super::open_directory(root.path()).unwrap());
+    let pool = SharedAssetPool::with_budget(rsi_api_protocol::ByteBudget::new(6).unwrap());
+    let mut first = pool.reader();
+    let file = first.open(&directory, "first.js", false, None).unwrap();
+    let mut other = pool.reader();
+    let same = other.open(&directory, "first.js", false, None).unwrap();
+    let second = other.open(&directory, "other.js", false, None).unwrap();
+    assert!(std::ptr::eq(
+        file.resident().as_bytes(),
+        same.resident().as_bytes()
+    ));
+    assert_eq!(pool.used(), 6);
+    drop(other);
+    assert!(first.open(&directory, "missing.js", false, None).is_err());
+    drop(first);
+    assert_eq!(pool.reader().stamps.len(), 2);
+    drop((file, same, second));
+    assert_eq!(pool.used(), 0);
 }
