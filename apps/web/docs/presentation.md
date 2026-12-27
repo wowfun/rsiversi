@@ -1854,9 +1854,9 @@ inside the workspace directory dialog. The file toolbar and presented files use
 a compact icon launcher. Only multiple available applications add a separate
 chooser. Presented files keep a single-line name and description, with the
 complete path in the preview action tooltip and the complete name and
-description in its accessible label. The launcher and chooser retain 44px
-touch targets on small or coarse
-pointer screens. If a file cannot be previewed, a larger button
+description in its accessible label. On small screens and coarse pointers, all file toolbar controls have
+44px touch targets. The header grows with its controls, including when
+the filename wraps above the actions. If a file cannot be previewed, a larger button
 shows the selected launcher beside Retry. The accessible label and tooltip
 identify the target and launcher.
 The controls share one catalog, application menu and pending launch.

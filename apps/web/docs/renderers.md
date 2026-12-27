@@ -889,6 +889,8 @@ and enforce the complete client composition contract:
     within the retention limit remains usable for that retry. An
     invalidation still forces a new read. Showing an already loaded,
     watched tab needs no deadline. Loading feedback is deferred by 80 ms.
+    A newly presented file focuses its navigator toggle after the document
+    or opening status appears, unless the user has moved focus elsewhere.
     A closed pane returns focus to the chosen file. Closing or evicting a
     tab releases its frame, listeners, observers, workers, highlights and
     Blob URLs.
@@ -956,7 +958,9 @@ and enforce the complete client composition contract:
     Image zoom uses intrinsic width and a scrollable, non-shrinking surface.
     A fixed-width percentage keeps the zoom buttons in place across steps.
     The stage captures a single drag pointer until release or cancellation.
-    Reset retires the image and its resize observer. Touch uses native scrolling.
+    Observe image fit after load so the first layout and subsequent resizes
+    use the same sizing path. Reset retires the image and its resize observer.
+    Touch uses native scrolling.
   - Child frames have no native bridge authority. The parent verifies
     the source window and allows only UI navigation chords.
     HTML opens in Static Safe mode. Inside the opaque preview frame a fresh

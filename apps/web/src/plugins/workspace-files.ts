@@ -496,11 +496,11 @@ export function mountWorkspaceFiles(
     reader = active;
     const current = () => reader === active && !lifetime.signal.aborted;
     const showStatus = (text: string) => {
-      revealLayout();
       resetActivePreview();
       viewer.hidden = false;
       previewStatus.textContent = text;
       previewStatus.hidden = false;
+      revealLayout();
     };
     const loading = setTimeout(() => {
       if (current()) showStatus(t("files.loading"));
@@ -508,10 +508,10 @@ export function mountWorkspaceFiles(
     try {
       const entry = await task.promise;
       if (!current()) return;
-      revealLayout();
       display(entry, selected, view?.frame);
       active.displayed = true;
       controls.ready();
+      revealLayout();
     } catch (error) {
       if (current()) {
         active.abort();

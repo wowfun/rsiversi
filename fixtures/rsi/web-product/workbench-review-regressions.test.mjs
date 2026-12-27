@@ -656,8 +656,12 @@ async function checkImageViewer(context, origin, locale) {
     const firstImage = await image.getAttribute("src");
     const size = () => image.evaluate(el => Math.round(el.getBoundingClientRect().width));
     const buttons = viewer.locator(".preview-bar button");
+    const percentage = viewer.locator(".meta-pill");
+    await percentage.filter({hasText:"%"}).waitFor();
     const fit = await size();
     assert.ok(fit > 300 && fit < 390);
+    assert.equal(await percentage.textContent(), Math.round(fit / 8) + "%");
+    assert.equal(await stage.evaluate(el => el.tabIndex), -1);
     const plus = viewer.getByRole("button", {name: locale === "en" ? "Zoom in" : "放大"});
     const initialX = (await plus.boundingBox()).x;
     await plus.click();
@@ -666,7 +670,8 @@ async function checkImageViewer(context, origin, locale) {
     await plus.click();
     assert.equal((await plus.boundingBox()).x, initialX);
     assert.equal(await size(), 1000);
-    assert.equal(await viewer.locator(".meta-pill").textContent(), "125%");
+    assert.equal(await percentage.textContent(), "125%");
+    assert.equal(await stage.evaluate(el => el.tabIndex), 0);
     const edges = await stage.evaluate(el => {
       const image = el.querySelector("img");
       el.scrollLeft = el.scrollWidth;
@@ -755,15 +760,27 @@ async function checkPreviewRace(browser, origin, locale) {
     const status = preview.getByRole("status");
     const frame = preview.locator(".rsi-inline-preview");
     await frame.getByText("Draft 3").waitFor();
+    const toggle = page.locator('.rsi-file-preview > header [aria-controls^="rsi-file-navigator-"]');
+    const focused = el => document.activeElement === el;
+    assert(await toggle.evaluate(focused), "the opened file focuses its navigator toggle");
+    const controls = page.locator('.rsi-file-preview > header:visible button:visible');
+    for (const width of [390,320,252]) {
+      await page.setViewportSize({width,height:844});
+      await touchTargets(controls,5);
+    }
+    await page.setViewportSize({width:390,height:844});
     assert.match(await status.innerText(),locale==="en" ? /keeps changing/ : /持续变更/);
     assert.equal(await page.evaluate(()=>window.__E2E__.reads),3);
     assert(await preview.evaluate(el=>el.scrollHeight<=el.clientHeight+1));
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"changing-"+locale+".png")});
+    const close = page.locator('#rsi-inspector [data-action="close-inspector"]');
+    await close.focus();
     await page.evaluate(()=>{
       const env=window.__E2E__;
       [...env.fileWatches].find(w=>w.input.path==="docs/notes.txt").invalidate();
     });
     await frame.getByText("Draft 4").waitFor();
+    assert(await close.evaluate(focused), "a watched refresh preserves focus");
     assert(await status.isHidden());
     assert.equal(await page.evaluate(()=>window.__E2E__.reads),4);
     const fileTab = page.locator('[data-dock-strip-tab^="document:file-"]');

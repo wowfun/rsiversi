@@ -456,8 +456,7 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
       stage.addEventListener("lostpointercapture",endPan);
       stage.addEventListener("pointercancel",endPan);
       const observer = new ResizeObserver(refresh);
-      observer.observe(stage);
-      img.onload = refresh;
+      img.onload = () => observer.observe(stage);
       img.onerror = () => { resetPreviewState(); mountErrorNotice(null,strings); };
       activeCleanups.push(() => {
         observer.disconnect();

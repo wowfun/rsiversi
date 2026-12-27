@@ -1861,11 +1861,11 @@ html[data-input-modality="keyboard"] .rsi-file-nav-header input[type="search"]:f
 .rsi-file-row-menu:hover, .rsi-file-row-menu:focus-visible { opacity: 1; }
 @media (pointer: coarse) {
   .rsi-file-navigator :is(button, input),
-  .rsi-file-preview > header > button:not([hidden]),
-  .rsi-file-preview .rsi-open-in-split > button,
   .rsi-file-viewer .rsi-btn { min-width: 44px; min-height: 44px; }
+}
+@media (pointer: coarse), (max-width: 768px) {
   .rsi-file-preview > header > button:not([hidden]),
-  .rsi-file-preview .rsi-open-in-split > button { margin-block: -3px; }
+  .rsi-file-preview .rsi-open-in-split > button { min-width: 44px; min-height: 44px; }
 }
 .rsi-context-menu:popover-open,
 .rsi-search-settings:popover-open {
@@ -2141,9 +2141,9 @@ html[data-input-modality="keyboard"] .rsi-file-nav-header input[type="search"]:f
 .rsi-file-preview { display: flex; flex-direction: column; height: 100%; container-type: inline-size; contain: layout style; }
 .rsi-file-preview > header {
   display: flex;
+  flex: none;
   align-items: center;
   box-sizing: border-box;
-  height: 38px;
   min-height: 38px;
   gap: 2px;
   padding: 0 6px 0 16px;
@@ -2266,7 +2266,6 @@ html[data-input-modality="keyboard"] .rsi-file-nav-header input[type="search"]:f
 .rsi-inline-preview .md-body h1, .rsi-inline-preview .md-body h2, .rsi-inline-preview .md-body h3 { margin: 1.1em 0 0.45em; line-height: 1.3; }
 .rsi-inline-preview .md-body table { border-collapse: collapse; margin: 12px 0; width: 100%; }
 .rsi-inline-preview .md-chunk { content-visibility: auto; contain-intrinsic-size: auto 640px; }
-.rsi-inline-preview .md-body > pre, .rsi-inline-preview .md-body > table { content-visibility: auto; contain-intrinsic-size: auto 220px; }
 .rsi-inline-preview .md-body th, .rsi-inline-preview .md-body td { border: 1px solid var(--line); padding: 6px 10px; text-align: left; }
 .rsi-inline-preview .md-body th { background: var(--bar); }
 .rsi-inline-preview .md-body pre { background: var(--bar); padding: 10px 12px; border-radius: 6px; overflow: auto; font: 12.5px/1.5 ui-monospace, monospace; }
