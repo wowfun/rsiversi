@@ -16,6 +16,7 @@ use crate::composition::manifest::{
     MultiStepGuidance, PACKAGED_CAPABILITIES, PackageCapabilitySpec,
 };
 use crate::profiles::{DryToggleResult, WritableHostSource};
+use rsi_agent_program::PROGRAM_RUNTIME_PLUGIN_ID;
 use rsi_api_protocol::ApiError;
 use rsi_configuration_api::enhancements::{
     ConfigurationReadiness, ConfigurationStatus, EditableLeafMode, EnhancementCatalog,
@@ -25,7 +26,8 @@ use rsi_configuration_api::enhancements::{
 };
 use rsi_meta::FactoryIdentity;
 use rsi_meta_profile::{ProfileControlContract, ProfileHealth, ProfileInstanceState, SnapshotNode};
-use rsi_session_protocol::{NODE_RUNTIME_PLUGIN_ID, PROGRAM_RUNTIME_PLUGIN_ID};
+use rsi_node_runtime::NODE_RUNTIME_PLUGIN_ID;
+use serde::Deserialize as _;
 use std::collections::BTreeMap;
 use tokio_util::sync::CancellationToken;
 
@@ -39,7 +41,6 @@ enum NodeConfigMode {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[cfg_attr(not(feature = "full"), allow(dead_code))]
 enum ProgramConfigMode {
     Unknown,
     MissingOrInvalid,
@@ -445,18 +446,17 @@ fn classify_node_config(config: Option<&rsi_meta::ConfigValue>) -> NodeConfigMod
     let Some(value) = config else {
         return NodeConfigMode::Unknown;
     };
-    match serde_json::from_value::<rsi_node_runtime::NodeRuntimeConfiguration>(value.clone()) {
+    match rsi_node_runtime::NodeRuntimeConfiguration::deserialize(value) {
         Ok(cfg) if cfg.validate().is_ok() => NodeConfigMode::Valid,
         _ => NodeConfigMode::MissingOrInvalid,
     }
 }
 
-#[cfg(feature = "full")]
 fn classify_program_config(config: Option<&rsi_meta::ConfigValue>) -> ProgramConfigMode {
     let Some(value) = config else {
         return ProgramConfigMode::Unknown;
     };
-    match serde_json::from_value::<rsi_agent_program::ProgramRuntimeSource>(value.clone()) {
+    match rsi_agent_program::ProgramRuntimeSource::deserialize(value) {
         Ok(rsi_agent_program::ProgramRuntimeSource::Direct(cfg)) if cfg.validate().is_ok() => {
             ProgramConfigMode::DirectValid
         }
@@ -465,11 +465,6 @@ fn classify_program_config(config: Option<&rsi_meta::ConfigValue>) -> ProgramCon
         }) => ProgramConfigMode::Shared,
         _ => ProgramConfigMode::MissingOrInvalid,
     }
-}
-
-#[cfg(not(feature = "full"))]
-fn classify_program_config(_config: Option<&rsi_meta::ConfigValue>) -> ProgramConfigMode {
-    ProgramConfigMode::Unknown
 }
 
 fn inspect_config_for(
@@ -929,7 +924,7 @@ fn program_guidance_steps(
             steps.push("configure_program_node_mode".into());
         }
     }
-    steps.push("select_preset:workflow".into());
+    steps.push("select_preset:ptc".into());
     steps.push("restart_host_if_required".into());
     steps
 }

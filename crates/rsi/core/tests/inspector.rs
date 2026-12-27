@@ -468,13 +468,7 @@ async fn assert_local_access_and_requests(local: &Local) {
             .filter(|value| value.id.domain() == "inspector")
             .map(|operation| operation.id.name())
             .collect::<std::collections::BTreeSet<_>>(),
-        std::collections::BTreeSet::from([
-            "runtime",
-            "profile",
-            "factories",
-            "native",
-            "workflows"
-        ])
+        std::collections::BTreeSet::from(["runtime", "profile", "factories", "native",])
     );
     for operation in local
         .operations

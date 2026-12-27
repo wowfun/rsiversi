@@ -8,9 +8,9 @@
 /// Fixed product build edition (`core` default slim vs `full` feature).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BuildEdition {
-    /// Slim default build (`serve`, `tui`, `acp`, `mcp`, `web`, `schedule`, `goal`, `plugin-host`).
+    /// Slim default build (`serve`, `tui`, `acp`, `mcp`, `web`, `schedule`, `goal`, `plugin-host`, `program`).
     Core,
-    /// Full build linking all built-in enhancements (`lsp`, `program`, `extension-agent`, Linux `browser`/`deploy-check`/`ssh`).
+    /// Full build linking all built-in enhancements (`lsp`, `extension-agent`, Linux `browser`/`deploy-check`/`ssh`).
     Full,
 }
 
@@ -129,7 +129,7 @@ pub const fn compiled_capabilities_for(target_linux: bool) -> &'static [&'static
     #[cfg(not(feature = "full"))]
     {
         let _ = target_linux;
-        &[]
+        &["program"]
     }
     #[cfg(feature = "full")]
     {
@@ -225,7 +225,7 @@ pub const ENHANCEMENTS: &[EnhancementSpec] = &[
     },
     EnhancementSpec {
         id: "program",
-        compiled: cfg!(feature = "full"),
+        compiled: true,
         platform_supported: true,
         requires_node_runtime: true,
         plugin_ids: &["rsi.agent.program.runtime", "rsi.agent.program.tools"],
@@ -234,9 +234,9 @@ pub const ENHANCEMENTS: &[EnhancementSpec] = &[
             preferred_leaf: "program-runtime",
             plugin_id: "rsi.agent.program.runtime",
         },
-        fragment_id: Some("rsi.standard.workflow"),
+        fragment_id: Some("rsi.standard.program"),
         instance_ids: &["program-runtime"],
-        preset_id: Some("workflow"),
+        preset_id: Some("ptc"),
         companion_package: None,
         protocol_names: &[],
     },
@@ -300,70 +300,34 @@ pub const STARTUP_OWNERS: &[&str] = &[
     "deploy-check",
 ];
 
-#[cfg(not(feature = "full"))]
-const STANDARD_CORE_PROFILE_BYTES: &[u8] =
-    include_bytes!("../../presets/standard/agent.profile.toml");
-
-#[cfg(feature = "full")]
-const STANDARD_FULL_PORTABLE_PROFILE_BYTES: &[u8] = concat!(
-    include_str!("../../presets/standard/agent.profile.toml"),
-    "\n",
-    include_str!("../../presets/standard/full-extensions.toml"),
-)
-.as_bytes();
-
-#[cfg(feature = "full")]
-const STANDARD_FULL_LINUX_PROFILE_BYTES: &[u8] = concat!(
-    include_str!("../../presets/standard/agent.profile.toml"),
-    "\n",
-    include_str!("../../presets/standard/full-extensions.toml"),
-    "\n",
-    include_str!("../../presets/standard/full-linux-extensions.toml"),
-)
-.as_bytes();
-
-#[cfg(feature = "full")]
-const WORKFLOW_FULL_PORTABLE_PROFILE_BYTES: &[u8] = concat!(
-    include_str!("../../presets/standard/agent.profile.toml"),
-    "\n",
-    include_str!("../../presets/standard/full-extensions.toml"),
-    "\n",
-    include_str!("../../presets/workflow/enable-program.toml"),
-)
-.as_bytes();
-
-#[cfg(feature = "full")]
-const WORKFLOW_FULL_LINUX_PROFILE_BYTES: &[u8] = concat!(
-    include_str!("../../presets/standard/agent.profile.toml"),
-    "\n",
-    include_str!("../../presets/standard/full-extensions.toml"),
-    "\n",
-    include_str!("../../presets/standard/full-linux-extensions.toml"),
-    "\n",
-    include_str!("../../presets/workflow/enable-program.toml"),
-)
-.as_bytes();
+// Include the complete Standard body in copied presets without reading sibling files.
+macro_rules! standard_profile {
+    ($linux:expr $(, $extension:literal)?) => {
+        if cfg!(feature = "full") && $linux {
+            concat!(
+                include_str!("../../presets/standard/agent.profile.toml"),
+                "\n", include_str!("../../presets/standard/full-linux-extensions.toml"),
+                $("\n", include_str!($extension),)?
+            ).as_bytes()
+        } else {
+            concat!(
+                include_str!("../../presets/standard/agent.profile.toml"),
+                $("\n", include_str!($extension),)?
+            ).as_bytes()
+        }
+    };
+}
 
 /// Returns all shipped Agent presets (public and private) for the given target OS.
 ///
 /// `build.rs` passes `CARGO_CFG_TARGET_OS == "linux"` so cross-compiled builds
 /// compute the exact same `RSI_SHIPPED_PRESET_REVISION` as runtime.
 pub fn shipped_presets_for(target_linux: bool) -> Vec<ShippedPresetSpec> {
-    #[cfg(feature = "full")]
-    let standard_profile = if target_linux {
-        STANDARD_FULL_LINUX_PROFILE_BYTES
-    } else {
-        STANDARD_FULL_PORTABLE_PROFILE_BYTES
-    };
-    #[cfg(not(feature = "full"))]
-    let standard_profile = STANDARD_CORE_PROFILE_BYTES;
-
-    #[allow(unused_mut)]
     let mut presets = vec![
         ShippedPresetSpec {
             id: "standard",
             visibility: PresetVisibility::Public,
-            profile: standard_profile,
+            profile: standard_profile!(target_linux),
             metadata: include_bytes!("../../presets/standard/preset.toml"),
         },
         ShippedPresetSpec {
@@ -372,24 +336,25 @@ pub fn shipped_presets_for(target_linux: bool) -> Vec<ShippedPresetSpec> {
             profile: include_bytes!("../../presets/chat/agent.profile.toml"),
             metadata: include_bytes!("../../presets/chat/preset.toml"),
         },
-    ];
-    #[cfg(feature = "full")]
-    presets.push(ShippedPresetSpec {
-        id: "workflow",
-        visibility: PresetVisibility::Public,
-        profile: if target_linux {
-            WORKFLOW_FULL_LINUX_PROFILE_BYTES
-        } else {
-            WORKFLOW_FULL_PORTABLE_PROFILE_BYTES
+        ShippedPresetSpec {
+            id: "ptc",
+            visibility: PresetVisibility::Public,
+            profile: standard_profile!(target_linux, "../../presets/ptc/agent.profile.toml"),
+            metadata: include_bytes!("../../presets/ptc/preset.toml"),
         },
-        metadata: include_bytes!("../../presets/workflow/preset.toml"),
-    });
-    presets.push(ShippedPresetSpec {
-        id: "minimal",
-        visibility: PresetVisibility::Public,
-        profile: include_bytes!("../../presets/minimal/agent.profile.toml"),
-        metadata: include_bytes!("../../presets/minimal/preset.toml"),
-    });
+        ShippedPresetSpec {
+            id: "minimal",
+            visibility: PresetVisibility::Public,
+            profile: include_bytes!("../../presets/minimal/agent.profile.toml"),
+            metadata: include_bytes!("../../presets/minimal/preset.toml"),
+        },
+        ShippedPresetSpec {
+            id: "creator",
+            visibility: PresetVisibility::Public,
+            profile: standard_profile!(target_linux, "../../presets/creator/agent.profile.toml"),
+            metadata: include_bytes!("../../presets/creator/preset.toml"),
+        },
+    ];
     #[cfg(feature = "full")]
     if target_linux {
         presets.push(ShippedPresetSpec {
@@ -405,8 +370,6 @@ pub fn shipped_presets_for(target_linux: bool) -> Vec<ShippedPresetSpec> {
         profile: include_bytes!("../../presets/acp-internal/agent.profile.toml"),
         metadata: include_bytes!("../../presets/acp-internal/preset.toml"),
     });
-    #[cfg(not(feature = "full"))]
-    let _ = target_linux;
     presets
 }
 

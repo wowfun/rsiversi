@@ -223,8 +223,7 @@ fn is_operator_only_executable_change(
         && operation == wire::ChangeKind::Configuration
         && matches!(
             plugin,
-            rsi_session_protocol::NODE_RUNTIME_PLUGIN_ID
-                | rsi_session_protocol::PROGRAM_RUNTIME_PLUGIN_ID
+            rsi_node_runtime::NODE_RUNTIME_PLUGIN_ID | rsi_agent_program::PROGRAM_RUNTIME_PLUGIN_ID
         )
 }
 
@@ -371,9 +370,7 @@ impl Manager {
             return A::Unknown;
         };
         let status = control.status();
-        if status.source_digest() != proposed
-            && status.source_digest() != previous
-        {
+        if status.source_digest() != proposed && status.source_digest() != previous {
             return A::NotSelected;
         }
         match status.health() {
@@ -407,8 +404,8 @@ mod tests {
         let agent =
             Principal::Agent(rsi_agent_session_protocol::SessionId::new("session-1").unwrap());
         for plugin in [
-            rsi_session_protocol::NODE_RUNTIME_PLUGIN_ID,
-            rsi_session_protocol::PROGRAM_RUNTIME_PLUGIN_ID,
+            rsi_node_runtime::NODE_RUNTIME_PLUGIN_ID,
+            rsi_agent_program::PROGRAM_RUNTIME_PLUGIN_ID,
         ] {
             assert!(is_operator_only_executable_change(
                 &agent,

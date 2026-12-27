@@ -1,0 +1,4 @@
+[[steps]]
+kind = "plugin"
+id = "program"
+plugin = "rsi.agent.program.tools"

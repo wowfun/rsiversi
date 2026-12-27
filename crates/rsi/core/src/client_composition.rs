@@ -130,27 +130,6 @@ impl rsi_application::ProfileCatalogSource for ClientCatalog {
     }
 }
 
-/// Reads Local bounded restart impact without granting shutdown or configuration authority.
-#[cfg(any(target_os = "linux", windows))]
-pub async fn workflow_restart_impact(
-    owner: &HostOwnerMetadata,
-) -> Result<rsi_inspector::WorkflowImpact> {
-    let client = Arc::new(
-        UdsClient::connect(
-            rsi_meta::Execution::native(tokio::runtime::Handle::current()),
-            configuration(owner)?,
-        )
-        .await
-        .map_err(error)?,
-    );
-    let result = rsi_inspector::InspectorClient::new(client.clone())
-        .workflows()
-        .await
-        .map_err(error);
-    client.close().await;
-    result
-}
-
 /// Negotiates the exact current local API and retires the short-lived readiness client.
 #[cfg(any(target_os = "linux", windows))]
 pub async fn probe_service_host(owner: &HostOwnerMetadata) -> Result<()> {

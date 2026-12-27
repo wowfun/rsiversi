@@ -227,8 +227,8 @@ impl ProfileCatalog {
                 Err(rsi_host::HostError::Meta(rsi_meta::MetaError::InvalidInput(_)))
                     if matches!(
                         plugin.as_str(),
-                        rsi_session_protocol::PROGRAM_RUNTIME_PLUGIN_ID
-                            | rsi_session_protocol::NODE_RUNTIME_PLUGIN_ID
+                        rsi_agent_program::PROGRAM_RUNTIME_PLUGIN_ID
+                            | rsi_node_runtime::NODE_RUNTIME_PLUGIN_ID
                     ) =>
                 {
                     return Err(ProfileEditError::ConfigurationBounds);

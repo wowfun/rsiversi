@@ -1,0 +1,2 @@
+name = "PTC"
+description = "Combine tool calls in TypeScript and return selected results. Requires Node.js on the host."

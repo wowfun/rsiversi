@@ -49,7 +49,8 @@ adapters use the same Session command admission and receipt API as native client
 when adding non-waking context. Human questions remain separate submissions.
 The standard preset also mounts [Team](../../rsi-agent/team/README.md).
 Agent delegation works independently of the per-root Team mode. The task
-board shares the root Session's persistence and command authority.
+board shares the root Session's persistence and command authority. The
+Host registers the Team default with the other Agent settings.
 
 `rsi.extension.package` selects an exact installed package digest and a
 `process_extension` export from this Host's PackageStore. Its configuration
@@ -153,7 +154,11 @@ Profile and injects that exact owner into the composition. An occupied Windows H
 therefore reports the actionable owner-conflict diagnostic before child bootstrap;
 it does not wait for a daemon discovery endpoint.
 
-The MCP status read holds a configuration grant while observing the current owner.
+The MCP API holds a configuration grant through observation and mutation. Its
+[connector management](../configuration-api/README.md#connector-management)
+checks the Local or managed browser owner tier using the authenticated caller
+and the live device owner. File discovery is an explicit bounded Host read and
+never executes an imported command. A caller can test the saved server without altering the active MCP service.
 HTTP refresh, credential management and
 [connector authorization](../configuration-api/README.md#connector-authorization)
 use that same HTTP configuration on Linux and Windows. Credential operations
@@ -183,8 +188,8 @@ The Linux daemon registers opt-in `rsi.deploy-check` and the disabled
 runtime and owner-local webhook credential references are explicit Profile
 inputs. [Deploy Check](../deploy-check/README.md) owns standing-rule execution and
 its separate ledger. The shipped `deploy-check` preset contributes only the
-default context builder, Goal domain and two private preview Tools; it imports
-no workspace context. Operators authorize the exact generation digest before
+default context builder, Goal domain and two private preview Tools. It
+imports neither workspace context nor the workspace review domain. Operators authorize the exact generation digest before
 enabling exploration. Embedded clients do not own the listener or scheduler.
 
 The standard native TUI and Desktop application Profiles mount the shared
@@ -207,7 +212,9 @@ Before exposing a ready connection catalog, standard bootstrap waits for an
 enabled managed-provider owner to finish its post-Profile publication, for at
 most 30 seconds. An enabled target without an observed instance is pending while
 convergence runs. A failed Agent Store or other required instance aborts
-startup immediately. A missing or pending instance still has the
+startup immediately. While the owner unloads a failed activation, bootstrap
+waits for the resulting failure and its recovery diagnostic. A missing or
+pending instance still has the
 same readiness deadline even if an optional leaf failed.
 A target absent from the completed Profile skips the wait even when an unrelated
 optional leaf failed. A failed
@@ -490,8 +497,8 @@ of the same Settings read that established the match. Other selections and
 configured roots survive. A concurrent Settings change can reject deletion
 before the directory is removed.
 
-The public roster includes Standard, Chat, Workflow, Minimal and Preview
-investigation in that order. Standard remains the deployment default. Chat and
+The five public presets are Standard, Chat, PTC, Minimal and Creator.
+Linux full also supplies Preview investigation. Standard is the default. Chat and
 Minimal retain model selection, permissions, time, explicit context input and
 conversation compaction. Neither installs automatic workspace instructions,
 skills, delegation or scheduling.
@@ -503,7 +510,7 @@ skills, delegation or scheduling.
   Commands can read and change files subject to the active access policy.
 
 The [Coding Tools preference](../client-preferences/README.md) controls
-whether the workbench offers the shipped Workflow and Minimal presets.
+whether the workbench offers the shipped PTC and Minimal presets.
 The catalog still reports them, including their source. Configured and
 user presets retain their own behavior even when they share an ID.
 Hiding a choice cannot alter the tools or policy of a running Session.
@@ -1065,12 +1072,10 @@ only when rendering replaces bytes (including split code points or unsafe contro
 characters); callers recover bytes from that field when present, otherwise UTF-8
 encode `text`. Paging offsets always count original bytes.
 
-Native program execution is opt-in. A Host Profile can activate
-`rsi.agent.program.runtime` with an absolute `node` executable and an explicit
-`environment` array of name/value pairs. A selected Agent preset must separately
-enable its `program` step (`rsi.agent.program.tools`). Standard presets leave it
-disabled; neither ordinary startup nor ACP requires Node. The runtime and Tool
-contracts belong to [Agent Program](../../rsi-agent/program/README.md).
+Both editions link [Agent Program](../../rsi-agent/program/README.md).
+The `ptc` preset uses Standard's workspace authorities and a foreground
+TypeScript coordinator. Creator guides Agent preset and Host profile authoring. No preset
+enables a Node process when the Host is idle.
 
 ## Explicit application composition
 
@@ -1133,7 +1138,7 @@ with its provider owner; queued and accepted operations keep their existing boun
 permits through settlement. Session and workspace ingress must pass the lease
 as live runtime authority, independently of durable coordinates.
 
-## Local Workflow enablement
+## Local Node enablement
 
 Standard Service and Application roots use the same three-minute transition
 deadline, including verification of an installed extension's complete immutable
@@ -1152,7 +1157,7 @@ with an explicit allowlisted environment on `node-runtime` (consumed by
 directly on `program-runtime`, then enable the existing leaf through preview/commit.
 Runtime changes require an explicit Host restart (`UpdateMode::RestartRequired`)
 and interrupt existing runs. Applications must select the same Host Profile. The
-public workflow Agent preset includes standard and enables the existing Program
+public PTC Agent preset includes Standard and enables the existing Program
 tool group. Saving configuration never executes Node; activation verifies the
 regular executable, Node `>= 22.18.0`, and matching architecture before publishing
 the runtime contract.

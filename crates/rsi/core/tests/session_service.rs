@@ -1133,9 +1133,8 @@ mod workspace_review;
 #[path = "session_service/directory_picker.rs"]
 mod directory_picker;
 
-#[cfg(feature = "full")]
 #[tokio::test]
-async fn builtin_workflow_is_discoverable_but_cannot_prepare_without_an_active_runtime() {
+async fn builtin_ptc_needs_a_configured_runtime_but_standard_does_not() {
     let (endpoint, provider) = provider().await;
     let fixture = fixture(&endpoint);
     let running = fixture.boot().await;
@@ -1151,15 +1150,13 @@ async fn builtin_workflow_is_discoverable_but_cannot_prepare_without_an_active_r
             .create(CreateSession {
                 fork: None,
                 workspace_id: workspace.id,
-                session_id: SessionId::new("workflow-unavailable").unwrap(),
+                session_id: SessionId::new("ptc-unavailable").unwrap(),
                 agent_preset_id: Some(
-                    rsi_agent_session_protocol::AgentPresetId::new("workflow").unwrap()
+                    rsi_agent_session_protocol::AgentPresetId::new("ptc").unwrap()
                 )
             })
             .await,
-        Err(rsi_session_protocol::SessionError::WorkflowUnavailable(
-            rsi_session_protocol::WorkflowRuntimeKind::Disabled
-        ))
+        Err(rsi_session_protocol::SessionError::Invalid(_))
     ));
     assert!(running.shutdown().await.is_clean());
     provider.abort();

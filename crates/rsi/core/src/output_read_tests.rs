@@ -330,8 +330,8 @@ async fn spill_survives_pruning_compaction_source_and_restart_then_expires_expli
                         turn_id: TurnId::new("current").unwrap(),
                     },
                     resolved_after_seq: 0,
-                    resolved_terminal_seq: history.facts.len() as u64,
-                    resolved_terminal_control_seq: 1,
+                    resolved_fact_seq: history.facts.len() as u64,
+                    resolved_control_seq: 1,
                     requested_turns: ForkTurnSelection::All,
                     effective_turns: 1,
                 }

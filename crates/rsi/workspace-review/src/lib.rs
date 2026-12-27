@@ -11,10 +11,13 @@ mod targets;
 pub use git::SOURCE_GIT_ENVIRONMENT;
 pub use owner::WorkspaceReview;
 
-/// Service-owned codec selected independently of the Session's Agent preset.
-pub fn registration() -> rsi_agent_composition_protocol::DomainRegistration {
-    journal::definition().registration()
+/// Static product review codec. Registration contains no Session or workspace authority.
+pub fn domains() -> &'static [rsi_agent_composition_protocol::DomainRegistration] {
+    static DOMAINS: std::sync::LazyLock<[rsi_agent_composition_protocol::DomainRegistration; 1]> =
+        std::sync::LazyLock::new(|| [journal::definition().registration()]);
+    &*DOMAINS
 }
+
 pub use plugin::{WorkspaceReviewApiFactory, WorkspaceReviewContract, WorkspaceReviewFactory};
 
 #[cfg(test)]

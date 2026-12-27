@@ -10,7 +10,8 @@ branches in the product. Configuration and callback code stay with the fixture.
 
 The acceptance target checks draft state before first atomic publication, durable
 context and Tool denial, Profile generation changes, resident pins, fork boundary
-state, cold recovery and removal. Settings writes exercise the ordinary validator
+state, cold recovery and removal. The active plan permits only `subagent_fork`
+and the child starts with plan mode reset. Settings writes exercise the ordinary validator
 and registration lifetime. Actual renderers and native Loader retention require
 separate evidence; an in-process projection assertion is not visual evidence.
 

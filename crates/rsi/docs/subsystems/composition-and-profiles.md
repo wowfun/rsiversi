@@ -22,14 +22,12 @@ derived from one compile-time build composition manifest:
   `rsi.standard.preset-settings`, `rsi.standard.session`,
   `rsi.standard.plugin-host`, `rsi.standard.execution-access`,
   `rsi.standard.profile-leaves`, `rsi.standard.api`, and in daemon mode
-  `rsi.standard.local-api`.
-- **`full` additional fragments**: `rsi.standard.workflow` (`program-runtime`),
-  plus on Linux `rsi.standard.session-browser`, `rsi.standard.deploy-check`,
-  and `rsi.standard.ssh-targets`.
-- **`core` shipped Agent presets**: public `standard` (omitting `session-browser`
-  and `program`), `chat`, and `minimal`, plus private `acp-internal`. `full`
-  includes `session-browser` and `program` in `standard` and adds public
-  `workflow` and (on Linux) `deploy-check`.
+  `rsi.standard.local-api`. The `rsi.standard.program` fragment supplies the
+  optional `program-runtime` leaf in both editions.
+- **`full` additional Linux fragments** include `rsi.standard.session-browser`,
+  `rsi.standard.deploy-check` and `rsi.standard.ssh-targets`.
+- Both editions expose `standard`, `chat`, `ptc`, `minimal` and `creator`.
+  The `acp-internal` preset remains private. Linux `full` adds `deploy-check`.
 - **Absent-capability invariant**: any Profile, preset, or persisted Session
   referencing an uncompiled plugin ID, fragment, preset, or `ssh` location
   returns a typed, recoverable diagnostic error naming the missing capability
@@ -45,7 +43,7 @@ Workspace, Models, Media and completed Process output capabilities. Application 
 The Host [Goal](../../goal/README.md) and [Schedule](../../schedule/README.md) controllers
 retain separate live continuation owners. The standard composition supplies the
 opt-in Agent [Program runtime](../../../rsi-agent/program/README.md) with native Process
-and Jobs services; workflow state and recovery remain in Agent Kernel.
+and Jobs services.
 The standard Host catalog maps Session, ingress and finite-read Local contracts
 into the same Host Profile isolation scope. Multiple Hosts inside one Runtime
 therefore share no raw Session read mapping.
@@ -180,9 +178,11 @@ The product compiles shipped Agent presets from an immutable Profile bundle.
 The public presets precede configured and writable user roots. The private ACP
 preset can include the same standard profile without appearing in the roster.
 Listing, inspection and session startup read shipped definitions in memory.
-The shipped Workflow document contains the complete Standard declaration followed
-by the patch enabling Program tools. The package assembles it at build time.
-Copying Workflow into an empty user root preserves that declaration and its
+The shipped PTC and Creator documents contain the complete Standard declaration.
+PTC adds Program tools. Creator adds system guidance for customizing Agent
+presets and Host profiles using the same authorities as Standard. The package
+assembles both at build time.
+Copying PTC into an empty user root preserves that declaration and its
 enabled contributions without dependencies on adjacent preset directories.
 An explicit filesystem location or copy of a shipped preset publishes its
 sources in the digest-addressed cache. Unix publication uses

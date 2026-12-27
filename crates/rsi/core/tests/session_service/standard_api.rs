@@ -367,6 +367,7 @@ async fn standard_api_plugins_share_durable_identity_and_serve_independent_domai
             "connection",
             "configuration",
             "devices",
+            "directory",
             "directory-picker",
             "enhancements",
             "workspace-default",
@@ -387,6 +388,7 @@ async fn standard_api_plugins_share_durable_identity_and_serve_independent_domai
             "provider-credentials",
             "providers",
             "retrieval",
+            "schedule",
             "session",
             "session-surfaces",
             "settings",
@@ -620,7 +622,7 @@ async fn dropped_ui_binding_releases_profile(
                 rsi_api_protocol::CallOrigin::Local,
                 scope.clone(),
                 "rsi.session.inspection",
-                ["session", "workflow", "goal", "jobs"][index % 4],
+                ["session", "goal", "jobs"][index % 3],
                 tokio_util::sync::CancellationToken::new(),
             )
             .await
@@ -671,7 +673,7 @@ async fn remote_ui(
             .iter()
             .map(|entry| entry.surface.as_str())
             .collect::<Vec<_>>(),
-        ["goal", "jobs", "session", "workflow"]
+        ["goal", "jobs", "session"]
     );
     assert!(
         page.entries

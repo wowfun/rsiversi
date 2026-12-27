@@ -200,7 +200,7 @@ compiler or native admission continues to reject both modes. This distinction
 allows an offline integration to restore saved definitions without treating a
 failed live discovery as an empty catalog.
 
-A service can install typed base domain definitions when constructing
-`AgentCompositionFactory`. Every sealed generation in that service includes
-them independently of the selected preset. They obey the usual domain capacity,
+A service can select immutable base domains by preset identity when
+constructing `AgentCompositionFactory`. Selection happens once when sealing
+each generation. These definitions obey the usual domain capacity,
 fork policy and uniqueness rules. A preset cannot replace a service-owned codec.

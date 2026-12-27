@@ -5,7 +5,7 @@ governed by one compile-time composition manifest: the default slim `core`
 edition (`serve`, `tui`, `acp`, `mcp`, `web`, `schedule`, `goal`, `plugin-host`
 over [`rsi-node-runtime`](../../rsi-node/core/README.md), and core coding
 capabilities) and the opt-in `full` edition (single Cargo feature `full`,
-adding `lsp`, `program`/Workflow, `extension-agent`, plus Linux `browser`,
+adding `lsp`, `extension-agent`, plus Linux `browser`,
 `deploy-check`, and `ssh`). Linked factories, `rsi.standard.*` fragments,
 shipped Agent presets, `STARTUP_OWNERS`, `product_protocols()` and enhancement
 catalog metadata all derive from that single manifest. On Linux, `Local`
@@ -64,8 +64,8 @@ The standard [Host Goal controller](../goal/README.md) and
 [Schedule controller](../schedule/README.md) drive independently armed
 continuations through the Session bridge. Reading durable state or reopening an
 application does not recreate either scheduling authority. Agent owns the
-[Program runtime](../../rsi-agent/program/README.md) and durable workflow
-lifecycle; the standard product supplies its native Process and Jobs composition.
+[Program runtime](../../rsi-agent/program/README.md) for foreground calls.
+The standard product supplies its native Process and Jobs composition.
 
 The opt-in Linux daemon [Deploy Check owner](../deploy-check/README.md) issues fresh,
 bounded protected Goals from signed deployment events and standing operator

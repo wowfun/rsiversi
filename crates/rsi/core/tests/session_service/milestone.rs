@@ -222,8 +222,8 @@ async fn uds_references_keep_exact_retry_cas_and_real_parent_interval_after_rest
     );
     // A real spawn Tool commits the immutable parent interval in SQLite.
     *provider.next_tool.lock().unwrap() = Some((
-        "spawn_agent".into(),
-        json!({"task_name":"reference-child","message":"Read-only child fixture","fork_turns":"all"}),
+        "subagent_fork".into(),
+        json!({"task_name":"reference-child","message":"Read-only child fixture"}),
     ));
     run_message_to_terminal(&target, "spawn-child").await;
     let children = target.inspect().await.unwrap().tree.descendants;
@@ -244,7 +244,7 @@ async fn uds_references_keep_exact_retry_cas_and_real_parent_interval_after_rest
         preview.text
     );
     let child_header = child.header().await.unwrap();
-    assert!(child_header.history_origin().unwrap().resolved_terminal_seq >= request.fact_seq);
+    assert!(child_header.history_origin().unwrap().resolved_fact_seq >= request.fact_seq);
     let later = target
         .capture_reference(source.header().await.unwrap().session_id().clone())
         .await

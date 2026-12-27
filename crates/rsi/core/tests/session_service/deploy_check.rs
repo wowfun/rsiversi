@@ -266,6 +266,7 @@ async fn exercise_frozen_protected_goal(fail_after_report: bool) {
         )
         .await
         .unwrap();
+    assert!(!pin.domains().contains("rsi.workspace-review"));
     let rule = DeployCheckRule {
         id: "preview".into(),
         revision: 1,
@@ -505,8 +506,10 @@ async fn exercise_frozen_protected_goal(fail_after_report: bool) {
         )
         .await
         .unwrap();
-    let query = rsi_history_api::Request::Search {
-        scope: scope.clone(),
+    let query = rsi_history_api::Request::Query {
+        scope: rsi_history_api::QueryScope::Conversation {
+            source: scope.clone(),
+        },
         query: "hello".into(),
         after: None,
     };
@@ -518,12 +521,13 @@ async fn exercise_frozen_protected_goal(fail_after_report: bool) {
         )
         .await
         .unwrap();
-    let rsi_history_api::Reply::Hits { hits, .. } = reply else {
+    let rsi_history_api::Reply::Matches { matches: hits, .. } = reply else {
         panic!("search must return indexed hits");
     };
-    let hit = hits
+    let hit = &hits
         .first()
-        .expect("the actual assistant reply must be indexed");
+        .expect("the actual assistant reply must be indexed")
+        .hit;
     assert!(matches!(
         search
             .call(
@@ -771,6 +775,7 @@ async fn signed_deployment_reaches_native_browser_and_live_deepseek_goal() {
         )
         .await
         .unwrap();
+    assert!(!pin.domains().contains("rsi.workspace-review"));
     let rule = DeployCheckRule {
         id: "preview".into(),
         revision: 1,

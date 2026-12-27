@@ -82,6 +82,7 @@ and unchanged intervals are runtime observations only. After restart,
 completed changed Turns resolve through the domain history. A read never
 reconstructs evidence from the current file.
 
-The service installs the review codec as a base domain across all native
-presets. Source authority still belongs to the Session lease. Only the product
+The service installs the review codec for native Session presets, excluding
+the protected Deploy Check preset. Only its authorized Goal and preview
+tools may run there. Source authority still belongs to the Session lease. Only the product
 review owner decodes summaries and patches.

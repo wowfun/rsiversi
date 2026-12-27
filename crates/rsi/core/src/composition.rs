@@ -264,9 +264,8 @@ fn standard_agent_addon(
         Arc::new(rsi_files_tools::FilesToolsFactory),
     )?;
     register(AGENT_TOOLS_FACTORY, Arc::new(AgentToolsFactory))?;
-    #[cfg(feature = "full")]
     register(
-        rsi_session_protocol::PROGRAM_TOOLS_PLUGIN_ID,
+        rsi_agent_program::PROGRAM_TOOLS_PLUGIN_ID,
         Arc::new(rsi_agent_program::ProgramToolsFactory),
     )?;
     register_session_commands(&mut register)?;
@@ -1399,7 +1398,11 @@ impl StandardComposition {
         let preset_identity = presets.launch_identity();
         let scopes = ScopeRoot::new(ScopeRoot::MAXIMUM_ANCESTRY_DEPTH)
             .map_err(|error| rsi_host::HostError::Bootstrap(error.to_string()))?;
-        let agent_composition = AgentCompositionFactory::from_source_contract(scopes);
+        let agent_composition = AgentCompositionFactory::from_source_contract(scopes)
+            .with_base_domains(|preset| match preset.as_str() {
+                "deploy-check" => &[],
+                _ => rsi_workspace_review::domains(),
+            });
         let mut builder = StandardAddonBuilder::new("rsi.standard.service");
         #[cfg(unix)]
         let reserved = Arc::new(std::sync::OnceLock::new());
@@ -1492,22 +1495,15 @@ impl StandardComposition {
             self.user_home.as_deref(),
             review_git,
         ))?;
-        builder.register_local_contract::<rsi_session_protocol::WorkflowReadinessContract>()?;
         builder.register_local_contract::<rsi_session_protocol::SessionProtectionContract>()?;
         builder.register_local_contract::<rsi_session_protocol::FrozenSessionOwnerContract>()?;
-        register(
-            &mut builder,
-            "rsi.workflow.readiness",
-            UpdateMode::RestartRequired,
-            crate::workflow::ReadinessFactory,
-        )?;
         builder.register_fragment(ProfileFragment::program(
             "rsi.standard.node-runtime",
             [
                 rsi_meta_profile::ProfileStep::Node(rsi_meta_profile::ProfileNode::Plugin(
                     ProfileEntry::new(
                         "node-runtime",
-                        rsi_session_protocol::NODE_RUNTIME_PLUGIN_ID,
+                        rsi_node_runtime::NODE_RUNTIME_PLUGIN_ID,
                         Value::Null,
                     ),
                 )),
@@ -1517,14 +1513,13 @@ impl StandardComposition {
                 }),
             ],
         ))?;
-        #[cfg(feature = "full")]
         builder.register_fragment(ProfileFragment::program(
-            "rsi.standard.workflow",
+            "rsi.standard.program",
             [
                 rsi_meta_profile::ProfileStep::Node(rsi_meta_profile::ProfileNode::Plugin(
                     ProfileEntry::new(
                         "program-runtime",
-                        rsi_session_protocol::PROGRAM_RUNTIME_PLUGIN_ID,
+                        rsi_agent_program::PROGRAM_RUNTIME_PLUGIN_ID,
                         Value::Null,
                     ),
                 )),
@@ -1573,7 +1568,6 @@ impl StandardComposition {
         builder.register_fragment(ProfileFragment::new(
             "rsi.standard.session",
             vec![
-                ProfileEntry::new("workflow-readiness", "rsi.workflow.readiness", Value::Null),
                 ProfileEntry::new("rsi-goal-controller", GOAL_CONTROLLER_FACTORY, Value::Null),
                 ProfileEntry::new(
                     "rsi-schedule-controller",
@@ -1845,14 +1839,13 @@ fn register_factories(
     )?;
     register(
         builder,
-        rsi_session_protocol::NODE_RUNTIME_PLUGIN_ID,
+        rsi_node_runtime::NODE_RUNTIME_PLUGIN_ID,
         UpdateMode::RestartRequired,
         rsi_node_runtime::NodeRuntimeFactory,
     )?;
-    #[cfg(feature = "full")]
     register(
         builder,
-        rsi_session_protocol::PROGRAM_RUNTIME_PLUGIN_ID,
+        rsi_agent_program::PROGRAM_RUNTIME_PLUGIN_ID,
         UpdateMode::RestartRequired,
         rsi_agent_program::ProgramRuntimeFactory,
     )?;
@@ -2235,14 +2228,15 @@ fn register_contracts(builder: &mut StandardAddonBuilder) -> rsi_host::Result<()
     builder.register_local_contract::<rsi_workspace_review::WorkspaceReviewContract>()?;
     builder.register_local_contract::<rsi_agent_turn_protocol::ExecutionObserverContract>()?;
     builder.register_local_contract::<TurnServiceContract>()?;
+    builder.register_local_contract::<rsi_agent_turn_protocol::WorkspaceEnvironmentContract>()?;
     builder.register_local_contract::<rsi_agent_turn_protocol::SessionArchiveContract>()?;
     builder.register_local_contract::<rsi_agent_turn_protocol::ManualCompactorContract>()?;
     builder.register_local_contract::<rsi_agent_turn_protocol::TurnJobsContract>()?;
     builder.register_local_contract::<rsi_agent_turn_protocol::SessionContinuationsContract>()?;
     builder.register_local_contract::<rsi_goal::GoalControllerContract>()?;
     builder.register_local_contract::<rsi_agent_schedule::ScheduleControllerContract>()?;
+    builder.register_local_contract::<rsi_schedule::WorkspaceScheduleContract>()?;
     builder.register_local_contract::<rsi_node_runtime::NodeRuntimeContract>()?;
-    #[cfg(feature = "full")]
     builder.register_local_contract::<rsi_agent_program::ProgramRuntimeContract>()?;
     builder
         .register_local_contract::<rsi_agent_composition_protocol::RequestToolSourceContract>()?;

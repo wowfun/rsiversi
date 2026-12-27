@@ -69,7 +69,7 @@ pub fn addons(evidence: Arc<Evidence>) -> StandardAddonSet {
 
 pub fn profile(label: &str) -> String {
     format!(
-        "format = 1\n[[steps]]\nkind = 'plugin'\nid = 'context'\nplugin = 'rsi.agent.context.default'\n[[steps]]\nkind = 'plugin'\nid = 'plan'\nplugin = 'fixture.workbench.plan'\nconfig = {{ allow_tools = ['spawn_agent'] }}\n[[steps]]\nkind = 'plugin'\nid = 'tool'\nplugin = 'fixture.workbench.tool'\nconfig = {{ label = '{label}' }}\n[[steps]]\nkind = 'plugin'\nid = 'agents'\nplugin = 'rsi.agent.tools'\n"
+        "format = 1\n[[steps]]\nkind = 'plugin'\nid = 'context'\nplugin = 'rsi.agent.context.default'\n[[steps]]\nkind = 'plugin'\nid = 'plan'\nplugin = 'fixture.workbench.plan'\nconfig = {{ allow_tools = ['subagent_fork'] }}\n[[steps]]\nkind = 'plugin'\nid = 'tool'\nplugin = 'fixture.workbench.tool'\nconfig = {{ label = '{label}' }}\n[[steps]]\nkind = 'plugin'\nid = 'agents'\nplugin = 'rsi.agent.tools'\n"
     )
 }
 

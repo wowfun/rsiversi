@@ -41,8 +41,12 @@ async fn edition_manifest_presets_protocols_and_capabilities_are_authoritative()
     #[cfg(not(feature = "full"))]
     {
         assert_eq!(BuildEdition::CURRENT, BuildEdition::Core);
-        assert!(COMPILED_CAPABILITIES.is_empty());
-        assert!(ENHANCEMENTS.iter().all(|spec| !spec.compiled));
+        assert_eq!(COMPILED_CAPABILITIES, ["program"]);
+        assert!(
+            ENHANCEMENTS
+                .iter()
+                .all(|spec| spec.compiled == (spec.id == "program"))
+        );
     }
     #[cfg(feature = "full")]
     {
@@ -101,19 +105,12 @@ async fn edition_manifest_presets_protocols_and_capabilities_are_authoritative()
         .iter()
         .map(|leaf| leaf.plugin().as_str())
         .collect();
-    #[cfg(not(feature = "full"))]
-    {
-        assert!(!standard_plugins.contains("rsi.browser.tools"));
-        assert!(!standard_plugins.contains("rsi.agent.program.tools"));
-    }
-    #[cfg(feature = "full")]
-    {
-        assert!(standard_plugins.contains("rsi.browser.tools"));
-        assert!(!listed_ids.is_empty());
-        assert!(listed_ids.contains("workflow"));
-        #[cfg(target_os = "linux")]
-        assert!(listed_ids.contains("deploy-check"));
-    }
+    assert!(!standard_plugins.contains("rsi.agent.program.tools"));
+    let full_linux = cfg!(all(feature = "full", target_os = "linux"));
+    assert_eq!(standard_plugins.contains("rsi.browser.tools"), full_linux);
+    assert_eq!(listed_ids.contains("deploy-check"), full_linux);
+    assert!(listed_ids.contains("ptc"));
+    assert!(listed_ids.contains("creator"));
 
     let protocols: BTreeSet<String> = product_protocols().into_iter().map(|p| p.name).collect();
     #[cfg(not(feature = "full"))]
@@ -136,7 +133,7 @@ async fn edition_manifest_presets_protocols_and_capabilities_are_authoritative()
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn node_runtime_is_inert_when_disabled_and_activates_explicitly_in_core_without_workflow() {
+async fn node_runtime_is_inert_when_disabled_and_activates_explicitly_in_both_editions() {
     use std::os::unix::fs::PermissionsExt as _;
 
     let root = tempfile::tempdir().unwrap();
@@ -190,7 +187,7 @@ async fn node_runtime_is_inert_when_disabled_and_activates_explicitly_in_core_wi
     );
     assert!(host.shutdown().await.is_clean());
 
-    // 2. Enabling node-runtime activates rsi.node.runtime cleanly even in slim core (no workflow).
+    // 2. Enabling node-runtime activates rsi.node.runtime cleanly in both editions.
     let enabled_profile = canonical_root.join("enabled.profile.toml");
     std::fs::write(
         &enabled_profile,
@@ -309,10 +306,6 @@ async fn core_absent_capabilities_fail_with_typed_recoverable_diagnostics() {
             "format = 1\n[[steps]]\nkind = \"patch\"\ntarget = \"deploy-check\"\nenabled = true\n",
         ),
         (
-            "program",
-            "format = 1\n[[steps]]\nkind = \"plugin\"\nid = \"p\"\nplugin = \"rsi.agent.program.runtime\"\n",
-        ),
-        (
             "lsp",
             "format = 1\n[[steps]]\nkind = \"plugin\"\nid = \"l\"\nplugin = \"rsi.lsp\"\n",
         ),
@@ -355,8 +348,7 @@ async fn core_absent_capabilities_fail_with_typed_recoverable_diagnostics() {
 
 #[cfg(all(target_os = "linux", not(feature = "full")))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn core_on_full_persisted_state_denies_protected_deploy_check_refuses_workflow_and_ssh_and_keeps_schedule()
- {
+async fn core_on_full_persisted_state_denies_protected_deploy_check_and_ssh_and_keeps_schedule() {
     use rsi_agent_session_protocol::{
         AgentPresetId, FrozenAgentSettings, SessionFact, SessionFactBody, SessionHeader, SessionId,
         SessionProtectionScope, TurnId,
@@ -447,27 +439,7 @@ async fn core_on_full_persisted_state_denies_protected_deploy_check_refuses_work
         .await
         .unwrap();
 
-    // 2. Workflow-preset Session
-    let workflow_id = SessionId::new("wf-session-001").unwrap();
-    let workflow_header = SessionHeader::new_local(
-        workflow_id.clone(),
-        now + 1,
-        workspace.to_str().unwrap(),
-        AgentPresetId::new("workflow").unwrap(),
-        settings.clone(),
-    )
-    .unwrap();
-    store
-        .append(AppendBatch {
-            session_id: workflow_id.clone(),
-            expected_seq: 0,
-            header: Some(workflow_header),
-            facts: vec![seed_fact(now + 1)],
-        })
-        .await
-        .unwrap();
-
-    // 3. Remote SSH Session
+    // 2. Remote SSH Session
     let ssh_id = SessionId::new("ssh-session-001").unwrap();
     let ssh_target = ExecutionTargetId::parse("b".repeat(32)).unwrap();
     let ssh_coords = ExecutionCoordinates::new(
@@ -563,9 +535,6 @@ max_output_reserve_tokens = 16384
     );
     let service = running.session_service().unwrap();
 
-    // Control case 1: persisted `standard` session with `fixture/fixture-model` passes model
-    // deployment validation (reaching missing generation rather than an unregistered deployment),
-    // proving the workflow session below fails specifically for `WorkflowUnavailable(Absent)`.
     let control_handle = service.attach(&control_id).await.unwrap();
     let control_err = control_handle
         .submit(rsi_session_protocol::SubmitInput {
@@ -601,44 +570,6 @@ max_output_reserve_tokens = 16384
         "protected deploy-check Session must remain denied fail-closed under core edition"
     );
 
-    // Workflow-preset Session: reading cold history stays readable without panic,
-    // while submitting fails specifically with `WorkflowUnavailable(Absent)`.
-    let workflow_handle = service.attach(&workflow_id).await.unwrap();
-    assert_eq!(
-        workflow_handle
-            .header()
-            .await
-            .unwrap()
-            .agent_preset_id()
-            .as_str(),
-        "workflow"
-    );
-    let submit_err = workflow_handle
-        .submit(rsi_session_protocol::SubmitInput {
-            origin: rsi_session_protocol::SubmissionOrigin::User,
-            attribution: None,
-            reasoning_effort: None,
-            delivery: rsi_agent_session_protocol::MessageDelivery::NextTurn,
-            message_id: rsi_agent_session_protocol::MessageId::new("msg-wf-1").unwrap(),
-            content: vec![rsi_session_protocol::SessionInput::Text {
-                text: "resume workflow".into(),
-            }]
-            .try_into()
-            .unwrap(),
-            model: None,
-            sandbox: None,
-        })
-        .await
-        .expect_err("submitting to a workflow-preset Session must fail cleanly under core edition");
-    assert_eq!(
-        submit_err,
-        rsi_session_protocol::SessionError::WorkflowUnavailable(
-            rsi_session_protocol::WorkflowRuntimeKind::Absent
-        ),
-        "expected WorkflowUnavailable(Absent), not unrelated model/deployment error"
-    );
-    drop(workflow_handle);
-
     // Remote SSH Session MUST NOT fall back to Local (explicit ApiError::Unavailable).
     assert_eq!(
         service.attach(&ssh_id).await.unwrap_err(),
@@ -646,28 +577,26 @@ max_output_reserve_tokens = 16384
         "remote SSH Session must refuse with ApiError::Unavailable (no Local fallback)"
     );
 
-    // Ordinary standard Session works cleanly and creating a new workflow Session fails with WorkflowUnavailable(Absent).
     let ws = running
         .workspace_registry()
         .unwrap()
         .get_or_create(&workspace)
         .await
         .unwrap();
+    let creator = service
+        .create(CreateSession {
+            fork: None,
+            workspace_id: ws.id.clone(),
+            session_id: SessionId::new("core-creator-001").unwrap(),
+            agent_preset_id: Some(AgentPresetId::new("creator").unwrap()),
+        })
+        .await
+        .unwrap();
     assert_eq!(
-        service
-            .create(CreateSession {
-                fork: None,
-                workspace_id: ws.id.clone(),
-                session_id: SessionId::new("core-wf-new-001").unwrap(),
-                agent_preset_id: Some(AgentPresetId::new("workflow").unwrap()),
-            })
-            .await
-            .unwrap_err(),
-        rsi_session_protocol::SessionError::WorkflowUnavailable(
-            rsi_session_protocol::WorkflowRuntimeKind::Absent
-        ),
-        "creating a workflow Session must return WorkflowUnavailable(Absent) under core edition"
+        creator.header().await.unwrap().agent_preset_id().as_str(),
+        "creator"
     );
+    drop(creator);
     let created = service
         .create(CreateSession {
             fork: None,

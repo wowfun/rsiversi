@@ -347,8 +347,7 @@ async fn a_maximum_escaped_blocker_survives_host_restart() {
     assert!(restarted.shutdown().await.is_clean());
 }
 
-#[cfg(feature = "full")]
-async fn workflow_chat(Json(request): Json<serde_json::Value>) -> Response {
+async fn ptc_chat(Json(request): Json<serde_json::Value>) -> Response {
     if request["messages"]
         .as_array()
         .unwrap()
@@ -357,8 +356,10 @@ async fn workflow_chat(Json(request): Json<serde_json::Value>) -> Response {
     {
         return chat();
     }
-    let arguments = serde_json::json!({"script":"return {goalWorkflow: 42};"}).to_string();
-    let call = serde_json::json!({"choices":[{"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"goal-workflow","type":"function","function":{"name":"run_workflow","arguments":arguments}}]},"finish_reason":null}]});
+    let arguments =
+        serde_json::json!({"code":"const n: number = 40; n + 2","description":"Check the result"})
+            .to_string();
+    let call = serde_json::json!({"choices":[{"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"goal-ptc","type":"function","function":{"name":"run_code","arguments":arguments}}]},"finish_reason":null}]});
     let finish = serde_json::json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":2,"completion_tokens":1}});
     Response::builder()
         .status(StatusCode::OK)
@@ -369,11 +370,10 @@ async fn workflow_chat(Json(request): Json<serde_json::Value>) -> Response {
         .unwrap()
 }
 
-#[cfg(feature = "full")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires explicit RSI_TEST_NODE native integration"]
-async fn finite_goal_round_creates_and_completes_one_real_workflow() {
-    use rsi_agent_session_protocol::{AgentPresetId, ProgramOutcome};
+async fn finite_goal_round_executes_one_foreground_typescript_call() {
+    use rsi_agent_session_protocol::AgentPresetId;
     let node =
         std::fs::canonicalize(std::env::var_os("RSI_TEST_NODE").expect("explicit Node")).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -390,7 +390,7 @@ async fn finite_goal_round_creates_and_completes_one_real_workflow() {
     let provider = tokio::spawn(async move {
         axum::serve(
             listener,
-            Router::new().route("/v1/chat/completions", post(workflow_chat)),
+            Router::new().route("/v1/chat/completions", post(ptc_chat)),
         )
         .await
         .unwrap();
@@ -408,8 +408,8 @@ async fn finite_goal_round_creates_and_completes_one_real_workflow() {
                 .await
                 .unwrap()
                 .id,
-            session_id: SessionId::new("goal-workflow").unwrap(),
-            agent_preset_id: Some(AgentPresetId::new("workflow").unwrap()),
+            session_id: SessionId::new("goal-ptc").unwrap(),
+            agent_preset_id: Some(AgentPresetId::new("ptc").unwrap()),
         })
         .await
         .unwrap();
@@ -417,17 +417,14 @@ async fn finite_goal_round_creates_and_completes_one_real_workflow() {
     assert_eq!(stopped(&handle).await.stage, GoalDriverStage::Disarmed);
     let history = handle.history_before(None, 128).await.unwrap();
     assert!(!history.has_more);
-    let workflows = handle
-        .list_workflows(rsi_session_protocol::WorkflowList {
-            cursor: None,
-            limit: 16,
-        })
-        .await
-        .unwrap();
-    let completed = workflows
-        .runs
+    let completed = history
+        .facts
         .iter()
-        .filter(|run| run.outcome == Some(ProgramOutcome::Completed))
+        .filter(|fact| {
+            matches!(fact.body(),
+                SessionFactBody::ToolResult { result, .. } if !result.is_error && result.value == 42
+            )
+        })
         .count();
     let goal = state(&handle).await.goal.unwrap();
     assert_eq!(goal.allocated_rounds, 1);
@@ -435,10 +432,9 @@ async fn finite_goal_round_creates_and_completes_one_real_workflow() {
     provider.abort();
     assert_eq!(
         completed, 1,
-        "a finite Goal round must complete its workflow: {:?}",
+        "a finite Goal round must run its program once: {:?}",
         history.facts
     );
-    assert_eq!(workflows.runs.len(), 1);
 }
 
 #[derive(Default)]
@@ -1316,10 +1312,6 @@ async fn assert_unauthorized_goal_edits(
                 "request_id":"viewer-complete", "expected_revision":{"kind":"durable","control_seq":1},
                 "action":{"action":"complete","id":"test-goal","source":{"kind":"owner"}}
             }),
-        ),
-        (
-            rsi_session_api::Operation::CancelWorkflow,
-            serde_json::json!("viewer-run"),
         ),
     ] {
         assert!(matches!(

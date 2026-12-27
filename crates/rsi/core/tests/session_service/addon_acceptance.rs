@@ -196,7 +196,7 @@ async fn independent_addon_owns_draft_state_policy_generations_and_cold_recovery
     waiter.await.unwrap();
     assert_tool_label(&old, "A").await;
     assert!(!enabled(&old).await);
-    let child = fork_completed_state(&running, &provider, &new).await;
+    let child = fork_with_an_active_plan(&running, &provider, &new).await;
     assert!(running.shutdown().await.is_clean());
     drop((old, new, running));
     assert_eq!(evidence.live_tools.load(Ordering::SeqCst), 0);
@@ -349,7 +349,7 @@ async fn assert_tool_label(handle: &Arc<dyn SessionHandle>, label: &str) {
         .unwrap();
     assert_eq!(value["label"], label);
 }
-async fn fork_completed_state(
+async fn fork_with_an_active_plan(
     running: &RunningRsi,
     provider: &Provider,
     parent: &Arc<dyn SessionHandle>,
@@ -362,8 +362,8 @@ async fn fork_completed_state(
         .entry("fork-workbench".into())
         .or_default()
         .push_back(Some((
-            "spawn_agent",
-            json!({"task_name":"workbench-child","message":"child acceptance","fork_turns":"all"}),
+            "subagent_fork",
+            json!({"task_name":"workbench-child","message":"child acceptance"}),
         )));
     run_workbench_message(parent, "fork-workbench").await;
     let children = parent.inspect().await.unwrap().tree.descendants;
@@ -391,7 +391,7 @@ async fn fork_completed_state(
     .unwrap();
     assert!(
         !enabled(&child).await,
-        "fork uses completed-turn boundary, excluding later idle command"
+        "the child must reset plan mode at the pre-Step fork"
     );
     assert!(enabled(parent).await);
     id

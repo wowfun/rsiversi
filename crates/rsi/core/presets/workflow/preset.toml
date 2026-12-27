@@ -1,2 +1,0 @@
-name = "Workflow"
-description = "Use Standard tools together in a program to process batches of results. Requires a Node.js runtime configured on the host."

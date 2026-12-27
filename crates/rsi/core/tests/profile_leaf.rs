@@ -91,7 +91,6 @@ impl Fixture {
                 Arc::new(rsi_node_runtime::NodeRuntimeFactory),
             )
             .unwrap();
-        #[cfg(feature = "full")]
         builder
             .register_linked(
                 "rsi.agent.program.runtime",
@@ -240,23 +239,17 @@ async fn inline_steps_preserve_comments_and_leaf_configuration_is_bounded_before
 }
 
 #[tokio::test]
-async fn workflow_runtime_preview_validates_configuration_by_plugin_identity_not_leaf_name() {
+async fn program_runtime_preview_validates_configuration_by_plugin_identity_not_leaf_name() {
     let abs_node = if cfg!(windows) {
         "C:/node/node.exe"
     } else {
         "/usr/bin/node"
     };
-    #[cfg(feature = "full")]
     let source = format!(
         "format=1\n[[steps]]\nkind='plugin'\nid='shared-node'\nplugin='rsi.node.runtime'\nenabled=false\nconfig={{node='{abs_node}'}}\n[[steps]]\nkind='plugin'\nid='custom-node'\nplugin='rsi.agent.program.runtime'\nenabled=false\nconfig={{node='{abs_node}'}}\n"
     );
-    #[cfg(not(feature = "full"))]
-    let source = format!(
-        "format=1\n[[steps]]\nkind='plugin'\nid='shared-node'\nplugin='rsi.node.runtime'\nenabled=false\nconfig={{node='{abs_node}'}}\n"
-    );
     let f = Fixture::new(&source);
     f.edit("shared-node", HostLeafEdit::Enabled(true)).unwrap();
-    #[cfg(feature = "full")]
     {
         f.edit("custom-node", HostLeafEdit::Enabled(true)).unwrap();
         f.edit(
@@ -278,7 +271,6 @@ async fn workflow_runtime_preview_validates_configuration_by_plugin_identity_not
     ));
     assert_eq!(fs::read(&enabled.path).unwrap(), original);
     enabled.runtime.shutdown().await;
-    #[cfg(feature = "full")]
     {
         let unconfigured = Fixture::new(
             "format=1\n[[steps]]\nkind='plugin'\nid='custom-node'\nplugin='rsi.agent.program.runtime'\nenabled=false\n",
@@ -303,7 +295,6 @@ async fn workflow_runtime_preview_validates_configuration_by_plugin_identity_not
         json!({"node":abs_node,"environment":[["NODE_OPTIONS","--require secret"]]}),
         json!({"node":abs_node,"environment":[["SECRET_TOKEN","not-allowlisted"]]}),
     ] {
-        #[cfg(feature = "full")]
         assert!(matches!(
             f.edit("custom-node", HostLeafEdit::Configuration(&value)),
             Err(ProfileEditError::ConfigurationBounds)
@@ -320,7 +311,6 @@ async fn workflow_runtime_preview_validates_configuration_by_plugin_identity_not
     };
     let value = json!({"node":abs_node,"environment":allowed_env});
     let original = fs::read(&f.path).unwrap();
-    #[cfg(feature = "full")]
     f.edit("custom-node", HostLeafEdit::Configuration(&value))
         .unwrap();
     f.edit("shared-node", HostLeafEdit::Configuration(&value))
