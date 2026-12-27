@@ -2607,6 +2607,11 @@ test("QuotePreview, searchable ModelSelection (0 RPCs), and PermissionPresets ri
   stage.append(transcript);
   doc.body.append(stage);
 
+  let observed;
+  win.MutationObserver = class {
+    observe(node) { observed = node; }
+    disconnect() { observed = undefined; }
+  };
   const quoteInput = doc.createElement("textarea");
   const quotes = [];
   const qp = createQuotePreviewController({ doc, stage, scrollPort:stage, transcript, input: quoteInput, quotes });
@@ -2627,8 +2632,10 @@ test("QuotePreview, searchable ModelSelection (0 RPCs), and PermissionPresets ri
   });
   transcript.dispatchEvent({ type: "pointerup" });
   assert.equal(qp.floatingAction.hidden, false);
+  assert.equal(observed, transcript);
   assert.equal(reads, 0);
   qp.floatingAction.click();
+  assert.equal(observed, undefined);
   assert.equal(reads, 1);
   assert.deepEqual(quotes, ["Important invariant"]);
   assert.equal(qp.quoteStrip.querySelectorAll("[data-quote-preview]").length, 1);

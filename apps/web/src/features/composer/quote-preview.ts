@@ -101,6 +101,7 @@ export function createQuotePreviewController(options: QuotePreviewOptions): Quot
   const surface = doc.createElement("div");
   surface.className = "rsi-text-interaction";
   let range: Range | undefined;
+  let mutations: MutationObserver | undefined;
   let outlet: SlotOutletController | undefined;
 
   function refreshLabels(): void {
@@ -231,6 +232,11 @@ export function createQuotePreviewController(options: QuotePreviewOptions): Quot
     doc.addEventListener("pointerdown", outside, true);
     doc.addEventListener("keydown", escape, true);
     doc.addEventListener("selectionchange", changed);
+    // A DOM replacement can collapse a live Range without firing selectionchange.
+    if (range) {
+      mutations ??= new doc.defaultView!.MutationObserver(() => { if (range?.collapsed) hideFloating(); });
+      mutations.observe(transcript, {subtree:true, childList:true, characterData:true});
+    }
     scrollPort.addEventListener("scroll", hideFloating, {passive:true});
     doc.defaultView!.addEventListener("resize", hideFloating);
   }
@@ -262,6 +268,7 @@ export function createQuotePreviewController(options: QuotePreviewOptions): Quot
     doc.removeEventListener("pointerdown", outside, true);
     doc.removeEventListener("keydown", escape, true);
     doc.removeEventListener("selectionchange", changed);
+    mutations?.disconnect();
     scrollPort.removeEventListener("scroll", hideFloating);
     doc.defaultView!.removeEventListener("resize", hideFloating);
     range = undefined;

@@ -3218,7 +3218,8 @@ The [selection action](renderers.md) anchors to the first visible line
 and stays inside the visible transcript, clear of the scrollbar and sticky
 composer. Scrolling dismisses the action. It has a 44 px touch target.
 Text is read when requested. Clearing or replacing the selection
-expires the action. Browser selection and copying remain independent.
+expires the action, including when formatted content replaces selected
+source text. Browser selection and copying remain independent.
 Selected transcript quotes stay in the [current draft](runtime.md) as
 individually removable inline chips. The selection action keeps Markdown
 formatting for just the selected content, excluding action controls. Each

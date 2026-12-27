@@ -10671,11 +10671,18 @@ async function checkSelectionActions(context, origin, locale) {
     const action=page.locator(".rsi-text-interaction");
     const quote=action.locator("[data-action=quote-selection]");
     const native=()=>page.evaluate(()=>window.__E2E__.select());
+    const firstParagraph = page.locator('[data-entry-id="select"] .rsi-entry-body p').first();
+    await firstParagraph.locator("strong").waitFor();
     assert(!await page.evaluate(()=>window.__E2E__.menu()));
     await native();
     await quote.waitFor();
+    await firstParagraph.evaluate(el => el.replaceWith(el.cloneNode(true)));
+    await action.waitFor({state:"detached", timeout:2000});
+    await native();
+    await quote.waitFor();
     const old=await quote.elementHandle();
-    const selected=await page.evaluate(()=>window.getSelection().toString());
+    const selected=locale === "en" ? "Check the second chart." : "请核对第二张图的读数。";
+    assert.equal(await page.evaluate(()=>window.getSelection().toString()), selected);
     const bounds=()=>action.evaluate(el=>{
       const r=el.getBoundingClientRect();
       const t=document.querySelector("#rsi-conversation-transcript").getBoundingClientRect();
