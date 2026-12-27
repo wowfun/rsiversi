@@ -136,12 +136,13 @@ impl Batch {
         let mut bytes = 0;
         let mut omissions = 0;
         for (record, text) in fields {
-            if text.as_ref().is_empty() {
+            if text.as_ref().is_empty()
+                || (record.kind == ReferenceContentKind::ToolEvidence
+                    && !visible_tool_text(text.as_ref()))
+            {
                 continue;
             }
-            if text.as_ref().len() > MAXIMUM_REFERENCE_TEXT_BYTES
-                || record.validate().is_err()
-            {
+            if text.as_ref().len() > MAXIMUM_REFERENCE_TEXT_BYTES || record.validate().is_err() {
                 omissions += 1;
                 continue;
             }
@@ -149,9 +150,7 @@ impl Batch {
             bytes += document.metadata_json.len() + document.text.len() + 128;
             self.documents.push(document);
         }
-        if self.retained + bytes > 64 * 1024 * 1024
-            || self.documents.len() > 8192
-        {
+        if self.retained + bytes > 64 * 1024 * 1024 || self.documents.len() > 8192 {
             let fields = self.documents.len() - start;
             self.documents.truncate(start);
             if bytes > 64 * 1024 * 1024 || fields > 8192 {
@@ -163,6 +162,16 @@ impl Batch {
         self.omissions += omissions;
         Ok(true)
     }
+}
+
+fn visible_tool_text(text: &str) -> bool {
+    // Only explicit display text can be indexed. A serialized payload in that
+    // field is still a Tool envelope, even if an adapter labeled it as prose.
+    let trimmed = text.trim();
+    !trimmed.is_empty()
+        && !text.bytes().any(|b| matches!(b,0..=8|11..=12|14..=31|127))
+        && !(trimmed.starts_with(['{', '['])
+            && serde_json::from_str::<serde::de::IgnoredAny>(trimmed).is_ok())
 }
 
 fn text_digest(text: &str) -> String {
@@ -239,86 +248,85 @@ pub(super) fn indexed_selection(
     text: &str,
     expected: &ReferenceSource,
 ) -> Result<(ReferenceSource, ReferenceSelection)> {
-    let (source, record, through_seq, end, scanned_bytes, digest) =
-        if let Some(rest) = metadata.strip_prefix(b"v1\n") {
-            let raw = std::str::from_utf8(rest).map_err(invalid)?;
-            let mut parts = raw.split('\n');
-            let source = match parts.next().ok_or_else(|| invalid("truncated metadata"))? {
-                "n" => {
-                    let sid = parts.next().ok_or_else(|| invalid("missing session_id"))?;
-                    let sha = parts.next().ok_or_else(|| invalid("missing header_sha256"))?;
-                    let binding = ReferenceBinding {
-                        session_id: rsi_agent_session_protocol::SessionId::new(sid)
-                            .map_err(invalid)?,
-                        header_sha256: sha.to_owned(),
-                    };
-                    binding.validate().map_err(invalid)?;
-                    ReferenceSource::Native { binding }
-                }
-                "o" => {
-                    let owner = parts.next().ok_or_else(|| invalid("missing owner"))?.to_owned();
-                    let id = parts.next().ok_or_else(|| invalid("missing id"))?.to_owned();
-                    let epoch: u64 = parts
-                        .next()
-                        .ok_or_else(|| invalid("missing epoch"))?
-                        .parse()
-                        .map_err(invalid)?;
-                    let src = ReferenceSource::Observed { owner, id, epoch };
-                    src.validate().map_err(invalid)?;
-                    src
-                }
-                _ => return Err(invalid("unknown metadata source tag")),
-            };
-            let sequence: u64 = parts
-                .next()
-                .ok_or_else(|| invalid("missing sequence"))?
-                .parse()
-                .map_err(invalid)?;
-            let kind = decode_kind(parts.next().ok_or_else(|| invalid("missing kind"))?)?;
-            let content_index: usize = parts
-                .next()
-                .ok_or_else(|| invalid("missing content_index"))?
-                .parse()
-                .map_err(invalid)?;
-            let record = ReferenceRecord {
-                sequence,
-                kind,
-                content_index,
-            };
-            record.validate().map_err(invalid)?;
-            let through_seq: u64 = parts
-                .next()
-                .ok_or_else(|| invalid("missing through_seq"))?
-                .parse()
-                .map_err(invalid)?;
-            let end: usize = parts
-                .next()
-                .ok_or_else(|| invalid("missing length"))?
-                .parse()
-                .map_err(invalid)?;
-            let scanned_bytes: usize = parts
-                .next()
-                .ok_or_else(|| invalid("missing scanned_bytes"))?
-                .parse()
-                .map_err(invalid)?;
-            let digest_raw = parts.next().ok_or_else(|| invalid("missing digest"))?;
-            if parts.next().is_some() {
-                return Err(invalid("trailing metadata fields"));
+    let (source, record, through_seq, end, scanned_bytes, digest) = if let Some(rest) =
+        metadata.strip_prefix(b"v1\n")
+    {
+        let raw = std::str::from_utf8(rest).map_err(invalid)?;
+        let mut parts = raw.split('\n');
+        let source = match parts.next().ok_or_else(|| invalid("truncated metadata"))? {
+            "n" => {
+                let sid = parts.next().ok_or_else(|| invalid("missing session_id"))?;
+                let sha = parts
+                    .next()
+                    .ok_or_else(|| invalid("missing header_sha256"))?;
+                let binding = ReferenceBinding {
+                    session_id: rsi_agent_session_protocol::SessionId::new(sid).map_err(invalid)?,
+                    header_sha256: sha.to_owned(),
+                };
+                binding.validate().map_err(invalid)?;
+                ReferenceSource::Native { binding }
             }
-            let digest = (!digest_raw.is_empty()).then(|| digest_raw.to_owned());
-            (source, record, through_seq, end, scanned_bytes, digest)
-        } else {
-            type Coordinate = (
-                ReferenceSource,
-                ReferenceRecord,
-                u64,
-                usize,
-                usize,
-                Option<String>,
-            );
-            rsi_counters::observe!(Serialization);
-            serde_json::from_slice::<Coordinate>(metadata).map_err(invalid)?
+            "o" => {
+                let owner = parts
+                    .next()
+                    .ok_or_else(|| invalid("missing owner"))?
+                    .to_owned();
+                let id = parts
+                    .next()
+                    .ok_or_else(|| invalid("missing id"))?
+                    .to_owned();
+                let epoch: u64 = parts
+                    .next()
+                    .ok_or_else(|| invalid("missing epoch"))?
+                    .parse()
+                    .map_err(invalid)?;
+                let src = ReferenceSource::Observed { owner, id, epoch };
+                src.validate().map_err(invalid)?;
+                src
+            }
+            _ => return Err(invalid("unknown metadata source tag")),
         };
+        let sequence: u64 = parts
+            .next()
+            .ok_or_else(|| invalid("missing sequence"))?
+            .parse()
+            .map_err(invalid)?;
+        let kind = decode_kind(parts.next().ok_or_else(|| invalid("missing kind"))?)?;
+        let content_index: usize = parts
+            .next()
+            .ok_or_else(|| invalid("missing content_index"))?
+            .parse()
+            .map_err(invalid)?;
+        let record = ReferenceRecord {
+            sequence,
+            kind,
+            content_index,
+        };
+        record.validate().map_err(invalid)?;
+        let through_seq: u64 = parts
+            .next()
+            .ok_or_else(|| invalid("missing through_seq"))?
+            .parse()
+            .map_err(invalid)?;
+        let end: usize = parts
+            .next()
+            .ok_or_else(|| invalid("missing length"))?
+            .parse()
+            .map_err(invalid)?;
+        let scanned_bytes: usize = parts
+            .next()
+            .ok_or_else(|| invalid("missing scanned_bytes"))?
+            .parse()
+            .map_err(invalid)?;
+        let digest_raw = parts.next().ok_or_else(|| invalid("missing digest"))?;
+        if parts.next().is_some() {
+            return Err(invalid("trailing metadata fields"));
+        }
+        let digest = (!digest_raw.is_empty()).then(|| digest_raw.to_owned());
+        (source, record, through_seq, end, scanned_bytes, digest)
+    } else {
+        return Err(invalid("obsolete history metadata encoding"));
+    };
     if &source != expected {
         return Err(invalid("cached source identity mismatch"));
     }

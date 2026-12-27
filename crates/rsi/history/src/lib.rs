@@ -9,6 +9,7 @@ mod plugin;
 mod settlement;
 use settlement::PendingReply;
 mod source;
+mod stream;
 mod tools;
 pub use authority::HistoryAuthority;
 pub use plugin::{HistoryApiFactory, HistoryContract, HistoryFactory};
@@ -126,6 +127,23 @@ impl ProductHistorySearch {
     ) -> Result<Reply> {
         request.validate()?;
         let mutation = request.spec().effect == rsi_api_protocol::OperationEffect::Mutation;
+        self.dispatch(mutation, cancellation, move |owner, stop| async move {
+            owner.execute(authority, request, &stop).await
+        })
+        .await
+        .map(PendingReply::deliver)
+    }
+
+    async fn dispatch<T, F>(
+        self: &Arc<Self>,
+        mutation: bool,
+        cancellation: CancellationToken,
+        run: impl FnOnce(Arc<Self>, CancellationToken) -> F + Send + 'static,
+    ) -> Result<T>
+    where
+        T: Send + 'static,
+        F: std::future::Future<Output = Result<T>> + Send + 'static,
+    {
         let stop = self.stop.child_token();
         let guard = stop.clone().drop_guard();
         let (_waiter, worker) = if mutation {
@@ -148,7 +166,7 @@ impl ProductHistorySearch {
                 let _permit = permit;
                 let _guard = worker;
                 settlement::worker(
-                    Box::pin(owner.execute(authority, request, &worker_stop)),
+                    Box::pin(run(owner, worker_stop.clone())),
                     mutation,
                     &worker_stop,
                 )
@@ -159,11 +177,9 @@ impl ProductHistorySearch {
             .execution
             .deadline_after(std::time::Duration::from_secs(30));
         if mutation {
-            return settlement::mutation(task, deadline, stop.clone())
-                .await
-                .map(PendingReply::deliver);
+            return settlement::mutation(task, deadline, stop).await;
         }
-        tokio::select! {biased;()=cancellation.cancelled()=>Err(ApiError::ShuttingDown),()=self.stop.cancelled()=>Err(ApiError::ShuttingDown),result=deadline.timeout(task)=>result.map_err(|_|ApiError::Unavailable)?.map_err(|_|ApiError::Unavailable)?.map(PendingReply::deliver)}
+        tokio::select! {biased;()=cancellation.cancelled()=>Err(ApiError::ShuttingDown),()=self.stop.cancelled()=>Err(ApiError::ShuttingDown),result=deadline.timeout(task)=>result.map_err(|_|ApiError::Unavailable)?.map_err(|_|ApiError::Unavailable)?}
     }
     /// Closes admission and drains actual reads and `SQLite` workers before releasing the lease.
     ///
@@ -229,26 +245,6 @@ impl ProductHistorySearch {
                 let _writer = self.writer.try_acquire().map_err(|_| ApiError::Capacity)?;
                 self.cache
                     .rebuild(cache::key(scope), source.identity, stop.clone())
-                    .await?
-            }
-            Request::Search { query, after, .. } => {
-                let key = cache::key(scope);
-                let mut coverage = self
-                    .cache
-                    .coverage(key.clone(), source.identity.clone(), stop.clone())
-                    .await?;
-                coverage.observed_through = source.through.to_string();
-                coverage.has_more =
-                    source.through > rsi_history_api::decimal(&coverage.indexed_through)?;
-                self.cache
-                    .search(
-                        key,
-                        scope.clone(),
-                        query.clone(),
-                        after.clone(),
-                        coverage,
-                        stop.clone(),
-                    )
                     .await?
             }
             Request::Read { hit, offset, .. } => self.read_original(hit, *offset, stop).await?,

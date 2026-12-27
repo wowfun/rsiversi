@@ -9,7 +9,7 @@ cannot be enumerated in this pass. Other families and known sources still advanc
 the failed family is retried by a fresh discovery pass. A partial scan never claims
 `discovery_complete`.
 
-This wasm-safe version-2 contract exposes lexical history separately from
+This wasm-safe contract exposes lexical history separately from
 navigation's metadata search. Queries select Conversation, Workspace or
 AccessibleHost: currently authorized registrations and locally saved history
 on this Host, including offline SSH and disconnected ACP journals. Searching
@@ -19,6 +19,17 @@ human API is not a model or Program tool. Hits carry precise source scope and
 remain candidates.
 Read and freeze reread the original through its source owner and reject a changed
 Header, observed epoch, text digest, content coordinate or byte length.
+
+The human `history/search-stream/1` subscription accepts
+`{scope,query,after?,continuation?}`. An initial call or a discovery
+continuation advances the disposable index. A query cursor reads already
+indexed results. Callers supply at most one continuation kind. Zero or more
+`{type:"matches",matches}` frames of up to eight candidates precede a single
+`{type:"done",progress,next}` frame. A stale query cursor yields a terminal
+`{type:"stale",reason}`. No candidate, count or continuation may be emitted
+after origin, protected Session or execution location authority is revoked.
+Match `highlights` are ordered, non-overlapping half-open UTF-16 code-unit
+ranges in `hit.preview`. They carry no original-selection authority.
 
 Query reads the existing index. Discover scans saved metadata and advances a
 bounded batch of pending sources; DiscoverQuery (`discover_query`, mutation)
@@ -42,8 +53,7 @@ horizons, omissions and remaining work. Refresh starts another finite pass.
 Rebuild deletes selected source entries; Reset accepts a Workspace range and rebuilds at most 64 admitted sources per
 step, returning the next exclusive source key for interruptible progress. Query cursors bind query, scope, actual caller, authorized
 source set, cache generation and content revision; changes require a fresh search
-with Stale. Per-source Search cursors bind their query, exact source and cache
-generation; each request independently rechecks caller authority. Discovery
+with Stale. A Conversation range selects an exact source on the same query path. Discovery
 continuations are opaque owner-retained tokens bound to the caller and range.
 Resuming a pass replaces its continuation. Reusing the old token or changing
 caller or range yields Stale without advancing the original pass.

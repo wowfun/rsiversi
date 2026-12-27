@@ -39,8 +39,12 @@ reply without collecting copies of neighboring fields. No surrounding
 page or live peer state is needed.
 Explicit oversized-record and text omissions advance
 coverage without pretending the original was indexed. Only direct human text,
-visible assistant text and explicit Tool text are exported; reasoning, provider
-requests, permissions and raw Tool JSON are excluded.
+visible assistant prose and sanitized visible Tool text enter the index.
+The Tool surface excludes serialized JSON objects and arrays, terminal controls
+and hidden structured output. Reasoning, provider requests, permissions and
+raw Tool arguments never enter the database. Navigation titles stay in memory.
+When this export surface changes the derived database is rebuilt in place under
+the same lease.
 Malformed source bodies instead leave that source unavailable without advancing
 its confirmed horizon; repairing durable truth belongs to the source owner.
 
@@ -48,7 +52,7 @@ The index has a 1 GiB page ceiling and bounded SQLite VM work. Its single
 connection requests a 1 MiB SQLite page cache. It uses DELETE
 journaling with `PRAGMA synchronous = NORMAL` (rebuildable derived cache) and a compact two-table layout (`state(key, value)` STRICT WITHOUT
 ROWID for generation/revision, catalog scopes and source coverage alongside the
-`documents` FTS5 table, `user_version = 7`, 20 total SQLite columns including
+`documents` FTS5 table, `user_version = 8`, 20 total SQLite columns including
 FTS5 hidden and shadow tables); no second writer or database is permitted in its
 dedicated directory.
 The index stores each field once in the FTS body. Each row binds the source
@@ -56,18 +60,18 @@ identity, record coordinate, observed cutoff, UTF-8 byte length and encoded
 original size. Search and Query construct a full-field selection for an admitted
 match. Fields up to 4096 bytes need no stored digest. The reader computes it
 from the complete field. Larger fields carry their digest from indexing to
-avoid repeatedly hashing up to 1 MiB per result. Search and Query derive
-up to 240 characters of plain text around a matching
-term after filtering on the admitted source keys. An exact term can be located
-directly in the body. FTS5 locates matches that need tokenizer normalization,
-such as case or diacritic folding. A change to the excerpt does not change the coordinates
+avoid repeatedly hashing up to 1 MiB per result. Query selects
+up to 240 characters of plain text around the strongest phrase in the admitted
+field and maps matched text to half-open UTF-16 offsets. FTS5 owns token
+normalization for case and diacritic matches. A literal multiword phrase
+takes precedence over an isolated early term. A change to the excerpt does not change the coordinates
 of the original. Each admitted row must still belong to the exact indexed Header
 or external epoch. A database with the previous metadata layout is rebuilt on
 open under the same exclusive lease.
 Source identity participates in the FTS index, so narrow scoped searches (`<= 16`
 admitted sources) and resets do not scan unrelated documents, while large-catalog
 queries (`> 16` admitted sources) match `body` directly and filter admitted
-sources in memory. Search keeps the catalog's source-key order through
+sources in memory. Query keeps the catalog's source-key order through
 admission. Look up candidate keys in that slice and ignore sources without
 indexed coverage before decoding candidate metadata. At the 64-hit limit,
 only another admitted, indexed source key warrants a continuation. Decode

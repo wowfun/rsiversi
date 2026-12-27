@@ -23,28 +23,6 @@ pub(super) enum Principal {
 impl Principal {
     pub(super) fn digest(&self) -> String {
         use sha2::{Digest as _, Sha256};
-        use std::sync::{Mutex, OnceLock};
-
-        if matches!(self, Self::Local) {
-            static LOCAL_DIGEST: OnceLock<String> = OnceLock::new();
-            return LOCAL_DIGEST
-                .get_or_init(|| {
-                    rsi_counters::observe!(Fingerprinting);
-                    hex::encode(
-                        rsi_counters::observe!(Hashing, Sha256::new())
-                            .chain_update("local")
-                            .finalize(),
-                    )
-                })
-                .clone();
-        }
-        static CACHE: OnceLock<Mutex<Vec<(Principal, String)>>> = OnceLock::new();
-        let cache = CACHE.get_or_init(|| Mutex::new(Vec::with_capacity(16)));
-        if let Ok(entries) = cache.lock()
-            && let Some((_, digest)) = entries.iter().find(|(principal, _)| principal == self)
-        {
-            return digest.clone();
-        }
         rsi_counters::observe!(Fingerprinting);
         let (prefix, id) = match self {
             Self::Local => ("local", ""),
@@ -52,22 +30,12 @@ impl Principal {
             Self::Ingress(label) => ("ingress:", label.as_str()),
             Self::Agent(id) => ("agent:", id.as_str()),
         };
-        let digest = hex::encode(
+        hex::encode(
             rsi_counters::observe!(Hashing, Sha256::new())
                 .chain_update(prefix)
                 .chain_update(id)
                 .finalize(),
-        );
-        if let Ok(mut entries) = cache.lock() {
-            if let Some((_, existing)) = entries.iter().find(|(principal, _)| principal == self) {
-                return existing.clone();
-            }
-            if entries.len() >= 16 {
-                entries.remove(0);
-            }
-            entries.push((self.clone(), digest.clone()));
-        }
-        digest
+        )
     }
 }
 

@@ -92,6 +92,8 @@ pub struct Match {
     pub scope: Scope,
     /// Candidate, whose original must be reread.
     pub hit: Hit,
+    /// Ordered offsets in the preview, independent of original selection.
+    pub highlights: Vec<Highlight>,
     /// Protected history can be read but never captured.
     pub reference_allowed: bool,
 }
@@ -184,19 +186,83 @@ impl Coverage {
         Ok(())
     }
 }
-/// Exclusive result continuation, fenced against query changes and cache rebuilds.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+/// Half-open UTF-16 code-unit range in the preview.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Cursor {
-    /// Private cache generation, a 32-character lowercase hex identity.
-    pub generation: String,
-    /// Exact previous query.
-    pub query: String,
-    /// Exact previous scope.
-    pub scope: Scope,
-    /// Last result row, canonical decimal.
-    pub after: String,
+pub struct Highlight {
+    /// Inclusive start.
+    pub start: usize,
+    /// Exclusive end.
+    pub end: usize,
 }
+
+/// A single authorized page of live history search.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SearchRequest {
+    /// Exact source, Workspace or authorized catalog.
+    pub scope: QueryScope,
+    /// Literal terms.
+    pub query: String,
+    /// Result cursor from a previous completion.
+    pub after: Option<QueryCursor>,
+    /// Discovery continuation for a partial index.
+    pub continuation: Option<String>,
+}
+
+impl SearchRequest {
+    /// Reuse the indexed query and discovery boundaries without a second request.
+    pub fn into_query(self) -> Result<Request> {
+        let Self {
+            scope,
+            query,
+            after,
+            continuation,
+        } = self;
+        let request = match after {
+            Some(cursor) if continuation.is_none() => Request::Query {
+                scope,
+                query,
+                after: Some(cursor),
+            },
+            Some(_) => return Err(invalid("choose one history continuation")),
+            None => Request::DiscoverQuery {
+                scope,
+                query,
+                after: continuation,
+            },
+        };
+        request.validate()?;
+        Ok(request)
+    }
+}
+
+/// Maximum candidates published under a single access check.
+pub const SEARCH_BATCH: usize = 8;
+
+/// Streamed search candidates or the terminal outcome for the page.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SearchFrame {
+    /// Authorized results in stable query order.
+    Matches {
+        /// One to eight candidates.
+        matches: Vec<Match>,
+    },
+    /// No more candidates on this page.
+    Done {
+        /// Authorized coverage at publication.
+        progress: QueryProgress,
+        /// Next query page if available.
+        next: Option<QueryCursor>,
+    },
+    /// The view used by the query cursor changed.
+    Stale {
+        /// Human-readable diagnostic.
+        reason: String,
+    },
+}
+
 /// Closed history request; each operation has its own advertised API identity.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
@@ -245,15 +311,6 @@ pub enum Request {
         /// Exact source scope.
         scope: Scope,
     },
-    /// Search indexed text within the exact source.
-    Search {
-        /// Exact source scope.
-        scope: Scope,
-        /// Literal lexical query; no FTS syntax is accepted.
-        query: String,
-        /// Exclusive continuation.
-        after: Option<Cursor>,
-    },
     /// Reread an original and return one scalar-aligned window.
     Read {
         /// Exact source scope.
@@ -287,7 +344,6 @@ impl Request {
     pub fn scope(&self) -> Option<&Scope> {
         match self {
             Self::Advance { scope }
-            | Self::Search { scope, .. }
             | Self::Read { scope, .. }
             | Self::Freeze { scope, .. }
             | Self::Rebuild { scope } => Some(scope),
@@ -361,30 +417,6 @@ impl Request {
                     decimal(&cursor.revision)?;
                 }
             }
-            Self::Search {
-                scope,
-                query,
-                after,
-            } => {
-                if query.trim().is_empty()
-                    || query.len() > 256
-                    || query.chars().any(char::is_control)
-                {
-                    return Err(invalid("history query must contain 1..=256 bytes"));
-                }
-                if let Some(cursor) = after
-                    && (cursor.scope != *scope
-                        || cursor.query != *query
-                        || cursor.generation.len() != 32
-                        || !cursor
-                            .generation
-                            .bytes()
-                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-                        || decimal(&cursor.after)? == 0)
-                {
-                    return Err(invalid("history cursor does not match query"));
-                }
-            }
             Self::Read { hit, offset, .. } => {
                 hit.validate()?;
                 if *offset > hit.original.end {
@@ -412,7 +444,6 @@ impl Request {
             Self::Progress { .. } => "progress",
             Self::Reset { .. } => "reset",
             Self::Advance { .. } => "advance",
-            Self::Search { .. } => "search",
             Self::Read { .. } => "read",
             Self::Freeze { .. } => "freeze",
             Self::Rebuild { .. } => "rebuild",
@@ -427,7 +458,7 @@ impl Request {
 pub fn operations() -> Vec<OperationSpec> {
     [
         "advance",
-        "search",
+        "search-stream",
         "read",
         "freeze",
         "rebuild",
@@ -440,13 +471,23 @@ pub fn operations() -> Vec<OperationSpec> {
     .map(operation_spec)
     .into()
 }
+/// Subscription descriptor for one page of authorized results.
+pub fn search_stream() -> OperationSpec {
+    operation_spec("search-stream")
+}
 fn operation_spec(name: &str) -> OperationSpec {
+    let subscription = name == "search-stream";
     OperationSpec {
         protocol: rsi_api_protocol::wire_contract!(),
-        id: OperationId::new("history", name, 2).expect("static history operation"),
+        id: OperationId::new("history", name, if subscription { 1 } else { 2 })
+            .expect("static history operation"),
         access: OperationAccess::Authenticated,
-        class: OperationClass::Data,
-        effect: if matches!(name, "search" | "read" | "query" | "progress") {
+        class: if subscription {
+            OperationClass::Subscription
+        } else {
+            OperationClass::Data
+        },
+        effect: if matches!(name, "search-stream" | "read" | "query" | "progress") {
             OperationEffect::Read
         } else {
             OperationEffect::Mutation
@@ -488,15 +529,6 @@ pub enum Reply {
         /// Current progress.
         coverage: Coverage,
     },
-    /// At most 64 candidates, bounded to 256 KiB encoded.
-    Hits {
-        /// Progress used for this search.
-        coverage: Coverage,
-        /// Untrusted candidate previews.
-        hits: Vec<Hit>,
-        /// More results, if present.
-        next: Option<Cursor>,
-    },
     /// Exact original source text after owner reread and digest validation.
     Original {
         /// Verified candidate coordinates.
@@ -531,6 +563,67 @@ pub struct Client {
     api: Arc<dyn ApiClient>,
 }
 impl Client {
+    /// Read a search subscription and verify each returned source against its range.
+    pub async fn search(
+        &self,
+        request: SearchRequest,
+    ) -> Result<futures_util::stream::BoxStream<'static, Result<SearchFrame>>> {
+        use futures_util::StreamExt as _;
+        let spec = search_stream();
+        let body = self
+            .api
+            .input_budget(spec.class)
+            .encode(&request, spec.maximum_request_bytes)?;
+        let query = request.into_query()?;
+        let rsi_api_protocol::ApiOutput::Stream(stream) = self.api.call(&spec, body).await? else {
+            return Err(invalid("expected a history stream"));
+        };
+        let mut count = 0;
+        let mut terminal = false;
+        Ok(stream
+            .map(move |item| {
+                let message = item?;
+                if terminal || message.binary.is_some() {
+                    return Err(invalid("unexpected history stream frame"));
+                }
+                let frame: SearchFrame =
+                    serde_json::from_slice(message.json.as_bytes()).map_err(invalid)?;
+                let (scope, text, previous) = match &query {
+                    Request::Query {
+                        scope,
+                        query,
+                        after,
+                    } => (scope, query, after.as_ref()),
+                    Request::DiscoverQuery { scope, query, .. } => (scope, query, None),
+                    _ => unreachable!("validated history stream"),
+                };
+                match &frame {
+                    SearchFrame::Matches { matches } => {
+                        count += matches.len();
+                        if !(1..=SEARCH_BATCH).contains(&matches.len()) || count > 64 {
+                            return Err(invalid("invalid search batch size"));
+                        }
+                        for item in matches {
+                            item.validate(scope)?;
+                        }
+                    }
+                    SearchFrame::Done { progress, next } => {
+                        validate_progress(progress)?;
+                        validate_cursor(scope, text, previous, next.as_ref(), count)?;
+                        terminal = true;
+                    }
+                    SearchFrame::Stale { reason } => {
+                        if count != 0 || reason.len() > 512 {
+                            return Err(invalid("invalid history restart"));
+                        }
+                        terminal = true;
+                    }
+                }
+                Ok(frame)
+            })
+            .boxed())
+    }
+
     /// Creates a typed proxy; availability is resolved when each operation is called.
     pub fn new(api: Arc<dyn ApiClient>) -> Self {
         Self { api }
@@ -583,7 +676,15 @@ pub fn validate_reply(request: &Request, reply: &Reply) -> Result<()> {
                 next,
             },
         ) => {
-            validate_matches_reply(scope, query, after.as_ref(), progress, matches, next.as_ref(), reply)?;
+            validate_matches_reply(
+                scope,
+                query,
+                after.as_ref(),
+                progress,
+                matches,
+                next.as_ref(),
+                reply,
+            )?;
             return Ok(());
         }
         (
@@ -627,48 +728,6 @@ pub fn validate_reply(request: &Request, reply: &Reply) -> Result<()> {
         }
         (Request::Advance { .. } | Request::Rebuild { .. }, Reply::Coverage { coverage }) => {
             coverage.validate()?;
-        }
-        (
-            Request::Search { scope, query, .. },
-            Reply::Hits {
-                coverage,
-                hits,
-                next,
-            },
-        ) => {
-            coverage.validate()?;
-            if hits.len() > 64 || encoded_json_len(reply)? > 256 * 1024 {
-                return Err(invalid("history result exceeds limit"));
-            }
-            let mut seen = std::collections::BTreeSet::new();
-            for hit in hits {
-                hit.validate()?;
-                if !seen.insert(serde_json::to_string(&hit.original.record).map_err(invalid)?) {
-                    return Err(invalid("duplicate history record"));
-                }
-                if hit.source != coverage.source {
-                    return Err(invalid("history source mismatch"));
-                }
-            }
-            if let Some(next) = next {
-                if hits.is_empty() {
-                    return Err(invalid("empty history continuation"));
-                }
-                if let Request::Search {
-                    after: Some(previous),
-                    ..
-                } = request
-                    && decimal(&next.after)? <= decimal(&previous.after)?
-                {
-                    return Err(invalid("history cursor did not advance"));
-                }
-                Request::Search {
-                    scope: scope.clone(),
-                    query: query.clone(),
-                    after: Some(next.clone()),
-                }
-                .validate()?;
-            }
         }
         (
             Request::Read { hit, offset, .. },
@@ -721,7 +780,7 @@ pub fn validate_reply(request: &Request, reply: &Reply) -> Result<()> {
 }
 fn validate_source(request: &Request, reply: &Reply) -> Result<()> {
     let source = match reply {
-        Reply::Coverage { coverage } | Reply::Hits { coverage, .. } => &coverage.source,
+        Reply::Coverage { coverage } => &coverage.source,
         Reply::Original { hit, .. } => &hit.source,
         Reply::Frozen { reference } => &reference.metadata.source,
         Reply::Matches { .. } | Reply::Progress { .. } | Reply::Stale { .. } => {
@@ -754,6 +813,37 @@ fn source_matches(scope: &Scope, source: &ReferenceSource) -> bool {
         _ => false,
     }
 }
+impl Match {
+    fn validate(&self, scope: &QueryScope) -> Result<()> {
+        self.hit.validate()?;
+        if self.label.len() > 512
+            || !scope.contains(&self.scope)
+            || !source_matches(&self.scope, &self.hit.source)
+        {
+            return Err(invalid("history candidate mismatch"));
+        }
+        let mut offset = 0;
+        let mut chars = self.hit.preview.chars();
+        for span in &self.highlights {
+            if span.start >= span.end || span.start < offset {
+                return Err(invalid("invalid history highlight order"));
+            }
+            for boundary in [span.start, span.end] {
+                while offset < boundary {
+                    offset += chars
+                        .next()
+                        .ok_or_else(|| invalid("history highlight outside preview"))?
+                        .len_utf16();
+                }
+                if offset != boundary {
+                    return Err(invalid("history highlight splits a surrogate pair"));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 fn validate_matches_reply(
     scope: &QueryScope,
     query: &str,
@@ -767,22 +857,25 @@ fn validate_matches_reply(
     if matches.len() > 64 || encoded_json_len(reply)? > 256 * 1024 {
         return Err(invalid("history result exceeds limit"));
     }
-    let mut seen = std::collections::BTreeSet::new();
-    for item in matches {
-        item.hit.validate()?;
-        if item.label.len() > 512
-            || !scope.contains(&item.scope)
-            || !source_matches(&item.scope, &item.hit.source)
-            || !seen.insert(
-                serde_json::to_string(&(&item.scope, &item.hit.original.record))
-                    .map_err(invalid)?,
-            )
-        {
-            return Err(invalid("history candidate mismatch"));
+    for (i, item) in matches.iter().enumerate() {
+        item.validate(scope)?;
+        if matches[..i].iter().any(|prior| {
+            prior.scope == item.scope && prior.hit.original.record == item.hit.original.record
+        }) {
+            return Err(invalid("duplicate history record"));
         }
     }
+    validate_cursor(scope, query, after, next, matches.len())
+}
+fn validate_cursor(
+    scope: &QueryScope,
+    query: &str,
+    after: Option<&QueryCursor>,
+    next: Option<&QueryCursor>,
+    count: usize,
+) -> Result<()> {
     if let Some(next) = next {
-        if matches.is_empty()
+        if count == 0
             || after.is_some_and(|p| {
                 decimal(&next.after).unwrap_or(0) <= decimal(&p.after).unwrap_or(u64::MAX)
             })

@@ -34,47 +34,6 @@ fn query_byte_and_continuation_bounds_reject_before_source_work() {
     }
 }
 
-#[test]
-fn replies_reject_hit_count_and_encoded_byte_overflow() {
-    let (request, hit, coverage) = fixture();
-    let hits = (0..64)
-        .map(|sequence| {
-            let mut hit = hit.clone();
-            hit.original.record.sequence = sequence + 1;
-            hit.original.through_seq = 65;
-            hit
-        })
-        .collect::<Vec<_>>();
-    let mut reply = Reply::Hits {
-        coverage,
-        hits,
-        next: None,
-    };
-    // Ensure the count probe uses distinct, valid records within the observed horizon.
-    if let Reply::Hits { coverage, .. } = &mut reply {
-        coverage.indexed_through = "65".into();
-        coverage.observed_through = "65".into();
-    }
-    validate_reply(&request, &reply).unwrap();
-    if let Reply::Hits { hits, .. } = &mut reply {
-        let mut extra = hit;
-        extra.original.record.sequence = 65;
-        extra.original.through_seq = 65;
-        hits.push(extra);
-    }
-    assert!(validate_reply(&request, &reply).is_err());
-    if let Reply::Hits { hits, .. } = &mut reply {
-        hits.pop();
-        for hit in hits {
-            hit.original.end = 2048;
-            hit.original.scanned_bytes = 4096;
-            hit.preview = "\u{0001}".repeat(2048);
-            hit.validate().unwrap();
-        }
-    }
-    assert!(serde_json::to_vec(&reply).unwrap().len() > 256 * 1024);
-    assert!(validate_reply(&request, &reply).is_err());
-}
 fn fixture() -> (Request, Hit, Coverage) {
     let scope = serde_json::from_value(
         json!({"workspace":"b".repeat(64),"conversation":{"kind":"external","id":"history"}}),
@@ -89,8 +48,8 @@ fn fixture() -> (Request, Hit, Coverage) {
         has_more: false,
     };
     (
-        Request::Search {
-            scope,
+        Request::Query {
+            scope: QueryScope::Conversation { source: scope },
             query: "text".into(),
             after: None,
         },
@@ -99,46 +58,88 @@ fn fixture() -> (Request, Hit, Coverage) {
     )
 }
 
+fn candidate(request: &Request, hit: Hit) -> Match {
+    Match {
+        label: "saved".into(),
+        scope: request.scope().unwrap().clone(),
+        hit,
+        reference_allowed: true,
+        highlights: vec![],
+    }
+}
+
+fn page(matches: Vec<Match>, next: Option<QueryCursor>) -> Reply {
+    Reply::Matches {
+        progress: QueryProgress {
+            visible_sources: 1,
+            ..Default::default()
+        },
+        matches,
+        next,
+    }
+}
+
 #[test]
-fn history_client_rejects_uncorrelated_duplicate_or_unbounded_candidates() {
-    let (request, hit, coverage) = fixture();
-    let mut reply = Reply::Hits {
-        coverage,
-        hits: vec![hit.clone()],
-        next: None,
-    };
-    validate_reply(&request, &reply).unwrap();
-    if let Reply::Hits { hits, .. } = &mut reply {
-        hits.push(hit);
+fn replies_reject_match_count_and_encoded_byte_overflow() {
+    let (request, hit, _) = fixture();
+    let mut matches = (1..=65)
+        .map(|sequence| {
+            let mut hit = hit.clone();
+            hit.original.record.sequence = sequence;
+            hit.original.through_seq = 65;
+            candidate(&request, hit)
+        })
+        .collect::<Vec<_>>();
+    assert!(validate_reply(&request, &page(matches.clone(), None)).is_err());
+    matches.pop();
+    validate_reply(&request, &page(matches.clone(), None)).unwrap();
+    for row in &mut matches {
+        row.hit.original.end = 2048;
+        row.hit.original.scanned_bytes = 4096;
+        row.hit.preview = "\u{0001}".repeat(2048);
+        row.hit.validate().unwrap();
     }
-    assert!(validate_reply(&request, &reply).is_err());
-    if let Reply::Hits { hits, coverage, .. } = &mut reply {
-        hits.pop();
-        coverage.observed_through = "3".into();
-    }
-    assert!(
-        validate_reply(&request, &reply).is_err(),
-        "unindexed tail cannot claim full coverage"
-    );
-    if let Reply::Hits { coverage, .. } = &mut reply {
-        coverage.has_more = true;
-        coverage.source = ReferenceSource::Observed {
-            owner: "acp".into(),
-            id: "foreign".into(),
-            epoch: 1,
-        };
-    }
+    let reply = page(matches, None);
+    assert!(serde_json::to_vec(&reply).unwrap().len() > 256 * 1024);
     assert!(validate_reply(&request, &reply).is_err());
 }
 
 #[test]
-fn history_client_rejects_backward_original_windows_and_repeated_cursors() {
-    let (request, hit, coverage) = fixture();
-    let Request::Search { scope, query, .. } = request else {
-        unreachable!()
+fn history_client_rejects_uncorrelated_duplicate_candidates_and_incomplete_coverage() {
+    let (request, hit, mut coverage) = fixture();
+    let mut row = candidate(&request, hit);
+    assert!(validate_reply(&request, &page(vec![row.clone(), row.clone()], None)).is_err());
+    row.hit.source = ReferenceSource::Observed {
+        owner: "acp".into(),
+        id: "foreign".into(),
+        epoch: 1,
     };
+    assert!(validate_reply(&request, &page(vec![row], None)).is_err());
+    coverage.observed_through = "3".into();
+    assert!(
+        coverage.validate().is_err(),
+        "unindexed tail cannot claim full coverage"
+    );
+    coverage.has_more = true;
+    coverage.validate().unwrap();
+}
+
+#[test]
+fn history_highlights_use_utf16_without_splitting_surrogate_pairs() {
+    let (request, mut hit, _) = fixture();
+    hit.preview = "🔥".into();
+    let mut row = candidate(&request, hit);
+    row.highlights = vec![Highlight { start: 0, end: 2 }];
+    validate_reply(&request, &page(vec![row.clone()], None)).unwrap();
+    row.highlights[0].end = 1;
+    assert!(validate_reply(&request, &page(vec![row], None)).is_err());
+}
+
+#[test]
+fn history_client_rejects_backward_original_windows_and_repeated_cursors() {
+    let (request, hit, _) = fixture();
     let read = Request::Read {
-        scope: scope.clone(),
+        scope: request.scope().unwrap().clone(),
         hit: hit.clone(),
         offset: 4,
     };
@@ -150,23 +151,28 @@ fn history_client_rejects_backward_original_windows_and_repeated_cursors() {
         text: String::new(),
     };
     assert!(validate_reply(&read, &backward).is_err());
-    let cursor = Cursor {
+    let scope = QueryScope::Conversation {
+        source: request.scope().unwrap().clone(),
+    };
+    let cursor = QueryCursor {
         generation: "a".repeat(32),
-        query: query.clone(),
+        revision: "1".into(),
         scope: scope.clone(),
+        query: "text".into(),
+        caller: "b".repeat(64),
+        visibility: "c".repeat(64),
         after: "7".into(),
     };
-    let search = Request::Search {
+    let mut search = SearchRequest {
         scope,
-        query,
+        query: "text".into(),
         after: Some(cursor.clone()),
+        continuation: Some("a".repeat(32)),
     };
-    let reply = Reply::Hits {
-        coverage,
-        hits: vec![hit],
-        next: Some(cursor),
-    };
-    assert!(validate_reply(&search, &reply).is_err());
+    assert!(search.clone().into_query().is_err());
+    search.continuation = None;
+    let reply = page(vec![candidate(&request, hit)], Some(cursor));
+    assert!(validate_reply(&search.into_query().unwrap(), &reply).is_err());
 }
 
 #[test]
@@ -189,6 +195,7 @@ fn range_reply_checks_source_membership_and_opaque_progress_without_raw_scan_cou
             label: "saved project".into(),
             scope,
             hit,
+            highlights: vec![],
             reference_allowed: true,
         }],
         next: None,
@@ -275,9 +282,7 @@ fn discover_query_validates_bounds_and_matches_reply() {
     );
 
     let (search, hit, _) = fixture();
-    let Request::Search { scope, .. } = search else {
-        unreachable!()
-    };
+    let scope = search.scope().unwrap().clone();
     let reply = Reply::Matches {
         progress: QueryProgress {
             discovery_complete: true,
@@ -289,6 +294,7 @@ fn discover_query_validates_bounds_and_matches_reply() {
             label: "Local:/workspace".into(),
             scope,
             hit,
+            highlights: vec![],
             reference_allowed: true,
         }],
         next: None,

@@ -100,6 +100,17 @@ impl PluginFactory for HistoryApiFactory {
         let mut registrations = Vec::new();
         for spec in rsi_history_api::operations() {
             let owner = owner.clone();
+            if spec.class == rsi_api_protocol::OperationClass::Subscription {
+                registrations.push(
+                    registrar
+                        .register(
+                            spec,
+                            std::sync::Arc::new(crate::stream::SearchHandler(owner)),
+                        )
+                        .map_err(meta)?,
+                );
+                continue;
+            }
             let expected = spec.id.name().to_owned();
             registrations.push(
                 registrar

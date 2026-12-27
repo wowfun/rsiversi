@@ -12,16 +12,42 @@ interface Coverage {
   capacity_limited: boolean;
   continuation: string | null;
 }
+interface Highlight { start: number; end: number }
 interface Match {
   label: string;
   scope: { workspace: unknown; conversation: { kind: "native" | "external"; id: string } };
   hit: { preview: string };
+  highlights: Highlight[];
 }
-interface Matches {
-  kind: "matches";
-  progress: Coverage;
-  matches: Match[];
-  next: object | null;
+type SearchFrame =
+  | { type: "matches"; matches: Match[] }
+  | { type: "done"; progress: Coverage; next: object | null }
+  | { type: "stale"; reason: string };
+
+function mark(host: HTMLElement, text: string, ranges: readonly Highlight[], offset = 0) {
+  let cursor = 0;
+  for (const range of ranges) {
+    const start = Math.max(cursor, range.start - offset);
+    const end = Math.min(text.length, range.end - offset);
+    if (end <= start) continue;
+    if (cursor < start) host.append(text.slice(cursor, start));
+    const match = host.ownerDocument.createElement("mark");
+    match.textContent = text.slice(start, end);
+    host.append(match);
+    cursor = end;
+  }
+  if (cursor < text.length) host.append(text.slice(cursor));
+}
+
+function markTitle(button: HTMLButtonElement, title: string, query: string) {
+  const start = query ? title.toLowerCase().indexOf(query) : -1;
+  if (start < 0) {
+    button.textContent = title;
+    return;
+  }
+  const label = button.ownerDocument.createElement("span");
+  mark(label, title, [{ start, end: start + query.length }]);
+  button.replaceChildren(label);
 }
 
 export function createHistorySearch(doc: Document, controller: WorkbenchController, close: (selected: boolean) => void) {
@@ -52,24 +78,21 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
   dismiss.setAttribute("aria-label", dismiss.title);
   dismiss.append(icon(doc, "close"));
   field.append(icon(doc, "search"), input, dismiss);
-  const submit = doc.createElement("button");
-  submit.type = "submit";
-  submit.className = "rsi-btn-ghost";
-  submit.textContent = t("history.search");
   const archiveFilter = doc.createElement("label");
   const archived = doc.createElement("input");
   archived.type = "checkbox";
   archiveFilter.append(archived, doc.createTextNode(t("archive.show")));
   const controlsBar = doc.createElement("div");
   controlsBar.className = "rsi-history-controls";
-  controlsBar.append(archiveFilter, submit);
+  controlsBar.append(archiveFilter);
   const scroll = doc.createElement("div");
   scroll.className = "rsi-history-results";
   const recent = doc.createElement("div");
   recent.dataset.history = "recent";
   const titleSkeleton = doc.createElement("div");
   titleSkeleton.className = "rsi-history-title-skeleton";
-  titleSkeleton.setAttribute("aria-hidden", "true");
+  titleSkeleton.setAttribute("role", "status");
+  titleSkeleton.setAttribute("aria-label", t("history.loading"));
   titleSkeleton.hidden = true;
   const skelDot = doc.createElement("span");
   const skelBars = doc.createElement("div");
@@ -80,7 +103,7 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
   const results = doc.createElement("div");
   results.dataset.history = "messages";
   const actions = doc.createElement("footer");
-  scroll.append(recent, titleSkeleton, status, results, actions);
+  scroll.append(recent, results, titleSkeleton, status, actions);
   form.append(field, scroll, controlsBar);
   element.append(form);
   const {render:mask, conceal} = createUserText();
@@ -106,7 +129,11 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
   let cachedWsPathMap: Map<string, string> | undefined;
   let titleTimer: number | undefined;
   let pending: AbortController | undefined;
-  let lastRecentKey = "";
+  let stopStream: (() => void) | undefined;
+  let trigger: (() => void) | undefined;
+  const rows = new Map<string, HTMLElement>();
+  const recentRows = new Map<string, HTMLButtonElement>();
+  let currentQuery = "";
 
   function select(item: ConversationLabel | string) {
     cancel();
@@ -117,20 +144,23 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
   function cancel() {
     window.clearTimeout(titleTimer);
     titleTimer = undefined;
+    trigger = undefined;
     titleSkeleton.hidden = true;
     pending?.abort();
     pending = undefined;
+    stopStream?.();
+    stopStream = undefined;
   }
 
-  function begin() {
-    cancel();
-    pending = new AbortController();
-    return pending.signal;
+  function requestSignal() {
+    return (pending ??= new AbortController()).signal;
   }
 
   function filterRecent(composing = false) {
     cancel();
-    const query = input.value.trim().toLowerCase();
+    currentQuery = input.value.trim();
+    const query = currentQuery.toLowerCase();
+    rows.clear();
     const nextPlaceholder = t(archived.checked ? "archive.query" : "nav.searchPlaceholder");
     if (input.placeholder !== nextPlaceholder) {
       input.placeholder = nextPlaceholder;
@@ -141,7 +171,6 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
       sessions = currentSessions;
       index = undefined;
       titles.clear();
-      lastRecentKey = "";
     }
     let found: Row[] = [];
     if (!archived.checked) {
@@ -164,22 +193,7 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
       const wsList = snap.workspaces ?? [];
       const activeId = snap.activeSessionId;
       const end = Math.min(start + 32, found.length);
-      const canMemo = !archived.checked && !canRestore && !next && start === 0 && found.length <= 32;
-      let nextKey = "";
-      if (canMemo) {
-        nextKey = `${activeId ?? ""}|${wsList.length}`;
-        for (let i = start; i < end; ++i) {
-          const item = found[i]!;
-          nextKey += `\n${item.sessionId}:${item.title ?? ""}:${item.draftKind ?? ""}:${item.cwd ?? ""}`;
-        }
-        if (nextKey === lastRecentKey && recent.childElementCount === end - start) {
-          if (focused) {
-            recent.querySelector<HTMLElement>(`[data-session-id="${CSS.escape(focused)}"]`)?.focus();
-          }
-          return;
-        }
-      }
-      lastRecentKey = nextKey;
+      recentRows.clear();
       recent.replaceChildren();
       if (cachedWsSource !== wsList || !cachedWsMap || !cachedWsPathMap) {
         cachedWsSource = wsList;
@@ -192,7 +206,10 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
         const item = found[i]!;
         const id = item.sessionId;
         const title = conversationTitle(item.title, item.draftKind);
-        const row = button(title, () => select(item));
+        const row = button("", () => select(item));
+        markTitle(row, title, query);
+        recentRows.set(id, row);
+        row.hidden = rows.has(id);
         row.className = "rsi-btn rsi-search-result-row" + (id === activeId ? " is-active" : "");
         row.dataset.sessionId = id;
         row.title = item.cwd;
@@ -239,12 +256,12 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
       }
     }
     async function searchTitles(after: object | null) {
-      const signal = begin();
-      if (!after && !archived.checked && !found.length) titleSkeleton.hidden = false;
+      const signal = requestSignal();
+      if (!after && archived.checked) titleSkeleton.hidden = false;
       try {
         const matches = await controller.searchConversations(query, after, signal, archived.checked);
-        if (!signal.aborted) titleSkeleton.hidden = true;
-        if (signal.aborted || (!after && !matches.entries.length && !matches.next)) return;
+        if (!signal.aborted && archived.checked) titleSkeleton.hidden = true;
+        if (signal.aborted || (!archived.checked && !after && !matches.entries.length && !matches.next)) return;
         const previousCount = found.length;
         canRestore = matches.can_archive;
         if (matches.entries.length) {
@@ -270,9 +287,8 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
         }
       } catch (error) {
         if (signal.aborted) return;
-        titleSkeleton.hidden = true;
+        if (archived.checked) titleSkeleton.hidden = true;
         page();
-        lastRecentKey = "";
         const notice = doc.createElement("p");
         notice.setAttribute("role", "status");
         notice.textContent = error instanceof Error ? error.message : String(error);
@@ -282,12 +298,16 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
     page();
     if (!composing) {
       if (query) {
-        titleTimer = window.setTimeout(() => void searchTitles(null), 250);
+        trigger = () => {
+          window.clearTimeout(titleTimer);
+          titleTimer = undefined;
+          trigger = undefined;
+          void searchTitles(null);
+          if (!archived.checked) search();
+        };
+        titleTimer = window.setTimeout(trigger, 150);
       } else if (archived.checked) void searchTitles(null);
     }
-    if (submit.hidden !== archived.checked) submit.hidden = archived.checked;
-    const submitDisabled = !query || archived.checked;
-    if (submit.disabled !== submitDisabled) submit.disabled = submitDisabled;
     if (form.hasAttribute("aria-busy")) form.removeAttribute("aria-busy");
     if (results.childElementCount) clearResults();
     if (actions.childElementCount) actions.replaceChildren();
@@ -299,7 +319,9 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
   }
 
   async function readOriginal(match: Match, offset = 0) {
-    const signal = begin();
+    cancel();
+    recent.hidden = true;
+    const signal = requestSignal();
     form.setAttribute("aria-busy", "true");
     actions.replaceChildren();
     try {
@@ -320,80 +342,109 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
     finally { if (!signal.aborted) form.removeAttribute("aria-busy"); }
   }
 
-  type SearchPage = { operation: "discover_query"; after: string | null } | { operation: "query"; after: object };
-  async function search(request: SearchPage = {operation: "discover_query", after: null}, rows?: Map<string, HTMLElement>) {
-    const query = input.value.trim();
-    if (!query || form.getAttribute("aria-busy")) return;
-    recent.hidden = true;
-    const signal = begin();
+  function search(after: object | null = null, continuation: string | null = null) {
+    const query = currentQuery;
+    if (!query || form.hasAttribute("aria-busy")) return;
+    const signal = requestSignal();
     form.setAttribute("aria-busy", "true");
     actions.replaceChildren();
-    if (request.operation === "discover_query") {
+    if (!after) {
       clearResults();
+      if (rows.size) {
+        for (const candidate of recentRows.values()) candidate.hidden = false;
+        rows.clear();
+      }
       scroll.scrollTop = 0;
     }
-    status.textContent = t("history.loading");
-    try {
-      const endpoint = request.operation === "query" ? "query/2/read" : "discover_query/2/mutation";
-      const page = await controller.mux.call<Matches | {kind: "stale"; reason: string}>(
-        api + endpoint, {...request, scope: range, query}, signal,
-      );
+    titleSkeleton.hidden = false;
+    status.textContent = "";
+    let complete = false;
+    const missing = new Map<string, HTMLButtonElement>();
+    function finish() {
+      complete = true;
+      titleSkeleton.hidden = true;
+      form.removeAttribute("aria-busy");
+    }
+    function fail(error: unknown) {
+      if (signal.aborted || complete) return;
+      finish();
+      clearResults();
+      failure(signal, error);
+    }
+    function add(match: Match) {
+      const {id, kind} = match.scope.conversation;
+      let row = kind === "native" ? rows.get(id) : undefined;
+      if (!row) {
+        row = doc.createElement("div");
+        const open = button(id, kind === "native" ? () => select(titles.get(id) ?? id) : () => void readOriginal(match));
+        open.title = match.label;
+        if (kind === "native") {
+          open.dataset.sessionId = id;
+          rows.set(id, row);
+          const label = titles.get(id);
+          if (label) markTitle(open, conversationTitle(label.title, label.draftKind), query.toLowerCase());
+          else missing.set(id, open);
+          const candidate = recentRows.get(id);
+          if (candidate && candidate !== doc.activeElement) candidate.hidden = true;
+        }
+        row.append(open);
+        results.append(row);
+      }
+      const excerpt = doc.createElement("p");
+      mask(excerpt, match.hit.preview, undefined, (host, kind, part, offset) => {
+        if (kind === "text") mark(host, part, match.highlights, offset);
+        return undefined;
+      });
+      row.append(excerpt);
+    }
+    async function labelMissing() {
+      const entries = await readNavigationEntries(controller.mux, [...missing.keys()], signal).catch(() => []);
       if (signal.aborted) return;
-      if (page.kind === "stale") {
-        clearResults();
-        status.textContent = page.reason;
-        return;
+      for (const entry of entries) {
+        if (!entry) continue;
+        const label = searchRow(entry);
+        titles.set(entry.session, label);
+        const button = missing.get(entry.session);
+        if (button) markTitle(button, conversationTitle(label.title, label.draftKind), query.toLowerCase());
       }
-      const {progress, next} = page;
-      let missing: Set<string> | undefined;
-      for (const {scope: {conversation}} of page.matches) {
-        if (conversation.kind === "native" && !titles.has(conversation.id) && !rows?.has(conversation.id)) {
-          (missing ??= new Set()).add(conversation.id);
-        }
-      }
-      if (missing) {
-        // History can remain available when Navigation is offline.
-        const entries = await readNavigationEntries(controller.mux, [...missing], signal).catch(() => []);
-        if (signal.aborted) return;
-        for (const entry of entries) {
-          if (entry) titles.set(entry.session, searchRow(entry));
-        }
-      }
-      for (const match of page.matches) {
-        const {id, kind} = match.scope.conversation;
-        let row = kind === "native" ? rows?.get(id) : undefined;
-        if (!row) {
-          row = doc.createElement("div");
-          const label = kind === "native" ? titles.get(id) : undefined;
-          const title = label ? conversationTitle(label.title, label.draftKind) : id;
-          const open = button(title, kind === "native" ? () => select(label ?? id) : () => void readOriginal(match));
-          open.title = match.label;
-          if (kind === "native") {
-            open.dataset.sessionId = id;
-            (rows ??= new Map()).set(id, row);
+    }
+    try {
+      stopStream = controller.mux.subscribe<SearchFrame>(api + "search-stream/1/stream", {scope: range, query, after, continuation}, {
+        onItem(frame) {
+          if (signal.aborted || complete) return;
+          if (frame.type === "matches") {
+            for (const match of frame.matches) add(match);
+            return;
           }
-          row.append(open);
-          results.append(row);
-        }
-        const excerpt = doc.createElement("p");
-        mask(excerpt, match.hit.preview);
-        row.append(excerpt);
-      }
-      const partial = !progress.discovery_complete || progress.pending_sources > 0 || progress.metadata_unavailable || progress.capacity_limited;
-      status.textContent = partial ? t("history.partial") : results.childElementCount ? "" : t("history.none");
-      if (next) actions.append(button(t("history.more"), () => void search({operation: "query", after: next}, rows)));
-      if (partial) {
-        const more = button(t("history.index"), () => void search({operation: "discover_query", after: progress.continuation}));
-        more.dataset.action = "index-history";
-        actions.append(more);
-      }
-    } catch (error) { failure(signal, error); }
-    finally { if (!signal.aborted) form.removeAttribute("aria-busy"); }
+          if (frame.type === "stale") {
+            fail(frame.reason);
+            return;
+          }
+          finish();
+          if (missing.size) void labelMissing();
+          const {progress, next} = frame;
+          const partial = !progress.discovery_complete || progress.pending_sources > 0 || progress.metadata_unavailable || progress.capacity_limited;
+          status.textContent = partial ? t("history.partial") : results.childElementCount || recent.childElementCount ? "" : t("history.none");
+          if (next) actions.append(button(t("history.more"), () => search(next)));
+          if (partial) {
+            const more = button(t("history.index"), () => search(null, progress.continuation));
+            more.dataset.action = "index-history";
+            actions.append(more);
+          }
+        },
+        onError: fail,
+        onEnd: () => fail(t("history.partial")),
+      });
+    } catch (error) { fail(error); }
   }
   input.addEventListener("input", event => filterRecent((event as InputEvent).isComposing));
   input.addEventListener("compositionend", () => filterRecent());
   archived.onchange = () => filterRecent();
-  form.addEventListener("submit", event => { event.preventDefault(); if (!archived.checked) void search(); });
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    if (currentQuery !== input.value.trim()) filterRecent();
+    trigger?.();
+  });
   filterRecent();
   function focus() {
     element.scrollIntoView({block:"nearest"});

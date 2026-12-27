@@ -25,45 +25,32 @@ impl Client {
         } else {
             QueryScope::AccessibleHost
         };
-        let request = Request::Query {
-            scope,
-            query,
-            after: None,
-        };
-        self.history_query = Some(request.clone());
-        let Some(client) = self.text_history.clone() else {
-            self.state.notice("History text search is unavailable");
-            return;
-        };
-        self.state.open_detail("Discovering saved history…".into());
-        self.spawn_detail(async move {
-            let Request::Query { scope, .. } = &request else {
-                unreachable!()
-            };
-            client
-                .call(Request::Discover {
-                    scope: scope.clone(),
-                    after: None,
-                })
-                .await
-                .map_err(error)?;
-            let reply = client.call(request.clone()).await.map_err(error)?;
-            Ok(Update::HistorySearch(Box::new(request), Box::new(reply)))
-        });
+        self.search_scope(scope, query);
     }
     pub(super) fn search_history(&mut self, conversation: ConversationIdentity, query: String) {
         let workspace =
             rsi_workspace_protocol::WorkspaceKey::from_coordinates(self.state.header.coordinates());
-        let request = Request::Search {
-            scope: Scope {
-                workspace,
-                conversation,
+        self.search_scope(
+            QueryScope::Conversation {
+                source: Scope {
+                    workspace,
+                    conversation,
+                },
             },
             query,
+        );
+    }
+    fn search_scope(&mut self, scope: QueryScope, query: String) {
+        self.history_query = Some(Request::Query {
+            scope: scope.clone(),
+            query: query.clone(),
             after: None,
-        };
-        self.history_query = Some(request.clone());
-        self.history_request(request);
+        });
+        self.history_request(Request::DiscoverQuery {
+            scope,
+            query,
+            after: None,
+        });
     }
     pub(super) fn history_request(&mut self, request: Request) {
         let Some(client) = self.text_history.clone() else {
@@ -121,6 +108,7 @@ impl Client {
         if matches!(
             request,
             Request::Query { .. }
+                | Request::DiscoverQuery { .. }
                 | Request::Discover { .. }
                 | Request::Progress { .. }
                 | Request::Reset { .. }
@@ -136,56 +124,6 @@ impl Client {
                 self.state.detail_actions = Some(Menu {
                     title: "History indexing actions".into(),
                     items: self.history_actions(&scope),
-                    selected: 0,
-                });
-            }
-            Reply::Hits {
-                coverage: progress,
-                hits,
-                next,
-            } => {
-                let mut text = format!("History text search\n{}\n\n", coverage(&progress));
-                let mut items = Vec::new();
-                for (index, hit) in hits.into_iter().enumerate() {
-                    let preview: String = hit.preview.chars().take(100).collect();
-                    let label = format!(
-                        "{} · {:?} · record {}",
-                        index + 1,
-                        hit.original.record.kind,
-                        hit.original.record.sequence
-                    );
-                    let _ = write!(
-                        text,
-                        "{label}\n{}\n\n",
-                        super::super::terminal_text(&preview)
-                    );
-                    items.push((
-                        format!("Open original {label}"),
-                        Action::HistoryRequest(Box::new(Request::Read {
-                            scope: scope.clone(),
-                            hit,
-                            offset: 0,
-                        })),
-                    ));
-                }
-                if items.is_empty() {
-                    text.push_str("No matches in the indexed portion.\n");
-                }
-                if let (Some(next), Request::Search { query, .. }) = (next, &request) {
-                    items.push((
-                        "More matches".into(),
-                        Action::HistoryRequest(Box::new(Request::Search {
-                            scope: scope.clone(),
-                            query: query.clone(),
-                            after: Some(next),
-                        })),
-                    ));
-                }
-                items.extend(self.history_actions(&scope));
-                self.state.open_detail(text);
-                self.state.detail_actions = Some(Menu {
-                    title: "History matches and indexing".into(),
-                    items,
                     selected: 0,
                 });
             }
@@ -276,6 +214,7 @@ impl Client {
     fn show_history_query(&mut self, request: &Request, reply: Reply) {
         let scope = match request {
             Request::Query { scope, .. }
+            | Request::DiscoverQuery { scope, .. }
             | Request::Discover { scope, .. }
             | Request::Progress { scope, .. }
             | Request::Reset { scope, .. } => scope.clone(),
@@ -306,7 +245,14 @@ impl Client {
                         })),
                     ));
                 }
-                if let (Some(after), Request::Query { query, .. }) = (next, request) {
+                if items.is_empty() {
+                    text.push_str("No matches in the indexed portion.\n");
+                }
+                if let (
+                    Some(after),
+                    Request::Query { query, .. } | Request::DiscoverQuery { query, .. },
+                ) = (next, request)
+                {
                     items.push((
                         "More matches".into(),
                         Action::HistoryRequest(Box::new(Request::Query {

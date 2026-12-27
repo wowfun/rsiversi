@@ -25,7 +25,7 @@ impl PluginFactory for HistoryToolsFactory {
             .requiring_local::<ToolRegistrarContract>())
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let declaration=ToolOutputDeclaration::new("rsi.history",2,json!({"type":"object","required":["kind"],"properties":{"kind":{"type":"string","enum":["coverage","hits","original","frozen","matches","progress","stale"]},"progress":{"type":"object"},"sources":{"type":"array"},"matches":{"type":"array"},"reason":{"type":"string"},"coverage":{"type":"object"},"hits":{"type":"array"},"next":{},"hit":{"type":"object"},"offset":{"type":"integer"},"next_offset":{"type":"integer"},"has_more":{"type":"boolean"},"text":{"type":"string"},"reference":{"type":"object"}},"additionalProperties":false})).map_err(meta)?;
+        let declaration=ToolOutputDeclaration::new("rsi.history",3,json!({"type":"object","required":["kind"],"properties":{"kind":{"type":"string","enum":["coverage","original","frozen","matches","progress","stale"]},"progress":{"type":"object"},"sources":{"type":"array"},"matches":{"type":"array"},"reason":{"type":"string"},"coverage":{"type":"object"},"next":{},"hit":{"type":"object"},"offset":{"type":"integer"},"next_offset":{"type":"integer"},"has_more":{"type":"boolean"},"text":{"type":"string"},"reference":{"type":"object"}},"additionalProperties":false})).map_err(meta)?;
         let output = TypedToolOutput::new(declaration, |reply: &Reply| {
             vec![ToolContent::Text {
                 text: rsi_counters::observe!(Serialization, serde_json::to_string(reply))

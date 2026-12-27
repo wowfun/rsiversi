@@ -239,7 +239,19 @@ mod workspaces {
         async fn status(&self, id: &WorkspaceId) -> Result<WorkspaceStatus> {
             panic!("unused history fixture facet")
         }
-        async fn rename(&self, id: &WorkspaceId, name: WorkspaceName) -> Result<WorkspaceRecord> {
+        async fn check_folders(
+            &self,
+            _: &rsi_workspace_protocol::WorkspaceId,
+            _: Vec<String>,
+        ) -> rsi_workspace_protocol::Result<Vec<rsi_workspace_protocol::WorkspaceStatus>> {
+            unreachable!("folder checks are not used by this fixture")
+        }
+        async fn update(
+            &self,
+            id: &WorkspaceId,
+            name: Option<rsi_workspace_protocol::WorkspaceName>,
+            _: Option<Vec<String>>,
+        ) -> Result<WorkspaceRecord> {
             panic!("unused history fixture facet")
         }
         async fn delete_registration(&self, id: &WorkspaceId) -> Result<bool> {
@@ -900,6 +912,71 @@ async fn thousand_sessions_cold_batch_warm_query_resumption_and_post_revocation_
     assert_eq!(matches.len(), 10);
     assert!(next.is_none());
 
+    // A count can reveal an otherwise protected conversation even after the
+    // last match, so revalidate the terminal frame as well.
+    for before_count in [false, true] {
+        let protection = CancellationToken::new();
+        let publication = crate::stream::Publication::new(vec![source::Source {
+            identity: matches[0].hit.source.clone(),
+            coordinates: coordinates.clone(),
+            through: 1,
+            protection: Some(protection.clone()),
+        }]);
+        let page = Reply::Matches {
+            progress: QueryProgress {
+                visible_sources: 1,
+                ..Default::default()
+            },
+            matches: matches.clone(),
+            next: None,
+        };
+        let mut frames = crate::stream::frames(page, |frame| {
+            publication.check(&authority, fixture.as_ref())?;
+            Ok(match frame {
+                rsi_history_api::SearchFrame::Matches { matches } => matches.len(),
+                _ => 0,
+            })
+        });
+        assert!(matches!(frames.next(), Some(Ok(8))));
+        if before_count {
+            assert!(matches!(frames.next(), Some(Ok(2))));
+        }
+        protection.cancel();
+        assert!(matches!(frames.next(), Some(Err(ApiError::Unauthorized))));
+        assert!(frames.next().is_none());
+    }
+    use futures_util::StreamExt as _;
+    use rsi_api_protocol::{ApiContext, ApiHandler, ApiOutput, ApiResponseCapacity, ByteBudget};
+    let handler = crate::stream::SearchHandler(owner.clone());
+    let request = rsi_history_api::SearchRequest {
+        scope: range.clone(),
+        query: "needle-token-1k".into(),
+        after: None,
+        continuation: None,
+    };
+    let ApiOutput::Stream(mut stream) = handler
+        .invoke(
+            ApiContext {
+                origin: CallOrigin::Local,
+                credential_id: None,
+                retiring: CancellationToken::new(),
+            },
+            ByteBudget::default().encode(&request, 16384).unwrap(),
+            ApiResponseCapacity::Subscription {
+                budget: ByteBudget::default(),
+                maximum: 262144,
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected stream")
+    };
+    let frame = stream.next().await.unwrap().unwrap();
+    let batch: rsi_history_api::SearchFrame =
+        serde_json::from_slice(frame.json.as_bytes()).unwrap();
+    assert!(matches!(batch,rsi_history_api::SearchFrame::Matches{matches} if matches.len()==8));
+
     fixture.gets.store(0, Ordering::SeqCst);
     let Reply::Progress {
         progress,
@@ -937,6 +1014,12 @@ async fn thousand_sessions_cold_batch_warm_query_resumption_and_post_revocation_
 
     // 3. Post-revocation invisibility: revoking execution admission hides all 1,000 previously indexed hits!
     fixture.revoked.cancel();
+    assert!(matches!(
+        stream.next().await,
+        Some(Err(ApiError::Unauthorized))
+    ));
+    assert!(stream.next().await.is_none());
+    drop((handler, stream));
     let Reply::Matches {
         matches: revoked_matches,
         progress: revoked_progress,

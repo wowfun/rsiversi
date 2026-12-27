@@ -128,17 +128,23 @@ async fn history_search_rereads_original_freezes_into_an_unpublished_draft_and_r
             source.header().await.unwrap().session_id().clone(),
         ),
     };
-    let search = || Request::Search {
-        scope: scope.clone(),
+    let search = || Request::Query {
+        scope: QueryScope::Conversation {
+            source: scope.clone(),
+        },
         query: "inspect".into(),
         after: None,
     };
-    let Reply::Hits { coverage, hits, .. } = call(&running, search()).await.unwrap() else {
+    let Reply::Matches {
+        progress,
+        matches: hits,
+        ..
+    } = call(&running, search()).await.unwrap()
+    else {
         panic!("hits")
     };
     assert!(hits.is_empty());
-    assert!(coverage.has_more);
-    assert_eq!(coverage.indexed_through, "0");
+    assert_eq!(progress.pending_sources, 1);
     let Reply::Coverage { coverage } = call(
         &running,
         Request::Advance {
@@ -151,11 +157,11 @@ async fn history_search_rereads_original_freezes_into_an_unpublished_draft_and_r
     };
     assert!(!coverage.has_more);
     assert_eq!(coverage.omissions, "0");
-    let Reply::Hits { hits, .. } = call(&running, search()).await.unwrap() else {
+    let Reply::Matches { matches: hits, .. } = call(&running, search()).await.unwrap() else {
         panic!("hits")
     };
     assert!(!hits.is_empty());
-    let hit = hits[0].clone();
+    let hit = hits[0].hit.clone();
     let Reply::Original { text, .. } = call(
         &running,
         Request::Read {
@@ -339,15 +345,13 @@ async fn history_search_rereads_original_freezes_into_an_unpublished_draft_and_r
     assert!(
         call(
             &running,
-            Request::Search {
+            Request::Advance {
                 scope: Scope {
                     workspace: rsi_workspace_protocol::WorkspaceKey::from_coordinates(
                         &foreign.coordinates
                     ),
                     conversation: scope.conversation.clone()
-                },
-                query: "inspect".into(),
-                after: None
+                }
             }
         )
         .await
@@ -364,10 +368,10 @@ async fn history_search_rereads_original_freezes_into_an_unpublished_draft_and_r
         .capture_id
         .clone_from(&reference.snapshot.capture_id);
     assert_eq!(reference, same_capture);
-    let Reply::Hits { coverage, .. } = call(&running, search()).await.unwrap() else {
+    let Reply::Matches { progress, .. } = call(&running, search()).await.unwrap() else {
         panic!("hits")
     };
-    assert!(coverage.has_more);
+    assert_eq!(progress.pending_sources, 1);
     // Exercise an actual FTS candidate beyond the old latest-1024-Facts boundary.
     for turn in 0..110 {
         run_message_to_terminal(&source, &format!("history-old-hit-{turn}")).await;
@@ -393,19 +397,36 @@ async fn history_search_rereads_original_freezes_into_an_unpublished_draft_and_r
         indexed,
         "finite source should finish indexing within 8192 records"
     );
-    let Reply::Hits {
-        coverage,
-        hits,
+    let Reply::Matches {
+        progress,
+        matches: hits,
         next,
     } = call(&running, search()).await.unwrap()
     else {
         panic!("hits")
     };
+    assert_eq!(progress.pending_sources, 0);
+    let Reply::Progress { sources, .. } = call(
+        &running,
+        Request::Progress {
+            scope: QueryScope::Conversation {
+                source: scope.clone(),
+            },
+            after: None,
+        },
+    )
+    .await
+    .unwrap() else {
+        panic!("expected source progress")
+    };
     assert!(
-        rsi_history_api::decimal(&coverage.observed_through).unwrap()
+        rsi_history_api::decimal(&sources[0].coverage.observed_through).unwrap()
             > hit.original.record.sequence + 1024
     );
-    assert_eq!(hits.first().unwrap().original.record, hit.original.record);
+    assert_eq!(
+        hits.first().unwrap().hit.original.record,
+        hit.original.record
+    );
     assert!(
         next.is_some(),
         "more than 64 matching original messages need a bounded page"
@@ -414,7 +435,7 @@ async fn history_search_rereads_original_freezes_into_an_unpublished_draft_and_r
         &running,
         Request::Freeze {
             scope: scope.clone(),
-            hit: hits[0].clone(),
+            hit: hits[0].hit.clone(),
             target: target_id,
             start: 0,
             end: 7,
@@ -433,7 +454,20 @@ async fn history_search_rereads_original_freezes_into_an_unpublished_draft_and_r
     assert!(running.shutdown().await.is_clean());
     // Rebuilding this cache must leave durable Agent data untouched.
     let agent_db = fixture.paths.state().join("agent/sessions.sqlite3");
-    let before = std::fs::read(&agent_db).unwrap();
+    // Keep an independent reader across boot and discovery so data_version
+    // observes every Agent commit, including writes buffered in the WAL.
+    // Shutdown may reclaim previously free SQLite pages.
+    let probe = rusqlite::Connection::open_with_flags(
+        &agent_db,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let version = || {
+        probe
+            .query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    let before = version();
     std::fs::write(
         fixture.paths.cache().join("history/v1/history.sqlite3"),
         b"not a SQLite cache",
@@ -442,10 +476,15 @@ async fn history_search_rereads_original_freezes_into_an_unpublished_draft_and_r
     let running = RunningRsi::boot_host_profile(composition(fixture.paths.clone()), &profile)
         .await
         .unwrap();
-    let Reply::Hits { coverage, hits, .. } = call(&running, search()).await.unwrap() else {
+    let Reply::Matches {
+        progress,
+        matches: hits,
+        ..
+    } = call(&running, search()).await.unwrap()
+    else {
         panic!("hits")
     };
-    assert_eq!(coverage.indexed_through, "0");
+    assert_eq!(progress.pending_sources, 1);
     assert!(hits.is_empty());
     // Reuse the long original. Two 256-Fact windows cannot exhaust it.
     check_discovery_continuation(
@@ -455,8 +494,9 @@ async fn history_search_rereads_original_freezes_into_an_unpublished_draft_and_r
         },
     )
     .await;
+    assert_eq!(version(), before);
+    drop(probe);
     assert!(running.shutdown().await.is_clean());
-    assert_eq!(std::fs::read(agent_db).unwrap(), before);
     provider.abort();
 }
 
@@ -528,9 +568,11 @@ async fn history_observed_epoch_replacement_rejects_old_candidates_but_keeps_fro
         })
         .await
         .unwrap();
-    let Reply::Hits { hits, .. } = client
-        .call(Request::Search {
-            scope: scope.clone(),
+    let Reply::Matches { matches: hits, .. } = client
+        .call(Request::Query {
+            scope: QueryScope::Conversation {
+                source: scope.clone(),
+            },
             query: "fixture-output".into(),
             after: None,
         })
@@ -540,7 +582,7 @@ async fn history_observed_epoch_replacement_rejects_old_candidates_but_keeps_fro
         panic!("hits")
     };
     assert_eq!(hits.len(), 1);
-    let hit = hits[0].clone();
+    let hit = hits[0].hit.clone();
     let Reply::Frozen { reference } = client
         .call(Request::Freeze {
             scope: scope.clone(),
@@ -577,9 +619,15 @@ async fn history_observed_epoch_replacement_rejects_old_candidates_but_keeps_fro
             .text,
         "fixture"
     );
-    let Reply::Hits { coverage, hits, .. } = client
-        .call(Request::Search {
-            scope: scope.clone(),
+    let Reply::Matches {
+        progress,
+        matches: hits,
+        ..
+    } = client
+        .call(Request::Query {
+            scope: QueryScope::Conversation {
+                source: scope.clone(),
+            },
             query: "replayed".into(),
             after: None,
         })
@@ -588,27 +636,34 @@ async fn history_observed_epoch_replacement_rejects_old_candidates_but_keeps_fro
     else {
         panic!("hits")
     };
-    assert_eq!(coverage.indexed_through, "0");
-    assert!(coverage.has_more);
+    assert_eq!(progress.pending_sources, 1);
     assert!(hits.is_empty());
-    client
-        .call(Request::Advance {
-            scope: scope.clone(),
+    let mut frames = client
+        .search(rsi_history_api::SearchRequest {
+            scope: QueryScope::Conversation { source: scope },
+            query: "replayed".into(),
+            after: None,
+            continuation: None,
         })
         .await
         .unwrap();
-    let Reply::Hits { hits, .. } = client
-        .call(Request::Search {
-            scope,
-            query: "replayed".into(),
-            after: None,
-        })
-        .await
-        .unwrap()
+    let rsi_history_api::SearchFrame::Matches { matches } = frames.next().await.unwrap().unwrap()
     else {
-        panic!("hits")
+        panic!("expected replayed match")
     };
-    assert_eq!(hits.len(), 1);
+    assert_eq!(matches.len(), 1);
+    let first = &matches[0].highlights[0];
+    assert_eq!(first.end - first.start, "replayed".len());
+    let rsi_history_api::SearchFrame::Done { progress, next } =
+        frames.next().await.unwrap().unwrap()
+    else {
+        panic!("expected complete page")
+    };
+    assert_eq!(progress.pending_sources, 0);
+    assert_eq!(progress.visible_sources, 1);
+    assert!(next.is_none());
+    assert!(frames.next().await.is_none());
+    drop(frames);
     direct.close(&id).await.unwrap();
     drop((target, client, direct));
     daemon.shutdown().await;

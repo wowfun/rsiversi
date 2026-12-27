@@ -325,11 +325,7 @@ impl ProductHistorySearch {
                 }
             };
             let mut coverage = match cached {
-                Some(cov)
-                    if cov.source == source.identity =>
-                {
-                    cov
-                }
+                Some(cov) if cov.source == source.identity => cov,
                 _ => cache::initial(source.identity.clone()),
             };
             let indexed = rsi_history_api::decimal(&coverage.indexed_through)?;
@@ -358,6 +354,17 @@ impl ProductHistorySearch {
         request: Request,
         stop: &CancellationToken,
     ) -> Result<Reply> {
+        let (reply, publication) = self.authorized_query(&authority, request, stop).await?;
+        publication.check(&authority, self.resolver.as_ref())?;
+        Ok(reply)
+    }
+
+    pub(super) async fn authorized_query(
+        &self,
+        authority: &HistoryAuthority,
+        request: Request,
+        stop: &CancellationToken,
+    ) -> Result<(Reply, crate::stream::Publication)> {
         let (range, discovery) = match &request {
             Request::Discover { scope, after } => (scope, Some((after, false))),
             Request::DiscoverQuery { scope, after, .. } => (scope, Some((after, true))),
@@ -368,7 +375,7 @@ impl ProductHistorySearch {
         };
         authority.narrow(range)?;
         let caller = authority.principal();
-        let mut access = source::Admissions::new(&authority);
+        let mut access = source::Admissions::new(authority);
         let (view, progress) = if let Some((after, full)) = discovery {
             self.discover(&mut access, &caller, range, after.as_deref(), full, stop)
                 .await?
@@ -440,13 +447,7 @@ impl ProductHistorySearch {
             Request::Discover { .. } => coverage_page(progress, sources, None),
             _ => unreachable!(),
         };
-        authority.check_revocation()?;
-        for source in owners {
-            source::check_protection(source.protection.as_ref())?;
-            authority.recheck(self.resolver.as_ref(), &source.coordinates)?;
-        }
-        rsi_history_api::validate_reply(&request, &reply)?;
-        Ok(reply)
+        Ok((reply, crate::stream::Publication::new(owners)))
     }
 
     async fn native_index_batch(

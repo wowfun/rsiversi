@@ -1,7 +1,7 @@
 use super::*;
 use crate::authority::Principal;
 use rsi_agent_session_protocol::MAXIMUM_REFERENCE_TEXT_BYTES;
-use rsi_history_api::{Match, QueryCursor, QueryProgress, QueryScope, SourceCoverage};
+use rsi_history_api::{Highlight, Match, QueryCursor, QueryProgress, QueryScope, SourceCoverage};
 use rusqlite::Row;
 
 fn compute_visibility(sources: &[(String, SourceCoverage)]) -> Result<String> {
@@ -32,13 +32,81 @@ fn compute_visibility(sources: &[(String, SourceCoverage)]) -> Result<String> {
     Ok(hex::encode(hasher.finalize()))
 }
 
-fn excerpt(text: &str, at: usize) -> &str {
-    let start = text.ceil_char_boundary(at.saturating_sub(24));
+fn excerpt(text: &str, at: usize) -> (&str, usize) {
+    let start = text[..at]
+        .char_indices()
+        .rev()
+        .nth(59)
+        .map_or(0, |(index, _)| index);
     let passage = &text[start..];
-    match passage.char_indices().nth(240) {
-        Some((end, _)) => &passage[..end],
-        None => passage,
+    let end = passage
+        .char_indices()
+        .nth(240)
+        .map_or(passage.len(), |(index, _)| index);
+    (&passage[..end], start)
+}
+
+fn literal_excerpt(text: &str, query: &str, anchor: usize) -> (String, Vec<Highlight>) {
+    let (preview, start) = excerpt(text, anchor);
+    let mut spans = Vec::new();
+    let mut cursor = 0;
+    let mut offset = 0;
+    for (at, word) in preview.match_indices(query) {
+        offset += preview[cursor..at].encode_utf16().count();
+        let end = offset + word.encode_utf16().count();
+        spans.push(Highlight { start: offset, end });
+        offset = end;
+        cursor = at + word.len();
     }
+    if spans.is_empty() && anchor >= start {
+        // A long phrase can cross the right edge of its own excerpt.
+        let start = preview[..anchor - start].encode_utf16().count();
+        spans.push(Highlight {
+            start,
+            end: preview.encode_utf16().count(),
+        });
+    }
+    (preview.to_owned(), spans)
+}
+
+fn marked_excerpt(marked: &str, maximum: usize) -> (String, Vec<Highlight>) {
+    let anchor = marked.find('\u{1f}').unwrap_or_default();
+    let (fragment, _) = excerpt(marked, anchor);
+    let mut text = String::with_capacity(fragment.len());
+    let mut spans = Vec::new();
+    let mut start = None;
+    let mut offset = 0;
+    for c in fragment.chars() {
+        match c {
+            '\u{1f}' => start = Some(offset),
+            '\u{1e}' => {
+                if let Some(begin) = start.take()
+                    && begin < offset
+                {
+                    spans.push(Highlight {
+                        start: begin,
+                        end: offset,
+                    });
+                }
+            }
+            _ => {
+                if text.len() + c.len_utf8() > maximum {
+                    break;
+                }
+                text.push(c);
+                offset += c.len_utf16();
+            }
+        }
+    }
+    if let Some(begin) = start
+        && begin < offset
+    {
+        spans.push(Highlight {
+            start: begin,
+            end: offset,
+        });
+    }
+    (text, spans)
 }
 
 pub(super) struct Candidate<'a> {
@@ -49,24 +117,20 @@ pub(super) struct Candidate<'a> {
 }
 
 impl Candidate<'_> {
-    fn preview(&self, text: &str) -> Result<String> {
-        if text.len() <= 240 {
-            return Ok(text.to_owned());
-        }
+    fn preview(&self, text: &str) -> Result<(String, Vec<Highlight>)> {
         let term = self.term;
         if let Some((at, _)) = text.match_indices(term).find(|(at, _)| {
             !text[..*at].ends_with(char::is_alphanumeric)
                 && !text[at + term.len()..].starts_with(char::is_alphanumeric)
         }) {
-            return Ok(excerpt(text, at).to_owned());
+            return Ok(literal_excerpt(text, term, at));
         }
-        // Only the tokenizer can locate a match after Unicode folding. Limit
-        // retokenization to this admitted row, never the whole candidate list.
+        // Only FTS knows how its tokenizer folded each matched token.
         let id: i64 = self.row.get(0).map_err(sql)?;
         let mut statement = self
             .connection
             .prepare_cached(
-                "SELECT snippet(documents,0,char(31),'','…',10)
+                "SELECT snippet(documents,0,char(31),char(30),'',32)
              FROM documents WHERE rowid=?1 AND documents MATCH ?2",
             )
             .map_err(sql)?;
@@ -76,13 +140,9 @@ impl Candidate<'_> {
             .map_err(sql)?
             .ok_or_else(|| invalid("invalid cached match"))?;
         let marked = matched.get_ref(0).map_err(sql)?.as_str().map_err(invalid)?;
-        let at = marked.find('\u{1f}').unwrap_or_default();
-        let mut preview = excerpt(marked, at).replace('\u{1f}', "");
-        preview.truncate(preview.floor_char_boundary(text.len()));
-        Ok(preview)
+        Ok(marked_excerpt(marked, text.len()))
     }
-
-    pub(super) fn read(&self, expected: &ReferenceSource) -> Result<(Hit, usize)> {
+    pub(super) fn read(&self, expected: &ReferenceSource) -> Result<(Hit, Vec<Highlight>, usize)> {
         let metadata = self
             .row
             .get_ref(2)
@@ -104,16 +164,15 @@ impl Candidate<'_> {
         rsi_counters::observe!(Encoding);
         let text = std::str::from_utf8(bytes).map_err(invalid)?;
         let (source, original) = crate::source::indexed_selection(metadata, text, expected)?;
-        let preview = self.preview(text)?;
+        let (preview, highlights) = self.preview(text)?;
         // Allow for the full digest, Hit and selection keys, and JSON escaping.
-        let charge = metadata.len() + 256 + preview.len() * 6;
+        let charge = metadata.len() + 256 + preview.len() * 6 + highlights.len() * 26;
         let hit = Hit {
             source,
             original,
             preview,
         };
-        hit.validate()?;
-        Ok((hit, charge))
+        Ok((hit, highlights, charge))
     }
 }
 
@@ -131,10 +190,6 @@ pub(super) fn scan_hits<'a, S, T>(
     }
     // Only source keys and quoted user terms enter the FTS expression.
     let words = query.split_whitespace();
-    let first = words
-        .clone()
-        .next()
-        .expect("validated nonempty history query");
     let mut expression = String::new();
     if keys.clone().nth(16).is_none() {
         expression = source_filter(keys);
@@ -162,7 +217,7 @@ pub(super) fn scan_hits<'a, S, T>(
         let candidate = Candidate {
             connection,
             row,
-            term: first,
+            term: query.trim(),
             expression: &expression,
         };
         let (item, charge) = read(source, candidate)?;
@@ -380,13 +435,14 @@ impl Cache {
                     Ok(indexed(entry).then_some(entry))
                 },
                 |entry, candidate| {
-                    let (hit, charge) = candidate.read(&entry.coverage.source)?;
+                    let (hit, highlights, charge) = candidate.read(&entry.coverage.source)?;
                     let cost = charge + 6 * entry.label.len() + 384;
                     Ok((
                         Match {
                             label: entry.label.clone(),
                             scope: entry.scope.clone(),
                             hit,
+                            highlights,
                             reference_allowed: entry.reference_allowed,
                         },
                         cost,
@@ -455,7 +511,7 @@ mod tests {
             id: "new".into(),
             epoch: 17,
         });
-        let encoded = serde_json::to_string(&prior).unwrap();
+        let encoded = encode_coverage(&prior);
         cache
             .run(stop.clone(), move |db| {
                 db.connection
@@ -595,7 +651,7 @@ mod tests {
                             "INSERT INTO state VALUES(?1,?2)",
                             params![
                                 source_state_key(&keys[i]),
-                                serde_json::to_string(&position(i as u64 + 1)).unwrap()
+                                encode_coverage(&position(i as u64 + 1))
                             ],
                         )
                         .map_err(sql)?;
@@ -841,7 +897,11 @@ mod tests {
                 "needle",
                 start,
                 |_| Ok(Some(&source)),
-                |selected, candidate| candidate.read(selected),
+                |selected, candidate| {
+                    candidate
+                        .read(selected)
+                        .map(|(hit, _, charge)| (hit, charge))
+                },
             )
         };
         let (hits, more, last) = page(0).unwrap();

@@ -4,7 +4,6 @@ use super::{
     invalid,
 };
 use rsi_agent_session_protocol::ReferenceSource;
-use rsi_history_api::Cursor;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use sha2::{Digest as _, Sha256};
 use std::{
@@ -266,8 +265,7 @@ pub(super) fn decode_scope(text: &str) -> Result<Scope> {
             conversation,
         });
     }
-    rsi_counters::observe!(Serialization);
-    serde_json::from_str(text).map_err(invalid)
+    Err(invalid("obsolete history scope encoding"))
 }
 
 fn encode_coverage(coverage: &Coverage) -> String {
@@ -364,10 +362,7 @@ fn decode_coverage(text: &str) -> Result<Coverage> {
         coverage.validate()?;
         return Ok(coverage);
     }
-    rsi_counters::observe!(Serialization);
-    let coverage: Coverage = serde_json::from_str(text).map_err(invalid)?;
-    coverage.validate()?;
-    Ok(coverage)
+    Err(invalid("obsolete history coverage encoding"))
 }
 
 impl Database {
@@ -409,7 +404,7 @@ fn open(path: &Path) -> Result<Connection> {
         .map_err(sql)?;
     Ok(connection)
 }
-const SCHEMA: &str = "CREATE TABLE state(key TEXT PRIMARY KEY NOT NULL,value TEXT NOT NULL CHECK(length(CAST(value AS BLOB))<=8192)) STRICT,WITHOUT ROWID;CREATE VIRTUAL TABLE documents USING fts5(body,source,metadata UNINDEXED,tokenize='unicode61');PRAGMA user_version=7;";
+const SCHEMA: &str = "CREATE TABLE state(key TEXT PRIMARY KEY NOT NULL,value TEXT NOT NULL CHECK(length(CAST(value AS BLOB))<=8192)) STRICT,WITHOUT ROWID;CREATE VIRTUAL TABLE documents USING fts5(body,source,metadata UNINDEXED,tokenize='unicode61');PRAGMA user_version=8;";
 
 fn schema(connection: &Connection) -> Result<CacheMeta> {
     rsi_counters::observe!(Locking);
@@ -450,7 +445,7 @@ fn valid(connection: &Connection) -> Result<CacheMeta> {
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(sql)?;
-    if version != 7 {
+    if version != 8 {
         return Err(invalid("obsolete history cache"));
     }
     // Inspect only bounded schema metadata, never the FTS contents on startup.
@@ -721,10 +716,7 @@ fn publish_index(
                     .map_err(sql)?;
             }
             upsert
-                .execute(params![
-                    source_state_key(key),
-                    encode_coverage(coverage)
-                ])
+                .execute(params![source_state_key(key), encode_coverage(coverage)])
                 .map_err(sql)?;
         }
     }
@@ -793,15 +785,11 @@ impl Cache {
     }
     pub async fn close(&self) {
         let inner = self.inner.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            drop(
-                inner.lock()
-                    .expect("history cache")
-                    .take(),
-            )
-        })
-        .await;
+        let _ =
+            tokio::task::spawn_blocking(move || drop(inner.lock().expect("history cache").take()))
+                .await;
     }
+    #[cfg(test)]
     pub async fn coverage(
         &self,
         key: String,
@@ -866,58 +854,6 @@ impl Cache {
                 .commit_positions(tx, keys.iter().map(|key| (key.as_str(), None)))?;
             let filter = source_filter(keys.iter().map(String::as_str));
             clear_documents(db, &filter, &stop)
-        })
-        .await
-    }
-    pub async fn search(
-        &self,
-        key: String,
-        scope: Scope,
-        query: String,
-        after: Option<Cursor>,
-        coverage: Coverage,
-        stop: CancellationToken,
-    ) -> Result<Reply> {
-        self.run(stop, move |db| {
-            let start = if let Some(after) = after {
-                if after.generation != db.meta.generation {
-                    return Err(invalid("history cursor expired after rebuild"));
-                }
-                i64::try_from(rsi_history_api::decimal(&after.after)?).map_err(invalid)?
-            } else {
-                0
-            };
-            if coverage.indexed_through == "0" {
-                return Ok(Reply::Hits {
-                    coverage,
-                    hits: Vec::new(),
-                    next: None,
-                });
-            }
-            let (hits, more, last) = query::scan_hits(
-                &db.connection,
-                std::iter::once(key.as_str()),
-                &query,
-                start,
-                |source| {
-                    if source != key {
-                        return Err(invalid("cached source key mismatch"));
-                    }
-                    Ok(Some(&coverage.source))
-                },
-                |source, candidate| candidate.read(source),
-            )?;
-            let next = more.then(|| Cursor {
-                generation: db.meta.generation.clone(),
-                query,
-                scope,
-                after: last.to_string(),
-            });
-            Ok(Reply::Hits {
-                coverage,
-                hits,
-                next,
-            })
         })
         .await
     }
@@ -1157,7 +1093,7 @@ mod tests {
             id: "first".into(),
             epoch: 1,
         });
-        let payload = serde_json::to_string(&previous).unwrap();
+        let payload = encode_coverage(&previous);
         cache.run(stop.clone(),move|db| {
             db.connection.execute(
                 "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<4096) INSERT INTO state SELECT 's:'||i,?1 FROM n",
@@ -1219,7 +1155,12 @@ mod tests {
                 term,
                 0,
                 |_| Ok(Some(expected)),
-                |source, candidate| candidate.read(source),
+                |source, candidate| {
+                    candidate.read(source).map(|(hit, highlights, charge)| {
+                        assert!(!highlights.is_empty());
+                        (hit, charge)
+                    })
+                },
             )
         };
         for term in ["cafe resume", "CAFÉ", "Café"] {
@@ -1274,6 +1215,40 @@ mod tests {
         assert!(lookup("Café", &source).is_err());
     }
 
+    async fn search(
+        cache: &Cache,
+        scope: Scope,
+        query: String,
+        after: Option<rsi_history_api::QueryCursor>,
+        coverage: Coverage,
+    ) -> Result<Reply> {
+        cache
+            .query(
+                rsi_history_api::QueryScope::Conversation {
+                    source: scope.clone(),
+                },
+                query,
+                after,
+                crate::authority::Principal::Local,
+                vec![(
+                    key(&scope),
+                    rsi_history_api::SourceCoverage {
+                        label: "project".into(),
+                        scope,
+                        coverage,
+                        reference_allowed: true,
+                        unavailable: false,
+                    },
+                )],
+                rsi_history_api::QueryProgress {
+                    visible_sources: 1,
+                    ..Default::default()
+                },
+                CancellationToken::new(),
+            )
+            .await
+    }
+
     #[tokio::test]
     async fn source_search_and_rebuild_do_not_scan_unrelated_documents() {
         let root = tempfile::tempdir().unwrap();
@@ -1299,19 +1274,10 @@ mod tests {
             omissions: "0".into(),
             has_more: false,
         };
-        let searched = cache
-            .search(
-                key.clone(),
-                scope,
-                "needle".into(),
-                None,
-                coverage,
-                CancellationToken::new(),
-            )
-            .await;
+        let searched = search(&cache, scope, "needle".into(), None, coverage).await;
         let rebuilt = cache.rebuild(key, source, CancellationToken::new()).await;
         assert!(
-            matches!(searched,Ok(Reply::Hits{ref hits,..}) if hits.len()==1 && hits[0].preview.contains("needle") && hits[0].original.end>4000),
+            matches!(searched,Ok(Reply::Matches{ref matches,..}) if matches.len()==1 && matches[0].hit.preview.contains("needle") && matches[0].hit.original.end>4000),
             "source query: {searched:?}"
         );
         rebuilt.expect("one-source reset cannot scan unrelated sources");
@@ -1433,28 +1399,33 @@ mod tests {
         let mut sequences = Vec::new();
         let mut pages = 0;
         loop {
-            let request = rsi_history_api::Request::Search {
-                scope: scope.clone(),
+            let request = rsi_history_api::Request::Query {
+                scope: rsi_history_api::QueryScope::Conversation {
+                    source: scope.clone(),
+                },
                 query: "needle".into(),
                 after: cursor.clone(),
             };
-            let reply = cache
-                .search(
-                    key.clone(),
-                    scope.clone(),
-                    "needle".into(),
-                    cursor,
-                    coverage.clone(),
-                    CancellationToken::new(),
-                )
-                .await
-                .unwrap();
+            let reply = search(
+                &cache,
+                scope.clone(),
+                "needle".into(),
+                cursor,
+                coverage.clone(),
+            )
+            .await
+            .unwrap();
             rsi_history_api::validate_reply(&request, &reply).unwrap();
-            let Reply::Hits { hits, next, .. } = reply else {
+            let Reply::Matches {
+                matches: hits,
+                next,
+                ..
+            } = reply
+            else {
                 panic!("hits")
             };
             assert!(!hits.is_empty());
-            sequences.extend(hits.into_iter().map(|hit| hit.original.record.sequence));
+            sequences.extend(hits.into_iter().map(|hit| hit.hit.original.record.sequence));
             pages += 1;
             cursor = next;
             if cursor.is_none() {
@@ -1641,7 +1612,7 @@ mod tests {
         // Version 5 has the same tables but stores a full selection as metadata.
         {
             let legacy = Connection::open(path.join("history.sqlite3")).unwrap();
-            legacy.execute_batch("PRAGMA user_version=5;").unwrap();
+            legacy.execute_batch("PRAGMA user_version=7;").unwrap();
         }
         let cache = Cache::open(path.clone()).await.unwrap();
         let (version, visible_cols, total_cols) = cache
@@ -1670,7 +1641,7 @@ mod tests {
             })
             .await
             .unwrap();
-        assert_eq!(version, 7);
+        assert_eq!(version, 8);
         assert_eq!(
             visible_cols, 7,
             "history.sqlite3 must have 7 table/virtual columns (state=2 + documents FTS5=5)"
@@ -1683,7 +1654,7 @@ mod tests {
     }
 
     #[test]
-    fn compact_scope_and_coverage_roundtrip_and_accept_json_fallback() {
+    fn compact_scope_and_coverage_roundtrip_and_reject_obsolete_encodings() {
         let ws = rsi_workspace_protocol::WorkspaceKey::parse("a".repeat(64)).unwrap();
         let native_scope = Scope {
             workspace: ws.clone(),
@@ -1691,11 +1662,11 @@ mod tests {
                 rsi_agent_session_protocol::SessionId::new("sess_1").unwrap(),
             ),
         };
-        assert_eq!(decode_scope(&encode_scope(&native_scope)).unwrap(), native_scope);
         assert_eq!(
-            decode_scope(&serde_json::to_string(&native_scope).unwrap()).unwrap(),
+            decode_scope(&encode_scope(&native_scope)).unwrap(),
             native_scope
         );
+        assert!(decode_scope(&serde_json::to_string(&native_scope).unwrap()).is_err());
 
         let ext_scope = Scope {
             workspace: ws,
@@ -1717,11 +1688,11 @@ mod tests {
             omissions: "0".into(),
             has_more: false,
         };
-        assert_eq!(decode_coverage(&encode_coverage(&native_cov)).unwrap(), native_cov);
         assert_eq!(
-            decode_coverage(&serde_json::to_string(&native_cov).unwrap()).unwrap(),
+            decode_coverage(&encode_coverage(&native_cov)).unwrap(),
             native_cov
         );
+        assert!(decode_coverage(&serde_json::to_string(&native_cov).unwrap()).is_err());
 
         let obs_cov = Coverage {
             source: ReferenceSource::Observed {
@@ -1734,6 +1705,9 @@ mod tests {
             omissions: "1".into(),
             has_more: true,
         };
-        assert_eq!(decode_coverage(&encode_coverage(&obs_cov)).unwrap(), obs_cov);
+        assert_eq!(
+            decode_coverage(&encode_coverage(&obs_cov)).unwrap(),
+            obs_cov
+        );
     }
 }

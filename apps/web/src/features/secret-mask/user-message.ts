@@ -3,7 +3,7 @@ import { icon } from "../../primitives/icon.ts";
 import { CredentialScanner } from "./credential-scanner.ts";
 import { formatTables } from "./format-tables.ts";
 
-type RenderRun = (host: HTMLElement, kind: "text" | "secret", text: string) => (visible: boolean) => void;
+type RenderRun = (host: HTMLElement, kind: "text" | "secret", text: string, offset: number) => ((visible: boolean) => void) | undefined;
 type BindToggle = (button: HTMLButtonElement, action: () => void) => void;
 const listen: BindToggle = (button, action) => button.addEventListener("click", () => {
   if (button.checkVisibility()) action();
@@ -33,7 +33,7 @@ export function createUserText() {
       const stop = match?.start ?? text.length;
       if (offset < stop) {
         const plain = text.slice(offset, stop);
-        if (run) run(container, "text", plain);
+        if (run) run(container, "text", plain, offset);
         else container.append(plain);
       }
       if (!match) break;
@@ -45,7 +45,7 @@ export function createUserText() {
       value.className = "rsi-masked-value";
       range.append(value);
       container.append(range);
-      const decorate = run?.(value, "secret", masked);
+      const decorate = run?.(value, "secret", masked, start);
       if (!decorate) value.textContent = masked;
       if (!bind) continue;
       const toggle = doc.createElement("button");
