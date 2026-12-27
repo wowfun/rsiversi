@@ -2659,6 +2659,7 @@ fn decode_logical_fact(
 pub(super) enum FactReadMode {
     All,
     ConversationOnly,
+    Outline,
     HistoryReferenceOnly,
 }
 
@@ -2678,8 +2679,8 @@ impl FactReadMode {
             b"turn_accepted"
             | b"imported_exchange"
             | b"input_message_claimed"
-            | b"model_attempt_settled"
-            | b"tool_result" => true,
+            | b"model_attempt_settled" => true,
+            b"tool_result" => self != Self::Outline,
             b"image_requested" => self == Self::HistoryReferenceOnly,
             b"message_turn_accepted"
             | b"model_intent"

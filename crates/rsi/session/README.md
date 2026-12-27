@@ -97,6 +97,9 @@ identity for the [history projection](../session-api/README.md), including
 empty drafts. The Host retains up to 16 immutable tail pages
 keyed by Session ID and limit. Readers share the same page while its Fact and
 control watermarks match the Store. An earlier cursor bypasses the cache.
+The outline uses the projected earlier count and an admitted, read-only
+lookup for the single mark a reader asks to preview. A lookup neither
+attaches a new observer nor materializes the entire history.
 Attachment retains its lifecycle gate before reading a Header. This joins any
 concurrent retirement even when no older handle survives; durable tombstones
 reject later attachments without retaining every retired identity in memory.

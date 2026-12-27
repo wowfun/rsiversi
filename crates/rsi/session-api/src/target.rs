@@ -66,6 +66,7 @@ pub(crate) fn operations() -> Vec<OperationSpec> {
             | Operation::WaitIdle
             | Operation::History
             | Operation::ConversationHistory
+            | Operation::TurnOutline
             | Operation::InheritedHistory
             | Operation::ModelObserve
             | Operation::Observe

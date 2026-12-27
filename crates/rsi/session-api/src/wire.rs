@@ -101,6 +101,7 @@ pub enum Operation {
     WaitIdle,
     History,
     ConversationHistory,
+    TurnOutline,
     InheritedHistory,
     Observe,
     SurfaceObserve,
@@ -134,7 +135,7 @@ pub enum Operation {
 }
 impl Operation {
     /// Current Session operation descriptors.
-    pub const ALL: [Self; 86] = [
+    pub const ALL: [Self; 87] = [
         Self::CasGcPreview,
         Self::CasGc,
         Self::CasGcStatus,
@@ -191,6 +192,7 @@ impl Operation {
         Self::WaitIdle,
         Self::History,
         Self::ConversationHistory,
+        Self::TurnOutline,
         Self::InheritedHistory,
         Self::Observe,
         Self::SurfaceObserve,
@@ -332,6 +334,7 @@ impl Operation {
             Self::InheritedHistory => ("inherited-history", Data, Read, 8192, LARGE_REPLY),
             Self::History => (HISTORY_NAME, Data, Read, 8192, LARGE_REPLY),
             Self::ConversationHistory => ("conversation-history", Data, Read, 8192, LARGE_REPLY),
+            Self::TurnOutline => ("turn-outline", Data, Read, 4096, 4096),
             Self::ModelObserve => ("model-observe", Subscription, Read, 8192, MODEL_REPLY),
             Self::Observe => ("observe", Subscription, Read, 8192, OBSERVATION_REPLY),
             Self::SurfaceObserve => (
@@ -429,7 +432,7 @@ impl Operation {
             Self::TerminalOutput => 6,
             Self::MessageStatus | Self::Projections => 4,
             Self::Create => 12,
-            Self::ConversationHistory => 14,
+            Self::ConversationHistory => 15,
             Self::ScheduledTasks | Self::ScheduledTasksObserve => 6,
             Self::Inspect | Self::DraftSnapshot | Self::SelectPreset | Self::Observe => 10,
             Self::Submit => 8,
@@ -787,7 +790,7 @@ mod setup_tests {
     #[test]
     fn closed_review_operations_advertise_the_new_wire_version() {
         assert_eq!(Operation::Metrics.spec().id.version(), 2);
-        assert_eq!(Operation::ConversationHistory.spec().id.version(), 14);
+        assert_eq!(Operation::ConversationHistory.spec().id.version(), 15);
         assert_eq!(Operation::ModelObserve.spec().id.version(), 6);
         assert_eq!(Operation::SurfaceObserve.spec().id.version(), 9);
         assert_eq!(Operation::Projections.spec().id.version(), 4);

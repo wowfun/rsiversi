@@ -827,6 +827,14 @@ impl SessionStore for Store {
     async fn header(&self, session_id: &SessionId) -> Result<SessionHeader> {
         unreachable!()
     }
+    async fn read_turn_excerpt(
+        &self,
+        session_id: &SessionId,
+        number: std::num::NonZeroU64,
+    ) -> rsi_agent_store_protocol::Result<rsi_agent_store_protocol::StoreTurnExcerpt> {
+        unreachable!("evidence reads use original Facts")
+    }
+
     async fn read_conversation_facts_before(
         &self,
         session_id: &SessionId,

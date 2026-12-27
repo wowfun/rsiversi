@@ -358,6 +358,14 @@ window starts after acceptance or every scanned Fact is filtered out.
 A window requested with an explicit backward cursor omits current inbox
 and activity state. Neither read loads queued content.
 
+Conversation windows report the number of earlier local Turns, excluding
+a Turn split by the page edge. A prefix of imported exchanges contributes
+one entry per exchange. Standalone compaction commands own no Turn.
+A one-based outline lookup returns the acceptance sequence, first Human
+input and final text-bearing conversation settlement for just that Turn.
+An open Turn has no settled answer. For an import the single exchange
+supplies both fields.
+
 `inspect_session` is one bounded read snapshot of immutable Header, durable
 Fact/control cursors, pending-message metadata, current Turn and activation
 phase, and complete bounded descendant activity. It decodes no message bodies

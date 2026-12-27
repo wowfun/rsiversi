@@ -19,6 +19,10 @@ report the output token limit. They skip unrelated internal records, including
 claim-only input decisions and prompt-free Step preparations, without
 changing page cursors. Request evidence references stay unresolved during
 projection. Opening an individual section resolves its original source.
+The same Turn ordinals and imported prefix give the earlier Turn count.
+One outline read resolves an ordinal through the hot or paged index, then
+examines only the chosen Turn in bounded frame batches. There is no durable
+outline copy, separate count table or catalog-wide log scan.
 
 Live summary and access reads select the Header and check retirement in the
 same indexed statement. An access batch reuses that statement inside one

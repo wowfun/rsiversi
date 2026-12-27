@@ -1245,6 +1245,22 @@ impl SessionHandle for Handle {
         page.validate().map_err(|_| malformed(Operation::History))?;
         Ok(page)
     }
+    async fn turn_outline(
+        &self,
+        number: std::num::NonZeroU64,
+    ) -> rsi_session_protocol::Result<rsi_session_protocol::TurnOutlineEntry> {
+        let entry: rsi_session_protocol::TurnOutlineEntry =
+            self.call(Operation::TurnOutline, &number).await?;
+        if entry.number != number
+            || entry.seq < number.get()
+            || entry.prompt.chars().count() > rsi_session_protocol::TurnOutlineEntry::PROMPT_LIMIT
+            || entry.response.chars().count()
+                > rsi_session_protocol::TurnOutlineEntry::RESPONSE_LIMIT
+        {
+            return Err(malformed(Operation::TurnOutline));
+        }
+        Ok(entry)
+    }
     async fn conversation_history_before(
         &self,
         before: Option<u64>,
@@ -1256,6 +1272,7 @@ impl SessionHandle for Handle {
         let first = page.next_before_seq.unwrap_or(1);
         let scanned = first..page.before_seq;
         if !request.matches_cursor(page.before_seq, page.durable_seq)
+            || page.earlier_turns >= first
             || page
                 .next_before_seq
                 .is_some_and(|next| next <= 1 || next >= page.before_seq)

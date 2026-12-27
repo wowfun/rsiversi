@@ -377,6 +377,8 @@ pub struct ConversationQueuedInput {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConversationHistoryPage {
+    /// Number of complete local Turns preceding this window.
+    pub earlier_turns: u64,
     /// The attached Session has no execution owner.
     pub is_root: bool,
     /// Durable control watermark paired with `durable_seq`.
@@ -413,6 +415,110 @@ pub struct ConversationHistoryPage {
     pub unmatched_tool_intents: Vec<ConversationToolIntentView>,
     /// Ordered visible transcript entries derived from the scanned Fact window.
     pub entries: Vec<ConversationEntryView>,
+}
+
+/// One authorized, local outline mark. Text is normalized to the rail's two preview widths.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TurnOutlineEntry {
+    /// One-based position, counting any imported exchanges first.
+    pub number: std::num::NonZeroU64,
+    /// First Fact of the Turn or the imported exchange itself.
+    pub seq: u64,
+    /// First Human prompt, excluding injected context.
+    pub prompt: String,
+    /// Final text-bearing assistant response, absent until settlement.
+    pub response: String,
+}
+
+fn snippet<'a>(parts: impl IntoIterator<Item = &'a str>, limit: usize) -> String {
+    let mut text = String::new();
+    let mut count = 0;
+    let mut space = false;
+    for part in parts {
+        for ch in part.chars() {
+            if ch.is_whitespace() {
+                space = !text.is_empty();
+                continue;
+            }
+            if count + usize::from(space) >= limit {
+                if count == limit {
+                    text.pop();
+                    if text.ends_with(' ') {
+                        text.pop();
+                    }
+                }
+                text.push('…');
+                return text;
+            }
+            if space {
+                text.push(' ');
+                count += 1;
+                space = false;
+            }
+            text.push(ch);
+            count += 1;
+        }
+        space = !text.is_empty();
+    }
+    text
+}
+
+impl TurnOutlineEntry {
+    /// Human preview, including room to mask credentials before display.
+    pub const PROMPT_LIMIT: usize = 256;
+    /// Visible answer preview in Unicode scalar values.
+    pub const RESPONSE_LIMIT: usize = 120;
+
+    /// Projects the one indexed excerpt without exposing reasoning or Tool arguments.
+    #[must_use]
+    pub fn project(
+        number: std::num::NonZeroU64,
+        excerpt: &rsi_agent_store_protocol::StoreTurnExcerpt,
+    ) -> Self {
+        let mut row = Self {
+            number,
+            seq: excerpt.seq,
+            prompt: String::new(),
+            response: String::new(),
+        };
+        match excerpt
+            .prompt
+            .as_ref()
+            .map(rsi_agent_session_protocol::SessionFact::body)
+        {
+            Some(SessionFactBody::ImportedExchange {
+                question, reply, ..
+            }) => {
+                row.prompt = snippet([question.as_str()], Self::PROMPT_LIMIT);
+                if let ImportedReply::Answer { text, .. } = reply {
+                    row.response = snippet([text.as_str()], Self::RESPONSE_LIMIT);
+                }
+            }
+            Some(SessionFactBody::TurnAccepted { text, .. }) => {
+                row.prompt = snippet([text.as_str()], Self::PROMPT_LIMIT);
+            }
+            Some(SessionFactBody::InputMessageClaimed { content, .. }) => {
+                row.prompt = snippet(
+                    content.iter().filter_map(|block| match block {
+                        AgentMessageContent::Text { text } => Some(text.as_str()),
+                        _ => None,
+                    }),
+                    Self::PROMPT_LIMIT,
+                );
+            }
+            _ => {}
+        }
+        if let Some(SessionFactBody::ModelAttemptSettled { attempt, .. }) = excerpt
+            .response
+            .as_ref()
+            .map(rsi_agent_session_protocol::SessionFact::body)
+        {
+            let (text, _, _) = attempt.visible_text_prefixes(4 * (Self::RESPONSE_LIMIT + 1), false);
+            row.response = snippet([text.as_str()], Self::RESPONSE_LIMIT);
+        }
+        row
+    }
 }
 
 fn extract_historical_surface(mut args: serde_json::Value) -> Option<serde_json::Value> {
@@ -468,6 +574,7 @@ pub fn project_conversation_window(
             .flatten(),
         window.facts,
     );
+    page.earlier_turns = window.earlier_turns;
     if let Some(running) = window.latest_has_open_turn {
         page.running = running;
     }
@@ -814,6 +921,7 @@ fn project_facts(
     facts: Vec<rsi_agent_session_protocol::SessionFact>,
 ) -> ConversationHistoryPage {
     let mut page = ConversationHistoryPage {
+        earlier_turns: 0,
         is_root,
         durable_control_seq,
         before_seq,
@@ -1098,6 +1206,38 @@ mod tests {
                 expected,
             );
         }
+    }
+
+    #[test]
+    fn turn_outline_retains_masking_context_and_clips_the_visible_answer_only() {
+        let number = std::num::NonZeroU64::new(1).unwrap();
+        let question = format!("{} sk-{}", "q".repeat(42), "a1".repeat(20));
+        let prompt = SessionFact::new(
+            1,
+            5,
+            SessionFactBody::ImportedExchange {
+                asked_at_ms: 3,
+                title: None,
+                question: question.clone(),
+                reply: ImportedReply::Answer {
+                    text: "答".repeat(123),
+                    reasoning: Some("private reasoning".into()),
+                },
+            },
+        )
+        .unwrap();
+        let item = TurnOutlineEntry::project(
+            number,
+            &rsi_agent_store_protocol::StoreTurnExcerpt {
+                seq: 1,
+                prompt: Some(prompt),
+                response: None,
+            },
+        );
+        assert_eq!(item.prompt, question);
+        assert_eq!(item.response, format!("{}…", "答".repeat(119)));
+        assert_eq!(snippet(["A\n  B", " C"], 5), "A B C");
+        assert_eq!(snippet(["A B C"], 4), "A B…");
     }
 
     #[test]
@@ -1437,6 +1577,7 @@ mod tests {
     #[test]
     fn filtered_window_uses_the_scan_cursor_even_without_a_visible_entry() {
         let window = rsi_agent_store_protocol::StoreConversationFactWindow {
+            earlier_turns: 0,
             latest_has_open_turn: Some(true),
             pending: Vec::new(),
             inbox_paused: false,

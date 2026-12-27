@@ -14,6 +14,8 @@ use rsi_agent_store_protocol::{
 };
 use std::ops::ControlFlow;
 
+mod outline;
+
 fn with_lookahead(limit: usize) -> i64 {
     i64::try_from(limit + 1).expect("validated page limit fits SQLite")
 }
@@ -1460,6 +1462,7 @@ impl SessionStore for SqliteStore {
                 ));
             }
             return Ok(rsi_agent_store_protocol::StoreConversationFactWindow {
+                earlier_turns: 0,
                 latest_has_open_turn: (exclusive_before_seq == 0).then_some(false),
                 pending: Vec::new(),
                 inbox_paused: false,
@@ -1547,6 +1550,11 @@ impl SessionStore for SqliteStore {
                 )?
             };
             let has_more = first_scanned_seq.is_some_and(|seq| seq > 1);
+            let earlier_turns = if has_more {
+                outline::earlier(&transaction, &session_id, &state, &mut cache, admitted[0])?
+            } else {
+                0
+            };
             let pending = if exclusive_before_seq == 0 && state.control_seq != 0 {
                 read_pending_metadata(&transaction, &session_id)?
             } else {
@@ -1554,6 +1562,7 @@ impl SessionStore for SqliteStore {
             };
             transaction.commit().map_err(sql_error)?;
             Ok(rsi_agent_store_protocol::StoreConversationFactWindow {
+                earlier_turns,
                 latest_has_open_turn: (exclusive_before_seq == 0).then(|| {
                     state
                         .index
@@ -1571,6 +1580,24 @@ impl SessionStore for SqliteStore {
                 first_scanned_seq,
                 facts,
             })
+        })
+        .await
+    }
+
+    async fn read_turn_excerpt(
+        &self,
+        session_id: &SessionId,
+        number: std::num::NonZeroU64,
+    ) -> Result<rsi_agent_store_protocol::StoreTurnExcerpt> {
+        if self.is_blank(session_id)? {
+            return Err(StoreError::Invalid("Turn number exceeds history".into()));
+        }
+        let session_id = session_id.clone();
+        let root = Arc::clone(&self.inner.root);
+        self.with_reader(move |connection| {
+            let tx = connection.transaction().map_err(sql_error)?;
+            let state = session_log::load_live_session_log_state(&tx, &session_id)?;
+            outline::read(&root, &tx, &session_id, &state, number.get())
         })
         .await
     }

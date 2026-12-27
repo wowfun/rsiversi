@@ -115,6 +115,14 @@ These are pending inputs until the model-visible claim. A metadata-only page
 does not expose a copy of any queued message body. The projected page's
 optional `next_before_seq` is the earliest scanned Fact sequence when earlier
 local Facts remain. Filtering every row still advances that cursor.
+`earlier_turns` counts complete outline entries preceding the scanned range.
+A one-based local Turn lookup returns its starting Fact sequence, a short
+Human prompt and the final text-bearing answer after settlement. The prompt
+prefix allows 256 characters so the client can recognize credentials across
+the visible 50-character boundary. Answers allow 120 characters. Imported
+exchanges occupy one position each. The preview excludes reasoning, Tool
+results and injected context. Clients apply their normal prompt masking
+before display. Missing text leaves the mark reachable by number.
 
 A System row names a specific fact in that same window. Prepared system
 sections, authored input context and non-human deliveries expose a disclosure,

@@ -2867,6 +2867,24 @@ impl SessionHandle for LocalSessionHandle {
         .await
     }
 
+    async fn turn_outline(
+        &self,
+        number: std::num::NonZeroU64,
+    ) -> Result<rsi_session_protocol::TurnOutlineEntry> {
+        let _operation = self.admit()?;
+        self.read_until_retired(async {
+            if !self.reconcile_fresh_read().await? {
+                return Err(SessionError::Invalid("Turn number exceeds history".into()));
+            }
+            self.store
+                .read_turn_excerpt(self.session_id(), number)
+                .await
+                .map(|excerpt| rsi_session_protocol::TurnOutlineEntry::project(number, &excerpt))
+                .map_err(map_store_error)
+        })
+        .await
+    }
+
     async fn conversation_history_before(
         &self,
         exclusive_before_seq: Option<u64>,
@@ -2888,6 +2906,7 @@ impl SessionHandle for LocalSessionHandle {
             };
             if !published {
                 return Ok(Arc::new(rsi_session_protocol::ConversationHistoryPage {
+                    earlier_turns: 0,
                     is_root,
                     durable_control_seq: 0,
                     before_seq: 1,

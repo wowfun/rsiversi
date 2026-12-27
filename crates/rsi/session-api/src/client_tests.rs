@@ -574,11 +574,31 @@ async fn submit_never_replays_and_preserves_caller_identity_when_reply_is_untrus
 }
 
 #[tokio::test]
+async fn turn_outline_binds_number_and_start_sequence() {
+    let (remote, _, handle) = fixture().await;
+    let number = std::num::NonZeroU64::new(3).unwrap();
+    let mut entry = json!({"number":3,"seq":12,"prompt":"Task","response":"Done"});
+    remote.reply(&envelope(entry.clone()));
+    assert_eq!(handle.turn_outline(number).await.unwrap().seq, 12);
+    for (key, value) in [
+        ("seq", json!(1)),
+        ("number", json!(4)),
+        ("prompt", json!("x".repeat(257))),
+        ("response", json!("x".repeat(121))),
+    ] {
+        let original = std::mem::replace(&mut entry[key], value);
+        remote.reply(&envelope(entry.clone()));
+        assert!(handle.turn_outline(number).await.is_err());
+        entry[key] = original;
+    }
+}
+
+#[tokio::test]
 async fn conversation_reads_preserve_the_owner_window_and_queue() {
     let (remote, _, handle) = fixture().await;
     let page = json!({
         "is_root":true, "durable_seq":17, "durable_control_seq":4,
-        "before_seq":18, "next_before_seq":16, "entries":[], "running":true,
+        "earlier_turns":2, "before_seq":18, "next_before_seq":16, "entries":[], "running":true,
         "inbox_paused":true, "pending":[{"slot_id":"slot", "slot_seq":1,
             "message_id":"queued", "accepted_control_seq":3}]
     });
@@ -599,7 +619,7 @@ async fn conversation_reads_bind_the_requested_scan_even_when_every_row_is_filte
     let (remote, _, handle) = fixture().await;
     let page = json!({
         "is_root":true, "durable_seq":25, "durable_control_seq":3,
-        "before_seq":7, "next_before_seq":4, "entries":[], "running":false
+        "earlier_turns":1, "before_seq":7, "next_before_seq":4, "entries":[], "running":false
     });
     remote.reply(&envelope(page.clone()));
     let received = handle
@@ -610,6 +630,7 @@ async fn conversation_reads_bind_the_requested_scan_even_when_every_row_is_filte
     for (key, value) in [
         ("before_seq", 6),
         ("durable_seq", 5),
+        ("earlier_turns", 4),
         ("next_before_seq", 7),
         ("next_before_seq", 3),
         ("next_before_seq", 1),

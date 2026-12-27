@@ -81,7 +81,10 @@ fn register_root_operations(
     registrations: &mut Vec<ApiRegistration>,
 ) -> rsi_api_protocol::Result<()> {
     use rsi_agent_store_protocol::{CasGcRequest, PurgeRequest};
-    use rsi_session_protocol::{OpenWorkspaceConversation, RecentSessionCursor, ScheduledTaskId};
+    use rsi_session_protocol::{
+        ChatImport, InactiveSchedules, OpenWorkspaceConversation, RecentSessionCursor,
+        ScheduledTaskId,
+    };
     macro_rules! root {
         ($op:ident, |$owner:ident, $input:ident: $ty:ty| $body:expr) => {{
             let owner = service.clone();
@@ -116,10 +119,9 @@ fn register_root_operations(
         root!(ChatImportLimits, |owner, _input: ()| owner
             .chat_import_limits()
             .await),
-        root!(
-            ImportChat,
-            |owner, request: rsi_session_protocol::ChatImport| owner.import_chat(request).await
-        ),
+        root!(ImportChat, |owner, request: ChatImport| owner
+            .import_chat(request)
+            .await),
         root!(
             WorkspaceConversation,
             |owner, request: OpenWorkspaceConversation| {
@@ -156,12 +158,10 @@ fn register_root_operations(
         root!(ScheduledTaskHistory, |owner, task: ScheduledTaskId| owner
             .scheduled_task_history(task)
             .await),
-        root!(DeleteInactiveSchedules, |owner,
-                                        groups: Vec<
-            rsi_session_protocol::InactiveSchedules,
-        >| owner
-            .delete_inactive_schedules(groups)
-            .await),
+        root!(
+            DeleteInactiveSchedules,
+            |owner, groups: Vec<InactiveSchedules>| owner.delete_inactive_schedules(groups).await
+        ),
         root!(RunScheduledTask, |owner, task: ScheduledTaskId| owner
             .run_scheduled_task(task)
             .await),
@@ -232,6 +232,10 @@ fn handle_operations(
             |owner, request: rsi_agent_session_protocol::SessionResourceRequest| async move {
                 owner.read_resource(request).await
             }
+        ),
+        add!(
+            TurnOutline,
+            |owner, number: std::num::NonZeroU64| async move { owner.turn_outline(number).await }
         ),
         add!(
             InheritedHistory,

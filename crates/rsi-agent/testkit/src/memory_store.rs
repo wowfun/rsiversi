@@ -1104,7 +1104,15 @@ impl SessionStore for MemoryStore {
             .ok_or_else(|| StoreError::NotFound(session_id.as_str().into()))?;
         let page = session.backward_page(exclusive_before_seq, limit, maximum_bytes)?;
         let latest = exclusive_before_seq == 0;
+        let first = page.facts.first();
+        let turn = first.and_then(|fact| fact.body().turn_id());
+        let earlier_turns = session.facts.iter().take_while(|fact| first.is_some_and(|first| fact.seq() < first.seq()))
+            .filter(|fact| matches!(fact.body(), SessionFactBody::ImportedExchange { .. })
+                || matches!(rsi_agent_store_protocol::store_fact_turn_role(fact.body()),
+                    Some((rsi_agent_store_protocol::StoreFactTurnRole::Acceptance,id)) if Some(id) != turn))
+            .count() as u64;
         Ok(rsi_agent_store_protocol::StoreConversationFactWindow {
+            earlier_turns,
             latest_has_open_turn: latest.then(|| session.has_open_turn()),
             pending: if latest {
                 session.pending_metadata()
@@ -1118,6 +1126,69 @@ impl SessionStore for MemoryStore {
             has_more: page.has_more,
             first_scanned_seq: page.facts.first().map(SessionFact::seq),
             facts: page.facts,
+        })
+    }
+
+    async fn read_turn_excerpt(
+        &self,
+        session_id: &SessionId,
+        number: std::num::NonZeroU64,
+    ) -> Result<rsi_agent_store_protocol::StoreTurnExcerpt> {
+        use rsi_agent_store_protocol::{StoreFactTurnRole, StoreTurnExcerpt, store_fact_turn_role};
+        let state = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let session = state
+            .sessions
+            .get(session_id)
+            .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?;
+        let missing = || StoreError::Invalid("Turn number exceeds history".into());
+        let ordinal = usize::try_from(number.get() - 1).map_err(|_| missing())?;
+        let fact = session
+            .facts
+            .iter()
+            .filter(|fact| {
+                matches!(fact.body(), SessionFactBody::ImportedExchange { .. })
+                    || matches!(
+                        store_fact_turn_role(fact.body()),
+                        Some((StoreFactTurnRole::Acceptance, _))
+                    )
+            })
+            .nth(ordinal)
+            .ok_or_else(missing)?;
+        let seq = fact.seq();
+        let Some(id) = fact.body().turn_id() else {
+            return Ok(StoreTurnExcerpt {
+                seq,
+                prompt: Some(fact.as_ref().clone()),
+                response: None,
+            });
+        };
+        let mut facts = session
+            .facts
+            .iter()
+            .map(AsRef::as_ref)
+            .filter(|fact: &&SessionFact| fact.body().turn_id() == Some(id));
+        let closed = facts
+            .clone()
+            .next_back()
+            .is_some_and(|fact| matches!(fact.body(), SessionFactBody::TurnTerminal { .. }));
+        let prompt = facts
+            .clone()
+            .find(|fact| StoreTurnExcerpt::is_prompt(fact))
+            .cloned();
+        let response = if closed {
+            facts
+                .rfind(|fact| StoreTurnExcerpt::is_response(fact))
+                .cloned()
+        } else {
+            None
+        };
+        Ok(StoreTurnExcerpt {
+            seq,
+            prompt,
+            response,
         })
     }
 
@@ -1356,7 +1427,9 @@ impl SessionStore for MemoryStore {
         } = point
         {
             let fact_seq = model_intent_seq.saturating_sub(1);
-            let intent = session.facts.get(fact_seq as usize);
+            let intent = usize::try_from(fact_seq)
+                .ok()
+                .and_then(|seq| session.facts.get(seq));
             if selection == ForkTurnSelection::None
                 || !matches!(intent.map(|fact| fact.body()),
                 Some(rsi_agent_session_protocol::SessionFactBody::ModelIntent {

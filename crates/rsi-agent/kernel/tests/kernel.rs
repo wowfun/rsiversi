@@ -940,6 +940,14 @@ impl SessionStore for FactReadRaceStore {
             .await
     }
 
+    async fn read_turn_excerpt(
+        &self,
+        session_id: &SessionId,
+        number: std::num::NonZeroU64,
+    ) -> rsi_agent_store_protocol::Result<rsi_agent_store_protocol::StoreTurnExcerpt> {
+        self.inner.read_turn_excerpt(session_id, number).await
+    }
+
     async fn read_conversation_facts_before(
         &self,
         session_id: &SessionId,

@@ -51,7 +51,7 @@ pub use conversation_history::{
     ContextSource, ConversationEntryRole, ConversationEntryView, ConversationHistoryPage,
     ConversationNotice, ConversationQueuedInput, ConversationSubcall, ConversationToolIntentView,
     ConversationToolMeta, ConversationTurnEnd, ConversationTurnUsage, ImportedRow,
-    project_conversation_window,
+    TurnOutlineEntry, project_conversation_window,
 };
 mod source;
 pub use source::{SessionSource, SessionSourceContract, SessionSourceLease};
@@ -1304,6 +1304,8 @@ pub trait SessionHandle: fmt::Debug + Send + Sync + 'static {
         exclusive_before_seq: Option<u64>,
         limit: usize,
     ) -> Result<Arc<ConversationHistoryPage>>;
+    /// Looks up the start and bounded preview for one local Turn without opening a stream.
+    async fn turn_outline(&self, number: std::num::NonZeroU64) -> Result<TurnOutlineEntry>;
     /// Reads a display page within this child's immutable fork selection.
     async fn inherited_history(&self, _cursor: InheritedCursor) -> Result<InheritedPage> {
         Err(SessionError::NotFound("inherited history".into()))

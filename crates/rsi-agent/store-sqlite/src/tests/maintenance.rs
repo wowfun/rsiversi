@@ -642,6 +642,47 @@ async fn maximum_checkpoint_purges_in_bounded_batches_and_offline_maintenance_re
     SqliteStore::compact(root.path()).unwrap();
 }
 
+#[tokio::test]
+async fn turn_outline_keeps_global_numbers_when_a_window_splits_a_cold_turn() {
+    use rsi_agent_store_protocol::{MAXIMUM_STORE_FACT_PAGE_BYTES, StoreTurnExcerpt};
+    use std::num::NonZeroU64;
+
+    let root = private_tempdir();
+    let id = SessionId::new("outline-index").unwrap();
+    let _spill = crate::session_index_pages::TestSpillThresholdGuard::enter(id.as_str(), 2048);
+    let store = SqliteStore::open(root.path()).unwrap();
+    seed(&store, id.as_str(), 45).await;
+    drop(store);
+
+    let store = SqliteStore::open(root.path()).unwrap();
+    for (before, expected) in [(0, 43), (5, 0), (6, 1)] {
+        let page = store
+            .read_conversation_facts_before(&id, before, 3, MAXIMUM_STORE_FACT_PAGE_BYTES)
+            .await
+            .unwrap();
+        assert_eq!(page.earlier_turns, expected);
+    }
+    for number in [3, 45] {
+        let item = store
+            .read_turn_excerpt(&id, NonZeroU64::new(number).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(item.seq, number * 2 - 1);
+        assert!(
+            item.prompt
+                .as_ref()
+                .is_some_and(StoreTurnExcerpt::is_prompt)
+        );
+        assert!(item.response.is_none());
+    }
+    assert!(matches!(
+        store
+            .read_turn_excerpt(&id, NonZeroU64::new(46).unwrap())
+            .await,
+        Err(StoreError::Invalid(_))
+    ));
+}
+
 async fn seed(store: &dyn SessionStore, id: &str, turns: u64) -> PurgeRequest {
     seed_header(store, test_header(id), turns).await
 }

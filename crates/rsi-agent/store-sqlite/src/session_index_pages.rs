@@ -560,8 +560,21 @@ impl PagedIndexCache {
         let (Some(global_ord), Some(actual)) = (ordinal, actual) else {
             return Ok(ordinal.is_none() && actual.is_none());
         };
+        self.map_turn(connection, session_id, index, global_ord, |turn| {
+            turn.turn_id == actual.as_str()
+        })
+    }
+
+    pub(super) fn map_turn<T>(
+        &mut self,
+        connection: &Connection,
+        session_id: &SessionId,
+        index: &SessionIndex,
+        global_ord: usize,
+        project: impl FnOnce(&IndexedTurn) -> T,
+    ) -> Result<T> {
         if let Some(turn) = index.turn_by_global_ord(global_ord) {
-            return Ok(turn.turn_id == actual.as_str());
+            return Ok(project(turn));
         }
         let directory = &index.page_bounds;
         let mut lo = 0;
@@ -570,7 +583,7 @@ impl PagedIndexCache {
             let start = page.first_turn_ord as usize;
             let end = start.saturating_add(page.turns.len());
             if global_ord >= start && global_ord < end {
-                return Ok(page.turns[global_ord - start].turn_id == actual.as_str());
+                return Ok(project(&page.turns[global_ord - start]));
             }
             if global_ord >= end && pseq + 1 > lo {
                 lo = pseq + 1;
@@ -595,7 +608,7 @@ impl PagedIndexCache {
             } else if global_ord >= end {
                 lo = mid + 1;
             } else {
-                return Ok(page.turns[global_ord - start].turn_id == actual.as_str());
+                return Ok(project(&page.turns[global_ord - start]));
             }
         }
         Err(StoreError::Corrupt("Fact turn ordinal out of range".into()))

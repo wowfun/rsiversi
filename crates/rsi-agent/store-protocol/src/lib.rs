@@ -319,12 +319,12 @@ impl AppendBatch {
                 "terminal and imported Facts require a correlated atomic Agent commit".into(),
             ));
         }
-        if let Some(header) = &self.header {
-            if header.session_id() != &self.session_id || self.expected_seq != 0 {
-                return Err(StoreError::Invalid(
-                    "a creation header must match the session and expected sequence zero".into(),
-                ));
-            }
+        if let Some(header) = &self.header
+            && (header.session_id() != &self.session_id || self.expected_seq != 0)
+        {
+            return Err(StoreError::Invalid(
+                "a creation header must match the session and expected sequence zero".into(),
+            ));
         }
         validate_fact_sequence(self.expected_seq, self.facts.iter().map(AsRef::as_ref))
             .map_err(|error| StoreError::Invalid(error.to_string()))?;
@@ -2273,6 +2273,8 @@ impl fmt::Debug for SessionValidationLease {
 /// Backward window of conversation-relevant durable Facts for derived Chat projection.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StoreConversationFactWindow {
+    /// Number of imported exchanges and accepted Turns ending before this window.
+    pub earlier_turns: u64,
     /// Any open Turn at the durable tail. Explicit history cursors omit this observation.
     pub latest_has_open_turn: Option<bool>,
     /// Pending message metadata at this cut, empty for a backward cursor.
@@ -2291,6 +2293,42 @@ pub struct StoreConversationFactWindow {
     pub first_scanned_seq: Option<u64>,
     /// Conversation-relevant Facts in ascending sequence order.
     pub facts: Vec<SessionFact>,
+}
+
+/// Records required to preview one indexed Turn without replaying its Tool history.
+#[derive(Debug, PartialEq)]
+pub struct StoreTurnExcerpt {
+    /// Acceptance sequence, or the sequence of the imported exchange.
+    pub seq: u64,
+    /// First Human input or the complete imported exchange.
+    pub prompt: Option<SessionFact>,
+    /// Last text-bearing conversation settlement, only after a terminal.
+    pub response: Option<SessionFact>,
+}
+
+impl StoreTurnExcerpt {
+    /// Recognizes direct Human input, including a turn claimed from the mailbox.
+    #[must_use]
+    pub fn is_prompt(fact: &SessionFact) -> bool {
+        matches!(
+            fact.body(),
+            SessionFactBody::ImportedExchange { .. }
+                | SessionFactBody::TurnAccepted { .. }
+                | SessionFactBody::InputMessageClaimed {
+                    source: rsi_agent_session_protocol::InputMessageSource::Human { .. },
+                    ..
+                }
+        )
+    }
+
+    /// A completed model request may contain only Tool calls or reasoning.
+    #[must_use]
+    pub fn is_response(fact: &SessionFact) -> bool {
+        use rsi_agent_session_protocol::{ModelEventPurpose, ModelStreamRecord};
+        matches!(fact.body(), SessionFactBody::ModelAttemptSettled {
+            purpose:ModelEventPurpose::Conversation, attempt, ..
+        } if attempt.records().iter().any(|record| matches!(record, ModelStreamRecord::Text { .. })))
+    }
 }
 
 /// Mechanical durable operations under one already-held writer lease.
@@ -2545,6 +2583,12 @@ pub trait SessionStore: fmt::Debug + Send + Sync + 'static {
         limit: usize,
         maximum_bytes: usize,
     ) -> Result<StoreConversationFactWindow>;
+    /// Reads one local outline coordinate in acceptance order, including imports.
+    async fn read_turn_excerpt(
+        &self,
+        session_id: &SessionId,
+        number: std::num::NonZeroU64,
+    ) -> Result<StoreTurnExcerpt>;
     /// Returns the most recent earlier intent of the same purpose for request comparison.
     async fn previous_model_intent(
         &self,

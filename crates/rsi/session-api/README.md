@@ -1,6 +1,6 @@
 # rsi-session-api
 
-Version 83 requires a matching Web interface. Programs are foreground Tool calls.
+Version 84 requires a matching Web interface. Programs are foreground Tool calls.
 History and normal Tool settlement carry their results.
 
 Credential-scoped `chat-import-limits` v1 takes null and returns the
@@ -174,21 +174,28 @@ read-summary v1. Create admits an optional fork selection before an accepted Tur
 or through a completed Turn, using the existing typed `ForkPoint`. Its
 clients verify the returned Header's exact immutable history binding.
 `history` v11 accepts a Session ID and optional cursor and returns the
-authoritative raw `SessionFact` page. `conversation-history` v14 accepts a
+authoritative raw `SessionFact` page. `conversation-history` v15 accepts a
 Session ID, optional backward cursor, limit, and optional `include_coordinates`
 / `include_inherited` flags, returning a bounded server-derived conversation
 projection (`entries` with Turn, Fact sequence, assembled visible text, optional ordered [file
 references](../session-protocol/README.md), reasoning, optional [system notices](../session-protocol/README.md), tool results and
 historical `ui_mount` surface summaries, optional `last_settled_seq`, `running`,
-`last_terminal_turn`, `before_seq`, optional `next_before_seq`, and exact `(durable_seq,
+`last_terminal_turn`, `before_seq`, `earlier_turns`, optional `next_before_seq`, and exact `(durable_seq,
 durable_control_seq)` watermarks) without sending raw step snapshots or Base64
 `ModelAttemptSettled` chunks to Chat views. Remote Session handles request this projection directly and check the attached
 target, requested window and progress of the scan cursor before exposing the
 page. Follow `next_before_seq` to request the preceding page, even when
-this page has no visible entries. A manual compaction row omits `turn_id`.
-Context notices identify the type of input that was added. Read the source
-of a notice by requesting its exact fact with `history` v11.
-Omission ends local pagination. For a latest page, optional
+this page has no visible entries. Omission ends local pagination. A manual
+compaction row omits `turn_id`. Context notices identify the type of input that
+was added. Read the source of a notice by requesting its exact fact with
+`history` v11.
+
+`turn-outline` v1 takes a one-based local Turn number through the attached
+handle. It returns the requested number, starting Fact sequence and bounded
+prompt and response strings. The count comes with the page even when
+a preview is never requested.
+
+For a latest page, optional
 `pending` and `inbox_paused` convey the
 [conversation queue](../session-protocol/README.md) at those watermarks.
 Omission means empty and unpaused. Earlier pages never replace the current

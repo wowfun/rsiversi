@@ -254,6 +254,12 @@ impl SessionHandle for Handle {
     ) -> rsi_session_protocol::Result<rsi_session_protocol::SessionHistoryPage> {
         self.source_reads.read(before, limit).await
     }
+    async fn turn_outline(
+        &self,
+        _: std::num::NonZeroU64,
+    ) -> rsi_session_protocol::Result<rsi_session_protocol::TurnOutlineEntry> {
+        unreachable!("this client reads original Session Facts")
+    }
     async fn conversation_history_before(
         &self,
         _: Option<u64>,
