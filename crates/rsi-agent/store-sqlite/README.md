@@ -649,9 +649,11 @@ location indexes, with one limit across all selected locations. A single overflo
 row rules out a complete result. The Store orders a complete set by identity after
 combining it with compact entries. No cursor crosses that snapshot.
 Exact activity summaries and validated activity cuts use one SQLite statement
-snapshot per identity batch. Summaries preserve request order and explicit
-absence without reading Headers. Cuts retain the validated Session proofs
-through the read.
+snapshot per identity batch. Each operation reuses one prepared statement
+per reader across all admitted batch sizes. Unused request slots are null
+and excluded before joining. A requested identity absent from the catalog
+still has a row in the caller's order. Summaries read no Headers. Cuts
+retain the validated Session proofs through the read.
 
 Forward Fact windows use indexed logical lengths to select up to 256 coordinates
 within the caller's byte budget. A Fact that exceeds the entire budget is

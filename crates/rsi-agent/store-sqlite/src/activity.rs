@@ -6,29 +6,50 @@ use super::{
 };
 use rsi_agent_session_protocol::{ExecutionCoordinates, ExecutionLocation, ExecutionTargetId};
 use rsi_agent_store_protocol::{
-    ActivityScope, ExecutionLocations, MAXIMUM_ORDER_MEMBERS, StoreActivityCursor,
-    StoreActivityCut, StoreActivityPage, StoreActivityRow, StoreOrderSeed,
+    ActivityScope, ExecutionLocations, MAXIMUM_ACTIVITY_SELECTION, MAXIMUM_ORDER_MEMBERS,
+    StoreActivityCursor, StoreActivityCut, StoreActivityPage, StoreActivityRow, StoreOrderSeed,
 };
 use serde::{Deserialize, Serialize};
-use std::{borrow::Cow, fmt::Write};
+use std::{
+    borrow::Cow,
+    fmt::{Arguments, Write},
+    sync::LazyLock,
+};
 
-fn selected_activity_sql(count: usize, columns: &str) -> String {
-    const START: &str = "WITH requested(ordinal, id) AS (VALUES (0,?)";
-    const SELECT: &str = ") SELECT ";
-    const JOIN: &str = " FROM requested LEFT JOIN sessions ON sessions.session_id=requested.id
-        AND NOT EXISTS(SELECT 1 FROM store_records WHERE record_key = 'st:' || requested.id)
-        ORDER BY requested.ordinal";
-    let mut sql = String::with_capacity(
-        START.len() + count * ",(63,?)".len() + SELECT.len() + columns.len() + JOIN.len(),
-    );
-    sql.push_str(START);
-    for ordinal in 1..count {
+static CUT_SQL: LazyLock<String> = LazyLock::new(|| {
+    selected_activity_sql(format_args!(
+        "CASE WHEN sessions.session_id IS NOT NULL AND octet_length(sessions.meta_json) <= {MAXIMUM_SESSION_META_BYTES} THEN sessions.meta_json END,
+         sessions.session_id IS NOT NULL,
+         EXISTS(SELECT 1 FROM store_records WHERE record_key >= 'ot:' || requested.id || char(1) AND record_key < 'ot:' || requested.id || char(2))"
+    ))
+});
+static SUMMARY_SQL: LazyLock<String> = LazyLock::new(|| {
+    selected_activity_sql(format_args!(
+        "sessions.session_id, sessions.coordinates_key,
+         sessions.created_at_ms, sessions.last_activity_ms,
+         CASE WHEN octet_length(sessions.meta_json) <= {MAXIMUM_SESSION_META_BYTES} THEN sessions.meta_json END"
+    ))
+});
+
+fn selected_activity_sql(columns: Arguments<'_>) -> String {
+    let mut sql = String::from("WITH requested(ordinal, id) AS (VALUES (0,?)");
+    for ordinal in 1..MAXIMUM_ACTIVITY_SELECTION {
         write!(sql, ",({ordinal},?)").unwrap();
     }
-    sql.push_str(SELECT);
-    sql.push_str(columns);
-    sql.push_str(JOIN);
+    write!(
+        sql,
+        ") SELECT {columns}
+        FROM requested LEFT JOIN sessions ON sessions.session_id=requested.id
+        AND NOT EXISTS(SELECT 1 FROM store_records WHERE record_key = 'st:' || requested.id)
+        WHERE requested.id IS NOT NULL ORDER BY requested.ordinal"
+    )
+    .unwrap();
     sql
+}
+
+fn activity_ids<'a>(ids: impl ExactSizeIterator<Item = &'a SessionId>) -> impl rusqlite::Params {
+    let padding = std::iter::repeat_n(None, MAXIMUM_ACTIVITY_SELECTION - ids.len());
+    rusqlite::params_from_iter(ids.map(|id| Some(id.as_str())).chain(padding))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -135,19 +156,9 @@ impl SqliteStore {
                 let _ = entered.send(());
                 let _ = release.recv();
             }
-            let sql = selected_activity_sql(
-                selected.len(),
-                &format!(
-                    "CASE WHEN sessions.session_id IS NOT NULL AND octet_length(sessions.meta_json) <= {MAXIMUM_SESSION_META_BYTES} THEN sessions.meta_json END,
-                     sessions.session_id IS NOT NULL,
-                     EXISTS(SELECT 1 FROM store_records WHERE record_key >= 'ot:' || requested.id || char(1) AND record_key < 'ot:' || requested.id || char(2))"
-                ),
-            );
-            let mut statement = connection.prepare(&sql).map_err(sql_error)?;
+            let mut statement = connection.prepare_cached(&CUT_SQL).map_err(sql_error)?;
             let mut rows = statement
-                .query(rusqlite::params_from_iter(
-                    selected.iter().map(|(id, _)| id.as_str()),
-                ))
+                .query(activity_ids(selected.iter().map(|(id, _)| id)))
                 .map_err(sql_error)?;
             let blanks = owner.blanks.view();
             let mut result = Vec::with_capacity(selected.len());
@@ -164,12 +175,10 @@ impl SqliteStore {
                     Ok(()) => {
                         let meta_raw = optional_borrowed_bytes(row, 0, MAXIMUM_SESSION_META_BYTES)
                             .map_err(sql_error)?;
-                        ActivityMeta::decode_bytes(meta_raw).map(|meta| {
-                            StoreActivityCut {
-                                session_id: session,
-                                durable_fact_seq: meta.fs,
-                                has_open_turn,
-                            }
+                        ActivityMeta::decode_bytes(meta_raw).map(|meta| StoreActivityCut {
+                            session_id: session,
+                            durable_fact_seq: meta.fs,
+                            has_open_turn,
                         })
                     }
                 });
@@ -196,32 +205,36 @@ impl SqliteStore {
         let sessions = sessions.to_vec();
         let owner = std::sync::Arc::clone(&self.inner);
         self.with_reader(move |connection| {
-            let sql = selected_activity_sql(
-                sessions.len(),
-                &format!(
-                    "sessions.session_id, sessions.coordinates_key,
-                     sessions.created_at_ms, sessions.last_activity_ms,
-                     CASE WHEN octet_length(sessions.meta_json) <= {MAXIMUM_SESSION_META_BYTES} THEN sessions.meta_json END"
-                ),
-            );
-            let mut statement = connection.prepare(&sql).map_err(sql_error)?;
-            let mut rows = statement.query(rusqlite::params_from_iter(sessions.iter().map(SessionId::as_str))).map_err(sql_error)?;
+            let mut statement = connection.prepare_cached(&SUMMARY_SQL).map_err(sql_error)?;
+            let mut rows = statement
+                .query(activity_ids(sessions.iter()))
+                .map_err(sql_error)?;
             let blanks = owner.blanks.view();
             let mut result = Vec::with_capacity(sessions.len());
             for session in &sessions {
-                let raw = rows.next().map_err(sql_error)?.ok_or_else(|| StoreError::Corrupt("missing activity summary slot".into()))?;
-                if matches!(raw.get_ref(0).map_err(sql_error)?, rusqlite::types::ValueRef::Null) {
+                let raw = rows
+                    .next()
+                    .map_err(sql_error)?
+                    .ok_or_else(|| StoreError::Corrupt("missing activity summary slot".into()))?;
+                if matches!(
+                    raw.get_ref(0).map_err(sql_error)?,
+                    rusqlite::types::ValueRef::Null
+                ) {
                     result.push(blanks.get(session).map(super::blanks::blank_activity_row));
                     continue;
                 }
                 let row = activity_row(raw, None)?;
-                if row.session_id != *session || row.created_at_ms == 0 || row.last_activity_ms < row.created_at_ms {
+                if row.session_id != *session
+                    || row.created_at_ms == 0
+                    || row.last_activity_ms < row.created_at_ms
+                {
                     return Err(StoreError::Corrupt("invalid activity summary".into()));
                 }
                 result.push(Some(row));
             }
             Ok(result)
-        }).await
+        })
+        .await
     }
     pub(super) async fn activity_page(
         &self,
@@ -572,6 +585,28 @@ mod tests {
         let mut db = Connection::open_in_memory().unwrap();
         crate::initialize_or_validate_schema(&mut db, true).unwrap();
         db
+    }
+
+    #[test]
+    fn exact_queries_keep_missing_ids_and_omit_unused_slots_when_rebound() {
+        let connection = activity_catalog();
+        let ids = (0..MAXIMUM_ACTIVITY_SELECTION)
+            .map(|n| SessionId::new(format!("missing-{n}")).unwrap())
+            .collect::<Vec<_>>();
+        for query in [&CUT_SQL, &SUMMARY_SQL] {
+            for len in [ids.len(), 1, 7, ids.len()] {
+                let mut statement = connection.prepare_cached(query).unwrap();
+                let mut rows = statement.query(activity_ids(ids[..len].iter())).unwrap();
+                for _ in 0..len {
+                    let row = rows.next().unwrap().unwrap();
+                    assert!(matches!(
+                        row.get_ref(0).unwrap(),
+                        rusqlite::types::ValueRef::Null
+                    ));
+                }
+                assert!(rows.next().unwrap().is_none());
+            }
+        }
     }
 
     #[test]

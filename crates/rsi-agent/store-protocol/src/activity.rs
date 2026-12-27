@@ -25,9 +25,12 @@ impl<'a> ActivityScope<'a> {
     }
 }
 
+/// Maximum identities in one exact summary or activity cut selection.
+pub const MAXIMUM_ACTIVITY_SELECTION: usize = 64;
+
 /// Validates one exact summary request before Store access.
 pub fn validate_activity_summaries(sessions: &[SessionId]) -> Result<()> {
-    if sessions.len() > 64 || !crate::unique_sessions(sessions) {
+    if sessions.len() > MAXIMUM_ACTIVITY_SELECTION || !crate::unique_sessions(sessions) {
         return Err(StoreError::Invalid(
             "activity summary request exceeds 64 unique identities".into(),
         ));

@@ -3268,7 +3268,7 @@ pub struct StoreActivityCut {
 
 /// Checks activity-cut admission without changing caller order.
 pub fn validate_activity_cut_selection(sessions: &[SessionId]) -> Result<()> {
-    validate_unique_selection(sessions, "activity-cut", 64)
+    validate_unique_selection(sessions, "activity-cut", MAXIMUM_ACTIVITY_SELECTION)
 }
 
 fn unique_sessions(sessions: &[SessionId]) -> bool {
