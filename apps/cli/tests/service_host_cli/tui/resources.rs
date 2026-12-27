@@ -192,7 +192,12 @@ async fn project_and_personal_skills_and_markdown_work_through_both_tui_entries(
             .temporary
             .path()
             .join("config/rsiversi/settings.json");
-        std::fs::remove_file(&settings_path).unwrap();
+        fixture.edit_settings(|settings| {
+            settings["rsi.agent"]
+                .as_object_mut()
+                .unwrap()
+                .remove("default_model");
+        });
         if daemon {
             fixture.assert_success(&["host", "start"]);
         }

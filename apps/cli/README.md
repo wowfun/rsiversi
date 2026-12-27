@@ -119,16 +119,26 @@ Windows ACP integration exercises the built native binary with isolated
 XDG paths and a loopback model fixture, including model/effort selection, cold
 resume and stdio EOF. Linux MCP fixtures remain Linux-only. Tests of unavailable
 capabilities continue to assert refusal before effects.
-Provider entry establishes execution readiness; the cancellation-output
+The scripted provider in `service_host_cli` handles conversation requests.
+Its private Settings disable auxiliary title requests. Changing approval,
+preset or model selection keeps that choice so the provider's first
+scripted response belongs to the requested conversation.
+Provider entry establishes execution readiness. The cancellation-output
 test also waits for the complete JSONL Turn record. These bounded waits retain
 captured output on failure and reap the child. The
 [terminal contract](../terminal/README.md) owns interruption and output deadlines.
-Workspace-review PTY acceptance observes Pending while the provider is held,
+Workspace-review PTY acceptance observes Pending in the latest comparison
+while the provider is held, checks that saved turns are still empty,
 then waits for the interval's completed-state field before opening files.
 Explanatory prose can mention completion while capture remains pending.
 A menu choice establishes action admission. PTY fixtures wait for the requested
-readback before issuing its next control; closing a menu does not establish that
-an asynchronous reference or workspace read has finished. A frozen reference is
+readback before issuing its next control. The request menu must display
+its sections before accepting a section selection. A failed turn must
+finish rendering before its final reasoning marker is clicked.
+A conversation-scoped history query can return the first indexed match in
+one step. Check its source coverage independently of the match.
+Closing a menu does not establish that an asynchronous reference or
+workspace read has finished. A frozen reference is
 ready when the detail panel reports the capture metadata. Its text may already
 be on screen in the transcript or search results.
 Composer resize tests wait for the new marker and caret four rows from the

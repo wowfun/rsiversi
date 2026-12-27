@@ -1143,6 +1143,7 @@ async fn fullscreen_compact_reports_protected_history_without_a_model_turn() {
     terminal.select_menu("Inspect requests").await;
     terminal.until("fixture-model · request").await;
     terminal.send(b"\r");
+    terminal.until("Tool names and changes").await;
     terminal.select_menu("Tool names and changes").await;
     terminal.until("advertised functions").await;
     terminal.send(b"\x1b");

@@ -557,6 +557,8 @@ async fn failed_reasoning_keeps_red_outcome_markers_after_expand_and_resume() {
         terminal.until("Ctrl+J adds a line").await;
         terminal.send(b"Trigger failed reasoning\r");
         terminal.until("Model error").await;
+        terminal.until("Turn result").await;
+        terminal.until_idle().await;
         let row = check(&terminal, "×") + 1;
         terminal.send(format!("\x1b[<0;1;{row}M\x1b[<0;1;{row}m").as_bytes());
         terminal.until("Partial reasoning").await;

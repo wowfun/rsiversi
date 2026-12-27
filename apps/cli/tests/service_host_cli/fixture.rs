@@ -131,37 +131,28 @@ max_output_reserve_tokens = 16384
         self.command().into()
     }
 
+    fn edit_settings(&self, edit: impl FnOnce(&mut serde_json::Value)) {
+        let path = self.paths.config().join("settings.json");
+        let mut settings = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        edit(&mut settings);
+        std::fs::write(path, serde_json::to_vec(&settings).unwrap()).unwrap();
+    }
+
     fn require_approval(&self) {
-        std::fs::write(
-            self.paths.config().join("settings.json"),
-            serde_json::to_vec(&serde_json::json!({
-                "rsi.agent": {
-                    "default_model": {"deployment": "fixture", "model": "fixture-model"},
-                    "require_approval": true
-                }
-            }))
-            .unwrap(),
-        )
-        .unwrap();
+        self.edit_settings(|settings| {
+            settings["rsi.agent"]["require_approval"] = serde_json::Value::Bool(true);
+        });
     }
 
     fn configure_agent_preset_root(&self) {
         let root = self.temporary.path().join("configured-agent-presets");
         std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(
-            self.paths.config().join("settings.json"),
-            serde_json::to_vec(&serde_json::json!({
-                "rsi.agent": {
-                    "default_model": {"deployment": "fixture", "model": "fixture-model"}
-                },
-                "rsi.agent-presets": {
-                    "default": "standard",
-                    "roots": [{"path": root, "trust": "user"}]
-                }
-            }))
-            .unwrap(),
-        )
-        .unwrap();
+        self.edit_settings(|settings| {
+            settings["rsi.agent-presets"] = serde_json::json!({
+                "default": "standard",
+                "roots": [{"path": root, "trust": "user"}]
+            });
+        });
     }
 
     async fn serve_host(&self) -> tokio::process::Child {
