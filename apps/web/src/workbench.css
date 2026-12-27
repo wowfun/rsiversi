@@ -844,6 +844,18 @@ pre,
   gap: 6px;
 }
 
+.rsi-session-scroll .is-renaming > :not(.rsi-title-editor) { display: none; }
+.rsi-title-editor {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding-inline: 10px;
+  border: 1px solid var(--rsi-accent);
+  border-radius: 10px;
+  background: var(--rsi-surface);
+  color: var(--rsi-text);
+  font: inherit;
+}
 .rsi-session-item {
   width: 100%;
   display: flex;

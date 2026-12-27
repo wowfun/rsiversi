@@ -46,6 +46,10 @@ export async function readNavigationEntry(mux: MuxClient, session: string, signa
   return entry?.session === session ? entry : null;
 }
 
+export function validSessionTitle(title: string) {
+  return !/\p{Cc}/u.test(title) && new TextEncoder().encode(title).length <= 256;
+}
+
 export async function renameConversation(mux: MuxClient, target: RenameTarget, title: string) {
   const outcome = await mux.call<string>(api + "rename/1/mutation", {
     session: target.session, expected_title: target.title, title,

@@ -1154,8 +1154,12 @@ plan review / answer amber `StateDot` with compact trailing label, running turn
 or subagent dual-clip breathing spinner `StateDot`, unread completion green or
 failed red `StateDot`, or `sidebar.session.row.leading` mark), scroll overflowing
 titles at `30px/s` on pointer hover (`MarqueeText`) while snapping back on pointer
-leave, arm double-click inline `<input>` rename on primary press (with modal/menu
-rename fallback), swap the resting compact relative timestamp and pin mark to
+leave, and arm inline rename only after a primary press on that title since the
+window last lost focus. Double-click selects the title in a text field. Enter
+submits against the title that was displayed. IME preedit never submits and
+Escape or leaving the field cancels the edit. Rename in the menu opens the
+dialog, including Reload for conflicting changes. Session rows swap the
+resting compact relative timestamp and pin mark to
 `...` menu and quick pin/archive buttons on hover or keyboard focus, and publish
 `application/x-rsi-session` drag payloads for composer `@session` drops, manual
 reordering, and right-sidebar subagent/session drops. Pin and archive icons

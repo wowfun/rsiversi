@@ -1897,6 +1897,7 @@ Object.assign(window.__E2E__, {
     await checkBrandSlots(context, serverOrigin, locale);
     await checkContributedViews(context, serverOrigin, locale);
     await checkHistoryDemand(context, serverOrigin);
+    await checkInlineRename(context, serverOrigin);
     await checkSidebarPanels(context, serverOrigin, locale);
     await checkFailedContributions(context, serverOrigin);
     const touch = await browser.newContext({ locale, hasTouch: true, viewport: { width: 390, height: 844 } });
@@ -5806,6 +5807,46 @@ async function checkHistoryDemand(context, origin) {
     await checkSessionMenu(page, selected);
     await checkPreviewLifetime(page);
     assert.equal(await reads(), 2);
+  } finally { await page.close(); }
+}
+
+async function checkInlineRename(context, origin) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:1440, height:900});
+    await page.goto(origin + '/workbench');
+    const rows = page.locator('.rsi-session-item');
+    await page.locator('.rsi-session-item[data-session-id="sess_a"]').waitFor();
+    const title = rows.first().locator(".rsi-session-title");
+    const editor = page.locator(".rsi-title-editor");
+    const renames = () => page.evaluate(() => window.__E2E__.renames);
+    await page.evaluate(() => {
+      const env = window.__E2E__;
+      env.controller.store.setState(s => ({...s, sessions:[s.sessions[0],{...s.sessions[0],sessionId:"other",title:"Other"}]}));
+      env.renames = [];
+      env.controller.renameSession = (target, value) => env.renames.push([target, value]);
+    });
+    await title.dispatchEvent("mousedown", {button:0, detail:1});
+    await rows.nth(1).locator(".rsi-session-title").dispatchEvent("dblclick");
+    assert.equal(await editor.count(),0,"a primary press arms only its own title");
+    await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+    await title.dispatchEvent("dblclick");
+    assert.equal(await editor.count(),0,"window activation must not rename a title");
+    await title.dblclick();
+    assert.equal(await editor.inputValue(),"Session A");
+    await editor.fill("Discard this");
+    await editor.press("Escape");
+    assert.equal(await editor.count(),0);
+    await title.dblclick();
+    await editor.fill("名称".repeat(43));
+    await editor.press("Enter");
+    assert.equal(await editor.evaluate(el => el.validity.customError),true);
+    await editor.fill("  整理计划  ");
+    await editor.dispatchEvent("keydown",{key:"Enter",isComposing:true});
+    assert.deepEqual(await renames(),[]);
+    await editor.press("Enter");
+    await editor.waitFor({state:"detached"});
+    assert.deepEqual(await renames(),[[{session:"sess_a",title:"Session A"},"整理计划"]]);
   } finally { await page.close(); }
 }
 

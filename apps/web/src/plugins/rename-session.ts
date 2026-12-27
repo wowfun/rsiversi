@@ -1,5 +1,5 @@
 import { t } from "../kernel/i18n.ts";
-import type { RenameTarget } from "../models/navigation.ts";
+import { validSessionTitle, type RenameTarget } from "../models/navigation.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
 
 export function openRenameSession(root: HTMLElement, controller: WorkbenchController, session: string,
@@ -61,7 +61,7 @@ export function openRenameSession(root: HTMLElement, controller: WorkbenchContro
     if (save.disabled || !target) return;
     const title = input.value.trim();
     if (title === target.title) { dialog.close(); return; }
-    if (title.length > 256 || new TextEncoder().encode(title).length > 256 || /\p{Cc}/u.test(title)) {
+    if (!validSessionTitle(title)) {
       notice.textContent = t("rename.invalid");
       input.focus();
       return;

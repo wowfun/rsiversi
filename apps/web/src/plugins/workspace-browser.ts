@@ -6,7 +6,7 @@ import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 import { sessionMenu } from "./session-menu.ts";
 import { formatCompactRelativeTime, sessionPreview } from "./session-preview.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
-import { conversationTitle, searchRow, workspaceLabels, workspaceParents, type WorkspaceLabel } from "../models/navigation.ts";
+import { conversationTitle, validSessionTitle, searchRow, workspaceLabels, workspaceParents, type WorkspaceLabel } from "../models/navigation.ts";
 import {
   sameWorkspace,
   sortSessionsForFlatList,
@@ -348,6 +348,9 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   }
 
   function hide() {
+    disarmRename();
+    doc.defaultView?.removeEventListener?.("blur", disarmRename);
+    editing?.close();
     closeWorkspaceCard();
     if (!watchers) return;
     for (const stop of watchers) stop();
@@ -367,6 +370,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
 
   function releaseRow(wrapper: HTMLElement) {
     const binding = rowBindings.get(wrapper)!;
+    if (editing?.row === binding.row) editing.close();
     binding.pooledAction = false;
     preview.retire(binding.row);
     menu.retire(binding.row);
@@ -377,6 +381,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
 
   function parkFlatRow(wrapper: HTMLElement) {
     const binding = rowBindings.get(wrapper)!;
+    if (editing?.row === binding.row) editing.close();
     if (preview.active) preview.retire(binding.row);
     if (menu.active) menu.retire(binding.row);
     binding.leading?.dispose();
@@ -518,8 +523,59 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     if (row) markCurrent(row);
   }
 
-  let renameArmed = false;
-  const disarmRename = () => { renameArmed = false; };
+  let armedTitle: string | undefined;
+  const disarmRename = () => { armedTitle = undefined; };
+  let editing: {row: HTMLButtonElement; close: () => void} | undefined;
+
+  function editTitle({wrapper, row, item}: SessionRow) {
+    editing?.close();
+    preview.retire(row);
+    const target = {session:item.sessionId, title:item.title ?? null};
+    const input = doc.createElement("input");
+    input.className = "rsi-title-editor";
+    input.setAttribute("aria-label", t("rename.name"));
+    input.value = target.title ?? "";
+    function close() {
+      editing = undefined;
+      input.onblur = null;
+      input.remove();
+      wrapper.classList.remove("is-renaming");
+    }
+    function finish() {
+      close();
+      row.focus({preventScroll:true});
+    }
+    editing = {row, close};
+    input.onblur = close;
+    input.oninput = () => input.setCustomValidity("");
+    input.onkeydown = async event => {
+      event.stopPropagation();
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.key === "Escape") { event.preventDefault(); finish(); return; }
+      if (event.key !== "Enter" || input.readOnly) return;
+      event.preventDefault();
+      const title = input.value.trim();
+      if (!title || title === target.title) return finish();
+      if (!validSessionTitle(title)) {
+        input.setCustomValidity(t("rename.invalid"));
+        input.reportValidity();
+        return;
+      }
+      input.readOnly = true;
+      try {
+        await controller.renameSession(target, title);
+        if (input.isConnected) finish();
+      } catch (error) {
+        if (!input.isConnected) return;
+        input.readOnly = false;
+        input.setCustomValidity(error instanceof Error ? error.message : String(error));
+        input.reportValidity();
+      }
+    };
+    wrapper.append(input);
+    wrapper.classList.add("is-renaming");
+    input.select();
+  }
 
   function createSessionRow(wrapper: HTMLElement, item: SessionSummaryItem): SessionRow {
     const row = doc.createElement("button");
@@ -556,16 +612,15 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       }
     };
     label.onmousedown = event => {
-      if (event.detail !== 1) return;
-      renameArmed = true;
-      doc.defaultView?.addEventListener?.("blur", disarmRename, { once: true });
+      if (event.detail !== 1 || event.button !== 0) return;
+      armedTitle = binding.item.sessionId;
+      doc.defaultView?.addEventListener?.("blur", disarmRename, {once:true});
     };
     label.ondblclick = event => {
-      if (binding.item.draftKind) return;
-      if (event.isTrusted && !renameArmed) return;
-      renameArmed = false;
       event.stopPropagation();
-      rename(binding.item.sessionId);
+      if (binding.item.draftKind || armedTitle !== binding.item.sessionId) return;
+      disarmRename();
+      editTitle(binding);
     };
     return binding;
   }
