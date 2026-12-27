@@ -241,10 +241,14 @@ of an existing draft shares its state, not the original caller's authority.
 Recent enumeration applies a retained visibility grant inside the Store's
 creation-ordered page query. Activity visibility checks the caller's current
 locations and obtains a fresh protection lease for each protected Session on
-every read. Missing Header projections come from one ordered Store access
-batch before any new cuts or broker routes are read.
+every read. The activity cache may reuse a Session's immutable Header location
+and protection scope across commits. Retirement removes the entry and
+[the Store](../../rsi-agent/store-protocol/README.md) forbids identity reuse.
+No caller grant or protection lease enters the cache. Missing Header projections
+come from one ordered Store access batch before new cuts or broker routes are read.
 The selected Session order carries through the durable cut read. A complete
-cache hit needs only the initial Kernel revision. Misses use batches of at most
+cache hit needs only the initial Kernel revision. A changed revision invalidates
+every cached durable cut. Misses use batches of at most
 64 Sessions. Each batch has one durable read snapshot. Successful misses publish
 together under one cache lock after a stable revision check. Cut failures produce Unknown activity;
 access failures remain explicit, and publication rechecks caller and protection

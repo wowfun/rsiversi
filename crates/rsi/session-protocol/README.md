@@ -314,6 +314,9 @@ It selects up to 32 per Session, approvals first, and reports any overflow.
 No question body, review or interaction snapshot reservation is needed.
 Publication rechecks caller access and the live protection leases.
 The [Session implementation](../session/README.md) owns the batched Store reads.
+`visible_activity_sessions` filters up to 64 distinct reminder identities
+in ascending Session ID order. It preserves that order, checks current access
+without opening Sessions and accepts an empty selection.
 
 `SessionDraftControl` is a Local-only lifetime capability. It explicitly expires
 one completed, inactive, unpublished draft and releases its generation pin.

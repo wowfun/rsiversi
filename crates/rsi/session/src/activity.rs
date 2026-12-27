@@ -105,39 +105,53 @@ impl LocalSessionService {
         let mut cuts = vec![Cut::Hidden; selected.len()];
         let mut missing = Vec::new();
         let mut positions = Vec::new();
-        {
-            // Protection policy is caller-owned. Consult it outside the cache lock.
-            let current = revision.and_then(|revision| {
-                let cache = self.activity.cached.lock().expect("activity cache");
-                (cache.revision == revision).then(|| cache.rows.clone())
-            });
-            for (position, session) in selected.keys().enumerate() {
-                if let Some((route, cut)) = current.as_ref().and_then(|rows| rows.get(session)) {
-                    if self.visible_route(route, locations, leases)? {
+        // The Header is immutable. Only the cut depends on the commit revision.
+        let (current, routes) = {
+            let cache = self.activity.cached.lock().expect("activity cache");
+            (Some(cache.revision) == revision, cache.rows.clone())
+        };
+        for (position, session) in selected.keys().enumerate() {
+            if let Some((route, cut)) = revision.and_then(|_| routes.get(session)) {
+                if self.visible_route(route, locations, leases)? {
+                    if current {
                         cuts[position] = *cut;
+                    } else {
+                        positions.push((position, Some((session, route))));
                     }
-                } else {
-                    missing.push(session.clone());
-                    positions.push(position);
                 }
+            } else {
+                missing.push(session.clone());
+                positions.push((position, None));
             }
         }
-        if missing.is_empty() {
+        if positions.is_empty() {
             return Ok(cuts);
         }
-        let rows = self
-            .store
-            .session_access(&missing)
-            .await
-            .map_err(super::map_store_error)?;
-        missing.clear();
-        let mut visible = Vec::with_capacity(rows.len());
-        for (index, row) in positions.into_iter().zip(rows) {
-            if let Some((session, route)) = self.activity_route(row, locations, leases)? {
-                missing.push(session);
-                visible.push((index, route));
-            }
+        let mut rows = if missing.is_empty() {
+            Vec::new()
+        } else {
+            self.store
+                .session_access(&missing)
+                .await
+                .map_err(super::map_store_error)?
         }
+        .into_iter();
+        missing.clear();
+        let mut visible = Vec::with_capacity(positions.len());
+        for (index, cached) in positions {
+            let (session, route) = if let Some((id, route)) = cached {
+                (id.clone(), route.clone())
+            } else {
+                let row = rows.next().expect("one access slot per requested Session");
+                let Some(row) = self.activity_route(row, locations, leases)? else {
+                    continue;
+                };
+                row
+            };
+            missing.push(session);
+            visible.push((index, route));
+        }
+        drop(routes);
         for (batch, slots) in missing.chunks(64).zip(visible.chunks(64)) {
             match self.store.session_activity_cuts(batch).await {
                 Ok(rows) => {
@@ -234,17 +248,14 @@ impl LocalSessionService {
             ));
         }
         let visibility = self.visibility()?;
-        let mut ids = sessions.to_vec();
-        ids.sort_unstable();
-        ids.dedup();
+        let mut ids = Vec::with_capacity(sessions.len());
         let mut leases = Vec::new();
-        if !ids.is_empty() {
+        if !sessions.is_empty() {
             let rows = self
                 .store
-                .session_access(&ids)
+                .session_access(sessions)
                 .await
                 .map_err(super::map_store_error)?;
-            ids.clear();
             for row in rows {
                 if let Some((id, _)) =
                     self.activity_route(row, visibility.locations(), &mut leases)?

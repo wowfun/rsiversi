@@ -1526,7 +1526,7 @@ pub trait SessionService: fmt::Debug + Send + Sync + 'static {
     async fn activity(&self) -> Result<SessionActivityPage> {
         Err(SessionError::NotFound("Session activity owner".into()))
     }
-    /// Filters up to 64 exact reminder identities by current Session access without opening them.
+    /// Filters up to 64 distinct, ascending reminder identities in order without opening them.
     async fn visible_activity_sessions(&self, _sessions: &[SessionId]) -> Result<Vec<SessionId>> {
         Err(SessionError::NotFound("Session activity owner".into()))
     }
