@@ -47,6 +47,7 @@ export function inspectorTabTitle(
   if (tab.kind === "document") {
     const item = state.documents.find(doc => doc.id === tab.id);
     if (!item) return t("dock.files");
+    if (item.type === "pending_plan") return t("history.plan");
     return item.type === "file" ? item.name : t("history." + item.type);
   }
   const plugin = plugins.get(tab.key);

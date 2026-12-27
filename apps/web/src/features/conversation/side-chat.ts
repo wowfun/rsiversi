@@ -177,7 +177,7 @@ function mountComposer(doc: Document, controller: WorkbenchController, view: Ses
 function mountHistory(
   host: HTMLElement, controller: WorkbenchController, view: SessionViewController, slots: SlotRegistry,
   owner: SlotAuthorityHandle | undefined, quote: (text: string) => void, thumbnail: Thumbnail,
-  trail?: HTMLElement,
+  dock: ReturnType<typeof createDockStore>, trail?: HTMLElement,
 ) {
   const doc = host.ownerDocument;
   const copy = (text: string) => controller.desktopBridge?.copyText(text) ?? navigator.clipboard.writeText(text);
@@ -205,7 +205,7 @@ function mountHistory(
   const interactions = doc.createElement("div");
   interactions.className = "rsi-side-interactions";
   interactions.hidden = true;
-  const cards = createInteractionCards(interactions, view, slots);
+  const cards = createInteractionCards(interactions, view, slots, plan => dock.openDocument(plan,{split:true}));
   const readOnly = doc.createElement("div");
   readOnly.className = "rsi-subagent-readonly";
   readOnly.textContent = t("childChat.readOnly");
@@ -434,7 +434,7 @@ export function createSideChat(
       close(id);
       open(view.parentSessionId, sibling, sibling.taskName || sibling.sessionId, tree);
     }) : undefined;
-    const stop = mountHistory(host, controller, view, slots, owner, quote, thumbnail, trail);
+    const stop = mountHistory(host, controller, view, slots, owner, quote, thumbnail, dock, trail);
     return () => {
       stop();
       if (records.get(id)?.view !== view) return;

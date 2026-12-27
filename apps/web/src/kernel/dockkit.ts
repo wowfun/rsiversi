@@ -45,7 +45,9 @@ export interface BrowserDockTab {
   readonly target?: BrowserTarget;
 }
 
+export type PendingPlan = {id:string; type:"pending_plan"; text:string};
 export type InspectorDocument = {id:string} & (
+  | PendingPlan
   | {type:"file"; path:string; name:string; line?:number}
   | {type:"plan" | "context" | "system_prompt" | "compaction" | "compact_command" | "plugin_compaction"; seq:number}
 );
@@ -281,7 +283,7 @@ function checkpoint(id:string, s:SessionLayout):Saved | undefined {
     if (tab.kind === "builtin") keys.push(tab.tab);
     else if (tab.kind === "document") {
       const doc = documents?.get(tab.id);
-      if (!doc || doc.type === "file") continue;
+      if (!doc || !("seq" in doc)) continue;
       keys.push(doc.type + "-" + doc.seq);
     } else continue;
     tabs.push(tab);
@@ -311,7 +313,7 @@ function restore(saved: Saved, width: number, height: number): SessionLayout | u
     if (typeof key !== "string") return;
     const match = /^(plan|context|system_prompt|compaction|compact_command|plugin_compaction)-([1-9]\d*)$/.exec(key);
     if (!match || !Number.isSafeInteger(Number(match[2]))) return;
-    documents.push({id:key,type:match[1] as Exclude<InspectorDocument["type"],"file">,seq:Number(match[2])});
+    documents.push({id:key,type:match[1] as Extract<InspectorDocument,{seq:number}>["type"],seq:Number(match[2])});
     openTabs.push({kind:"document",id:key});
   }
   const floating: FloatingTab[] = [];

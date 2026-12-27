@@ -89,6 +89,7 @@ test("inspector checkpoints contain only bounded, non-authorizing layout keys",t
   dock.pinGuide();
   dock.selectRightTab(files);
   dock.openDocument({id:"sensitive",type:"file",name:"private.txt",path:"deadbeef"});
+  dock.openDocument({id:"pending-plan-9",type:"pending_plan",text:"Ephemeral review text"});
   dock.openDocument({id:"new",type:"plan",seq:17});
   dock.openInSplit(review);
   dock.setSplitRatio(0.62);
@@ -104,7 +105,7 @@ test("inspector checkpoints contain only bounded, non-authorizing layout keys",t
   assert.deepEqual(state.secondaryTab,review);
   assert.deepEqual(state.floating[0].tab,files);
   assert.equal(saved.writes.length,before);
-  assert(!JSON.stringify(saved.read()).includes("deadbeef"));
+  assert.doesNotMatch(JSON.stringify(saved.read()),/deadbeef|pending-plan|Ephemeral review/u);
   for (let index=0; index<32; index++) {
     dock.selectSession("s"+index);
     dock.selectRightTab(files);

@@ -7,7 +7,7 @@ import { icon, type WorkbenchIcon } from "../../primitives/icon.ts";
 import type { CopyText } from "./copy-button.ts";
 
 export type HistoryDocument = Exclude<InspectorDocument, {type:"file"}>;
-type Source = {type:HistoryDocument["type"]; seq:number};
+type Source = Pick<Extract<HistoryDocument,{seq:number}>,"type" | "seq">;
 export type OpenHistory = (source:Source) => void;
 
 export function writtenPlan(entry: ConversationEntry) {
@@ -140,6 +140,10 @@ export function mountHistoryDocument(container: HTMLElement, item: HistoryDocume
   pane.className = "rsi-history-document rsi-entry-body";
   pane.tabIndex = 0;
   container.append(pane);
+  if (item.type === "pending_plan") {
+    renderSafeMarkdown(pane,item.text,copy);
+    return {dispose:() => pane.remove()};
+  }
   const read = new AbortController();
   const render = (source:string | undefined) => {
     if (read.signal.aborted) return;

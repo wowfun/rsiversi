@@ -1,3 +1,4 @@
+import type { PendingPlan } from "../kernel/dockkit.ts";
 import { reviewChoiceLabel, sandboxLabels, t } from "../kernel/i18n.ts";
 import type { SlotAuthorityHandle, SlotOutletController, SlotRegistry } from "../kernel/slots.ts";
 import { icon } from "../primitives/icon.ts";
@@ -345,11 +346,19 @@ function questionCard(doc: Document, controller: WorkbenchController | SessionVi
 }
 
 function reviewCard(doc: Document, controller: WorkbenchController | SessionViewController, question: PendingQuestionItem,
-  review: NonNullable<PendingQuestionItem["review"]>) {
+  review: NonNullable<PendingQuestionItem["review"]>, openPlan: () => void) {
   const card = doc.createElement("section");
   card.className = "rsi-interaction-card";
   card.dataset.questionId = question.id;
-  const heading = doc.createElement("strong");
+  const heading = doc.createElement("header");
+  heading.className = "rsi-review-heading";
+  const chip = doc.createElement("button");
+  chip.type = "button";
+  chip.className = "rsi-plan-chip rsi-btn-ghost";
+  chip.dataset.action = "open-plan";
+  chip.onclick = openPlan;
+  chip.append(icon(doc,"file"),doc.createElement("span"),icon(doc,"chevron-right"));
+  heading.append(doc.createElement("strong"),chip);
   const documentText = doc.createElement("div");
   documentText.className = "rsi-review-document rsi-entry-body";
   renderSafeMarkdown(documentText, question.questions[0]!.prompt);
@@ -367,7 +376,7 @@ function reviewCard(doc: Document, controller: WorkbenchController | SessionView
   for (const choice of review.choices) {
     const button = doc.createElement("button");
     button.type = "button";
-    button.className = "rsi-btn";
+    button.className = choice.id === "approve_execute" ? "rsi-btn rsi-btn-primary" : "rsi-btn";
     button.addEventListener("click", () => sendDecision(card, controls, () =>
       controller.answerQuestion(question.id, {
         answers: [], review: {binding:review.binding, choice_id:choice.id, feedback:feedback.value.trim() ? feedback.value : null},
@@ -394,6 +403,7 @@ let serial = 0;
 
 export function createInteractionCards(
   zone: HTMLElement, controller: WorkbenchController | SessionViewController, slots: SlotRegistry,
+  openPlan: (plan: PendingPlan) => void,
   detail?: SlotAuthorityHandle, actions?: SlotAuthorityHandle,
 ) {
   const doc = zone.ownerDocument;
@@ -530,10 +540,13 @@ export function createInteractionCards(
       const existing = previous.get(key);
       let card = existing;
       if (!card || card.revision !== revision) {
+        const requestKey = String(++serial);
         const content = question.review
-          ? {element:reviewCard(doc,controller,question,question.review)}
+          ? {element:reviewCard(doc,controller,question,question.review,() => openPlan({
+              id:"pending-plan-" + requestKey, type:"pending_plan", text:question.questions[0]!.prompt,
+            }))}
           : questionCard(doc,controller,activeSessionId!,question);
-        card = {...content, revision, requestKey:String(++serial)};
+        card = {...content, revision, requestKey};
         if (actions && question.review) supplement(card, actions, {
           requestKey:card.requestKey, review:{id:question.id, plan:question.questions[0]!.prompt},
         });
@@ -542,7 +555,11 @@ export function createInteractionCards(
       if (card !== existing || localeChanged) {
         const controls = card.element.lastElementChild!;
         if (question.review) {
-          card.element.firstChild!.textContent = t("question.review");
+          const heading = card.element.firstElementChild!;
+          heading.firstElementChild!.textContent = t("question.review");
+          const chip = heading.querySelector("button")!;
+          chip.querySelector("span")!.textContent = t("history.plan");
+          chip.setAttribute("aria-label", t("history.preview",{title:t("history.plan")}));
           controls.querySelector("label span")!.textContent = t("question.feedback");
           const buttons = controls.querySelectorAll("button");
           question.review.choices.forEach((choice, index) => { buttons[index]!.textContent = reviewChoiceLabel(choice); });
