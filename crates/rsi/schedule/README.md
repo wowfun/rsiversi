@@ -111,7 +111,9 @@ after changes. A snapshot covers every change through its publication
 revision. A batch or burst while a reader is busy produces one fresh list,
 then observation resumes with later changes. A task ID and its revision
 identify its saved fields. Only the live `running` flag can change without
-a new revision. A reused task names its current receiving Session only after
+a new revision. When the list is empty, delivery holds for Session-local
+reminders do not republish it. The first new task still wakes the observer.
+A reused task names its current receiving Session only after
 its first confirmed delivery. `schedule/change/1` accepts create, edit, run, delete and
 clear-ended commands. Edits and removals compare the observed revision.
 Changing the Workspace or new-Session mode starts a new destination reservation

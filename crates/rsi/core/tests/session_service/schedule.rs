@@ -234,6 +234,8 @@ async fn operator_run_keeps_the_rule_holds_until_idle_and_recovers_its_floor() {
             .contains("archived")
     );
     set_archived(&running, "schedule-restart", false).await;
+    let mut workspace = workspace_stream(&running).await;
+    assert_eq!(workspace_update(&mut workspace, |_| true).await, json!([]));
     assert!(service.run_scheduled_task(task()).await.unwrap());
     tokio::time::timeout(std::time::Duration::from_secs(10), entered.notified())
         .await
@@ -243,6 +245,11 @@ async fn operator_run_keeps_the_rule_holds_until_idle_and_recovers_its_floor() {
     assert_eq!(receipt.reminders[0].due_ms, before.due_ms);
     assert!(receipt.reminders[0].active);
     assert!(service.scheduled_tasks(None).await.unwrap().sessions[0].reminders[0].executing);
+    assert!(
+        futures_util::poll!(workspace.next()).is_pending(),
+        "a Session-local execution must not republish an empty Workspace catalog"
+    );
+    drop(workspace);
     assert!(service.run_scheduled_task(task()).await.is_err());
     clock.advance(60000);
     assert!(

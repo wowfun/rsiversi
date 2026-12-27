@@ -826,6 +826,8 @@ the Session or creating an execution lease. Each published group is bound to a
 currently visible execution location and an authorized Header. Its public cursor
 is scoped to the catalog and caller. Background observation consumes no public
 continuation slots and does not depend on their expiry.
+Where no visible task exists, a delivery hold alone cannot affect this
+catalog. Observation still follows Schedule edits and visibility changes.
 Active, paused and consumed reminders are
 included. Each group reports whether its target Session is archived under the
 current navigation owner. Without that owner, the target is eligible for delivery.

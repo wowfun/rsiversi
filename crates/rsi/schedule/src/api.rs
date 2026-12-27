@@ -122,14 +122,14 @@ impl ApiHandler for Observer {
         let stream = async_stream::try_stream! {
             loop {
                 // A list replaces all earlier changes, including every row of one bulk delete.
-                let (encoded, mut changes) = {
+                let (encoded, mut changes, has_tasks) = {
                     let (table, changes) = owner.inner.workspace.table.snapshot_and_subscribe()
                         .map_err(|_| ApiError::Unavailable)?;
                     let tasks: Vec<_> = {
                         let active = holds.borrow_and_update();
                         table.entries().map(|(_, task)| task.entry(&active)).collect()
                     };
-                    (budget.encode(&tasks, maximum)?, changes)
+                    (budget.encode(&tasks, maximum)?, changes, !tasks.is_empty())
                 };
                 owner.authorize(&context)?;
                 yield ApiMessage { json: encoded, binary: None };
@@ -139,7 +139,7 @@ impl ApiHandler for Observer {
                     result = changes.recv() => if matches!(result, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
                         break;
                     },
-                    result = holds.changed() => if result.is_err() { break; },
+                    result = holds.changed(), if has_tasks => if result.is_err() { break; },
                 }
             }
         };
