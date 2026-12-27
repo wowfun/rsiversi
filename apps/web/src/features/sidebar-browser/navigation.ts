@@ -74,18 +74,28 @@ export function loadBrowserCheckpoints(
   }
 }
 
+function savedAddresses(tabs: readonly BrowserDockTab[]): string[] {
+  const urls: string[] = [];
+  for (let i = tabs.length - 1; i >= 0 && urls.length < MAX_BROWSER_CHECKPOINTS; i--) {
+    const target = tabs[i]!.target;
+    if (target) urls.push(target.url);
+  }
+  return urls;
+}
+
 export function saveBrowserCheckpoints(
+  previous: readonly BrowserDockTab[],
   tabs: readonly BrowserDockTab[],
   storage?: Pick<Storage, "setItem" | "removeItem"> | null,
 ): void {
+  const saved = savedAddresses(tabs);
+  if (previous.length !== tabs.length || tabs.length > MAX_BROWSER_CHECKPOINTS) {
+    const before = savedAddresses(previous);
+    if (before.length === saved.length && before.every((url, i) => url === saved[i])) return;
+  }
   try {
     if (storage === undefined) storage = globalThis.localStorage;
     if (!storage) return;
-    const saved = [];
-    for (let i = tabs.length - 1; i >= 0 && saved.length < MAX_BROWSER_CHECKPOINTS; i--) {
-      const target = tabs[i]!.target;
-      if (target) saved.push(target.url);
-    }
     if (saved.length) storage.setItem(BROWSER_CHECKPOINT_STORAGE_KEY, JSON.stringify(saved.reverse()));
     else storage.removeItem(BROWSER_CHECKPOINT_STORAGE_KEY);
   } catch {

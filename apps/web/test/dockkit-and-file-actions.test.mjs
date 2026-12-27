@@ -142,7 +142,7 @@ test("closing or removing an active browser or plugin tab preserves the secondar
       dock.reconcilePluginTabs(new Set());
     } else {
       const id = dock.openBrowserTab();
-      if (leave === "close") dock.closeBrowserTab(id);
+      if (leave === "close") dock.closeTab({ kind:"browser", id });
       else dock.resetBrowserTabs([]);
     }
     const state = dock.store.getSnapshot();
@@ -193,10 +193,10 @@ test("dockkit supports multi-tab browser occurrences, bounded split, clamped flo
   assert.deepEqual(dock.store.getSnapshot().rightTab, { kind: "browser", id: id2 });
 
   const target = {kind:"https", title:"Docs Portal", url:"https://docs.example/"};
-  assert.equal(dock.navigateBrowserTab(id2, target), true);
+  dock.navigateBrowserTab(id2, target);
   const tabs = dock.store.getSnapshot().browserTabs;
   assert.equal(tabs.find(t => t.id === id2)?.target, target);
-  assert.equal(dock.navigateBrowserTab(id2, {...target}), false);
+  dock.navigateBrowserTab(id2, {...target});
   assert.equal(dock.store.getSnapshot().browserTabs, tabs);
 
   dock.toggleSplit();
@@ -228,9 +228,9 @@ test("dockkit supports multi-tab browser occurrences, bounded split, clamped flo
   dock.dockTab(tab);
 
   // Closing browser tabs promotes the split review before returning to Start.
-  dock.closeBrowserTab(id2);
+  dock.closeTab({ kind:"browser", id:id2 });
   assert.deepEqual(dock.store.getSnapshot().rightTab, { kind: "browser", id: id1 });
-  dock.closeBrowserTab(id1);
+  dock.closeTab({ kind:"browser", id:id1 });
   assert.deepEqual(dock.store.getSnapshot().rightTab, {kind:"builtin",tab:"review"});
   dock.closeTab(dock.store.getSnapshot().rightTab);
   assert.deepEqual(dock.store.getSnapshot().rightTab, { kind: "builtin", tab: "guide" });

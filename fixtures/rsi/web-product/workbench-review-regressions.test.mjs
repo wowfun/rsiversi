@@ -1081,6 +1081,29 @@ async function checkSidebarBrowser(browser, origin, locale) {
     assert.equal(await columns.count(),3);
     for (let i=0;i<3;i++) await page.locator("[data-close-browser-tab]").last().click();
     assert.deepEqual(await writes(),["setItem","removeItem"]);
+
+    // Bulk commands also close unsummoned pages with no mounted browser handle.
+    const urls = ["https://one.example/", "https://two.example/", "https://three.example/"];
+    const key = "rsi.sidebarBrowser.tabs.v1";
+    await page.evaluate(({key, urls}) => localStorage.setItem(key,JSON.stringify(urls)), {key, urls});
+    const loaded = requests.length;
+    for (const [command, kept] of [["close-right",urls.slice(0,2)],["close-others",[urls[1]]]]) {
+      await page.reload();
+      await page.waitForFunction(() => !!window.__E2E__?.app);
+      await open();
+      assert.deepEqual(await writes(),[]);
+      await columns.nth(1).click({button:"right"});
+      await page.locator(`[data-menu-action="${command}"]`).click();
+      assert.equal(await columns.count(),kept.length);
+      assert.deepEqual(await page.evaluate(key => JSON.parse(localStorage.getItem(key)),key),kept);
+      assert.deepEqual(await writes(),["setItem"]);
+    }
+    await page.reload();
+    await page.waitForFunction(() => !!window.__E2E__?.app);
+    await open();
+    assert.deepEqual(await columns.allTextContents(),["two.example",locale === "en" ? "Browser" : "浏览器"]);
+    assert.deepEqual(await writes(),[]);
+    assert.equal(requests.length,loaded);
     assert.deepEqual(failures,[]);
     await toggle();
   } finally {
@@ -10640,7 +10663,7 @@ async function checkInspectorTitles(context, origin, locale) {
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"captions-"+locale+".png")});
     await page.evaluate(()=>{
       const {dock}=window.__E2E__.app;
-      dock.closeBrowserTab(dock.store.getSnapshot().browserTabs[0].id);
+      dock.closeTab({kind:"browser",id:dock.store.getSnapshot().browserTabs[0].id});
     });
     assert(await selected.evaluate(el=>document.activeElement===el));
     assert.equal(await page.locator('.rsi-dock-tab[tabindex="0"]').count(),1);

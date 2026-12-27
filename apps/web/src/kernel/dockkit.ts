@@ -568,11 +568,9 @@ export function createDockStore(initialViewportWidth = 1440, windowMenu = false)
     navigateBrowserTab:(id:string,target:BrowserTarget) => {
       const state = store.getSnapshot();
       const index = state.browserTabs.findIndex(tab => tab.id === id);
-      if (index < 0 || state.browserTabs[index]!.target?.url === target.url) return false;
+      if (index < 0 || state.browserTabs[index]!.target?.url === target.url) return;
       store.setState({...state,browserTabs:state.browserTabs.with(index,{id,target})});
-      return true;
     },
-    closeBrowserTab:(id:string) => change(s => removeTabs(s,tab => tab.kind === "browser" && tab.id === id)),
     openChatTab:(chat:ChatDockTab,options?:OpenTabOptions) => {
       change(s => {
         const idx = s.chatTabs.findIndex(item => item.id === chat.id);

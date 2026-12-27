@@ -129,13 +129,14 @@ test("Sidebar Browser platform defaults, shortcut bindings, and restart checkpoi
 
   const target = parseBrowserAddress("https://example.com/docs").target;
   const blank = {id:"blank"};
-  saveBrowserCheckpoints([{id:"first", target}, blank], storage);
+  const saved = [{id:"first", target}, blank];
+  saveBrowserCheckpoints([blank, blank], saved, storage);
   assert.deepEqual(JSON.parse(storage.getItem(BROWSER_CHECKPOINT_STORAGE_KEY)), [target.url]);
   storage.setItem(BROWSER_CHECKPOINT_STORAGE_KEY, JSON.stringify([
     target.url, "file:///etc/passwd", "http://127.0.0.1:8787/", null, {url:target.url,title:"Unverified label"},
   ]));
   assert.deepEqual(loadBrowserCheckpoints("http://127.0.0.1:8787", storage), [target]);
-  saveBrowserCheckpoints([blank], storage);
+  saveBrowserCheckpoints(saved, [blank], storage);
   assert.equal(storage.getItem(BROWSER_CHECKPOINT_STORAGE_KEY), null);
 });
 
@@ -145,8 +146,15 @@ test("browser checkpoints retain only the latest 24 saved addresses, in tab orde
     id: String(i), target: parseBrowserAddress(`https://example.com/${i}`).target,
   }));
   const latest = tabs.slice(-MAX_BROWSER_CHECKPOINTS).map(tab => tab.target);
-  saveBrowserCheckpoints([...tabs, {id:"blank"}], storage);
+  saveBrowserCheckpoints([], [...tabs, {id:"blank"}], storage);
   assert.deepEqual(JSON.parse(storage.getItem(BROWSER_CHECKPOINT_STORAGE_KEY)), latest.map(tab => tab.url));
+  let writes = 0;
+  const recorder = {setItem() { writes++; }, removeItem() { writes++; }};
+  saveBrowserCheckpoints([...tabs, {id:"blank"}], tabs, recorder);
+  saveBrowserCheckpoints(tabs, tabs.slice(2), recorder);
+  assert.equal(writes,0);
+  saveBrowserCheckpoints(tabs, tabs.slice(0,-2), recorder);
+  assert.equal(writes,1);
   storage.setItem(BROWSER_CHECKPOINT_STORAGE_KEY, JSON.stringify(tabs.map(tab => tab.target.url)));
   assert.deepEqual(loadBrowserCheckpoints(undefined, storage), latest);
 });
@@ -159,7 +167,7 @@ test("blocked Web storage leaves the optional browser usable without persistence
     assert.equal(isSidebarBrowserEnabled(true), true);
     writeWebSidebarBrowserEnabled(true);
     assert.deepEqual(loadBrowserCheckpoints(), []);
-    saveBrowserCheckpoints([]);
+    saveBrowserCheckpoints([{id:"first",target:{url:"https://example.com/"}}], []);
   } finally {
     if (previous) Object.defineProperty(globalThis, "localStorage", previous);
     else delete globalThis.localStorage;

@@ -139,10 +139,12 @@ Device layout and Files search choices live in browser-local
   strings. Restoring checks each address against the current application
   origin, derives its tab label from the hostname and assigns a fresh
   window-local tab ID.
-  Address changes and closing a saved tab update the list. Closing the last
-  saved tab clears it. Reload, explicit restore, sandbox changes and blank
-  tabs cause no checkpoint writes. Disabling the feature releases all its
-  pages and keeps the saved addresses available for re-enabling.
+  The dock updates saved addresses once per navigation or close operation,
+  including a batch that removes restored tabs before they load. Closing
+  the last saved tab clears the list. Reload, explicit restore, sandbox changes,
+  blank tabs and closures outside the saved set cause no checkpoint writes.
+  Disabling the feature releases all its pages and keeps the saved addresses
+  available for re-enabling.
 
 Column widths last for the current window. Neither resizing a column nor
 adapting to viewport changes writes a preference.

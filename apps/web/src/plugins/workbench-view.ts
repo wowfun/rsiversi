@@ -4669,17 +4669,6 @@ export function mountWorkbenchApp(
     for (const entry of mountedBrowsers.values()) entry.handle.dispose();
     mountedBrowsers.clear();
   }
-  function closeAndForgetBrowserTab(id: string) {
-    const entry = mountedBrowsers.get(id);
-    if (entry) {
-      entry.handle.dispose();
-      mountedBrowsers.delete(id);
-    }
-    const saved = dock.store.getSnapshot().browserTabs.find(tab => tab.id === id)?.target;
-    dock.closeBrowserTab(id);
-    if (saved) saveBrowserCheckpoints(dock.store.getSnapshot().browserTabs);
-  }
-
   let dockTabs: ReturnType<typeof buildDockHeader> | undefined;
   function releaseDockViews() {
     inspectorDrag.cancel();
@@ -4746,25 +4735,9 @@ export function mountWorkbenchApp(
     mountedBrowsers.get(dock.openBrowserTab(options))?.handle.focusAddress();
   }
 
-  function cleanupRemovedBrowsers() {
-    const liveIds = new Set(dock.store.getSnapshot().browserTabs.map(tab => tab.id));
-    let removed = false;
-    for (const [id, entry] of mountedBrowsers) {
-      if (liveIds.has(id)) continue;
-      entry.handle.dispose();
-      mountedBrowsers.delete(id);
-      removed = true;
-    }
-    if (removed) saveBrowserCheckpoints(dock.store.getSnapshot().browserTabs);
-  }
-
   function closeInspectorTab(tab: RightDockTab) {
     if (tab.kind === "terminal") {
       void controller.closeTerminalTab(tab.id);
-      return;
-    }
-    if (tab.kind === "browser") {
-      closeAndForgetBrowserTab(tab.id);
       return;
     }
     if (tab.kind === "chat") {
@@ -4779,7 +4752,6 @@ export function mountWorkbenchApp(
       if (item.kind === "terminal" && !rightDockTabEquals(tab,item)) closeInspectorTab(item);
     }
     dock.closeOtherTabs(tab);
-    cleanupRemovedBrowsers();
   }
 
   function closeRightInspectorTabs(tab: RightDockTab) {
@@ -4788,7 +4760,6 @@ export function mountWorkbenchApp(
       if (item.kind === "terminal") closeInspectorTab(item);
     }
     dock.closeTabsToRight(tab);
-    cleanupRemovedBrowsers();
   }
 
   function toggleWebBrowserFeature() {
@@ -5524,9 +5495,7 @@ export function mountWorkbenchApp(
               tabHosts.release(dockState.rightTab);
               syncInspectorPanes(dock.store.getSnapshot());
             },
-            onNavigate: target => {
-              if (dock.navigateBrowserTab(tabId, target)) saveBrowserCheckpoints(dock.store.getSnapshot().browserTabs);
-            },
+            onNavigate: target => dock.navigateBrowserTab(tabId, target),
           });
           if (pendingUrl !== undefined) resolvedHandle.loadUrl(pendingUrl);
           if (pendingFocus) resolvedHandle.focusAddress();
@@ -6084,6 +6053,11 @@ export function mountWorkbenchApp(
   const unsubDock = dock.store.subscribe(() => {
     const previous = prevDock;
     const next = prevDock = dock.store.getSnapshot();
+    // New tabs are blank or restored. Navigation and closing can change saved addresses.
+    if (browserFeatureEnabled && next.browserTabs !== previous.browserTabs &&
+        next.browserTabs.length <= previous.browserTabs.length) {
+      saveBrowserCheckpoints(previous.browserTabs, next.browserTabs);
+    }
     const compactChanged = next.isCompactViewport !== previous.isCompactViewport;
     const sidebarChanged = next.leftOpen !== previous.leftOpen || next.sidebarMode !== previous.sidebarMode;
     const primaryChanged = next.rightOpen !== previous.rightOpen || next.rightTab !== previous.rightTab;
@@ -6228,8 +6202,7 @@ export function mountWorkbenchApp(
             const {rightOpen, rightTab} = dock.store.getSnapshot();
             if (rightOpen && panelArea.hidden) {
               if (rightTab.kind === "terminal") return closeInspectorTab(rightTab);
-              if (rightTab.kind === "browser") return closeAndForgetBrowserTab(rightTab.id);
-              if (rightTab.kind === "document") return dock.closeTab(rightTab);
+              if (rightTab.kind === "browser" || rightTab.kind === "document") return dock.closeTab(rightTab);
             }
             void bridge.invoke({kind:"close_window"});
           },
