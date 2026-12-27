@@ -259,6 +259,8 @@ impl HistoryFrame {
         let mut receiver = budget.reserve(size)?.receive();
         receiver.append(prefix.as_bytes())?;
         receiver.append(payload)?;
+        // Release the observation charge before yielding to a slow subscriber.
+        drop(record);
         receiver.append(suffix.as_bytes())?;
         Ok(ApiMessage {
             json: receiver.finish(),

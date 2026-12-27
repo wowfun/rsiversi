@@ -767,7 +767,7 @@ async fn interactions_reject_foreign_questions_and_release_bytes_only_after_last
     .unwrap();
     let question = rsi_session_protocol::PendingQuestion {
         request: question,
-        deadline_ms: Some(1700000000000),
+        deadline_ms: Some(1_700_000_000_000),
     };
     remote.stream(&[envelope(json!({"approvals":[],"questions":[question]}))]);
     let mut stream = handle.observe_interactions().await.unwrap();
@@ -916,7 +916,8 @@ fn session_proxy_keeps_local_call_versions_without_constructor_admission() {
         (Operation::Submit, 8),
         (Operation::Observe, 10),
         (Operation::History, 11),
-        (Operation::ConversationHistory, 14),
+        (Operation::ConversationHistory, 15),
+        (Operation::TurnOutline, 1),
         (Operation::InheritedHistory, 2),
         (Operation::ReadMessage, 7),
         (Operation::ReadSummary, 1),
@@ -988,10 +989,26 @@ async fn binary_terminal_input_preserves_partial_and_uncertain_receipts() {
     assert_eq!(remote.input.used(), 0);
 }
 
+fn running_terminal(id: &str) -> rsi_session_protocol::terminal::Terminal {
+    use rsi_session_protocol::terminal::{Phase, Size, Terminal};
+    Terminal {
+        sandbox: rsi_sandbox::SandboxMode::WorkspaceWrite,
+        id: id.into(),
+        size: Size {
+            rows: 24,
+            columns: 80,
+        },
+        phase: Phase::Running,
+        controller: None,
+        controller_epoch: 1,
+        can_hand_back: false,
+    }
+}
+
 #[tokio::test]
 async fn terminal_output_uses_a_bounded_subscription_and_preserves_typed_failures() {
     use rsi_session_protocol::terminal::{
-        Operation as TerminalOperation, OutputPage, Phase, PtyError, Reply, Request, Size, Terminal,
+        Operation as TerminalOperation, OutputPage, PtyError, Reply, Request,
     };
     let (remote, _, handle) = fixture().await;
     let request = Request::Operate {
@@ -1004,18 +1021,7 @@ async fn terminal_output_uses_a_bounded_subscription_and_preserves_typed_failure
         },
     };
     let reply = Reply::Output(OutputPage {
-        terminal: Terminal {
-            sandbox: rsi_sandbox::SandboxMode::WorkspaceWrite,
-            id: "terminal".into(),
-            size: Size {
-                rows: 24,
-                columns: 80,
-            },
-            phase: Phase::Running,
-            controller: None,
-            controller_epoch: 1,
-            can_hand_back: false,
-        },
+        terminal: running_terminal("terminal"),
         attachment: "view".into(),
         stream_epoch: 1,
         reset: false,
@@ -1099,9 +1105,7 @@ async fn terminal_output_uses_a_bounded_subscription_and_preserves_typed_failure
 
 #[tokio::test]
 async fn terminal_catalog_and_rename_validate_wire_contract() {
-    use rsi_session_protocol::terminal::{
-        Binding, Catalog, Phase, Reply, Request, ShellOption, Size, Terminal,
-    };
+    use rsi_session_protocol::terminal::{Binding, Catalog, Reply, Request, ShellOption, Terminal};
     let (remote, _, handle) = fixture().await;
     let catalog = Catalog {
         location: rsi_workspace_protocol::ExecutionLocation::Local,
@@ -1121,16 +1125,8 @@ async fn terminal_catalog_and_rename_validate_wire_contract() {
             shell: "bash".into(),
             title: Some("Dev".into()),
             terminal: Terminal {
-                sandbox: rsi_sandbox::SandboxMode::WorkspaceWrite,
-                id: "pty-1".into(),
-                size: Size {
-                    rows: 24,
-                    columns: 80,
-                },
-                phase: Phase::Running,
                 controller: Some("writer".into()),
-                controller_epoch: 1,
-                can_hand_back: false,
+                ..running_terminal("pty-1")
             },
         }],
     };

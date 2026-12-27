@@ -1682,31 +1682,34 @@ mod tests {
         );
     }
 
-    #[test]
-    fn page_moves_settled_tool_output_and_returns_only_unmatched_intents() {
-        let turn = TurnId::new("turn").unwrap();
-        let identity = |id: &str| ToolResultIdentity::new("owner", id, id, "b".repeat(64)).unwrap();
-        let intent = |seq, id: &str, name: &str| {
-            SessionFact::new(
-                seq,
-                seq,
-                SessionFactBody::ToolIntent {
-                    turn_id: turn.clone(),
-                    effect_id: EffectId::new(id).unwrap(),
-                    origin: ToolOrigin::Program {
-                        parent_effect_id: EffectId::new("coordinator").unwrap(),
-                        ordinal: u32::try_from(seq).unwrap(),
-                    },
-                    program_role: ToolProgramRole::Callable,
-                    identity: identity(id),
-                    name: name.into(),
-                    arguments: json!({"kind":"sandbox_esm","surface_id":"view","title":"Preview"}),
-                    approval: None,
-                    parallel_safe: false,
+    fn identity(id: &str) -> ToolResultIdentity {
+        ToolResultIdentity::new("owner", id, id, "b".repeat(64)).unwrap()
+    }
+    fn intent(seq: u64, id: &str, name: &str) -> SessionFact {
+        SessionFact::new(
+            seq,
+            seq,
+            SessionFactBody::ToolIntent {
+                turn_id: TurnId::new("turn").unwrap(),
+                effect_id: EffectId::new(id).unwrap(),
+                origin: ToolOrigin::Program {
+                    parent_effect_id: EffectId::new("coordinator").unwrap(),
+                    ordinal: u32::try_from(seq).unwrap(),
                 },
-            )
-            .unwrap()
-        };
+                program_role: ToolProgramRole::Callable,
+                identity: identity(id),
+                name: name.into(),
+                arguments: json!({"kind":"sandbox_esm","surface_id":"view","title":"Preview"}),
+                approval: None,
+                parallel_safe: false,
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn pending_tool_intents_track_start_and_cancellation() {
+        let turn = TurnId::new("turn").unwrap();
         let terminal = SessionFact::new(
             2,
             2,
@@ -1739,7 +1742,11 @@ mod tests {
         .unwrap();
         let running = project_facts(true, 0, 3, 2, None, vec![intent(1, "a", "bash"), started]);
         assert!(running.unmatched_tool_intents[0].started);
+    }
 
+    #[test]
+    fn page_moves_settled_tool_output_and_returns_only_unmatched_intents() {
+        let turn = TurnId::new("turn").unwrap();
         let read = intent(1, "a", "read_file");
         let mount = intent(2, "b", "ui_mount");
         let result = ToolResult::new(

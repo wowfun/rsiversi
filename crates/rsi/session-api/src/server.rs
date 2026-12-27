@@ -169,18 +169,10 @@ fn register_root_operations(
             .delete_scheduled_task(task)
             .await),
         root!(Recent, |owner, request: wire::Recent| {
-            if rsi_agent_store_protocol::validate_session_read_limit(request.limit).is_err() {
-                Err(rsi_session_protocol::SessionError::Invalid(
-                    "recent Session limit must be within 1..=256".into(),
-                ))
-            } else {
-                owner
-                    .list_recent(
-                        request.after.as_ref(),
-                        request.limit.min(wire::RECENT_READ_LIMIT),
-                    )
-                    .await
-            }
+            rsi_agent_store_protocol::validate_session_read_limit(request.limit)
+                .map_err(|error| rsi_session_protocol::SessionError::Invalid(error.to_string()))?;
+            let limit = request.limit.min(wire::RECENT_READ_LIMIT);
+            owner.list_recent(request.after.as_ref(), limit).await
         }),
     ]);
     Ok(())
