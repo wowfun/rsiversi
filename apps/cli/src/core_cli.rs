@@ -274,7 +274,7 @@ mod tests {
             "program",
             "ssh",
         ];
-        let slim = core_manifest(Some(CoreEdition::Core), Some(vec![]));
+        let slim = core_manifest(Some(CoreEdition::Core), Some(vec!["program"]));
         let refused = check_upgrade_capabilities(rsi::BuildEdition::Full, full_caps, &slim, false)
             .unwrap_err();
         assert!(
@@ -282,7 +282,7 @@ mod tests {
             "{refused}"
         );
         assert!(
-            refused.contains("browser, deploy-check, extension-agent, lsp, program, ssh"),
+            refused.contains("browser, deploy-check, extension-agent, lsp, ssh"),
             "{refused}"
         );
         assert!(refused.contains("--edition full"), "{refused}");
@@ -302,8 +302,16 @@ mod tests {
         assert!(
             check_upgrade_capabilities(rsi::BuildEdition::Full, full_caps, &full, false).is_ok()
         );
-        assert!(check_upgrade_capabilities(rsi::BuildEdition::Core, &[], &slim, false).is_ok());
-        assert!(check_upgrade_capabilities(rsi::BuildEdition::Core, &[], &full, false).is_ok());
+        for candidate in [&slim, &full] {
+            assert!(
+                check_upgrade_capabilities(rsi::BuildEdition::Core, &["program"], candidate, false)
+                    .is_ok()
+            );
+        }
+        let error =
+            check_upgrade_capabilities(rsi::BuildEdition::Core, &["program"], &legacy, false)
+                .unwrap_err();
+        assert!(error.contains("[program]"), "{error}");
     }
 
     #[test]

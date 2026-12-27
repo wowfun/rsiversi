@@ -54,10 +54,11 @@ Before stopping a running Host or executing any candidate binary bytes,
 `rsi core upgrade` compares the running executable's in-process compiled edition
 and capability set against the admitted candidate's manifest metadata
 (`edition` and `capabilities`, authenticated under the repository signature for
-signed installs). Any capability drop (such as `full` -> `core`, or a `full`
-executable encountering a candidate without edition metadata) fails closed
-before Host stop or candidate probing, naming the dropped capabilities and
-requiring either a `full` candidate or explicit `--allow-capability-drop`.
+signed installs). Either edition refuses a capability drop before Host stop
+or candidate probing. A default build requires `program` and a full build
+also requires its platform enhancements. The diagnostic names the missing
+capabilities. Use a candidate that includes them or explicitly pass
+`--allow-capability-drop`.
 The installation library dispatches journal versions through one upgrade API;
 all formats share the pending filename and empty-file maintenance lease. Protocol
 1 requires the exact supported record/transaction capabilities; a capability bump

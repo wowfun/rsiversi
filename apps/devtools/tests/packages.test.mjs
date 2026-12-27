@@ -21,7 +21,7 @@ test('independent native package and pinned signing preserve exact executable by
     await mkdir(repository);
     const manifest = await assemble('core', join(repository,'core'), source, source);
     assert.equal(manifest.edition, 'core');
-    assert.deepEqual(manifest.capabilities, []);
+    assert.deepEqual(manifest.capabilities, ['program']);
     const fullManifest = await assemble('core', join(root,'core-full'), source, source, {edition:'full'});
     assert.equal(fullManifest.edition, 'full');
     assert.deepEqual(
@@ -188,13 +188,16 @@ test('core assembly verifies embedded binary artifact metadata and rejects misla
     await assert.rejects(assemble('core', join(root, 'out-unmarked'), unmarked, uninstaller), /missing embedded/);
 
     // Core-marked binary packaged as Full is refused.
-    const coreMeta = JSON.stringify({format: 1, target, edition: 'core', capabilities: []});
+    const coreMeta = JSON.stringify({format: 1, target, edition: 'core', capabilities: ['program']});
     const coreBin = join(root, 'core-elf');
     await writeFile(coreBin, Buffer.concat([elfHeader, Buffer.from(`RSI_CORE_ARTIFACT_METADATA_V1\0${coreMeta}\0`)]));
     await assert.rejects(
       assemble('core', join(root, 'out-mislabeled'), coreBin, uninstaller, {edition: 'full'}),
       /compiled for edition "core", cannot package as "full"/,
     );
+
+    const packagedCore = await assemble('core', join(root, 'out-core-auto'), coreBin, uninstaller);
+    assert.deepEqual(packagedCore.capabilities, ['program']);
 
     // Full-marked binary derives edition & capabilities automatically without needing an explicit option.
     const fullMeta = JSON.stringify({format: 1, target, edition: 'full', capabilities: fullCaps});

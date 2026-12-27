@@ -735,6 +735,34 @@
     }
   },
   {
+    "name": "default edition with foreground program capability",
+    "valid": true,
+    "manifest": {
+      "format": 2,
+      "name": "core",
+      "version": "1",
+      "target": "linux-x86_64",
+      "edition": "core",
+      "capabilities": ["program"],
+      "dependencies": [],
+      "requires": [],
+      "files": [
+        {
+          "path": "rsi",
+          "bytes": 4,
+          "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "executable": true
+        }
+      ],
+      "exports": {
+        "core": {
+          "kind": "executable",
+          "path": "rsi"
+        }
+      }
+    }
+  },
+  {
     "name": "valid core full edition",
     "valid": true,
     "manifest": {
@@ -846,7 +874,7 @@
     }
   },
   {
-    "name": "core edition with non-empty capabilities rejected",
+    "name": "default edition with a full-only capability rejected",
     "valid": false,
     "manifest": {
       "format": 2,

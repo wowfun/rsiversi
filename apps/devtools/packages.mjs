@@ -148,7 +148,7 @@ export function parseManifest(bytes) {
 }
 const requiredManifestFields = ['format','name','version','target','dependencies','files','exports','requires'];
 export function coreCapabilitiesFor(edition, manifestTarget = target) {
-  if (edition === 'core') return [];
+  if (edition === 'core') return ['program'];
   if (edition === 'full') {
     return manifestTarget.startsWith('linux-')
       ? ['browser', 'deploy-check', 'extension-agent', 'lsp', 'program', 'ssh']
@@ -176,9 +176,9 @@ export function validateManifest(manifest) {
       let previous = null;
       for (const capability of manifest.capabilities) {
         if (!identifier(capability) || (previous !== null && previous >= capability)) fail();
+        if (manifest.edition === 'core' && capability !== 'program') fail();
         previous = capability;
       }
-      if (manifest.edition === 'core' && manifest.capabilities.length !== 0) fail();
       if (manifest.edition === 'full' && manifest.capabilities.length === 0) fail();
     } else if (manifest.edition === 'full') fail();
   }

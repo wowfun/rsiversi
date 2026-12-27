@@ -258,17 +258,17 @@ impl Manifest {
                     "core capabilities must be strictly sorted and unique",
                 ));
             }
+            if edition == CoreEdition::Core && capability != "program" {
+                return Err(invalid(
+                    "core edition can declare only the program capability",
+                ));
+            }
             previous = Some(capability.as_str());
         }
-        match edition {
-            CoreEdition::Core if !capabilities.is_empty() => {
-                Err(invalid("core edition cannot declare compiled enhancements"))
-            }
-            CoreEdition::Full if capabilities.is_empty() => {
-                Err(invalid("full edition must declare compiled enhancements"))
-            }
-            _ => Ok(()),
+        if edition == CoreEdition::Full && capabilities.is_empty() {
+            return Err(invalid("full edition must declare compiled enhancements"));
         }
+        Ok(())
     }
 
     fn validate_exports(&self) -> Result<()> {

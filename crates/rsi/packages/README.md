@@ -92,7 +92,10 @@ exact dependencies, named exports and required interface descriptors. A `core`
 package manifest may additionally declare bounded signed-covered edition
 metadata (`edition`: `"core"` or `"full"`, and sorted unique `capabilities`
 identifiers); non-`core` packages must omit those fields, and `capabilities`
-requires `edition`. Paths are
+requires `edition`. The default edition can declare `program` for foreground
+TypeScript execution. Only the `full` edition can declare additional capabilities.
+An absent or empty default capability list grants no capabilities during the
+[upgrade comparison](../installation/README.md). Paths are
 portable relative components; links, device names, case-fold collisions and
 undeclared exports are refused. Publication stages all bytes, verifies the
 entire dependency closure and atomically replaces one resolution lock. Failed
