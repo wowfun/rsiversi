@@ -2,7 +2,7 @@ import type { ConversationEntry } from "../../models/session-store.ts";
 import type { PageSlot } from "../../models/action-decisions.ts";
 
 export type CardAction =
-  | {kind:"page"; slot:PageSlot; content:string}
+  | {kind:"page"; slot:PageSlot; content:string; name?:string}
   | {kind:"plugin"; name:string}
   | {kind:"unavailable"};
 
@@ -18,8 +18,9 @@ function actionOf(action: string, details: Record<string, unknown>, brief: strin
   const {slot, initialContent, name} = details;
   if (action === "create_personalized_page" &&
       (slot === "page" || slot === "sidebar-left" || slot === "sidebar-right") &&
-      (initialContent === undefined || typeof initialContent === "string")) {
-    return {kind:"page", slot, content:initialContent || brief};
+      (initialContent === undefined || typeof initialContent === "string") &&
+      (name === undefined || (typeof name === "string" && name.trim()))) {
+    return {kind:"page", slot, content:initialContent || brief, ...(typeof name === "string" && {name:name.trim()})};
   }
   if (action === "enable_official_plugin" && typeof name === "string" && name.trim()) {
     return {kind:"plugin", name:name.trim()};

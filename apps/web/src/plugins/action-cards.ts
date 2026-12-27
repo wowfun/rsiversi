@@ -1,13 +1,14 @@
 import type { CopyText } from "../features/conversation/copy-button.ts";
-import { localeStore, profileApplication, t } from "../kernel/i18n.ts";
-import { ActionDecisions, CardIssue, PAGE_SLOTS, reviewPlugin, type PageSlot } from "../models/action-decisions.ts";
+import { localeStore, t } from "../kernel/i18n.ts";
+import { ActionDecisions, CardIssue, PAGE_SLOTS, type PageSlot, type PluginReceipt } from "../models/action-decisions.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
-import type { LeafPreview } from "../models/setup-store.ts";
+import { packageOffer, selectedDigest } from "../models/package-market.ts";
+import { reviewPackage } from "./plugin-market.ts";
 import type { ActionCard } from "../features/conversation/action-cards.ts";
 import { renderSafeMarkdown } from "./markdown.ts";
 
 export function createActionCards(panes: HTMLElement, controller: WorkbenchController,
-    copyCode: CopyText, inspect: () => void) {
+    copyCode: CopyText, inspect: () => void, appendDraft: (text:string) => void) {
   const doc = panes.ownerDocument;
   const mounted = new Map<HTMLElement, {card:ActionCard; draw:() => void; locale:string}>();
   let selection: ReturnType<typeof select> | undefined;
@@ -56,7 +57,10 @@ export function createActionCards(panes: HTMLElement, controller: WorkbenchContr
   }
 
   function refresh(answer?: number) {
-    if (page && selection?.ledger.get(Number(page.dataset.answer))?.phase !== "created") closePage();
+    if (page) {
+      const phase = selection?.ledger.get(Number(page.dataset.answer))?.phase;
+      if (phase !== "created" && phase !== "installed") closePage();
+    }
     for (const row of mounted.values()) {
       if (answer === undefined || answer === row.card.answer) row.draw();
     }
@@ -104,8 +108,8 @@ export function createActionCards(panes: HTMLElement, controller: WorkbenchContr
     row.className = "rsi-action-card";
     row.setAttribute("aria-label", card.title);
     const {answer, action} = card;
-    let placement = action.kind === "page" ? action.slot : undefined;
-    let review: LeafPreview | undefined;
+    let placement:PageSlot | "custom" = action.kind === "page" ? action.slot : "page";
+    let custom = "";
     let issue = "";
     let busy = false;
 
@@ -115,11 +119,10 @@ export function createActionCards(panes: HTMLElement, controller: WorkbenchContr
       issue = "";
       const focused = row.contains(doc.activeElement);
       row.setAttribute("aria-busy", "true");
-      for (const control of row.querySelectorAll<HTMLButtonElement | HTMLSelectElement>("button, select")) control.disabled = true;
+      for (const control of row.querySelectorAll<HTMLButtonElement | HTMLSelectElement | HTMLTextAreaElement>("button, select, textarea")) control.disabled = true;
       try { await work(); }
       catch (error) {
         issue = error instanceof CardIssue ? error.message : "card.failed";
-        review = undefined;
       }
       busy = false;
       if (signal.aborted) return;
@@ -130,6 +133,25 @@ export function createActionCards(panes: HTMLElement, controller: WorkbenchContr
         control?.focus({preventScroll:true});
         control?.scrollIntoView({block:"nearest"});
       }
+    }
+
+    async function install(name:string, slot?:PageSlot) {
+      const expected = ledger.revision;
+      const offer = await packageOffer(controller.mux,name,signal);
+      if (!offer) throw new CardIssue("card.noPlugin");
+      if (offer.item.selected) throw new CardIssue("card.alreadyInstalled");
+      const result = await reviewPackage(panes,controller.mux,signal,offer.item,offer.listing);
+      if (!result || !("operation_id" in result)) return;
+      await ledger.applyPlugin(answer,expected,result,signal,slot);
+      if (slot && !signal.aborted && row.isConnected) openPage(card,slot,row);
+    }
+
+    async function remove(receipt:PluginReceipt) {
+      const expected = ledger.revision;
+      const {name,digest,slot} = receipt;
+      if (await selectedDigest(controller.mux,name,signal) !== digest) throw new CardIssue("card.changed");
+      const result = await reviewPackage(panes,controller.mux,signal,{name,digest});
+      if (result) await ledger.applyPlugin(answer,expected,result,signal,slot);
     }
 
     function draw() {
@@ -147,10 +169,17 @@ export function createActionCards(panes: HTMLElement, controller: WorkbenchContr
         el.className = primary ? "rsi-btn rsi-btn-primary" : "rsi-btn";
         el.onclick = click;
         buttons.append(el);
+        return el;
       }
       const title = doc.createElement("h3");
       title.textContent = card.title;
       row.replaceChildren(title);
+      if (action.kind !== "unavailable" && state?.phase !== "dismissed") {
+        const category = doc.createElement("span");
+        category.className = "rsi-card-kind";
+        category.textContent = t(action.kind === "page" ? "card.personalized" : "card.official");
+        row.prepend(category);
+      }
       if (state?.phase !== "dismissed") {
         const brief = doc.createElement("p");
         brief.textContent = card.brief;
@@ -171,51 +200,60 @@ export function createActionCards(panes: HTMLElement, controller: WorkbenchContr
         button("undo-card", "card.undo", () => void run(() => ledger.save(answer,ledger.revision)));
       } else if (state?.phase === "changing") {
         status.textContent = t("card.uncertain");
-        button("inspect-plugins", "card.inspect", inspect);
-      } else if (review) {
-        const proposal = review;
-        status.textContent = t(proposal.enabled ? "card.confirmEnable" : "card.confirmDisable",
-          {profile:proposal.target.profile, leaf:proposal.target.leaf, plugin:proposal.plugin});
-        button("confirm-card", proposal.enabled ? "card.enable" : "card.disable", () => {
-          review = undefined;
-          void run(() => ledger.applyPlugin(answer,ledger.revision,proposal,controller.setup));
-        }, true);
-        button("cancel-card", "common.cancel", () => {
-          review = undefined;
-          draw();
-          row.querySelector("button")?.focus();
-        });
+        button("check-card","card.check",()=>void run(()=>ledger.reconcile(answer,state,signal)),true);
+        button("inspect-plugins","card.inspect",inspect);
+      } else if (state?.phase === "installed" && action.kind !== "unavailable" && action.name === state.name) {
+        const slot = state.slot;
+        status.textContent = t("market.installed",{name:state.name});
+        if (slot) button("open-page","card.open",()=>openPage(card,slot,row),true);
+        button("undo-card","card.undo",()=>void run(()=>remove(state)));
+        button("inspect-plugins","card.inspect",inspect);
       } else {
-        if (action.kind === "page") {
+        if (state) status.textContent = t("card.readFailed");
+        else if (action.kind === "page") {
           const select = doc.createElement("select");
           select.className = "rsi-select";
           select.setAttribute("aria-label", t("card.placement"));
-          for (const slot of PAGE_SLOTS) {
+          for (const slot of [...PAGE_SLOTS,"custom"]) {
             const option = doc.createElement("option");
             option.value = slot;
             option.textContent = t("card." + slot);
             option.selected = slot === placement;
             select.append(option);
           }
-          select.onchange = () => { placement = select.value as PageSlot; };
+          select.onchange = () => {
+            placement = select.value as PageSlot | "custom";
+            draw();
+            (row.querySelector("textarea") ?? row.querySelector("select"))?.focus();
+          };
           buttons.append(select);
-          button("create-page", "card.create", () => void run(async () => {
-            await ledger.save(answer,ledger.revision,{phase:"created", slot:placement!});
-            if (!signal.aborted && row.isConnected) openPage(card,placement!,row);
-          }),true);
-        } else if (action.kind === "plugin") {
-          if (state?.phase === "enabled" || state?.phase === "disabled") {
-            status.textContent = t(state.phase === "enabled" ? "card.enabled" : "card.disabled", {plugin:action.name})
-              + " " + profileApplication(state.application, state.synced);
-          } else status.textContent = action.name;
-          const undo = state?.phase === "enabled" ? state : undefined;
-          if (!state || undo?.version) {
-            button(undo ? "undo-card" : "review-plugin",undo ? "card.undo" : "card.review", () => void run(async () => {
-              review = await reviewPlugin(controller.setup, action.name, signal, undo);
-            }), !state);
+          if (placement === "custom") {
+            const input = doc.createElement("textarea");
+            input.className = "rsi-input";
+            input.rows = 2;
+            input.maxLength = 1000;
+            input.placeholder = t("card.customHint");
+            input.setAttribute("aria-label",input.placeholder);
+            input.value = custom;
+            buttons.append(input);
+            const write = button("draft-page","card.draft",()=>appendDraft(t("card.request",{
+              title:card.title,location:custom.trim(),description:card.brief,
+            })),true);
+            write.disabled = !custom.trim();
+            input.oninput = () => {custom = input.value;write.disabled = !custom.trim();};
+          } else {
+            const slot = placement;
+            button("create-page",action.name ? "card.review" : "card.create", () => void run(async () => {
+              if (action.name) return install(action.name,slot);
+              await ledger.save(answer,ledger.revision,{phase:"created",slot});
+              if (!signal.aborted && row.isConnected) openPage(card,slot,row);
+            }),true);
           }
-          if (state || issue) button("inspect-plugins", "card.inspect", inspect);
+        } else if (action.kind === "plugin") {
+          status.textContent = action.name;
+          button("review-plugin","card.review",()=>void run(()=>install(action.name)),true);
         } else status.textContent = t("card.unavailable");
+        if (issue) button("inspect-plugins","card.inspect",inspect);
         if (!state) button("dismiss-card", "card.dismiss", () => void run(() => ledger.save(answer,ledger.revision,{phase:"dismissed"})));
       }
       if (issue) status.textContent = t(issue);

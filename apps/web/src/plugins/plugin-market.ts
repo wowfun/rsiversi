@@ -4,43 +4,59 @@ import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 import { pluginControls } from "./plugin-configuration.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
 import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
-import { CONFIG_API, type SettingsVersionWire } from "../models/setup-store.ts";
+import { marketCall, type Selection, type SelectionAction, type Installation, type Review, type Package,
+  type Source, type Listing, type Operation } from "../models/package-market.ts";
 import { icon } from "../primitives/icon.ts";
 
-interface Source { name: string; url: string; public_key: string }
-interface Package { name: string; digest: string }
-interface Offer extends Package { selected: string | null }
-interface Listing { id: string; source: Source; packages: Offer[] }
-interface Review {
-  operation_id: string;
-  source_id: string;
-  name: string;
-  manifest_sha256: string;
-  dependency_closure_digests: Record<string, string>;
+export async function reviewPackage(panel:HTMLElement, mux:MuxClient, signal:AbortSignal,
+    item:Package, listing?:Listing, previous?:string|null):Promise<Package|Review|undefined> {
+  const plan = listing ? await marketCall<Review>(mux,"review",{listing:listing.id,name:item.name},signal) : undefined;
+  const cancelReview = () => {
+    if (plan) void marketCall(mux,"cancel",{operation_id:plan.operation_id}).catch(()=>{});
+  };
+  if (signal.aborted || !panel.isConnected) {cancelReview();return;}
+  const {element,button} = pluginControls(panel.ownerDocument);
+  const action = t(!listing ? "market.remove" : previous ? "market.replace" : "market.install");
+  const dialog = element("dialog", "", "rsi-market-review");
+  const heading = element("h2", t("market.review", {action,name:item.name}));
+  heading.id = "rsi-market-review-title";
+  dialog.setAttribute("aria-labelledby",heading.id);
+  const facts = element("dl");
+  function fact(label:string,value:string,dependency?:string) {
+    facts.append(element("dt",dependency ? t(label,{name:dependency}) : t(label)),element("dd",value,
+      label === "market.url" || label === "market.name" ? "" : "rsi-market-digest"));
+  }
+  if (listing) {
+    fact("market.name",listing.source.name);
+    fact("market.url",listing.source.url);
+    fact("market.key",listing.source.public_key);
+  }
+  if (previous) fact("market.existing",previous);
+  fact("market.manifest",item.digest);
+  for (const [dependency,digest] of Object.entries(plan?.dependency_closure_digests ?? {})) {
+    fact("market.dependency",digest,dependency);
+  }
+  const actions = element("footer");
+  const close = () => dialog.close();
+  const cancel = button(t("common.cancel"),close);
+  const confirm = button(action,()=>dialog.close("confirm"),listing ? "rsi-btn-primary" : "rsi-btn-danger");
+  confirm.dataset.action = "confirm-card";
+  actions.append(cancel,confirm);
+  dialog.append(heading,facts,element("p",t(listing ? "market.scope" : "market.unselect")),actions);
+  panel.append(dialog);
+  signal.addEventListener("abort",close,{once:true});
+  dialog.showModal();
+  cancel.focus();
+  return new Promise(resolve=>{
+    dialog.addEventListener("close",()=>{
+      signal.removeEventListener("abort",close);
+      const accepted = !signal.aborted && dialog.returnValue === "confirm";
+      if (!accepted) cancelReview();
+      dialog.remove();
+      resolve(accepted ? plan ?? item : undefined);
+    },{once:true});
+  });
 }
-interface Installation {
-  operation_id: string;
-  source_id: string;
-  name: string;
-  phase: "installing" | "cancelling" | "publishing" | "installed" | "cancelled" | "failed";
-  failure?: Record<string, string>;
-}
-interface Selection {
-  installed: Package[];
-  more: boolean;
-  listing: Listing | null;
-  default_source: Source | null;
-  sources?: Source[];
-  sources_version: SettingsVersionWire;
-  operation?: Installation | null;
-}
-type SelectionAction = "status" | "discover" | "forget-source" | "remove";
-type Operation = SelectionAction | "review" | "install" | "operation-status" | "cancel";
-const paths = {
-  status: "status/2/read", discover: "discover/2/mutation", "forget-source": "forget-source/1/mutation",
-  review: "review/1/mutation", install: "install/2/mutation", remove: "remove/2/mutation",
-  "operation-status": "operation-status/1/read", cancel: "cancel/1/mutation",
-} as const;
 
 export function mountPackageMarket(
   panel: HTMLElement,
@@ -53,7 +69,7 @@ export function mountPackageMarket(
   let state: Selection | undefined;
 
   function call<T>(operation: Operation, body: object) {
-    return mux.call<T>(`/api/v2/${CONFIG_API}/package-market/${paths[operation]}`, body, lifetime.signal);
+    return marketCall<T>(mux,operation,body,lifetime.signal);
   }
   const {element, button} = pluginControls(doc);
   const catalog = element("div", "", "rsi-discover-inner");
@@ -265,66 +281,14 @@ export function mountPackageMarket(
     for (const entry of selection.sources ?? []) row(entry, false);
   }
 
-  async function review(item: Package, listing?: Listing, previous?: string | null) {
-    const action = t(!listing ? "market.remove" : previous ? "market.replace" : "market.install");
-    const dialog = element("dialog", "", "rsi-market-review");
-    const heading = element("h2", t("market.review", { action, name: item.name }));
-    heading.id = "rsi-market-review-title";
-    dialog.setAttribute("aria-labelledby", heading.id);
-    const facts = element("dl");
-    function fact(label: string, value: string, dependency?: string) {
-      const title = dependency ? t(label, {name:dependency}) : t(label);
-      const literal = label === "market.url" || label === "market.name";
-      facts.append(element("dt", title), element("dd", value, literal ? "" : "rsi-market-digest"));
-    }
-    if (listing) {
-      fact("market.name", listing.source.name);
-      fact("market.url", listing.source.url);
-      fact("market.key", listing.source.public_key);
-    }
-    if (previous) fact("market.existing", previous);
-    fact("market.manifest", item.digest);
-    const actions = element("footer");
-    const cancel = button(t("common.cancel"), () => dialog.close());
-    let plan: Review | undefined;
-    const confirm = button(action, () => {
-      const accepted = plan;
-      plan = undefined;
-      dialog.close();
-      if (accepted) void install(accepted);
-      else if (!listing) void request("remove", item);
-    }, listing ? "rsi-btn-primary" : "rsi-btn-danger");
-    confirm.disabled = !!listing;
-    actions.append(cancel, confirm);
-    dialog.append(heading, facts, element("p", t(listing ? "market.scope" : "market.unselect")), actions);
-    function discard() {
-      if (!plan) return;
-      const {operation_id} = plan;
-      plan = undefined;
-      void call("cancel", {operation_id}).catch(() => {});
-    }
-    dialog.addEventListener("close", () => {
-      discard();
-      dialog.remove();
-    }, { once: true });
-    panel.append(dialog);
-    dialog.showModal();
-    if (!listing) return;
-    const checking = element("p", t("market.resolving"));
-    checking.setAttribute("role", "status");
-    facts.after(checking);
+  async function review(item: Package, listing?:Listing, previous?:string|null) {
     try {
-      plan = await call<Review>("review", {listing:listing.id, name:item.name});
-      if (!dialog.open) return discard();
-      checking.remove();
-      for (const [dependency, digest] of Object.entries(plan.dependency_closure_digests)) {
-        fact("market.dependency", digest, dependency);
-      }
-      confirm.disabled = false;
+      const approved = await reviewPackage(panel,mux,lifetime.signal,item,listing,previous);
+      if (!approved || lifetime.signal.aborted) return;
+      if ("operation_id" in approved) void install(approved);
+      else void request("remove",approved);
     } catch (error) {
-      if (!dialog.open || lifetime.signal.aborted) return;
-      dialog.close();
-      failure(error);
+      if (!lifetime.signal.aborted) failure(error);
     }
   }
 

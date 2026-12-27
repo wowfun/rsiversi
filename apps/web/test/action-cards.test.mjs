@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { proposedAction } from "../src/features/conversation/action-cards.ts";
 import { assembleConversationTurns, projectFoldedChatItems } from "../src/features/conversation/process-folding.ts";
-import { ActionDecisions, reviewPlugin } from "../src/models/action-decisions.ts";
+import { ActionDecisions } from "../src/models/action-decisions.ts";
+import { packageOffer, selectedDigest } from "../src/models/package-market.ts";
 import { MuxCallError } from "../src/kernel/mux-client.ts";
 
 const proposal = {action:"create_personalized_page", title:" My notes ", brief:" Recent work ",
@@ -137,86 +138,95 @@ test("zero-based optimistic decisions survive reopen, exclude inherited cards an
   assert.equal(new Set(mux.writes.map(x=>x.request_id)).size, mux.writes.length);
 });
 
-const target = {root:"1".repeat(64),profile:"current",leaf:"feature"};
-const plugin = "rsi.feature";
-function profile() {
-  const leaf = {target,plugin,enabled:false,allowed:["enable","disable"]};
-  const commits = [];
-  const api = {
-    leaf,commits,version:"0".repeat(64), extra:[],
-    async readProfilePage(id,after) {
-      return {root:target.root,selected:"current",profiles:[],leaves:id ? (after ? [leaf] : api.extra) : [],next:id && !after ? "earlier" : null};
-    },
-    async previewProfileLeaf(selected,enabled) {
-      return {host_epoch:"generation",target:selected,enabled,plugin,effective_enabled:enabled,
-        previous_enabled:leaf.enabled,previous_version:api.version,digest:"review-"+api.version};
-    },
-    async commitProfileLeaf(preview) {
-      commits.push(preview);
-      if (preview.previous_version !== api.version) throw new MuxCallError("domain","conflict");
-      leaf.enabled = preview.enabled;
-      api.version = String(commits.length).repeat(64);
-      return {state:"saved",version:api.version,application:"restart_required",directory_synced:true};
-    },
-  };
-  return api;
+const review = {operation_id:"op-id", source_id:"trusted", name:"rsi.example",
+  manifest_sha256:"a".repeat(64),dependency_closure_digests:{"rsi.base":"b".repeat(64)}};
+
+function market(respond) {
+  const mux = records();
+  const {call} = mux;
+  mux.call = (path,req) => path.includes("/package-market/") ? respond(path.split("/package-market/")[1],req) : call(path,req);
+  return mux;
 }
-test("a review resolves one exact permitted target, stores the publication, and an inverse must match its version", async () => {
-  const setup = profile();
-  const mux = records();
-  const actions = new ActionDecisions("mine",mux);
-  await actions.read(signal);
-  const approval = await reviewPlugin(setup, plugin, signal);
-  assert.deepEqual(setup.commits,[]);
-  await actions.applyPlugin(4,0,approval,setup);
-  const enabled = actions.get(4);
-  assert.equal(enabled.version,setup.version);
-  assert.equal(enabled.application,"restart_required");
-  assert.equal(setup.leaf.enabled, true);
-  setup.version = "c".repeat(64);
-  await assert.rejects(reviewPlugin(setup,plugin,signal,enabled), /changed/);
-  assert.equal(setup.commits.length,1);
-  setup.version = enabled.version;
-  const inverse = await reviewPlugin(setup,plugin,signal,enabled);
-  setup.version = "d".repeat(64);
-  await assert.rejects(actions.applyPlugin(4,actions.revision,inverse,setup), /rejected/);
-  assert.equal(setup.leaf.enabled,true);
-  assert.deepEqual(actions.get(4),enabled);
-  setup.version = enabled.version;
-  await actions.applyPlugin(4,actions.revision,await reviewPlugin(setup, plugin,signal,enabled),setup);
-  assert.equal(setup.leaf.enabled,false);
-  assert.equal(actions.get(4).phase,"disabled");
+
+test("market offers are drawn from an open listing or operator default and never model coordinates", async () => {
+  const source = {name:"trusted",url:"https://example.test",public_key:"key"};
+  const item = {name:review.name,digest:review.manifest_sha256,selected:null};
+  const listing = {id:"listing",source,packages:[item]};
+  const calls = [];
+  let state = {};
+  const mux = market((path,req) => {
+    calls.push([path,req]);
+    return path === "status/2/read" ? state : {listing};
+  });
+  assert.equal(await packageOffer(mux,review.name,signal),undefined);
+  state = {default_source:source};
+  assert.deepEqual(await packageOffer(mux,review.name,signal),{listing,item});
+  assert.deepEqual(calls.at(-1),["discover/2/mutation",{source}]);
+  state = {listing,default_source:source};
+  assert.equal(await packageOffer(mux,"other",signal),undefined);
+  assert.equal(calls.length,4);
+  const named = {...proposal,details:{...proposal.details,name:review.name,url:"https://untrusted.invalid"}};
+  const page = card("~~~action-card\n"+JSON.stringify(named)+"\n~~~");
+  assert.equal(page.action.name,review.name);
+  assert.equal(page.action.url,undefined);
 });
-test("an ambiguous, enabled, missing or unauthorized plugin cannot be changed", async () => {
-  const setup = profile();
-  await assert.rejects(reviewPlugin(setup,"different",signal), /noPlugin/);
-  setup.extra = [{...setup.leaf,target:{...target, leaf:"another"}}];
-  await assert.rejects(reviewPlugin(setup,plugin,signal), /ambiguous/);
-  setup.extra = [];
-  setup.leaf.enabled = true;
-  await assert.rejects(reviewPlugin(setup,plugin,signal), /alreadyEnabled/);
-  setup.leaf.enabled = false;
-  setup.leaf.allowed = ["disable"];
-  await assert.rejects(reviewPlugin(setup,plugin,signal), /permission/);
-  assert.deepEqual(setup.commits,[]);
-});
-test("an earlier decision wins before a grant is used, a lost reply stays uncertain after restart", async () => {
-  const mux = records();
-  const setup = profile();
+
+test("an earlier decision cancels a stale review before installation", async () => {
+  const requests = [];
+  const mux = market((path,req)=>{requests.push([path,req]);return Promise.resolve();});
   const a = new ActionDecisions("mine",mux);
   const b = new ActionDecisions("mine",mux);
-  await Promise.all([a.read(signal),b.read(signal)]);
-  const review = await reviewPlugin(setup,plugin,signal);
   await a.save(4,0,{phase:"dismissed"});
-  await assert.rejects(b.applyPlugin(4,0,review,setup), /conflict/);
-  assert.deepEqual(setup.commits,[]);
-  await a.save(4,1);
-  let sent = 0;
-  setup.commitProfileLeaf = async () => { sent++; throw new MuxCallError("outcome_unknown","lost"); };
-  await assert.rejects(a.applyPlugin(4,2,review,setup), /uncertain/);
-  await b.read(signal);
-  assert.equal(b.get(4).phase,"changing");
-  assert.equal(sent,1);
+  await assert.rejects(b.applyPlugin(4,0,review,signal), /conflict/);
+  assert.deepEqual(requests,[["cancel/1/mutation",{operation_id:"op-id"}]]);
+});
+
+test("the exact signed review installs a page, and a rejected undo preserves its receipt", async () => {
+  const calls = [];
+  const mux = market((path,req)=>{
+    calls.push([path,req]);
+    if (path === "remove/2/mutation") throw new MuxCallError("domain","stale");
+  });
+  const actions = new ActionDecisions("mine",mux);
+  await actions.applyPlugin(4,0,review,signal,"page");
+  const receipt = actions.get(4);
+  const pkg = {name:review.name,digest:review.manifest_sha256};
+  assert.deepEqual(receipt,{phase:"installed",...pkg,slot:"page"});
+  assert.deepEqual(calls,[["install/2/mutation",review]]);
+  await assert.rejects(actions.applyPlugin(4,2,pkg,signal,"page"),/rejected/);
+  assert.deepEqual(actions.get(4),receipt);
+  assert.deepEqual(calls.at(-1),["remove/2/mutation",pkg]);
+});
+
+test("a lost install reply checks the same operation after reopening and never repeats it", async () => {
+  const calls = [];
+  let connected = false;
+  const mux = market((path,req)=>{
+    calls.push([path,req]);
+    if (path === "install/2/mutation") throw new MuxCallError("outcome_unknown","lost");
+    if (!connected) throw new Error("offline");
+    return {phase:req.wait_while ? "installed" : "installing"};
+  });
+  const first = new ActionDecisions("mine",mux);
+  await assert.rejects(first.applyPlugin(4,0,review,signal),/uncertain/);
+  connected = true;
+  const second = new ActionDecisions("mine",mux);
+  await second.read(signal);
+  assert.equal(second.get(4).phase,"changing");
+  await second.reconcile(4,second.get(4),signal);
+  assert.equal(second.get(4).phase,"installed");
+  assert.deepEqual(calls.map(([path])=>path),["install/2/mutation",...Array(3).fill("operation-status/1/read")]);
+  assert.deepEqual(calls.at(-1)[1],{operation_id:"op-id",wait_while:"installing"});
+});
+
+test("reconciliation without a live operation reads the selection past its first page", async () => {
+  const mux = market((path,req)=>{
+    assert.equal(path,"status/2/read");
+    if (req.after === "abc") return {installed:[{name:review.name,digest:"new"}],more:false};
+    return {installed:[{name:"abc",digest:"old"}],more:true};
+  });
+  assert.equal(await selectedDigest(mux,review.name,signal),"new");
+  assert.equal(await selectedDigest(mux,"absent",signal),null);
 });
 
 test("a foreign receipt cannot change the selected answer checkpoint", async () => {

@@ -28,10 +28,13 @@ interface ClientOptions {
   desktop_tray: boolean;
   coding_tools: boolean;
   action_cards_enabled: boolean;
+  connectors_enabled: boolean;
+  custom_plugin_indexes: boolean;
   link_opening: "sidebar" | "new-tab";
 }
 export const clientDefaults: Readonly<ClientOptions> = {
   desktop_tray:false, coding_tools:true, action_cards_enabled:true, link_opening:"sidebar",
+  connectors_enabled:false, custom_plugin_indexes:false,
 };
 type Values = Sections & Partial<ClientOptions> & {locale?: LocaleCode | null; display?: Partial<DisplayPreferences>};
 type Profile = Values & {version: SettingsVersionWire | null};

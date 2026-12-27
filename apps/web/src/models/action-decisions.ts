@@ -1,23 +1,22 @@
 import { MuxCallError, randomHex, type MuxClient } from "../kernel/mux-client.ts";
 import { SESSION_API } from "./session-store.ts";
-import type { LeafPreview, ProfileTarget, SetupController } from "./setup-store.ts";
+import { checkInstall, installPackage, marketCall, selectedDigest, type Package, type Review } from "./package-market.ts";
 
 const producer = "rsi.action-cards";
 export const PAGE_SLOTS = ["sidebar-left", "page", "sidebar-right"] as const;
 export type PageSlot = typeof PAGE_SLOTS[number];
 
-export interface PluginReceipt {
-  phase: "enabled" | "disabled";
-  target: ProfileTarget;
-  version: string | null;
-  application: string;
-  synced: boolean;
+export interface PluginReceipt extends Package {
+  phase: "installed";
+  slot?: PageSlot;
 }
+
+type Changing = Omit<PluginReceipt,"phase"> & {phase:"changing"; operation_id?:string};
 
 export type ActionDecision =
   | {phase:"dismissed"}
   | {phase:"created"; slot:PageSlot}
-  | {phase:"changing"; target:ProfileTarget}
+  | Changing
   | PluginReceipt;
 
 interface RecordView {
@@ -26,10 +25,6 @@ interface RecordView {
 }
 
 export class CardIssue extends Error {}
-
-function sameTarget(a: ProfileTarget, b: ProfileTarget) {
-  return a.root === b.root && a.profile === b.profile && a.leaf === b.leaf;
-}
 
 /** One read per open selection. Decisions refer to answer Facts, never to a virtual row or Turn number. */
 export class ActionDecisions {
@@ -66,12 +61,11 @@ export class ActionDecisions {
     const value = this.#decisions[answer];
     if (value === undefined || value?.phase === "dismissed") return value;
     if (value?.phase === "created") return PAGE_SLOTS.includes(value.slot) ? value : null;
-    const target = value?.target;
-    if (typeof target?.profile !== "string" || typeof target.root !== "string" || typeof target.leaf !== "string") return null;
-    if (value.phase === "changing") return value;
-    return (value.phase === "enabled" || value.phase === "disabled") &&
-      (value.version === null || typeof value.version === "string") && typeof value.application === "string" &&
-      typeof value.synced === "boolean" ? value : null;
+    if (value?.phase !== "changing" && value?.phase !== "installed") return null;
+    if (typeof value.name !== "string" || typeof value.digest !== "string" ||
+        (value.slot !== undefined && !PAGE_SLOTS.includes(value.slot))) return null;
+    if (value.phase === "changing" && value.operation_id !== undefined && typeof value.operation_id !== "string") return null;
+    return value;
   }
 
   async save(answer: number, expected: number, decision?: ActionDecision) {
@@ -90,56 +84,40 @@ export class ActionDecisions {
     return body.view.revision;
   }
 
-  async applyPlugin(answer: number, expected: number, review: LeafPreview, setup: SetupController) {
-    const before = this.get(answer);
-    if (before === null) throw new CardIssue("card.readFailed");
-    const submitted = await this.save(answer, expected, {phase:"changing", target:review.target});
-    // The two owners have independent receipts. A lost profile reply leaves the reservation visible.
-    let outcome;
+  async applyPlugin(answer:number, expected:number, review:Review | Package, signal:AbortSignal, slot?:PageSlot) {
+    const install = "operation_id" in review;
+    const pkg = {name:review.name, digest:install ? review.manifest_sha256 : review.digest, slot};
+    const receipt = {...pkg, phase:"installed" as const};
+    // Reserve the decision before using the one-use review. A stale tab cannot authorize an install.
+    let submitted;
     try {
-      outcome = await setup.commitProfileLeaf(review);
+      submitted = await this.save(answer,expected,{...pkg, phase:"changing", operation_id:install ? review.operation_id : undefined});
     } catch (error) {
-      if (!(error instanceof MuxCallError) || error.kind !== "domain") throw new CardIssue("card.uncertain");
+      if (install) void marketCall(this.#mux,"cancel",{operation_id:review.operation_id}).catch(()=>{});
+      throw error;
     }
-    if (!outcome || outcome.state === "failed") {
-      await this.save(answer, submitted, before);
-      throw new CardIssue("card.rejected");
-    }
-    if (outcome.state !== "saved") throw new CardIssue("card.uncertain");
-    await this.save(answer, submitted, {
-      phase:review.enabled ? "enabled" : "disabled", target:review.target,
-      version:outcome.version, application:outcome.application, synced:outcome.directory_synced,
-    });
-  }
-}
-
-export async function reviewPlugin(setup: SetupController, name: string, signal: AbortSignal,
-                                   undo?: PluginReceipt): Promise<LeafPreview> {
-  const {root, selected} = await setup.readProfilePage(null, null, signal);
-  if (!root || !selected) throw new CardIssue("card.noProfile");
-  let target: ProfileTarget | undefined;
-  if (undo) {
-    if (!undo.version || undo.target.root !== root || undo.target.profile !== selected) throw new CardIssue("card.changed");
-    target = undo.target;
-  } else {
-    let after: string | null = null;
-    do {
-      const page = await setup.readProfilePage(selected, after, signal);
-      if (page.root !== root || page.selected !== selected) throw new CardIssue("card.changed");
-      for (const leaf of page.leaves) {
-        if (leaf.plugin !== name) continue;
-        if (target) throw new CardIssue("card.ambiguous");
-        if (leaf.enabled) throw new CardIssue("card.alreadyEnabled");
-        if (!leaf.allowed.includes("enable")) throw new CardIssue("card.permission");
-        target = leaf.target;
+    let applied;
+    try {
+      if (install) applied = await installPackage(this.#mux,review,signal);
+      else {
+        await marketCall(this.#mux,"remove",review,signal);
+        applied = true;
       }
-      after = page.next;
-    } while (after);
-    if (!target) throw new CardIssue("card.noPlugin");
+    } catch (error) {
+      if (!(error instanceof MuxCallError) || error.kind === "outcome_unknown") throw new CardIssue("card.uncertain");
+      applied = false;
+    }
+    const installed = install ? applied : !applied;
+    await this.save(answer,submitted,installed ? receipt : undefined);
+    if (!applied) throw new CardIssue("card.rejected");
   }
-  const review = await setup.previewProfileLeaf(target, !undo, signal);
-  if (!sameTarget(review.target, target) || review.plugin !== name || review.enabled !== !undo ||
-      review.previous_enabled !== !!undo || (!undo && !review.effective_enabled) ||
-      (undo && review.previous_version !== undo.version)) throw new CardIssue("card.changed");
-  return review;
+
+  async reconcile(answer:number, pending:Changing, signal:AbortSignal) {
+    const expected = this.revision;
+    const {name,digest,slot,operation_id} = pending;
+    const installed = operation_id
+      ? await checkInstall(this.#mux,operation_id,pending,signal)
+      : await selectedDigest(this.#mux,name,signal) === digest;
+    await this.save(answer,expected,installed ? {phase:"installed",name,digest,slot} : undefined);
+  }
 }

@@ -49,7 +49,15 @@ async function exercise(locale, width, height, colorScheme) {
       await page.locator('[data-action="toggle-navigation"]:visible').first().click();
     }
     await page.locator('[data-action="open-plugins"]:visible').click();
-    await page.locator('[data-plugin-tab="discover"]').click();
+    const discover = page.locator('[data-plugin-tab="discover"]');
+    await page.locator('[data-plugin-tab="installed"]').waitFor();
+    if (!await discover.count()) {
+      await page.locator('[data-aux-row="custom-indexes"]').click();
+      const feature = page.getByRole('switch',{name:/Custom plugin indexes|插件索引/});
+      assert.equal(await feature.getAttribute('aria-checked'),'false');
+      await feature.press('Space');
+    }
+    await discover.click();
     await panel.locator('summary:visible, .rsi-discover-empty button:visible').first().waitFor();
   }
   async function discover(name, key = pin, save = false) {

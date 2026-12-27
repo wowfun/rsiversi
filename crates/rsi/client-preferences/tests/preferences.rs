@@ -64,7 +64,7 @@ async fn ordinary_preferences_validate_persist_and_retire_without_changing_captu
             &smallest.version(),
             json!({"display":{"transcript_view":"standard","collapse_timing":"next-input","folded_replies":"final","performance_usage":"compact"},
             "locale":"zh-CN","desktop_tray":true,"coding_tools":false,
-                "action_cards_enabled":false,"link_opening":"new-tab","web":{"submit_key":"mod_enter","busy_submit":"steer"},"appearance":{
+                "action_cards_enabled":false,"connectors_enabled":true,"custom_plugin_indexes":true,"link_opening":"new-tab","web":{"submit_key":"mod_enter","busy_submit":"steer"},"appearance":{
                 "theme":"dark","content_font_size":22,"code_font_size":16,"terminal_font_size":20,
                 "text_font_family":"serif","code_font_family":"monospace","terminal_font_family":"Example Mono"}}),
         )
@@ -96,6 +96,8 @@ async fn ordinary_preferences_validate_persist_and_retire_without_changing_captu
     assert_eq!(next.desktop_tray, Some(true));
     assert_eq!(next.coding_tools, Some(false));
     assert_eq!(next.action_cards_enabled, Some(false));
+    assert_eq!(next.connectors_enabled, Some(true));
+    assert_eq!(next.custom_plugin_indexes, Some(true));
     assert_eq!(
         next.link_opening,
         Some(rsi_client_preferences::LinkOpening::NewTab)
@@ -227,6 +229,8 @@ async fn optional_preferences_start_sparse_and_invalid_edits_leave_the_version_u
         "desktop_tray",
         "coding_tools",
         "action_cards_enabled",
+        "connectors_enabled",
+        "custom_plugin_indexes",
         "link_opening",
     ] {
         assert!(before.value.get(name).is_none());
@@ -258,6 +262,8 @@ async fn optional_preferences_start_sparse_and_invalid_edits_leave_the_version_u
         json!({"desktop_tray":"yes"}),
         json!({"coding_tools":42}),
         json!({"action_cards_enabled":"on"}),
+        json!({"connectors_enabled":"on"}),
+        json!({"custom_plugin_indexes":1}),
         json!({"link_opening":"javascript:"}),
         json!({"tui":{"enter_submit":true}}),
     ] {

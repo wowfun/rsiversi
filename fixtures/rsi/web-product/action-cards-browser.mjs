@@ -3,12 +3,15 @@ import { join } from 'node:path';
 
 async function selectCards(compact) {
   const fixture = window.__E2E__;
-  const {controller, wsA} = fixture;
+  const {controller} = fixture;
   if (compact) await controller.preferences.setTheme('dark');
   const {mux} = controller;
   const call = mux.call.bind(mux);
   const plugin = 'rsi.notes';
-  const target = {root:wsA, profile:'current', leaf:'notes'};
+  const source = {url:'https://example.invalid',name:'official', public_key:'fixture-publisher'};
+  let installed;
+  const review = {operation_id:'operation',source_id:source.name,name:plugin,
+    manifest_sha256:'a'.repeat(64),dependency_closure_digests:{'rsi.base':'b'.repeat(64)}};
   const page = {action:'create_personalized_page',title:'Garden <b>notes</b>',brief:'Keep these dates handy.',
     details:{slot:'sidebar-right',initialContent:'## Spring\n\nCheck the seedlings.'}};
   const recommendation = {action:'enable_official_plugin',title:'Use Notes', brief:'Save a reminder for the next visit.',
@@ -39,18 +42,17 @@ async function selectCards(compact) {
       view = {revision:view.revision+1,state:{producers:{[producer]:{checkpoint}}}};
       return {target:req.target,body:{status:'committed',view}};
     }
-    if (path.includes('/profile-leaves/catalog/')) return {root:wsA,selected:target.profile,profiles:[target.profile],
-      leaves:req.profile ? [{target,plugin,enabled:false,allowed:['enable','disable']}] : [],next:null};
-    const previewFor = (enabled, digest, hostEpoch = 'epoch') => ({
-      target, plugin, previous_version: digest, digest,
-      host_epoch: hostEpoch, previous_enabled: !enabled, enabled, effective_enabled: enabled,
-    });
-    if (path.includes('/profile-leaves/preview/')) return previewFor(req.change.enabled, fixture.version);
-    if (path.includes('/profile-leaves/commit/')) {
-      fixture.writes.push(req.change.enabled);
-      const preview = previewFor(req.change.enabled, req.digest, req.host_epoch);
-      fixture.version = 'b'.repeat(64);
-      return {preview, outcome:{state:'saved',application:'applied',version:fixture.version,directory_synced:true}};
+    if (path.endsWith('/package-market/status/2/read')) return {
+      installed:installed ? [{name:plugin,digest:fixture.version}] : [],
+      listing:{source,id:'index-id',packages:[{name:plugin,digest:review.manifest_sha256,selected:installed}]},
+    };
+    if (path.endsWith('/package-market/review/1/mutation')) return review;
+    if (path.endsWith('/package-market/cancel/1/mutation')) return {};
+    if (path.endsWith('/package-market/install/2/mutation')) {
+      if (JSON.stringify(req) !== JSON.stringify(review)) throw Error("replaced review");
+      fixture.writes.push(req.operation_id);
+      installed = req.manifest_sha256;
+      return {};
     }
     return call(path,req,signal);
   };
@@ -99,6 +101,13 @@ export async function checkActionCards(context, origin, locale, compact) {
       await controller.selectSession('cards');
     });
     await button(first,'restore-card').click();
+    assert.equal(await first.locator('select option').count(),4);
+    await first.locator('select').selectOption('custom');
+    const draftPage = button(first,'draft-page');
+    assert(await draftPage.isDisabled());
+    await first.locator('textarea').fill('Beside the calendar');
+    await draftPage.click();
+    assert.match(await page.evaluate(()=>window.__E2E__.controller.store.getSnapshot().draft.text),/Beside the calendar/);
     await first.locator('select').selectOption(compact ? 'page' : 'sidebar-left');
     await button(first,'create-page').press('Enter');
     const view = page.locator('.rsi-card-page');
@@ -113,24 +122,23 @@ export async function checkActionCards(context, origin, locale, compact) {
     await button(first,'create-page').waitFor();
     assert.equal(await page.evaluate(() => window.__E2E__.reads),2);
     await button(second,'review-plugin').press('Enter');
-    await button(second,'confirm-card').waitFor();
-    assert.ok(await button(second,'confirm-card').evaluate(el => {
-      const bounds = el.getBoundingClientRect();
-      return el === document.activeElement && bounds.bottom + 4 <= el.closest('.rsi-transcript').getBoundingClientRect().bottom;
-    }), 'the focus indicator fits above the composer');
+    const dialog = page.locator('.rsi-market-review');
+    await dialog.waitFor();
+    const cancel = dialog.getByRole('button').first();
+    assert(await cancel.evaluate(el => el === document.activeElement), 'cancel is initially focused');
     const status = second.getByRole('status');
-    const review = await status.innerText();
-    for (const expected of ['rsi.notes','current','notes']) assert.ok(review.includes(expected));
+    const review = await dialog.innerText();
+    for (const expected of ['rsi.notes','official','https://example.invalid','fixture-publisher','rsi.base']) assert.ok(review.includes(expected));
     assert.deepEqual(await page.evaluate(() => window.__E2E__.writes),[]);
     await shot('plugin-review');
-    await button(second,'cancel-card').click();
+    await cancel.click();
     await button(second,'review-plugin').click();
-    await button(second,'confirm-card').press('Enter');
+    await button(dialog,'confirm-card').press('Enter');
     await button(second,'undo-card').waitFor();
     await page.evaluate(() => { window.__E2E__.version = 'c'.repeat(64); });
     await button(second,'undo-card').click();
-    await status.filter({hasText:locale === 'en' ? 'profile has changed' : '配置集已变化'}).waitFor();
-    assert.deepEqual(await page.evaluate(() => window.__E2E__.writes),[true]);
+    await status.filter({hasText:locale === 'en' ? 'plugin has changed' : '插件有变化'}).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.__E2E__.writes),['operation']);
     assert.deepEqual(errors,[]);
   } finally {
     await page.close();

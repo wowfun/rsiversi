@@ -264,7 +264,7 @@ export function registerGeneralSettings(
   if (desktop) registrations.push(switchSetting("settings.general.item", "desktop_tray", 15, "settings.desktopTray"));
   registrations.push(
     switchSetting("settings.general.group.display.item", "coding_tools", 15, "settings.codingTools", "settings.codingToolsHelp"),
-    switchSetting("settings.general.group.interaction.item", "action_cards_enabled", 30, "settings.actionCards", "settings.actionCardsHelp"),
+    switchSetting("settings.general.group.display.item", "action_cards_enabled", 20, "settings.actionCards", "settings.actionCardsHelp"),
     builtins.register({slot:"settings.general.group.interaction.item", id:"link-opening", order:15, render(host) {
       if (!browserEnabled()) { host.hidden = true; return; }
       const options = [["sidebar","settings.linksSidebar"],["new-tab","settings.linksNewTab"]] as const;

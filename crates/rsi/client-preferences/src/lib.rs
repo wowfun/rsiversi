@@ -171,6 +171,12 @@ pub struct Preferences<Family = String> {
     /// Offer interactive proposals in assistant answers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub action_cards_enabled: Option<bool>,
+    /// Show Connectors in the Plugins workspace.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connectors_enabled: Option<bool>,
+    /// Show Discover for operator-selected plugin indexes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_plugin_indexes: Option<bool>,
     /// Preferred destination for HTTP(S) links in Chat.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub link_opening: Option<LinkOpening>,
@@ -208,6 +214,8 @@ impl Default for Preferences {
             desktop_tray: None,
             coding_tools: None,
             action_cards_enabled: None,
+            connectors_enabled: None,
+            custom_plugin_indexes: None,
             link_opening: None,
             web: Composer {
                 submit_key: SubmitKey::Enter,
@@ -298,6 +306,8 @@ impl PluginFactory for ClientPreferencesFactory {
                     "desktop_tray":{"type":"boolean"},
                     "coding_tools":{"type":"boolean"},
                     "action_cards_enabled":{"type":"boolean"},
+                    "connectors_enabled":{"type":"boolean"},
+                    "custom_plugin_indexes":{"type":"boolean"},
                     "link_opening":{"enum":["sidebar","new-tab"]},
                     "web":composer,"appearance":appearance,"display":display
                 },"required":["web","appearance","display"],"additionalProperties":false}),

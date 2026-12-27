@@ -14,7 +14,11 @@ field. Desktop applies the current accepted preference, including changes
 made in another window. Only the native window can hide or quit.
 The optional switches `coding_tools` and `action_cards_enabled` default to
 on. The first controls coding views and built-in preset choices. The second
-controls suggestions in assistant answers. Neither changes Agent authority.
+controls Personalized recommendations in Display. Turning it off ignores
+proposals and leaves the original answer intact. The optional
+`custom_plugin_indexes` and `connectors_enabled` switches default to off.
+They show Discover and the Connectors rail in Plugins respectively.
+These presentation choices confer no installation or process authority.
 Optional `link_opening` selects `sidebar` (default) or `new-tab` for Web
 links in Chat. The [workbench](../../../apps/web/docs/presentation.md)
 applies the choices on every connected device. Choosing a default resets
