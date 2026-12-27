@@ -101,6 +101,7 @@ export function mountSource(stage, text, lang, strings, createHighlights, wrappe
   pre.tabIndex = 0;
   stage.replaceChildren(pre);
   const {starts,lines} = sourcePages(text);
+  pre.style.setProperty("--line-digits",String(lines).length+"ch");
   const visible = new Set();
   const expanded = new Map();
   const observer = new IntersectionObserver(changes => {

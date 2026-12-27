@@ -33,8 +33,8 @@ static and semantic alias tokens, pointer-vs-keyboard focus-ring suppression via
 `data-input-modality`, onboarding surface styles, registered `@property`
 `5px` fading scrollbars with a mutually exclusive
 `@supports not selector(::-webkit-scrollbar)` `scrollbar-width: thin` fallback,
-hairline elevation shadows with typography delta tokens, and dual-theme Shiki
-syntax token bindings. Elevation presets inherit from the workbench body.
+hairline elevation shadows with typography delta tokens, and dual-theme
+syntax colors. Elevation presets inherit from the workbench body.
 The composer and open navigation menu resolve them again with their own
 stroke color. Arbitrary descendants inherit the resolved elevations.
 The brand ink follows primary text (#0f1115 in light mode and #f9fafb
@@ -45,7 +45,9 @@ markers are #ec1313 or #f25a5a. Normal-size labels and filled actions
 use separate contrast-tested inks. Diff backgrounds use #e6f4e7 and
 #fce6e2 or #1f3124 and #3c1f1b. Their markers use #01a241 and #ba2723
 or #41c977 and #fa423e. Menus tint their underlying surface with
-70% #fcfdfe or 64% #303136. Keep text contrast at least 4.5 to 1.
+70% #fcfdfe or 64% #303136. Keep text contrast at least 4.5 to 1,
+including syntax tokens on inline diff changes and targeted source lines
+in both the workbench and the isolated file viewer.
 Settings uses a 54 pixel title area, 40 pixel desktop navigation rows
 and a separate selection fill. The plugin directory groups settings
 and contributions with one heading per group and clear current state. Disabled action buttons appear muted.

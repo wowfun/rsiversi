@@ -244,6 +244,31 @@ async function checkFilePrompts(browser, origin, locale) {
   }
 }
 
+async function checkSourceContrast(host) {
+  const themes = await host.evaluate(el=>{
+    const line = document.createElement("span");
+    line.className = "code-line is-target";
+    el.append(line);
+    const token = name => getComputedStyle(line,"::highlight(rsi-"+name+")");
+    const colors = ["light","dark"].map(theme=>{
+      line.style.colorScheme = theme;
+      return {
+        theme,
+        inks:["kw","str","cmt","num","typ","tag","fn"].map(k=>token("tok-"+k).color),
+        fills:[getComputedStyle(line).backgroundColor,token("diff-old").backgroundColor,token("diff-new").backgroundColor],
+      };
+    });
+    line.remove();
+    return colors;
+  });
+  for (const {theme,inks,fills} of themes) {
+    for (const ink of inks) for (const fill of fills) {
+      const ratio = colorContrast(ink,fill);
+      assert(ratio >= 4.5, JSON.stringify({theme,ink,fill,ratio}));
+    }
+  }
+}
+
 async function checkDocumentSourceAndGfm(context, origin, locale) {
   const page = await context.newPage();
   try {
@@ -270,7 +295,14 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
     },locale);
     const left = page.locator("#source-0"), right = page.locator("#source-1");
     const source = left.locator("pre");
-    await left.locator('.code-line.is-target[data-line="10001"]').waitFor();
+    const target = left.locator('.code-line.is-target[data-line="10001"]');
+    await target.waitFor();
+    const gutter = await target.evaluate(line=>{
+      const prefix = getComputedStyle(line,"::before");
+      const inset = line.getBoundingClientRect().left - line.parentElement.getBoundingClientRect().left;
+      return {width:parseFloat(prefix.width), height:parseFloat(prefix.height), inset, line:line.getBoundingClientRect().height};
+    });
+    assert(gutter.inset >= gutter.width + 20 && gutter.height <= gutter.line + 1, JSON.stringify(gutter));
     assert.deepEqual(await source.evaluate(pre=>[
       pre.querySelectorAll(".code-line").length < 1400,
       [...CSS.highlights.get("rsi-tok-cmt")].some(range=>range.startContainer.parentElement.dataset.line==="10001"),
@@ -344,6 +376,8 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
         bounds.top >= view.top && bounds.bottom <= view.bottom;
     });
     assert(centered);
+    if (process.env.RSI_WEB_REPORT) await left.screenshot({path:join(process.env.RSI_WEB_REPORT,"wrapped-source-"+locale+".png")});
+    await checkSourceContrast(source);
     await find.press("Escape");
     await page.evaluate(()=>{
       window.showTestDocument(0,"note.md","---\ntitle: 'Release notes'\nlabels: &tags\n  - qa\n  - dev\ncopy: *tags\n---\n# Ready\n\n- [x] one\n- [ ] two\n\n| abc | status |\n|---|---|\n| 1 | ~~fixed~~ |\n\n<em>raw</em>\n\n```ts\nconst x = 1;\n```");
@@ -363,6 +397,8 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
       return pane?.scrollLeft===100 && pane.scrollTop===380;
     });
     if(process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"document-code-"+locale+".png")});
+    await page.goto(origin+"/preview-local.html");
+    await checkSourceContrast(page.locator("body"));
   } finally { await page.close(); }
 }
 

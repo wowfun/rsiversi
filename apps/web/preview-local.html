@@ -42,7 +42,7 @@
   .code-wrap { padding: 8px 0; font: 13px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
   .code-pre { white-space: pre; padding-inline-end: 12px; }
   .code-pre.is-wrapped { white-space: pre-wrap; }
-  .code-chunk { display: block; padding-inline-start: 4.5em; }
+  .code-chunk { display: block; padding-inline-start: calc(var(--line-digits) + 24px); }
   .code-line.is-target { background: light-dark(#fff2ba,#57441c); }
   ::highlight(source-match) { background: #f5c13e; color: #111; }
   .source-find {
@@ -73,13 +73,12 @@
   .code-line { display: block; position: relative; min-height: 1.55em; }
   .code-line::before {
     content: attr(data-line);
-    position: absolute; inset-inline-start: -4.5em; width: 3.6em; text-align: right;
+    position: absolute; inset-inline-end: calc(100% + 8px); white-space: nowrap;
     color: var(--muted); user-select: none; pointer-events: none;
-    padding-inline-end: 0.7em; border-inline-end: 1px solid var(--line);
   }
-  ::highlight(rsi-tok-kw) { color: light-dark(#cf222e, #ff7b72); }
+  ::highlight(rsi-tok-kw) { color: light-dark(#b01d2b, #ff9e95); }
   ::highlight(rsi-tok-str) { color: light-dark(#0a3069, #a5d6ff); }
-  ::highlight(rsi-tok-cmt) { color: light-dark(#59636e, #9198a1); }
+  ::highlight(rsi-tok-cmt) { color: light-dark(#525c66, #b3bbc5); }
   ::highlight(rsi-tok-num) { color: light-dark(#0550ae, #79c0ff); }
   ::highlight(rsi-tok-typ) { color: light-dark(#953800, #ffa657); }
   ::highlight(rsi-tok-tag) { color: light-dark(#116329, #7ee787); }

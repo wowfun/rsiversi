@@ -922,9 +922,9 @@ and enforce the complete client composition contract:
     stay visible as verbatim YAML. The source viewer
     uses a shared nine-category tokenizer with line state across chunks
     and CSS Custom Highlight ranges scoped to each expanded chunk. Initial
-    paint expands one viewport of source rows. The same line-number
-    gutter is reserved before and after expansion so wrapped
-    rows stay anchored as their syntax becomes visible. Direct jumps
+    paint expands one viewport of source rows. Reserve an unruled gutter
+    wide enough for the last line number before and after expansion, so
+    wrapped rows stay anchored as their syntax becomes visible. Direct jumps
     scan skipped chunks only for multiline delimiter state. Visible code
     emits ranges directly without building a separate token list. Find
     handles case-sensitive, whole-word and regex options. It stores 10,001

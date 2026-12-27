@@ -36,7 +36,7 @@
   }
 }
 
-/* Layer 3 & 4: Base typography, static palette, semantic aliases, elevation, and shiki/onboarding tokens */
+/* Layer 3 & 4: Base typography, static palette, semantic aliases, elevation, and onboarding tokens */
 @property --rsi-sidebar-width {
   syntax: "<length>";
   inherits: false;
@@ -184,19 +184,6 @@
 
   /* Onboarding palette */
   --rsi-onboarding-accent: rgb(57, 100, 254);
-
-  /* Shiki dual-theme syntax tokens */
-  --rsi-shiki-foreground: var(--rsi-text);
-  --rsi-shiki-background: light-dark(rgb(249, 250, 251), rgb(27, 27, 28));
-  --rsi-shiki-token-constant: light-dark(#1c7ed6, #4dabf7);
-  --rsi-shiki-token-string: light-dark(#2f9e44, #69db7c);
-  --rsi-shiki-token-comment: light-dark(#868e96, #adb5bd);
-  --rsi-shiki-token-keyword: light-dark(#d6336c, #faa2c1);
-  --rsi-shiki-token-parameter: light-dark(#e8590c, #ffa94d);
-  --rsi-shiki-token-function: light-dark(#6741d9, #b197fc);
-  --rsi-shiki-token-string-expression: light-dark(#2b8a3e, #8ce99a);
-  --rsi-shiki-token-punctuation: light-dark(#495057, #ced4da);
-  --rsi-shiki-token-link: light-dark(#1971c2, #74c0fc);
 }
 
 body {
@@ -290,12 +277,6 @@ html[data-input-modality="keyboard"] :is(
 
 ::-webkit-scrollbar-corner {
   background: transparent;
-}
-
-/* Shiki code blocks */
-.shiki {
-  color: var(--rsi-shiki-foreground);
-  background: var(--rsi-shiki-background);
 }
 
 /* FileTypeIcon traditional categories & SiteGlyph */
@@ -2169,7 +2150,7 @@ html[data-input-modality="keyboard"] .rsi-file-nav-header input[type="search"]:f
 .rsi-inline-preview .code-wrap { padding: 8px 0; font: 13px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 .rsi-inline-preview .code-pre { white-space: pre; padding-inline-end: 12px; }
 .rsi-inline-preview .code-pre.is-wrapped { white-space: pre-wrap; }
-.rsi-inline-preview .code-chunk { display: block; padding-inline-start: 4.5em; }
+.rsi-inline-preview .code-chunk { display: block; padding-inline-start: calc(var(--line-digits) + 24px); }
 .rsi-inline-preview .code-line.is-target { background: light-dark(#fff2ba,#57441c); }
 ::highlight(source-match) { background: #f5c13e; color: #111; }
 .rsi-inline-preview .source-find {
@@ -2193,9 +2174,8 @@ html[data-input-modality="keyboard"] .rsi-file-nav-header input[type="search"]:f
 .rsi-inline-preview .code-wrap.is-plain-text .code-line::before { content: none; }
 .rsi-inline-preview .code-line { display: block; position: relative; min-height: 1.55em; }
 .rsi-inline-preview .code-line::before {
-  content: attr(data-line); position: absolute; inset-inline-start: -4.5em; width: 3.6em; text-align: right;
+  content: attr(data-line); position: absolute; inset-inline-end: calc(100% + 8px); white-space: nowrap;
   color: var(--muted); user-select: none; pointer-events: none;
-  padding-inline-end: 0.7em; border-inline-end: 1px solid var(--line);
 }
 .rsi-inline-preview .md-body img { max-width: 100%; height: auto; }
 .rsi-inline-preview .md-body { max-width: 780px; margin: 0 auto; padding: 16px 20px; font: 14px/1.65 system-ui, sans-serif; }
@@ -4070,7 +4050,7 @@ html[data-input-modality="keyboard"] .rsi-child-composer-card:has(textarea:focus
 .rsi-wrap-json :is(.rsi-json,.rsi-record-inspector pre) { white-space: pre-wrap; overflow-wrap: anywhere; }
 .rsi-json-key { color: var(--rsi-accent-ink); }
 .rsi-json-string { color: var(--rsi-success); }
-.rsi-json-number, .rsi-json-boolean { color: var(--rsi-shiki-token-function); }
+.rsi-json-number, .rsi-json-boolean { color: light-dark(#6741d9, #b197fc); }
 @container (width < 660px) {
   .rsi-transcript[aria-labelledby="rsi-tab-trajectory"] {
     --turn-width: 28px;
@@ -6953,9 +6933,9 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary {
   background: var(--rsi-surface-muted);
   opacity: 0.45;
 }
-::highlight(rsi-tok-kw), ::highlight(rsi-md-kw) { color: light-dark(#cf222e, #ff7b72); }
+::highlight(rsi-tok-kw), ::highlight(rsi-md-kw) { color: light-dark(#b01d2b, #ff9e95); }
 ::highlight(rsi-tok-str), ::highlight(rsi-md-str) { color: light-dark(#0a3069, #a5d6ff); }
-::highlight(rsi-tok-cmt), ::highlight(rsi-md-cmt) { color: light-dark(#59636e, #9198a1); }
+::highlight(rsi-tok-cmt), ::highlight(rsi-md-cmt) { color: light-dark(#525c66, #b3bbc5); }
 ::highlight(rsi-tok-num), ::highlight(rsi-md-num) { color: light-dark(#0550ae, #79c0ff); }
 ::highlight(rsi-tok-typ), ::highlight(rsi-md-typ) { color: light-dark(#953800, #ffa657); }
 ::highlight(rsi-tok-tag), ::highlight(rsi-md-tag) { color: light-dark(#116329, #7ee787); }
