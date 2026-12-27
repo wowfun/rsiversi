@@ -46,11 +46,10 @@ test("Desktop release identity comes from the existing native greeting", async t
   unbind();
 });
 
-function fakeElement(tagName, attrs = {}, parentNode = null) {
+function fakeElement(tagName, attrs = {}) {
   const map = new Map(Object.entries(attrs));
   return {
     tagName: tagName.toUpperCase(),
-    parentNode,
     hasAttribute(name) {
       return map.has(name);
     },
@@ -168,29 +167,59 @@ test("DesktopBridgeClient supports pickDirectory, readClipboardImage, window dra
   }
 });
 
+test("titlebar clicks leave room for a double click and a drag requests one native move", t => {
+  const previous = globalThis.window;
+  t.after(() => { globalThis.window = previous; });
+  const calls = [];
+  const win = globalThis.window = Object.assign(new EventTarget(),{
+    async __RSI_DESKTOP_INVOKE__(request) {
+      calls.push(JSON.parse(request).operation.kind);
+      return {ok:true};
+    },
+  });
+  const bar = Object.assign(new EventTarget(),fakeElement("header",{"data-rsi-drag-region":"deep"}));
+  const unbind = new DesktopBridgeClient().bindTitlebarDrag(bar);
+  const press = (detail=1) => bar.dispatchEvent(Object.assign(new Event("mousedown"),{
+    detail,button:0,buttons:1,screenX:10,screenY:10,
+  }));
+  const move = (x) => win.dispatchEvent(Object.assign(new Event("mousemove"),{
+    screenX:x,screenY:10,buttons:1,
+  }));
+  press();
+  move(10);
+  win.dispatchEvent(new Event("mouseup"));
+  move(11);
+  assert.deepEqual(calls,[]);
+  press(2);
+  assert.deepEqual(calls,["toggle_maximize"]);
+  press();
+  win.dispatchEvent(new Event("blur"));
+  move(15);
+  press();
+  move(24);
+  move(37);
+  press();
+  unbind();
+  move(42);
+  assert.deepEqual(calls,["toggle_maximize","start_window_drag"]);
+});
+
 test("shouldInitiateTitlebarDrag accepts empty drag region and avoids interactive controls", () => {
   const topbar = fakeElement("header", { "data-rsi-drag-region": "deep" });
-  const titleSpan = fakeElement("span", {}, topbar);
-  const button = fakeElement("button", {}, topbar);
-  const buttonIcon = fakeElement("svg", {}, button);
-  const input = fakeElement("input", {}, topbar);
-  const roleTab = fakeElement("div", { role: "tab" }, topbar);
-  const noDrag = fakeElement("div", { "data-rsi-no-drag": "" }, topbar);
-  const noDragChild = fakeElement("span", {}, noDrag);
-  const disabledRegion = fakeElement("div", { "data-rsi-drag-region": "false" }, topbar);
-  const directOnly = fakeElement("div", { "data-rsi-drag-region": "true" });
-  const directChild = fakeElement("span", {}, directOnly);
+  const title = fakeElement("span");
+  const button = fakeElement("button");
+  const direct = fakeElement("div", { "data-rsi-drag-region": "true" });
 
-  assert.equal(shouldInitiateTitlebarDrag(topbar), true);
-  assert.equal(shouldInitiateTitlebarDrag(titleSpan), true);
-  assert.equal(shouldInitiateTitlebarDrag(button), false);
-  assert.equal(shouldInitiateTitlebarDrag(buttonIcon), false);
-  assert.equal(shouldInitiateTitlebarDrag(input), false);
-  assert.equal(shouldInitiateTitlebarDrag(roleTab), false);
-  assert.equal(shouldInitiateTitlebarDrag(noDragChild), false);
-  assert.equal(shouldInitiateTitlebarDrag(disabledRegion), false);
-  assert.equal(shouldInitiateTitlebarDrag(directOnly), true);
-  assert.equal(shouldInitiateTitlebarDrag(directChild), false);
+  assert.equal(shouldInitiateTitlebarDrag([topbar]), true);
+  assert.equal(shouldInitiateTitlebarDrag([title,topbar]), true);
+  assert.equal(shouldInitiateTitlebarDrag([button,topbar]), false);
+  assert.equal(shouldInitiateTitlebarDrag([fakeElement("svg"),button,topbar]), false);
+  assert.equal(shouldInitiateTitlebarDrag([fakeElement("input"),topbar]), false);
+  assert.equal(shouldInitiateTitlebarDrag([fakeElement("div",{role:"tab"}),topbar]), false);
+  assert.equal(shouldInitiateTitlebarDrag([title,fakeElement("div",{"data-rsi-no-drag":""}),topbar]), false);
+  assert.equal(shouldInitiateTitlebarDrag([fakeElement("div",{"data-rsi-drag-region":"false"}),topbar]), false);
+  assert.equal(shouldInitiateTitlebarDrag([direct]), true);
+  assert.equal(shouldInitiateTitlebarDrag([title,direct]), false);
 });
 
 test("the client transmits the host's valid operations without byte attachments", async t => {

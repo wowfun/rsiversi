@@ -152,7 +152,9 @@ and Edit menu target the window hosting that same WebView.
 Linux and Windows use workbench title-bar controls and a synchronized
 native theme. The document follows native fullscreen changes through
 `<html data-fullscreen>`. Double-click on a non-interactive title bar toggles
-maximize. WebView2 runs without extensions, page prerendering or
+maximize. Hand the gesture to native drag only on pointer movement with
+the primary button held, so a click stays available for double-click.
+WebView2 runs without extensions, page prerendering or
 a back-forward page cache. Its HTTP cache target is 16 MiB. The
 workbench uses a single document and keeps browser state in its own
 workspace partitions.

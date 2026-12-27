@@ -89,21 +89,8 @@ function isInteractiveTitlebarElement(el: Element): boolean {
  * Determines whether a pointer press inside a custom titlebar should trigger
  * native window dragging rather than interacting with an embedded control.
  */
-export function shouldInitiateTitlebarDrag(
-  target: EventTarget | null,
-  composedPath?: readonly EventTarget[],
-): boolean {
-  const path: EventTarget[] = [];
-  if (composedPath && composedPath.length > 0) {
-    path.push(...composedPath);
-  } else {
-    let cursor = target as (Node & { parentNode?: Node | null }) | null;
-    while (cursor) {
-      path.push(cursor);
-      cursor = cursor.parentNode ?? null;
-    }
-  }
-  const direct = path[0] ?? target;
+export function shouldInitiateTitlebarDrag(path: readonly EventTarget[]): boolean {
+  const direct = path[0];
   for (const node of path) {
     if (!node || typeof (node as Element).getAttribute !== "function") continue;
     const el = node as Element;
@@ -252,21 +239,38 @@ export class DesktopBridgeClient {
   }
 
   bindTitlebarDrag(container: HTMLElement): () => void {
-    const onMouseDown = (event: MouseEvent) => {
-      if (!this.isDesktop) return;
-      if (event.button !== 0 || (event.detail !== 1 && event.detail !== 2)) return;
-      const path = typeof event.composedPath === "function" ? event.composedPath() : undefined;
-      if (!shouldInitiateTitlebarDrag(event.target, path)) return;
+    if (!this.isDesktop) return () => {};
+    let x: number;
+    let y: number;
+    const cancel = () => {
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", cancel);
+      window.removeEventListener("blur", cancel);
+    };
+    const move = (event: MouseEvent) => {
+      if (!(event.buttons & 1)) return cancel();
+      if (event.screenX === x && event.screenY === y) return;
+      cancel();
+      void this.startWindowDrag().catch(() => {});
+    };
+    const down = (event: MouseEvent) => {
+      if (event.button !== 0 || !shouldInitiateTitlebarDrag(event.composedPath())) return;
       event.preventDefault();
       if (event.detail === 2) {
         void this.toggleMaximize().catch(() => {});
-      } else {
-        void this.startWindowDrag().catch(() => {});
+        return;
       }
+      // GTK takes the next press away from the WebView once native drag starts.
+      x = event.screenX;
+      y = event.screenY;
+      window.addEventListener("mousemove", move);
+      window.addEventListener("mouseup", cancel);
+      window.addEventListener("blur", cancel);
     };
-    container.addEventListener("mousedown", onMouseDown);
+    container.addEventListener("mousedown", down);
     return () => {
-      container.removeEventListener("mousedown", onMouseDown);
+      cancel();
+      container.removeEventListener("mousedown", down);
     };
   }
 
