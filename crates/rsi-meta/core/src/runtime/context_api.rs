@@ -744,7 +744,9 @@ impl FiberHandle {
                 drop(retired_desired);
                 drop(retired_attempts);
                 let snapshot = if let Some(ticket) = runtime.request_reconciliation(fiber.id) {
-                    ticket.join().await
+                    ticket
+                        .await
+                        .expect("an admitted replacement receives its transition result")
                 } else {
                     fiber.snapshot()
                 };

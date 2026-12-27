@@ -122,7 +122,7 @@ impl Runtime {
             // after resolution but before Loading had a cancellation token to
             // fence it. Coalesce a fresh pass explicitly; installation must
             // never rely on notification timing alone.
-            let _ticket = self.request_reconciliation(fiber.id);
+            self.retry_reconciliation(fiber.id);
             return;
         };
         let owner = Owner {
@@ -343,8 +343,7 @@ impl Runtime {
             .collect::<Vec<_>>();
         drop(data);
         drop(state);
-        self.notify_service_appearances(&changed, Some(fiber.id));
-        self.notify_local_appearances(&local_changed, Some(fiber.id));
+        self.notify_appearances(&changed, &local_changed, Some(fiber.id));
         Ok(())
     }
 

@@ -106,13 +106,12 @@ impl Supplied {
         match self {
             Self::Local(slot, binding) => {
                 if runtime.register_local_supply(owner, *slot, binding)? {
-                    runtime.notify_local_appearances(std::slice::from_ref(slot), Some(owner.fiber));
+                    runtime.notify_appearances(&[], std::slice::from_ref(slot), Some(owner.fiber));
                 }
             }
             Self::Portable(slot, binding) => {
                 if runtime.register_supply(owner, slot, binding)? {
-                    runtime
-                        .notify_service_appearances(std::slice::from_ref(slot), Some(owner.fiber));
+                    runtime.notify_appearances(std::slice::from_ref(slot), &[], Some(owner.fiber));
                 }
             }
         }
@@ -500,17 +499,20 @@ impl Runtime {
                 state.advance_revision();
             }
             if visibility == Some(SupplyVisibility::Active) {
-                Self::request_service_withdrawals_locked(
+                Self::request_withdrawals_locked(
                     &mut state,
                     std::slice::from_ref(slot),
+                    &[],
                     Some(owner.fiber),
                 )
             } else {
-                (Vec::new(), None)
+                (Vec::new(), false)
             }
         };
-        self.start_reconciliation_requests(should_spawn);
-        self.join_reconciliation_requests(tickets).await;
+        if !tickets.is_empty() {
+            self.start_reconciliation_requests(should_spawn);
+            self.join_reconciliation_requests(tickets).await;
+        }
         binding.lease.close();
         binding.lease.wait_drained().await;
         let endpoint = binding

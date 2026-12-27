@@ -203,9 +203,8 @@ impl Runtime {
         let mut report = retired_owned_report;
         *fiber.cleanup_phase.lock().expect("cleanup phase poisoned") = CleanupPhase::Withdrawing;
         lease.retire();
-        let mut reconciliation = self.withdraw_generation_services(&services, Some(fiber.id));
-        reconciliation
-            .extend(self.withdraw_generation_local_services(&local_services, Some(fiber.id)));
+        let reconciliation =
+            self.withdraw_generation_services(&services, &local_services, Some(fiber.id));
         let owner = Owner {
             fiber: fiber.id,
             generation,
@@ -264,74 +263,49 @@ impl Runtime {
     fn withdraw_generation_services(
         &self,
         services: &[(ServiceSlot, Arc<ProviderBinding>)],
+        locals: &[(LocalSlot, Arc<LocalBinding>)],
         except: Option<FiberId>,
     ) -> Vec<(FiberId, ReconciliationTicket)> {
-        let (tickets, should_spawn) = {
+        if services.is_empty() && locals.is_empty() {
+            return Vec::new();
+        }
+        let (tickets, spawn) = {
             let mut state = self.inner.state.lock().expect("runtime state poisoned");
             let mut changed = Vec::new();
-            let mut removed_any = false;
+            let mut local_changed = Vec::new();
+            let mut removed = false;
             for (slot, binding) in services {
-                let visibility = state
-                    .providers
-                    .get(slot)
-                    .filter(|entry| {
-                        entry.binding.supply == binding.supply
-                            && Arc::ptr_eq(&entry.binding, binding)
-                    })
-                    .map(|entry| entry.visibility);
-                if visibility.is_some() {
-                    state.providers.remove(slot);
-                    removed_any = true;
-                }
-                if visibility == Some(SupplyVisibility::Active) {
-                    changed.push(slot.clone());
+                if let std::collections::hash_map::Entry::Occupied(entry) =
+                    state.providers.entry(slot.clone())
+                    && Arc::ptr_eq(&entry.get().binding, binding)
+                {
+                    let (slot, service) = entry.remove_entry();
+                    removed = true;
+                    if service.visibility == SupplyVisibility::Active {
+                        changed.push(slot);
+                    }
                 }
             }
-            if removed_any {
+            for (slot, binding) in locals {
+                if let std::collections::hash_map::Entry::Occupied(entry) =
+                    state.local_providers.entry(*slot)
+                    && Arc::ptr_eq(&entry.get().binding, binding)
+                {
+                    let (slot, service) = entry.remove_entry();
+                    removed = true;
+                    if service.visibility == SupplyVisibility::Active {
+                        local_changed.push(slot);
+                    }
+                }
+            }
+            if removed {
                 state.advance_revision();
             }
-            let (tickets, should_spawn) =
-                Self::request_service_withdrawals_locked(&mut state, &changed, except);
-            (tickets, should_spawn)
+            Self::request_withdrawals_locked(&mut state, &changed, &local_changed, except)
         };
-        self.start_reconciliation_requests(should_spawn);
-        tickets
-    }
-
-    fn withdraw_generation_local_services(
-        &self,
-        services: &[(LocalSlot, Arc<LocalBinding>)],
-        except: Option<FiberId>,
-    ) -> Vec<(FiberId, ReconciliationTicket)> {
-        let (tickets, should_spawn) = {
-            let mut state = self.inner.state.lock().expect("runtime state poisoned");
-            let mut changed = Vec::new();
-            let mut removed_any = false;
-            for (slot, binding) in services {
-                let visibility = state
-                    .local_providers
-                    .get(slot)
-                    .filter(|entry| {
-                        entry.binding.supply == binding.supply
-                            && Arc::ptr_eq(&entry.binding, binding)
-                    })
-                    .map(|entry| entry.visibility);
-                if visibility.is_some() {
-                    state.local_providers.remove(slot);
-                    removed_any = true;
-                }
-                if visibility == Some(SupplyVisibility::Active) {
-                    changed.push(*slot);
-                }
-            }
-            if removed_any {
-                state.advance_revision();
-            }
-            let (tickets, should_spawn) =
-                Self::request_local_withdrawals_locked(&mut state, &changed, except);
-            (tickets, should_spawn)
-        };
-        self.start_reconciliation_requests(should_spawn);
+        if !tickets.is_empty() {
+            self.start_reconciliation_requests(spawn);
+        }
         tickets
     }
 
@@ -389,7 +363,6 @@ impl Runtime {
         let retired = {
             let mut state = self.inner.state.lock().expect("runtime state poisoned");
             state.fibers.remove(&id);
-            state.reconciliations.remove_queued(id);
             let retired = {
                 let mut data = fiber.data.lock().expect("fiber state poisoned");
                 let attempt = data
@@ -443,7 +416,6 @@ impl Runtime {
         };
         // Release capacity and plugin-owned state outside both locks.
         drop(retired);
-        fiber.reconciliation.finish(&fiber.snapshot());
         report
     }
 

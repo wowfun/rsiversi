@@ -56,7 +56,7 @@ Evidence covers:
   attempt, or topology resource;
 - mutual missing requirements reporting missing values without a fabricated
   dependency cycle;
-- coalesced revisions, revision-counter saturation, nested transition-slot
+- coalesced intents, exact completion and rerun ordering, nested transition-slot
   yield, bounded independent concurrency, one scheduler worker, and disjoint
   FIFO ready/active/rerun frontiers under mass active re-requests, including a
   rerun that cannot overtake an already-ready Fiber and an internal refresh that
@@ -86,7 +86,9 @@ an exact dependency binding changes, not on unrelated supply activity.
 Their elapsed times, scaling ratios, and snapshot latency are report-only;
 conformance does not turn host scheduling noise into a correctness failure.
 Every terminal disposal path settles already registered reconciliation tickets,
-including a caught late panic.
+including a caught late panic. Exercise the public apply future through a
+completed transition and verify that collecting its acknowledgement needs
+no lock or further snapshot.
 
 ## Effects and Local/Portable supply
 

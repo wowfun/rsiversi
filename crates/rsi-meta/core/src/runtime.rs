@@ -13,7 +13,7 @@ use futures_util::future::BoxFuture;
 use futures_util::stream::StreamExt as _;
 use rsi_counters::Mutex;
 use std::any::{Any, TypeId};
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
@@ -174,14 +174,7 @@ struct RuntimeState {
     reconciliation_worker_running: bool,
 }
 
-#[derive(Default)]
-struct ReconciliationFrontier {
-    ready: BTreeMap<FiberId, u64>,
-    ready_order: VecDeque<(FiberId, u64)>,
-    next_ready_token: u64,
-    active: BTreeSet<FiberId>,
-    rerun: BTreeSet<FiberId>,
-}
+use reconciliation_queue::{ReconciliationFrontier, ReconciliationTicket};
 
 impl RuntimeState {
     fn advance_revision(&mut self) {
@@ -198,8 +191,6 @@ struct Fiber {
     parent: Option<Owner>,
     base_context: ContextScope,
     configuration: Arc<AsyncMutex<()>>,
-    transition: AsyncMutex<()>,
-    reconciliation: ReconciliationProgress,
     apply_cancellation: CancellationToken,
     disposal_requested: CancellationToken,
     disposal: Arc<SharedRun<DisposalResult>>,
@@ -330,23 +321,6 @@ struct ClaimedCleanup {
     children: Vec<Arc<Fiber>>,
     retired_owned_report: CleanupReport,
     effects: BTreeMap<u64, Arc<EffectRecord>>,
-}
-
-struct ReconciliationProgress {
-    desired: AtomicU64,
-    settled: AtomicU64,
-    watch: watch::Sender<u64>,
-    completions: Mutex<BTreeMap<u64, Vec<Weak<ReconciliationCompletion>>>>,
-}
-
-struct ReconciliationTicket {
-    receiver: watch::Receiver<u64>,
-    completion: Arc<ReconciliationCompletion>,
-}
-
-#[derive(Default)]
-struct ReconciliationCompletion {
-    snapshot: Mutex<Option<FiberSnapshot>>,
 }
 
 struct PendingApplyOwnership {
@@ -711,7 +685,6 @@ impl Runtime {
             state: FiberState::Pending(PendingReport::default()),
         };
         let (watch, _) = watch::channel(initial);
-        let (reconciliation_watch, _) = watch::channel(0_u64);
         let fiber = Arc::new(Fiber {
             id,
             depth,
@@ -720,13 +693,6 @@ impl Runtime {
             parent: parent.owner,
             base_context,
             configuration: Arc::new(AsyncMutex::new(())),
-            transition: AsyncMutex::new(()),
-            reconciliation: ReconciliationProgress {
-                desired: AtomicU64::new(0),
-                settled: AtomicU64::new(0),
-                watch: reconciliation_watch,
-                completions: Mutex::new(BTreeMap::new()),
-            },
             apply_cancellation: CancellationToken::new(),
             disposal_requested: CancellationToken::new(),
             disposal: Arc::default(),
@@ -750,7 +716,7 @@ impl Runtime {
             watch,
         });
 
-        {
+        let (ticket, spawn) = {
             let mut state = self.inner.state.lock().expect("runtime state poisoned");
             self.ensure_admitting()?;
             if let Some(owner) = parent.owner {
@@ -788,8 +754,10 @@ impl Runtime {
                 state.local_dependents.entry(slot).or_default().insert(id);
             }
             state.fibers.insert(id, Arc::clone(&fiber));
+            let ticket = state.reconciliations.barrier(id);
             state.advance_revision();
-        }
+            (ticket, state.claim_scheduler())
+        };
         // Registry membership now owns every durable reservation and is part
         // of the shutdown root snapshot; the proof's external admission can
         // be released before reconciliation continues.
@@ -799,11 +767,12 @@ impl Runtime {
             fiber: Arc::clone(&fiber),
             armed: true,
         };
+        self.start_reconciliation_requests(spawn);
         self.yield_reconciliation_slot(async {
-            if let Some(ticket) = self.request_reconciliation(id) {
-                self.drive_nested_intent(id).await;
-                ticket.join().await;
-            }
+            self.drive_nested_intent(id).await;
+            ticket
+                .await
+                .expect("an admitted apply settles before the worker retires");
         })
         .await;
         Ok(ownership)

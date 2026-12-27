@@ -242,17 +242,20 @@ impl Runtime {
                 state.advance_revision();
             }
             if visibility == Some(SupplyVisibility::Active) {
-                Self::request_local_withdrawals_locked(
+                Self::request_withdrawals_locked(
                     &mut state,
+                    &[],
                     std::slice::from_ref(&slot),
                     Some(owner.fiber),
                 )
             } else {
-                (Vec::new(), None)
+                (Vec::new(), false)
             }
         };
-        self.start_reconciliation_requests(should_spawn);
-        self.join_reconciliation_requests(tickets).await;
+        if !tickets.is_empty() {
+            self.start_reconciliation_requests(should_spawn);
+            self.join_reconciliation_requests(tickets).await;
+        }
         Ok(())
     }
 }

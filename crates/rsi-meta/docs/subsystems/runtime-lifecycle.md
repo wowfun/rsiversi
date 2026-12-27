@@ -124,7 +124,16 @@ request for an active Fiber enters a separate one-entry rerun frontier and is
 promoted to the ready tail only when that exact transition finishes. Ready
 selection is FIFO, so a repeatedly requested Fiber cannot overtake work that
 was already waiting, and takes a ready Fiber directly instead of rescanning
-active IDs. A transition yields its
+active IDs. The ready queue supports direct claim and removal without
+leaving obsolete entries behind. Each intent owns the callers waiting for
+it. Claiming an intent fixes its waiters. Callers that arrive later wait for
+the rerun. Abandoning a nested claim returns all its waiters to the queue,
+and terminal disposal resolves both groups. Apply and withdrawal need only a
+completion signal. Reconfiguration receives the exact snapshot for its run.
+No caller holds a registry lock while waiting or takes one to consume a
+completed ticket.
+
+A transition yields its
 global scheduler slot before joining nested Fiber work, waiting for
 preparation capacity, or draining admitted capability uses, and reacquires it
 before local mutation. External
