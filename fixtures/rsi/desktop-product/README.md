@@ -217,12 +217,15 @@ driver does not persist a second copy of either message. Both platforms
 use the same workspace plugin probe for `--sandbox-slice`. It records
 the outcome of each low-level operation separately. Both verify the
 contents and isolation of the actual preview document before revoking
-the changed plugin.
+the changed plugin. Wait for the selected file's preview content. Plain
+text deliberately omits the code language and wrap controls. Reopening
+workspace plugin management scans the changed file once. Wait for its
+approval action and verify that the existing plugin frame unmounts.
 
 On Linux the same check gives the application window input focus after
 the native directory chooser closes. With the document active, Tab from
-the workspace name must reach the named New Session button on that row.
-Its center must be reachable. An element can be the active element in an
+the workspace name must reach Actions and then New Session on that row.
+Both buttons need accessible names and reachable centers. An element can be the active element in an
 inactive document while the row's keyboard controls are hidden.
 
 `--action-cards` adds a page proposal to the reply. The user creates it in

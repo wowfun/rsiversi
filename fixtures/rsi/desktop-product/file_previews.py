@@ -20,8 +20,10 @@ def preview(name, script, click, until, frame):
         finally:
             frame(None)
     else:
-        element = until(lambda: script("return document.querySelector('.rsi-file-viewer .rsi-inline-preview:not([hidden])')"))
-        until(lambda: script("return !!document.querySelector('.rsi-file-viewer .rsi-inline-preview .preview-bar')"))
+        until(lambda: script("""
+            const selector = '.rsi-inline-preview[data-preview-name="' + CSS.escape(arguments[0]) + '"] > .preview-shell';
+            return document.querySelector(selector)?.offsetWidth > 0;
+        """, [name]))
         yield None
     click('#rsi-inspector-content .rsi-file-preview > header > button:last-child')
 

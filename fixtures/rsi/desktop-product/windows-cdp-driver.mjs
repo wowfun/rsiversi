@@ -636,7 +636,6 @@ async function verifySession(page) {
       );
       await page.locator('[data-action="open-plugins"]').click();
       await page.locator('[data-plugin-tab="workspace"]').click();
-      await page.locator('[data-action="rescan-workspace-plugins"]').click();
       await page.locator('[data-action="approve-workspace-plugin-sandbox-probe"]').waitFor({ timeout: 20000 });
       await page.locator('[data-action="close-plugins"]').click();
       await page.waitForFunction(

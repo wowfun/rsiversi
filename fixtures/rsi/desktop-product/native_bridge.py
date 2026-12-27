@@ -162,16 +162,16 @@ def verify_linux_bridge(script, async_script, click, enter, chord, until, worksp
             workspace.focus()
             return workspace.dataset.workspaceId
         """)
-        chord('\ue004')
-        if script("""return document.activeElement.matches('.rsi-ws-row-actions [data-action="workspace-draft"]')"""):
+        for action in ('workspace-actions', 'new-workspace-session'):
             chord('\ue004')
-        assert script("""
-            const button = document.activeElement
-            const rect = button.getBoundingClientRect()
-            return button.matches('[data-action="new-workspace-session"]:focus') &&
-                button.dataset.workspaceId === arguments[0] && !!button.getAttribute('aria-label') &&
-                button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2))
-        """, [workspace_id]), 'New Session must be reachable from the workspace row'
+            assert script("""
+                const button = document.activeElement
+                const rect = button.getBoundingClientRect()
+                return button.matches('.rsi-ws-row-actions button:focus') &&
+                    button.dataset.workspaceId === arguments[0] &&
+                    button.dataset.action === arguments[1] && !!button.getAttribute('aria-label') &&
+                    button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2))
+            """, [workspace_id, action]), f'{action} must be reachable from the workspace row'
 
         # 5. Native file drag-in delivery to composer card
         script(

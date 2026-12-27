@@ -1034,7 +1034,6 @@ try:
         )
         click('[data-action="open-plugins"]')
         click('[data-plugin-tab="workspace"]')
-        click('[data-action="rescan-workspace-plugins"]')
         until(lambda: script("return Boolean(document.querySelector('[data-action=\"approve-workspace-plugin-sandbox-probe\"]'))"), 20)
         click('[data-action="close-plugins"]')
         until(lambda: script("return document.querySelectorAll('iframe.rsi-sandbox-frame').length === 0"), 20)
