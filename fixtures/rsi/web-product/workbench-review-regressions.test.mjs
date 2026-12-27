@@ -11790,7 +11790,7 @@ async function checkRemoteEnvironment(context, origin, locale) {
       });
     });
     await page.waitForFunction(() => typeof window.__E2E__.releaseReviewHistory === 'function');
-    const pending = await folder.isVisible();
+    const pending = await panel.isVisible();
     await page.evaluate(() => {
       window.__E2E__.releaseReviewHistory();
       return window.__opening;

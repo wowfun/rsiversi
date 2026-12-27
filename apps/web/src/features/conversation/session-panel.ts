@@ -294,7 +294,8 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   locationLabel.dir = "ltr";
   origin.append(locationLabel);
   folderPath.append(name, origin);
-  folderRow.append(icon(doc, "folder"), folderPath, icon(doc, "chevron-down"));
+  const folderIcon = icon(doc, "folder");
+  folderRow.append(folderPath, icon(doc, "chevron-down"));
   folder.append(folderRow);
   identity.append(folder);
   folder.addEventListener("click", toggleDetails);
@@ -309,7 +310,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   const usage = doc.createElement("section");
   usage.className = "rsi-session-panel-section";
   usage.dataset.panelSection = "usage";
-  envBody.append(extras, details, rows);
+  envBody.append(identity, extras, details, rows);
   environment.append(envBody);
 
   const mcpLine = doc.createElement("p");
@@ -528,7 +529,8 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   function renderPanelBody(): void {
     updateIndicators();
     if (!hasNativeBody()) return;
-    const {cwd, location, workspace} = lastData;
+    const {cwd, location} = lastData;
+    const workspace = cwd && location ? lastData.workspace : undefined;
     const extraPaths = workspace?.extraPaths;
     if (extraPaths !== renderedExtras) {
       renderedExtras = extraPaths;
@@ -545,21 +547,21 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       });
     }
     heading.title.textContent = t("sessionPanel.environment");
-    if (cwd && location) {
-      if (!identity.parentNode) envBody.insertBefore(identity, extras);
-      if (workspace) {
-        const label = displayWorkspaceName(workspace);
-        projectName.textContent = label;
-        project.title = t("workspace.edit");
-        project.setAttribute("aria-label", project.title + " " + label);
-        if (!project.parentNode) {
-          folder.insertBefore(projectRow, folderRow);
-          identity.append(project);
-        }
-      } else {
-        project.remove();
-        projectRow.remove();
+    if (workspace) {
+      const label = displayWorkspaceName(workspace);
+      projectName.textContent = label;
+      project.title = t("workspace.edit");
+      project.setAttribute("aria-label", project.title + " " + label);
+      if (!project.parentNode) {
+        folder.insertBefore(projectRow, folderRow);
+        identity.append(project);
       }
+    } else {
+      project.remove();
+      projectRow.remove();
+    }
+    if (cwd && location) {
+      if (!folderIcon.parentNode) folderRow.insertBefore(folderIcon, folderPath);
       const label = directoryLabel(cwd);
       name.textContent = label.name;
       const parentText = location.kind === "ssh"
@@ -571,7 +573,11 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       folder.setAttribute("aria-label", (workspace ? projectName.textContent + " · " : "") + t("sessionPanel.details", {folder:cwd}) +
         (location.kind === "ssh" ? " · " + parentText : ""));
     } else {
-      identity.remove();
+      folderIcon.remove();
+      origin.hidden = true;
+      locationLabel.textContent = "";
+      name.textContent = folder.title = t("sessionPanel.itemDetails");
+      folder.removeAttribute("aria-label");
     }
     const agents = lastData.details?.subagents;
     if (agents?.byParent.size) {

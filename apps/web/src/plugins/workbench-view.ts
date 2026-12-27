@@ -1175,7 +1175,7 @@ export function mountWorkbenchApp(
     const state = controller.store.getSnapshot();
     const waitingForInput = Boolean(state.approvals.length || state.questions.length);
     sessionPanel.update({
-      sessionId: transcript.hidden ? null : state.activeSessionId,
+      sessionId: !transcript.hidden && (state.activeWorkspace || state.historyLoaded) ? state.activeSessionId : null,
       viewMode: state.viewMode,
       cwd: sessionCwd(state),
       workspace: state.workspaces.find(ws => ws.id === state.activeWorkspaceId),
@@ -5879,7 +5879,7 @@ export function mountWorkbenchApp(
     }
     if (!sessionChanged && next.viewMode !== prevModel.viewMode) views?.selectNative();
     const stagePanelsChanged =
-      sessionChanged || next.viewMode !== prevModel.viewMode ||
+      sessionChanged || next.viewMode !== prevModel.viewMode || next.historyLoaded !== prevModel.historyLoaded ||
       next.activeWorkspace !== prevModel.activeWorkspace || next.workspaces !== prevModel.workspaces ||
       next.activeSessionRunning !== prevModel.activeSessionRunning ||
       next.approvals !== prevModel.approvals ||

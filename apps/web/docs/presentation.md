@@ -2927,8 +2927,11 @@ A line marks the insertion point. Escape cancels the gesture. The
 add rows beneath the same Environment heading and sections with their own
 heading actions. Empty contributions leave no visible heading or spacing.
 A focused contribution that is removed returns focus to the panel toggle.
-The folder row
-opens compact session details with the execution target, current permission
+A search result alone cannot open the panel. Wait for the Session's
+workspace coordinates or its attached history. If the working folder
+or location is unavailable then, Details takes the place of the folder
+row and omits the unknown path. Both open compact Session
+details with the execution target when known, current permission
 preset, context usage, Tools & MCP and a segmented Work details switcher. The
 context meter beneath the composer opens a floating breakdown anchored
 to its button. Opening the meter leaves the Session panel and its subscriptions

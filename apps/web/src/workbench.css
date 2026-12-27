@@ -14163,9 +14163,7 @@ button.rsi-history-notice { cursor: pointer; }
 [data-section-collapsed] > :not(.rsi-panel-heading, .rsi-panel-grip) { display: none !important; }
 .rsi-panel-heading h2:empty,
 [data-slot="conversation.session.panel.section"]:empty,
-[data-slot="conversation.session.panel.section"] > [data-order-key]:has(> .rsi-panel-section-body:empty),
-[data-panel-section="environment"]:not(:has(.rsi-session-folder, .rsi-session-details:not([hidden]),
-    [data-slot="conversation.session.panel.environment.row"] > :not(:empty))) {
+[data-slot="conversation.session.panel.section"] > [data-order-key]:has(> .rsi-panel-section-body:empty) {
   display: none;
 }
 .rsi-panel-grip { display: none; }

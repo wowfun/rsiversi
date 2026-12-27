@@ -914,6 +914,10 @@ test("SessionPanel: docked vs overlay mode, environment/context/tools/fold contr
   assert.equal(details.getAttribute('aria-expanded'), 'false');
   assert.match(details.textContent, /rsiversi/);
   assert.match(details.textContent, /SSH devbox/);
+  panel.update({...viewData,cwd:undefined,location:undefined,details:undefined});
+  assert.ok(panel.panel.querySelector('[data-action="session-details"]') === details);
+  assert.equal(details.textContent,"Details");
+  assert.doesNotMatch(details.title,/devbox|rsiversi/);
   assert.equal(panel.panel.querySelector('[data-panel-section="context"]'), null);
   panel.refreshTools();
   assert.equal(mcpReads.length, 0);
@@ -922,7 +926,10 @@ test("SessionPanel: docked vs overlay mode, environment/context/tools/fold contr
   assert.equal(mcpReads.length, 1);
   assert.equal(details.getAttribute('aria-expanded'), 'true');
   assert.equal(panel.panel.querySelector('[data-mcp-summary="true"]').textContent, "No MCP servers configured");
+  assert.equal(panel.panel.querySelector('[data-session-target]'),null);
   panel.update(viewData);
+  assert.match(details.textContent,/SSH devbox/);
+  assert.equal(details.getAttribute('aria-expanded'), 'true');
   assert.equal(panel.getLayoutMode(), "docked");
   assert.equal(openedCount, 1);
   assert.equal(storage.writes.length, 0);
