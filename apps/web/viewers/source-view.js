@@ -244,7 +244,11 @@ export function mountSource(stage, text, lang, strings, createHighlights, wrappe
       start.row.scrollIntoView({block:"center",inline:"nearest"});
       if (highlights) {
         let color = highlights.get("source-match");
-        if (!color) highlights.set("source-match",color = new win.Highlight());
+        if (!color) {
+          color = new win.Highlight();
+          color.priority = 1;
+          highlights.set("source-match", color);
+        }
         color.add(range);
         selection = range;
       } else {

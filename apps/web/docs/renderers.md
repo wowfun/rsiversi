@@ -934,8 +934,11 @@ and enforce the complete client composition contract:
     labels larger sets 10,000+. Standalone .diff and .patch files keep
     preambles and inter-file headers. They share the Review parser,
     paged line layout, inner-line comparison, and synchronized columns.
-    The document and review tabs own the lifetime of their highlights. Revoke all `Blob` URLs when resetting
-    or retiring a document and on `pagehide`.
+    Code fences, source chunks and review panes own their highlight ranges.
+    Release a retired owner's ranges together, keeping other owners' ranges
+    in each shared layer. The current Find match takes precedence over
+    syntax colors. Revoke all `Blob` URLs when resetting or retiring a
+    document and on `pagehide`.
     The viewer passes the exact image byte view directly to the Blob constructor.
     Image zoom uses intrinsic width and a scrollable, non-shrinking surface.
     A fixed-width percentage keeps the zoom buttons in place across steps.

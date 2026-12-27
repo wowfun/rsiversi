@@ -312,6 +312,7 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
     const find = left.locator('[role="search"] input');
     await find.fill("let");
     assert.equal(await left.locator("output").textContent(),"1 / 10000+");
+    assert(await find.evaluate(()=>CSS.highlights.get("source-match").priority > CSS.highlights.get("rsi-tok-cmt").priority));
     await find.press("Shift+Enter");
     assert.equal(await left.locator("output").textContent(),"10005 / 10000+");
     assert.equal(await find.evaluate(()=>[...CSS.highlights.get("source-match")][0].startContainer.parentElement.dataset.line),"10006");
@@ -16894,9 +16895,18 @@ async function checkCodeFenceHighlights(page) {
       const counts = [...other.querySelectorAll('pre code')].map(code => source(code.firstChild).length);
       const paintPane = () => applyCssHighlights([{ textNode:text, text:text.data, offset:0 }], 'ts');
       const firstPane = paintPane(), secondPane = paintPane();
+      const layer = CSS.highlights.get('rsi-tok-kw');
+      let liveRemovals = 0;
+      const remove = layer.delete.bind(layer);
+      layer.delete = range => {
+        if (CSS.highlights.get('rsi-tok-kw') === layer) liveRemovals++;
+        return remove(range);
+      };
       firstPane();
       const split = [...CSS.highlights.get('rsi-tok-kw')].filter(range => range.startContainer === text).length;
       secondPane();
+      delete layer.delete;
+      if (liveRemovals) throw Error("Retiring a pane invalidated the rendered layer once per range");
       other.remove();
       const retained = source(text).length;
       render('Replaced');

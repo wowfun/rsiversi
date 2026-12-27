@@ -264,6 +264,18 @@ function mark(marks: Marks, name: string, range: StaticRange) {
   group.ranges.push(range);
 }
 
+function releaseMarks(marks: Marks) {
+  for (const [name, {color, ranges}] of marks) {
+    // Removing ranges from a registered Highlight can repaint the entire layer for each one.
+    CSS.highlights.delete(name);
+    if (color.size !== ranges.length) {
+      for (const range of ranges) color.delete(range);
+      CSS.highlights.set(name, color);
+    }
+  }
+  marks.clear();
+}
+
 function paintLine(marks: Marks, source: Text, grammar: string, offset: number, end: number, carry: ChunkCarryState) {
   const text = source.substringData(offset, end - offset);
   tokenizeLine(text, grammar, carry, (kind, from, to) =>
@@ -292,7 +304,7 @@ function registerCodeBlock() {
       visible.unobserve(this);
       this.line = 0;
       this.carry.end = undefined;
-      this.clearTail();
+      if (this.marks) releaseMarks(this.marks);
       this.marks = undefined;
     }
 
@@ -382,13 +394,6 @@ export function createCodeHighlights() {
     const range = innerChange(text,other);
     if (range) mark(marks,"rsi-diff-" + side,tokenRange(source,offset,range.start,range.end));
   }
-  function clear() {
-    for (const [name,{color,ranges}] of marks) {
-      for (const range of ranges) color.delete(range);
-      if (!color.size) CSS.highlights.delete(name);
-    }
-    marks.clear();
-  }
   function scan(text:string, lang:string, carry:ChunkCarryState) {
     // A skipped chunk cannot change state without a closing or opening delimiter.
     if (carry.end ? !text.includes(carry.end) : !/\/\*|<!--|`|'''|"""/.test(text)) return;
@@ -399,7 +404,7 @@ export function createCodeHighlights() {
       from = end;
     }
   }
-  return {paint,compare,clear,scan};
+  return {paint, compare, clear: () => releaseMarks(marks), scan};
 }
 
 export function applyCssHighlights(targets: readonly HighlightTarget[], lang: string) {
