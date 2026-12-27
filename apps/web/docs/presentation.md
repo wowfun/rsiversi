@@ -72,8 +72,9 @@ browser tabs, multi-instance subagent or Session side-chat tabs, and
 `sidebar.right.tab` plugin contributions as open tabs when
 chosen. Plugin tabs follow built-ins in `(order, pluginId, id)` order when
 listed in Start. Truncate labels at 24 characters and keep the full title in
-the tooltip. Unmounting the selected plugin returns to Start or closes a panel
-opened by that plugin. The right dock has one 38-pixel borderless tab strip
+the tooltip. Removing the selected plugin tab keeps a neighboring tab
+selected, falling back to Start if none remains. If that plugin opened the
+panel automatically, its removal closes the panel. The right dock has one 38-pixel borderless tab strip
 header (10 pixels of top inset over a 28-pixel row of `R8` tab chips and 28-pixel
 icon controls). Coarse pointers use a 44-pixel strip with non-overlapping
 44-pixel targets. Keep touch close controls visible, leaving the centre of

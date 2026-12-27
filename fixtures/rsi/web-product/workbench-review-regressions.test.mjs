@@ -3563,6 +3563,8 @@ Object.assign(window.__E2E__, {
     await page.getByText('Next notes body', {exact:true}).waitFor();
     assert.equal(await panelTitle.textContent(), 'Next notes');
     await page.evaluate(() => window.__E2E__.removeNextGeneration());
+    assert.equal(await panelTitle.getAttribute('data-dock-strip-tab'), 'files');
+    await closeFiles.click();
 
     const jobStreamCounts = await page.evaluate(() => {
       const {controller, streams} = window.__E2E__;
@@ -4058,18 +4060,18 @@ Object.assign(window.__E2E__, {
     await linePage.press("Enter");
     await diffRow.filter({hasText:/^\+line 1\n/}).waitFor();
     const nextDiffPage = page.locator(".rsi-diff-pager button").last();
-    await nextDiffPage.evaluate(button => {
-      const pane = button.closest(".rsi-dock-body");
+    const unifiedDiff = page.locator('#rsi-inspector [data-diff-view="unified"]');
+    const atEnd = await unifiedDiff.evaluate(pane => {
       pane.scrollTop = pane.scrollHeight;
+      return pane.scrollTop > pane.clientHeight && pane.scrollHeight - pane.scrollTop - pane.clientHeight < 1;
     });
+    assert(atEnd, "the unified diff scrolls independently of its toolbar");
     assert(await nextDiffPage.evaluate(button => {
-      const pane = button.closest(".rsi-dock-body");
       const box = button.getBoundingClientRect();
-      return pane.scrollTop > pane.clientHeight && document.elementFromPoint(
-        box.x + box.width / 2, box.y + box.height / 2) === button;
+      return document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2) === button;
     }), "page controls should stay reachable at the end of a long diff");
     await nextDiffPage.click();
-    assert.equal(await nextDiffPage.evaluate(button => button.closest(".rsi-dock-body").scrollTop), 0);
+    assert.equal(await unifiedDiff.evaluate(pane => pane.scrollTop), 0);
     await diffRow.filter({hasText:/^\+line 5001\n/}).waitFor();
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
     if (process.env.RSI_WEB_REPORT) {
@@ -4411,8 +4413,10 @@ Object.assign(window.__E2E__, {
     assert.equal(await creation.first().evaluate(el => el === document.activeElement), true);
     await page.keyboard.press('Tab');
     assert.equal(await creation.last().evaluate(el => el === document.activeElement), true);
-    await findFile.focus();
-    assert(await findFile.evaluate(el => getComputedStyle(el).outlineStyle === 'none'));
+    for (let i = 0; i < 3; i++) await page.keyboard.press("Shift+Tab");
+    assert(await findFile.evaluate(el => document.activeElement === el && getComputedStyle(el).outlineStyle === "solid"));
+    await findFile.click();
+    assert(await findFile.evaluate(el => getComputedStyle(el).outlineStyle === "none"));
     const afterSwitchStats = await page.evaluate(() => window.__E2E__.getDockStats());
     assert.equal(afterSwitchStats.dockDisposeCount, 1);
     assert.equal(await reveal.locator('svg').count(), 1);
@@ -4925,18 +4929,14 @@ Object.assign(window.__E2E__, {
     assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.some(c => c.path.includes('session/select-model/1'))), false);
 
     // Tab wrap trap + Escape close (`R14`)
-    await page.evaluate(() => {
-      const focusables = Array.from(
-        document.querySelectorAll('dialog.rsi-modal[open] button:not([disabled])'),
-      );
-      focusables.at(-1)?.focus();
-    });
-    await page.keyboard.press('Tab');
-    const wrappedToFirst = await page.evaluate(() => {
-      const dlg = document.querySelector('dialog.rsi-modal[open]');
-      return dlg?.contains(document.activeElement) && document.activeElement?.getAttribute('data-action') === 'open-settings-file';
-    });
-    assert.equal(wrappedToFirst, true, 'Tab on last focusable element inside modal must wrap to first control');
+    const firstSetting = page.locator('dialog.rsi-modal[open] [data-action=open-settings-file]');
+    await firstSetting.press('Shift+Tab');
+    assert(await page.locator("dialog.rsi-modal[open]").evaluate(dialog =>
+      dialog.contains(document.activeElement) && document.activeElement.closest(".rsi-settings-panel") !== null),
+      "Shift+Tab from the first action must reach the final panel control");
+    await page.keyboard.press("Tab");
+    assert(await firstSetting.evaluate(el => el === document.activeElement),
+      "Tab from the final panel control must wrap to the first action");
 
     await page.keyboard.press('Escape');
     assert.equal(await page.locator('dialog.rsi-modal[open]').isHidden(), true, 'Escape must close Settings modal');
