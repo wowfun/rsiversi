@@ -44,7 +44,7 @@ pub struct StoreActivityCursor {
     /// Stable tie-breaker.
     pub session_id: SessionId,
 }
-/// Bounded indexed metadata, independent of Header or transcript size.
+/// Bounded candidate metadata. Obtain protection and current location from Session access.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StoreActivityRow {
@@ -64,9 +64,6 @@ pub struct StoreActivityRow {
     pub durable_fact_seq: u64,
     /// Durable control watermark observed alongside the Fact watermark.
     pub durable_control_seq: u64,
-    /// Whether the Session Header carries a product protection scope.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub protected: bool,
 }
 impl StoreActivityRow {
     /// Returns this row's exact live keyset position.

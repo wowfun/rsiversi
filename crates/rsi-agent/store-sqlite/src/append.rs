@@ -481,7 +481,7 @@ pub(super) fn apply_atomic_sqlite_append(
         meta.wd = Some(cwd.to_owned());
     }
     if let Some(paused) = inbox_paused_update {
-        meta.p = paused;
+        meta.inbox_paused = paused;
     }
     let pending_write = session_log::stage_session_log(
         transaction,

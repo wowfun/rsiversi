@@ -514,7 +514,7 @@ async fn finish_fixture_turn(owner: &Navigation, id: &SessionId) {
 async fn owner() -> FixtureOwner {
     owner_with_store(Arc::new(rsi_agent_testkit::MemoryStore::new())).await
 }
-async fn owner_with_store(store: Arc<rsi_agent_testkit::MemoryStore>) -> FixtureOwner {
+async fn owner_with_store(store: Arc<dyn SessionStore>) -> FixtureOwner {
     let settings = FrozenAgentSettings::new(
         "default",
         "system",
@@ -725,7 +725,7 @@ async fn check_membership_lookups(enrolled: bool) {
         .await
         .unwrap();
     assert_eq!(page.entries.len(), 64);
-    assert_eq!(store.activity_read_counts(), (0, 0, 0));
+    assert_eq!(store.activity_read_counts(), (0, 1, 0));
     assert_eq!(workspaces.calls.swap(0, SeqCst), usize::from(enrolled));
     let sessions = page.entries[..3]
         .iter()
@@ -752,7 +752,7 @@ async fn check_membership_lookups(enrolled: bool) {
     assert_eq!(page.pins.len(), 3);
     assert_eq!(page.entries.len(), 64);
     assert_eq!(page.scanned, 67);
-    assert_eq!(store.activity_read_counts(), (0, 0, 0));
+    assert_eq!(store.activity_read_counts(), (0, 2, 0));
     assert_eq!(workspaces.calls.swap(0, SeqCst), usize::from(enrolled));
     let page = owner
         .summaries(
@@ -773,7 +773,7 @@ async fn check_membership_lookups(enrolled: bool) {
         sessions
     );
     assert_eq!(workspaces.calls.swap(0, SeqCst), usize::from(enrolled));
-    assert_eq!(store.activity_read_counts(), (0, 0, 0));
+    assert_eq!(store.activity_read_counts(), (0, 3, 0));
     let order = owner
         .order_seed(&CallOrigin::Local, rsi_navigation_api::OrderScope::All)
         .unwrap()
@@ -1210,9 +1210,9 @@ async fn manual_seed_is_complete_before_ordered_64_65_summary_reads() {
         .unwrap();
     assert_eq!(absent.entries, [None]);
     assert_eq!(absent.metadata_revision, "1");
-    // Only manual-order membership needs access batches for these nonempty rows.
+    // Two membership batches and five exact pages. The missing row needs no access read.
     let (_, access, individual) = store.activity_read_counts();
-    assert_eq!((access, individual), (2, 0));
+    assert_eq!((access, individual), (7, 0));
     owner.close().await;
 }
 #[test]
@@ -1678,15 +1678,16 @@ fn existing_pin_ranks_and_unranked_archives_survive_a_title_edit() {
 async fn unprotected_navigation_reads_retain_no_revocation_leases() {
     let owner = owner().await;
     let mut leases = Vec::new();
-    for n in 1..=300 {
-        let id = SessionId::new(format!("row-{n:03}")).unwrap();
-        assert!(
-            owner
-                .visible_session_blank(&id, &CallOrigin::Local, &mut leases)
-                .await
-                .unwrap()
-                .is_some()
-        );
+    let ids: Vec<_> = (1..=300)
+        .map(|n| SessionId::new(format!("row-{n:03}")).unwrap())
+        .collect();
+    for batch in ids.chunks(rsi_agent_store_protocol::MAXIMUM_ACCESS_SESSIONS) {
+        let visible = owner
+            .visible_batch(batch, &CallOrigin::Local, &mut leases)
+            .await
+            .unwrap();
+        assert_eq!(visible.len(), batch.len());
+        assert!(visible.iter().all(Option::is_some));
     }
     assert!(
         leases.is_empty(),
@@ -2171,7 +2172,9 @@ async fn protected_scope_is_hidden_in_pages_pins_order_membership_and_exact_summ
             Err(SessionError::Api(ApiError::Unavailable))
         }
     }
-    let mut owner = owner().await;
+    let root = tempfile::tempdir().unwrap();
+    let store = Arc::new(rsi_agent_store_sqlite::SqliteStore::open(root.path()).unwrap());
+    let mut owner = owner_with_store(store).await;
     Arc::get_mut(&mut owner).unwrap().protection = Some(Arc::new(ProtectedView));
     let header = SessionHeader::new_local(
         SessionId::new("protected").unwrap(),

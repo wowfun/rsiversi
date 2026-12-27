@@ -1616,7 +1616,7 @@ impl SessionStore for SqliteStore {
                         .any(|turn| turn.terminal_seq.is_none())
                 }),
                 pending,
-                inbox_paused: exclusive_before_seq == 0 && state.meta.p,
+                inbox_paused: exclusive_before_seq == 0 && state.meta.inbox_paused,
                 durable_control_seq: state.control_seq,
                 before_seq,
                 durable_seq,
@@ -2510,7 +2510,7 @@ impl SessionStore for SqliteStore {
                 .map_err(sql_error)?
                 .ok_or_else(|| StoreError::NotFound(id.to_string()))?;
             let meta = catalog_records::SessionCatalogMeta::decode(meta_raw.as_deref())?;
-            let inbox_paused = meta.p;
+            let inbox_paused = meta.inbox_paused;
             let has_waking_message = !inbox_paused && has_ready_message;
             let mut pending_message_ids = Vec::new();
             if include_pending {
@@ -2656,7 +2656,7 @@ impl SessionStore for SqliteStore {
                     (catalog_records::read_live_session_meta(db, session)?, None)
                 };
             let mut result = StoreMailboxSelection {
-                inbox_paused: meta.p,
+                inbox_paused: meta.inbox_paused,
                 selected,
                 durable_fact_seq: meta.fs,
                 durable_control_seq: meta.cs,
@@ -2716,7 +2716,7 @@ impl SessionStore for SqliteStore {
         self.with_mailbox_snapshot(session_id, move |db, session| {
             let state = session_log::load_live_session_log_state(db, session)?;
             let mut mailbox = StoreAgentMailbox {
-                inbox_paused: state.meta.p,
+                inbox_paused: state.meta.inbox_paused,
                 durable_control_seq: state.control_seq,
                 durable_fact_seq: state.durable_seq,
                 ..Default::default()
@@ -2758,7 +2758,7 @@ impl SessionStore for SqliteStore {
         self.with_mailbox_snapshot(session_id, |db, session| {
             let meta = catalog_records::read_live_session_meta(db, session)?;
             let mut summary = StoreAgentMailboxSummary {
-                inbox_paused: meta.p,
+                inbox_paused: meta.inbox_paused,
                 durable_control_seq: meta.cs,
                 durable_fact_seq: meta.fs,
                 ..Default::default()

@@ -71,6 +71,68 @@ async fn cold_session_summary_returns_header_and_cuts_in_one_metadata_read() {
 }
 
 #[tokio::test]
+async fn reopened_activity_keeps_inbox_pause_separate_from_header_protection() {
+    use rsi_agent_session_protocol::SessionProtectionScope;
+
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let protected = test_header("unpaused")
+        .with_protection(SessionProtectionScope::new("owner", "private").unwrap())
+        .unwrap();
+    let ordinary = test_header("paused");
+    for (header, paused) in [(&protected, false), (&ordinary, true)] {
+        let controls = if paused {
+            vec![AgentControlRecord::new(1, 1, AgentControlRecordBody::InboxPaused).unwrap()]
+        } else {
+            Vec::new()
+        };
+        store
+            .commit_agent(AtomicAgentCommit {
+                sessions: vec![AtomicSessionAppend {
+                    session_id: header.session_id().clone(),
+                    expected_fact_seq: 0,
+                    expected_control_seq: 0,
+                    header: Some(header.clone()),
+                    facts: vec![Arc::new(test_fact(1))],
+                    controls,
+                }],
+                required_active_activations: vec![],
+                quiescent_descendants_of: None,
+            })
+            .await
+            .unwrap();
+    }
+    drop(store);
+    let store = SqliteStore::open(root.path()).unwrap();
+    let ids = [
+        protected.session_id().clone(),
+        ordinary.session_id().clone(),
+    ];
+    let activity = store.session_activity_summaries(&ids).await.unwrap();
+    let access = store.session_access(&ids).await.unwrap();
+    for (index, header) in [&protected, &ordinary].into_iter().enumerate() {
+        let row = activity[index].as_ref().unwrap();
+        assert_eq!(&row.session_id, header.session_id());
+        assert_eq!(row.durable_fact_seq, 1);
+        assert!(
+            serde_json::to_value(row)
+                .unwrap()
+                .get("protected")
+                .is_none()
+        );
+        let inbox = store
+            .read_inbox_control_state(&row.session_id, false)
+            .await
+            .unwrap();
+        assert_eq!(inbox.inbox_paused, index == 1);
+        assert_eq!(
+            access[index].as_ref().unwrap().protection.as_ref(),
+            header.protection()
+        );
+    }
+}
+
+#[tokio::test]
 async fn access_batch_preserves_blank_and_started_slots_after_a_corrupt_header() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();

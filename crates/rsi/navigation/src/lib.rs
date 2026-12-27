@@ -88,15 +88,6 @@ struct Candidate<'a> {
     // Only ordinary rows advance the activity cursor.
     index: Option<usize>,
 }
-impl Candidate<'_> {
-    fn needs_access(&self) -> bool {
-        self.activity.is_none_or(needs_header)
-    }
-}
-
-fn needs_header(row: &StoreActivityRow) -> bool {
-    row.protected || row.durable_fact_seq == 0
-}
 #[derive(Clone, Copy, Debug, Default)]
 struct Counts {
     order_members: usize,
@@ -529,6 +520,7 @@ impl Navigation {
         let mut leases = Vec::new();
         let mut scanned = 0;
         let mut last_visible = None;
+        let mut newest_visible = None;
         let query = filter.query.to_lowercase();
         let mut pins =
             if after.is_none() && document.counts.pins != 0 && filter.matches_archive(false) {
@@ -603,7 +595,7 @@ impl Navigation {
         let mut batch = Vec::new();
         while entries.len() < max_entries {
             let mut slots = max_entries - entries.len();
-            while slots != 0 && batch.len() < rsi_agent_store_protocol::MAXIMUM_SESSIONS_PER_READ {
+            while slots != 0 && batch.len() < rsi_agent_store_protocol::MAXIMUM_ACCESS_SESSIONS {
                 let Some((candidate, registered)) = rows.next().await else {
                     scanned = page.sessions.len();
                     break;
@@ -620,27 +612,25 @@ impl Navigation {
                     batch.push((candidate, workspace));
                 }
             }
-            let slow_ids: Vec<_> = batch
+            let ids: Vec<_> = batch
                 .iter()
-                .filter(|(candidate, _)| candidate.needs_access())
                 .map(|(candidate, _)| candidate.id.clone())
                 .collect();
-            let mut grants = self
-                .visible_batch(&slow_ids, &origin, &mut leases)
-                .await?
-                .into_iter();
-            for (candidate, workspace) in batch.drain(..) {
-                let blank = if candidate.needs_access() {
-                    let Some((_, blank)) = grants.next().flatten() else {
-                        continue;
-                    };
-                    if blank && !query.is_empty() {
-                        continue;
-                    }
-                    blank
-                } else {
-                    false
+            let grants = self.visible_batch(&ids, &origin, &mut leases).await?;
+            for ((candidate, workspace), grant) in batch.drain(..).zip(grants) {
+                if page
+                    .newest
+                    .as_ref()
+                    .is_some_and(|key| key.session_id == *candidate.id)
+                {
+                    newest_visible = Some(grant.is_some());
+                }
+                let Some((_, blank)) = grant else {
+                    continue;
                 };
+                if blank && !query.is_empty() {
+                    continue;
+                }
                 let Some(row) = candidate.activity else {
                     missing.push(PinnedEntry::Missing {
                         session: candidate.id.clone(),
@@ -683,27 +673,15 @@ impl Navigation {
             )));
         }
         let more = scanned < page.sessions.len() || page.has_more;
-        let newest = match page.newest {
-            Some(key) => {
-                let fast_newest_visible = page
-                    .sessions
-                    .first()
-                    .is_some_and(|first| first.session_id == key.session_id && !first.protected);
-                if fast_newest_visible
-                    || entries
-                        .first()
-                        .is_some_and(|entry| entry.session == key.session_id)
-                    || self
-                        .visible_session_blank(&key.session_id, &origin, &mut leases)
-                        .await?
-                        .is_some()
-                {
-                    Some(key)
-                } else {
-                    None
-                }
-            }
-            None => None,
+        let newest = match (page.newest, newest_visible) {
+            (Some(key), None) => self
+                .visible_batch(std::slice::from_ref(&key.session_id), &origin, &mut leases)
+                .await?
+                .pop()
+                .flatten()
+                .map(|_| key),
+            (key, Some(true)) => key,
+            _ => None,
         };
         finish_scope(&origin, &leases)?;
         Ok(NavigationPage {
@@ -1335,24 +1313,6 @@ impl Navigation {
         id: &SessionId,
     ) -> Result<Option<rsi_agent_session_protocol::SessionHeader>> {
         Ok(visible_summary(self.store.session_summary(id).await)?.map(|summary| summary.header))
-    }
-
-    async fn visible_session_blank(
-        &self,
-        id: &SessionId,
-        origin: &CallOrigin,
-        leases: &mut Vec<tokio_util::sync::CancellationToken>,
-    ) -> Result<Option<bool>> {
-        let Some(summary) = visible_summary(self.store.session_summary(id).await)? else {
-            return Ok(None);
-        };
-        Ok(self
-            .retain_scope_view(summary.header.protection(), origin, leases)?
-            .then(|| {
-                summary
-                    .header
-                    .is_before_first_turn(summary.durable_fact_seq)
-            }))
     }
 
     fn retain_scope_view(

@@ -110,8 +110,8 @@ pub(super) struct SessionMeta<T> {
     pub lb: u64,
     #[serde(default, skip_serializing_if = "is_default")]
     pub ls: u64,
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub p: bool,
+    #[serde(rename = "p", default, skip_serializing_if = "is_default")]
+    pub inbox_paused: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub t: Option<T>,
     #[serde(default, skip_serializing_if = "is_default")]
@@ -164,7 +164,7 @@ fn parse_scalar_session_meta<T>(raw: &[u8]) -> Option<SessionMeta<T>> {
         cs: 0,
         lb: 0,
         ls: 0,
-        p: false,
+        inbox_paused: false,
         t: None,
         ds: 0,
         wd: None,
@@ -919,13 +919,22 @@ mod scalar_meta_tests {
     use super::*;
 
     #[test]
+    fn the_p_key_is_only_an_inbox_pause() {
+        let raw = r#"{"p":true}"#;
+        let meta = SessionCatalogMeta::decode(Some(raw)).unwrap();
+        assert!(meta.inbox_paused);
+        assert_eq!(meta.encode().unwrap(), raw);
+        assert!(!SessionCatalogMeta::decode(Some("{}")).unwrap().inbox_paused);
+    }
+
+    #[test]
     fn scalar_session_meta_fast_path_matches_serde_and_falls_back_cleanly() {
         let scalar = SessionCatalogMeta {
             fs: 120,
             cs: 45,
             lb: 8192,
             ls: 44,
-            p: false,
+            inbox_paused: false,
             t: None,
             ds: 3,
             wd: None,

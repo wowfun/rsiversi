@@ -124,11 +124,9 @@ top-level conversations, while independent conversation forks stay listed.
 The ordinary unfiltered directory requests its page size plus the number
 of pins, up to 256 rows. Archive-only, workspace and text filters can scan
 the full 256. Excluded rows can shorten a page. Continuation still advances
-past them. Pages, pins and exact summaries admit unprotected rows with recorded
-Facts from the activity snapshot without a second Header read. Protected and
-zero-Fact rows still require protection View leases and an inherited-history
-blank check. Manual-order membership lacks these fields and uses the complete
-access batch.
+past them. Activity supplies display fields. All navigation surfaces use
+the Store's batched access projection for protection and inherited-history
+blank status. Inbox state has no bearing on visibility.
 An unchanged registration uses the coordinate/activity index. Registrations
 with folder edits can have members in several directories, so their filtered
 queries intersect visible activity with the registration account. Search covers
@@ -183,9 +181,8 @@ Headers. No matching row is not proof of exhaustion when a cursor remains.
 The first page selects up to 64 pins from the same immutable metadata as ordinary
 rows. It reuses activity summaries already in the scanned page and reads any
 remaining identities in one Store batch. Continuations skip pin discovery.
-Both partitions share registration lookups. The activity snapshot suffices for
-unprotected rows with durable Facts. Blank, protected and missing candidates
-require the Store access projection before publication.
+Both partitions share registration lookups and access batches. The newest
+identity may reuse an admitted result from the same read.
 Ordinary and pinned listing authorize immutable Headers and do not decode transcript bodies. Available pins follow the order in which the user pinned them, newest first. Repeat pin requests keep their position. Records written before pin order was retained follow explicit pins in activity and identity order; absent activity retains explicit missing entries only when its immutable Header
 authorizes the caller. Metadata edits continue to check durable existence separately.
 

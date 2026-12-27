@@ -1482,7 +1482,7 @@ fn validate_agent_indexes_observed(
     }
     let session_meta = catalog_records::read_session_meta(connection, selected.as_str())?
         .ok_or_else(|| StoreError::NotFound(selected.to_string()))?;
-    if session_meta.p != inbox_paused {
+    if session_meta.inbox_paused != inbox_paused {
         return Err(StoreError::Corrupt(
             "inbox pause state differs from canonical controls".into(),
         ));

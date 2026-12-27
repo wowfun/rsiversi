@@ -297,7 +297,6 @@ impl SessionStore for MemoryStore {
                             .controls
                             .last()
                             .map_or(0, AgentControlRecord::seq),
-                        protected: session.header.protection().is_some(),
                     })
             })
             .collect())
@@ -357,7 +356,6 @@ impl SessionStore for MemoryStore {
                     last_activity_ms: *time,
                     durable_fact_seq: session.facts.last().map_or(0, |fact| fact.seq()),
                     durable_control_seq: session.controls.last().map_or(0, AgentControlRecord::seq),
-                    protected: session.header.protection().is_some(),
                 }
             })
             .collect::<Vec<_>>();

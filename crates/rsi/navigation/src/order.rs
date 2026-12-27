@@ -201,10 +201,10 @@ impl Navigation {
                 let mut ids = Vec::new();
                 for slot in &mut rows {
                     let Some(row) = slot else { continue };
-                    if !visibility.locations().contains(row.coordinates.location()) {
-                        *slot = None;
-                    } else if super::needs_header(row) {
+                    if visibility.locations().contains(row.coordinates.location()) {
                         ids.push(row.session_id.clone());
+                    } else {
+                        *slot = None;
                     }
                 }
                 let mut leases = Vec::new();
@@ -217,12 +217,7 @@ impl Navigation {
                     .into_iter()
                     .map(|slot| {
                         let row = slot?;
-                        let blank = if super::needs_header(&row) {
-                            let (_, blank) = grants.next().flatten()?;
-                            blank
-                        } else {
-                            false
-                        };
+                        let (_, blank) = grants.next().flatten()?;
                         let metadata = document
                             .records
                             .get(&row.session_id)

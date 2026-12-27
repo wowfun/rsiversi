@@ -35,8 +35,9 @@ reading the proofs. Opening a catalog with any tombstone or starting the
 first retirement before its writer commit disables this shortcut. Any miss
 uses the complete batch query. Access reads never create, pin or promote
 validation proofs.
-`StoreActivityRow` projects `protected` directly from `sessions.meta_json` (`p`),
-and `list_history_sources` / `history_sources_by_id` batch up to 256 live
+The compact `sessions.meta_json` field `p` records only an inbox pause.
+[Access](../store-protocol/README.md) uses the immutable Header protection
+scope. `list_history_sources` and `history_sources_by_id` batch up to 256 live
 `(SessionHeader, durable_fact_seq)` rows in one reader snapshot without adding
 tables or columns. The [history cache](../../rsi/history/README.md) owns its separate FTS index.
 `SqliteStore` exposes a monotonic `history_write_epoch` for SQLite row changes. A writer that changes rows
