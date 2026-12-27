@@ -112,6 +112,7 @@ function createTestDom() {
       this.parentNode = null;
     }
     setAttribute(k, v) { this.attrs.set(k, String(v)); if (k === "id") this.id = String(v); }
+    hasAttribute(k) { return this.getAttribute(k) !== null; }
     getAttribute(k) { return k === "id" ? (this.id || null) : (this.attrs.get(k) ?? null); }
     removeAttribute(k) { this.attrs.delete(k); if (k === "id") this.id = ""; }
     addEventListener(type, fn, opts) {
