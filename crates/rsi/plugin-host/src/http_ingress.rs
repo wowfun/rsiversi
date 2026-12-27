@@ -1,5 +1,8 @@
-//! Single-binding authenticated HTTP, admitted PublicWebhook, extra authenticated prefix,
+//! Single-binding authenticated HTTP, admitted `PublicWebhook`, extra authenticated prefix,
 //! and full-duplex WebSocket ingress (`PluginHttpIngress` + `HostReverseRouter`).
+
+mod websocket;
+pub use websocket::{PluginWsHub, WsServerCommand};
 
 use crate::{
     drain::HostGeneration,
@@ -10,7 +13,6 @@ use crate::{
 use async_trait::async_trait;
 use base64::Engine as _;
 use bytes::Bytes;
-use futures_util::{SinkExt as _, StreamExt as _};
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Response, StatusCode};
 use rsi_agent_session_protocol::{AgentPresetId, MessageId, SessionId};
 use rsi_api_http::{
@@ -31,15 +33,11 @@ use std::{
     net::{IpAddr, SocketAddr},
     sync::{
         Arc, Mutex, RwLock, Weak,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
 use tokio::sync::{Semaphore, mpsc};
-use tokio_tungstenite::tungstenite::{
-    Message,
-    protocol::{CloseFrame, frame::coding::CloseCode},
-};
 use tokio_util::sync::CancellationToken;
 
 /// Maximum concurrent `/plugins-http` HTTP requests per host generation.
@@ -195,76 +193,6 @@ impl Handler for PluginBodyStore {
             Err(ExtensionError::Remote(format!(
                 "unsupported method: {method}"
             )))
-        }
-    }
-}
-
-/// Outbound server-push WebSocket command queued from Node to an active browser socket.
-#[derive(Debug)]
-pub enum WsServerCommand {
-    /// UTF-8 text frame.
-    Text(String),
-    /// Raw binary frame.
-    Binary(Vec<u8>),
-    /// Explicit WebSocket close frame.
-    Close(u16, String),
-}
-
-/// Bounded full-duplex WebSocket connection hub supporting server→client push frames over transport v3.
-#[derive(Debug, Default)]
-pub struct PluginWsHub {
-    seq: AtomicU64,
-    sockets: Mutex<BTreeMap<String, mpsc::Sender<WsServerCommand>>>,
-}
-
-impl PluginWsHub {
-    /// Registers one newly upgraded WebSocket, returning its unique `ws_id` and outbound receiver.
-    #[must_use]
-    pub fn register(&self) -> (String, mpsc::Receiver<WsServerCommand>) {
-        let id = format!("ws-{}", self.seq.fetch_add(1, Ordering::Relaxed) + 1);
-        let (tx, rx) = mpsc::channel(MAXIMUM_WS_OUTBOUND_QUEUE);
-        self.sockets
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(id.clone(), tx);
-        (id, rx)
-    }
-
-    /// Removes a closed WebSocket connection.
-    pub fn unregister(&self, ws_id: &str) {
-        self.sockets
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(ws_id);
-    }
-
-    /// Number of currently tracked active WebSockets.
-    #[must_use]
-    pub fn active_count(&self) -> usize {
-        self.sockets
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .len()
-    }
-
-    /// Queues one server-pushed frame to `ws_id`, applying bounded backpressure if the browser is slow.
-    pub async fn send_frame(
-        &self,
-        ws_id: &str,
-        cmd: WsServerCommand,
-        cancellation: CancellationToken,
-    ) -> rsi_extension::Result<()> {
-        let tx = self
-            .sockets
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(ws_id)
-            .cloned()
-            .ok_or_else(|| ExtensionError::Remote(format!("unknown WebSocket id `{ws_id}`")))?;
-        tokio::select! {
-            biased;
-            () = cancellation.cancelled() => Err(ExtensionError::Cancelled),
-            res = tx.send(cmd) => res.map_err(|_| ExtensionError::Remote("WebSocket closed".into())),
         }
     }
 }
@@ -767,8 +695,8 @@ pub struct PluginHttpIngress {
     route_gen_seq: AtomicU64,
     update_lock: Mutex<()>,
     snapshot: RwLock<Arc<RouteSnapshot>>,
-    http_slots: Arc<Semaphore>,
-    ws_slots: Arc<Semaphore>,
+    http_slots: Semaphore,
+    ws_slots: Semaphore,
     webhook_limiter: WebhookRateLimiter,
     reverse_router: Option<Arc<HostReverseRouter>>,
     session_turn_ingress: Option<Arc<dyn SessionTurnIngress>>,
@@ -875,8 +803,8 @@ impl PluginHttpIngress {
                 slug_routes: BTreeMap::new(),
                 authenticated_prefixes: BTreeMap::new(),
             })),
-            http_slots: Arc::new(Semaphore::new(MAXIMUM_PLUGIN_HTTP_CONCURRENCY)),
-            ws_slots: Arc::new(Semaphore::new(MAXIMUM_PLUGIN_WS_CONCURRENCY)),
+            http_slots: Semaphore::new(MAXIMUM_PLUGIN_HTTP_CONCURRENCY),
+            ws_slots: Semaphore::new(MAXIMUM_PLUGIN_WS_CONCURRENCY),
             webhook_limiter: WebhookRateLimiter::default(),
             reverse_router,
             session_turn_ingress,
@@ -1175,8 +1103,7 @@ impl PluginHttpIngress {
         }
         let _http_permit = self
             .http_slots
-            .clone()
-            .try_acquire_owned()
+            .try_acquire()
             .map_err(|_| ApiError::Capacity)?;
         let _drain_guard = self
             .generation
@@ -1401,249 +1328,22 @@ impl ApplicationHandler for PluginHttpIngress {
         &self,
         context: ApplicationRequestContext,
         parts: http::request::Parts,
-        mut socket: ApplicationWebSocket,
+        socket: ApplicationWebSocket,
     ) {
         let Some(dispatch) = context
             .bound_route
             .as_ref()
-            .and_then(|b| b.downcast_ref::<ResolvedPluginDispatch>())
-            .cloned()
+            .and_then(|route| route.downcast_ref::<ResolvedPluginDispatch>())
         else {
-            let _ = socket.close().await;
             return;
         };
-        if dispatch.route_revoked.is_cancelled() {
-            let _ = socket
-                .send(Message::Close(Some(CloseFrame {
-                    code: CloseCode::Restart,
-                    reason: "service restart".into(),
-                })))
-                .await;
-            let _ = socket.close().await;
-            return;
-        }
-        let Ok(_ws_permit) = self.ws_slots.clone().try_acquire_owned() else {
-            let _ = socket
-                .send(Message::Close(Some(CloseFrame {
-                    code: CloseCode::Again,
-                    reason: "plugin websocket capacity exhausted".into(),
-                })))
-                .await;
-            let _ = socket.close().await;
-            return;
-        };
-        let Ok(_drain_guard) = self.generation.enter_stream_or_upgrade() else {
-            let _ = socket
-                .send(Message::Close(Some(CloseFrame {
-                    code: CloseCode::Restart,
-                    reason: "service restart".into(),
-                })))
-                .await;
-            let _ = socket.close().await;
-            return;
-        };
-
-        let (ws_id, mut outbound_rx) = self.ws_hub.register();
-        let retired = self.generation.retired_token();
-        let headers: Vec<(String, String)> = parts
-            .headers
-            .iter()
-            .filter_map(|(k, v)| {
-                v.to_str()
-                    .ok()
-                    .map(|s| (k.as_str().to_owned(), s.to_owned()))
-            })
-            .collect();
-
-        // Notify child of open socket (best-effort for minimal peers that only handle `plugin_host.ws_frame`).
-        let _ = self
-            .generation
-            .peer()
-            .request(
-                "plugin_host.ws_open",
-                json!({
-                    "ws_id": ws_id,
-                    "plugin": dispatch.plugin_slug,
-                    "path": dispatch.subpath,
-                    "query": parts.uri.query(),
-                    "headers": headers,
-                    "is_owner": context.is_owner(),
-                    "bound_route_id": dispatch.bound_route_id,
-                    "route_generation": dispatch.route_generation,
-                }),
-                retired.child_token(),
-            )
-            .await;
-
-        let (mut ws_sink, mut ws_stream) = socket.split();
-        let close_signal = CancellationToken::new();
-        let restart_flag = AtomicBool::new(false);
-        let (reply_tx, mut reply_rx) = mpsc::channel::<WsServerCommand>(MAXIMUM_WS_OUTBOUND_QUEUE);
-
-        // Writer and reader run concurrently via `tokio::join!` so outbound server pushes
-        // (`plugin.ws.send`) never head-of-line block behind an in-flight `plugin_host.ws_frame` RPC.
-        let writer = async {
-            loop {
-                tokio::select! {
-                    biased;
-                    () = context.retired.cancelled() => {
-                        restart_flag.store(true, Ordering::Release);
-                        close_signal.cancel();
-                        break;
-                    }
-                    () = retired.cancelled() => {
-                        restart_flag.store(true, Ordering::Release);
-                        close_signal.cancel();
-                        break;
-                    }
-                    () = dispatch.route_revoked.cancelled() => {
-                        restart_flag.store(true, Ordering::Release);
-                        close_signal.cancel();
-                        break;
-                    }
-                    () = close_signal.cancelled() => break,
-                    cmd = outbound_rx.recv() => {
-                        match cmd {
-                            Some(WsServerCommand::Text(text)) => {
-                                if ws_sink.send(Message::Text(text.into())).await.is_err() {
-                                    close_signal.cancel();
-                                    break;
-                                }
-                            }
-                            Some(WsServerCommand::Binary(bytes)) => {
-                                if ws_sink.send(Message::Binary(bytes.into())).await.is_err() {
-                                    close_signal.cancel();
-                                    break;
-                                }
-                            }
-                            Some(WsServerCommand::Close(code, reason)) => {
-                                let _ = ws_sink.send(Message::Close(Some(CloseFrame {
-                                    code: CloseCode::from(code),
-                                    reason: reason.into(),
-                                }))).await;
-                                close_signal.cancel();
-                                break;
-                            }
-                            None => {
-                                close_signal.cancel();
-                                break;
-                            }
-                        }
-                    }
-                    cmd = reply_rx.recv() => {
-                        if let Some(WsServerCommand::Text(text)) = cmd
-                            && ws_sink.send(Message::Text(text.into())).await.is_err()
-                        {
-                            close_signal.cancel();
-                            break;
-                        }
-                    }
-                }
-            }
-        };
-
-        let reader = async {
-            loop {
-                let msg = tokio::select! {
-                    biased;
-                    () = close_signal.cancelled() => break,
-                    msg = ws_stream.next() => msg,
-                };
-                let Some(Ok(msg)) = msg else {
-                    close_signal.cancel();
-                    break;
-                };
-                match msg {
-                    Message::Text(text) => {
-                        let stop = close_signal.child_token();
-                        let Ok(reply) = self
-                            .generation
-                            .peer()
-                            .request(
-                                "plugin_host.ws_frame",
-                                json!({
-                                    "ws_id": ws_id,
-                                    "plugin": dispatch.plugin_slug,
-                                    "path": dispatch.subpath,
-                                    "text": text.as_str(),
-                                }),
-                                stop,
-                            )
-                            .await
-                        else {
-                            close_signal.cancel();
-                            break;
-                        };
-                        if let Some(reply_text) =
-                            reply.get("reply_text").and_then(serde_json::Value::as_str)
-                            && reply_tx
-                                .send(WsServerCommand::Text(reply_text.to_owned()))
-                                .await
-                                .is_err()
-                        {
-                            close_signal.cancel();
-                            break;
-                        }
-                    }
-                    Message::Binary(bin) => {
-                        let stop = close_signal.child_token();
-                        if self
-                            .generation
-                            .peer()
-                            .request(
-                                "plugin_host.ws_frame",
-                                json!({
-                                    "ws_id": ws_id,
-                                    "plugin": dispatch.plugin_slug,
-                                    "path": dispatch.subpath,
-                                    "binary_base64": base64::engine::general_purpose::STANDARD.encode(&bin),
-                                }),
-                                stop,
-                            )
-                            .await
-                            .is_err()
-                        {
-                            close_signal.cancel();
-                            break;
-                        }
-                    }
-                    Message::Close(_) => {
-                        close_signal.cancel();
-                        break;
-                    }
-                    _ => {}
-                }
-            }
-        };
-
-        tokio::join!(writer, reader);
-
-        let restart_close = restart_flag.load(Ordering::Acquire);
-        self.ws_hub.unregister(&ws_id);
-        if restart_close {
-            let _ = ws_sink
-                .send(Message::Close(Some(CloseFrame {
-                    code: CloseCode::Restart,
-                    reason: "service restart".into(),
-                })))
-                .await;
-        }
-        let _ = ws_sink.close().await;
-        if !retired.is_cancelled() {
-            let _ = tokio::time::timeout(
-                Duration::from_millis(200),
-                self.generation.peer().request(
-                    "plugin_host.ws_close",
-                    json!({
-                        "ws_id": ws_id,
-                        "plugin": dispatch.plugin_slug,
-                        "path": dispatch.subpath,
-                        "restart": restart_close,
-                    }),
-                    retired.child_token(),
-                ),
-            )
-            .await;
-        }
+        self.serve_socket(
+            socket,
+            dispatch,
+            &context.retired,
+            context.is_owner(),
+            parts,
+        )
+        .await;
     }
 }

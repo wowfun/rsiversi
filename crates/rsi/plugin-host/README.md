@@ -48,12 +48,15 @@ only the public export configuration.
   pass `RESERVED_NATIVE_PREFIXES` validation (including `/modules` and `/assets`
   so `/document/` subpaths cannot be shadowed) prior to child registration.
 - `PluginHttpIngress` binds each incoming request or WebSocket upgrade atomically
-  once (`ResolvedPluginDispatch`), diffs dynamic `plugin.routes.update` swaps
-  under serialization (preserving unchanged routes and capability windows while
-  immediately revoking removed or policy-changed entries), and splits WebSocket
-  reading/writing concurrently so outbound server pushes never head-of-line block
-  behind in-flight `plugin_host.ws_frame` RPCs (`1013 Try Again Later` on slot
-  exhaustion, `1012 Service Restart` on retirement).
+  once (`ResolvedPluginDispatch`). Dynamic route changes preserve unchanged
+  bindings and revoke removed or changed routes. The Host splits WebSocket
+  reading and writing so server pushes can proceed during a pending
+  `plugin_host.ws_open` or `plugin_host.ws_frame` call. Replies and pushes
+  share a 64-frame queue per socket. Each upgrade owns its registration until
+  disconnect, cancellation or revocation. Route changes and generation drain
+  interrupt pending calls and stalled writes. Closing uses `1013 Try Again Later`
+  on slot exhaustion and `1012 Service Restart` on retirement, with a 200 ms
+  deadline for best-effort shutdown when the peer is unresponsive.
 - `HostReverseRouter` also hosts bounded observation streams (`PluginStreamHub`
   via `plugin.stream.emit` / `plugin.stream.end`, max 64 concurrent streams, 64
   queued events per stream) for [`rsi-plugin-host-api`](../plugin-host-api/README.md)
