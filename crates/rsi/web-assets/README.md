@@ -189,7 +189,9 @@ application can use `check_bundle --application-document JSON_PATH` to declare
 every file it serves, including `index.html`. Its receipt has an empty
 `bootstrap` map and stores the complete hash map in `document.files`. Both
 producers use the same bounded file list, style policy, family identity and
-Desktop bridge descriptor. Exact-family native bootstrap fixtures require the
+Desktop bridge descriptor. The admitted generation retains whether the receipt
+declares a complete application. This decision is restart-bound and available
+to the listener without reopening the receipt. Exact-family native bootstrap fixtures require the
 compiled bootstrap. Document code, additional non-renderer assets and policy
 remain restart bound. Package signatures bind the receipt when present.
 

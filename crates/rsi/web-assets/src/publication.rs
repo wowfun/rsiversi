@@ -61,6 +61,7 @@ pub(super) fn renderer_catalog(manifest: &StoredAsset) -> AssetResult<RendererCa
 
 #[derive(Debug)]
 struct Bundle {
+    requires_application: bool,
     revision: String,
     desktop_bridge: Option<rsi_api_protocol::ProtocolDescriptor>,
     files: BTreeMap<String, StoredAsset>,
@@ -72,10 +73,12 @@ impl Bundle {
     fn new(
         files: BTreeMap<String, StoredAsset>,
         desktop_bridge: Option<rsi_api_protocol::ProtocolDescriptor>,
+        requires_application: bool,
     ) -> AssetResult<Arc<Self>> {
         rsi_counters::observe!(Hashing);
         let mut digest = Sha256::new();
-        digest.update(b"rsi-web-bundle-v2\0");
+        digest.update(b"rsi-web-bundle-v3\0");
+        digest.update([u8::from(requires_application)]);
         rsi_counters::observe!(
             Serialization,
             serde_json::to_writer(&mut digest, &desktop_bridge)
@@ -124,6 +127,7 @@ impl Bundle {
             .transpose()?;
         Ok(Arc::new(Self {
             revision: hex::encode(digest.finalize()),
+            requires_application,
             desktop_bridge,
             files,
             renderer_files,
@@ -204,7 +208,11 @@ impl WebAssetControl {
         } else {
             return Ok(false);
         }
-        let next = Bundle::new(files, current.desktop_bridge.clone())?;
+        let next = Bundle::new(
+            files,
+            current.desktop_bridge.clone(),
+            current.requires_application,
+        )?;
         let revision = next.revision.clone();
         state.retiring = Some(Arc::downgrade(current));
         state.current = Some(next);
@@ -244,7 +252,11 @@ impl WebAssetControl {
             .prepare(move || {
                 let _token = token;
                 let files = load(config, Some(&owner.stop), &owner.shared_pool)?;
-                Bundle::new(files.files, files.desktop_bridge)
+                Bundle::new(
+                    files.files,
+                    files.desktop_bridge,
+                    files.requires_application,
+                )
             })
             .await
             .map_err(|_| AssetError::Invalid("bundle reader stopped".into()))?
@@ -264,11 +276,23 @@ impl WebAssetControl {
             .clone()
             .ok_or(AssetError::Closed)
     }
+    /// Whether the verified launcher needs a workbench or custom document route.
+    ///
+    /// # Panics
+    /// Panics if the asset state mutex was poisoned by an earlier panic.
+    pub fn requires_application_document(&self) -> AssetResult<bool> {
+        self.with_current(|bundle| bundle.requires_application)
+    }
+
     /// Current exact bundle digest, or Closed after retirement.
     ///
     /// # Panics
     /// Panics if the asset state mutex was poisoned by an earlier panic.
     pub fn revision(&self) -> AssetResult<String> {
+        self.with_current(|bundle| bundle.revision.clone())
+    }
+
+    fn with_current<T>(&self, read: impl FnOnce(&Bundle) -> T) -> AssetResult<T> {
         if self.stop.is_cancelled() {
             return Err(AssetError::Closed);
         }
@@ -276,8 +300,8 @@ impl WebAssetControl {
             .lock()
             .expect("Web assets poisoned")
             .current
-            .as_ref()
-            .map(|bundle| bundle.revision.clone())
+            .as_deref()
+            .map(read)
             .ok_or(AssetError::Closed)
     }
     /// Descriptor retained with the current generation's verified bootstrap bytes.
@@ -285,16 +309,7 @@ impl WebAssetControl {
     /// # Panics
     /// Panics if an earlier publication panic poisoned the generation state.
     pub fn desktop_bridge(&self) -> AssetResult<Option<rsi_api_protocol::ProtocolDescriptor>> {
-        if self.stop.is_cancelled() {
-            return Err(AssetError::Closed);
-        }
-        self.state
-            .lock()
-            .expect("Web assets poisoned")
-            .current
-            .as_ref()
-            .map(|bundle| bundle.desktop_bridge.clone())
-            .ok_or(AssetError::Closed)
+        self.with_current(|bundle| bundle.desktop_bridge.clone())
     }
     /// Coalesced successful publications, with no source-file polling.
     pub fn changes(&self) -> watch::Receiver<String> {
@@ -554,7 +569,9 @@ impl AssetCandidate {
         if retiring_is_leased && current.leases.load(Ordering::Acquire) != 0 {
             return Err(AssetError::Capacity);
         }
-        if candidate.desktop_bridge != current.desktop_bridge {
+        if candidate.desktop_bridge != current.desktop_bridge
+            || candidate.requires_application != current.requires_application
+        {
             return Err(AssetError::RestartRequired);
         }
         for (base, other) in [(current, candidate), (candidate, current)] {
@@ -739,6 +756,7 @@ mod tests {
                     ),
                 ]),
                 None,
+                false,
             )
             .unwrap()
         };
@@ -770,6 +788,7 @@ mod tests {
         let bundle = Arc::new(Bundle {
             revision: revision.clone(),
             desktop_bridge: None,
+            requires_application: false,
             files: BTreeMap::from([(
                 "/renderer.js".into(),
                 StoredAsset {
@@ -793,7 +812,7 @@ mod tests {
         {
             let mut state = owner.state.lock().unwrap();
             state.retiring = Some(Arc::downgrade(&bundle));
-            state.current = Some(Bundle::new(BTreeMap::new(), None).unwrap());
+            state.current = Some(Bundle::new(BTreeMap::new(), None, false).unwrap());
         }
         assert!(owner.get(&url).await.unwrap().is_none());
         assert_eq!(response.bytes.as_bytes(), b"renderer");

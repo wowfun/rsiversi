@@ -573,10 +573,8 @@ impl Manager {
             .lookup_local::<super::application::ApplicationContract>()
             .filter(|application| Some(&application.source) == source.as_ref())
             .map(|application| application.upstream.clone());
+        let mut static_document = false;
         if upstream.is_none() && source.is_some() {
-            let requires_workbench = directory
-                .as_deref()
-                .is_some_and(bundle_requires_application_document);
             let lifetime = CancellationToken::new();
             match crate::workbench::WorkbenchDocumentHandler::try_new(
                 &self.context,
@@ -602,27 +600,15 @@ impl Manager {
                     ))));
                     gateway_lifetime = Some(lifetime);
                 }
-                Ok(None) if requires_workbench => {
-                    return Err(failure(
-                        "Web bundle requires verified workbench runtime assets; rebuild or reinstall the web package",
-                    ));
-                }
                 Err(error) => {
                     return Err(failure(format!(
                         "Web workbench runtime failed to initialize: {error}"
                     )));
                 }
-                Ok(None) => {
-                    let routes = crate::workbench::plugin_ingress_upstream(
-                        &self.context,
-                        lifetime.child_token(),
-                    )
-                    .map_err(failure)?;
-                    upstream = Some(routes);
-                    gateway_lifetime = Some(lifetime);
-                }
+                Ok(None) => static_document = true,
             }
-        } else if upstream.is_none() {
+        }
+        if upstream.is_none() {
             let lifetime = CancellationToken::new();
             let routes =
                 crate::workbench::plugin_ingress_upstream(&self.context, lifetime.child_token())
@@ -661,6 +647,7 @@ impl Manager {
                         http,
                         assets: directory.map(|path| (path, self.shared_assets.clone())),
                         module_graph,
+                        static_document,
                         port,
                         config,
                     }),
@@ -881,6 +868,7 @@ struct ListenerFactory {
     http: Arc<dyn PluginFactory>,
     assets: Option<(PathBuf, SharedAssetPool)>,
     module_graph: Option<Arc<rsi_web_assets::WebModuleGraph>>,
+    static_document: bool,
     port: Option<u16>,
     config: Option<rsi_api_http::HttpConfig>,
 }
@@ -912,6 +900,9 @@ impl PluginFactory for ListenerFactory {
             let assets = context
                 .lookup_local::<WebAssetControlContract>()
                 .ok_or_else(|| failure("missing assets owner"))?;
+            if self.static_document {
+                crate::workbench::require_static_document(&assets).map_err(failure)?;
+            }
             crate::workbench::sync_host_inline_styles(&context, &assets);
             context = crate::web::prepare(
                 &mut plan,
@@ -929,23 +920,6 @@ impl PluginFactory for ListenerFactory {
         };
         apply(&context, "rsi.web.http", self.http.clone(), config).await
     }
-}
-pub(super) fn bundle_requires_application_document(directory: &std::path::Path) -> bool {
-    if directory.join("document").exists() || directory.join("workbench.tree").exists() {
-        return true;
-    }
-    let Ok(bytes) = std::fs::read(directory.join("rsi-build.json")) else {
-        return false;
-    };
-    rsi_counters::observe!(Serialization);
-    let Ok(receipt) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-        return false;
-    };
-    receipt
-        .get("bootstrap")
-        .and_then(serde_json::Value::as_object)
-        .is_some_and(serde_json::Map::is_empty)
-        && receipt.get("document").is_some_and(|doc| !doc.is_null())
 }
 
 pub(super) async fn apply(

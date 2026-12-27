@@ -238,8 +238,6 @@ impl PluginFactory for ServeFactory {
                 let assets_dir = assets_control
                     .directory()
                     .map_err(|error| self.failure(error))?;
-                let requires_workbench =
-                    resident::bundle_requires_application_document(&assets_dir);
                 let paths = rsi::standard_paths().map_err(|error| self.failure(error))?;
                 let lifetime = CancellationToken::new();
                 match workbench::WorkbenchDocumentHandler::try_new(
@@ -278,17 +276,16 @@ impl PluginFactory for ServeFactory {
                         )?;
                         Some(routes)
                     }
-                    Ok(None) if requires_workbench => {
-                        return Err(self.failure(
-                            "Web bundle requires verified workbench runtime assets; rebuild or reinstall the web package",
-                        ));
-                    }
-                    Err(error) if requires_workbench => {
+                    Err(error) => {
                         return Err(self.failure(format!(
                             "Web workbench runtime failed to initialize: {error}"
                         )));
                     }
-                    Ok(None) | Err(_) => None,
+                    Ok(None) => {
+                        workbench::require_static_document(assets_control)
+                            .map_err(|error| self.failure(error))?;
+                        None
+                    }
                 }
             }
         } else {

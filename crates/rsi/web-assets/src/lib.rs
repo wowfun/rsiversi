@@ -379,6 +379,7 @@ impl PluginFactory for WebAssetsFactory {
 }
 
 struct LoadedAssets {
+    requires_application: bool,
     files: BTreeMap<String, StoredAsset>,
     desktop_bridge: Option<rsi_api_protocol::ProtocolDescriptor>,
 }
@@ -428,6 +429,9 @@ fn load(
         }
         files.insert(path, asset);
     }
+    let requires_application = receipt
+        .as_ref()
+        .is_some_and(pairing::Receipt::requires_application_document);
     let desktop_bridge = match receipt {
         Some(receipt) => {
             let bridge = pairing::verify(receipt, &files)?;
@@ -445,6 +449,7 @@ fn load(
         None => None,
     };
     Ok(LoadedAssets {
+        requires_application,
         files,
         desktop_bridge,
     })

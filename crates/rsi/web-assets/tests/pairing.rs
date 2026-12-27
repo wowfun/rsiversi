@@ -132,6 +132,11 @@ async fn verify_document(independent: bool) {
     let control = running.lookup_local::<WebAssetControlContract>().unwrap();
     assert_eq!(control.desktop_bridge().unwrap().unwrap().version, 5);
     let revision = control.revision().unwrap();
+    std::fs::write(root.path().join("rsi-build.json"), b"replaced").unwrap();
+    assert_eq!(
+        control.requires_application_document().unwrap(),
+        independent
+    );
     write(false);
     let candidate = control
         .stage_verified(root.path().to_owned())

@@ -20,7 +20,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -57,8 +57,55 @@ fn preferences_tag(snapshot: &SettingsSnapshot) -> String {
 }
 
 #[cfg(test)]
-mod appearance_tests {
+mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn directory_workbench_leaves_an_unused_package_store_untouched() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let paths = HostPaths::new(
+            root.join("config"),
+            root.join("data"),
+            root.join("state"),
+            root.join("cache"),
+            root.join("tmp"),
+        )
+        .unwrap();
+        let web = root.join("web");
+        let packages = paths.data().join("packages");
+        rsi_files_native_fs::create_absolute_directory_no_follow(&packages).unwrap();
+        fs::create_dir(&web).unwrap();
+        let runtime = rsi_meta::Runtime::default();
+        let context = runtime.root();
+        let start = || {
+            WorkbenchDocumentHandler::try_new(
+                &context,
+                &paths,
+                Some(&web),
+                None,
+                None,
+                false,
+                CancellationToken::new(),
+            )
+        };
+        assert!(start().await.unwrap().is_none());
+        let document = web.join("document");
+        fs::write(&document, b"not a directory").unwrap();
+        assert!(start().await.is_err());
+        fs::remove_file(&document).unwrap();
+        fs::create_dir(&document).unwrap();
+        fs::write(document.join("index.html"), "<html><head></head></html>").unwrap();
+        let handler = start().await.unwrap().unwrap();
+        assert!(!handler.refresh(None).await.unwrap());
+        let revision = handler.graph.current().unwrap().revision().to_owned();
+        fs::rename(&document, web.join("away")).unwrap();
+        assert!(handler.refresh(None).await.is_err());
+        assert_eq!(handler.graph.current().unwrap().revision(), revision);
+        assert!(fs::read_dir(packages).unwrap().next().is_none());
+        drop(handler);
+        assert!(runtime.shutdown().await.is_clean());
+    }
 
     #[test]
     fn profile_boot_escapes_font_text_and_selects_the_accepted_palette() {
@@ -77,7 +124,7 @@ mod appearance_tests {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 enum RetainedWorkbenchInput {
     Directory(PathBuf),
     Package(Arc<PackageLease>),
@@ -89,8 +136,7 @@ pub(crate) struct WorkbenchDocumentHandler {
     paths: HostPaths,
     graph: Arc<WebModuleGraph>,
     trusted_inline_styles: bool,
-    input: Mutex<RetainedWorkbenchInput>,
-    staging_lock: tokio::sync::Mutex<()>,
+    input: Arc<tokio::sync::Mutex<RetainedWorkbenchInput>>,
     retired: CancellationToken,
     dirty_refresh: AtomicBool,
     retry_running: AtomicBool,
@@ -224,31 +270,6 @@ impl WorkbenchDocumentHandler {
             }
             RetainedWorkbenchInput::Package(lease)
         } else if let Some(dir) = assets_dir {
-            let dir_buf = dir.to_path_buf();
-            let has_workbench =
-                tokio::task::spawn_blocking(move || -> std::result::Result<bool, String> {
-                    let doc_dir = dir_buf.join("document");
-                    let has_doc_dir = fs::symlink_metadata(&doc_dir)
-                        .is_ok_and(|m| !m.file_type().is_symlink() && m.is_dir());
-                    if has_doc_dir {
-                        return Ok(true);
-                    }
-                    let tree_path = dir_buf.join("workbench.tree");
-                    match fs::symlink_metadata(&tree_path) {
-                        Ok(meta) if !meta.file_type().is_symlink() && meta.is_file() => Ok(true),
-                        Ok(_) => Err(format!(
-                            "workbench.tree must be a regular non-symlink file inside {}",
-                            dir_buf.display()
-                        )),
-                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
-                        Err(err) => Err(format!("stat {}: {err}", tree_path.display())),
-                    }
-                })
-                .await
-                .map_err(|e| format!("probe workbench input task failed: {e}"))??;
-            if !has_workbench {
-                return Ok(None);
-            }
             RetainedWorkbenchInput::Directory(dir.to_path_buf())
         } else {
             return Ok(None);
@@ -266,13 +287,13 @@ impl WorkbenchDocumentHandler {
             paths: paths.clone(),
             graph: Arc::new(graph),
             trusted_inline_styles,
-            input: Mutex::new(retained_input),
-            staging_lock: tokio::sync::Mutex::new(()),
+            input: Arc::new(tokio::sync::Mutex::new(retained_input)),
             retired,
             dirty_refresh: AtomicBool::new(false),
             retry_running: AtomicBool::new(false),
         });
         match handler.stage_and_publish(None).await? {
+            PublishAttempt::Absent => return Ok(None),
             PublishAttempt::Published(_) => {}
             PublishAttempt::DeferredRetiring => {
                 return Err("initial workbench publication exceeded capacity".into());
@@ -293,6 +314,7 @@ impl WorkbenchDocumentHandler {
         updated_lease: Option<Arc<PackageLease>>,
     ) -> std::result::Result<bool, String> {
         match self.stage_and_publish(updated_lease).await? {
+            PublishAttempt::Absent => Err("workbench source disappeared".into()),
             PublishAttempt::Published(reload_required) => {
                 self.dirty_refresh.store(false, Ordering::Release);
                 Ok(reload_required)
@@ -329,7 +351,7 @@ impl WorkbenchDocumentHandler {
                     Ok(PublishAttempt::DeferredRetiring) => {
                         handler.dirty_refresh.store(true, Ordering::Release);
                     }
-                    Err(_) => {
+                    Ok(PublishAttempt::Absent) | Err(_) => {
                         handler.retry_running.store(false, Ordering::Release);
                         break;
                     }
@@ -360,72 +382,50 @@ impl WorkbenchDocumentHandler {
         &self,
         updated_lease: Option<Arc<PackageLease>>,
     ) -> std::result::Result<PublishAttempt, String> {
-        let _staging_guard = self.staging_lock.lock().await;
-        let candidate_input = match updated_lease {
-            Some(lease) => {
-                let next = RetainedWorkbenchInput::Package(lease);
-                *(self.input.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) =
-                    next.clone();
-                next
-            }
-            None => self
-                .input
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone(),
-        };
-
-        let store_path = self.paths.data().join("packages");
+        let mut input = rsi_counters::observe!(Locking, self.input.clone().lock_owned().await);
+        if let Some(lease) = updated_lease {
+            *input = RetainedWorkbenchInput::Package(lease);
+        }
         let (enabled_specs, plugin_trusted_inline_styles) =
             active_enabled_web_modules(&self.context);
+        let store_path = (!enabled_specs.is_empty()).then(|| self.paths.data().join("packages"));
         let graph = Arc::clone(&self.graph);
         let trusted_inline_styles = self.trusted_inline_styles || plugin_trusted_inline_styles;
 
         tokio::task::spawn_blocking(move || {
-            let store = if store_path.is_dir() || !enabled_specs.is_empty() {
-                Some(
-                    PackageStore::open(&store_path)
-                        .map_err(|e| format!("open package store {}: {e}", store_path.display()))?,
-                )
-            } else {
-                None
-            };
-
-            let expected_prev = graph.current().map(|c| c.revision().to_owned());
-            let tree_path;
             let doc_dir;
-            let source = match &candidate_input {
+            let tree_path;
+            let source = match &*input {
                 RetainedWorkbenchInput::Package(lease) => WorkbenchSource::LeasedPackage(lease),
                 RetainedWorkbenchInput::Directory(dir) => {
                     doc_dir = dir.join("document");
-                    if fs::symlink_metadata(&doc_dir)
-                        .is_ok_and(|m| !m.file_type().is_symlink() && m.is_dir())
-                    {
+                    if has_entry(&doc_dir)? {
                         WorkbenchSource::Directory(&doc_dir)
                     } else {
                         tree_path = dir.join("workbench.tree");
+                        if !has_entry(&tree_path)? {
+                            return Ok(PublishAttempt::Absent);
+                        }
                         WorkbenchSource::Archive(&tree_path)
                     }
                 }
             };
-
-            let candidate = match graph.stage_workbench(
-                source,
-                store.as_ref(),
-                &enabled_specs,
-                trusted_inline_styles,
-            ) {
-                Ok(cand) => cand,
-                Err(AssetError::RetiringGenerationsFull) => {
-                    return Ok(PublishAttempt::DeferredRetiring);
-                }
-                Err(AssetError::Capacity) if graph.retiring_lease_count() > 0 => {
-                    return Ok(PublishAttempt::DeferredRetiring);
-                }
-                Err(e) => return Err(format!("stage workbench candidate: {e}")),
-            };
-
-            match candidate.publish(expected_prev.as_deref()) {
+            let store = store_path
+                .map(|path| {
+                    PackageStore::open(&path)
+                        .map_err(|e| format!("open package store {}: {e}", path.display()))
+                })
+                .transpose()?;
+            let previous = graph.current();
+            let result = graph
+                .stage_workbench(
+                    source,
+                    store.as_ref(),
+                    &enabled_specs,
+                    trusted_inline_styles,
+                )
+                .and_then(|candidate| candidate.publish(previous.as_ref().map(|g| g.revision())));
+            match result {
                 Ok(published) => Ok(PublishAttempt::Published(published.reload_required)),
                 Err(AssetError::RetiringGenerationsFull) => Ok(PublishAttempt::DeferredRetiring),
                 Err(AssetError::Capacity) if graph.retiring_lease_count() > 0 => {
@@ -439,7 +439,30 @@ impl WorkbenchDocumentHandler {
     }
 }
 
+// Distinguish absence from a malformed source. The assets owner opens
+// the selected entry without following links and checks its type.
+fn has_entry(path: &Path) -> std::result::Result<bool, String> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(format!("stat {}: {err}", path.display())),
+    }
+}
+
+pub(super) fn require_static_document(
+    assets: &rsi_web_assets::WebAssetControl,
+) -> std::result::Result<(), String> {
+    if assets
+        .requires_application_document()
+        .map_err(|err| err.to_string())?
+    {
+        return Err("Web bundle requires verified workbench runtime assets; rebuild or reinstall the web package".into());
+    }
+    Ok(())
+}
+
 enum PublishAttempt {
+    Absent,
     Published(bool),
     DeferredRetiring,
 }

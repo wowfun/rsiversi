@@ -61,8 +61,12 @@ struct Document {
 }
 
 impl Receipt {
+    pub(super) fn requires_application_document(&self) -> bool {
+        self.bootstrap.is_empty() && self.document.is_some()
+    }
+
     fn native_bootstrap(&self) -> &'static [&'static str] {
-        if self.bootstrap.is_empty() && self.document.is_some() {
+        if self.requires_application_document() {
             &[]
         } else {
             BOOTSTRAP

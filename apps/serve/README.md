@@ -161,7 +161,11 @@ the internal bootstrap receipt. Installed Web packages must satisfy the
 first generation lease. A mismatch leaves all package bytes untouched and
 reports how to reinstall before a listener can be published. Core executable identity
 is not a Web bundle family. The embedded local Web adapter applies the same
-internal bundle verification. Its merged operation catalog uses the same
+internal bundle verification. Both listeners use the [verified receipt](../../crates/rsi/web-assets/README.md)
+when deciding whether a document route is required. Without a matching custom
+application, a complete application receipt needs the workbench export,
+`document/` directory or `workbench.tree`. A missing optional source leaves the
+launcher available. A malformed selected source prevents listener publication. Its merged operation catalog uses the same
 Application-local precedence as dispatch. A later Service generation publishing
 the same operation ID cannot replace that local operation or erase unrelated
 discovery entries.
@@ -181,7 +185,9 @@ Each listener stages a verified candidate and
 publishes renderer changes, retaining the new package lease, and refreshes its
 listener-local `WebModuleGraph` (`rsi-web-assets-api` v5
 `web-assets/observe-modules/1` and `web-assets/commit-modules/1`). Staging runs
-on a blocking worker under a handler-local mutex; if two retiring
+on a blocking worker that also selects the directory or archive. The handler
+serializes access to its current source through publication. Only enabled
+`web_module` exports require opening an additional package store. If two retiring
 `WebModuleGraph` generations remain leased (`AssetError::RetiringGenerationsFull`)
 or leased retiring generations hold reclaimable `ByteBudget` bytes,
 `WorkbenchDocumentHandler` marks the refresh pending and retries when a retiring
