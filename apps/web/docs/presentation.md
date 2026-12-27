@@ -285,7 +285,14 @@ retains keyboard focus through updates and settlement. Automatic folding
 keeps the enclosing Turn and step open when either would hide that focus.
 Context injection and system prompt rows render as compact 24px disclosures
 with leading icons (`Context injection · <source>` and `System prompt`, without
-trailing angle brackets or button hover frames). Turn-fold headers use a 0.5px
+trailing angle brackets or button hover frames). Opening a disclosure reads
+only its recorded input, prompt or compaction summary. Closing it releases the
+body. Waking deliveries use the recorded source family, child outcome and
+available timestamp. Unknown sources stay generic. Message text never
+determines the source, success or failure. Retry rows show their recorded
+attempt and delay. The active tail shows elapsed work, a live retry countdown
+or compaction, and pauses while an interaction is waiting. Settled and hidden
+transcripts keep no running timer. Turn-fold headers use a 0.5px
 bottom hairline and a 14px SVG chevron. Consecutive process rows sit 4px apart
 while user bubbles and assistant replies retain clean vertical separation.
 Settled Markdown numbers footnote references in reading order. Repeated
@@ -823,12 +830,15 @@ A named streaming Tool starts as a preparation row. Only a recorded Tool
 start enables the running disclosure. The result supplies its settled view.
 Keep the ordinary glyph through all phases. A usable path opens its file
 independently of the disclosure. A hovered or focused local row offers
-Inspect to reveal the original call in Trajectory. The same controls work
-for nested calls.
+Inspect to reveal the original call in Trajectory. With the row open,
+keep that action visible after the output. The same controls work for
+nested calls. Step groups lead with a disclosure chevron. A group
+containing context and one kind of tool names the tool activity.
 Chat groups Program subcalls beneath their coordinator in admission
-order. Its header starts with the description and then leads with the
-common activity or Tool call for mixed actions. Append a count for
-several calls. A keyboard-operable disclosure shows source and result,
+order. The header shows the common activity or Tool call for mixed actions,
+the count for several calls, and the authored description. One Inspect
+action on that header identifies the settled coordinator. A
+keyboard-operable disclosure shows source and result,
 then up to 24 children. For larger groups start with 20 and double the
 visible count on each Show more. Verbose keeps the group open.
 A subcall without its coordinator stays visible in settlement order.
@@ -901,8 +911,9 @@ render a rounded terminal card (`[data-terminal]`) with a run-state dot, working
 directory prompt label and authored command lines (`[data-terminal-banner]`), a
 sticky Copy action and scrollable ANSI-replayed output
 (`[data-terminal-output]`) or a localized no-output placeholder. Prefer the
-authored description in its row. Show a compact error dot and recorded
-code, signal or explicit missing exit code for a failed foreground command.
+authored description in its row. Show a compact error dot and the recorded
+code, signal or explicit missing exit code once on a failed foreground
+command's disclosure row. Its terminal banner retains the run-state dot.
 Promoted, spilled and background receipts without a foreground outcome
 stay statusless. The open running command previews its current output.
 A long completed block folds its middle while preserving the first and
@@ -1052,15 +1063,19 @@ and the newest message of each role keep their actions visible. Flow rows
 start 4px apart, with 12px at reply boundaries and 16px around the completed
 turn disclosure. The extra space belongs to the measured row. Feedback controls
 expose their selected state to assistive technology.
-Opening a rating reads that answer's current saved feedback. The operator
-can submit a rating alone or include a category and an optional note.
+First hover, keyboard focus or activation reads that answer's saved rating.
+The two controls share that read and show the selected thumb filled.
+A matching click retracts the current version directly, including on a cold row.
+A different rating opens the form. The operator can submit a rating alone
+or include a category and an optional note. Only the observed version and
+rating stay with an interacted answer in memory. Changes leave transcript
+entries and their focus intact.
 The seven category buttons expose selection with `aria-pressed`. Choosing
 the current category again clears it. A bare `/feedback` or Give feedback
 in the header action menu opens the same form for the selected session
 without rating a reply. A brief status over the composer acknowledges
 a recorded submission. Failures leave the open form editable. The
-dialog preserves nonblank message notes verbatim. Selecting the displayed rating
-again retracts it. A concurrent edit shows the current result and leaves
+dialog preserves nonblank message notes verbatim. A concurrent edit shows the current result and leaves
 the operator's draft available for review. Switching sessions closes the
 dialog and keeps late replies scoped to their original answer.
 The selected Session's observation controls the Stop button. Refreshing
@@ -2674,6 +2689,9 @@ observer supplies the reading controls, Session panel and Turn outline.
 Until a visible width is known the panel has no docking space. Transcript
 updates reuse the measured width. Resizing within a docking or outline
 visibility range leaves the existing controls and keyboard focus in place.
+The 24px strips retain a quiet 2px glow with a 16px solid core and 28px
+fades on hover or capture. The glow follows the captured pointer once per
+frame. Hover alone keeps it still. Keyboard focus has a distinct accent.
 Dragging uses `2x` symmetric scaling while
 centered and `1x` scaling while the panel holds the end edge in place.
 Each frame applies the new displacement at the current scale. Release
@@ -2908,8 +2926,9 @@ source on failure. A local file mention opens its workspace preview,
 including a requested line when available.
 
 Identify context, system, retry, token limit and compaction records where
-they occur. A record with an inspectable source uses a quiet text button
-with a disclosure arrow. A compaction's summary opens in the document panel. Display
+they occur. Disclosing an inspectable record expands it in place and keeps
+focus on its control. An inherited record never reads from the new Session.
+Display
 recorded Program calls under their own parent in execution order. Show
 the first 20 children when a group exceeds 24 and double that window
 on demand.
@@ -2979,6 +2998,15 @@ buttons clear of the reading width handle. It never covers the composer or
 message actions. A narrower margin hides the controls and their preview
 without discarding the loaded turn count.
 
+The rail includes earlier Host turns as well as the loaded transcript.
+Each accepted turn keeps its own mark and process disclosure, including
+successive child completions. A standalone compact command stays inline
+without consuming a turn number.
+The page carries the earlier count. A mark outside the loaded window reads
+its preview only when requested by pointer, keyboard or selection. Loaded
+messages supply their own previews. Responses appear only after settlement.
+Selecting an earlier turn pages backward to its exact starting Fact and
+anchors the transcript there. Session changes retire outstanding requests.
 The outline keeps a virtualized 10px pitch and tracks the active turn with
 `aria-current`. On first display and after the outline returns, its initial
 window and tab stop follow the turn in view. A hidden outline does not need

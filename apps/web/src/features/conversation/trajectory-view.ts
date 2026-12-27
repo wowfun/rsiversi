@@ -1,4 +1,4 @@
-import { noticeLabel } from "./plan-view.ts";
+import { contextSourceLabel, noticeLabel } from "./recorded-notice.ts";
 import { t } from "../../kernel/i18n.ts";
 import type { ConversationEntry, ModelRequest, WorkbenchController } from "../../models/session-store.ts";
 import { icon } from "../../primitives/icon.ts";
@@ -34,7 +34,7 @@ export function matchesTrajectory(entry: Entry, query: RegExp): boolean {
     || (entry.toolName && query.test(entry.toolName))) return true;
   if (entry.notice) {
     if (query.test(noticeLabel(entry))) return true;
-    if (entry.notice.kind === "context" && query.test(t("history.source." + entry.notice.source))) return true;
+    if (entry.notice.kind === "context" && query.test(contextSourceLabel(entry.notice.source))) return true;
   }
   const content = entry.toolResult?.content;
   return Array.isArray(content) && content.some(block => block?.type === "text"

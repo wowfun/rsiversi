@@ -992,8 +992,8 @@ test("WorkbenchController keeps Session permissions, selection fencing, FileRef 
     message_seq: answer.factSeq, if_version: null, value: {rating: "positive", category: "task-result", note: "  clear  "},
   });
   const assistantEntry = controller.store.getSnapshot().entries.find(e => e.effectId === "eff-1");
-  assert.equal(assistantEntry?.rating, "negative");
-  assert.equal(assistantEntry?.feedbackVersion, 9);
+  assert.equal(assistantEntry, answer, "a rating does not replace the transcript row");
+  assert.deepEqual(controller.feedbackFor(answer).current(), {rating:"negative",version:9});
   const write = controller.prepareSessionFeedback(controller.store.getSnapshot().activeSessionId, "other","  header  ");
   await assert.rejects(write(), /Reply lost/);
   await write();
@@ -2216,7 +2216,7 @@ test("opening history rejects an unrelated reply before mounting data or subscri
     });
     await controller.selectSession("session");
     assert.equal(requests.length, 1);
-    assert.match(requests[0], /\/session\/conversation-history\/14\/read$/);
+    assert.match(requests[0], /\/session\/conversation-history\/15\/read$/);
     assert.match(controller.store.getSnapshot().lastError, /history target mismatch/);
     assert.deepEqual(controller.store.getSnapshot().entries, []);
   }
@@ -2818,7 +2818,7 @@ test("a slow or failed turn comparison never shows the previous turn's files", a
 });
 
 test("live history and reattachment retain notice addresses, with one read for a selected summary", async t => {
-  const {historyText} = await import("../src/features/conversation/plan-view.ts");
+  const {historyText} = await import("../src/features/conversation/recorded-notice.ts");
   let publish;
   let page = [];
   let reads = 0;
@@ -2862,7 +2862,6 @@ test("live history and reattachment retain notice addresses, with one read for a
   const expected = entries().map(row => row.notice);
   assert.deepEqual(expected.map(item => item.kind), ["system_prompt","compaction","context","retry","max_tokens","compact_command"]);
   assert.equal(entries().at(-1).turnId, undefined);
-  assert.equal(historyText("system_prompt",facts[1]), "system");
   assert.equal(historyText("context",facts[4]), "addition");
   assert.equal(historyText("compact_command",facts[7]), "## Summary");
   assert.equal(historyText("compaction",facts[5]), undefined);

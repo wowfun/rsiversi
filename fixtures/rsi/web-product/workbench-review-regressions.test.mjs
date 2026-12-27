@@ -1093,7 +1093,10 @@ const mockMux = {
         outcome: { state: "saved", application: "applied", directory_synced: true },
       };
     }
-    if (path.endsWith("/session/message-feedback/1/read")) return { body: window.__E2E__.feedback ?? null };
+    if (path.endsWith("/session/message-feedback/1/read")) {
+      window.__E2E__.feedbackReads = (window.__E2E__.feedbackReads ?? 0) + 1;
+      return { body: window.__E2E__.feedback ?? null };
+    }
     if (path.endsWith("/session/change-message-feedback/1/mutation")) {
       const current = window.__E2E__.feedback ?? null;
       if ((current?.version ?? null) !== req.input.if_version) return { body: { status: "conflict", current } };
@@ -1415,11 +1418,16 @@ const mockMux = {
         return {target:req.target,body:{facts:[{seq:12,timestamp_ms:40,type:"tool_intent",effect_id:"program",
           arguments:{code:"const result: number = 42; result",nested:Array.from({length:5000},(_,n)=>({n}))}}]}};
       }
+      if (req.input.before === 7 && req.input.limit === 1) {
+        return {target:req.target,body:{facts:[{seq:6,timestamp_ms:90,type:"input_message_claimed",
+          source:{type:"application",attribution:{source:{kind:"tool-jobs"}}},
+          content:[{type:"text",text:"Build completed. <script>window.jobRan=true</script>"}]}]}};
+      }
       if (req.input.before !== 3 || req.input.limit !== 1) throw Error("Unexpected history window");
       return {target:req.target,body:{facts:[{seq:2,timestamp_ms:1,type:"model_attempt_settled",purpose:"context_compaction",
         attempt:{v:2,records:[{k:"text",i:0,s:["## Stored summary"]}]}}]}};
     }
-    if (path.includes("session/conversation-history/14") && (req.target === "sess_child_1" ||
+    if (path.includes("session/conversation-history/15") && (req.target === "sess_child_1" ||
         (req.target === "second" && window.__E2E__.continuations)) && req.input.include_inherited === false) {
       if (req.input.limit !== (req.input.before === null ? 32 : 128)) throw Error("Unexpected child history request");
       if (window.__E2E__.holdChildHistory) {
@@ -1433,7 +1441,7 @@ const mockMux = {
       return {target:req.target,body:{is_root:false,entries:[entry],durable_seq:2,durable_control_seq:10,
         next_before_seq:initial ? 2 : null}};
     }
-    if (path.includes("session/conversation-history/14")) {
+    if (path.includes("session/conversation-history/15")) {
       const target = req.target;
       if (mockMux.queueFirst) {
         const {message_id} = rpcLog.findLast(c => c.path.includes("/session/submit/")).req.input;
@@ -6600,7 +6608,7 @@ async function checkAuxiliaryMasks(context, origin) {
       const {controller}=env;
       const example="gh"+"p_"+"q".repeat(36);
       const request=controller.mux.call.bind(controller.mux);
-      controller.mux.call=(path,...args)=>path.endsWith("/session/conversation-history/14/read") && args[0].target==="child"
+      controller.mux.call=(path,...args)=>path.endsWith("/session/conversation-history/15/read") && args[0].target==="child"
         ? Promise.resolve({target:"child",body:{is_root:true,durable_seq:1,durable_control_seq:0,entries:[{role:"user",fact_seq:1,text:example}]}})
         : request(path,...args);
       const subscribe=controller.mux.subscribe.bind(controller.mux);
@@ -15776,7 +15784,11 @@ async function checkAnswerActions(page, locale, crossMidnight = false) {
   assert.equal(await opacity(old), '1');
   const rating = last.getByRole('button', { name: locale === 'en' ? 'Helpful' : '有帮助', exact: true });
   assert.equal(await rating.getAttribute('aria-pressed'), 'false');
+  const reads = () => page.evaluate(() => window.__E2E__.feedbackReads ?? 0);
+  const before = await reads();
+  await rating.focus();
   await rating.click();
+  assert.equal(await reads(), before + 1);
   const dialog = page.locator('dialog.rsi-feedback');
   const chips = dialog.getByRole('group').locator('button[aria-pressed]');
   assert.equal(await chips.count(),7);
@@ -15811,6 +15823,9 @@ async function checkAnswerActions(page, locale, crossMidnight = false) {
   await rating.click();
   await page.waitForFunction(() => window.__E2E__.feedback === null);
   assert.equal(await rating.getAttribute('aria-pressed'), 'false');
+  assert.equal(await dialog.count(), 0);
+  assert.equal(await reads(), before + 1, 'direct retraction uses the observed version');
+  assert(await rating.evaluate(el => el === document.activeElement));
   await rating.click();
   await dialog.getByRole('textbox').fill('Keep this draft');
   await page.evaluate(() => { window.__E2E__.feedback = {version: 8, value: {rating:'negative'}}; });

@@ -12,7 +12,7 @@ import { mountPresentations } from "./presentations.ts";
 import { createPanelDetails } from "../features/conversation/panel-activity.ts";
 import { changedFilesCard, showComparisonCounts, showTotals } from "../features/conversation/changed-files-card.ts";
 import { createTodoDock, previousTodos } from "../features/composer/todo-dock.ts";
-import { mountHistoryDocument, planCard, renderNotice, writtenPlan, type OpenHistory } from "../features/conversation/plan-view.ts";
+import { mountHistoryDocument, planCard, writtenPlan, type OpenHistory } from "../features/conversation/plan-view.ts";
 import { createTabHostPool } from "../kernel/tab-host.ts";
 import { createInspectorTabs, inspectorKey, inspectorTabTitle, mountInspectorStart, renameTerminalTitle } from "./inspector-tabs.ts";
 import { createInteractionCards } from "./interaction-cards.ts";
@@ -25,7 +25,9 @@ import { createReadingWidthController } from "../features/conversation/reading-w
 import { createMessageSlots, focusCopy, releaseGallery, releaseMessage, releaseUser, type MessageRow } from "../features/conversation/message-slots.ts";
 import { entryMenu, registerConversationMenu } from "../features/entry-menu.ts";
 import { createConversationViews } from "../features/conversation/views.ts";
-import { agentBreadcrumb, renderTurnTrigger, type AgentLocation } from "../features/conversation/session-activity.ts";
+import { runningStatus } from "../features/conversation/running-status.ts";
+import { renderNotice, renderTurnTrigger } from "../features/conversation/recorded-notice.ts";
+import { agentBreadcrumb, type AgentLocation } from "../features/conversation/session-activity.ts";
 import type { createSideChat } from "../features/conversation/side-chat.ts";
 import type { createToolDisclosure } from "../features/conversation/tool-output.ts";
 import type { SessionMetrics } from "../models/usage.ts";
@@ -228,7 +230,7 @@ import { readSidebarWidth, saveSidebarWidth, submitDelivery } from "../models/cl
 import type { PublishedFileRef } from "../kernel/streaming-upload.ts";
 import { reasoningBlock } from "./reasoning-body.ts";
 import { renderSafeMarkdown, streamMarkdown } from "./markdown.ts";
-import { openFeedback } from "./message-feedback.ts";
+import { messageFeedbackActions, openFeedback } from "./message-feedback.ts";
 import { transcriptClocks } from "./message-clock.ts";
 import type { createSessionSurfacesCoordinator } from "./session-surfaces-view.ts";
 import { createSettingsDialogController } from "./settings-view.ts";
@@ -820,6 +822,7 @@ export function mountWorkbenchApp(
   const userTextRenderer = createUserText();
   const turnOutline = createTurnOutlineRail({
     doc,
+    view: () => controller.outlineView,
     promptPrefix: userTextRenderer.prefix,
     stage: transcriptArea,
     onJumpToTurn(turn) {
@@ -3550,7 +3553,7 @@ export function mountWorkbenchApp(
       else renderSafeMarkdown(body, displayText ?? entry.text, copyText);
     }
 
-    if (entry.notice) renderNotice(article, entry, row.inherited ? undefined : openHistoryDocument);
+    if (entry.notice) renderNotice(article, entry, row.inherited ? undefined : controller);
     if (entry.previewOnly) {
       const note = doc.createElement("small");
       note.textContent = t("history.truncated");
@@ -3575,16 +3578,8 @@ export function mountWorkbenchApp(
       const actions = doc.createElement("div");
       actions.className = "rsi-entry-actions";
       actions.append(copyButton(doc, "message", () => entry.text, copyText));
-      if (!entry.imported && entry.factSeq && controller.store.getSnapshot().activeSessionId) {
-        for (const [rating, glyph, label] of [
-          ["positive", "thumb-up", "feedback.helpful"],
-          ["negative", "thumb-down", "feedback.unhelpful"],
-        ] as const) {
-          const selected = entry.rating === rating;
-          const button = messageAction(glyph, t(label), () => openFeedback(root, controller, article, {entry,rating}));
-          button.setAttribute("aria-pressed", String(selected));
-          actions.append(button);
-        }
+      if (!entry.imported && entry.factSeq) {
+        actions.append(...messageFeedbackActions(root, controller, entry, messageAction));
       }
 
       const turnId = entry.turnId;
@@ -3928,7 +3923,7 @@ export function mountWorkbenchApp(
         if (!("kind" in source)) return trajectory!.render(source,!ownHistory,existingEl);
         if (source.kind !== "entry") {
           if (source.kind === "action-card") return actionCards.render(source.card, existingEl);
-          if (source.kind === "turn-trigger") return renderTurnTrigger(doc, source.entry, existingEl);
+          if (source.kind === "turn-trigger") return renderTurnTrigger(doc, source.entry, ownHistory ? controller : undefined, existingEl);
           if (source.kind === "turn-tail") {
             const row = existingEl ?? doc.createElement("div");
             if (!existingEl) {
@@ -4032,6 +4027,9 @@ export function mountWorkbenchApp(
     });
     return {
       root, messages,
+      retryLabel(id:string) {
+        return reconciledEntries.get(id)?.el.querySelector<HTMLElement>('[data-notice="retry"] .rsi-process-title') ?? undefined;
+      },
       render(
         entries: EntryList,
         mode: "chat" | "trajectory",
@@ -4173,7 +4171,13 @@ export function mountWorkbenchApp(
   }
   const flowHost = doc.createElement("div");
   flowHost.hidden = true;
-  transcript.append(flowHost, durableRows.root, surfaceStrip);
+  const running = runningStatus(doc, durableRows.retryLabel);
+  transcript.append(flowHost, durableRows.root, running.element, surfaceStrip);
+
+  function syncRunning() {
+    if (!displayedChat || flowSource || transcript.hidden) return running.hide();
+    running.sync(controller.store.getSnapshot(), controller.runningSince);
+  }
 
   function mountInheritedHistory() {
     const rows = makeTranscriptRows("inherited");
@@ -4234,6 +4238,7 @@ export function mountWorkbenchApp(
           inheritedHistory.divider.hidden = replaced;
         }
         if (replaced) {
+          running.hide();
           userTextRenderer.conceal();
           clearCommandView();
           quotePreview.dismiss();
@@ -4242,6 +4247,7 @@ export function mountWorkbenchApp(
           turnOutline.update(lastDurableTurns, readingWidth.getColumnWidth(), false);
         } else if (!transcript.hidden && displayedChat && displayedChat === controller.store.getSnapshot().activeSessionId) {
           renderTranscript();
+          syncRunning();
         }
       }
       if (restore) transcript.focus({preventScroll:true});
@@ -4283,6 +4289,7 @@ export function mountWorkbenchApp(
   const stopReading = attention.rows.subscribe(scheduleReading);
   doc.defaultView?.addEventListener("focus", scheduleReading);
   doc.addEventListener("visibilitychange", scheduleReading);
+  doc.addEventListener("visibilitychange", syncRunning);
   doc.addEventListener("close", scheduleReading, true);
 
   const renderTranscript = (prepended = false, controlsChanged = false, foldOnly = false) => {
@@ -4427,6 +4434,7 @@ export function mountWorkbenchApp(
       trajectoryQuery,
       { anchorToEnd, anchor, resetMeasurements: sessionChanged },
     );
+    if (changed || localeChanged || foldOnly) syncRunning();
     if (!changed || chat) durableRows.messages?.show(empty ? undefined : state.viewMode);
     if (chat && durable && state.completedThrough !== undefined) {
       renderedThrough = state.completedThrough;
@@ -4494,6 +4502,7 @@ export function mountWorkbenchApp(
     transcript.hidden = hidden;
     syncStagePanels();
     if (!transcript.hidden) return renderTranscript(false, true);
+    running.hide();
     userTextRenderer.conceal();
     clearCommandView();
     quotePreview.dismiss();
@@ -5899,6 +5908,8 @@ export function mountWorkbenchApp(
         }
       }
     }
+    if (stagePanelsChanged || next.modelRequests !== prevModel.modelRequests ||
+        next.connected !== prevModel.connected || next.historyLoaded !== prevModel.historyLoaded) syncRunning();
     if (flowSource) {
       const previous = flowSource.get();
       if (previous.entries !== flatEntries(next.entries) || previous.inheritedEntries !== next.inheritedEntries ||
@@ -6566,6 +6577,8 @@ export function mountWorkbenchApp(
       stopReading();
       doc.defaultView?.removeEventListener("focus", scheduleReading);
       doc.removeEventListener("visibilitychange", scheduleReading);
+      doc.removeEventListener("visibilitychange", syncRunning);
+      running.hide();
       doc.removeEventListener("close", scheduleReading, true);
       scrollBody.removeEventListener("scroll", updateScrollPosition);
       seatSize.disconnect();

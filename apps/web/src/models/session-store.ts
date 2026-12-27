@@ -350,7 +350,7 @@ export interface AnswerFeedback {
   category?: typeof feedbackCategories[number];
   note?: string;
 }
-export interface SavedAnswerFeedback {
+interface SavedAnswerFeedback {
   version: number;
   value: AnswerFeedback;
 }
@@ -368,7 +368,8 @@ export interface ConversationSubcall {
   ordinal: number;
 }
 
-type ContextSource = "command" | "application" | "continuation" | "agent" | "completion"
+export type ContextSource = "command" | "application" | "continuation" | "agent" | "completion"
+  | "completion_cancelled" | "completion_failed" | "schedule" | "goal" | "job" | "team" | "plugin" | "webhook" | "github"
   | "agent_instructions" | "skill_catalog" | "user_skill_invocation" | "runtime_context" | "plugin_context" | "step_inputs";
 
 export type ConversationNotice =
@@ -389,7 +390,6 @@ export interface ConversationEntry extends LiveCursors {
   factSeq?: number;
   intentSeq?: number;
   previewOnly?: boolean;
-  feedbackVersion?: number;
   text: string;
   promptText?: string;
   files?: readonly PublishedFileRef[];
@@ -401,7 +401,6 @@ export interface ConversationEntry extends LiveCursors {
   historicalSurface?: HistoricalSurfaceSummary;
   isError?: boolean;
   streaming?: boolean;
-  rating?: FeedbackRating;
 }
 
 type Waiting<T> = {request: Omit<T, "deadline_ms">; deadline_ms:number | null};
@@ -739,6 +738,32 @@ function pendingToolRow(intent:ToolIntentSummary):ConversationEntry {
   };
 }
 
+type Claim = {type:"human"; message_id:string} | {
+  type:ContextSource;
+  attribution?:{source:{kind?:string; provider?:string} | null};
+  source?:{domain?:{id:string};command?:string};
+  outcome?:{status:string};
+};
+
+function contextSource(input: Exclude<Claim,{type:"human"}>):ContextSource {
+  if (input.type === "application") {
+    const source = input.attribution?.source;
+    switch (source?.kind) {
+      case "tool-jobs": return "job";
+      case "team-message": return "team";
+      case "webhook": return source.provider === "github" ? "github" : "webhook";
+      case "schedule": case "plugin": return source.kind;
+    }
+  } else if (input.type === "completion") {
+    if (input.outcome?.status === "failed") return "completion_failed";
+    if (input.outcome?.status === "cancelled") return "completion_cancelled";
+  } else if (input.type === "continuation") {
+    if (input.source?.domain?.id === "rsi.schedule") return "schedule";
+    if (input.source?.domain?.id === "rsi.goal") return "goal";
+  } else if (input.type === "command" && input.source?.command === "rsi.schedule.run") return "schedule";
+  return input.type;
+}
+
 function projectConversationFact(
   factWrapper: Record<string, unknown>,
   turnUsage: TurnUsageWindow | undefined,
@@ -772,7 +797,7 @@ function projectConversationFact(
     }
   } else if (kind === "input_message_claimed" && Array.isArray(factBody.content)) {
     sawTurnAccepted = true;
-    const source = factBody.source as {type: ContextSource | "human"; message_id?: string};
+    const source = factBody.source as Claim;
     if (source.type === "human") {
       messageId = source.message_id;
       let joined: string | undefined;
@@ -805,7 +830,7 @@ function projectConversationFact(
         };
       }
     }
-    else entry = system({kind:"context", source:source.type});
+    else entry = system({kind:"context", source:contextSource(source)});
   } else if (kind === "step_inputs_prepared") {
     const decision = factBody.decision as {messages?:{kind:string}[]};
     if (decision.messages?.some(item => item.kind !== "claimed")) entry = system({kind:"context", source:"step_inputs"});
@@ -1076,7 +1101,15 @@ function historyEntry(row: HistoryEntryWire): ConversationEntry {
   };
 }
 
+export interface TurnOutlineEntry {
+  number: number;
+  seq: number;
+  prompt: string;
+  response: string;
+}
+
 interface HistoryPageSnapshot {
+  earlierTurns: number;
   queue: InputQueue;
   coordinates?: WorkspaceCoordinates;
   entries: HistoryEntryWire[];
@@ -1106,6 +1139,7 @@ async function readHistoryPage(
     coordinates?: WorkspaceCoordinates;
     has_inherited?: boolean;
     body: {
+      earlier_turns?: number;
       entries: HistoryEntryWire[];
       last_settled_seq?: number;
       turn_usage?: TurnUsagePage;
@@ -1122,7 +1156,7 @@ async function readHistoryPage(
     };
   };
   const reply = await mux.call<Reply>(
-    `/api/v2/${SESSION_API}/session/conversation-history/14/read`,
+    `/api/v2/${SESSION_API}/session/conversation-history/15/read`,
     {
       target: sessionId,
       input: {
@@ -1139,6 +1173,7 @@ async function readHistoryPage(
   }
   const {
     entries,
+    earlier_turns = 0,
     last_settled_seq = 0,
     unmatched_tool_intents = [],
     running = false,
@@ -1151,6 +1186,7 @@ async function readHistoryPage(
     !Array.isArray(entries) ||
     !Number.isSafeInteger(durable_seq) ||
     durable_seq < 0 ||
+    !Number.isSafeInteger(earlier_turns) || earlier_turns < 0 || earlier_turns >= (nextCursor ?? 1) ||
     !Number.isSafeInteger(last_settled_seq) || last_settled_seq < 0 || last_settled_seq > durable_seq ||
     !Number.isSafeInteger(durable_control_seq) ||
     durable_control_seq < 0 ||
@@ -1163,6 +1199,7 @@ async function readHistoryPage(
   }
   return {
     coordinates: reply.coordinates,
+    earlierTurns: earlier_turns,
     entries,
     turnUsage: reply.body.turn_usage,
     modelRequests: reply.body.model_requests ?? [],
@@ -1215,6 +1252,7 @@ export class SessionViewController {
   #attaching = false;
   onDispose?: () => void;
   isRoot = false;
+  earlierTurns = 0;
   commandRevision:CommandRevisionWire | null = null;
   factSeq = 0;
   runningTurn?:string;
@@ -1235,6 +1273,17 @@ export class SessionViewController {
   get questionDrafts() { return this.#owner.questionDrafts; }
   requestHostOwner(target:string) { this.#owner.requestHostOwner(target); }
 
+  async recordedFact(seq: number, signal: AbortSignal) {
+    const target = this.targetSessionId;
+    const reply = await this.mux.call<{
+      target:string; body:{facts:({seq:number; timestamp_ms:number; type:string} & Record<string,unknown>)[]};
+    }>(`/api/v2/${SESSION_API}/session/history/11/read`, {target,input:{before:seq + 1,limit:1}},
+      AbortSignal.any([signal, this.signal]));
+    const source = reply.body.facts[0];
+    if (reply.target !== target || source?.seq !== seq) throw new Error(t("history.unavailable"));
+    return source;
+  }
+
   observeRevision(revision:CommandRevisionWire) {
     this.commandRevision = laterRevision(this.commandRevision, revision);
   }
@@ -1242,6 +1291,7 @@ export class SessionViewController {
   acceptPage(page:HistoryPageSnapshot, running = page.running) {
     this.usage.include(page.turnUsage);
     this.isRoot = page.isRoot;
+    this.earlierTurns = page.earlierTurns;
     this.factSeq = page.durableSeq;
     this.#durableTurnRunning = running;
     this.runningTurn = running ? page.entries.findLast(row => row.turn_id)?.turn_id : undefined;
@@ -1451,10 +1501,34 @@ export class SessionViewController {
     );
   }
 
-  async loadEarlierHistory(): Promise<void> {
+  get partialHistory() { return typeof this.store.getSnapshot().earlierHistoryBefore === "number"; }
+
+  async turnOutline(number:number, signal:AbortSignal) {
+    const target = this.targetSessionId;
+    const {body, target:source} = await this.mux.call<{target:string;body:TurnOutlineEntry}>(
+      `/api/v2/${SESSION_API}/session/turn-outline/1/read`, {target,input:number},
+      AbortSignal.any([this.signal, signal]));
+    if (source !== target || body.number !== number || !Number.isSafeInteger(body.seq) || body.seq < number ||
+        typeof body.prompt !== "string" || typeof body.response !== "string") {
+      throw Error(t("history.unavailable"));
+    }
+    return body;
+  }
+
+  async loadThroughTurn(seq:number, signal:AbortSignal) {
+    const scope = AbortSignal.any([this.signal, signal]);
+    while (!scope.aborted) {
+      const before = this.store.getSnapshot().earlierHistoryBefore;
+      if (typeof before !== "number" || before <= seq) return true;
+      await this.loadEarlierHistory(Math.min(512, before - seq), scope);
+      if (before === this.store.getSnapshot().earlierHistoryBefore) return false;
+    }
+    return false;
+  }
+
+  async loadEarlierHistory(limit = 128, signal = this.signal): Promise<void> {
     const { activeSessionId, earlierHistoryBefore, loadingEarlierHistory } = this.store.getSnapshot();
     if (!activeSessionId || earlierHistoryBefore === null || loadingEarlierHistory) return;
-    const {signal} = this;
     this.store.setState(s => ({ ...s, loadingEarlierHistory: true }));
     try {
       if (typeof earlierHistoryBefore === "object") {
@@ -1481,8 +1555,12 @@ export class SessionViewController {
           earlierHistoryBefore:earlier, loadingEarlierHistory:false}));
         return;
       }
-      const page = await readHistoryPage(this.mux, activeSessionId, earlierHistoryBefore, false, signal, this.parentSessionId ? {limit:128, includeInherited:false} : undefined);
-      if (signal.aborted) return;
+      const page = await readHistoryPage(this.mux, activeSessionId, earlierHistoryBefore, false, signal, {limit, includeInherited:!this.parentSessionId});
+      if (signal.aborted) {
+        if (!this.signal.aborted) this.store.setState(s => ({...s,loadingEarlierHistory:false}));
+        return;
+      }
+      this.earlierTurns = page.earlierTurns;
       this.usage.include(page.turnUsage);
       const older = page.entries.map(historyEntry);
       const intents = page.unmatchedToolIntents;
@@ -1516,8 +1594,9 @@ export class SessionViewController {
         };
       });
     } catch (err) {
-      if (!signal.aborted) this.store.setState(s => ({
-        ...s, loadingEarlierHistory: false, lastError: err instanceof Error ? err.message : String(err),
+      if (!this.signal.aborted) this.store.setState(s => ({
+        ...s, loadingEarlierHistory: false,
+        lastError: signal.aborted ? s.lastError : err instanceof Error ? err.message : String(err),
       }));
     }
   }
@@ -1762,6 +1841,11 @@ export class WorkbenchController {
   readonly #turnUsage = new TurnUsageWindow();
   canOfferAction(turn: string) { return !!this.#primary?.isRoot && this.#turnUsage.answered(turn); }
   get usageVersion() { return this.#turnUsage.version; }
+  get outlineView() { return this.#primary; }
+  get runningSince() {
+    const id = this.#primary?.runningTurn;
+    return id ? this.#turnUsage.result(id)?.admitted_ms : undefined;
+  }
   turnUsage(turn: string) { return this.#turnUsage.complete(turn); }
   turnResult(turn: string) { return this.#turnUsage.result(turn); }
   get #observedFactSeq() { return this.#primary?.factSeq ?? 0; }
@@ -3733,16 +3817,9 @@ export class WorkbenchController {
   }
 
   async recordedFact(seq: number, signal: AbortSignal) {
-    const target = this.store.getSnapshot().activeSessionId;
-    if (!target) throw new Error(t("history.unavailable"));
-    const attachment = this.#primary?.signal;
-    const reply = await this.mux.call<{
-      target:string; body:{facts:({seq:number; timestamp_ms:number; type:string} & Record<string,unknown>)[]};
-    }>(`/api/v2/${SESSION_API}/session/history/11/read`, {target,input:{before:seq + 1,limit:1}},
-      attachment ? AbortSignal.any([signal, attachment]) : signal);
-    const source = reply.body.facts[0];
-    if (reply.target !== target || source?.seq !== seq) throw new Error(t("history.unavailable"));
-    return source;
+    const view = this.#currentView();
+    if (!view) throw new Error(t("history.unavailable"));
+    return view.recordedFact(seq, signal);
   }
 
   prepareSessionFeedback(target:string, category:AnswerFeedback["category"], text:string) {
@@ -3757,40 +3834,34 @@ export class WorkbenchController {
     };
   }
 
-  feedbackFor({ id, factSeq }: Pick<ConversationEntry, "id" | "factSeq">) {
-    const { activeSessionId } = this.store.getSnapshot();
-    if (!activeSessionId || !factSeq) return null;
-    const target = activeSessionId;
+  readonly #ratings = new WeakMap<ConversationEntry, {rating: FeedbackRating; version:number} | null>();
+
+  feedbackFor(entry:ConversationEntry) {
+    const target = this.store.getSnapshot().activeSessionId;
+    const {factSeq} = entry;
+    if (!target || !factSeq) return null;
     const selection = this.#selectionSeq;
     const currentSession = () => this.#selectionSeq === selection
-      && this.store.getSnapshot().activeSessionId === activeSessionId;
-    const publish = (head: SavedAnswerFeedback | null) => {
-      if (!currentSession()) return;
-      this.store.setState(state => {
-        const index = state.entries.findLastIndex(item => item.id === id);
-        if (index < 0) return state;
-        const current = state.entries.at(index)!;
-        const rating = head?.value.rating;
-        if (current.rating === rating && current.feedbackVersion === head?.version) return state;
-        const entries = state.entries.with(index, { ...current, rating, feedbackVersion: head?.version });
-        return { ...state, entries };
-      });
+      && this.store.getSnapshot().activeSessionId === target;
+    const remember = (saved:SavedAnswerFeedback | null) => {
+      const head = saved && {version:saved.version, rating:saved.value.rating};
+      if (currentSession()) this.#ratings.set(entry,head);
+      return head;
     };
+    const current = () => this.#ratings.get(entry);
     return {
-      currentSession,
+      currentSession, current,
       read: async () => {
-        const { body } = await this.mux.call<{ body: SavedAnswerFeedback | null }>(
-          `/api/v2/${SESSION_API}/session/message-feedback/1/read`, { target, input: factSeq });
-        publish(body);
-        return body;
+        const {body} = await this.mux.call<{body:SavedAnswerFeedback | null}>(
+          `/api/v2/${SESSION_API}/session/message-feedback/1/read`, {target, input:factSeq}, this.#primary?.signal);
+        return remember(body);
       },
-      change: async (observed: SavedAnswerFeedback | null, value: AnswerFeedback | null) => {
+      change: async (observed:{version:number} | null, value:AnswerFeedback | null) => {
         if (!currentSession()) return null;
-        const { body } = await this.mux.call<{ body: { status: "saved" | "conflict"; current: SavedAnswerFeedback | null } }>(
+        const {body} = await this.mux.call<{body:{status:"saved" | "conflict"; current:SavedAnswerFeedback | null}}>(
           `/api/v2/${SESSION_API}/session/change-message-feedback/1/mutation`,
-          { target, input: { message_seq: factSeq, if_version: observed?.version ?? null, value } });
-        publish(body.current);
-        return body;
+          {target,input:{message_seq:factSeq, if_version:observed?.version ?? null, value}});
+        return {status:body.status,current:remember(body.current)};
       },
     };
   }

@@ -649,9 +649,13 @@ test("reading handles coalesce input and use local pointer coordinates without l
   const frames = [];
   doc.defaultView.requestAnimationFrame = cb => frames.push(cb);
   const send = (type, clientX) => handle.dispatchEvent({type, pointerId:1, button:0, offsetY:120, clientY:140, clientX});
+  send("pointermove", 45);
+  assert.equal(frames.length, 0);
+  assert(!handle.style.getPropertyValue("--rsi-width-handle-y"));
   send("pointerdown", 50);
   for (let x = 51; x <= 65; x++) send("pointermove", x);
   assert.equal(frames.length, 1);
+  assert(!handle.style.getPropertyValue("--rsi-width-handle-y"));
   frames[0]();
   assert.equal(handle.style.getPropertyValue("--rsi-width-handle-y"), "120px");
   assert.equal(rw.getResolvedWidth(), 910);
@@ -1297,6 +1301,21 @@ test("reasoning previews ignore blank work and wait for completed paragraph head
   assert.equal(turn.stepCount, 0);
 });
 
+test("context and prompt receipts preserve the group's actual tool activity", () => {
+  const activity = (...calls) => {
+    const entries = [{role:"user"},{role:"system",notice:{kind:"context",source:"runtime_context"}},
+      {role:"system",notice:{kind:"system_prompt"}}, ...calls.map(toolName => ({role:"tool",toolName}))]
+      .map((row,i) => ({...row,id:String(i),turnId:"check",text:""}));
+    const turns = assembleConversationTurns(entries);
+    const rows = projectFoldedChatItems(turns,{viewMode:"standard",collapseTiming:"completion",foldedReplies:"all"},
+      new Map(),{lastTurnRunning:true});
+    return rows.find(row => row.kind === "step-fold").activity;
+  };
+  assert.equal(activity(),"context");
+  assert.equal(activity("bash","pwsh"),"command");
+  assert.equal(activity("bash","read"),"work");
+});
+
 test("work details distinguish running and historical groups and preserve every requested reply", () => {
   const rows = [
     {role:"user", id:"prompt", text:"Check"},
@@ -1599,7 +1618,7 @@ test("process-folding & turn-outline: WeakMap-memoized 200-turn folding and virt
   let reads = 0;
   const userText = createUserText();
   const rail = createTurnOutlineRail({
-    doc, stage,
+    doc, stage, view: () => undefined,
     promptPrefix(text, limit) {
       reads++;
       return userText.prefix(text, limit);
@@ -1643,6 +1662,59 @@ test("process-folding & turn-outline: WeakMap-memoized 200-turn folding and virt
   rail.setActiveTurn(195);
   assert.equal(rail.nav.querySelector('[data-turn-number="195"]')?.getAttribute("aria-current"), "true");
   assert.equal(rail.nav.querySelector('[data-turn-number="195"]').tabIndex, 0);
+  rail.dispose();
+});
+
+test("older Turn marks share one preview per focus and retire on escape or session changes", async () => {
+  const { doc } = createFakeDoc();
+  const stage = doc.createElement("div");
+  doc.body.append(stage);
+  const reads = [];
+  const turns = assembleConversationTurns([
+    {id:"u", turnId:"open", role:"user",text:"Current prompt"},
+    {id:"a", turnId:"open", role:"assistant",text:"Unsettled answer"},
+  ]);
+  let view = {
+    earlierTurns: 2, partialHistory: true, runningTurn:"open",
+    turnOutline(number,signal) {
+      return new Promise(resolve => reads.push({number, signal, resolve}));
+    },
+  };
+  const rail = createTurnOutlineRail({
+    doc, stage, view:() => view, promptPrefix:createUserText().prefix,
+    onJumpToTurn: () => assert.fail("unselected"),
+  });
+  rail.update(turns,1280,true);
+  rail.setActiveTurn(1);
+  const current = rail.nav.querySelector('[data-turn-number="3"]');
+  assert.equal(current.getAttribute("aria-current"),"true");
+  current.dispatchEvent({type:"focus"});
+  assert.match(rail.tooltip.textContent,/Current prompt/);
+  assert.doesNotMatch(rail.tooltip.textContent,/Unsettled/);
+  assert.equal(reads.length,0);
+  view.runningTurn = undefined;
+  rail.update(turns,1280,true);
+  assert.match(rail.tooltip.textContent,/Unsettled/);
+
+  const older = rail.nav.querySelector('[data-turn-number="1"]');
+  older.dispatchEvent({type:"focus"});
+  older.dispatchEvent({type:"pointerenter"});
+  assert.deepEqual(reads.map(row => row.number),[1]);
+  rail.nav.dispatchEvent({type:"keydown",key:"Escape"});
+  assert(reads[0].signal.aborted);
+  reads[0].resolve({prompt:"Stale",response:"Stale"});
+  await Promise.resolve();
+  assert.equal(rail.tooltip.hidden,true);
+  older.dispatchEvent({type:"focus"});
+  const key = "sk-" + "a1".repeat(24);
+  reads[1].resolve({prompt:"Use " + key, response:"Recorded answer"});
+  await Promise.resolve();
+  assert.match(rail.tooltip.textContent,/Recorded answer/);
+  assert.doesNotMatch(rail.tooltip.textContent,/sk-/);
+  view = {...view};
+  rail.update(turns,1280,true);
+  assert(reads[1].signal.aborted);
+  assert(rail.tooltip.hidden);
   rail.dispose();
 });
 
@@ -3141,6 +3213,7 @@ test("compaction, output limits and written plans survive collapsing work", () =
   assert.deepEqual(rows.filter(row=>row.kind==="entry").map(row=>row.key), ["auto","reply","end","manual"]);
   assert.equal(rows.find(row=>row.kind==="turn-tail").tail.plan.seq, 2);
   assert.equal(turns.at(-1).turnId, undefined);
+  assert.deepEqual(turns.map(turn => turn.ordinal), [1,1]);
 });
 
 test("file mentions use committed effects from the closing turn, with no ambiguous shortcuts", async () => {
