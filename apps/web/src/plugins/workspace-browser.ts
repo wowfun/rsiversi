@@ -864,7 +864,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       const created = !binding.pin;
       if (!binding.pin) {
         binding.pin = pinButton(binding);
-        wrapper.insertBefore(binding.pin, binding.archive ?? null);
+        wrapper.append(binding.pin);
       }
       const pin = binding.pin;
       if (created || changed) pin.setAttribute("data-pin-session", item.sessionId);
@@ -875,7 +875,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       binding.pinned = wantPinned;
       binding.pinLabel = labelAction(pin, wantPinned ? cachedUnpinLabel : cachedPinLabel, text, titleChanged, binding.pinLabel);
     }
-    if (binding.archive && !!previous?.archived !== isArchived) {
+    if (binding.archive && (!showArchive || !!previous?.archived !== isArchived)) {
       binding.archive.remove();
       binding.archive = undefined;
       binding.archiveLabel = undefined;
@@ -887,15 +887,11 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
         action.className = "rsi-btn-ghost rsi-row-action";
         action.append(icon(doc, isArchived ? "archive-off" : "archive"));
         action.onclick = () => archive(binding.item);
-        wrapper.append(action);
+        wrapper.insertBefore(action, binding.pin ?? null);
         binding.archive = action;
       }
       if (created || changed) binding.archive.setAttribute("data-archive-session", item.sessionId);
       binding.archiveLabel = labelAction(binding.archive, isArchived ? t("nav.unarchive") : cachedArchiveLabel, text, titleChanged, binding.archiveLabel);
-    } else if (binding.archive) {
-      binding.archive.remove();
-      binding.archive = undefined;
-      binding.archiveLabel = undefined;
     }
     if (extensions.size) {
       const prevForExt = wasPooled ? undefined : previous || undefined;

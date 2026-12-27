@@ -359,6 +359,8 @@ keeps the user's current sidebar choice.
 
 The primary sidebar defaults to 280 CSS pixels. Its divider resizes the
 expanded column from 264 to 420 pixels by drag, arrow keys, Home and End.
+Paint the separator inside that width so the scroll area keeps its full
+width and both margins stay equal at each display density.
 Remember the user's expanded width on this browser after a completed drag
 or keyboard adjustment. Returning to 280 clears the preference. Opening
 the workbench, moving the pointer, changing panels and resizing the window
@@ -474,6 +476,11 @@ messages scroll within the notice, leaving Undo and Close in view. Both
 actions have 44 pixel touch targets.
 Session marks flank the title. On hover-capable devices, trailing marks
 make room for row actions while the pointer or focus is in the row.
+More, Archive and Pin appear in that order in both the row and Tab
+sequence when all three are available. Pin stays at the trailing edge
+so that a pinned Session keeps its marker in place as the actions appear.
+Action glyphs keep at least 3 to 1 contrast against the highlighted row.
+Use the primary label color on hover and keyboard focus.
 Blank Sessions show neither contributed marks nor actions. A launcher
 can show a count after its label or a compact mark over its rail icon.
 

@@ -6058,6 +6058,16 @@ async function checkPreviewLifetime(page) {
   assert(await menu.isHidden());
 }
 
+function sidebarFill(el) {
+  const mat = el.querySelector(".rsi-menu-material") ?? el;
+  const style = getComputedStyle(mat);
+  if (!style.backgroundColor.startsWith("rgba")) return style.backgroundColor;
+  if (mat !== el && !style.backdropFilter.includes("blur(40px)")) throw Error("unfiltered sidebar text");
+  const [r,g,b,a] = style.backgroundColor.match(/[\d.]+/g).map(Number);
+  const base = getComputedStyle(document.querySelector(".rsi-pane-left")).backgroundColor.match(/[\d.]+/g).map(Number);
+  return "rgb(" + [r,g,b].map((value,i) => Math.round(value*a + base[i]*(1-a))).join(",") + ")";
+}
+
 async function checkSessionMenu(page, row) {
   const menu = page.locator(".rsi-context-menu:visible");
   const custom = menu.getByRole("menuitem", {name:"Schedule for later"});
@@ -6072,6 +6082,33 @@ async function checkSessionMenu(page, row) {
     flash.register({slot:"sidebar.workspaces.session.menu.item",id:"temporary",order:0,render() {}});
   });
   assert.equal(await more.count(), 1, "discard during installation restores the native menu trigger");
+  const setPin = pinned => page.evaluate(pinned => window.__E2E__.controller.store.setState(s => ({
+    ...s, sessions:s.sessions.map(item => item.sessionId === "browse-2" ? {...item,pinned} : item),
+  })), pinned);
+  await setPin(false);
+  const archive = row.locator('..').locator('[data-archive-session]');
+  const pin = row.locator('..').locator('[data-pin-session]');
+  await row.hover();
+  const glyph = await pin.evaluate(el => getComputedStyle(el).color);
+  const fill = await row.locator('..').evaluate(sidebarFill);
+  assert(colorContrast(glyph, fill) >= 3, glyph + ' on ' + fill);
+  await row.focus();
+  await page.keyboard.press("Tab");
+  assert(await focused(more));
+  await page.keyboard.press("Tab");
+  assert(await focused(archive), "Archive precedes Pin in Tab order");
+  await page.keyboard.press("Tab");
+  assert(await focused(pin), "Pin is the trailing action");
+  const edge = (await pin.boundingBox()).x;
+  assert((await archive.boundingBox()).x < edge);
+  await page.mouse.move(700,200);
+  await setPin(true);
+  const pinned = page.locator('[data-pin-session="browse-2"].is-pinned');
+  await pinned.waitFor();
+  await pinned.evaluate(el => el.blur());
+  assert.equal((await pinned.boundingBox()).x, edge, "Pin stays put as the row moves to the pinned group");
+  await setPin(undefined);
+  await pin.waitFor({state:"detached"});
   await row.press("Shift+F10");
   assert(await menu.isVisible(), "the row must offer a keyboard menu");
   const rename = menu.locator('[data-menu-action="rename"]');
@@ -6495,15 +6532,7 @@ async function checkSidebarPanels(context, origin, locale, touch = false) {
     assert.equal(await menu.getByRole('menuitem').count(), 4);
     const groupLine = menu.getByRole('separator');
     assert.equal(await groupLine.count(), 1, 'hidden launchers form a distinct group');
-    const menuFill = await menu.evaluate(el => {
-      const mat = el.querySelector(".rsi-menu-material") ?? el;
-      const style = getComputedStyle(mat);
-      if (!style.backgroundColor.startsWith("rgba")) return style.backgroundColor;
-      if (!style.backdropFilter.includes("blur(40px)")) throw Error("unfiltered sidebar text");
-      const [r,g,b,a] = style.backgroundColor.match(/[\d.]+/g).map(Number);
-      const base = getComputedStyle(document.querySelector(".rsi-pane-left")).backgroundColor.match(/[\d.]+/g).map(Number);
-      return "rgb(" + [r,g,b].map((value,i) => Math.round(value*a + base[i]*(1-a))).join(",") + ")";
-    });
+    const menuFill = await menu.evaluate(sidebarFill);
     assert.match(menuFill, /^rgb\(\d+,\s*\d+,\s*\d+\)$/);
     await page.emulateMedia({contrast:"more"});
     assert.match(await menu.evaluate(el => getComputedStyle(el.querySelector(".rsi-menu-material") ?? el).backgroundColor), /^rgb\(/);
@@ -19530,7 +19559,7 @@ async function checkSidebarWidth(browser,origin,locale,userAgent) {
       return {retained:el.contains(wide), from, to:wide.offsetWidth, duration:transition?.effect.getTiming().duration,
         fade:fading?.effect.getTiming().duration};
     });
-    assert(closing.retained && closing.from > 240 && closing.from === closing.to, JSON.stringify(closing));
+    assert(closing.retained && closing.from === 280 && closing.from === closing.to, JSON.stringify(closing));
     assert.equal(closing.duration,300);
     assert.equal(closing.fade,150);
     await waitForNavigation(page);
