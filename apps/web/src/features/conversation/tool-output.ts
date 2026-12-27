@@ -185,6 +185,15 @@ export function renderToolOutput(
       text("pre", value.conversation);
       break;
     }
+    case "run_code": {
+      if (result && !entry.isError && !result.is_error && "value" in result) {
+        body.classList.add("rsi-tool-preview");
+        text("pre", JSON.stringify(result.value, null, 2));
+      } else if (typeof value?.error === "string") {
+        text("pre", value.error);
+      }
+      break;
+    }
     case "report_result": {
       if (value && !entry.isError && !result?.is_error) {
         body.classList.add("rsi-tool-preview");

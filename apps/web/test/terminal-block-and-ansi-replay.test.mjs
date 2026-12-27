@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { appendAnsi, hasVisibleAnsiOutput } from "../src/primitives/ansi.ts";
 import { createTerminalBlock, terminalPromptLabel } from "../src/primitives/terminal-block.ts";
-import { createToolDisclosure } from "../src/features/conversation/tool-output.ts";
+import { createToolDisclosure, renderToolOutput } from "../src/features/conversation/tool-output.ts";
 
 class MockText {
   constructor(data) {
@@ -226,4 +226,16 @@ test("TerminalBlock and Bash tool disclosure omit zero exit badge and hydrate sh
   assert.ok(term);
   assert.equal(term.find(n => n.className === "rsi-terminal-command")?.textContent, "printf 'check-1\\ncheck-2\\n'");
   assert.equal(term.find(n => n.className.includes("rsi-terminal-stream"))?.textContent, "check-1\ncheck-2");
+});
+
+test("foreground TypeScript shows the returned value without process metadata", () => {
+  const doc = mockDoc();
+  const render = (value, is_error = false) => renderToolOutput(doc, {
+    toolName:"run_code", text:"",
+    toolResult:{value, content:[], is_error, enforcement:[{workspace:"/work/private"}]},
+  }).textContent;
+  for (const result of [null, false, 42, "word", {value:{total:42}}]) {
+    assert.equal(render(result), JSON.stringify(result, null, 2));
+  }
+  assert.equal(render({error:"fixture failure"}, true), "fixture failure");
 });
