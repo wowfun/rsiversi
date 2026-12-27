@@ -27,15 +27,6 @@ function sanitizeLeafUploadName(rawName = ""): string {
 
 export class AttachmentRefused extends Error {}
 
-const INITIAL_NATIVE_FETCH =
-  typeof fetch === "function" && Function.prototype.toString.call(fetch).includes("[native code]")
-    ? fetch
-    : undefined;
-const INITIAL_NATIVE_XHR =
-  typeof XMLHttpRequest === "function" && Function.prototype.toString.call(XMLHttpRequest).includes("[native code]")
-    ? XMLHttpRequest
-    : undefined;
-
 export async function publishFileAttachment(
   file: Blob & { name?: string },
   {hostEpoch, deviceId}: {hostEpoch: string; deviceId: string},
@@ -60,56 +51,25 @@ export async function publishFileAttachment(
   }
 
   signal?.throwIfAborted();
-  const useFastFetch =
-    file.size <= 256 * 1024 &&
-    INITIAL_NATIVE_FETCH !== undefined &&
-    INITIAL_NATIVE_XHR !== undefined &&
-    fetch === INITIAL_NATIVE_FETCH &&
-    XMLHttpRequest === INITIAL_NATIVE_XHR;
-  const ref = useFastFetch
-    ? await (async () => {
-        let response: Response;
-        try {
-          response = await fetch("/api/v2/media/publish-file", {
-            method: "POST",
-            headers,
-            body: file,
-            credentials: "same-origin",
-            signal,
-          });
-        } catch (error) {
-          if (signal?.aborted) throw signal.reason ?? error;
-          throw new Error(t("composer.uploadFailed"));
-        }
-        const code = response.status;
-        if (code >= 200 && code < 300) {
-          progress?.(file.size);
-          return (await response.json().catch(() => null)) as Partial<PublishedFileRef> | null;
-        }
-        if ([400, 413, 415, 422].includes(code)) {
-          throw new AttachmentRefused(t("composer.uploadRefused", { code }));
-        }
-        throw new Error(t("composer.uploadFailed") + " (HTTP " + code + ")");
-      })()
-    : await new Promise<Partial<PublishedFileRef> | null>((resolve, reject) => {
-        const request = new XMLHttpRequest();
-        request.open("POST", "/api/v2/media/publish-file");
-        request.responseType = "json";
-        for (const [key, value] of Object.entries(headers)) request.setRequestHeader(key, value);
-        const cancel = () => request.abort();
-        signal?.addEventListener("abort", cancel, {once:true});
-        request.onloadend = () => signal?.removeEventListener("abort", cancel);
-        request.onabort = () => reject(signal?.reason);
-        request.onerror = () => reject(new Error(t("composer.uploadFailed")));
-        request.onload = () => {
-          const code = request.status;
-          if (code >= 200 && code < 300) resolve(request.response);
-          else if ([400, 413, 415, 422].includes(code)) reject(new AttachmentRefused(t("composer.uploadRefused", {code})));
-          else reject(new Error(t("composer.uploadFailed") + " (HTTP " + code + ")"));
-        };
-        if (progress) request.upload.onprogress = event => progress(event.loaded);
-        request.send(file);
-      });
+  const ref = await new Promise<Partial<PublishedFileRef> | null>((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open("POST", "/api/v2/media/publish-file");
+    request.responseType = "json";
+    for (const [key, value] of Object.entries(headers)) request.setRequestHeader(key, value);
+    const cancel = () => request.abort();
+    signal?.addEventListener("abort", cancel, {once:true});
+    request.onloadend = () => signal?.removeEventListener("abort", cancel);
+    request.onabort = () => reject(signal?.reason);
+    request.onerror = () => reject(new Error(t("composer.uploadFailed")));
+    request.onload = () => {
+      const code = request.status;
+      if (code >= 200 && code < 300) resolve(request.response);
+      else if ([400, 413, 415, 422].includes(code)) reject(new AttachmentRefused(t("composer.uploadRefused", {code})));
+      else reject(new Error(t("composer.uploadFailed") + " (HTTP " + code + ")"));
+    };
+    if (progress) request.upload.onprogress = event => progress(event.loaded);
+    request.send(file);
+  });
   if (typeof ref?.id !== "string" || !/^[0-9a-f]{64}$/.test(ref.id) ||
       ref.name !== uploadName || ref.bytes !== file.size) {
     throw new Error("Invalid FileRef returned by /api/v2/media/publish-file");

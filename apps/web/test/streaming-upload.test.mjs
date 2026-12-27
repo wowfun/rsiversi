@@ -38,3 +38,25 @@ test("a publication receipt must identify the file the composer sent", async t =
     await assert.rejects(publishFileAttachment(file, identity), /Invalid FileRef/);
   }
 });
+
+test("small and large blobs use the same session-bound transport with cancellable progress", async t => {
+  const requests = [];
+  mockUpload(t, (_url,{headers,body},xhr) => {
+    requests.push({headers,body,xhr});
+    return new Promise(()=>{});
+  });
+  for (const size of [12,512 * 1024]) {
+    const file = new File([new Uint8Array(size)],"sample.bin");
+    const abort = new AbortController();
+    const loaded = [];
+    const pending = publishFileAttachment(file,identity,"child",abort.signal,n=>loaded.push(n));
+    const {headers,body,xhr} = requests.at(-1);
+    assert.equal(headers["x-rsi-session-id"],"child");
+    assert.equal(body,file);
+    xhr.upload.onprogress({loaded:5});
+    assert.deepEqual(loaded,[5]);
+    abort.abort();
+    await assert.rejects(pending,{name:"AbortError"});
+    assert(xhr.aborted);
+  }
+});
