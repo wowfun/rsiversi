@@ -15415,7 +15415,7 @@ dialog.rsi-image-lightbox::backdrop {
 .rsi-edit-folders strong, .rsi-edit-folders small { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .rsi-edit-folders strong { font-weight: 500; }
 .rsi-edit-folders small { color: var(--rsi-text-muted); font-size: 12px; margin-top: 3px; }
-.rsi-edit-folders .is-unavailable, .rsi-edit-workspace [role="alert"] { color: var(--rsi-danger); }
+.rsi-edit-folders .is-unavailable, .rsi-edit-workspace [role="alert"] { color: var(--rsi-danger-ink); }
 .rsi-edit-folders button, .rsi-main-folder { padding: 4px 7px; font-size: 12px; border-radius: 7px; }
 .rsi-main-folder { color: var(--rsi-accent-ink); background: color-mix(in srgb, var(--rsi-accent) 10%, transparent); }
 .rsi-edit-workspace .rsi-add-folder { gap: 6px; margin-inline-start: -6px; color: var(--rsi-accent-ink); }

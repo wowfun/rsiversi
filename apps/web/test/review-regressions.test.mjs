@@ -3,6 +3,7 @@ import test from "node:test";
 import { setLocale } from "../src/kernel/i18n.ts";
 import { MuxCallError } from "../src/kernel/mux-client.ts";
 import { SlotRegistry } from "../src/kernel/slots.ts";
+import { createStore } from "../src/kernel/store.ts";
 import { SetupController } from "../src/models/setup-store.ts";
 import { createModelsSettingsController } from "../src/plugins/models-settings.ts";
 import { openEditWorkspace } from "../src/plugins/workspace-dialogs.ts";
@@ -465,7 +466,7 @@ test("findings #41 and #44: workspace rename prefills raw stored name, delegates
     location: { kind: "local" },
   };
   const controller = {
-    store: { getSnapshot: () => ({ workspaces: [sshWs, sameNameWs] }) },
+    store: createStore({ workspaces: [sshWs, sameNameWs] }),
     async checkWorkspaceFolders() { return ["ok"]; },
     async updateWorkspace(id, {name}) {
       if (nextError) throw nextError;
@@ -504,4 +505,40 @@ test("findings #41 and #44: workspace rename prefills raw stored name, delegates
   await new Promise(r => setTimeout(r, 10));
   assert.deepEqual(renames, [["ws-ssh", "proj"]]);
   assert.equal(dialog.open, false);
+});
+
+test("workspace edits follow saved fields until edited and only check refused folder drafts", async () => {
+  setLocale("en");
+  const { root } = createTestDom();
+  const workspace = { id:"one", name:"Alpha", path:"/alpha", extraPaths:[], environmentRevision:1 };
+  const store = createStore({ workspaces:[workspace] });
+  const checked = [];
+  let failure = new MuxCallError("disconnected", "Disconnected");
+  const controller = {
+    store,
+    async checkWorkspaceFolders(_id, paths) { checked.push(paths); return paths.map(() => "ok"); },
+    async updateWorkspace() { throw failure; },
+  };
+  openEditWorkspace(root, controller, workspace, () => false, choose => choose("/draft"));
+  const dialog = root.querySelector("dialog");
+  const input = dialog.querySelector("input");
+  store.setState({workspaces:[{...workspace, name:"Beta", path:"/beta", environmentRevision:2}]});
+  assert.equal(input.value,"Beta");
+  assert.match(dialog.querySelector("ol").textContent,/beta/);
+  input.value = "Mine";
+  input.dispatchEvent({type:"input"});
+  dialog.querySelector(".rsi-add-folder").click();
+  store.setState({workspaces:[{...workspace, name:"Gamma", path:"/gamma", environmentRevision:3}]});
+  assert.equal(input.value,"Mine");
+  assert.match(dialog.querySelector("ol").textContent,/draft/);
+  const save = dialog.querySelector(".rsi-btn-primary");
+  await save.onclick();
+  assert.equal(dialog.querySelector('[role="alert"]').textContent,"Disconnected");
+  assert.deepEqual(checked,[["/alpha"],["/beta"],["/gamma"]]);
+  failure = new MuxCallError("domain", "Folder rejected", {code:"invalid_input"});
+  await save.onclick();
+  assert.deepEqual(checked.at(-1),["/beta","/draft"]);
+  dialog.close();
+  store.setState({workspaces:[workspace]});
+  assert.equal(checked.length,4);
 });

@@ -2,16 +2,17 @@ import { icon } from "../primitives/icon.ts";
 import { directoryLabel } from "../primitives/path-label.ts";
 import { t } from "../kernel/i18n.ts";
 import { MuxCallError } from "../kernel/mux-client.ts";
+import { selectStore } from "../kernel/store.ts";
 import type { WorkbenchController, WorkspaceItem } from "../models/session-store.ts";
 
 function workspaceErrorMessage(error: unknown): string {
-  if (error instanceof MuxCallError && (error.kind === "domain" || error.kind === "api")) {
-    const code = (error.detail as { code?: string } | null)?.code;
-    if (code === "invalid_input" || code === "invalid") {
-      return t("workspace.renameInvalid");
-    }
-  }
   return error instanceof Error ? error.message : String(error);
+}
+
+function invalidWorkspaceInput(error: unknown): error is MuxCallError {
+  if (!(error instanceof MuxCallError) || (error.kind !== "domain" && error.kind !== "api")) return false;
+  const code = (error.detail as { code?: string } | null)?.code;
+  return code === "invalid_input" || code === "invalid";
 }
 
 function restoreDialogFocus(doc: Document, root: HTMLElement, opener: Element | null): void {
@@ -71,8 +72,8 @@ export function openEditWorkspace(
   dialog.append(heading, name, section, notice, actions);
   root.append(dialog);
 
-  const initial = [workspace.path, ...workspace.extraPaths];
-  const folders = [...initial];
+  let initial = [workspace.path, ...workspace.extraPaths];
+  let folders = [...initial];
   const missing = new Set<string>();
   let pending: AbortController | undefined;
   let saving = false;
@@ -148,26 +149,48 @@ export function openEditWorkspace(
     if (focus) list.querySelector<HTMLElement>(`[data-folder-action="${focus}"]`)?.focus();
   }
 
-  async function check() {
+  async function check(paths: string[]) {
     pending?.abort();
     const request = new AbortController();
     pending = request;
     try {
-      const statuses = await controller.checkWorkspaceFolders(workspace.id, [...folders], request.signal);
+      const statuses = await controller.checkWorkspaceFolders(workspace.id, paths, request.signal);
       if (request.signal.aborted) return;
+      if (!missing.size && !statuses.includes("missing_directory")) return;
       missing.clear();
-      statuses.forEach((status, i) => { if (status === "missing_directory") missing.add(folders[i]!); });
+      statuses.forEach((status, i) => { if (status === "missing_directory") missing.add(paths[i]!); });
       renderFolders();
     } catch (error) {
-      if (!request.signal.aborted && !notice.textContent) notice.textContent = workspaceErrorMessage(error);
+      if (!request.signal.aborted && !notice.textContent) {
+        notice.textContent = invalidWorkspaceInput(error) ? t("workspace.invalidFolders") : workspaceErrorMessage(error);
+      }
     }
   }
+
+  const checkSaved = () => { if (!saving) void check(initial); };
+  const workspaces = selectStore(controller.store, s => s.workspaces);
+  const unsubscribe = workspaces.subscribe(() => {
+    const next = workspaces.getSnapshot().find(row => row.id === workspace.id);
+    if (!next) { dialog.close(); return; }
+    if (next === workspace) return;
+    if (input.value === workspace.name && input.value !== next.name) input.value = next.name;
+    if (next.environmentRevision !== workspace.environmentRevision) {
+      const untouched = !changedFolders();
+      initial = [next.path, ...next.extraPaths];
+      if (untouched) {
+        folders = [...initial];
+        renderFolders();
+      }
+      checkSaved();
+    }
+    workspace = next;
+    update();
+  });
 
   function change() {
     notice.textContent = "";
     update();
     renderFolders();
-    void check();
   }
   add.onclick = () => chooseFolder(path => {
     if (!dialog.open) return;
@@ -176,6 +199,7 @@ export function openEditWorkspace(
       return;
     }
     folders.push(path);
+    missing.delete(path);
     change();
     list.lastElementChild?.scrollIntoView({block:"nearest"});
   });
@@ -194,10 +218,13 @@ export function openEditWorkspace(
       dialog.close();
     } catch (error) {
       saving = false;
-      notice.textContent = change.folders && error instanceof MuxCallError
-        ? t("workspace.invalidFolders") : workspaceErrorMessage(error);
+      const invalid = invalidWorkspaceInput(error);
+      const rejected = invalid && error.kind === "domain" && change.folders;
+      notice.textContent = invalid
+        ? t(rejected ? "workspace.invalidFolders" : "workspace.renameInvalid")
+        : workspaceErrorMessage(error);
       update();
-      void check();
+      if (rejected) void check(rejected);
       input.focus();
     }
   };
@@ -213,13 +240,15 @@ export function openEditWorkspace(
   };
   dialog.addEventListener("cancel", event => { if (saving) event.preventDefault(); });
   dialog.addEventListener("close", () => {
+    unsubscribe();
     pending?.abort();
-    doc.defaultView?.removeEventListener("focus", check);
+    doc.defaultView?.removeEventListener("focus", checkSaved);
     dialog.remove();
     restoreDialogFocus(doc, root, opener);
   }, { once: true });
   change();
-  doc.defaultView?.addEventListener("focus", check);
+  checkSaved();
+  doc.defaultView?.addEventListener("focus", checkSaved);
   dialog.showModal();
   input.focus();
   input.select();

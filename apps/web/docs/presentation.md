@@ -1344,8 +1344,10 @@ sessions and nested groups together.
 Edit workspace accepts repeated titles. Its ordered folder rows show names
 and parent directories, with a Main folder badge on the first of multiple
 folders. Users can add, remove or set a main folder while keeping at least
-one. Folder status refreshes on open, saved membership changes, window focus
-and an invalid save. Unavailable folders can be removed but cannot become
+one. The dialog checks saved folders on open, saved membership changes and
+window focus. Local edits reuse availability by path. Only a folder rejection
+triggers a check of the proposed list. Until edited, each field follows
+the latest saved value. Unavailable folders can be removed but cannot become
 main. Save sends only changed fields, keeps errors and drafts in the dialog
 on failure, and ignores the Enter key during composition. The dialog explains
 that folder changes take effect for existing conversations at their next Turn.

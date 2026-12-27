@@ -19695,11 +19695,33 @@ async function checkTeamBoard(context, origin, locale) {
     assert.equal(await panel.locator(".rsi-session-folder.child.last").textContent(),"screenshots");
     const edit=panel.getByRole("button",{name:locale==="en"?"Edit workspace…":"编辑工作区…"});
     assert.match(await edit.getAttribute("aria-label"), /Repo A/);
+    await page.evaluate(() => {
+      const checks = window.__E2E__.folderChecks = [];
+      window.__E2E__.controller.checkWorkspaceFolders = (_id, folders) =>
+        new Promise(resolve => checks.push({folders,resolve}));
+    });
     await edit.click();
     const editor=page.locator("dialog.rsi-edit-workspace");
     await editor.waitFor();
     assert.equal(await editor.locator("input").first().inputValue(),"Repo A");
     assert.equal(await editor.locator("ol li").count(),3);
+    await editor.locator('[data-folder-action="main-1"]').click();
+    assert.equal(await page.evaluate(() => window.__E2E__.folderChecks.length), 1);
+    await page.evaluate(() => window.__E2E__.folderChecks[0].resolve(["missing_directory","ok","ok"]));
+    await editor.locator("li").nth(1).locator(".is-unavailable").waitFor();
+    assert.equal(await editor.locator('[data-folder-action="main-1"]').count(), 0);
+    const unavailable = await editor.evaluate(el => [
+      getComputedStyle(el.querySelector(".is-unavailable")).color, getComputedStyle(el).backgroundColor,
+    ]);
+    assert(colorContrast(...unavailable) >= 4.5, unavailable.join(" on "));
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({
+      path:join(process.env.RSI_WEB_REPORT, `workspace-edit-${locale}.png`),
+    });
+    await editor.locator('[data-folder-action="remove-1"]').click();
+    assert.deepEqual(await page.evaluate(() => {
+      window.dispatchEvent(new Event("focus"));
+      return window.__E2E__.folderChecks.map(check => check.folders);
+    }), Array(2).fill(["/repo/a","/tmp/design","/tmp/screenshots"]));
     await page.keyboard.press("Escape");
     await editor.waitFor({state:"detached"});
     assert(await edit.evaluate(el=>document.activeElement===el));
