@@ -21,11 +21,19 @@ hyphens or underscores. Adapters check borrowed identifiers on receipt.
 Read cursors count UTF-8 bytes in one attachment stream epoch. The receiver
 checks each page's byte extent and matches the terminal, attachment and
 starting cursor. A reset starts at zero in a strictly newer epoch. The optional
-`wait_for_output` flag makes an idle read wait for data, a reset or exit.
+`wait_for_output` flag makes an idle read wait for data, changed metadata,
+a reset or exit.
 A scope output stream takes the admitted read coordinates once. Each successful
 page supplies the next epoch and cursor. Subsequent reads wait for a change
 and the last empty page after exit ends the stream. Between pages, the stream
 owns neither the live scope nor an attachment read permit.
+
+Render each page at its `terminal.size`. A page never combines output from
+different grids. A size change can arrive without text, at the same cursor
+and epoch. A stream resumed at a nonzero cursor also reports the grid even
+if it has no pending text. A resize does not clear scrollback or require
+replacing the renderer. New attachments start with a snapshot of the current
+Host viewport, without another attachment's scrollback.
 
 An output page may carry an `appearance` snapshot of the terminal's
 [OSC overrides](../README.md). The snapshot replaces all earlier overrides.

@@ -67,10 +67,14 @@ impl Shared {
             .map_err(|_| PtyError::Capacity)?;
         Ok(format!("{prefix}-{}-{next:x}", self.generation))
     }
-    fn snapshot(&self, parser: &vt100::Parser, size: Size) -> Result<Arc<Snapshot>> {
-        let maximum = snapshot_bytes(size)?;
+    fn snapshot(&self, parser: &vt100::Parser, size: Size) -> Result<Snapshot> {
+        let maximum = snapshot_bytes(size);
         let permit = reserve(&self.snapshots, maximum)?;
-        snapshot(parser, maximum, permit)
+        Ok(Snapshot {
+            text: snapshot_text(parser, maximum)?,
+            size,
+            permit,
+        })
     }
     fn reclaim_followers(&self, now: std::time::Instant) {
         let terminals: Vec<_> = lock(&self.terminals)
@@ -85,7 +89,7 @@ impl Shared {
         &self,
         parser: &vt100::Parser,
         size: Size,
-    ) -> Result<(OwnedSemaphorePermit, Arc<Snapshot>)> {
+    ) -> Result<(OwnedSemaphorePermit, Snapshot)> {
         let queue = reserve(&self.queues, MAXIMUM_FOLLOWER_BYTES)?;
         Ok((queue, self.snapshot(parser, size)?))
     }
@@ -221,7 +225,14 @@ impl TermState {
             .rev()
             .find(|r| r.epoch == epoch && r.sequence == sequence)
     }
+    fn fit_parser(&mut self) {
+        let Size { rows, columns } = self.status.size;
+        if self.parser.screen().size() != (rows, columns) {
+            self.parser.screen_mut().set_size(rows, columns);
+        }
+    }
     fn sync_parser(&mut self) {
+        self.fit_parser();
         while let Some(chunk) = self.unparsed.pop_front() {
             self.parser.process(chunk.as_bytes());
         }
@@ -245,13 +256,15 @@ impl TermState {
     }
 }
 struct Snapshot {
+    size: Size,
     text: String,
     permit: OwnedSemaphorePermit,
 }
 struct Follower {
     appearance_pending: bool,
     last_read: std::time::Instant,
-    snapshot: Arc<Snapshot>,
+    snapshot: Snapshot,
+    delivered_size: Size,
     stream_epoch: u64,
     chunks: VecDeque<Chunk>,
     oldest: u64,
@@ -262,6 +275,7 @@ struct Follower {
 }
 struct Chunk {
     start: u64,
+    size: Size,
     text: Arc<str>,
 }
 struct Record {
@@ -298,27 +312,20 @@ fn reserve(budget: &Arc<Semaphore>, bytes: usize) -> Result<OwnedSemaphorePermit
         .try_acquire_many_owned(u32::try_from(bytes).map_err(|_| PtyError::Capacity)?)
         .map_err(|_| PtyError::Capacity)
 }
-fn screen_bytes(size: Size) -> Result<usize> {
-    size.validate()?;
-    Ok((usize::from(size.rows) * 2 + 1000) * usize::from(size.columns) * 64 + 64 * 1024)
+// Launch and resize validate the dimensions before any reservation.
+fn screen_bytes(size: Size) -> usize {
+    (usize::from(size.rows) * 2 + 1000) * usize::from(size.columns) * 64 + 64 * 1024
 }
-fn snapshot_bytes(size: Size) -> Result<usize> {
-    size.validate()?;
-    Ok(usize::from(size.rows) * usize::from(size.columns) * 160 + 16 * 1024)
+fn snapshot_bytes(size: Size) -> usize {
+    usize::from(size.rows) * usize::from(size.columns) * 160 + 16 * 1024
 }
-fn snapshot(
-    parser: &vt100::Parser,
-    maximum: usize,
-    permit: OwnedSemaphorePermit,
-) -> Result<Arc<Snapshot>> {
+fn snapshot_text(parser: &vt100::Parser, maximum: usize) -> Result<String> {
     let bytes = parser.screen().state_formatted();
     if bytes.len() > maximum {
         return Err(PtyError::Capacity);
     }
     rsi_counters::observe!(Encoding);
-    let text = String::from_utf8(bytes)
-        .map_err(|_| PtyError::Io("terminal snapshot was not UTF-8".into()))?;
-    Ok(Arc::new(Snapshot { text, permit }))
+    String::from_utf8(bytes).map_err(|_| PtyError::Io("terminal snapshot was not UTF-8".into()))
 }
 impl Scope {
     fn active(&self) -> Result<std::sync::MutexGuard<'_, ScopeState>> {
@@ -451,8 +458,6 @@ impl Scope {
             .map_err(|_| PtyError::OutcomeUnknown)?
     }
     async fn create_owned(&self, spec: Launch, creator: Creator) -> Result<Attachment> {
-        let runtime = tokio::runtime::Handle::try_current()
-            .map_err(|_| PtyError::Unavailable("Tokio runtime is unavailable".into()))?;
         spec.validate().map_err(native)?;
         let (slot, _global_creation, _scope_creation) = {
             let _terminals = lock(&self.shared.terminals);
@@ -477,7 +482,7 @@ impl Scope {
             rows: spec.size().rows,
             columns: spec.size().columns,
         };
-        let screen = reserve(&self.shared.screens, screen_bytes(size)?)?;
+        let screen = reserve(&self.shared.screens, screen_bytes(size))?;
         let parser = vt100::Parser::new(size.rows, size.columns, 1000);
         let (queue, snapshot) = match self.shared.follower_resources(&parser, size) {
             Err(PtyError::Capacity) => {
@@ -540,7 +545,7 @@ impl Scope {
         state.terminals.insert(id, term.clone());
         drop(state);
         let guard = ReaderGuard(term.clone());
-        runtime.spawn(async move {
+        tokio::spawn(async move {
             term.drain().await;
             drop(guard);
         });

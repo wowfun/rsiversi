@@ -18,8 +18,12 @@ lock. A phase query returns only the requested lifecycle state. It does
 not copy the terminal status list or acquire a controller.
 The generation admits at most 32 followers; detached shells need no follower
 reservation. Follower reclamation follows the [family lease contract](../README.md).
-Pages coalesce consecutive ready native chunks into at most 64 KiB of UTF-8
-bytes. Interactive echoes never wait for a timer. A subscription receiving
+Pages coalesce consecutive ready native chunks at the same grid dimensions
+into at most 64 KiB of UTF-8 bytes. A resize changes the grid after native
+acknowledgement and wakes waiting readers. A reader drains its previous
+grid before seeing the next one. Idle readers get a dimensions-only page.
+A resumed stream at a nonzero cursor reports the grid even when the last
+metadata page was lost. Interactive echoes never wait for a timer. A subscription receiving
 a partial bulk page (at least 2 KiB) can collect more data for up to one
 millisecond before publishing the page. A full page, reset or exit releases
 the batch immediately. The UTF-8 filter borrows ordinary text directly and
@@ -28,9 +32,11 @@ allowlist](../README.md). Only the latest terminal appearance is retained.
 A changed appearance wakes waiting readers even without printable bytes.
 Each reader gets the complete appearance on change, reset or stream restart.
 An ordinary output page neither clones nor encodes it. Server-side `vt100`
-screen emulation catches up lazily from a bounded 2 MiB unparsed queue before
-snapshot serialization or resize so active live output streams do not pay eager
-double-emulation under the state lock. Finite reads wait at most
+screen emulation catches up lazily from a bounded 2 MiB unparsed queue.
+A resize flushes any pending output at its old grid. The parser itself
+fits the new grid on demand for the next parse or snapshot. Dragging a
+separator without output or a new attachment between sizes avoids repeated
+grid copies and intermediate clipping of retained text. Finite reads wait at most
 200 ms. Each read tests readiness and collects a ready page under the same
 terminal lock. The lock excludes other readers while a page can return
 immediately. Reads that must yield or wait hold the only extra reference
@@ -40,7 +46,8 @@ can coalesce for up to two scheduler yields. A subscription keeps a weak referen
 to its original scope and owns the two identifiers. Each demanded page resolves
 the live terminal and borrows those identifiers. Closing a terminal, detaching
 the follower or retiring the scope makes subsequent reads unavailable. Overflow
-starts a new snapshot stream epoch. Neither transcript acknowledgements nor a
+starts a new snapshot stream epoch only for the affected follower. Neither
+transcript acknowledgements nor a
 browser's claimed controller state participates in this data path.
 
 There is at most one admitted native input per terminal and 32 retained receipts.

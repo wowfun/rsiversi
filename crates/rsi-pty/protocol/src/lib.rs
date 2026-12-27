@@ -195,7 +195,7 @@ impl Appearance {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OutputPage {
-    /// Terminal state at this read.
+    /// Terminal state at this read, with the grid for rendering these bytes.
     pub terminal: Terminal,
     /// Exact attachment identity.
     pub attachment: String,

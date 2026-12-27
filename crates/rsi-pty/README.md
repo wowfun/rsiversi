@@ -77,11 +77,13 @@ Creation reserves capacity under short registry locks, then spawns outside those
 locks. In-flight creations count toward capacity; retirement fences new creations
 and waits for admitted spawns before reaping every resulting child.
 
-Snapshot replacement can reuse reservations held by the snapshots it replaces.
-Retained old text is released before constructing its replacement, including shared
-snapshots; capacity failure before replacement leaves the existing stream intact.
-Refreshing a shared snapshot resets every follower using that snapshot to a new
-stream epoch, so no attachment continues reading obsolete bytes.
+Each attachment owns its snapshot. On queue overflow only the affected
+reader needs a new stream epoch. Renewal reuses the existing reservation,
+acquires any additional space before changing the stream, and releases the
+old text before serialization. A refused reservation leaves the cursor and
+retained output intact. Resize publishes dimensions in output order without
+replacing snapshots or resetting live readers. A new attachment starts from
+the current bounded Host screen.
 
 Creation requires an entered Tokio runtime. The provider checks this before
 reserving a screen or starting the native child and reports unavailable otherwise.

@@ -142,7 +142,7 @@ fn fixture_with_process(
             unparsed: VecDeque::new(),
             unparsed_bytes: 0,
             filter: filter::Filter::default(),
-            screen: reserve(&shared.screens, screen_bytes(size).unwrap()).unwrap(),
+            screen: reserve(&shared.screens, screen_bytes(size)).unwrap(),
             next_input: 1,
             reader_done: false,
             resizing: false,
@@ -621,19 +621,23 @@ async fn attachment_and_memory_limits_retirement_reject_old_live_ids() {
     }
     assert_eq!(term.attach(), Err(PtyError::Capacity));
     assert!(
-        screen_bytes(Size {
-            rows: 201,
-            columns: 80
-        })
+        term.resize(
+            "writer",
+            1,
+            Size {
+                rows: 201,
+                columns: 80
+            },
+            None
+        )
+        .await
         .is_err()
     );
     assert!(
         snapshot_bytes(Size {
             rows: 200,
             columns: 500
-        })
-        .unwrap()
-            <= 16 * 1024 * 1024
+        }) <= 16 * 1024 * 1024
     );
     term.shared.retire().await.unwrap();
     assert!(process.stopped.load(Ordering::Acquire));
@@ -671,7 +675,7 @@ async fn maximum_styled_screen_snapshot_stays_within_preallocation_bound() {
     {
         let state = lock(&term.inner);
         let snapshot = term.shared.snapshot(&state.parser, size).unwrap();
-        assert!(snapshot.text.len() <= snapshot_bytes(size).unwrap());
+        assert!(snapshot.text.len() <= snapshot_bytes(size));
     }
 
     scope.retire().await.unwrap();
@@ -923,7 +927,6 @@ async fn shrinking_screen_keeps_retained_scrollback_and_cell_capacity_charged() 
             rows: 200,
             columns: 500
         })
-        .unwrap()
     );
     scope.retire().await.unwrap();
 }
@@ -989,6 +992,124 @@ async fn failed_native_write_keeps_unknown_receipt_and_allows_explicit_takeover(
 }
 
 #[tokio::test]
+async fn resize_preserves_the_stream_and_orders_old_and_new_grid_output() {
+    let (scope, term, _) = fixture();
+    let second = term.attach().unwrap();
+    let original = second.terminal.size;
+    let wider = Size {
+        rows: 30,
+        columns: 120,
+    };
+    let budget = term.shared.snapshots.available_permits();
+    let mut output = scope.output("pty".into(), "writer".into(), 1, 0, false);
+    let cursor = output.next().await.unwrap().unwrap().next_cursor;
+    term.feed(b"old-grid\r\n").unwrap();
+    term.resize("writer", 1, wider, None).await.unwrap();
+    assert_eq!(term.shared.snapshots.available_permits(), budget);
+    term.feed(b"new-grid").unwrap();
+    let first = output.next().await.unwrap().unwrap();
+    assert!(!first.reset);
+    assert_eq!(first.terminal.size, original);
+    assert_eq!(first.cursor, cursor);
+    assert_eq!(first.text, "old-grid\r\n");
+    let next = output.next().await.unwrap().unwrap();
+    assert_eq!(next.terminal.size, wider);
+    assert_eq!(next.cursor, first.next_cursor);
+    assert_eq!(next.text, "new-grid");
+    assert_eq!(next.stream_epoch, 1);
+    let initial = term.read(&second.id, 1, 0, true).await.unwrap();
+    assert_eq!(initial.terminal.size, original);
+    assert!(!initial.reset);
+    let old = term
+        .read(&second.id, 1, initial.next_cursor, true)
+        .await
+        .unwrap();
+    assert_eq!(old.text, first.text);
+    assert_eq!(old.terminal.size, original);
+    let new = term
+        .read(&second.id, 1, old.next_cursor, true)
+        .await
+        .unwrap();
+    assert_eq!(new.text, next.text);
+    assert_eq!(new.terminal.size, wider);
+
+    let late = term.attach().unwrap();
+    let latest = term.read(&late.id, 1, 0, true).await.unwrap();
+    assert_eq!(latest.terminal.size, wider);
+    assert!(latest.text.contains("new-grid"));
+    scope.retire().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_temporary_split_without_output_does_not_clip_the_next_snapshot() {
+    let (scope, term, _) = fixture();
+    let original = lock(&term.inner).status.size;
+    term.feed(b"command-with-a-long-path.txt\r\n$ ").unwrap();
+    term.resize(
+        "writer",
+        1,
+        Size {
+            rows: 12,
+            columns: 10,
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    term.resize("writer", 1, original, None).await.unwrap();
+    let late = term.attach().unwrap();
+    let page = term.read(&late.id, 1, 0, true).await.unwrap();
+    assert_eq!(page.terminal.size, original);
+    assert!(page.text.contains("command-with-a-long-path.txt"));
+    scope.retire().await.unwrap();
+}
+
+#[tokio::test]
+async fn resize_wakes_idle_readers_and_reconnect_reports_the_grid_without_replaying_text() {
+    let (scope, term, _) = fixture();
+    let second = term.attach().unwrap();
+    let mut output = scope.output("pty".into(), "writer".into(), 1, 0, false);
+    let cursor = output.next().await.unwrap().unwrap().next_cursor;
+    let initial = term.read(&second.id, 1, 0, false).await.unwrap();
+    let mut pending = output.next();
+    assert!(futures_util::poll!(&mut pending).is_pending());
+    let narrow = Size {
+        rows: 12,
+        columns: 40,
+    };
+    term.resize("writer", 1, narrow, None).await.unwrap();
+    let changed = tokio::time::timeout(Duration::from_secs(1), pending)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(changed.text.is_empty());
+    assert_eq!(changed.terminal.size, narrow);
+    assert_eq!((changed.stream_epoch, changed.next_cursor), (1, cursor));
+    let observer = tokio::time::timeout(
+        Duration::from_secs(1),
+        term.read(&second.id, 1, initial.next_cursor, true),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(observer.terminal.size, narrow);
+    assert!(observer.text.is_empty());
+    assert!(futures_util::poll!(output.next()).is_pending());
+    drop(output);
+    let mut resumed = scope.output("pty".into(), "writer".into(), 1, cursor, true);
+    let current = tokio::time::timeout(Duration::from_secs(1), resumed.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(current.terminal.size, narrow);
+    assert_eq!(current.next_cursor, cursor);
+    assert!(current.text.is_empty());
+    scope.retire().await.unwrap();
+}
+
+#[tokio::test]
 async fn exhausted_snapshot_budget_still_allows_refresh_and_resize() {
     let (scope, term, _) = fixture();
     let size = Size {
@@ -996,11 +1117,6 @@ async fn exhausted_snapshot_budget_still_allows_refresh_and_resize() {
         columns: 500,
     };
     term.resize("writer", 1, size, None).await.unwrap();
-    for _ in 0..3 {
-        term.attach().unwrap();
-    }
-    // Four maximum snapshots leave too little for even one new full reservation.
-    assert!(term.shared.snapshots.available_permits() < snapshot_bytes(size).unwrap());
     let cursor = {
         let state = lock(&term.inner);
         state.followers["writer"].end
@@ -1008,12 +1124,14 @@ async fn exhausted_snapshot_budget_still_allows_refresh_and_resize() {
     for _ in 0..40 {
         term.feed(&vec![b'x'; 65536]).unwrap();
     }
-    let page = term.read("writer", 2, cursor, false).await.unwrap();
+    let page = term.read("writer", 1, cursor, false).await.unwrap();
     assert!(page.reset);
     assert!(!page.text.is_empty());
-    term.resize("writer", 1, size, None).await.unwrap();
-    // Resize shares one snapshot; refreshing any member safely resets that group.
+    for _ in 0..3 {
+        term.attach().unwrap();
+    }
     let before = term.shared.snapshots.available_permits();
+    assert!(before < snapshot_bytes(size));
     let (epoch, cursor) = {
         let state = lock(&term.inner);
         let follower = &state.followers["writer"];
@@ -1029,8 +1147,24 @@ async fn exhausted_snapshot_budget_still_allows_refresh_and_resize() {
             .unwrap()
             .reset
     );
-    term.resize("writer", 1, size, None).await.unwrap();
+    term.resize(
+        "writer",
+        1,
+        Size {
+            rows: 32,
+            columns: 88,
+        },
+        None,
+    )
+    .await
+    .unwrap();
     assert_eq!(term.shared.snapshots.available_permits(), 0);
+    assert!(
+        lock(&term.inner)
+            .followers
+            .iter()
+            .all(|(id, follower)| id == "writer" || follower.stream_epoch == 1)
+    );
     drop(remaining);
     scope.retire().await.unwrap();
 }
@@ -1150,20 +1284,6 @@ async fn rejected_resize_preserves_the_old_snapshot_and_reservations() {
     ));
     assert_eq!(term.shared.snapshots.available_permits(), budget);
     process.fail_resize.store(false, Ordering::Release);
-    let held = reserve(&term.shared.snapshots, budget).unwrap();
-    assert_eq!(
-        term.resize(
-            "writer",
-            1,
-            Size {
-                rows: 200,
-                columns: 500
-            },
-            None
-        )
-        .await,
-        Err(PtyError::Capacity)
-    );
     {
         let state = lock(&term.inner);
         assert_eq!(
@@ -1175,7 +1295,33 @@ async fn rejected_resize_preserves_the_old_snapshot_and_reservations() {
             before
         );
     }
+    let held = reserve(&term.shared.snapshots, budget).unwrap();
+    let size = Size {
+        rows: 200,
+        columns: 500,
+    };
+    term.resize("writer", 1, size, None).await.unwrap();
+    let (epoch, cursor) = {
+        let state = lock(&term.inner);
+        assert_eq!(state.status.size, size);
+        let follower = &state.followers["writer"];
+        (follower.stream_epoch, follower.end)
+    };
+    for _ in 0..40 {
+        term.feed(&vec![b'x'; 65536]).unwrap();
+    }
+    assert_eq!(
+        term.read("writer", epoch, cursor, false).await,
+        Err(PtyError::Capacity)
+    );
+    assert_eq!(lock(&term.inner).followers["writer"].stream_epoch, epoch);
     drop(held);
+    assert!(
+        term.read("writer", epoch, cursor, false)
+            .await
+            .unwrap()
+            .reset
+    );
     scope.retire().await.unwrap();
 }
 
@@ -1283,7 +1429,7 @@ async fn close_all_waits_for_all_native_reapers_concurrently() {
 }
 
 #[tokio::test]
-async fn cancelled_resize_waiter_keeps_old_dimensions_until_ack_and_retains_snapshot_credit() {
+async fn cancelled_resize_waiter_keeps_old_dimensions_until_ack_even_after_detach() {
     let (scope, term, process) = fixture();
     process.hold_resize.store(true, Ordering::Release);
     let original = lock(&term.inner).status.size;
