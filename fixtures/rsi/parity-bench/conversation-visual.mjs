@@ -101,7 +101,10 @@ async function showChecklist(page, native, first) {
 
 export async function enableTeam(page, native, fresh = true) {
   if (native) {
-    if (fresh) await page.locator('[data-action="new-session"]').click();
+    if (fresh) {
+      await page.locator('[data-action="new-session"]').click();
+      await page.locator('[data-session-id][aria-current="page"]').waitFor({state:'attached'});
+    }
     await page.locator('[data-action="model-options"]').click();
     await page.locator('[data-model-menu-pane="agent-team"]:visible').click();
   } else {
@@ -211,16 +214,10 @@ export async function showDiffReview(page, native) {
   }
 }
 
-async function openSidebarBrowser(page, native, first) {
+async function openSidebarBrowser(page, native) {
   const targetUrl = process.env.RSI_PARITY_BROWSER_URL;
   assert(targetUrl, 'RSI_PARITY_BROWSER_URL required for sidebar-browser surface');
   if (native) {
-    const browserEnabled = await page.evaluate(() => localStorage.getItem('rsi.sidebarBrowser.enabled.v1') === '1');
-    if (first || !browserEnabled) {
-      if (!browserEnabled) {
-        await chooseConversationAction(page, '[data-action="toggle-web-browser"]');
-      }
-    }
     await chooseConversationAction(page, '[data-action="new-browser-tab"]');
     const address = page.locator('.rsi-browser-address').first();
     await address.waitFor();
@@ -290,13 +287,13 @@ export async function startConversation(options) {
   const shellToolName = process.platform === 'win32' ? 'pwsh' : 'bash';
   const tool = surface === 'agent-team' ? {name:'team_task_create', input:task}
     : surface === 'subagent-sidechat' ? native
-      ? {name:'spawn_agent', input:{task_name:child.task, message:child.prompt, fork_turns:'none'}}
+      ? {name:'subagent', input:{task_name:child.task, message:child.prompt}}
       : {name:'subagent', input:{description:child.task, name:child.task, prompt:child.prompt}}
     : isSplitSubagents ? native
       ? {
         calls: [
-          {name:'spawn_agent', input:{task_name:child.task, message:child.prompt, fork_turns:'none'}},
-          {name:'spawn_agent', input:{task_name:secondChild.task, message:secondChild.prompt, fork_turns:'none'}},
+          {name:'subagent', input:{task_name:child.task, message:child.prompt}},
+          {name:'subagent', input:{task_name:secondChild.task, message:secondChild.prompt}},
         ],
       }
       : {
@@ -475,7 +472,7 @@ export async function startConversation(options) {
         if (surface === 'session-hover-card') return openSessionHoverCard(page, native, compact, sessionRow);
         if (surface === 'history-search') return openHistorySearch(page, native, compact);
         if (surface === 'diff-review') return showDiffReview(page, native);
-        if (surface === 'sidebar-browser') return openSidebarBrowser(page, native, first);
+        if (surface === 'sidebar-browser') return openSidebarBrowser(page, native);
         if (surface === 'subagent-sidechat') {
           await showChild(page,native);
           assert.equal(provider.requests.filter(request => (request.prompt ?? request).includes(child.prompt)).length,1);

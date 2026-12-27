@@ -205,6 +205,8 @@ try {
                 ? overlay.locator('[data-action="add-provider"]')
                 : overlay.getByRole('button', {name:/^(Add model provider|添加模型提供商)$/})
               ).first().waitFor();
+              await overlay.getByRole("heading", {name:/^(Auxiliary models|辅助模型)$/}).waitFor();
+              if (native) await overlay.locator('[data-auxiliary-models][aria-busy="false"] select[name="model"]').waitFor();
             } else if (pairing) {
               await overlay.getByRole(native ? 'tab' : 'button', {name:/^(Remote connections?|远程连接)$/}).click();
               if (native) await overlay.locator('.rsi-remote fieldset:visible li').first().waitFor();
@@ -261,6 +263,8 @@ try {
             }
             const masks = await pixelRects(page.locator(contract.masks.map(key => visual[key][product]).join(', ')));
             const dialogs = overlay ? await pixelRects(overlay) : [];
+            const dialog = components.find(item => item.name === "dialog");
+            if (dialog) assert.deepEqual([dialog.rect], dialogs, "Expected the active dialog");
             const id = `${name}-${theme}`;
             const link = contract.redact?.[product] ? page.locator(contract.redact[product]) : null;
             const redactions = link ? await pixelRects(link) : [];

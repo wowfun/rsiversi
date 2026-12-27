@@ -35,8 +35,8 @@
       "components": [
         {
           "name": "dialog",
-          "native": "[role=dialog]:visible, dialog[open]",
-          "reference": "[role=dialog]:visible, dialog[open]"
+          "native": "dialog.rsi-shortcuts[open]",
+          "reference": "[data-shortcut-modal=shortcuts]"
         }
       ],
       "masks": [
@@ -47,8 +47,8 @@
       "components": [
         {
           "name": "dialog",
-          "native": "[role=dialog]:visible, dialog[open]",
-          "reference": "[role=dialog]:visible, dialog[open]"
+          "native": "dialog.rsi-modal[open]",
+          "reference": "[data-shortcut-modal=settings]"
         },
         {
           "name": "language",
@@ -64,8 +64,8 @@
       "components": [
         {
           "name": "dialog",
-          "native": "[role=dialog]:visible, dialog[open]",
-          "reference": "[role=dialog]:visible, dialog[open]"
+          "native": "dialog.rsi-modal[open]",
+          "reference": "[data-shortcut-modal=settings]"
         }
       ],
       "masks": [
@@ -76,8 +76,8 @@
       "components": [
         {
           "name": "dialog",
-          "native": "[role=dialog]:visible, dialog[open]",
-          "reference": "[role=dialog]:visible, dialog[open]"
+          "native": "dialog.rsi-modal[open]",
+          "reference": "[data-shortcut-modal=settings]"
         }
       ],
       "masks": [
@@ -88,8 +88,8 @@
       "components": [
         {
           "name": "dialog",
-          "native": "[role=dialog]:visible, dialog[open]",
-          "reference": "[role=dialog]:visible, dialog[open]"
+          "native": "dialog.rsi-preset-document[open]",
+          "reference": "[role=dialog]:has(pre):visible"
         },
         {
           "name": "source",
@@ -129,8 +129,8 @@
       "components": [
         {
           "name": "dialog",
-          "native": "[role=dialog]:visible, dialog[open]",
-          "reference": "[role=dialog]:visible, dialog[open]"
+          "native": "dialog.rsi-modal[open]",
+          "reference": "[data-shortcut-modal=settings]"
         }
       ],
       "masks": [
@@ -239,7 +239,7 @@
         {
           "name": "file",
           "native": ".rsi-file-preview",
-          "reference": "[data-sidebar-document-preview], [data-sidebar-doc], [data-code-viewer], [class*=\"codeViewer\"]"
+          "reference": "[data-document-preview]"
         }
       ],
       "masks": [
@@ -275,7 +275,7 @@
         {
           "name": "question",
           "native": "form.rsi-interaction-card[data-question-id]",
-          "reference": "[data-question-key]"
+          "reference": "[data-question-key] > section"
         }
       ],
       "masks": [
@@ -315,7 +315,7 @@
       "components": [
         {
           "name": "file",
-          "native": ".rsi-delivery-card",
+          "native": ".rsi-delivery",
           "reference": "[data-presented-file]"
         }
       ],
@@ -404,7 +404,7 @@
       "components": [
         {
           "name": "output",
-          "native": "[data-terminal], .rsi-job-output pre, .rsi-tool-output",
+          "native": "[data-terminal]",
           "reference": "[data-terminal]"
         }
       ],
@@ -421,7 +421,7 @@
         },
         {
           "name": "output",
-          "native": "[data-terminal], .rsi-job-output pre, .rsi-tool-output",
+          "native": "[data-terminal], .rsi-job-output pre",
           "reference": "[data-terminal]"
         }
       ],

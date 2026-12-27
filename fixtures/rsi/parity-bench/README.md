@@ -145,7 +145,9 @@ the unified review pane. `sidebar-browser` enables the Web sidebar browser tab
 on both sides and loads the same loopback HTML page URL so both address bars
 and frames render identical content without redactions. `approval-and-questions`
 opens an interactive user-question card on a held turn and captures the pending
-interaction card across contexts. `history-search` opens sidebar session search
+card from its header through the last action in each context. `file-preview`
+compares the complete open document, including its header and body.
+`history-search` opens sidebar session search
 on the saved conversation and waits for the matching result row before capture.
 Start each settings or plugin surface with a fresh Home. Open the installed
 inventory and wait for usable built-in settings. On the reference, enable
@@ -304,7 +306,10 @@ bounds so a covered logo cannot mask differences in the controls.
 
 Use `--shell-visual settings` to open Settings from the sidebar, including
 from the drawer on phones. It compares the initially selected section and
-its surrounding dialog across the same matrix.
+its surrounding dialog across the same matrix. Dialog components in these
+captures must be the actual foreground surface. The underlying drawer also
+has a dialog role and must never stand in for Settings, Shortcuts or a
+preset source. Models waits for both the provider and auxiliary controls.
 
 Use `--shell-visual agent-presets` for the populated preset roster and
 `--shell-visual preset-source` for the built-in Standard declaration.
