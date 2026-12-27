@@ -1096,6 +1096,8 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "goal.start": "启动目标",
     "goal.retry": "重试请求",
     "composer.planActive": "计划模式",
+    "composer.planOn": "已开启计划模式。输入 /plan off 退出。",
+    "composer.planOff": "已退出计划模式。",
     "composer.leavePlan": "退出计划模式",
     "composer.blank": "说说你的需求 · /命令 · @文件或对话",
     "composer.placeholder": "发消息 · /命令 · @文件或对话",

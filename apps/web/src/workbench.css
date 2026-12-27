@@ -4989,7 +4989,7 @@ button[data-ref-chip]:hover { text-decoration: underline; }
     min-width: 44px;
   }
   :is(.rsi-entry, .rsi-entry-body, .rsi-entry-actions) > [data-slot] :is(.rsi-btn, .rsi-btn-ghost),
-  .rsi-interactions[data-slot] > :not([data-question-id]) :is(.rsi-btn, .rsi-btn-ghost) { min-width: 44px; min-height: 44px; }
+  :is(.rsi-interactions[data-slot], [data-slot="conversation.chat.commandview"]) > :not([data-question-id]) :is(.rsi-btn, .rsi-btn-ghost) { min-width: 44px; min-height: 44px; }
   .rsi-entry-user > .rsi-entry-actions { margin-top: 8px; }
 }
 
@@ -6057,14 +6057,17 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
 
 .rsi-team-badge { flex: none; color: var(--rsi-accent-ink); }
 .rsi-team-badge:empty { display: none; }
-.rsi-team-command {
+.rsi-mode-receipt {
   display: flex;
   gap: 8px;
   align-items: center;
-  padding-inline-start: 8px;
+  color: var(--rsi-text-tertiary);
   font-size: 13px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
 }
-.rsi-team-command button { margin-inline-start: auto; }
+.rsi-mode-receipt .rsi-icon { width: 14px; height: 14px; }
+.rsi-mode-receipt button { flex: none; margin-inline-start: auto; }
 
 @container (max-width: 420px) {
   .rsi-composer-bar [data-action="model-options"] { flex: 0 0 auto; }

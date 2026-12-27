@@ -59,7 +59,7 @@ import { createWorkspaceBrowser, findSidebarControl } from "./workspace-browser.
 import { sidebarPanels, mountPluginPanel, type PluginPanel } from "./sidebar-panels.ts";
 import { createActionCards } from "./action-cards.ts";
 import { slotList } from "./slot-list.ts";
-import { createTeamCommandRow, createTeamMode } from "../features/composer/team-mode.ts";
+import { createTeamMode } from "../features/composer/team-mode.ts";
 import { createInputQueue } from "./input-queue.ts";
 import { createGoalBar } from "./goal-bar.ts";
 import { createBackgroundJobs } from "./background-jobs.ts";
@@ -898,8 +898,12 @@ export function mountWorkbenchApp(
     argument: string | boolean = "", files?: readonly PublishedFileRef[]) {
     clearCommandView();
     const owner = composition.handles["conversation.chat.commandview"];
-    const team = id === "rsi.team.mode" && typeof argument === "boolean";
-    if (!owner || (!team && !slots.contributionsFor(owner.name).some(item => item.key === name))) {
+    const mode = id === "rsi.team.mode" && typeof argument === "boolean"
+      ? {icon:"team", label:argument ? "team.enabled" : "team.disabled"} as const
+      : id === "rsi.plan-policy.command"
+        ? {icon:"edit-sm", label:argument === "off" ? "composer.planOff" : "composer.planOn"} as const
+        : undefined;
+    if (!owner || (!mode && !slots.contributionsFor(owner.name).some(item => item.key === name))) {
       return controller.executeSessionCommand(id, argument, revision, files);
     }
     const pending = {};
@@ -908,8 +912,7 @@ export function mountWorkbenchApp(
       if (commandView !== pending || slots.activeSessionId !== target || flowSource ||
         transcript.hidden || controller.store.getSnapshot().viewMode !== "chat") return;
       const host = doc.createElement("div");
-      host.className = "rsi-interactions";
-      interactionZone.before(host);
+      transcript.append(host);
       const dismiss = () => {
         if (commandView !== pending) return;
         clearCommandView();
@@ -917,12 +920,22 @@ export function mountWorkbenchApp(
       };
       const outlet = owner.mountOutlet(host, {
         entryKey:name,
-        fallback:team ? () => createTeamCommandRow(doc, argument, dismiss) : undefined,
+        fallback:mode ? () => {
+          const row = doc.createElement("div");
+          row.className = "rsi-mode-receipt";
+          row.setAttribute("role", "status");
+          const label = doc.createElement("span");
+          label.textContent = t(mode.label);
+          const close = iconButton("close", t("card.dismiss"), dismiss);
+          close.className = "rsi-btn-ghost";
+          row.append(icon(doc, mode.icon), label, close);
+          return row;
+        } : undefined,
         props:valid => ({
           node:{id, name, outcome},
           dismiss() { if (valid()) dismiss(); },
         }),
-        onSelection(layer) { if (!layer && !team && commandView === pending) clearCommandView(); },
+        onSelection(layer) { if (!layer && !mode && commandView === pending) clearCommandView(); },
       });
       if (commandView === pending) commandView.outlet = outlet;
       else {
@@ -2686,7 +2699,7 @@ export function mountWorkbenchApp(
     if (!current || !revision || leaving === current) return;
     leaving = current;
     updatePlanMode();
-    const accepted = await controller.executeSessionCommand("rsi.plan-policy.command", "off", revision);
+    const accepted = await executeSlash({id:"rsi.plan-policy.command", name:"plan"}, revision, "off");
     if (!accepted && leaving === current) {
       leaving = undefined;
       updatePlanMode();

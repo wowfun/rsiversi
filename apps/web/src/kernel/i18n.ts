@@ -1101,6 +1101,8 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "goal.start": "Start goal",
     "goal.retry": "Retry request",
     "composer.planActive": "Plan mode",
+    "composer.planOn": "Plan mode on. Use /plan off to leave.",
+    "composer.planOff": "Plan mode off.",
     "composer.leavePlan": "Leave plan mode",
     "composer.blank": "Ask · /command · @file or session",
     "composer.placeholder": "Chat · /command · @file or session",

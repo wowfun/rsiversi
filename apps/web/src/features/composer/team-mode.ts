@@ -159,17 +159,3 @@ export function createTeamMode(
     },
   };
 }
-
-export function createTeamCommandRow(doc: Document, enabled: boolean, dismiss: () => void) {
-  const row = doc.createElement("div");
-  row.className = "rsi-team-command";
-  row.setAttribute("role", "status");
-  const close = doc.createElement("button");
-  close.type = "button";
-  close.className = "rsi-btn-ghost";
-  close.setAttribute("aria-label", t("card.dismiss"));
-  close.append(icon(doc, "close"));
-  close.onclick = dismiss;
-  row.append(icon(doc, "team"), t(enabled ? "team.enabled" : "team.disabled"), close);
-  return row;
-}

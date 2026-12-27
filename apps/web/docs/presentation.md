@@ -2041,8 +2041,12 @@ model menu shows an Agent teamwork root cell with its saved state that drills
 into a settings pane with the toggle and explanation.
 When enabled the model button carries a Team label beside the icon. Compact
 buttons retain the icon and accessible description. A confirmed mode change
-shows a dismissible status in Chat under the same lifetime as other command
-results. The button continues to reflect the saved projection. Settings owns
+shows a dismissible status at the end of the Chat transcript. A confirmed
+`/plan` command uses the same row and tells the reader how to leave the mode.
+The command result stays outside the sticky composer, survives no reload and
+clears on dismissal, another command, a prompt, or a change of view or Session.
+Rejected requests show their error alone. The controls continue to reflect
+the saved projection. Settings owns
 the default for new sessions. While a disable confirmation is pending,
 the composer blocks competing changes.
 Only the owner can change it. A disable action after a model request explains

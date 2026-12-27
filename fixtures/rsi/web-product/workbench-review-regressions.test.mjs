@@ -10719,6 +10719,25 @@ async function checkCommandResult(context, origin, locale) {
     });
     assert.deepEqual(counts,[1,false,0]);
     console.info("command result",JSON.stringify({height,counts}));
+    await page.evaluate(() => {
+      window.__E2E__.holdReply=false;
+      window.__E2E__.slots.discardGeneration("result@1");
+    });
+    const status = page.locator('.rsi-transcript [data-slot="conversation.chat.commandview"] [role="status"]');
+    await selectPlan();
+    await submit.click();
+    await status.waitFor({timeout:4000});
+    assert.equal(await status.textContent(), locale === "en"
+      ? "Plan mode on. Use /plan off to leave." : "已开启计划模式。输入 /plan off 退出。");
+    assert.equal(await status.locator("button").count(),1);
+    assert(await status.evaluate(el=>el.scrollWidth<=el.clientWidth));
+    await selectPlan();
+    await prompt.fill("off");
+    await submit.click();
+    await status.getByText(locale === "en" ? "Plan mode off." : "已退出计划模式。",{exact:true}).waitFor();
+    await status.getByRole("button").press("Enter");
+    assert(await prompt.evaluate(el=>document.activeElement===el));
+    assert.equal(await status.count(),0);
   } finally { await page.close(); }
 }
 
@@ -17123,7 +17142,7 @@ async function checkTeamIndicator(page, locale, compact) {
   if (!await change.isVisible()) await menu.locator("#rsi-team-summary").click();
   await change.click();
   await page.keyboard.press("Escape");
-  const command = page.locator(".rsi-team-command");
+  const command = page.locator('.rsi-transcript [data-slot="conversation.chat.commandview"] [role="status"]');
   await command.waitFor({timeout:3000});
   assert.equal(await command.textContent(), locale === 'en' ? 'Teamwork enabled' : '已开启团队协作');
   assert(await indicator.isHidden(), 'a receipt alone cannot change the saved mode');
