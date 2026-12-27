@@ -71,7 +71,6 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
   let sourceView, revealLine;
   let docAbort = new AbortController();
   let docAbortUsed = false;
-  const tokenHighlights = createCodeHighlights();
   let activeCleanups = [];
   const activeBlobUrls = new Set();
 
@@ -146,7 +145,6 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
       }
     }
     revokeManagedBlobUrls();
-    tokenHighlights.clear();
     setSheetHostClass(false);
     if (hostElement.firstChild) hostElement.replaceChildren();
   }
@@ -163,7 +161,7 @@ function mountCode(text, name, strings) {
   const lang = langFromName(name);
   const shell = node("div", "preview-shell");
   const stage = node("div", lang === "text" ? "preview-stage code-wrap is-plain-text" : "preview-stage code-wrap");
-  sourceView = mountSource(stage,text,lang,strings,tokenHighlights);
+  sourceView = mountSource(stage,text,lang,strings,createCodeHighlights);
   revealLine = sourceView.scrollToLine;
   if (lang === "text") {
     shell.append(stage);
@@ -193,17 +191,17 @@ function mountMarkdown(text, strings, assets, markdownDocument, parsed) {
   const disconnectMdObserver = () => {
     if (mdObserver) { mdObserver.disconnect(); mdObserver = null; }
   };
-  activeCleanups.push(disconnectMdObserver);
+  const tokenHighlights = createCodeHighlights();
+  activeCleanups.push(disconnectMdObserver,tokenHighlights.clear);
 
   function render() {
     disconnectMdObserver();
     sourceView?.dispose();
     sourceView = undefined;
+    tokenHighlights.clear();
     if (view === "source") {
-      tokenHighlights.clear();
-      sourceView = mountSource(stage,text,"text",strings,tokenHighlights,true);
+      sourceView = mountSource(stage,text,"text",strings,createCodeHighlights,true);
     } else {
-      tokenHighlights.clear();
       const {article, more} = markdownDocument(text, assets, node, strings, tokenHighlights, asset => {
         if (!activeBlobUrls.has(asset.url)) {
           asset.url = URL.createObjectURL(asset.data);
@@ -290,7 +288,7 @@ function mountHtml(text, strings, name, linked) {
     if (mode === "source") {
       const source = assets?.get(file?.value);
       sourceView = mountSource(stage,source?.data ?? text,source?.kind === "script" ? "js" : "text",
-        strings,tokenHighlights,true);
+        strings,createCodeHighlights,true);
       return;
     }
     const scripted = mode === "preview";

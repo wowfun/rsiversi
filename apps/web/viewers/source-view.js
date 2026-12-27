@@ -81,11 +81,11 @@ export const sourceFindLabels = {
   },
 };
 
-export function mountSource(stage, text, lang, strings, highlight, wrapped = false) {
+export function mountSource(stage, text, lang, strings, createHighlights, wrapped = false) {
   const doc = stage.ownerDocument;
   const win = doc.defaultView || window;
   const highlights = win.CSS?.highlights;
-  let selection;
+  let marker, fade, selection;
   const carries = [undefined];
   function position(at) {
     let page = 0;
@@ -101,21 +101,51 @@ export function mountSource(stage, text, lang, strings, highlight, wrapped = fal
   pre.tabIndex = 0;
   stage.replaceChildren(pre);
   const {starts,lines} = sourcePages(text);
+  const visible = new Set();
+  const expanded = new Map();
   const observer = new IntersectionObserver(changes => {
     for (const {target,isIntersecting} of changes) {
-      if (isIntersecting) expand(target);
+      if (isIntersecting) visible.add(target);
+      else visible.delete(target);
     }
+    sync();
   },{root:stage,rootMargin:"200px"});
+  function sync() {
+    const native = doc.getSelection();
+    function selected(chunk) {
+      if (!native || native.isCollapsed || !chunk.contains(native.anchorNode) && !chunk.contains(native.focusNode)) return false;
+      // Replacing either endpoint would truncate the user's selection.
+      doc.addEventListener("selectionchange",sync,{once:true});
+      return true;
+    }
+    for (const chunk of visible) {
+      if (!expanded.has(chunk) && !selected(chunk)) expand(chunk);
+    }
+    for (const [chunk,paint] of expanded) {
+      if (visible.has(chunk) || marker && chunk.contains(marker) ||
+          selection && (chunk.contains(selection.startContainer) || chunk.contains(selection.endContainer)) ||
+          selected(chunk)) continue;
+      paint?.clear();
+      expanded.delete(chunk);
+      const page = (Number(chunk.dataset.first) - 1) / PAGE;
+      placeholder(chunk,page);
+    }
+  }
+  function placeholder(chunk,page) {
+    chunk.replaceChildren(doc.createTextNode(text.slice(starts[page],starts[page+1])));
+    // A trailing newline leaves a final empty row even before expansion.
+    if (page === starts.length - 1 && (!text || text.endsWith("\n"))) chunk.append(doc.createElement("br"));
+  }
   function expand(chunk) {
-    if (chunk.firstChild?.nodeType !== Node.TEXT_NODE) return;
-    observer.unobserve(chunk);
+    if (expanded.has(chunk)) return;
     const content = chunk.firstChild.data;
     const rows = doc.createDocumentFragment();
     let number = Number(chunk.dataset.first);
     const end = Math.min(number + PAGE, lines + 1);
     let start = 0;
     const page = (number - 1) / PAGE;
-    const paint = lang !== "text" && highlights && highlight;
+    const paint = lang !== "text" && highlights ? createHighlights() : undefined;
+    expanded.set(chunk,paint);
     const carry = {end:carries[Math.min(page, carries.length - 1)]};
     // A page boundary needs only the delimiter, not the skipped rows' tokens.
     while (paint && carries.length <= page) {
@@ -142,14 +172,13 @@ export function mountSource(stage, text, lang, strings, highlight, wrapped = fal
     const chunk = doc.createElement("span");
     chunk.className = "code-chunk";
     chunk.dataset.first = String(i * PAGE + 1);
-    chunk.append(doc.createTextNode(text.slice(starts[i],starts[i+1])));
+    placeholder(chunk,i);
     pre.append(chunk);
     if (!i) expand(chunk);
-    else observer.observe(chunk);
+    observer.observe(chunk);
   }
-  let marker;
-  let fade;
   function clear() {
+    if (!marker && !selection) return;
     clearTimeout(fade);
     marker?.classList.remove("is-target");
     marker = undefined;
@@ -159,6 +188,7 @@ export function mountSource(stage, text, lang, strings, highlight, wrapped = fal
       if (!color?.size) highlights.delete("source-match");
       selection = undefined;
     }
+    sync();
   }
   function row(number) {
     const chunk = pre.children[Math.floor((number - 1) / PAGE)];
@@ -281,9 +311,12 @@ export function mountSource(stage, text, lang, strings, highlight, wrapped = fal
     dispose() {
       win.removeEventListener("keydown",onKey);
       observer.disconnect();
+      doc.removeEventListener("selectionchange",sync);
+      for (const paint of expanded.values()) paint?.clear();
+      expanded.clear();
+      visible.clear();
       clear();
       form?.remove();
-      highlight?.clear();
     },
   };
 }

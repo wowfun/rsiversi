@@ -291,9 +291,31 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
     await find.press("Escape");
     assert.equal(await source.evaluate(el=>document.activeElement===el),true);
 
+    const original = await source.textContent();
+    const slots = source.locator(".code-chunk");
+    const reveal = async index => {
+      const slot = slots.nth(index);
+      await slot.evaluate(chunk=>chunk.scrollIntoView({block:"start"}));
+      await slot.locator(".code-line").first().waitFor();
+    };
+    await reveal(0);
+    const first = slots.first().locator(".code-line").first();
+    await first.evaluate(line=>document.getSelection().selectAllChildren(line));
+    for (const index of [1,6,11,20,50,100,151,55]) await reveal(index);
+    assert.equal(await first.evaluate(()=>document.getSelection().getRangeAt(0).toString()),"/*\n");
+    await page.evaluate(()=>document.getSelection().removeAllRanges());
+    await first.waitFor({state:"detached"});
+    await reveal(0);
+    assert.equal(await source.textContent(),original);
+    assert.deepEqual(await source.evaluate(pre=>[
+      pre.querySelectorAll(".code-line").length < 256,
+      CSS.highlights.get("rsi-tok-cmt").size < 256,
+      [...CSS.highlights.get("rsi-tok-kw")].some(range=>range.startContainer.parentElement.closest("#source-1")),
+    ]),[true,true,true]);
+
     const layout = await page.evaluate(() => {
       const line = "const value = '" + "a".repeat(56) + "';";
-      const text = Array.from({length:512}, (_,i) => i === 411 ? "// nearest match" : line).join("\n");
+      const text = Array.from({length:512}, (_,i) => i === 411 ? "// nearest match" : line).join("\n")+"\n";
       window.showTestDocument(0,"wrapped.ts",text);
       const pane = document.querySelector("#source-0");
       pane.querySelector(".preview-bar button").click();
@@ -301,14 +323,17 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
       const chunk = chunks[2];
       const height = chunk.getBoundingClientRect().height;
       const eager = pane.querySelectorAll(".code-line").length;
+      const total = pane.querySelector("pre").scrollHeight;
       chunk.scrollIntoView({block:"start"});
-      return {height,eager};
+      return {height,eager,total};
     });
     const chunk = source.locator(".code-chunk").nth(2);
     await chunk.locator(".code-line").first().waitFor();
     const after = await chunk.evaluate(el=>el.getBoundingClientRect().height);
     assert(Math.abs(layout.height - after) < 2, JSON.stringify({layout,after}));
     assert(layout.eager < 100);
+    await reveal(8);
+    assert.equal(await source.evaluate(pre=>pre.scrollHeight),layout.total);
     await source.press("Control+f");
     await find.fill("nearest match");
     const centered = await source.evaluate(pre => {

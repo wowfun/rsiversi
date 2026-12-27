@@ -911,18 +911,19 @@ and enforce the complete client composition contract:
     `content-visibility: auto` chunked GitHub-flavored Markdown (`32` eager blocks),
     sandboxed HTML, zoomed/panned `<img>` Blob URLs, and
     syntax-highlighted source. Keep the original text selectable, with
-    one text node per unseen chunk. Expand a chunk's lines and syntax when
-    near the viewport or when revealing a line or match. Cancel its observer
-    and release highlights on mode or document changes. The viewer also
+    one text node per distant chunk. Keep expanded rows and syntax only near
+    the viewport, for a revealed line or the ends of a Find match, and
+    wherever native selection endpoints need a stable node. Release each
+    chunk's highlights as it leaves that set. Cancel observation and release
+    remaining highlights on mode or document changes. The viewer also
     uses the shared Markdown grammar with inline HTML represented as text.
     The YAML syntax tree supplies frontmatter fields. Collections and aliases
     keep their original spelling without resolving references. Invalid mappings
     stay visible as verbatim YAML. The source viewer
     uses a shared nine-category tokenizer with line state across chunks
-    and CSS Custom Highlight ranges owned by each mounted viewer. Initial
-    paint expands one viewport of source rows. The rest stays selectable
-    text until scrolling, a direct line jump or Find reveals it. The same
-    line-number gutter is reserved before and after expansion so wrapped
+    and CSS Custom Highlight ranges scoped to each expanded chunk. Initial
+    paint expands one viewport of source rows. The same line-number
+    gutter is reserved before and after expansion so wrapped
     rows stay anchored as their syntax becomes visible. Direct jumps
     scan skipped chunks only for multiline delimiter state. Visible code
     emits ranges directly without building a separate token list. Find
