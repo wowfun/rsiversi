@@ -8,6 +8,24 @@ from paired_evidence import paired_timing, residuals
 
 
 class PairedTimingTest(unittest.TestCase):
+    def test_paired_transitions_require_matching_host_results_for_every_round(self):
+        for name, checks in (
+            ("settings-and-plugins", [{"timeout_ms": 46000 + n * 1000} for n in range(5)]),
+            ("schedule-crud", [{"target": "new_once", "once": True, "remaining": 0}] * 5),
+        ):
+            runs = {
+                side: {"browser": "Chromium", "work_equivalent": True, "samples_ms": [value] * 5,
+                       "floor_samples_ms": [1] * 5, "checks": checks}
+                for side, value in (("native", 2), ("reference", 12))
+            }
+            with self.subTest(name=name):
+                self.assertTrue(paired_workload.evaluate_report(name, runs)["passed"])
+                runs["native"]["checks"] = checks[:-1] + [{"unexpected": True}]
+                self.assertFalse(paired_workload.evaluate_report(name, runs)["passed"])
+                for run in runs.values():
+                    run["checks"] = checks[1:]
+                self.assertFalse(paired_workload.evaluate_report(name, runs)["passed"])
+
     def test_each_product_must_supply_the_workloads_complete_measured_sample(self):
         for count, target in ((3, 50), (5, 10), (7, 10), (9, 10)):
             samples = {"native": [1] * count, "reference": [target] * count}

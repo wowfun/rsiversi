@@ -10,15 +10,18 @@ def evaluate_report(name, runs, *, target_ratio=FEATURE_RATIO, platform=None):
     browsers = {runs[product].get("browser") for product in ("native", "reference")}
     if len(browsers) != 1 or None in browsers:
         raise ValueError(f"{name} used mismatched browser versions")
+    rounds = 5
     timing = paired_timing(
         {product: runs[product].get("samples_ms") for product in ("native", "reference")},
-        5,
+        rounds,
         target_ratio,
     )
-    equivalent = {
-        product: runs[product].get("work_equivalent") is True
-        for product in ("native", "reference")
-    }
+    if name in ("settings-and-plugins", "schedule-crud"):
+        observed = runs["reference"].get("checks")
+        complete = isinstance(observed, list) and len(observed) == rounds
+        equivalent = {"reference": complete, "native": complete and runs["native"].get("checks") == observed}
+    else:
+        equivalent = {product: run.get("work_equivalent") is True for product, run in runs.items()}
     report = {
         "workload": name.replace("-", "_"),
         "platform": platform or sys.platform,
@@ -30,7 +33,7 @@ def evaluate_report(name, runs, *, target_ratio=FEATURE_RATIO, platform=None):
         "runs": runs,
     }
     adjusted = residuals(timing["median_ms"], {side: run.get("floor_samples_ms") for side, run in runs.items()},
-                         5, target_ratio, RESIDUAL_MS[name])
+                         rounds, target_ratio, RESIDUAL_MS[name])
     report["blank_adjusted"] = adjusted
     report["passed"] = adjusted["passed"] and all(equivalent.values())
     return report

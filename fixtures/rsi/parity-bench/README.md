@@ -747,15 +747,24 @@ verified on both products):
   rounds, and reporting raw and bare-file-upload-floor-adjusted
   (`blank_adjusted`, including loopback upload, durable file-and-directory
   sync, and blob image preview settlement) `10×` ratios.
-- `--settings-and-plugins` measures two in-page transitions per round:
-  switching to the Models tab inside Settings until its add-provider control
-  or first-run provider setup editor renders, and saving a distinct valid
-  Shell timeout in Plugins until the saved state settles, verifying the
-  persisted timeout, and reporting raw and in-page-paint-floor-adjusted
-  (`blank_adjusted`) `10×` ratios.
-- `--schedule-crud` measures the in-page create and delete transitions of a
-  scheduled task per round from the Schedule UI (confirming manual creation
-  and confirming deletion), verifying removal via the Host schedule catalog,
-  and reporting raw and in-page-paint-floor-adjusted (`blank_adjusted`,
-  including modal dialog close, row DOM mount/unmount, and loopback durable
-  commit writes) `10×` ratios.
+- `--settings-and-plugins` measures two in-page transitions per round.
+  Switch to Models in Settings and wait for its add-provider action or
+  initial provider editor. Save a distinct valid Shell timeout in Plugins
+  and wait for the clean Save state. Read the timeout back from each Host
+  after the timed transition.
+- `--schedule-crud` measures manual creation through the task detail pane
+  and confirmed deletion through its dismissal. Both products create one
+  future delivery targeting a new reusable conversation. Read the Host
+  catalog after each transition to verify the task, its destination and
+  an empty catalog after deletion.
+
+For the last two workloads, measure each transition from the captured
+click until the next animation frame with the requested state visible.
+The two durations form one sample. Interleave a pair of clicks in a
+separate blank page each round, using the same observation and frame
+checks on two controls that alternate visibility. This measures the
+browser input and rendering floor without simulated persistence or
+network traffic. Compare the observed Host values for each round across
+products. Missing or different results fail work equivalence. Report
+the components and raw and floor-adjusted
+(`blank_adjusted`) `10×` ratios.
