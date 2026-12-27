@@ -60,6 +60,7 @@ pub(super) fn cold(path: &str) -> bool {
                 | "preview-online.html"
                 | "plugin-sandbox.html"
                 | "assets/icons.svg"
+                | "assets/preview-layout.js"
                 | "assets/preview-xls.js"
                 | "assets/chat-import.js"
                 | "assets/mcp-import.js"

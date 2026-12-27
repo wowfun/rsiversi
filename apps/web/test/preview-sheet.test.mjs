@@ -112,3 +112,18 @@ test("BIFF8 worker omits hidden row and column records from its response", () =>
   assert.deepEqual(Object.keys(sheet.rows[1]), ["0","3"]);
   assert.equal(sheet.rows[3][3], "4D");
 });
+
+test("both workbook readers preserve explicit visible widths and merged ranges across hidden columns", () => {
+  const book = utils.book_new();
+  const sheet = utils.aoa_to_sheet([["Banner",null,null,"Date"],["Name","Internal","Owner","Day"]]);
+  sheet["!cols"] = [{wch:28},{hidden:true},{wch:12}];
+  sheet["!merges"] = [utils.decode_range("A1:C1")];
+  utils.book_append_sheet(book,sheet,"Visible");
+  for (const format of ["xlsx","xls"]) {
+    const [display] = decode(format,write(book,{bookType:format,type:"buffer"})).sheets;
+    assert.deepEqual(display.merges,[{row:0,col:0,rows:1,cols:2}]);
+    assert(display.widths[0] > display.widths[1]);
+    assert.equal(display.widths[2],0);
+    assert.equal(display.rows[1][1],undefined);
+  }
+});

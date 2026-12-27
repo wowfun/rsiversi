@@ -1461,9 +1461,11 @@ async fn archive_keeps_cold_ranges_pinned_and_bounds_the_header_before_allocatin
         Err(AssetError::Invalid(_))
     ));
     let xls = vec![3; 64 * 1024];
+    let layout = vec![1; 16 * 1024];
     let map = vec![7; 64 * 1024];
     let archive = tree_file(&pack_workbench_tree(&[
         ("assets/preview-xls.js", &xls),
+        ("assets/preview-layout.js", &layout),
         ("index.html", b"<html><body></body></html>"),
         ("assets/workbench.js.map", &map),
     ]));
@@ -1474,10 +1476,12 @@ async fn archive_keeps_cold_ranges_pinned_and_bounds_the_header_before_allocatin
         .unwrap();
     drop(archive);
     assert!(pool.used() < 16 * 1024);
-    let (first, second) = tokio::join!(
+    let (first, second, third) = tokio::join!(
         graph.get_asset("/document/assets/preview-xls.js"),
         graph.get_asset("/document/assets/workbench.js.map"),
+        graph.get_asset("/document/assets/preview-layout.js"),
     );
+    assert_eq!(third.unwrap().unwrap().bytes.as_bytes(), layout);
     assert_eq!(first.unwrap().unwrap().bytes.as_bytes(), xls);
     assert_eq!(second.unwrap().unwrap().bytes.as_bytes(), map);
 }

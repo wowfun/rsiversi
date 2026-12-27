@@ -46,3 +46,41 @@ export function addVisibility(sheet, key, size, runs) {
     (sheet[key] ??= []).push([position, offset]);
   }
 }
+
+// Number of visible coordinates strictly before a worksheet position.
+function visibleBefore(index, jumps) {
+  if (!jumps) return index;
+  let low = 0, high = jumps.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    const [at,hidden] = jumps[middle];
+    if (at + hidden <= index) low = middle + 1;
+    else high = middle;
+  }
+  return Math.min(index - (low ? jumps[low - 1][1] : 0), jumps[low]?.[0] ?? index);
+}
+
+export function applyLayout(sheet, widths, merges) {
+  const {height,columns,rowJumps,columnJumps} = sheet;
+  const rowsBefore = r => visibleBefore(r,rowJumps);
+  const colsBefore = c => visibleBefore(c,columnJumps);
+  for (const [start,end,width] of widths) {
+    if (start >= columns) continue;
+    const from = colsBefore(start), to = colsBefore(Math.min(end+1,columns));
+    if (from < to) {
+      const sizes = sheet.widths ??= new Uint16Array(colsBefore(columns));
+      sizes.fill(width,from,to);
+    }
+  }
+  let area = 0;
+  for (const {s,e} of merges) {
+    if (!(s.r >= 0 && s.c >= 0 && s.r <= e.r && s.c <= e.c && e.r < height && e.c < columns)) throw Error("invalid");
+    const row = rowsBefore(s.r), col = colsBefore(s.c);
+    if (rowsBefore(s.r+1) === row || colsBefore(s.c+1) === col) continue;
+    const rows = rowsBefore(e.r+1) - row, cols = colsBefore(e.c+1) - col;
+    if (rows * cols < 2) continue;
+    area += rows * cols;
+    if (area > height * columns) throw Error("invalid");
+    (sheet.merges ??= []).push({row,col,rows,cols});
+  }
+}

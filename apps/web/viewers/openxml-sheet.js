@@ -1,7 +1,7 @@
 import { unzipSync } from "fflate";
 import { SaxesParser } from "saxes";
 import { SSF, utils } from "xlsx/xlsx.mjs";
-import { addVisibility, hiddenRuns, isHidden, workbookCells } from "./workbook-layout.js";
+import { addVisibility, applyLayout, hiddenRuns, isHidden, workbookCells } from "./workbook-layout.js";
 
 const maxMarkup = 64 * 1024 * 1024;
 const spreadsheetNamespace = /^https?:\/\/(?:schemas\.openxmlformats\.org\/spreadsheetml\/2006\/main|purl\.oclc\.org\/ooxml\/spreadsheetml\/main)$/;
@@ -256,7 +256,7 @@ export function readOpenXml(bytes, maxCells) {
     if (rel.kind !== "worksheet") return;
     const sheet = {name:attrs.name.value, height:1, columns:1, rows:[]};
     let stylesMap = null;
-    const hiddenRows = [], columnRanges = [];
+    const hiddenRows = [], columnRanges = [], widths = [], merges = [];
     let columnsHidden, rowHidden = false;
     let row = -1, column = -1, field = 0, inData = false, phonetic = false;
     let cellActive = false, cellRow = 0, cellType = "n", cellStyle = 0, cellValue = "", cellHasValue = false, cellFormula = "";
@@ -328,13 +328,22 @@ export function readOpenXml(bytes, maxCells) {
       if (local === "sheetData") {
         inData = true;
         if (columnRanges.length) columnsHidden = hiddenRuns(columnRanges);
-      } else if (local === "col" && (attr.hidden?.value === "1" || attr.hidden?.value === "true")) {
+      } else if (local === "col") {
         const start = Number(attr.min?.value), end = Number(attr.max?.value);
         if (!(Number.isSafeInteger(start) && Number.isSafeInteger(end) && start > 0 && end >= start)) throw new Error("invalid");
-        columnRanges.push([start - 1, end - 1]);
+        if (attr.hidden?.value === "1" || attr.hidden?.value === "true") {
+          columnRanges.push([start - 1, end - 1]);
+        } else if (attr.width) {
+          const width = Number(attr.width.value);
+          if (width > 0 && width <= 255) {
+            const pixels = Math.floor(width < 1 ? width * 12 : width * 7 + 5);
+            widths.push([start-1,end-1,Math.max(1,pixels)]);
+          }
+        }
       } else if (local === "mergeCell") {
-        const {e} = utils.decode_range(attr.ref.value);
-        include(e.r, e.c);
+        const range = utils.decode_range(attr.ref.value);
+        include(range.e.r,range.e.c);
+        merges.push(range);
       }
     }, el => {
       if (el.uri !== namespace) return;
@@ -369,6 +378,7 @@ export function readOpenXml(bytes, maxCells) {
     if (area > maxCells) throw new Error("large");
     if (hiddenRows.length) addVisibility(sheet, "rowJumps", sheet.height, hiddenRuns(hiddenRows));
     if (columnsHidden) addVisibility(sheet, "columnJumps", sheet.columns, columnsHidden);
+    applyLayout(sheet,widths,merges);
     if (stylesMap) sheet.styles = stylesMap;
     sheets.push(sheet);
   });

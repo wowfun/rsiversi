@@ -1,5 +1,5 @@
 import { read, utils } from "xlsx/xlsx.mjs";
-import { addVisibility, hiddenRuns, MAX_SHEET_CELLS, workbookCells } from "./workbook-layout.js";
+import { addVisibility, applyLayout, hiddenRuns, MAX_SHEET_CELLS, workbookCells } from "./workbook-layout.js";
 import { receiveSheet } from "./sheet-worker.js";
 
 function legacyWorkbook(bytes) {
@@ -26,6 +26,11 @@ function legacyWorkbook(bytes) {
       info.forEach((entry, i) => { if (entry?.hidden) ranges.push([i, i]); });
       addVisibility(result, key, size, hiddenRuns(ranges));
     }
+    const widths = [];
+    colInfo?.forEach((column,i) => {
+      if (column?.wpx > 0 && !column.hidden) widths.push([i,i,column.wpx]);
+    });
+    applyLayout(result,widths,sheet["!merges"] ?? []);
     sheet["!data"]?.forEach((row, r) => {
       if (r >= height || row.length > columns) throw new Error("invalid");
       if (rowInfo?.[r]?.hidden) return;

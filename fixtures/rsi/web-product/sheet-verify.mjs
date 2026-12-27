@@ -15,7 +15,9 @@ assert(report, 'Set RSI_WEB_REPORT to a fresh evidence directory');
 
 async function writeSamples(workspace) {
   const book = utils.book_new();
-  const inventory = utils.aoa_to_sheet([['SKU', 'Stock', 'Value'], ['0007', 3.5, 57]]);
+  const inventory = utils.aoa_to_sheet([['SKU', null, 'Value'], ['0007', 3.5, 57]]);
+  inventory['!cols'] = [{wch:18},{wch:11},{wch:10}];
+  inventory['!merges'] = [utils.decode_range('A1:B1')];
   inventory.B2.z = '0.00';
   inventory.C2.f = '1+2';
   inventory.C2.bf = [7, 0, 0x1e, 1, 0, 0x1e, 2, 0, 0x03]; // BIFF8 encoding of 1+2
@@ -97,13 +99,15 @@ async function exercise(engine, name, locale) {
     await chooseConversationAction(page, '[data-dock-tab="files"]');
     await page.getByRole('separator').last().press('End');
     assert.deepEqual(parserRequests, []);
-    const panel = page.locator('.rsi-file-preview');
+    const panel = page.locator('.rsi-dock-host:not([hidden]) .rsi-file-preview');
     const frameOnly = panel.frameLocator('iframe');
     const inlineOnly = panel.locator('.rsi-inline-preview');
     let frame = inlineOnly;
     const close = panel.getByRole('button', {name:locale === 'en' ? 'Close file preview' : '关闭文件预览'});
     const grid = () => frame.getByRole('grid');
-    const warning = () => frame.getByRole('note');
+    const warning = () => frame.locator('.sheet-warning:visible');
+    const note = () => frame.getByRole('note');
+    const activeAddress = async () => (await grid().getAttribute('aria-activedescendant'))?.split('-').at(-1);
     const message = locale === 'en' ? 'Formula results may be missing or out of date.' : '公式结果可能缺失或已过期。';
     async function open(file) {
       const useFrame = file.endsWith('.xls');
@@ -120,46 +124,55 @@ async function exercise(engine, name, locale) {
       await open('stock.' + format);
       assert.equal(await grid().getAttribute('aria-label'), 'Inventory');
       assert.equal(await warning().count(), 1);
-      assert.equal(await warning().innerText(), message);
+      assert.equal(await warning().getAttribute('aria-label'), message);
+      await warning().click();
+      assert.equal(await note().innerText(), message);
       assert.ok(await grid().getAttribute('aria-describedby'));
-      assert.equal(await grid().getAttribute('aria-describedby'), await warning().getAttribute('id'));
-      assert.deepEqual(parserRequests, format === 'xlsx' ? [] : ['xls']);
-      const selector = frame.getByRole('combobox');
-      assert.deepEqual(await selector.locator('option').allTextContents(), ['Inventory', 'Summary', 'Empty']);
+      assert.equal(await grid().getAttribute('aria-describedby'), await note().getAttribute('id'));
+      await warning().click();
+      assert.deepEqual(parserRequests, format === 'xlsx' ? ['layout'] : ['layout','xls']);
+      const selector = frame.getByRole('tablist');
+      assert.deepEqual(await selector.getByRole('tab').allTextContents(), ['Inventory', 'Summary', 'Empty']);
       assert.deepEqual(await frame.locator('[data-row="1"]').allTextContents(), ['0007', '3.50', '57']);
+      const banner = grid().getByRole('gridcell',{name:'SKU'});
+      assert.equal(await banner.getAttribute('aria-colspan'),'2');
+      assert(await banner.evaluate(el=>el.offsetWidth>el.nextElementSibling.offsetWidth*2));
+      await banner.click();
+      await grid().press('ArrowRight');
+      assert.equal(await activeAddress(), 'C1');
       await grid().getByRole('gridcell', {name:'57', exact:true}).click();
       assert.equal(await frame.locator('output').innerText(), '=1+2');
       assert.equal(await copySelection(grid()), '57');
       if (format === 'xlsx') await page.screenshot({path:join(directory,'formula.png')});
-      await selector.selectOption({ label:'Summary' });
+      await selector.getByRole('tab',{selected:true}).press('ArrowRight');
       await frame.getByRole('gridcell', {name:'十二月'}).waitFor();
       assert.equal(await warning().count(), 0);
       assert.equal(await grid().getAttribute('aria-describedby'), null);
       assert.equal(await grid().getByRole('columnheader', {name:'B',exact:true}).count(), 0);
       await grid().press('ArrowDown');
       await grid().press('Shift+ArrowRight');
-      assert.equal(await grid().getAttribute('aria-activedescendant'), 'C2');
+      assert.equal(await activeAddress(), 'C2');
       assert.equal(await copySelection(grid()), 'A-001\t十二月');
       // SheetJS emits hidden column metadata for both formats and row records for XLSX.
       if (format === 'xlsx') {
         await grid().press('Shift+ArrowDown');
-        assert.equal(await grid().getAttribute('aria-activedescendant'), 'C4');
+        assert.equal(await activeAddress(), 'C4');
         assert.equal(await copySelection(grid()), 'A-001\t十二月\nZ-002\t一月');
         assert.equal(await grid().getByRole('rowheader', {name:'3',exact:true}).count(), 0);
         await page.screenshot({path:join(directory,'hidden-dimensions.png')});
       }
-      await selector.selectOption({label:'Empty'});
+      await selector.getByRole('tab',{name:'Empty'}).click();
       await frame.locator('output').filter({hasText:locale === 'en' ? 'no visible cells' : '没有可见单元格'}).waitFor();
       assert.equal(await grid().getByRole('gridcell').count(), 0);
-      await selector.selectOption({label:'Inventory'});
-      await frame.locator('#A1').waitFor();
+      await selector.getByRole('tab',{selected:true}).press('Home');
+      await frame.locator('[role=gridcell][id$="-A1"]').waitFor();
       await close.click();
     }
     await open('hidden.xls');
-    await frame.locator('#A2').waitFor();
+    await frame.locator('[role=gridcell][id$="-A2"]').waitFor();
     await grid().press('Shift+ArrowRight');
     await grid().press('Shift+ArrowDown');
-    assert.equal(await grid().getAttribute('aria-activedescendant'), 'D4');
+    assert.equal(await activeAddress(), 'D4');
     assert.equal(await copySelection(grid()), '2A\t2D\n4A\t4D');
     await close.click();
     await open('orders.csv');
@@ -176,31 +189,31 @@ async function exercise(engine, name, locale) {
       return window.initialCells.filter(cell => !cell.isConnected).length;
     });
     assert.equal(detached, 0, `moving to A2 detached ${detached} of ${cells} visible grid cells`);
-    assert.equal(await grid().getAttribute('aria-activedescendant'), 'A2');
+    assert.equal(await activeAddress(), 'A2');
     await grid().press('Shift+ArrowRight');
-    assert.equal(await grid().getAttribute('aria-activedescendant'), 'B2');
+    assert.equal(await activeAddress(), 'B2');
     assert.deepEqual(await grid().getByRole('gridcell', {selected:true}).allTextContents(),
       ['first "order"', 'line one\nline two']);
     assert.equal(await copySelection(grid()), '"first ""order"""\t"line one\nline two"');
     await grid().press('ArrowRight');
     assert.equal(await frame.locator('output').innerText(), '0007');
     await grid().press('Control+End');
-    await frame.locator('#L2002').filter({hasText:'1999'}).waitFor();
+    await frame.locator('[role=gridcell][id$="-L2002"]').filter({hasText:'1999'}).waitFor();
     const visibleCells = await grid().getByRole('gridcell').count();
     assert(visibleCells < 500);
     assert.equal(await grid().evaluate(el =>
       Math.round(el.querySelector('.frozen').getBoundingClientRect().top - el.getBoundingClientRect().top)), 28);
     await grid().press('Control+Home');
     await grid().press('ArrowDown');
-    assert.deepEqual(parserRequests, ['xls']);
+    assert.deepEqual(parserRequests, ['layout','xls']);
     await page.screenshot({path:join(directory,'desktop.png')});
-    assert.equal(await grid().getAttribute('aria-activedescendant'), 'A2');
+    assert.equal(await activeAddress(), 'A2');
     await page.setViewportSize({width:390,height:844});
-    assert.equal(await grid().getAttribute('aria-activedescendant'), 'A2');
+    assert.equal(await activeAddress(), 'A2');
     assert(await grid().evaluate(el => el === document.activeElement));
     await grid().press('Control+Home');
     await grid().press('End');
-    await frame.locator('#L1').waitFor();
+    await frame.locator('[role=gridcell][id$="-L1"]').waitFor();
     const mobile = await grid().evaluate(async el => {
       const frozen = el.querySelector('.frozen');
       const header = frozen.querySelector('.index').getBoundingClientRect();
@@ -245,19 +258,15 @@ async function exercise(engine, name, locale) {
     await grid().getByRole('gridcell', {name:'57', exact:true}).click();
     assert.equal(await frame.locator('output').innerText(), '=1+2');
     assert.ok(await frame.locator('.sheet-toolbar').evaluate(el => el.scrollWidth <= el.clientWidth));
-    assert.equal(await warning().innerText(), message);
-    assert(await warning().evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().bottom <= innerHeight));
+    await warning().click();
+    assert.equal(await note().innerText(), message);
+    assert(await note().evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().bottom <= innerHeight));
     await page.screenshot({path:join(directory,'formula-mobile.png')});
+    await warning().click();
     await close.click();
     const selectedFile = panel.getByRole('button', {name:'stock.xlsx', exact:true});
     assert(await selectedFile.evaluate(el => el === document.activeElement));
-    const parked = panel.locator('.rsi-file-viewer iframe');
-    assert(await parked.isHidden());
-    assert(await parked.evaluate(el => {
-      el.focus();
-      return el.offsetWidth > 0 && el.offsetHeight > 0 && getComputedStyle(el).pointerEvents === 'none'
-        && document.activeElement !== el;
-    }));
+    assert.equal(await page.locator('.rsi-file-preview iframe').count(),0);
     await open('sample.tsv');
     await grid().getByRole('gridcell', {name:'=3+4'}).click();
     assert.equal(await copySelection(grid()), '=3+4');
@@ -268,8 +277,8 @@ async function exercise(engine, name, locale) {
     assert.equal(await grid().count(), 0);
     assert.equal(service.provider.requests.length, 1);
     assert.deepEqual(errors, []);
-    assert.deepEqual(parserRequests, ['xls']);
-    assert.equal(policies.length, 1);
+    assert.deepEqual(parserRequests, ['layout','xls']);
+    assert.equal(policies.length, 2);
     for (const policy of policies) {
       assert.match(policy, /worker-src blob:/);
       assert.match(policy, /connect-src 'none'/);

@@ -49,6 +49,7 @@ test("release workbench loads one JavaScript shell and stylesheet with source ma
   for (const required of [
     "assets/chat-import.js",
     "assets/mcp-import.js",
+    "assets/preview-layout.js",
     "assets/preview-xls.js",
     "assets/workbench.js",
   ]) {
@@ -66,6 +67,7 @@ test("release workbench loads one JavaScript shell and stylesheet with source ma
       [
         "assets/chat-import.js",
         "assets/mcp-import.js",
+        "assets/preview-layout.js",
         "assets/preview-xls.js",
         "assets/workbench.js",
       ].includes(path) || path.startsWith("assets/chunks/"),
@@ -90,6 +92,8 @@ test("release workbench loads one JavaScript shell and stylesheet with source ma
   const math = JSON.parse(files.get(`${katexChunk}.map`));
   assert.ok(math.sources.some(path => path.includes("katex/")));
   assert.match(files.get("assets/markdown-LICENSE.txt").toString(), /katex/i);
+  const preview = JSON.parse(files.get("assets/preview-layout.js.map"));
+  for (const library of ["pdf-parser.js","openxml-sheet.js"]) assert.ok(preview.sources.some(path => path.includes(library)));
   const xlsMap = JSON.parse(files.get("assets/preview-xls.js.map"));
   assert.equal(xlsMap.version, 3);
   assert.ok(xlsMap.sources.some(path => path.includes("xlsx/")));

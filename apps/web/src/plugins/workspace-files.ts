@@ -24,6 +24,7 @@ import {
 } from "../features/files/file-actions.ts";
 import { localFileTarget, workspacePathHex, workspacePathText } from "../features/files/file-path.ts";
 import type { FileTransferManager } from "../features/files/file-drag.ts";
+import { loadLegacyParser, retainPreviewLayout } from "../models/preview-layout.ts";
 import type { SessionObservations } from "../models/session-observations.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
 import { createDirectoryListing, type TreeEntry } from "../models/directory-listing.ts";
@@ -84,6 +85,7 @@ export function mountWorkspaceFiles(
 ) {
   const doc = content.ownerDocument;
   const lifetime = new AbortController();
+  const layoutSession = retainPreviewLayout(lifetime.signal);
   const listeners = {signal: lifetime.signal};
   const contextMenu = createContextMenu(doc);
   const {mux, desktopBridge} = controller;
@@ -173,7 +175,6 @@ export function mountWorkspaceFiles(
   let displayed: string | undefined;
   let viewerFrame: {frame: HTMLIFrameElement; ready: boolean} | undefined;
   let inlineView: {host: HTMLDivElement; renderer: InlinePreviewRenderer} | undefined;
-  const workerBlobs: Partial<Record<"xls", Blob>> = {};
 
   const previewWatches = new Map<string, ReturnType<typeof files.observeEntry>>();
   const viewerPool = createViewerLruPool<string, CachedPreview>((key, entry) => {
@@ -649,14 +650,6 @@ export function mountWorkspaceFiles(
   }, listeners);
   back.addEventListener("click", selectFile ? () => selectFile() : closePreviewPane, listeners);
 
-  async function loadParser(kind: "xls", signal: AbortSignal) {
-    const response = await fetch(`assets/preview-${kind}.js`, { signal });
-    if (!response.ok) throw new Error(t("files.parserUnavailable"));
-    const blob = await response.blob();
-    workerBlobs[kind] = blob;
-    return blob;
-  }
-
   async function readPreview({path, name}: WorkspaceFileSelection,
     {format, image, kind:viewerKind}: Pick<ReturnType<typeof classifyDocument>, "format" | "image" | "kind">,
     signal: AbortSignal): Promise<CachedPreview> {
@@ -667,17 +660,15 @@ export function mountWorkspaceFiles(
       void opening.ready.then(() => signal.removeEventListener("abort", stop));
     }
     const file = files.readDisplay(path, format ? "body" : image ? "image" : "document", signal, opening);
-    const kind = format === "xls" ? "xls" : undefined;
-    let parser = kind && workerBlobs[kind];
-    let reply;
-    if (kind && !parser) [reply, parser] = await Promise.all([file, loadParser(kind, signal)]);
-    else reply = await file;
+    const [reply,parser] = format === "xls"
+      ? await Promise.all([file,loadLegacyParser(t("files.parserUnavailable"))])
+      : [await file];
     signal.throwIfAborted();
     const packed = viewerKind === "markdown" || viewerKind === "html"
       ? await packDocument(doc,viewerKind,path,reply.bytes,(key,isImage)=>fileBytes(key,isImage,signal),signal)
       : undefined;
     signal.throwIfAborted();
-    const canCache = !packed?.assets && !reply.changing && Boolean(
+    const canCache = format !== "pdf" && format !== "xlsx" && !packed?.assets && !reply.changing && Boolean(
       reply.bytes && reply.bytes.byteLength <= MAX_CACHED_PREVIEW_BYTES && previewWatches.has(path),
     );
     const entry: CachedPreview = {name, path, ...reply, format, parser, ...packed};
@@ -768,6 +759,7 @@ export function mountWorkspaceFiles(
       assets: entry.assets,
       markdown: entry.markdown,
       renderPatch,
+      layoutSession,
       line: selectedLine,
       theme: doc.documentElement.dataset.theme,
       locale: localeStore.getSnapshot(),

@@ -16,6 +16,7 @@ export async function localPreviewDocument() {
       bundle: true,
       minify: true,
       format: "iife",
+      define: { "__RSI_PREVIEW_FRAME__": "true" },
       write: false,
     }),
   ]);
@@ -96,11 +97,11 @@ async function buildWithNativeStrip(srcRoot) {
   const { build } = await import("esbuild");
   const dependencies = ["uqr", "marked", "marked-cjk-friendly", "katex", "entities/decode"];
   const vendor = await build({
-    absWorkingDir: webDir, outdir: "assets/vendor", bundle: true, format: "esm", write: false,
+    absWorkingDir: webDir, outdir:"assets/vendor", bundle:true, splitting:true, format:"esm", write:false,
+    define: { "__RSI_PREVIEW_FRAME__": "false" },
     entryPoints: [
       ...dependencies.map(name => ({ in: fileURLToPath(import.meta.resolve(name)), out: name })),
       { in: "viewers/local-preview.js", out: "local-preview" },
-      { in: "viewers/source-view.js", out: "source-view" },
     ],
   });
   for (const file of vendor.outputFiles) {
@@ -127,7 +128,6 @@ async function buildWithNativeStrip(srcRoot) {
     ).replace(/(from\s+|import\(\s*)(["'])([^"']+)\2/g,
       (match, prefix, quote, name) => {
         const vendorName = name === "../../viewers/local-preview.js" ? "local-preview"
-          : name === "../../viewers/source-view.js" ? "source-view"
           : dependencies.includes(name) ? name : null;
         if (!vendorName) return match;
         const path = relative(dirname(jsRel), "vendor/" + vendorName + ".js").split("\\").join("/");
@@ -160,7 +160,7 @@ export async function compileOwnedWorkbenchAssets({ minify = false, releaseVersi
   let entryRelPath;
   const { build } = await import("esbuild");
   const workers = await build({
-    absWorkingDir: webDir, entryPoints: ["viewers/preview-xls.js", "workers/chat-import.js", "workers/mcp-import.js"],
+    absWorkingDir: webDir, entryPoints: ["viewers/preview-xls.js", "viewers/preview-layout.js", "workers/chat-import.js", "workers/mcp-import.js"],
     entryNames: "[name]", outdir: "assets",
     bundle: true, minify: true, sourcemap: "linked", format: "iife", write: false,
   });
@@ -191,7 +191,7 @@ export async function compileOwnedWorkbenchAssets({ minify = false, releaseVersi
       bundle: true,
       minify: true,
       metafile: true,
-      define: { "__RSI_RELEASE_BUNDLE__": "true" },
+      define: { "__RSI_RELEASE_BUNDLE__": "true", "__RSI_PREVIEW_FRAME__": "false" },
       sourcemap: "linked",
       external: ["*.woff2"],
       write: false,

@@ -1,3 +1,5 @@
+import {fitWidthZoom,orientedSize,paintPage,quarterTurn} from "./pdf-raster.js";
+import {MAX_SHEET_CELLS} from "./workbook-layout.js";
 import DOMPurify from "dompurify";
 import {mountSource,sourceFindLabels} from "./source-view.js";
 import {createCodeHighlights, languageFromPath as langFromName} from "../src/primitives/syntax-highlight.ts";
@@ -19,6 +21,8 @@ const labels = {
     rotateLeft: "Rotate left",
     rotateRight: "Rotate right",
     prevPage: "Previous page",
+    pageNotice: "Pages that could not be read",
+    pageError: "Page unavailable",
     nextPage: "Next page",
     rendered: "Rendered",
     source: "Source",
@@ -45,6 +49,8 @@ const labels = {
     rotateLeft: "向左旋转",
     rotateRight: "向右旋转",
     prevPage: "上一页",
+    pageNotice: "无法读取的页面",
+    pageError: "页面不可用",
     nextPage: "下一页",
     rendered: "渲染视图",
     source: "源码",
@@ -57,11 +63,7 @@ const labels = {
   },
 };
 
-let cachedPdfParser;
-let cachedOpenXmlDoc;
-let cachedOpenXmlSheet;
-let cachedDelimitedSheet;
-let cachedWorkbookLayout;
+let nextSheetId = 0;
 
 export function createLocalPreviewRenderer(hostElement) {
   const doc = hostElement.ownerDocument;
@@ -72,8 +74,6 @@ export function createLocalPreviewRenderer(hostElement) {
   let docAbortUsed = false;
   const tokenHighlights = createCodeHighlights();
   let activeCleanups = [];
-  let pooledPdfCanvas = null;
-  let pooledImageView = null;
   const frameByteCache = new Map();
   const activeBlobUrls = new Set();
 
@@ -111,6 +111,16 @@ export function createLocalPreviewRenderer(hostElement) {
     return button;
   }
 
+  function noticeAction(label,notice) {
+    notice.popover = "auto";
+    const button = node("button","","⚠");
+    button.type = "button";
+    button.setAttribute("aria-label",label);
+    button.title = label;
+    button.popoverTargetElement = notice;
+    return button;
+  }
+
   function setSheetHostClass(isSheet) {
     if (isDocumentBody) hostElement.className = isSheet ? "sheet" : "";
     else hostElement.classList.toggle("sheet", isSheet);
@@ -137,10 +147,7 @@ export function createLocalPreviewRenderer(hostElement) {
         try { fn(); } catch {}
       }
     }
-    if (activeBlobUrls.size) {
-      if (pooledImageView) pooledImageView.img.removeAttribute("src");
-      revokeManagedBlobUrls();
-    }
+    revokeManagedBlobUrls();
     tokenHighlights.clear();
     setSheetHostClass(false);
     if (hostElement.firstChild) hostElement.replaceChildren();
@@ -338,473 +345,290 @@ function mountHtml(text, strings, name, assets) {
   render();
 }
 
-/* ---------- Image / SVG Preview with ZoomControls (25%-400%) & Grab/Grabbing Pan ---------- */
-function mountImage(bytes, mime, name, strings) {
-  if (!pooledImageView) {
-    const shell = node("div", "preview-shell");
-    const bar = node("div", "preview-bar");
-    const stage = node("div", "img-stage");
-    const img = node("img", "preview-image");
-    img.draggable = false;
-    img.decoding = "sync";
-    stage.append(img);
-    const view = {
-      shell, bar, stage, img,
-      fit: null, out: null, percent: null, into: null, actual: null,
-      zoom: null, drag: undefined, strings,
-      lastStageW: -1, lastStageH: -1,
-    };
-    const scale = measuredWidth =>
-      view.zoom ?? (measuredWidth ?? img.offsetWidth) / (img.naturalWidth || 1);
-    const refresh = () => {
-      if (!img.naturalWidth) return;
-      const sw = stage.clientWidth;
-      const sh = stage.clientHeight;
-      view.lastStageW = sw;
-      view.lastStageH = sh;
-      const measuredWidth = view.zoom === null ? img.offsetWidth : 0;
-      const pannable = stage.scrollWidth > sw || stage.scrollHeight > sh;
-      const current = scale(measuredWidth);
-      const label = Math.round(current * 100) + "%";
-      if (view.percent.textContent !== label) view.percent.textContent = label;
-      view.out.disabled = current <= 0.25;
-      view.into.disabled = current >= 4;
-      stage.classList.toggle("is-pannable", pannable);
-      stage.tabIndex = pannable ? 0 : -1;
-    };
-    const setZoom = (next, event) => {
-      if (next !== null) next = Math.max(0.25, Math.min(4, next));
-      if (next === view.zoom) return;
-      const previous = img.getBoundingClientRect();
-      const x = event?.clientX ?? stage.offsetLeft + stage.clientWidth / 2;
-      const y = event?.clientY ?? stage.offsetTop + stage.clientHeight / 2;
-      view.zoom = next;
-      view.fit.setAttribute("aria-pressed", String(view.zoom === null));
-      view.actual.setAttribute("aria-pressed", String(view.zoom === 1));
-      img.style.maxWidth = view.zoom === null ? "100%" : "none";
-      img.style.width = view.zoom === null ? "" : img.naturalWidth * view.zoom + "px";
-      const bounds = img.getBoundingClientRect();
-      const ratio = bounds.width / (previous.width || 1);
-      stage.scrollLeft += bounds.left + (x - previous.left) * ratio - x;
-      stage.scrollTop += bounds.top + (y - previous.top) * ratio - y;
-      refresh();
-    };
-    view.fit = makeButton(strings.fit, () => setZoom(null), true);
-    view.out = iconButton("−", strings.zoomOut, () => setZoom(scale() - 0.25));
-    view.percent = node("output", "meta-pill");
-    view.into = iconButton("+", strings.zoomIn, () => setZoom(scale() + 0.25));
-    view.actual = makeButton(strings.actualSize, () => setZoom(1), false);
-    bar.append(view.fit, view.out, view.percent, view.into, view.actual);
-    shell.append(bar, stage);
-    stage.addEventListener("wheel", event => {
-      if (!(event.ctrlKey || event.metaKey) || !event.deltaY || !img.naturalWidth) return;
-      event.preventDefault();
-      const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16
-        : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? stage.clientHeight : 1;
-      const delta = Math.max(-40, Math.min(40, event.deltaY * unit));
-      if (delta > 0 ? view.out.disabled : view.into.disabled) return;
-      setZoom(scale() * Math.exp(-delta * 0.01), event);
-    }, {passive: false});
-    stage.addEventListener("pointerdown", event => {
-      if (view.drag || event.button !== 0 || event.pointerType === "touch" || !stage.classList.contains("is-pannable")) return;
-      stage.setPointerCapture(event.pointerId);
-      view.drag = {id: event.pointerId, x: stage.scrollLeft + event.clientX, y: stage.scrollTop + event.clientY};
-      stage.classList.add("is-panning");
-    });
-    stage.addEventListener("pointermove", event => {
-      if (view.drag?.id !== event.pointerId) return;
-      stage.scrollLeft = view.drag.x - event.clientX;
-      stage.scrollTop = view.drag.y - event.clientY;
-    });
-    const endPan = event => {
-      if (view.drag?.id !== event.pointerId) return;
-      view.drag = undefined;
-      stage.classList.remove("is-panning");
-    };
-    stage.addEventListener("lostpointercapture", endPan);
-    stage.addEventListener("pointercancel", endPan);
-    if (typeof win.ResizeObserver === "function") {
-      const ro = new win.ResizeObserver(() => {
-        if (!shell.isConnected || !img.naturalWidth) return;
-        if (stage.clientWidth !== view.lastStageW || stage.clientHeight !== view.lastStageH) {
-          refresh();
-        }
-      });
-      ro.observe(stage);
-    }
-    view.refresh = refresh;
-    pooledImageView = view;
-  }
-
-  const v = pooledImageView;
-  if (v.strings !== strings) {
-    v.strings = strings;
-    v.fit.textContent = strings.fit;
-    v.out.title = strings.zoomOut;
-    v.out.setAttribute("aria-label", strings.zoomOut);
-    v.into.title = strings.zoomIn;
-    v.into.setAttribute("aria-label", strings.zoomIn);
-    v.actual.textContent = strings.actualSize;
-  }
-  v.zoom = null;
-  v.drag = undefined;
-  v.lastStageW = -1;
-  v.lastStageH = -1;
-  v.fit.setAttribute("aria-pressed", "true");
-  v.actual.setAttribute("aria-pressed", "false");
-  v.fit.disabled = v.out.disabled = v.into.disabled = v.actual.disabled = true;
-  v.percent.textContent = "";
-  v.img.style.maxWidth = "100%";
-  v.img.style.width = "";
-  v.img.alt = name;
-  v.stage.classList.remove("is-pannable", "is-panning");
-  v.stage.tabIndex = -1;
-
-  const srcUrl = createManagedBlobUrl(bytes, mime);
-  docAbortUsed = true;
-  const {signal} = docAbort;
-  v.img.addEventListener("load", () => {
-    v.fit.disabled = v.actual.disabled = v.out.disabled = v.into.disabled = false;
-    v.percent.textContent = "100%";
-    if (typeof win.requestAnimationFrame === "function") {
-      const rafId = win.requestAnimationFrame(() => {
-        if (v.shell.isConnected) v.refresh();
-      });
-      activeCleanups.push(() => win.cancelAnimationFrame(rafId));
-    } else {
-      v.refresh();
-    }
-  }, {once: true, signal});
-  v.img.addEventListener("error", () => {
-    v.img.removeAttribute("src");
-    resetPreviewState();
-    mountErrorNotice(null, strings);
-  }, {once: true, signal});
-  if (v.shell.parentNode !== hostElement) hostElement.replaceChildren(v.shell);
-  v.img.src = srcUrl;
+/** A local scrollport owns its controls and wheel anchor. No zoom state survives the document. */
+function zoomViewport(shell, stage, strings, change, {minimum=0.1} = {}) {
+  shell.classList.add("zoom-viewport");
+  const bar = node("div","preview-bar floating-zoom");
+  let value = 1;
+  const fit = makeButton(strings.fit,() => change(null),true);
+  const actual = iconButton("100%",strings.actualSize,() => change(1));
+  const out = iconButton("−",strings.zoomOut,() => change(Math.max(minimum,value-0.25)));
+  const into = iconButton("+",strings.zoomIn,() => change(Math.min(4,value+0.25)));
+  const percent = node("output","meta-pill");
+  bar.append(fit,out,percent,into,actual);
+  shell.append(bar);
+  stage.addEventListener("wheel", event => {
+    if (!(event.ctrlKey || event.metaKey) || !event.deltaY) return;
+    event.preventDefault();
+    const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16
+      : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? stage.clientHeight : 1;
+    const delta = Math.max(-40, Math.min(40, event.deltaY * unit));
+    if (delta > 0 ? out.disabled : into.disabled) return;
+    change(Math.min(4,Math.max(minimum,value * Math.exp(-delta * 0.01))),event);
+  }, {passive:false});
+  return function sync(next,fitting) {
+    value = next;
+    fit.setAttribute("aria-pressed",String(fitting));
+    actual.setAttribute("aria-pressed",String(!fitting && value === 1));
+    out.disabled = next <= minimum;
+    into.disabled = next >= 4;
+    percent.textContent = Math.round(next * 100) + "%";
+  };
 }
 
-/* ---------- Native Zero-WASM PDF Renderer (Canvas + Selectable Text Layer + Rotation + Zoom) ---------- */
-function mountPdf(docData, strings) {
-  const shell = node("div", "preview-shell");
-  const bar = node("div", "preview-bar");
-  const stage = node("div", "doc-stage");
-  stage.dataset.previewFormat = "pdf";
-
-  let rotation = 0;
-  let zoom = 100;
-  let currentPage = 1;
-  let scrollRaf = 0;
-  const totalPages = docData.pages.length;
-
-  const pageLabel = node("span", "meta-pill", `${currentPage} / ${totalPages}`);
-  const zoomLabel = node("span", "meta-pill", `${zoom}%`);
-
-  function rasterizePage(pageBox, pg, deg, swapped, cssW, cssH, scale, dpr) {
-    if (pageBox.dataset.rendered === "1") return;
-    pageBox.dataset.rendered = "1";
-    pageBox.dataset.rotation = String(deg);
-    pageBox.style.width = `${cssW}px`;
-    pageBox.style.height = `${cssH}px`;
-
-    let canvas = pageBox.querySelector("canvas");
-    if (!canvas) {
-      if (pooledPdfCanvas && !pooledPdfCanvas.isConnected) {
-        canvas = pooledPdfCanvas;
-      } else {
-        canvas = node("canvas");
-        if (!pooledPdfCanvas) pooledPdfCanvas = canvas;
-      }
-      pageBox.append(canvas);
-    }
-    canvas.style.width = `${cssW}px`;
-    canvas.style.height = `${cssH}px`;
-    const targetW = Math.max(1, Math.round(cssW * dpr));
-    const targetH = Math.max(1, Math.round(cssH * dpr));
-    if (canvas.width !== targetW) canvas.width = targetW;
-    if (canvas.height !== targetH) canvas.height = targetH;
-    const ctx = canvas.getContext("2d", { alpha: false }) || canvas.getContext("2d");
-    if (ctx) {
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.save();
-      ctx.scale(dpr * scale, dpr * scale);
-      if ("textRendering" in ctx) ctx.textRendering = "optimizeSpeed";
-      ctx.fillStyle = "#ffffff";
-      ctx.fillRect(0, 0, swapped ? pg.height : pg.width, swapped ? pg.width : pg.height);
-      if (deg === 90) { ctx.translate(pg.height, 0); ctx.rotate(Math.PI / 2); }
-      else if (deg === 180) { ctx.translate(pg.width, pg.height); ctx.rotate(Math.PI); }
-      else if (deg === 270) { ctx.translate(0, pg.width); ctx.rotate(-Math.PI / 2); }
-
-      let lastFill = "#ffffff";
-      let lastStroke = "";
-      let lastLineWidth = -1;
-      let batchFill = null;
-      let fillPathOpen = false;
-      const flushRectFill = () => {
-        if (fillPathOpen) {
-          ctx.fill();
-          fillPathOpen = false;
-          batchFill = null;
-        }
-      };
-      for (const r of pg.rects || []) {
-        if (r.fill && !r.stroke) {
-          if (r.fill !== batchFill) {
-            flushRectFill();
-            batchFill = r.fill;
-            if (r.fill !== lastFill) { ctx.fillStyle = r.fill; lastFill = r.fill; }
-            ctx.beginPath();
-            fillPathOpen = true;
-          }
-          ctx.rect(r.x, r.y, r.w, r.h);
-          continue;
-        }
-        flushRectFill();
-        if (r.fill) {
-          if (r.fill !== lastFill) { ctx.fillStyle = r.fill; lastFill = r.fill; }
-          ctx.fillRect(r.x, r.y, r.w, r.h);
-        }
-        if (r.stroke) {
-          const lw = r.lineWidth || 1;
-          if (r.stroke !== lastStroke) { ctx.strokeStyle = r.stroke; lastStroke = r.stroke; }
-          if (lw !== lastLineWidth) { ctx.lineWidth = lw; lastLineWidth = lw; }
-          ctx.strokeRect(r.x, r.y, r.w, r.h);
-        }
-      }
-      flushRectFill();
-
-      const lines = pg.lines || [];
-      if (lines.length > 0) {
-        let batchStroke = null;
-        let batchWidth = -1;
-        let pathOpen = false;
-        for (const l of lines) {
-          const st = l.stroke || "#111827";
-          const lw = l.lineWidth || 1;
-          if (st !== batchStroke || lw !== batchWidth) {
-            if (pathOpen) ctx.stroke();
-            batchStroke = st;
-            batchWidth = lw;
-            ctx.beginPath();
-            if (st !== lastStroke) { ctx.strokeStyle = st; lastStroke = st; }
-            if (lw !== lastLineWidth) { ctx.lineWidth = lw; lastLineWidth = lw; }
-            pathOpen = true;
-          }
-          ctx.moveTo(l.x1, l.y1);
-          ctx.lineTo(l.x2, l.y2);
-        }
-        if (pathOpen) ctx.stroke();
-      }
-
-      let lastFontSize = -1;
-      let lastBold = false;
-      let lastItalic = false;
-      for (const t of pg.texts || []) {
-        const fill = t.color || "#111827";
-        if (fill !== lastFill) { ctx.fillStyle = fill; lastFill = fill; }
-        const bold = Boolean(t.bold);
-        const italic = Boolean(t.italic);
-        if (t.fontSize !== lastFontSize || bold !== lastBold || italic !== lastItalic) {
-          lastFontSize = t.fontSize;
-          lastBold = bold;
-          lastItalic = italic;
-          ctx.font = `${italic ? "italic " : ""}${bold ? "700 " : ""}${t.fontSize}px Arial, Helvetica, sans-serif`;
-        }
-        ctx.fillText(t.str, t.x, t.y);
-      }
-      ctx.restore();
-    }
-
-    let textLayer = pageBox.querySelector(".pdf-text-layer");
-    if (!textLayer) {
-      textLayer = node("div", "pdf-text-layer");
-      pageBox.append(textLayer);
-    }
-    if (textLayer.childElementCount === 0) {
-      const tFrag = doc.createDocumentFragment();
-      const texts = pg.texts || [];
-      if (deg === 0 && texts.length > 0) {
-        // Coalesce runs sharing the same horizontal baseline into row spans to avoid fragmented DOM bloat.
-        let i = 0;
-        while (i < texts.length) {
-          const first = texts[i];
-          let text = first.str;
-          let prevEndX = first.x + (first.w || first.str.length * first.fontSize * 0.52);
-          let j = i + 1;
-          while (j < texts.length) {
-            const nxt = texts[j];
-            if (
-              Math.abs(nxt.y - first.y) <= 1.2 &&
-              Math.abs(nxt.fontSize - first.fontSize) <= 1.0 &&
-              nxt.x >= prevEndX - 4
-            ) {
-              text += (nxt.x - prevEndX > first.fontSize * 0.15 ? " " : "") + nxt.str;
-              prevEndX = nxt.x + (nxt.w || nxt.str.length * nxt.fontSize * 0.52);
-              j++;
-            } else {
-              break;
-            }
-          }
-          const span = node("span", "", text);
-          const fs = Math.max(6, first.fontSize * scale);
-          const st = span.style;
-          st.fontSize = `${fs}px`;
-          st.left = `${first.x * scale}px`;
-          st.top = `${Math.max(0, (first.y - first.fontSize * 0.85) * scale)}px`;
-          tFrag.append(span);
-          i = j;
-        }
-      } else {
-        for (const t of texts) {
-          const span = node("span", "", t.str);
-          const fs = Math.max(6, t.fontSize * scale);
-          const st = span.style;
-          st.fontSize = `${fs}px`;
-          if (deg === 90) {
-            st.left = `${(pg.height - t.y) * scale}px`;
-            st.top = `${t.x * scale}px`;
-            st.transform = "rotate(90deg)";
-          } else if (deg === 180) {
-            st.left = `${(pg.width - t.x) * scale}px`;
-            st.top = `${(pg.height - t.y) * scale}px`;
-            st.transform = "rotate(180deg)";
-          } else {
-            st.left = `${t.y * scale}px`;
-            st.top = `${(pg.width - t.x) * scale}px`;
-            st.transform = "rotate(-90deg)";
-          }
-          tFrag.append(span);
-        }
-      }
-      textLayer.append(tFrag);
-    }
+function mountImage(bytes, mime, name, strings) {
+  const shell = node("div","preview-shell");
+  const stage = node("div","img-stage");
+  const img = node("img","preview-image");
+  img.alt = name;
+  img.draggable = false;
+  img.decoding = "sync";
+  stage.append(img);
+  shell.append(stage);
+  let zoom = null, drag;
+  const show = zoomViewport(shell,stage,strings, (next, event) => {
+    if (!img.naturalWidth || next === zoom) return;
+    const previous = img.getBoundingClientRect();
+    const viewport = stage.getBoundingClientRect();
+    const x = event?.clientX ?? viewport.left + stage.clientWidth / 2;
+    const y = event?.clientY ?? viewport.top + stage.clientHeight / 2;
+    zoom = next;
+    img.style.maxWidth = zoom === null ? "100%" : "none";
+    img.style.width = zoom === null ? "" : img.naturalWidth * zoom + "px";
+    const bounds = img.getBoundingClientRect();
+    const ratio = bounds.width / previous.width;
+    stage.scrollLeft += bounds.left + (x - previous.left) * ratio - x;
+    stage.scrollTop += bounds.top + (y - previous.top) * ratio - y;
+    refresh();
+  },{minimum:0.25});
+  function refresh() {
+    if (!img.naturalWidth) return;
+    const pannable = stage.scrollWidth > stage.clientWidth || stage.scrollHeight > stage.clientHeight;
+    show(zoom ?? img.offsetWidth / img.naturalWidth, zoom === null);
+    stage.classList.toggle("is-pannable",pannable);
+    stage.tabIndex = pannable ? 0 : -1;
   }
-
-  const PAGE_GAP = 14;
-  const mountedPages = new Map();
-  let trackEl = null;
-  let renderScale = 1;
-  let renderDpr = 1;
-  let baseW = 612;
-  let baseH = 792;
-  let baseDeg = 0;
-  let pageStride = 806;
-
-  function mountAndRenderPage(idx) {
-    if (idx < 0 || idx >= totalPages || !trackEl) return;
-    let pageBox = mountedPages.get(idx);
-    if (!pageBox) {
-      pageBox = node("div", "pdf-page-shell");
-      pageBox.dataset.pageIndex = String(idx + 1);
-      pageBox.dataset.rotation = String(baseDeg);
-      pageBox.style.top = `${idx * pageStride}px`;
-      pageBox.style.width = `${baseW}px`;
-      pageBox.style.height = `${baseH}px`;
-      mountedPages.set(idx, pageBox);
-      trackEl.append(pageBox);
-    }
-    if (pageBox.dataset.rendered === "1") return;
-    const pg = docData.pages[idx];
-    if (!pg) return;
-    const deg = (pg.rotate + rotation + 360) % 360;
-    const swapped = deg === 90 || deg === 270;
-    const cssW = Math.round((swapped ? pg.height : pg.width) * renderScale);
-    const cssH = Math.round((swapped ? pg.width : pg.height) * renderScale);
-    rasterizePage(pageBox, pg, deg, swapped, cssW, cssH, renderScale, renderDpr);
-  }
-
-  function syncVisiblePages(initial = false) {
-    scrollRaf = 0;
-    if (!trackEl || totalPages === 0) return;
-    const viewTop = stage.scrollTop;
-    const viewH = stage.clientHeight || 900;
-    const startIdx = initial
-      ? Math.min(totalPages - 1, Math.max(0, currentPage - 1))
-      : Math.max(0, Math.floor((viewTop - 200) / pageStride));
-    const endIdx = initial
-      ? startIdx
-      : Math.min(totalPages - 1, Math.floor((viewTop + viewH + 200) / pageStride));
-    const keepStart = Math.max(0, Math.floor((viewTop - 1600) / pageStride));
-    const keepEnd = Math.min(totalPages - 1, Math.floor((viewTop + viewH + 1600) / pageStride));
-    for (const [idx, box] of mountedPages) {
-      if (idx < keepStart || idx > keepEnd) {
-        box.remove();
-        mountedPages.delete(idx);
-      }
-    }
-    for (let idx = startIdx; idx <= endIdx; idx++) {
-      mountAndRenderPage(idx);
-    }
-    if (!initial) {
-      const visiblePage = Math.min(totalPages, Math.max(1, Math.floor((viewTop + viewH * 0.25) / pageStride) + 1));
-      if (visiblePage !== currentPage) {
-        currentPage = visiblePage;
-        pageLabel.textContent = `${currentPage} / ${totalPages}`;
-      }
-    }
-  }
-
-  function onStageScroll() {
-    if (!scrollRaf) scrollRaf = requestAnimationFrame(() => syncVisiblePages(false));
-  }
-  stage.addEventListener("scroll", onStageScroll, { passive: true });
-  activeCleanups.push(() => {
-    stage.removeEventListener("scroll", onStageScroll);
-    if (scrollRaf) { cancelAnimationFrame(scrollRaf); scrollRaf = 0; }
-    mountedPages.clear();
+  stage.addEventListener("pointerdown",event => {
+    if (drag || event.button !== 0 || event.pointerType === "touch" || !stage.classList.contains("is-pannable")) return;
+    stage.setPointerCapture(event.pointerId);
+    drag = {id:event.pointerId,x:stage.scrollLeft+event.clientX,y:stage.scrollTop+event.clientY};
+    stage.classList.add("is-panning");
   });
-
-  function renderPages() {
-    if (scrollRaf) { cancelAnimationFrame(scrollRaf); scrollRaf = 0; }
-    mountedPages.clear();
-    stage.replaceChildren();
-    stage.dataset.totalPages = String(totalPages);
-    renderDpr = Math.min(2, win.devicePixelRatio || 1);
-    renderScale = zoom / 100;
-    const first = docData.pages[0];
-    baseDeg = ((first?.rotate ?? 0) + rotation + 360) % 360;
-    const baseSwapped = baseDeg === 90 || baseDeg === 270;
-    baseW = Math.round(((baseSwapped ? first?.height : first?.width) || 612) * renderScale);
-    baseH = Math.round(((baseSwapped ? first?.width : first?.height) || 792) * renderScale);
-    pageStride = baseH + PAGE_GAP;
-    trackEl = node("div", "pdf-virtual-track");
-    trackEl.style.height = `${Math.max(baseH, totalPages * pageStride - PAGE_GAP)}px`;
-    trackEl.style.minWidth = `${baseW}px`;
-    stage.append(trackEl);
-    syncVisiblePages(true);
-    pageLabel.textContent = `${currentPage} / ${totalPages}`;
-    zoomLabel.textContent = `${zoom}%`;
+  stage.addEventListener("pointermove",event => {
+    if (drag?.id !== event.pointerId) return;
+    stage.scrollLeft = drag.x - event.clientX;
+    stage.scrollTop = drag.y - event.clientY;
+  });
+  function endPan(event) {
+    if (drag?.id !== event.pointerId) return;
+    drag = undefined;
+    stage.classList.remove("is-panning");
   }
-
-  function jumpPage(next) {
-    currentPage = Math.min(totalPages, Math.max(1, next));
-    pageLabel.textContent = `${currentPage} / ${totalPages}`;
-    stage.scrollTop = (currentPage - 1) * pageStride;
-    syncVisiblePages(true);
-  }
-
-  bar.append(
-    iconButton("‹", strings.prevPage, () => jumpPage(currentPage - 1)),
-    pageLabel,
-    iconButton("›", strings.nextPage, () => jumpPage(currentPage + 1)),
-    iconButton("↺", strings.rotateLeft, () => { rotation = (rotation + 270) % 360; renderPages(); }),
-    iconButton("↻", strings.rotateRight, () => { rotation = (rotation + 90) % 360; renderPages(); }),
-    node("span", "spacer"),
-    iconButton("−", strings.zoomOut, () => { zoom = Math.max(25, zoom - 25); renderPages(); }),
-    zoomLabel,
-    iconButton("+", strings.zoomIn, () => { zoom = Math.min(400, zoom + 25); renderPages(); }),
-    makeButton(strings.fit, () => {
-      const first = docData.pages[0];
-      if (first && stage.clientWidth > 64) {
-        zoom = Math.max(25, Math.min(400, Math.round(((stage.clientWidth - 40) / first.width) * 100)));
-        renderPages();
-      }
-    }),
-  );
-
-  shell.append(bar, stage);
-  renderPages();
+  stage.addEventListener("lostpointercapture",endPan);
+  stage.addEventListener("pointercancel",endPan);
+  const observer = new ResizeObserver(refresh);
+  observer.observe(stage);
+  img.onload = refresh;
+  img.onerror = () => { resetPreviewState(); mountErrorNotice(null,strings); };
+  activeCleanups.push(() => {
+    observer.disconnect();
+    img.onload = img.onerror = null;
+    img.removeAttribute("src");
+  });
   hostElement.replaceChildren(shell);
+  img.src = createManagedBlobUrl(bytes,mime);
+}
+
+function mountPdf(initial, strings, worker) {
+  const shell = node("div","preview-shell");
+  const bar = node("div","preview-bar");
+  const stage = node("div","doc-stage");
+  const track = node("div","pdf-virtual-track");
+  stage.dataset.previewFormat = "pdf";
+  stage.dataset.totalPages = String(initial.total);
+  stage.tabIndex = 0;
+  stage.append(track);
+  shell.append(bar,stage);
+  let {zoom,total} = initial;
+  let fitting = true, current = 0, rotation = 0, revision = 0, frame = 0, jumpTop;
+  const pageLabel = node("span","meta-pill");
+  const offsets = new Float64Array(total+1);
+  const geometry = new Map([[0,initial.dimensions]]);
+  const mounted = new Map();
+  const errors = new Set();
+  const previous = iconButton("‹",strings.prevPage,() => jump(current-1));
+  const next = iconButton("›",strings.nextPage,() => jump(current+1));
+  const notice = node("div","pdf-page-notice");
+  const warning = noticeAction(strings.pageNotice,notice);
+  warning.hidden = true;
+  const pageZoom = zoomViewport(shell,stage,strings,(scale,event) => layout(scale,rotation,event));
+  const rotate = amount => layout(fitting ? null : zoom,(rotation+amount+360)%360);
+  bar.append(previous,pageLabel,next,node("span","spacer"),warning,notice,
+    iconButton("↺",strings.rotateLeft,()=>rotate(-90)),iconButton("↻",strings.rotateRight,()=>rotate(90)));
+  hostElement.replaceChildren(shell);
+
+  function size(index) { return orientedSize(geometry.get(index) ?? initial.dimensions,rotation); }
+  function pageAt(top) {
+    let lo = 0, hi = total;
+    while (hi-lo>1) {
+      const mid = (lo+hi)>>>1;
+      if (offsets[mid] <= top) lo = mid;
+      else hi = mid;
+    }
+    return lo;
+  }
+  function resizeTrack() {
+    const first = size(0);
+    let width = first.width;
+    for (let i=0;i<total;i++) {
+      const page = geometry.has(i) ? size(i) : first;
+      offsets[i+1] = offsets[i]+page.height*zoom+14;
+      width = Math.max(width,page.width);
+    }
+    track.style.height = offsets[total]-14+"px";
+    track.style.minWidth = width*zoom+"px";
+  }
+  function position(box,index) {
+    const {width,height,angle} = size(index);
+    box.style.top = offsets[index]+"px";
+    box.style.width = width*zoom+"px";
+    box.style.height = height*zoom+"px";
+    box.dataset.rotation = String(angle);
+  }
+  function label() {
+    pageLabel.textContent = (current+1)+" / "+total;
+    previous.disabled = current === 0;
+    next.disabled = current === total-1;
+  }
+  function showPage(result) {
+    const {index,dimensions,bitmap,failed} = result;
+    const box = mounted.get(index);
+    if (!box || result.revision !== revision) { bitmap?.close(); return; }
+    if (!geometry.has(index)) {
+      const old = size(index);
+      geometry.set(index,dimensions);
+      const page = size(index);
+      if (page.width !== old.width || page.height !== old.height) {
+        const before = offsets[current];
+        resizeTrack();
+        for (const [n,el] of mounted) position(el,n);
+        stage.scrollTop += offsets[current]-before;
+      } else if (old.angle !== page.angle) position(box,index);
+    }
+    if (failed) {
+      box.classList.add("failed");
+      box.append(node("p","notice",strings.pageError));
+      if (!errors.has(index)) {
+        errors.add(index);
+        warning.hidden = false;
+        notice.append(makeButton(strings.pageError+" · "+(index+1),()=>{ jump(index); notice.hidePopover(); }));
+      }
+      return;
+    }
+    const canvas = node("canvas");
+    if (bitmap) {
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      const context = canvas.getContext("bitmaprenderer");
+      if (context) context.transferFromImageBitmap(bitmap);
+      else canvas.getContext("2d",{alpha:false}).drawImage(bitmap,0,0);
+      bitmap.close();
+    } else {
+      canvas.width = result.w;
+      canvas.height = result.h;
+      paintPage(canvas.getContext("2d",{alpha:false}),result.display,size(index).angle,zoom,result.ratio);
+    }
+    const layer = node("div","pdf-text-layer");
+    layer.style.width = dimensions.width+"px";
+    layer.style.height = dimensions.height+"px";
+    const angle = size(index).angle;
+    const translate = angle === 90 ? "translate(0,-100%)" : angle === 180 ? "translate(-100%,-100%)"
+      : angle === 270 ? "translate(-100%,0)" : "";
+    layer.style.transform = "scale("+zoom+") rotate("+angle+"deg) "+translate;
+    for (const {text,x,y,fontSize} of result.runs) {
+      const span = node("span","",text);
+      span.style.fontSize = fontSize+"px";
+      span.style.left = x+"px";
+      span.style.top = y-fontSize*0.85+"px";
+      layer.append(span);
+    }
+    box.replaceChildren(canvas,layer);
+    box.dataset.rendered = "1";
+  }
+  function visible(first) {
+    const top = stage.scrollTop;
+    const from = pageAt(top-100);
+    const until = pageAt(top+stage.clientHeight+100);
+    for (const [index,box] of mounted) {
+      if (index < from-1 || index > until+1) {
+        box.remove();
+        mounted.delete(index);
+      }
+    }
+    for (let index=from;index<=until;index++) {
+      if (mounted.has(index)) continue;
+      const box = node("div","pdf-page-shell");
+      box.dataset.pageIndex = String(index+1);
+      position(box,index);
+      mounted.set(index,box);
+      track.append(box);
+      if (first && index === 0) showPage(first);
+      else worker.send({index,revision,rotation,zoom,dpr:win.devicePixelRatio});
+    }
+    if (top !== jumpTop) current = pageAt(top+1);
+    label();
+  }
+  function jump(index) {
+    stage.scrollTop = offsets[index];
+    // Several short trailing pages can share the same clamped scroll position.
+    jumpTop = stage.scrollTop;
+    current = index;
+    visible();
+  }
+  function layout(scale,nextRotation,event) {
+    const rect = stage.getBoundingClientRect();
+    const x = event ? event.clientX-rect.left : stage.clientWidth/2;
+    const y = event ? event.clientY-rect.top : stage.clientHeight/2;
+    const anchor = pageAt(stage.scrollTop+y-12);
+    const old = size(anchor);
+    const [px,py] = quarterTurn(
+      0.5+(stage.scrollLeft+x-12-track.offsetWidth/2)/(old.width*zoom),
+      (stage.scrollTop+y-12-offsets[anchor])/(old.height*zoom),
+      nextRotation-rotation,
+    );
+    rotation = nextRotation;
+    const page = size(anchor);
+    const previous = zoom;
+    fitting = scale === null;
+    zoom = scale ?? fitWidthZoom(stage.clientWidth-24,page.width);
+    pageZoom(zoom,fitting);
+    if (zoom === previous && old.angle === page.angle) return;
+    revision++;
+    mounted.clear();
+    track.replaceChildren();
+    resizeTrack();
+    stage.scrollLeft = 12 + track.offsetWidth/2 + (px-0.5)*page.width*zoom - x;
+    jumpTop = undefined;
+    stage.scrollTop = 12+offsets[anchor]+py*page.height*zoom-y;
+    visible();
+  }
+  stage.addEventListener("scroll",() => {
+    if (!frame) frame = win.requestAnimationFrame(()=>{ frame=0; visible(); });
+  },{passive:true});
+  const resize = new ResizeObserver(() => {
+    if (!stage.clientWidth || !stage.clientHeight) return;
+    if (fitting) layout(null,rotation);
+    visible();
+  });
+  resize.observe(stage);
+  activeCleanups.push(() => {
+    resize.disconnect();
+    if (frame) win.cancelAnimationFrame(frame);
+  });
+  resizeTrack();
+  pageZoom(zoom,fitting);
+  visible(initial);
+  return showPage;
 }
 
 /* ---------- Direct OOXML (.docx / .pptx) Paginated Renderer ---------- */
@@ -834,11 +658,9 @@ function mountOoxmlDoc(docData, strings) {
     }
   }
 
-  let zoom = 100;
   let current = 1;
   const total = docData.kind === "docx" ? docData.pages.length : docData.slides.length;
   const pageLabel = node("span", "meta-pill", `${current} / ${total}`);
-  const zoomLabel = node("span", "meta-pill", `${zoom}%`);
 
   const frag = doc.createDocumentFragment();
   if (docData.kind === "docx") {
@@ -909,12 +731,6 @@ function mountOoxmlDoc(docData, strings) {
   }
   stage.append(frag);
 
-  function applyZoom() {
-    zoomLabel.textContent = `${zoom}%`;
-    for (const card of stage.querySelectorAll(".ooxml-page")) {
-      card.style.zoom = `${zoom}%`;
-    }
-  }
   function jump(next) {
     current = Math.min(total, Math.max(1, next));
     pageLabel.textContent = `${current} / ${total}`;
@@ -925,15 +741,21 @@ function mountOoxmlDoc(docData, strings) {
     iconButton("‹", strings.prevPage, () => jump(current - 1)),
     pageLabel,
     iconButton("›", strings.nextPage, () => jump(current + 1)),
-    node("span", "spacer"),
-    iconButton("−", strings.zoomOut, () => { zoom = Math.max(25, zoom - 25); applyZoom(); }),
-    zoomLabel,
-    iconButton("+", strings.zoomIn, () => { zoom = Math.min(400, zoom + 25); applyZoom(); }),
-    makeButton("100%", () => { zoom = 100; applyZoom(); }),
   );
-
-  shell.append(bar, stage);
+  shell.append(bar,stage);
   hostElement.replaceChildren(shell);
+  let fitting = true;
+  const show = zoomViewport(shell,stage,strings,apply);
+  function apply(next) {
+    fitting = next === null;
+    const zoom = next ?? fitWidthZoom(stage.clientWidth-32,760);
+    stage.style.setProperty("--zoom",String(zoom));
+    show(zoom,fitting);
+  }
+  apply(null);
+  const resize = new ResizeObserver(() => { if (fitting && stage.clientWidth) apply(null); });
+  resize.observe(stage);
+  activeCleanups.push(() => resize.disconnect());
 }
 
 /* ---------- Spreadsheet ---------- */
@@ -961,7 +783,10 @@ function mountSheet(sheets, strings) {
   const toolbar = node("div", "sheet-toolbar");
   const address = node("b"), value = node("output");
   const notice = node("div", "sheet-formula-notice", strings.formulaWarn);
-  notice.id = "formula-notice";
+  const sheetId = "worksheet-" + (++nextSheetId);
+  notice.id = sheetId + "-formula";
+  const warning = noticeAction(strings.formulaWarn,notice);
+  warning.className = "sheet-warning";
   notice.setAttribute("role", "note");
 
   let zoomPct = 100;
@@ -984,19 +809,52 @@ function mountSheet(sheets, strings) {
   grid.setAttribute("aria-readonly", "true");
   grid.setAttribute("aria-multiselectable", "true");
   grid.append(canvas);
+  const tabs = node("div","sheet-tabs");
+  const panel = node("div","sheet-panel");
+  panel.append(grid);
   if (sheets.length > 1) {
-    const tabs = node("select");
+    panel.setAttribute("role","tabpanel");
+    panel.id = sheetId;
+    tabs.setAttribute("role","tablist");
     tabs.setAttribute("aria-label", strings.sheet);
-    for (const entry of sheets) tabs.append(node("option", "", entry.name));
-    tabs.addEventListener("change", () => display(tabs.selectedIndex));
-    toolbar.append(tabs);
+    for (const [index,entry] of sheets.entries()) {
+      const tab = makeButton(entry.name,() => display(index));
+      tab.tabIndex = -1;
+      tab.setAttribute("aria-selected","false");
+      tab.id = sheetId + "-tab-" + index;
+      tab.setAttribute("role","tab");
+      tab.setAttribute("aria-controls",sheetId);
+      tab.addEventListener("keydown",event => {
+        const target = {ArrowLeft:(index+sheets.length-1)%sheets.length, ArrowRight:(index+1)%sheets.length,
+          Home:0, End:sheets.length-1}[event.key];
+        if (target === undefined) return;
+        event.preventDefault();
+        display(target);
+        tabs.children[target].focus();
+      });
+      tabs.append(tab);
+    }
   }
-  toolbar.append(address, value, zoomWrap);
+  toolbar.append(address, value, warning, notice, zoomWrap);
   const initialHostWidth = hostElement.clientWidth || 720;
   const initialHostHeight = Math.max(240, (hostElement.clientHeight || 560) - 42);
   let mountedToHost = false;
   const rowHeight = 28, gutter = 52;
-  let columnWidth, firstColumn, lastColumn, firstRow, lastRow;
+  let columnWidth, columnOffsets, firstColumn, lastColumn, firstRow, lastRow;
+  let frozen, merged, selectedTab;
+  function columnStart(index) {
+    return columnOffsets ? columnOffsets[index] : index * columnWidth;
+  }
+  function columnAt(offset) {
+    if (!columnOffsets) return Math.min(columns,Math.max(0,Math.floor(offset/columnWidth)));
+    let lo = 0, hi = columns;
+    while (hi-lo > 1) {
+      const mid = (lo+hi)>>>1;
+      if (columnOffsets[mid] <= offset) lo = mid;
+      else hi = mid;
+    }
+    return lo;
+  }
   let sheet, height, columns, row = 0, col = 0, anchorRow = 0, anchorCol = 0, scheduled = 0;
   let activeCellEl = null;
 
@@ -1017,7 +875,7 @@ function mountSheet(sheets, strings) {
         : canvas.querySelector(`[data-row="${row}"][data-col="${col}"]`);
     activeCellEl = active;
     if (active) {
-      active.id = address.textContent;
+      active.id = sheetId + "-" + address.textContent;
       grid.setAttribute("aria-activedescendant", active.id);
     } else grid.removeAttribute("aria-activedescendant");
     if (!range) {
@@ -1040,17 +898,21 @@ function mountSheet(sheets, strings) {
     const gridH = mountedToHost ? grid.clientHeight : initialHostHeight;
     const space = Math.max(96, gridW - gutter);
     const width = Math.max(96, space / Math.max(1, Math.round(space / 112)));
-    const startCol = Math.max(0, Math.floor(grid.scrollLeft / width));
-    const endCol = Math.min(columns, Math.ceil((grid.scrollLeft + space) / width));
-    const startRow = Math.max(1, 1 + Math.floor(grid.scrollTop / rowHeight));
-    const endRow = Math.min(height, Math.ceil((grid.scrollTop + gridH) / rowHeight) - 1);
-    if (columnWidth === width && firstColumn === startCol && lastColumn === endCol &&
-        firstRow === startRow && lastRow === endRow) return;
-    if (columnWidth !== width) {
+    const resized = columnWidth !== width;
+    if (resized) {
       columnWidth = width;
+      if (columnOffsets) {
+        for (let c=0;c<columns;c++) columnOffsets[c+1] = columnOffsets[c]+(sheet.widths[c] || width);
+      }
       canvas.style.setProperty("--column-width", width + "px");
-      canvas.style.width = gutter + columns * width + "px";
+      canvas.style.width = gutter + columnStart(columns) + "px";
     }
+    const startCol = columnAt(grid.scrollLeft);
+    const endCol = Math.min(columns, columnAt(grid.scrollLeft+space-0.01)+1);
+    const startRow = Number(frozen) + Math.max(0, Math.floor(grid.scrollTop / rowHeight));
+    const endRow = Math.min(height, Math.ceil((grid.scrollTop + gridH) / rowHeight) - 1);
+    if (!resized && firstColumn === startCol && lastColumn === endCol &&
+        firstRow === startRow && lastRow === endRow) return;
     firstColumn = startCol;
     lastColumn = endCol;
     firstRow = startRow;
@@ -1066,34 +928,49 @@ function mountSheet(sheets, strings) {
       colSources[k] = sourceCol;
       colNames[k] = columnName(sourceCol);
       colAria[k] = String(sourceCol + 2);
-      colLefts[k] = gutter + c * columnWidth + "px";
+      colLefts[k] = gutter + columnStart(c) + "px";
     }
     const styles = sheet.styles;
     const visible = doc.createDocumentFragment();
     function drawRow(r) {
       const header = r === -1;
       const sourceRow = header ? -1 : worksheetIndex(r, sheet.rowJumps);
-      const line = node("div", header ? "row letters" : r === 0 ? "row frozen" : "row");
+      const pinned = frozen && r === 0;
+      const line = node("div", header ? "row letters" : pinned ? "row frozen" : "row");
       line.setAttribute("role", "row");
       line.setAttribute("aria-rowindex", String(sourceRow + 2));
-      if (r > 0) line.style.top = (r + 1) * rowHeight + "px";
+      if (!header && !pinned) line.style.top = (r + 1) * rowHeight + "px";
       const index = node("span", "cell index", header ? "" : sourceRow + 1);
       index.setAttribute("role", header ? "columnheader" : "rowheader");
       line.append(index);
       const cellRole = header ? "columnheader" : "gridcell";
-      const rowStr = header ? "" : String(r);
       for (let c = startCol; c < endCol; c++) {
         const k = c - startCol;
-        const sourceCol = colSources[k];
-        const cell = node("span", "cell", header ? colNames[k] : gridText(sourceRow, sourceCol));
+        const span = merged?.[r*columns+c];
+        // Paint a merge once, even when its top-left corner is outside the virtual window.
+        if (span && (c !== Math.max(span.col,startCol) || (!pinned && r !== Math.max(span.row,startRow)))) continue;
+        const atRow = span?.row ?? r, atCol = span?.col ?? c;
+        const sourceCol = span ? worksheetIndex(atCol,sheet.columnJumps) : colSources[k];
+        const cellRow = span ? worksheetIndex(atRow,sheet.rowJumps) : sourceRow;
+        const cell = node("span", "cell", header ? colNames[k] : gridText(cellRow, sourceCol));
         cell.setAttribute("role", cellRole);
-        cell.setAttribute("aria-colindex", colAria[k]);
-        cell.style.left = colLefts[k];
+        cell.setAttribute("aria-colindex", span ? String(sourceCol+2) : colAria[k]);
+        if (span) {
+          cell.setAttribute("aria-colspan", String(span.cols));
+          cell.setAttribute("aria-rowspan", String(span.rows));
+          cell.style.left = gutter+columnStart(atCol)+"px";
+          cell.style.top = (atRow-r)*rowHeight+"px";
+          cell.style.width = columnStart(atCol+span.cols)-columnStart(atCol)+"px";
+          cell.style.height = span.rows*rowHeight+"px";
+        } else {
+          cell.style.left = colLefts[k];
+          if (sheet.widths?.[c]) cell.style.width = sheet.widths[c]+"px";
+        }
         if (!header) {
-          cell.dataset.row = rowStr;
-          cell.dataset.col = String(c);
-          if (r === row && c === col) activeCellEl = cell;
-          const st = styles?.[`${sourceRow}:${sourceCol}`];
+          cell.dataset.row = String(atRow);
+          cell.dataset.col = String(atCol);
+          if (atRow === row && atCol === col) activeCellEl = cell;
+          const st = styles?.[`${cellRow}:${sourceCol}`];
           if (st) {
             if (st.b) cell.style.fontWeight = "700";
             if (st.i) cell.style.fontStyle = "italic";
@@ -1106,7 +983,7 @@ function mountSheet(sheets, strings) {
       visible.append(line);
     }
     drawRow(-1);
-    if (height) drawRow(0);
+    if (frozen) drawRow(0);
     for (let r = startRow; r < endRow; r++) drawRow(r);
     canvas.replaceChildren(visible);
     highlight(row !== anchorRow || col !== anchorCol, true);
@@ -1131,22 +1008,48 @@ function mountSheet(sheets, strings) {
     const hadRange = row !== anchorRow || col !== anchorCol;
     row = Math.min(height - 1, Math.max(0, r));
     col = Math.min(columns - 1, Math.max(0, c));
+    const span = merged?.[row*columns+col];
+    if (span && !extend) { row = span.row; col = span.col; }
     if (!extend) { anchorRow = row; anchorCol = col; }
     describeSelection();
-    const left = col * columnWidth, top = (row + 1) * rowHeight;
+    const left = columnStart(col), right = columnStart(col+1)+gutter, top = (row + 1) * rowHeight;
     if (left < grid.scrollLeft) grid.scrollLeft = left;
-    else if (left + columnWidth + gutter > grid.scrollLeft + grid.clientWidth) grid.scrollLeft = left + columnWidth + gutter - grid.clientWidth;
+    else if (right > grid.scrollLeft + grid.clientWidth) grid.scrollLeft = Math.min(left,right-grid.clientWidth);
     if (row && top < grid.scrollTop + 2 * rowHeight) grid.scrollTop = top - 2 * rowHeight;
     else if (top + rowHeight > grid.scrollTop + grid.clientHeight) grid.scrollTop = top + rowHeight - grid.clientHeight;
     highlight(extend || hadRange);
   }
   function display(index) {
     sheet = sheets[index];
-    notice.hidden = !sheet.hasFormulas;
+    if (selectedTab) {
+      selectedTab.tabIndex = -1;
+      selectedTab.setAttribute("aria-selected","false");
+    }
+    selectedTab = tabs.children[index];
+    if (selectedTab) {
+      selectedTab.tabIndex = 0;
+      selectedTab.setAttribute("aria-selected","true");
+      panel.setAttribute("aria-labelledby",selectedTab.id);
+    }
+    warning.hidden = !sheet.hasFormulas;
+    if (notice.matches(":popover-open")) notice.hidePopover();
     if (sheet.hasFormulas) grid.setAttribute("aria-describedby", notice.id);
     else grid.removeAttribute("aria-describedby");
     height = sheet.height - (sheet.rowJumps?.at(-1)[1] ?? 0);
     columns = sheet.columns - (sheet.columnJumps?.at(-1)[1] ?? 0);
+    columnOffsets = sheet.widths ? new Float64Array(columns+1) : undefined;
+    frozen = height > 0;
+    merged = undefined;
+    if (sheet.merges) {
+      merged = [];
+      for (const span of sheet.merges) {
+        if (!span.row && span.rows>1) frozen = false;
+        for (let r=span.row;r<span.row+span.rows;r++) {
+          const start = r*columns+span.col;
+          for (let i=start;i<start+span.cols;i++) merged[i] = span;
+        }
+      }
+    }
     grid.setAttribute("aria-label", sheet.name);
     grid.setAttribute("aria-rowcount", String(sheet.height + 1));
     grid.setAttribute("aria-colcount", String(sheet.columns + 1));
@@ -1175,11 +1078,12 @@ function mountSheet(sheets, strings) {
   grid.addEventListener("keydown", event => {
     let r = row, c = col;
     const end = event.ctrlKey || event.metaKey;
+    const span = merged?.[row*columns+col];
     switch (event.key) {
       case "ArrowUp": r = end ? 0 : r - 1; break;
-      case "ArrowDown": r = end ? height - 1 : r + 1; break;
+      case "ArrowDown": r = end ? height - 1 : span ? span.row+span.rows : r + 1; break;
       case "ArrowLeft": c = end ? 0 : c - 1; break;
-      case "ArrowRight": c = end ? columns - 1 : c + 1; break;
+      case "ArrowRight": c = end ? columns - 1 : span ? span.col+span.cols : c + 1; break;
       case "Home": c = 0; if (end) r = 0; break;
       case "End": c = columns - 1; if (end) r = height - 1; break;
       case "PageUp": r -= Math.max(1, Math.floor(grid.clientHeight / rowHeight) - 2); break;
@@ -1210,7 +1114,8 @@ function mountSheet(sheets, strings) {
     { signal: (docAbortUsed = true, docAbort.signal) },
   );
   display(0);
-  hostElement.replaceChildren(toolbar, notice, grid);
+  hostElement.replaceChildren(toolbar,panel);
+  if (sheets.length > 1) hostElement.append(tabs);
   mountedToHost = true;
 }
 
@@ -1275,80 +1180,62 @@ function openWorkerSheet(bytes, parser, format, strings) {
     const ext = /\.([a-z0-9]+)$/i.exec(name || "")?.[1]?.toLowerCase() || "";
 
     const gen = renderGeneration;
-    if (format === "pdf") {
-      if (cachedPdfParser) {
-        try { mountPdf(cachedPdfParser.readPdf(bytes), strings); } catch (error) { mountErrorNotice(error, strings); }
-        return;
-      }
-      void import("./pdf-parser.js").then(mod => {
-        cachedPdfParser = mod;
-        if (gen !== renderGeneration) return;
-        try { mountPdf(mod.readPdf(bytes), strings); } catch (error) { mountErrorNotice(error, strings); }
-      }, error => { if (gen === renderGeneration) mountErrorNotice(error, strings); });
-      return;
-    } else if (format === "docx" || format === "pptx") {
-      if (cachedOpenXmlDoc) {
-        try { mountOoxmlDoc((format === "docx" ? cachedOpenXmlDoc.readDocx : cachedOpenXmlDoc.readPptx)(bytes), strings); }
-        catch (error) { mountErrorNotice(error, strings); }
-        return;
-      }
-      void import("./openxml-doc.js").then(mod => {
-        cachedOpenXmlDoc = mod;
-        if (gen !== renderGeneration) return;
-        try { mountOoxmlDoc((format === "docx" ? mod.readDocx : mod.readPptx)(bytes), strings); }
-        catch (error) { mountErrorNotice(error, strings); }
-      }, error => { if (gen === renderGeneration) mountErrorNotice(error, strings); });
-      return;
-    } else if (format === "xlsx") {
-      if (cachedOpenXmlSheet && cachedWorkbookLayout) {
-        try { mountSheet(cachedOpenXmlSheet.readOpenXml(bytes, cachedWorkbookLayout.MAX_SHEET_CELLS), strings); }
-        catch (error) { mountErrorNotice(error, strings); }
-        return;
-      }
-      void Promise.all([import("./openxml-sheet.js"), import("./workbook-layout.js")]).then(([sheetMod, layoutMod]) => {
-        cachedOpenXmlSheet = sheetMod;
-        cachedWorkbookLayout = layoutMod;
-        if (gen !== renderGeneration) return;
-        try { mountSheet(sheetMod.readOpenXml(bytes, layoutMod.MAX_SHEET_CELLS), strings); }
-        catch (error) { mountErrorNotice(error, strings); }
-      }, error => { if (gen === renderGeneration) mountErrorNotice(error, strings); });
-      return;
-    } else if (format === "csv" || format === "tsv") {
-      if (cachedDelimitedSheet && cachedWorkbookLayout) {
-        try { mountSheet(cachedDelimitedSheet.readDelimited(bytes, format, cachedWorkbookLayout.MAX_SHEET_CELLS), strings); }
-        catch (error) { mountErrorNotice(error, strings); }
-        return;
-      }
-      void Promise.all([import("./delimited-sheet.js"), import("./workbook-layout.js")]).then(([sheetMod, layoutMod]) => {
-        cachedDelimitedSheet = sheetMod;
-        cachedWorkbookLayout = layoutMod;
-        if (gen !== renderGeneration) return;
-        try { mountSheet(sheetMod.readDelimited(bytes, format, layoutMod.MAX_SHEET_CELLS), strings); }
-        catch (error) { mountErrorNotice(error, strings); }
-      }, error => { if (gen === renderGeneration) mountErrorNotice(error, strings); });
-      return;
-    } else if (parser instanceof Blob) {
+    if (parser instanceof Blob) {
       openWorkerSheet(pathKey !== undefined ? bytes.slice() : bytes, parser, format, strings);
-    } else if (typeof mime === "string" && mime.startsWith("image/")) {
-      mountImage(bytes, mime, name, strings);
-    } else if (ext === "md" || ext === "markdown" || ext === "mdx") {
-      void import("./markdown-document.js").then(({markdownDocument}) => {
-        if (gen !== renderGeneration) return;
-        mountMarkdown(payload.markdown?.source ?? new TextDecoder().decode(bytes), strings, assets, markdownDocument, payload.markdown);
+      return;
+    }
+    if (typeof mime === "string" && mime.startsWith("image/")) {
+      mountImage(bytes,mime,name,strings);
+      return;
+    }
+    if (typeof __RSI_PREVIEW_FRAME__ !== "undefined" && __RSI_PREVIEW_FRAME__) {
+      if (ext === "html" || ext === "htm") {
+        mountHtml(new TextDecoder().decode(bytes), strings, name, assets);
         if (line) revealLine?.(line);
+      }
+      return;
+    }
+    else {
+    function load(module, show) {
+      void module.then(value => {
+        if (gen === renderGeneration) show(value);
       }).catch(error => { if (gen === renderGeneration) mountErrorNotice(error,strings); });
-      return;
-    } else if (ext === "html" || ext === "htm") {
-      const decodedHtml = new TextDecoder().decode(bytes);
-      mountHtml(decodedHtml, strings, name, assets);
-      if (line) revealLine?.(line);
-      return;
+    }
+    if (format === "pdf" || format === "xlsx") {
+      let showPage;
+      const worker = payload.layoutSession(result => {
+        if (result.error) {
+          worker.close();
+          mountErrorNotice(new Error(result.error),strings);
+        } else if (result.sheets) {
+          worker.close();
+          mountSheet(result.sheets,strings);
+        }
+        else if (showPage) showPage(result);
+        else showPage = mountPdf(result,strings,worker);
+      });
+      activeCleanups.push(worker.close);
+      worker.send({format,bytes,index:0,available:hostElement.clientWidth-24,dpr:win.devicePixelRatio,rotation:0,revision:0});
+    } else if (format === "docx" || format === "pptx") {
+      load(import("./openxml-doc.js"),({readDocx,readPptx})=>{
+        mountOoxmlDoc((format === "docx" ? readDocx : readPptx)(bytes), strings);
+      });
+    } else if (format === "csv" || format === "tsv") {
+      load(import("./delimited-sheet.js"),({readDelimited})=>{
+        mountSheet(readDelimited(bytes, format, MAX_SHEET_CELLS),strings);
+      });
+    } else if (ext === "md" || ext === "markdown" || ext === "mdx") {
+      load(import("./markdown-document.js"),({markdownDocument})=>{
+        mountMarkdown(payload.markdown?.source ?? new TextDecoder().decode(bytes),strings,assets,markdownDocument,payload.markdown);
+        if (line) revealLine?.(line);
+      });
     } else if ((ext === "diff" || ext === "patch") && bytes.length && payload.renderPatch) {
       activeCleanups.push(payload.renderPatch(hostElement,new TextDecoder().decode(bytes),name));
-    } else if (mime === "text/plain" || typeof mime === "string") {
+    } else {
       mountCode(new TextDecoder().decode(bytes), name, strings);
+      if (line) revealLine?.(line);
     }
-    if (line) revealLine?.(line);
+    }
   }
 
   return {

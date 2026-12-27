@@ -526,6 +526,7 @@ class LazyPdfPage {
     const box = Array.isArray(boxRaw) && boxRaw.length === 4 ? boxRaw.map(Number) : [0, 0, 612, 792];
     const width = Math.max(72, Math.abs(box[2] - box[0]));
     const height = Math.max(72, Math.abs(box[3] - box[1]));
+    if (!Number.isFinite(width + height)) throw Error("invalid");
     const rotate = ((Number(rotRaw ?? 0) % 360) + 360) % 360;
     this._meta = { node, box, width, height, rotate, resources: res };
     return this._meta;
@@ -539,6 +540,7 @@ class LazyPdfPage {
     return this._decoded;
   }
 
+  release() { this._decoded = null; }
   get width() { return this._ensureMeta().width; }
   get height() { return this._ensureMeta().height; }
   get rotate() { return this._ensureMeta().rotate; }
