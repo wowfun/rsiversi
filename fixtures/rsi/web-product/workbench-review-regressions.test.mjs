@@ -622,31 +622,51 @@ async function checkLocalFrameIsolation(context, origin, locale) {
 async function checkImageViewer(context, origin, locale) {
   const page = await context.newPage();
   try {
-    await page.setContent('<style>body{margin:0}</style><iframe width="390" height="460" sandbox="allow-scripts" src="' + origin + '/preview-local.html"></iframe>');
-    const frame = page.frames().find(frame => frame.url().endsWith('/preview-local.html'));
-    const send = content => page.evaluate(([content,locale]) => {
-      const bytes = new TextEncoder().encode(content);
-      document.querySelector("iframe").contentWindow.postMessage({
-        name:"sample.svg", mime:"image/svg+xml", bytes, locale,
-      }, "*");
-    }, [content, locale]);
+    await openWorkbench(page,origin);
+    await page.evaluate(async locale => {
+      const {createLocalPreviewRenderer} = await import("/document/assets/vendor/local-preview.js");
+      const viewer = document.createElement("section");
+      viewer.id = "image-viewer";
+      viewer.className = "rsi-file-viewer";
+      viewer.style.cssText = "position:fixed;inset:0;width:390px;height:460px;z-index:9999";
+      const host = document.createElement("div");
+      host.className = "rsi-inline-preview";
+      viewer.append(host);
+      document.body.append(viewer);
+      const renderer = createLocalPreviewRenderer(host);
+      window.releasedImages = [];
+      const revoke = URL.revokeObjectURL;
+      URL.revokeObjectURL = url => { window.releasedImages.push(url); revoke(url); };
+      window.showImage = content => renderer.render({
+        name:"sample.svg",mime:"image/svg+xml",bytes:new TextEncoder().encode(content),locale,
+      });
+      window.showIllustration = () => {
+        const data = new Blob(['<svg xmlns="http://www.w3.org/2000/svg" width="30" height="30"/>'],{type:"image/svg+xml"});
+        const asset = Object.freeze({kind:"image",data});
+        const assets = new Map([["icon.svg",asset],["./icon.svg",asset]]);
+        renderer.render({name:"readme.md",locale,assets,bytes:new TextEncoder().encode("![A](icon.svg) ![B](./icon.svg)")});
+      };
+    },locale);
+    const send = content => page.evaluate(content => window.showImage(content),content);
+    const viewer = page.locator("#image-viewer");
     await send('<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600"/>');
-    await frame.waitForFunction(() => document.querySelector("img")?.naturalWidth === 800);
-    const image = frame.locator("img");
-    const stage = frame.locator(".img-stage");
+    await page.waitForFunction(() => document.querySelector("#image-viewer img")?.naturalWidth === 800);
+    const image = viewer.locator("img");
+    const stage = viewer.locator(".img-stage");
+    const firstImage = await image.getAttribute("src");
     const size = () => image.evaluate(el => Math.round(el.getBoundingClientRect().width));
-    const buttons = frame.locator(".preview-bar button");
+    const buttons = viewer.locator(".preview-bar button");
     const fit = await size();
     assert.ok(fit > 300 && fit < 390);
-    const plus = frame.getByRole("button", {name: locale === "en" ? "Zoom in" : "放大"});
+    const plus = viewer.getByRole("button", {name: locale === "en" ? "Zoom in" : "放大"});
     const initialX = (await plus.boundingBox()).x;
     await plus.click();
     assert.equal(await size(), fit + 200, "zoom steps start at the fitted scale");
-    await frame.getByRole("button", {name: locale === "en" ? "Actual size" : "原始尺寸"}).click();
+    await viewer.getByRole("button", {name: locale === "en" ? "Actual size" : "原始尺寸"}).click();
     await plus.click();
     assert.equal((await plus.boundingBox()).x, initialX);
     assert.equal(await size(), 1000);
-    assert.equal(await frame.locator(".meta-pill").textContent(), "125%");
+    assert.equal(await viewer.locator(".meta-pill").textContent(), "125%");
     const edges = await stage.evaluate(el => {
       const image = el.querySelector("img");
       el.scrollLeft = el.scrollWidth;
@@ -679,21 +699,35 @@ async function checkImageViewer(context, origin, locale) {
     assert.ok(anchor.width > 1000 && anchor.drift <= 1, JSON.stringify(anchor));
     await buttons.first().click();
     assert.equal(await size(),fit);
-    await page.locator("iframe").evaluate(el => { el.width = "275"; });
-    await frame.waitForFunction(() => {
-      const width = document.querySelector("img").getBoundingClientRect().width;
-      return width < 275 && document.querySelector(".meta-pill").textContent === Math.round(width / 8) + "%";
+    await viewer.evaluate(el => { el.style.width = "275px"; });
+    await page.waitForFunction(() => {
+      const width = document.querySelector("#image-viewer img").getBoundingClientRect().width;
+      return width < 275 && document.querySelector("#image-viewer .meta-pill").textContent === Math.round(width / 8) + "%";
     });
     await send('<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="500"/>');
-    await frame.waitForFunction(() => document.querySelector("img")?.naturalWidth === 2000
-      && document.querySelector(".meta-pill")?.textContent);
+    await page.waitForFunction(() => document.querySelector("#image-viewer img")?.naturalWidth === 2000
+      && document.querySelector("#image-viewer .meta-pill")?.textContent);
     assert.equal(await buttons.nth(1).isDisabled(),true);
     const smallFit = await size();
     await stage.dispatchEvent("wheel", {ctrlKey:true, deltaY:40});
     assert.equal(await size(),smallFit);
     await send("invalid");
-    await frame.getByRole("status").filter({hasText: locale === "en" ? "could not be read" : "无法"}).waitFor();
+    await viewer.getByRole("status").filter({hasText: locale === "en" ? "could not be read" : "无法"}).waitFor();
     assert.equal(await image.count(),0);
+    assert.equal(await page.evaluate(() => window.releasedImages[0]),firstImage);
+    await page.evaluate(() => window.showIllustration());
+    await image.nth(1).waitFor();
+    const icon = await image.first().getAttribute("src");
+    assert.match(icon,/^blob:/);
+    assert.equal(await image.nth(1).getAttribute("src"),icon);
+    await viewer.getByRole("button",{name:locale === "en" ? "Source" : "源码"}).click();
+    await viewer.getByRole("button",{name:locale === "en" ? "Rendered" : "渲染视图"}).click();
+    assert.equal(await image.first().getAttribute("src"),icon);
+    const releases = () => page.evaluate(icon => window.releasedImages.filter(url=>url===icon).length,icon);
+    assert.equal(await releases(),0);
+    await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
+    await send("invalid");
+    assert.equal(await releases(),1);
   } finally { await page.close(); }
 }
 

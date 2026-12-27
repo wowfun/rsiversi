@@ -7,13 +7,9 @@
     --line: light-dark(#d9dfe7, #3e4551);
     --bar: light-dark(#f4f6f8, #242831);
     --bg: light-dark(#fff, #151517);
-    --canvas-bg: light-dark(#eceff4, #12151a);
     --text: light-dark(#0f1115, #f9fafb);
     --muted: light-dark(#61666b, #cfd3d6);
     --active: light-dark(#184cb8, #98b9ff);
-    --add-bg: light-dark(#e6f8ec, #1b3626);
-    --del-bg: light-dark(#fdeaea, #3c1e22);
-    --warn-bg: light-dark(#fff6df, #3b3015);
   }
   body { margin: 0; color: var(--text); background: var(--bg); overflow-wrap: anywhere; }
   pre { margin: 0; font: inherit; }
@@ -23,7 +19,6 @@
     padding: 4px 8px; border-bottom: 1px solid var(--line);
     font: 12px/1.3 system-ui, sans-serif;
   }
-  .preview-bar .spacer { flex: 1 1 auto; }
   .preview-bar button, .sheet-zoom button {
     border: 1px solid var(--line); background: var(--bg); color: var(--text);
     border-radius: 5px; padding: 3px 8px; font: inherit; cursor: pointer;
@@ -35,7 +30,6 @@
     .preview-bar button { min-width: 44px; min-height: 44px; }
   }
   .preview-bar button:disabled { opacity: 0.45; cursor: default; }
-  .preview-bar .meta-pill { color: var(--muted); font-variant-numeric: tabular-nums; }
   .preview-stage { flex: 1 1 auto; min-height: 0; overflow: auto; position: relative; }
 
   /* Code & Diff */
@@ -88,58 +82,6 @@
 
   .linked-source { margin: 4px 10px; min-height: 32px; font: inherit; }
   @media (pointer: coarse) { .linked-source { min-height: 44px; } }
-  .md-body img { max-width: 100%; height: auto; }
-
-  /* Markdown & Frontmatter */
-  .md-body { max-width: 780px; margin: 0 auto; padding: 16px 20px; font: 14px/1.65 system-ui, sans-serif; }
-  .md-frontmatter {
-    margin: 0 0 14px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden;
-    background: var(--bar); font-size: 12px;
-  }
-  .md-frontmatter table { width: 100%; border-collapse: collapse; }
-  .md-frontmatter th, .md-frontmatter td { padding: 5px 10px; text-align: left; border-bottom: 1px solid var(--line); }
-  .md-frontmatter td { white-space: pre-wrap; overflow-wrap: anywhere; }
-  .md-frontmatter th { width: 28%; color: var(--muted); font-weight: 600; }
-  .md-frontmatter tr:last-child th, .md-frontmatter tr:last-child td { border-bottom: 0; }
-  .md-body h1, .md-body h2, .md-body h3 { margin: 1.1em 0 0.45em; line-height: 1.3; }
-  .md-body table { border-collapse: collapse; margin: 12px 0; width: 100%; }
-  .md-chunk { content-visibility: auto; contain-intrinsic-size: auto 640px; }
-  .md-body > pre, .md-body > table { content-visibility: auto; contain-intrinsic-size: auto 220px; }
-  .md-body th, .md-body td { border: 1px solid var(--line); padding: 6px 10px; text-align: left; }
-  .md-body th { background: var(--bar); }
-  .md-body pre { background: var(--bar); padding: 10px 12px; border-radius: 6px; overflow: auto; font: 12.5px/1.5 ui-monospace, monospace; }
-  .md-body code { background: var(--bar); padding: 1px 4px; border-radius: 4px; font-family: ui-monospace, monospace; }
-  .md-body pre code { background: none; padding: 0; }
-  .md-body blockquote { margin: 10px 0; padding: 4px 12px; border-left: 3px solid var(--active); color: var(--muted); }
-
-  /* Image / SVG Zoom & Pan */
-  .zoom-viewport { position: relative; }
-  .zoom-viewport .floating-zoom {
-  position: absolute;
-  inset-inline-start: 50%;
-  inset-block-end: 12px;
-  transform: translateX(-50%);
-  max-width: calc(100% - 12px);
-  box-sizing: border-box;
-  flex-wrap: nowrap;
-  gap: 2px;
-  padding: 3px 4px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  box-shadow: 0 2px 8px #0002;
-  background: var(--bg);
-}
-  .floating-zoom button { flex: 0 0 auto; white-space: nowrap; }
-  .floating-zoom output { min-width: 4ch; padding-inline: 4px; text-align: center; }
-  .zoom-viewport .img-stage { padding-bottom: 68px; }
-  .img-stage {
-    flex: 1 1 auto; min-height: 0; overflow: auto; background: var(--canvas-bg);
-    display: flex; align-items: flex-start; padding: 16px;
-  }
-  .preview-bar output.meta-pill { min-width: 5ch; text-align: center; }
-  .img-stage.is-pannable { cursor: grab; }
-  .img-stage.is-panning { cursor: grabbing; user-select: none; }
-  .preview-image { display: block; flex: none; margin-inline: auto; max-width: 100%; height: auto; border-radius: 6px; box-shadow: 0 2px 12px #0002; }
 
   .sheet { height: 100dvh; display: flex; flex-direction: column; font: 13px/1.4 system-ui, sans-serif; }
   .sheet-toolbar { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-bottom: 1px solid var(--line); }

@@ -8,6 +8,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   compileOwnedWorkbenchAssets,
+  localPreviewDocument,
   writeOwnedWorkbenchToDirectory,
 } from "../scripts/build-workbench.mjs";
 
@@ -39,6 +40,13 @@ test("zero-WASM launcher bundle contains no WASM, Worker, or IndexedDB draft sto
   assert.match(appJs, /rsi-authenticated-bootstrap/);
   assert.doesNotMatch(appJs, /indexedDB|rsi-web-drafts|new Worker|\.wasm/i);
   assert.match(logo, /<svg\b/);
+});
+
+test("the HTML and XLS frame excludes inline document controls", async () => {
+  const frame = await localPreviewDocument();
+  assert.match(frame, /html-sandbox-host/);
+  assert.match(frame, /sheet-toolbar/);
+  assert.doesNotMatch(frame, /img-stage|is-panning|md-frontmatter|md-chunk|md-tail-sentinel|ooxml-page|pdf-page/);
 });
 
 test("release workbench loads one JavaScript shell and stylesheet with source maps", async () => {
@@ -103,6 +111,7 @@ test("release workbench loads one JavaScript shell and stylesheet with source ma
   assert.ok(!shell.sources.some(path => path.includes("models-settings.ts") || path.includes("local-preview.js")));
   assert.ok(!shell.sources.some(path => /plugins\/(?:workspace-files|document-preview|review-lines)\.ts$/.test(path)));
   const inlinePreview = chunkAssets.find(path => path.startsWith("assets/chunks/local-preview-"));
+  assert.doesNotMatch(files.get(inlinePreview).toString(), /html-sandbox-host|preview-parser/);
   const viewer = maps.get(inlinePreview);
   assert.ok(!viewer.sources.some(path => /dompurify\/|preview-frame\.js$/.test(path)));
   const parser = chunkAssets.find(path => path.startsWith("assets/chunks/markdown-grammar-"));

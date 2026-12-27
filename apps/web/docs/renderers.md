@@ -864,7 +864,8 @@ and enforce the complete client composition contract:
     TSV, XLSX, PDF, DOCX and PPTX previews directly inside the in-document
     `.rsi-file-viewer` host. HTML and legacy XLS use an opaque
     `sandbox="allow-scripts"` iframe, overlapping the read with loading
-    `/preview-local.html`.
+    `/preview-local.html`. That document carries the HTML and XLS controls
+    only. Image gestures and Markdown styles belong to the inline viewer.
     The Files tab owns navigation. Each document tab owns its viewer and
     lazily reveals a resizable navigator. Session Files reads carry the
     target's location and byte-exact path. Use the authenticated Session
@@ -941,8 +942,10 @@ and enforce the complete client composition contract:
     Code fences, source chunks and review panes own their highlight ranges.
     Release a retired owner's ranges together, keeping other owners' ranges
     in each shared layer. The current Find match takes precedence over
-    syntax colors. Revoke all `Blob` URLs when resetting or retiring a
-    document and on `pagehide`.
+    syntax colors. Only documents that use media allocate image URLs. Reuse
+    a local image across references and mode changes within its document.
+    Revoke all `Blob` URLs on reset, document retirement and `pagehide`.
+    A sheet owns its copy handler for exactly as long as its grid is mounted.
     The viewer passes the exact image byte view directly to the Blob constructor.
     Image zoom uses intrinsic width and a scrollable, non-shrinking surface.
     A fixed-width percentage keeps the zoom buttons in place across steps.
