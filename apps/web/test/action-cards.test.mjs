@@ -89,15 +89,15 @@ function records() {
       if (path.endsWith("/plugin-records/1/read")) {
         reads++;
         assert.equal(input,null);
-        return {body:view};
+        return {target,body:view};
       }
       assert(path.endsWith("/append-plugin-records/1/mutation"));
       assert.equal(input.producer,"rsi.action-cards");
       assert.equal(input.records, undefined);
       writes.push(input);
-      if (input.expected_revision !== view.revision) return {body:{status:"conflict",view}};
+      if (input.expected_revision !== view.revision) return {target,body:{status:"conflict",view}};
       view = {revision:view.revision+1,state:{producers:{[input.producer]:{checkpoint:input.checkpoint}}}};
-      return {body:{status:"committed",view}};
+      return {target,body:{status:"committed",view}};
     },
   };
 }
@@ -217,4 +217,15 @@ test("an earlier decision wins before a grant is used, a lost reply stays uncert
   await b.read(signal);
   assert.equal(b.get(4).phase,"changing");
   assert.equal(sent,1);
+});
+
+test("a foreign receipt cannot change the selected answer checkpoint", async () => {
+  const mux = records();
+  const actions = new ActionDecisions("mine", {
+    async call(...args) { return {...await mux.call(...args),target:"other"}; },
+  });
+  await assert.rejects(actions.read(signal), /card.readFailed/);
+  await assert.rejects(actions.save(4,0,{phase:"dismissed"}), /card.readFailed/);
+  assert.equal(actions.revision,0);
+  assert.equal(actions.get(4),undefined);
 });

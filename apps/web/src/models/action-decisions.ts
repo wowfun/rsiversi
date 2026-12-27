@@ -54,9 +54,10 @@ export class ActionDecisions {
   }
 
   async read(signal: AbortSignal) {
-    const {body} = await this.#mux.call<{body:RecordView}>(
+    const {target,body} = await this.#mux.call<{target:string;body:RecordView}>(
       "/api/v2/" + SESSION_API + "/session/plugin-records/1/read", {target:this.session, input:null}, signal,
     );
+    if (target !== this.session) throw new CardIssue("card.readFailed");
     this.#include(body);
   }
 
@@ -78,11 +79,12 @@ export class ActionDecisions {
     const decisions = {...this.#decisions};
     if (decision) decisions[answer] = decision;
     else delete decisions[answer];
-    const {body} = await this.#mux.call<{body:{status:"committed" | "conflict"; view:RecordView}}>(
+    const {target,body} = await this.#mux.call<{target:string;body:{status:"committed" | "conflict"; view:RecordView}}>(
       "/api/v2/" + SESSION_API + "/session/append-plugin-records/1/mutation",
       {target:this.session, input:{producer, request_id:randomHex(), expected_revision:expected,
         checkpoint:{session:this.session, decisions}}},
     );
+    if (target !== this.session) throw new CardIssue("card.readFailed");
     this.#include(body.view);
     if (body.status !== "committed") throw new CardIssue("card.conflict");
     return body.view.revision;

@@ -31,13 +31,13 @@ async function selectCards(compact) {
     }
     if (path.endsWith('/plugin-records/1/read')) {
       fixture.reads++;
-      return {body:view};
+      return {target:req.target,body:view};
     }
     if (path.endsWith('/append-plugin-records/1/mutation')) {
       const {producer,checkpoint,expected_revision} = req.input;
-      if (expected_revision !== view.revision) return {body:{status:'conflict',view}};
+      if (expected_revision !== view.revision) return {target:req.target,body:{status:'conflict',view}};
       view = {revision:view.revision+1,state:{producers:{[producer]:{checkpoint}}}};
-      return {body:{status:'committed',view}};
+      return {target:req.target,body:{status:'committed',view}};
     }
     if (path.includes('/profile-leaves/catalog/')) return {root:wsA,selected:target.profile,profiles:[target.profile],
       leaves:req.profile ? [{target,plugin,enabled:false,allowed:['enable','disable']}] : [],next:null};
