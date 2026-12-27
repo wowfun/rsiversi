@@ -1068,6 +1068,34 @@ async function checkSidebarBrowser(browser, origin, locale) {
       }
       if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,`inspector-${locale}-${width}.png`)});
     }
+    const strip = page.locator(".rsi-dock-tablist");
+    const tabOrder = () => strip.locator("[data-dock-strip-tab]").evaluateAll(tabs => tabs.map(t => t.dataset.dockStripTab));
+    const order = await tabOrder();
+    const initial = await strip.evaluate(list => list.scrollLeft);
+    const cdp = await page.context().newCDPSession(page);
+    const swipeAcrossTab = async () => {
+      const tab = await selected.boundingBox();
+      const touch = (type, distance) => cdp.send("Input.dispatchTouchEvent", {
+        type, touchPoints:type === "touchEnd" ? [] : [{x:tab.x + 30 - distance,y:tab.y + tab.height / 2}],
+      });
+      await touch("touchStart",0);
+      for (const distance of [20,40,60,80]) await touch("touchMove",distance);
+      await touch("touchEnd");
+    };
+    try {
+      await swipeAcrossTab();
+      await page.waitForFunction(left => document.querySelector(".rsi-dock-tablist").scrollLeft > left + 20, initial);
+      assert.equal(await selected.getAttribute("data-dock-strip-tab"),"files");
+      assert.deepEqual(await tabOrder(),order);
+
+      await page.setViewportSize({width:1440,height:900});
+      await strip.locator('[data-dock-strip-tab="guide"]').scrollIntoViewIfNeeded();
+      await swipeAcrossTab();
+      assert.deepEqual(await tabOrder(),["files","guide",...order.slice(2)]);
+      await page.setViewportSize({width:390,height:740});
+    } finally {
+      await cdp.detach();
+    }
     await columns.last().press("Space");
     assert.equal(await selected.textContent(),"three.example");
     assert.equal(await focusedTab(),await selected.getAttribute("data-dock-strip-tab"));

@@ -1577,7 +1577,9 @@ button.rsi-connection:hover { background: var(--rsi-hover-bg); }
 }
 .rsi-dock-host.rsi-dock-secondary { grid-column: 3; }
 .rsi-dock-host > .rsi-dock-body { min-width: 0; min-height: 0; }
-.rsi-dock-tab { touch-action: pan-y; }
+@media (width >= 768px) {
+  .rsi-dock-tab { touch-action: pan-y; }
+}
 .rsi-dock-tab[data-dragging] { opacity: 0.62; cursor: grabbing; }
 .rsi-dock-tab[data-drag-over] { box-shadow: inset 2px 0 var(--rsi-accent); }
 .rsi-float-title {

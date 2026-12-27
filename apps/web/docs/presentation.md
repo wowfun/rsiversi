@@ -128,7 +128,8 @@ buttons in the replacement have a 44 pixel minimum on touch devices.
 
 Dock tabs keep the selected title visible through resize, reordering, undo
 and redo. Opening a background tab keeps the user's scroll position in
-the strip. Header controls have
+the strip. In a compact drawer, swiping across a tab scrolls the strip
+without selecting or reordering tabs. Header controls have
 non-overlapping 44 pixel targets on touch devices. At desktop widths and
 560 pixels of available panel width the split action opens another open side
 chat beside an active side chat when available, Diff Review beside other views,
