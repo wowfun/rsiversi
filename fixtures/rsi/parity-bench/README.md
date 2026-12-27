@@ -316,7 +316,9 @@ to retain the original captures. The evaluator pairs captures by configuration.
 Missing, duplicated or mislabeled views fail before pixel comparison.
 
 Use `--shell-visual shortcuts` to open each product's keyboard shortcut dialog
-with Ctrl+/ and compare it across the same matrix. The dialog capture includes
+with Ctrl+/ and compare it across the same matrix. Move the pointer off the
+list before the keystroke so the preceding welcome or language action cannot
+highlight different rows. The dialog capture includes
 the backdrop and all visible controls. Brand masks apply outside the two dialog
 bounds so a covered logo cannot mask differences in the controls.
 

@@ -184,6 +184,7 @@ try {
           if (conversation) {
             await shell.open(page, compact);
           } else if (surface === 'shortcuts') {
+            await page.mouse.move(0, 0);
             overlay = page.getByRole('dialog', { name: /shortcuts|快捷键/i });
             for (let attempt = 0; attempt < 3; attempt++) {
               await page.evaluate(() => new Promise(resolve => requestIdleCallback(() => resolve(), { timeout: 300 })));
