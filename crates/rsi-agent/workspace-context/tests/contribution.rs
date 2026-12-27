@@ -718,9 +718,48 @@ async fn initial_empty_workspace_does_not_emit_replacement_or_tombstone() {
     fixture.close().await;
 }
 
+async fn check_independent_fork(kernel: &AgentKernel, parent: &TurnClaim) {
+    use rsi_agent_session_protocol::{ForkPoint, ForkTurnSelection};
+    let source = parent.header();
+    let prepared = kernel
+        .prepare_fork(rsi_agent_turn_protocol::PrepareFork {
+            source: source.clone(),
+            session_id: SessionId::new("independent").unwrap(),
+            created_at_ms: 43,
+            agent_preset_id: source.agent_preset_id().clone(),
+            point: ForkPoint::through(parent.turn_id()),
+            turns: ForkTurnSelection::All,
+            cancellation: CancellationToken::new(),
+        })
+        .await
+        .unwrap();
+    kernel
+        .submit(SubmitTurn {
+            session: SubmitSession::Fresh(prepared),
+            turn_id: TurnId::new("independent-input").unwrap(),
+            text: "/new".into(),
+            model: None,
+            reasoning_effort: None,
+            sandbox: None,
+        })
+        .await
+        .unwrap();
+    let claim = kernel
+        .claim("fixture", CancellationToken::new())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(enter(kernel, &claim, "independent-first").await, 1);
+    assert_eq!(enter(kernel, &claim, "independent-repeat").await, 0);
+    kernel
+        .finish_turn(&claim, &TurnOutcome::Completed)
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // One parent/child lifecycle proves inherited state and independent input admission.
-async fn fork_rebinds_the_inherited_cursor_and_only_new_human_input_invokes_skills() {
+#[allow(clippy::too_many_lines)] // Compare both cuts of the same parent through an actual model Tool invocation.
+async fn fork_boundaries_preserve_only_the_selected_baseline_and_new_user_skills() {
     use rsi_agent_session_protocol::{
         ContributionId, ForkTurnSelection, InputClaimRef, MessageDelivery, PreparedInput,
         StepInputDecision,
@@ -795,6 +834,11 @@ async fn fork_rebinds_the_inherited_cursor_and_only_new_human_input_invokes_skil
         .finish_turn(&parent, &TurnOutcome::Completed)
         .await
         .unwrap();
+    check_independent_fork(&kernel, &parent).await;
+    assert_eq!(
+        &fixture.source.requests.lock().unwrap()[2..],
+        &[vec!["new".to_owned()], vec![]]
+    );
     kernel
         .submit_message(SubmitMessage {
             session: SubmitSession::Resume(
@@ -1000,7 +1044,7 @@ async fn fork_rebinds_the_inherited_cursor_and_only_new_human_input_invokes_skil
         .await
         .unwrap();
     assert_eq!(kernel.claim_pending_step_messages(&claim).await.unwrap(), 1);
-    assert_eq!(enter(&kernel, &claim, "child-input").await, 1);
+    assert_eq!(enter(&kernel, &claim, "child-input").await, 2);
     assert_eq!(
         kernel.domain_states(parent.session_id()).await.unwrap(),
         parent_state
@@ -1019,13 +1063,22 @@ async fn fork_rebinds_the_inherited_cursor_and_only_new_human_input_invokes_skil
         .await
         .unwrap()
         .facts;
-    assert!(!child_facts.iter().any(|fact| matches!(
-        fact.body(),
-        SessionFactBody::InputMessageClaimed {
-            source: InputMessageSource::AgentInstructions { .. },
-            ..
-        }
-    )));
+    let contributions: Vec<_> = child_facts
+        .iter()
+        .filter_map(|fact| match fact.body() {
+            SessionFactBody::InputMessageClaimed {
+                source: InputMessageSource::AgentInstructions { source, .. },
+                ..
+            } => Some(source.as_str()),
+            SessionFactBody::InputMessageClaimed {
+                source: InputMessageSource::UserSkillInvocation { name, .. },
+                ..
+            } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(contributions, ["workspace-baseline", "manual"]);
+    assert_eq!(enter(&kernel, &claim, "child-repeat").await, 0);
     kernel
         .finish_turn(&claim, &TurnOutcome::Completed)
         .await

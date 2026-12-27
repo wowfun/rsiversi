@@ -66,7 +66,11 @@ atomically with its inputs, including when the candidate is unknown. Ordinary
 input with unchanged digests needs no new domain revision. After an incomplete
 observation, discovery retries from the last consumed candidate or the Turn's
 acceptance, including inputs prepared while the source was unavailable.
-A fork starts at the child's own input and inherits the baseline digests.
+A fork starts at the child's own input. An independent fork through a
+completed Turn inherits the baseline digests and rebinds the input cursor.
+A Tool's [pre-Step fork](../kernel/README.md) starts with the new generation's
+initial domains. Its first complete observation supplies current instructions
+and the skill catalog, and only the child's user inputs can invoke skills.
 The filesystem source receives only bounded selected invocation names.
 
 Domain version 2 also records whether an incomplete observation has been reported.
