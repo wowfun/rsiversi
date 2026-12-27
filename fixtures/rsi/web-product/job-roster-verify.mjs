@@ -54,6 +54,9 @@ try {
     await stop.focus();
     await page.screenshot({path:join(report,'stop-compact.png')});
     await stop.press('Enter');
+    assert(await stop.evaluate(button => button.hasAttribute('data-armed') && !button.disabled));
+    assert(await badge.isVisible());
+    await stop.press('Enter');
   } else {
     assert.equal(await stop.count(), 0);
     await writeFile(join(service.workspace,'job-release'), 'release\n');
