@@ -134,7 +134,9 @@ async function populate(page, editor, id, provider) {
   await showPanel(page, native);
   await page.locator('[data-session-panel]').getByText(boardTask.subject, {exact:true}).waitFor();
   await showDiffReview(page, native);
-  await page.getByText('storage report', {exact:true}).last().waitFor();
+  const added = native ? page.locator('#rsi-inspector .rsi-diff-add').filter({hasText:/^\+storage report$/})
+    : page.getByText('storage report', {exact:true});
+  await added.last().waitFor();
   await page.waitForFunction(() => Object.keys(localStorage).some(key =>
     key.includes('.sidebar-right.v1') && localStorage.getItem(key)?.length > 2));
   await openHistorySearch(page, native, false, prompts[0]);

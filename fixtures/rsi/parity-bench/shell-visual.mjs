@@ -162,8 +162,10 @@ try {
             await page.keyboard.press('Escape');
             await dialog.waitFor({state:'hidden'});
           }
-          const language = await page.locator('html').getAttribute('lang');
-          assert.equal(language.split('-')[0], locale.split('-')[0]);
+          const language = await page.waitForFunction(code => {
+            const lang = document.documentElement.lang;
+            return lang.split('-')[0] === code && lang;
+          }, locale.split('-')[0]).then(handle => handle.jsonValue());
           if (locale === 'zh-CN' && !views.some(view => view.locale === locale)) {
             const distinctGlyphs = await composer.evaluate(async element => {
               await document.fonts.ready;
