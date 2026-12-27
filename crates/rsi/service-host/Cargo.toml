@@ -50,10 +50,10 @@ tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "time", "test-util"] }
 
 [target.'cfg(unix)'.dependencies]
+libc.workspace = true
 rustix = { workspace = true, features = ["process"] }
 
 [target.'cfg(unix)'.dev-dependencies]
-libc.workspace = true
 rsi-files-native-fs = { path = "../../rsi-files/native-fs" }
 rustix = { workspace = true, features = ["net", "process", "fs"] }
 

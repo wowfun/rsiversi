@@ -105,4 +105,5 @@ pub fn configure(view: &WebView, owner: Arc<Bridge>) {
         }
         webkit_feature_list_unref(list);
     }
+    gtk::glib::idle_add_local_once(rsi_service_host::release_startup_memory);
 }

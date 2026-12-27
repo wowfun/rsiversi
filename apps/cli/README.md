@@ -72,9 +72,9 @@ unoptimized futures on the HTTP and WebSocket paths. The blocking pool remains
 independent. Linux limits glibc arena fan-out before creating worker
 threads. Once a Host or application publishes its service, the next
 retiring runtime worker releases cold startup memory. Short-lived commands
-cancel any pending release before runtime shutdown. Only clean, private
-read-only executable pages preceding writable and RELRO segments are
-eligible for `MADV_DONTNEED`. Idle listeners run no background sampler.
+cancel any pending release before runtime shutdown. The worker releases
+idle SQLite caches before [reclaiming startup pages](../../crates/rsi/service-host/README.md).
+Idle listeners run no background sampler.
 Restart an existing resident Host to apply a different worker count.
 Resident launch follows the [executable and generation lease contract](../../crates/rsi/core/docs/launch.md).
 Windows batch commands dispatch through the invoking CLI executable. Each
@@ -83,6 +83,9 @@ managed CLI process holds its generation lease while dispatching the command.
 The native executable always includes the linked application catalog. Web and
 Desktop are installed independently with `rsi plugin install`; application
 selection uses `rsi web`, `rsi desktop` or `rsi run NAME`.
+The launcher resolves the OS browser and collects the allowed desktop
+environment only during an automatic [local Web handoff](../serve/README.md#local-web-launch).
+Other applications and `web --no-open` skip browser discovery.
 
 For a manual native build, run from the repository root:
 

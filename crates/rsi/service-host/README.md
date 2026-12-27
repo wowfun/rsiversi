@@ -11,6 +11,14 @@ without provenance and require explicit consent before assuming its origin.
 Reusable graceful-stop coordination fences the process start token, never silently
 escalates to force, and reports PID and operating-system recovery guidance.
 
+Linux Host processes and their Desktop clients can release cold startup
+memory once, at the application's first idle transition. The shared operation
+trims glibc's free arenas and returns clean, private read-only executable
+pages to the kernel. Eligible pages must precede all writable and RELRO
+segments in the running ELF image. Incomplete or unreadable mapping evidence
+leaves pages alone. Each application owns the trigger. Releasing memory never
+installs a sampler or changes listener ownership.
+
 This package owns the upper local API publication, HTTP diagnostics, Meta
 ownership/lifecycle plugin factories, and approval/question brokers for the
 standard product. It depends downward on

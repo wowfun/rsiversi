@@ -4,8 +4,10 @@ Desktop is an optional executable package. `rsi desktop` starts or attaches to
 the selected product Host, pins the installed executable and launches it in the
 caller’s display environment. Desktop bounds its Tokio multi-thread runtime to
 at most two worker threads, and does not compose a Service, open an Agent
-Store, run a native GUI model, or locate a companion executable. Desktop
-does not poll process memory or CPU usage while idle.
+Store, run a native GUI model, or locate a companion executable. After
+configuring the Linux workbench, Desktop schedules one [startup memory
+release](../../crates/rsi/service-host/README.md) on the existing GTK idle
+queue. Desktop does not poll process memory or CPU usage while idle.
 
 With an explicit frontend source recipe, the invoking Application owns Vite and
 its backend connection. It passes the admitted launch URL through one bounded

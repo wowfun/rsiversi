@@ -17,6 +17,10 @@ pub use lifecycle::{LifecycleControlContract, LifecycleFactory};
 mod local_api;
 mod owner_plugin;
 mod questions;
+#[cfg(target_os = "linux")]
+mod startup_memory;
+#[cfg(target_os = "linux")]
+pub use startup_memory::release_startup_memory;
 
 pub use approval::{ApprovalBroker, ApprovalBrokerContract, ApprovalBrokerFactory};
 pub use diagnostics::{ServiceHostDiagnostics, ServiceHostDiagnosticsSnapshot};
