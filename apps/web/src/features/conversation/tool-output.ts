@@ -23,7 +23,7 @@ function firstCommandLine(command: string | undefined): string | undefined {
 }
 
 const SUBAGENT_TOOLS = new Set([
-  "spawn_agent", "wait_agent", "list_agents", "send_message", "followup_task", "interrupt_agent", "read_agent_result",
+  "subagent", "subagent_fork", "wait_agent", "list_agents", "list_subagent_models", "send_message", "interrupt_agent",
 ]);
 
 function str(value: unknown): string | undefined {
@@ -114,7 +114,7 @@ function createOpenSubagentAction(
 
 export type OpenSubagentFromTool = (sessionId: string, label: string) => void;
 
-/** Exact wire result shapes emitted by `crates/rsi-agent/tools/src/lib.rs` and `structured.rs`. */
+/** Exact wire result shapes emitted by `crates/rsi-agent/tools/src/lib.rs`. */
 type AgentNodeWireState = "running" | "ready" | "idle";
 type AgentMessageWireState = "pending" | "claimed" | "discarded";
 
@@ -311,7 +311,8 @@ export function renderToolOutput(
       if (Array.isArray(value?.todos) && !entry.isError) renderTodoResult(body, value.todos, baseline?.());
       break;
     }
-    case "spawn_agent": {
+    case "subagent":
+    case "subagent_fork": {
       if (!value || entry.isError || result?.is_error) break;
       const sessionId = str(value.session_id);
       const messageId = str(value.message_id);
@@ -343,73 +344,59 @@ export function renderToolOutput(
       break;
     }
     case "wait_agent": {
-      if (!value || entry.isError || result?.is_error) break;
-      const status = str(value.status);
-      if (!status) break;
-      const { root, list } = createDetailsCard(doc);
-      const li = doc.createElement("li");
-      li.className = "rsi-tool-details-item";
-      const heading = doc.createElement("div");
-      heading.className = "rsi-tool-details-heading";
-      const headingText = doc.createElement("span");
-      headingText.className = "rsi-tool-details-text";
-      headingText.textContent = t("tool.subagent.waitResult");
-      const badgeLabel = status === "changed" ? t("tool.subagent.statusChanged")
-        : status === "timed_out" ? t("tool.subagent.statusTimedOut")
-        : status === "no_progress" ? t("tool.subagent.statusNoProgress") : status;
-      const tone = status === "changed" ? "success" : status === "timed_out" ? "warning" : "neutral";
-      heading.append(headingText, createStatusBadge(doc, badgeLabel, tone));
-      li.append(heading);
-      list.append(li);
-      body.append(root);
+      if (typeof value?.timedOut === "boolean" && !entry.isError && !result?.is_error) {
+        text("p", t(value.timedOut ? "tool.subagent.noInput" : "tool.subagent.newInput"));
+      }
+      break;
+    }
+    case "list_subagent_models": {
+      if (!Array.isArray(value?.models) || entry.isError || result?.is_error) break;
+      const models = value.models.flatMap(raw => {
+        const model = record(raw);
+        return model?.deployment && model.model ? [model.deployment + " / " + model.model] : [];
+      });
+      text("pre", models.join("\n") || t("tool.subagent.noModels"));
       break;
     }
     case "list_agents": {
       if (!value || entry.isError || result?.is_error || !Array.isArray(value.agents)) break;
       const { root, list } = createDetailsCard(doc);
-      if (!value.agents.length) {
-        const empty = doc.createElement("p");
-        empty.className = "rsi-tool-details-empty";
-        empty.textContent = t("tool.subagent.noAgents");
-        root.replaceChildren(empty);
-      } else {
-        for (const raw of value.agents) {
-          const item = record(raw);
-          if (!item) continue;
-          const li = doc.createElement("li");
-          li.className = "rsi-tool-details-item";
-          const sessionId = str(item.session_id);
-          const taskName = str(item.task_name) ?? sessionId ?? "";
-          const state = agentNodeState(item.state);
-          const heading = doc.createElement("div");
-          heading.className = "rsi-tool-details-heading";
-          const titleEl = doc.createElement("span");
-          titleEl.className = "rsi-tool-details-text";
-          titleEl.textContent = taskName;
-          heading.append(titleEl);
-          if (state) {
-            const label = state === "running" ? t("sessionPanel.running")
-              : state === "ready" ? t("tool.subagent.stateReady")
-              : t("sessionPanel.idle");
-            const tone = state === "running" ? "info" : state === "ready" ? "warning" : "neutral";
-            heading.append(createStatusBadge(doc, label, tone));
-          }
-          const openBtn = sessionId ? createOpenSubagentAction(doc, sessionId, taskName || sessionId, onOpenSubagent) : null;
-          if (openBtn) heading.append(openBtn);
-          li.append(heading);
-          const pathText = Array.isArray(item.path) ? item.path.join(" / ") : undefined;
-          const fields: [string, string][] = [];
-          if (sessionId && sessionId !== taskName) fields.push([t("tool.subagent.fieldId"), sessionId]);
-          if (pathText && pathText !== taskName) fields.push([t("tool.subagent.fieldPath"), pathText]);
-          appendDetailFields(doc, li, fields);
-          list.append(li);
+      for (const raw of value.agents) {
+        const item = record(raw);
+        if (!item) continue;
+        const li = doc.createElement("li");
+        li.className = "rsi-tool-details-item";
+        const sessionId = str(item.session_id);
+        const taskName = str(item.task_name) ?? t("tool.subagent.root");
+        const state = agentNodeState(item.state);
+        const heading = doc.createElement("div");
+        heading.className = "rsi-tool-details-heading";
+        const titleEl = doc.createElement("span");
+        titleEl.className = "rsi-tool-details-text";
+        titleEl.textContent = taskName;
+        heading.append(titleEl);
+        if (state) {
+          const label = state === "running" ? t("sessionPanel.running")
+            : state === "ready" ? t("tool.subagent.stateReady")
+            : t("sessionPanel.idle");
+          const tone = state === "running" ? "info" : state === "ready" ? "warning" : "neutral";
+          heading.append(createStatusBadge(doc, label, tone));
         }
+        const openBtn = sessionId && sessionId !== value.self
+          ? createOpenSubagentAction(doc, sessionId, taskName, onOpenSubagent) : null;
+        if (openBtn) heading.append(openBtn);
+        li.append(heading);
+        const pathText = Array.isArray(item.path) ? item.path.join(" / ") : undefined;
+        const fields: [string, string][] = [];
+        if (sessionId && sessionId !== taskName) fields.push([t("tool.subagent.fieldId"), sessionId]);
+        if (pathText && pathText !== taskName) fields.push([t("tool.subagent.fieldPath"), pathText]);
+        appendDetailFields(doc, li, fields);
+        list.append(li);
       }
       body.append(root);
       break;
     }
-    case "send_message":
-    case "followup_task": {
+    case "send_message": {
       if (!value || entry.isError || result?.is_error) break;
       const state = agentMessageState(value.state);
       const messageId = str(value.message_id);
@@ -422,7 +409,7 @@ export function renderToolOutput(
       heading.className = "rsi-tool-details-heading";
       const headingText = doc.createElement("span");
       headingText.className = "rsi-tool-details-text";
-      headingText.textContent = t(entry.toolName === "followup_task" ? "tool.subagent.followup" : "tool.subagent.send");
+      headingText.textContent = t("tool.subagent.send");
       heading.append(headingText);
       if (state) {
         const badgeLabel = state === "pending" ? t("tool.subagent.queued")
@@ -466,44 +453,6 @@ export function renderToolOutput(
       if (openBtn) heading.append(openBtn);
       li.append(heading);
       if (targetId) appendDetailFields(doc, li, [[t("tool.subagent.fieldTarget"), targetId]]);
-      list.append(li);
-      body.append(root);
-      break;
-    }
-    case "read_agent_result": {
-      if (!value || entry.isError || result?.is_error || typeof value.fragment !== "string") break;
-      const locator = record(value.locator);
-      const childId = entry.toolMeta?.target ?? str(locator?.child_session_id);
-      const { root, list } = createDetailsCard(doc);
-      const li = doc.createElement("li");
-      li.className = "rsi-tool-details-item";
-      const heading = doc.createElement("div");
-      heading.className = "rsi-tool-details-heading";
-      const headingText = doc.createElement("span");
-      headingText.className = "rsi-tool-details-text";
-      headingText.textContent = t("tool.subagent.readResult");
-      const complete = value.complete === true;
-      heading.append(
-        headingText,
-        createStatusBadge(doc, t(complete ? "tool.subagent.resultComplete" : "tool.subagent.resultPartial"), complete ? "success" : "info"),
-      );
-      const openBtn = childId ? createOpenSubagentAction(doc, childId, childId, onOpenSubagent) : null;
-      if (openBtn) heading.append(openBtn);
-      li.append(heading);
-      const fields: [string, string][] = [];
-      if (childId) fields.push([t("tool.subagent.fieldTarget"), childId]);
-      if (typeof value.total_bytes === "number") {
-        const offset = typeof value.offset === "number" ? value.offset : 0;
-        const end = typeof value.next_offset === "number" ? value.next_offset : value.total_bytes;
-        fields.push([t("tool.subagent.fieldBytes"), `${offset}–${end} / ${value.total_bytes} B`]);
-      }
-      appendDetailFields(doc, li, fields);
-      if (value.fragment) {
-        const pre = doc.createElement("pre");
-        pre.className = "rsi-tool-details-prose";
-        pre.textContent = value.fragment;
-        li.append(pre);
-      }
       list.append(li);
       body.append(root);
       break;
@@ -620,30 +569,24 @@ export function createToolDisclosure(
   let summaryText: string | undefined = isShellTool ? firstCommandLine(entry.toolMeta?.command) : undefined;
   let summaryError = false;
 
-  if (name === "spawn_agent") {
-    titleText = t("tool.subagent.spawn");
+  if (name === "subagent" || name === "subagent_fork") {
+    titleText = t(name === "subagent" ? "tool.subagent.spawn" : "tool.subagent.fork");
     summaryText = entry.toolMeta?.taskName ?? lastPathSegment(value?.path) ?? str(value?.session_id);
   } else if (name === "wait_agent") {
-    const waitStatus = str(value?.status);
-    titleText = waitStatus === "changed" ? t("tool.subagent.waitChanged")
-      : waitStatus === "timed_out" ? t("tool.subagent.waitTimedOut")
-      : waitStatus === "no_progress" ? t("tool.subagent.waitIdle")
+    titleText = value?.timedOut === true ? t("tool.subagent.waitTimedOut")
+      : value?.timedOut === false ? t("tool.subagent.waitChanged")
       : t("tool.subagent.wait");
+  } else if (name === "list_subagent_models") {
+    titleText = t("tool.subagent.models");
   } else if (name === "list_agents") {
     titleText = t("tool.subagent.list");
     if (Array.isArray(value?.agents)) summaryText = t("tool.subagent.listCount", { count: value.agents.length });
   } else if (name === "send_message") {
     titleText = t("tool.subagent.send");
     summaryText = entry.toolMeta?.target;
-  } else if (name === "followup_task") {
-    titleText = t("tool.subagent.followup");
-    summaryText = entry.toolMeta?.target;
   } else if (name === "interrupt_agent") {
     titleText = t("tool.subagent.interrupt");
     summaryText = entry.toolMeta?.target;
-  } else if (name === "read_agent_result") {
-    titleText = t("tool.subagent.readResult");
-    summaryText = entry.toolMeta?.target ?? str(record(value?.locator)?.child_session_id);
   }
 
   const titleEl = doc.createElement("span");
