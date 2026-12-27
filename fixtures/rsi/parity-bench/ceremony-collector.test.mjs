@@ -34,10 +34,26 @@ test('an unflushed native process change leaves the retiring participant missing
   assert.equal(hosts['host:' + prev], 'unknown');
 });
 
-test('Node preload observes main, explicitly configured worker and child, including short-lived gaps', {timeout:15000}, async t => {
+async function startNode(t, source, flags = []) {
   const collector = await createCollector('reference');
-  t.after(() => collector.close());
-  const child = spawn(process.execPath, ['-e', `
+  const child = spawn(process.execPath, [...flags, '-e', source], {
+    env:collector.environment, stdio:['pipe','pipe','inherit'],
+  });
+  collector.launched(child.pid);
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill();
+      await once(child, 'exit');
+    }
+    await collector.close();
+  });
+  const lines = createInterface({input:child.stdout})[Symbol.asyncIterator]();
+  assert.equal((await lines.next()).value, 'ready');
+  return {collector, child, lines, key:'host:' + child.pid};
+}
+
+test('Node preload observes main, explicitly configured worker and child, including short-lived gaps', {timeout:15000}, async t => {
+  const {collector, child, lines, key} = await startNode(t, `
     const {Worker} = require('node:worker_threads');
     const {spawn} = require('node:child_process');
     const {createHash, hash} = require('node:crypto');
@@ -66,21 +82,11 @@ test('Node preload observes main, explicitly configured worker and child, includ
         gap.stdout.once('data', () => console.log('gap'));
       }
     });
-  `], {env:{...collector.environment}, stdio: ['pipe', 'pipe', 'inherit']});
-  collector.launched(child.pid);
-  t.after(async () => {
-    if (child.exitCode === null && child.signalCode === null) {
-      child.kill();
-      await once(child,'exit');
-    }
-  });
-  const lines = createInterface({input:child.stdout})[Symbol.asyncIterator]();
-  assert.equal((await lines.next()).value, 'ready');
+  `);
   const initial = await collector.hosts();
   assert.equal(Object.keys(initial).length, 3);
   assert(Object.values(initial).every(counts => counts !== 'unknown'));
   assert(Object.values(initial).filter(counts => counts[3] >= 1).length >= 2);
-  const key = 'host:' + child.pid;
   assert.deepEqual((await collector.hosts())[key], empty);
   child.stdin.write('1');
   assert.equal((await lines.next()).value, 'observed');
@@ -102,9 +108,7 @@ test('Node preload observes main, explicitly configured worker and child, includ
 });
 
 test('the Node observer counts executed transaction starts and limits without charging rows or file reads', {timeout:15000}, async t => {
-  const collector = await createCollector('reference');
-  t.after(() => collector.close());
-  const child = spawn(process.execPath, ['-e', `
+  const {collector, child, lines, key} = await startNode(t, `
     const {DatabaseSync} = require('node:sqlite');
     const fs = require('node:fs');
     const db = new DatabaseSync(':memory:');
@@ -140,21 +144,12 @@ test('the Node observer counts executed transaction starts and limits without ch
       console.log('observed');
     });
     console.log('ready');
-  `], {env:{...collector.environment}, stdio:['pipe','pipe','inherit']});
-  collector.launched(child.pid);
-  t.after(async () => {
-    if (child.exitCode === null && child.signalCode === null) {
-      child.stdin.end();
-      await once(child, 'exit');
-    }
-  });
-  const lines = createInterface({input:child.stdout})[Symbol.asyncIterator]();
-  assert.equal((await lines.next()).value, 'ready');
+  `);
   await collector.hosts();
   const operations = async command => {
     child.stdin.write(command);
     assert.equal((await lines.next()).value, 'observed');
-    const counts = (await collector.hosts())['host:' + child.pid];
+    const counts = (await collector.hosts())[key];
     assert.ok(Array.isArray(counts));
     const [locking, fingerprinting, , , , verification, , budgets] = counts;
     return {locking, fingerprinting, verification, budgets};
@@ -164,9 +159,7 @@ test('the Node observer counts executed transaction starts and limits without ch
 });
 
 test('direct Node limits count executed branches and invalidate a changed owner', {timeout:15000}, async t => {
-  const collector = await createCollector('reference');
-  t.after(() => collector.close());
-  const child = spawn(process.execPath, ['--input-type=module', '-e', `
+  const {collector, child, lines, key} = await startNode(t, `
     import {mkdirSync, writeFileSync} from 'node:fs';
     import {join} from 'node:path';
     import {pathToFileURL} from 'node:url';
@@ -192,17 +185,8 @@ test('direct Node limits count executed branches and invalidate a changed owner'
         console.log(changed.run());
       }
     }
-  `], {env:{...collector.environment}, stdio:['pipe','pipe','inherit']});
-  collector.launched(child.pid);
-  t.after(async () => {
-    if (child.exitCode === null && child.signalCode === null) {
-      child.stdin.end();
-      await once(child, 'exit');
-    }
-  });
-  const lines = createInterface({input:child.stdout})[Symbol.asyncIterator]();
-  const read = async () => (await collector.hosts())['host:' + child.pid][7];
-  assert.equal((await lines.next()).value, 'ready');
+  `, ['--input-type=module']);
+  const read = async () => (await collector.hosts())[key][7];
   assert.equal(await read(), 0);
   child.stdin.write('1');
   assert.equal((await lines.next()).value, 'false');
@@ -216,4 +200,35 @@ test('direct Node limits count executed branches and invalidate a changed owner'
   child.stdin.end();
   await once(child, 'exit');
   assert.equal(await read(), null);
+});
+
+test('YAML public entries count outer calls including errors and direct document writes', {timeout:15000}, async t => {
+  const {collector, child, lines, key} = await startNode(t, `
+    const fs = require('node:fs');
+    const {join} = require('node:path');
+    const dir = join(process.env.RSI_COUNTER_SPOOL, 'node_modules', 'yaml', 'dist');
+    fs.mkdirSync(join(dir,'doc'),{recursive:true});
+    fs.writeFileSync(join(dir,'doc/Document.js'),
+      'exports.Document = class { toString() { return JSON.stringify(1) + JSON.stringify(2); } };');
+    fs.writeFileSync(join(dir,'public-api.js'),
+      'const {Document} = require("./doc/Document.js");' +
+      'exports.parse = () => { throw Error("invalid"); };' +
+      'exports.parseDocument = () => new Document();' +
+      'exports.parseAllDocuments = () => [exports.parseDocument()];' +
+      'exports.stringify = doc => doc.toString();');
+    fs.writeFileSync(join(dir,'index.js'),
+      'exports.Document = require("./doc/Document.js").Document; Object.assign(exports,require("./public-api.js"));');
+    const yaml = require(dir);
+    process.stdin.once('data', () => {
+      try { yaml.parse(); } catch (error) { if (error.message !== 'invalid') throw error; }
+      const doc = yaml.parseDocument();
+      yaml.parseAllDocuments();
+      console.log(yaml.stringify(doc), doc.toString(), JSON.stringify(3));
+    });
+    console.log('ready');
+  `);
+  await collector.hosts();
+  child.stdin.write('1');
+  assert.equal((await lines.next()).value, '12 12 3');
+  assert.equal((await collector.hosts())[key][3], 6);
 });

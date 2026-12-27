@@ -1,6 +1,7 @@
 // Loaded by the fixture into the reference Host, its Node descendants and workers.
 import childProcess from 'node:child_process';
 import crypto from 'node:crypto';
+import {channel} from 'node:diagnostics_channel';
 import fs from 'node:fs';
 import {syncBuiltinESMExports} from 'node:module';
 import {createConnection} from 'node:net';
@@ -74,8 +75,8 @@ function flushFinal() {
   writeSpool();
   const snapshot = Array.from(counts);
   counts.fill(0);
-  const line = JSON.stringify({finalPid:process.pid, thread:workers.threadId, final:snapshot}) + '\n';
   exclude(() => {
+    const line = JSON.stringify({finalPid:process.pid, thread:workers.threadId, final:snapshot}) + '\n';
     try {
       if (spoolFd >= 0) {
         try { fs.closeSync(spoolFd); } catch {}
@@ -125,7 +126,29 @@ observe(globalThis.SubtleCrypto?.prototype, 'digest', 2);
 observe(crypto, 'verify', 5);
 observe(crypto, 'timingSafeEqual', 5);
 observe(globalThis.SubtleCrypto?.prototype, 'verify', 5);
-for (const operation of ['parse','stringify']) observe(JSON, operation, 3);
+// YAML delegates document and scalar formatting to toString and JSON.
+// Observe the outer call, including direct Document.toString and refusals.
+let inYaml = false;
+for (const operation of ['parse','stringify']) observe(JSON, operation, 3, () => !inYaml);
+function observeYaml(owner, key) {
+  const original = owner?.[key];
+  if (typeof original !== 'function') {
+    counts[3] = NaN;
+    return;
+  }
+  owner[key] = function (...args) {
+    if (inYaml || suppressed) return Reflect.apply(original, this, args);
+    bump(3);
+    inYaml = true;
+    try { return Reflect.apply(original, this, args); } finally { inYaml = false; }
+  };
+}
+channel('tracing:module.require:end').subscribe(({id, parentFilename, result}) => {
+  if (id !== './public-api.js' && id !== './doc/Document.js') return;
+  if (!/[\\/]node_modules[\\/]yaml[\\/]dist[\\/]index\.js$/.test(parentFilename)) return;
+  if (id === './doc/Document.js') observeYaml(result.Document?.prototype, 'toString');
+  else for (const entry of ['parse', 'parseDocument', 'parseAllDocuments', 'stringify']) observeYaml(result, entry);
+});
 observe(TextEncoder.prototype, 'encode', 4);
 observe(TextEncoder.prototype, 'encodeInto', 4);
 observe(TextDecoder.prototype, 'decode', 4);

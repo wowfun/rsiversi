@@ -41,8 +41,11 @@ at each barrier, including process exit. Match each direct operation to its
 executed source block in the pinned build. Never charge a skipped branch or
 a whole function for work conditional on a narrower branch. A missing or
 ambiguous site in a loaded owner invalidates its category. Observer calls,
-source inspection and report generation are outside all totals. No product
-file, parser method or request is rewritten.
+source inspection and report generation are outside all totals. The Node
+module loader exposes the YAML public API and document writer at import.
+Observe each outer parse or write once, including explicit `Document.toString`
+calls. Converting an individual YAML scalar to JSON inside that write is
+part of the same serialization. Product sources and requests stay unchanged.
 
 ## Coverage
 
