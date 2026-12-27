@@ -88,8 +88,13 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
         assert.equal(reply.body.target, sessionId);
         return reply.body.body;
       };
-      const {model_requests:requests} = await read('conversation-history',14,{before:null,limit:64,include_inherited:false});
+      const {model_requests:requests, earlier_turns:earlierTurns, entries} = await read('conversation-history',15,{before:null,limit:64,include_inherited:false});
       assert.equal(requests.length, 2);
+      assert.equal(earlierTurns,0);
+      const outline = await read('turn-outline',1,1);
+      assert.equal(outline.number,1);
+      assert.equal(outline.prompt,'PTC_FIXTURE_COMPLETE');
+      assert.equal(outline.response,entries.findLast(entry => entry.role === 'assistant').text);
       const attempts = events.filter(event => event.type === 'model_attempt_settled');
       for (const [index,request] of requests.entries()) {
         const {effect_id,attempt:{records}} = attempts[index];
@@ -113,7 +118,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
       const source = first.text + last.text;
       assert.equal(Buffer.byteLength(source),first.total_bytes);
       assert.match(source, /"run_code"/);
-      return {attempts:requests.map(({first_output_ms,elapsed_ms}) => ({first_output_ms,elapsed_ms})),
+      return {outline,attempts:requests.map(({first_output_ms,elapsed_ms}) => ({first_output_ms,elapsed_ms})),
         toolBytes:first.total_bytes};
     }
 

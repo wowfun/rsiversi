@@ -14,10 +14,13 @@ import type { ConversationEntry } from "../../models/session-store.ts";
 import { collectEdits, type Edits } from "./changed-files-card.ts";
 import { collectPresentedFiles, type PresentedFile } from "./presented-files.ts";
 import { writtenPlan } from "./plan-view.ts";
+import { turnTrigger } from "./recorded-notice.ts";
 import { proposedAction, type ActionCard } from "./action-cards.ts";
 
 export interface AssembledTurn {
   turnNumber: number;
+  /** Transcript-local acceptance order. A standalone command retains the preceding ordinal. */
+  ordinal: number;
   turnKey: string;
   turnId?: string;
   anchorEntryId: string;
@@ -175,12 +178,7 @@ export function assembleConversationTurns(
     start = previous.length;
     while (keep) {
       const turn = prior[keep - 1]!;
-      const canCoalesceCompletion = start < entries.length
-        && !turn.userEntries.length
-        && turn.triggerEntry?.notice?.kind === "context"
-        && turn.triggerEntry.notice.source === "completion"
-        && entries.at(start)!.role !== "user";
-      if (!canCoalesceCompletion && start <= same && (start === entries.length || beginsTurn(turn, entries.at(start)!))) break;
+      if (start <= same && (start === entries.length || beginsTurn(turn, entries.at(start)!))) break;
       start -= turn.userEntries.length + turn.body.length;
       keep--;
     }
@@ -259,11 +257,7 @@ export function assembleConversationTurns(
     }
     const firstUser = current.userEntries[0];
     const triggerEntry = !firstUser
-      ? current.body.find(item => {
-          const s = item.notice?.kind === "context" ? item.notice.source : undefined;
-          return s === "agent" || s === "completion" || s === "continuation"
-            || s === "application";
-        })
+      ? current.body.find(turnTrigger)
       : undefined;
     const anchorEntryId = firstUser?.id ?? triggerEntry?.id ?? finalAssistantEntry?.id ?? current.body[0]!.id;
     const turnKey = current.turnId ? `turn:${current.turnId}` : `turn:#${turnNumber}:${anchorEntryId}`;
@@ -284,57 +278,9 @@ export function assembleConversationTurns(
       }
     }
 
-    const prev = turns.at(-1);
-    const isCompletionTurn = !firstUser
-      && triggerEntry?.notice?.kind === "context"
-      && triggerEntry.notice.source === "completion";
-    const prevIsCompletionTurn = Boolean(
-      prev && !prev.userEntries.length
-      && prev.triggerEntry?.notice?.kind === "context"
-      && prev.triggerEntry.notice.source === "completion",
-    );
-    if (prev && isCompletionTurn && prevIsCompletionTurn) {
-      const nextIntermediate = prev.intermediateReplies ? [...prev.intermediateReplies] : [];
-      if (prev.finalAssistantEntry && (finalAssistantEntry || intermediateReplies?.length)) {
-        nextIntermediate.push(prev.finalAssistantEntry);
-      }
-      if (intermediateReplies?.length) nextIntermediate.push(...intermediateReplies);
-      const nextFinal = finalAssistantEntry ?? prev.finalAssistantEntry;
-      let mergedSubcalls = prev.subcallsByEffect;
-      if (subcallsByEffect) {
-        const map = new Map(prev.subcallsByEffect);
-        for (const [k, v] of subcallsByEffect) map.set(k, v);
-        mergedSubcalls = map;
-      }
-      const mergedFiles = prev.presentedFiles && presented
-        ? [...prev.presentedFiles, ...presented.values()]
-        : prev.presentedFiles ?? (presented && Array.from(presented.values()));
-      turns[turns.length - 1] = {
-        ...prev,
-        turnId: current.turnId ?? prev.turnId,
-        body: [...prev.body, ...current.body],
-        subcallsByEffect: mergedSubcalls,
-        finalAssistantEntry: nextFinal,
-        intermediateReplies: nextIntermediate.length ? nextIntermediate : undefined,
-        interleaved: prev.interleaved || interleaved,
-        compare: prev.compare || compare,
-        presentedFiles: mergedFiles,
-        schedules: prev.schedules && schedules ? [...prev.schedules,...schedules] : prev.schedules ?? schedules,
-        plan: plan ?? prev.plan,
-        edits: edits ?? prev.edits,
-        hasNotice: Boolean(prev.hasNotice || hasNotice),
-        card: prev.card ?? card,
-        reasoningPreview: prev.reasoningPreview || preview,
-        stepCount: prev.stepCount + stepCount,
-        isStreaming,
-        hasError: prev.hasError || hasError,
-      };
-      current = null;
-      return;
-    }
-
     turns.push({
       turnNumber,
+      ordinal: (turns.at(-1)?.ordinal ?? 0) + Number(current.body[0]?.notice?.kind !== "compact_command"),
       turnKey,
       turnId: current.turnId,
       anchorEntryId,
@@ -534,7 +480,7 @@ export function projectFoldedChatItems(
           }
           if (entry.role === "tool") {
             const activity = toolActivity(entry.toolName);
-            step.activity = step.activity && step.activity !== activity ? "work" : activity;
+            step.activity = step.activity && step.activity !== "context" && step.activity !== activity ? "work" : activity;
           } else if (entry.role === "system" && !step.activity) {
             step.activity = "context";
           }

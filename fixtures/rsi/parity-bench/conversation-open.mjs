@@ -10,7 +10,7 @@ import { fixtureReply } from '../web-product/service.mjs';
 import { protocols, rsiApi } from '../web-product/workbench-browser.mjs';
 
 export async function nativeHistory(page, target, before) {
-  const response = await rsiApi(page, protocols.session, 'session', 'conversation-history', 14, 'read',
+  const response = await rsiApi(page, protocols.session, 'session', 'conversation-history', 15, 'read',
     { target, input: { before: before ?? null, limit: 128, include_inherited: false } });
   assert.equal(response.status, 200);
   assert.equal(response.body.target, target);
@@ -133,10 +133,16 @@ async function assertSelected(row) {
 export async function loadEarlierTurns(page, product) {
   const native = product === 'native';
   const more = native ? '[data-action="earlier-history"]:not([hidden])' : '[data-chat-history] > button:enabled';
-  const boundary = native ? '.rsi-turn-rail' : '[data-chat-flow] [data-chat-anchor-key]';
-  const attribute = native ? 'data-turn-count' : 'data-chat-anchor-key';
+  const boundary = '[data-chat-flow] [data-chat-anchor-key]';
+  const attribute = 'data-chat-anchor-key';
   const button = page.locator(more);
   while (await button.count()) {
+    if (native) {
+      // The outline already includes every earlier Turn on the first page.
+      await button.click();
+      await page.waitForFunction(selector => document.querySelector(selector)?.ariaDisabled !== 'true', more);
+      continue;
+    }
     const previous = await page.locator(boundary).first().getAttribute(attribute);
     await button.click();
     // The reference temporarily relabels the same button while keeping the

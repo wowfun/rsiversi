@@ -34,6 +34,23 @@ export async function checkTurnOutline(page, locale) {
       };
     });
     assert(bounds.gap >= 8 && bounds.top >= 0 && bounds.bottom >= 0 && bounds.marks <= 60, JSON.stringify(bounds));
+    const strip = page.locator('.rsi-width-handle[data-side="left"]');
+    const box = await strip.boundingBox();
+    const center = box.x + box.width / 2;
+    await page.mouse.move(center, box.y + 40);
+    assert.equal(await strip.evaluate(el => el.style.getPropertyValue('--rsi-width-handle-y')), '');
+    await page.mouse.down();
+    await page.mouse.move(center, box.y + 90);
+    await page.waitForFunction(() => {
+      const el = document.querySelector('.rsi-width-handle[data-dragging]');
+      if (!el) return false;
+      const css = getComputedStyle(el,'::after');
+      return css.opacity === '1' && css.width === '2px' && css.height === '72px' &&
+        css.backgroundImage.includes('linear-gradient') && Math.abs(parseFloat(css.top) - 90) < 1;
+    });
+    await capture('glow');
+    await page.mouse.up();
+    await page.mouse.move(0,0);
     const tabStop = nav.locator('button[tabindex="0"]');
     const settle = () => page.evaluate(() => new Promise(resolve =>
       requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve)))));

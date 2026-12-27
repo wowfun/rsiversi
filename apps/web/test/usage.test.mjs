@@ -77,7 +77,7 @@ test("history, an older page and live settlement share a cursor and release read
     },
     async call(path, req) {
       if (!path.includes("/session/conversation-history/")) return {body:[]};
-      assert.match(path, /conversation-history\/14\/read$/);
+      assert.match(path, /conversation-history\/15\/read$/);
       reads.push(req.input.before);
       const head = req.target === "first" && req.input.before === null;
       return {target:req.target,body:{
@@ -135,7 +135,7 @@ test("partial Session metrics never turn reported subsets into exact totals", as
     connected:true, close() {}, onStatusChange:() => () => {},
     async call(path) {
       calls++;
-      assert.match(path,/metrics\/1\/read$/);
+      assert.match(path,/metrics\/2\/read$/);
       return {body:{complete,summary}};
     },
   });

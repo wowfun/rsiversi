@@ -66,7 +66,7 @@ test("a tail edit rebuilds its turn and reuses every completed turn preceding it
   assert.deepEqual(amended, assembleConversationTurns([...changed]));
 });
 
-test("consecutive subagent completion turns coalesce cleanly across full and incremental assembly", () => {
+test("successive subagent completion turns keep their own marks across append and backward paging", () => {
   const base = [
     {id:"u1", factSeq:1, role:"user", text:"spawn two subagents", turnId:"t1"},
     {id:"a1", factSeq:2, role:"assistant", text:"delegated", turnId:"t1"},
@@ -88,10 +88,18 @@ test("consecutive subagent completion turns coalesce cleanly across full and inc
 
   const incremental = assembleConversationTurns(extended, initial);
   const full = assembleConversationTurns([...extended]);
-  assert.equal(incremental.length, 2);
+  assert.equal(incremental.length, 3);
   assert.equal(incremental[0], firstPass[0]);
   assert.equal(incremental[1].triggerEntry?.id, "s2-trig");
-  assert.deepEqual(incremental[1].intermediateReplies?.map(item => item.id), ["a2"]);
-  assert.equal(incremental[1].finalAssistantEntry?.id, "a3");
+  assert.equal(incremental[1].finalAssistantEntry?.id, "a2");
+  assert.equal(incremental[2].finalAssistantEntry?.id, "a3");
+  assert.equal(incremental[2].triggerEntry?.id, "s3-trig");
+  assert.deepEqual(incremental.map(turn => turn.ordinal), [1,2,3]);
   assert.deepEqual(incremental, full);
+  const items = [...extended];
+  for (const split of [3,4,5,6]) {
+    const tail = transcript(items.slice(split));
+    assembleConversationTurns(tail);
+    assert.deepEqual(assembleConversationTurns(prependEntries(items.slice(0,split),tail),tail), full);
+  }
 });

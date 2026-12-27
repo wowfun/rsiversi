@@ -79,6 +79,7 @@ export function createReadingWidthController(options: ReadingWidthOptions): Read
     pointerId: number;
     originX: number;
     latestX: number;
+    latestY: number;
     appliedX: number;
     width: number;
   }
@@ -133,7 +134,9 @@ export function createReadingWidthController(options: ReadingWidthOptions): Read
 
   function paintDrag(): void {
     rafId = null;
-    if (drag) applyWidthToDom(advance(drag));
+    if (!drag) return;
+    drag.handle.style.setProperty("--rsi-width-handle-y", `${drag.latestY}px`);
+    if (drag.latestX !== drag.appliedX) applyWidthToDom(advance(drag));
   }
 
   function commitPreference(next: number | null): void {
@@ -181,14 +184,10 @@ export function createReadingWidthController(options: ReadingWidthOptions): Read
   }
 
   function bindHandle(handle: HTMLDivElement, side: "left" | "right"): void {
-    const updateThumbY = (event: PointerEvent) => {
-      handle.style.setProperty("--rsi-width-handle-y", `${event.offsetY}px`);
-    };
-
     handle.addEventListener("pointermove", pointerEvent => {
-      updateThumbY(pointerEvent);
       if (!drag || drag.handle !== handle || drag.pointerId !== pointerEvent.pointerId) return;
       drag.latestX = pointerEvent.clientX;
+      drag.latestY = pointerEvent.offsetY;
       rafId ??= win.requestAnimationFrame(paintDrag);
     });
 
@@ -196,13 +195,13 @@ export function createReadingWidthController(options: ReadingWidthOptions): Read
       if (!active || drag || pointerEvent.button !== 0) return;
       pointerEvent.preventDefault();
       handle.setPointerCapture(pointerEvent.pointerId);
-      updateThumbY(pointerEvent);
       drag = {
         side,
         handle,
         pointerId: pointerEvent.pointerId,
         originX: pointerEvent.clientX,
         latestX: pointerEvent.clientX,
+        latestY: pointerEvent.offsetY,
         appliedX: pointerEvent.clientX,
         width: resolvedWidth,
       };

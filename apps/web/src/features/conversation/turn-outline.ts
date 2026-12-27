@@ -1,5 +1,6 @@
 import { t } from "../../kernel/i18n.ts";
 import { compactSnippet, type AssembledTurn } from "./process-folding.ts";
+import type { SessionViewController, TurnOutlineEntry } from "../../models/session-store.ts";
 import type { createUserText } from "../secret-mask/user-message.ts";
 
 export const TURN_RAIL_PITCH_PX = 10;
@@ -17,7 +18,10 @@ export interface TurnOutlineController {
   dispose(): void;
 }
 
+type OutlineView = Pick<SessionViewController, "earlierTurns" | "partialHistory" | "runningTurn" | "turnOutline" | "loadThroughTurn">;
+
 export interface TurnOutlineOptions {
+  view: () => OutlineView | undefined;
   doc: Document;
   stage: HTMLElement;
   promptPrefix: ReturnType<typeof createUserText>["prefix"];
@@ -55,6 +59,12 @@ export function createTurnOutlineRail(options: TurnOutlineOptions): TurnOutlineC
   gutter.append(nav, tooltip);
 
   let turns: readonly AssembledTurn[] = [];
+  let view: OutlineView | undefined;
+  let offset = 0;
+  let count = 0;
+  let latestOpen: string | undefined;
+  let request: {index:number; scope:AbortController; read:Promise<TurnOutlineEntry>; jumping:boolean} | undefined;
+  let hoverTimer: ReturnType<typeof setTimeout> | undefined;
   let activeTurn = 1;
   let visible = false;
   let previewIndex = -1;
@@ -72,36 +82,113 @@ export function createTurnOutlineRail(options: TurnOutlineOptions): TurnOutlineC
   function refreshLabels(): void {
     nav.setAttribute("aria-label", t("turnRail.label"));
     for (const [idx, btn] of mountedMarks) {
-      const turn = turns[idx];
-      if (!turn) continue;
-      btn.setAttribute("aria-label", t("turnRail.jump", { turn: turn.turnNumber }));
+      btn.setAttribute("aria-label", t("turnRail.jump", { turn: idx + 1 }));
     }
   }
   refreshLabels();
 
+  function retireRequest(cancelJump = false) {
+    if (hoverTimer !== undefined) clearTimeout(hoverTimer);
+    hoverTimer = undefined;
+    if (request && (cancelJump || !request.jumping)) {
+      request.scope.abort();
+      request = undefined;
+    }
+  }
+
   function hideTooltip(): void {
+    retireRequest();
     mountedMarks.get(previewIndex)?.removeAttribute("aria-describedby");
     previewIndex = -1;
     tooltip.hidden = true;
   }
 
-  function showTooltip(index: number, button: HTMLButtonElement): void {
-    const turn = turns[index];
-    if (!turn) {
-      hideTooltip();
-      return;
+  function preview(index: number, prompt: string, response: string) {
+    if (index !== previewIndex) return;
+    const { prefix, continued } = options.promptPrefix(prompt, 100);
+    tooltipPrompt.textContent = compactSnippet(prefix, 50, continued) || t("turnRail.turn", { turn: index + 1 });
+    tooltipReply.textContent = compactSnippet(response, 120);
+    tooltipReply.hidden = !tooltipReply.textContent;
+  }
+
+  function turnAt(index:number) {
+    let low = index - offset;
+    if (low < 0) return;
+    const ordinal = low + 1;
+    // Usually a direct lookup. After standalone compact commands, choose
+    // the first row for this ordinal, ahead of any subsequent command.
+    if (turns[low]?.ordinal === ordinal) return turns[low];
+    let high = turns.length;
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2);
+      if (turns[mid]!.ordinal < ordinal) low = mid + 1;
+      else high = mid;
     }
+    return turns[low];
+  }
+
+  function loaded(index: number) {
+    const turn = turnAt(index);
+    // The oldest visible Turn may start before the first scanned Fact.
+    if (index === offset && !turn?.userEntries.length && view?.partialHistory) return;
+    return turn;
+  }
+
+  function readPreview(index:number) {
+    if (request?.index === index) return request;
+    if (!view || request?.jumping) return;
+    retireRequest();
+    const scope = new AbortController();
+    const read = view.turnOutline(index + 1, scope.signal);
+    request = {index, scope, read, jumping:false};
+    void read.then(row => {
+      if (!scope.signal.aborted) preview(index, row.prompt, row.response);
+    }, () => {
+      if (scope.signal.aborted) return;
+      request = undefined;
+      if (index === previewIndex) tooltipPrompt.textContent = t("history.unavailable");
+    });
+    return request;
+  }
+
+  async function jump(index: number) {
+    if (request?.jumping && request.index === index) return;
+    if (request?.index !== index) retireRequest(true);
+    const current = loaded(index);
+    if (current) return onJumpToTurn(current);
+    const host = view;
+    const pending = readPreview(index);
+    if (!host || !pending) return;
+    pending.jumping = true;
+    nav.setAttribute("aria-busy", "true");
+    try {
+      const row = await pending.read.catch(() => undefined);
+      if (!row || !await host.loadThroughTurn(row.seq, pending.scope.signal)) return;
+      const turn = turnAt(index);
+      if (turn && !pending.scope.signal.aborted) onJumpToTurn(turn);
+    } finally {
+      pending.jumping = false;
+      if (!request?.jumping) nav.removeAttribute("aria-busy");
+      if (pending === request) retireRequest();
+    }
+  }
+
+  function showTooltip(index: number, button: HTMLButtonElement, hover = false): void {
     if (previewIndex !== index) {
-      mountedMarks.get(previewIndex)?.removeAttribute("aria-describedby");
+      hideTooltip();
       previewIndex = index;
       button.setAttribute("aria-describedby", tooltip.id);
     }
-    const user = turn.userEntries[0];
-    const { prefix, continued } = options.promptPrefix(user?.promptText ?? user?.text ?? "", 100);
-    tooltipPrompt.textContent = compactSnippet(prefix, 50, continued) || t("turnRail.turn", { turn: turn.turnNumber });
-    const reply = compactSnippet(turn.finalAssistantEntry?.text ?? "", 120);
-    tooltipReply.textContent = reply;
-    tooltipReply.hidden = !reply;
+    const turn = loaded(index);
+    if (turn) {
+      const user = turn.userEntries[0];
+      preview(index, user?.promptText ?? user?.text ?? "",
+        latestOpen && latestOpen === turn.turnId ? "" : turn.finalAssistantEntry?.text ?? "");
+    } else if (request?.index !== index) {
+      preview(index, "", "");
+      if (hover) hoverTimer = setTimeout(() => readPreview(index), 100);
+      else readPreview(index);
+    }
     tooltip.hidden = false;
     if (typeof button.getBoundingClientRect === "function" && typeof stage.getBoundingClientRect === "function") {
       const btnRect = button.getBoundingClientRect();
@@ -115,10 +202,10 @@ export function createTurnOutlineRail(options: TurnOutlineOptions): TurnOutlineC
     if (!visible) return;
     const start = Math.floor((viewport.scrollTop || 0) / TURN_RAIL_PITCH_PX);
     const first = Math.max(0, start - TURN_RAIL_OVERSCAN);
-    const end = Math.min(turns.length, start + TURN_RAIL_MAX_HEIGHT_PX / TURN_RAIL_PITCH_PX + TURN_RAIL_OVERSCAN);
+    const end = Math.min(count, start + TURN_RAIL_MAX_HEIGHT_PX / TURN_RAIL_PITCH_PX + TURN_RAIL_OVERSCAN);
 
     for (const [idx, btn] of mountedMarks) {
-      if (idx < turns.length && (idx === focusedIndex || (idx >= first && idx < end))) continue;
+      if (idx < count && (idx === focusedIndex || (idx >= first && idx < end))) continue;
       if (idx === previewIndex) hideTooltip();
       if (idx === focusedIndex) focusedIndex = -1;
       btn.remove();
@@ -127,16 +214,12 @@ export function createTurnOutlineRail(options: TurnOutlineOptions): TurnOutlineC
 
     for (let idx = first; idx < end; idx++) {
       if (mountedMarks.has(idx)) continue;
-      const turn = turns[idx]!;
       const btn = doc.createElement("button");
       btn.tabIndex = -1;
       btn.type = "button";
       btn.className = "rsi-turn-rail-mark";
-      btn.addEventListener("click", () => {
-        const current = turns[idx];
-        if (current) onJumpToTurn(current);
-      });
-      btn.addEventListener("pointerenter", () => showTooltip(idx, btn));
+      btn.addEventListener("click", () => void jump(idx));
+      btn.addEventListener("pointerenter", () => showTooltip(idx, btn, true));
       btn.addEventListener("pointerleave", () => {
         if (previewIndex === idx) hideTooltip();
       });
@@ -153,10 +236,10 @@ export function createTurnOutlineRail(options: TurnOutlineOptions): TurnOutlineC
       });
       spacer.append(btn);
       mountedMarks.set(idx, btn);
-      btn.dataset.turnNumber = String(turn.turnNumber);
+      btn.dataset.turnNumber = String(idx + 1);
       btn.style.top = `${idx * TURN_RAIL_PITCH_PX}px`;
-      btn.setAttribute("aria-label", t("turnRail.jump", { turn: turn.turnNumber }));
-      if (turn.turnNumber === activeTurn) btn.setAttribute("aria-current", "true");
+      btn.setAttribute("aria-label", t("turnRail.jump", { turn: idx + 1 }));
+      if (idx + 1 === activeTurn) btn.setAttribute("aria-current", "true");
     }
     setTabStop(mountedMarks.get(focusedIndex) ?? mountedMarks.get(activeTurn - 1) ?? mountedMarks.get(start));
   }
@@ -182,9 +265,9 @@ export function createTurnOutlineRail(options: TurnOutlineOptions): TurnOutlineC
     let index = focusedIndex;
     switch (event.key) {
       case "ArrowUp": index = Math.max(0, index - 1); break;
-      case "ArrowDown": index = Math.min(turns.length - 1, index + 1); break;
+      case "ArrowDown": index = Math.min(count - 1, index + 1); break;
       case "Home": index = 0; break;
-      case "End": index = turns.length - 1; break;
+      case "End": index = count - 1; break;
       default: return;
     }
     event.preventDefault();
@@ -208,31 +291,41 @@ export function createTurnOutlineRail(options: TurnOutlineOptions): TurnOutlineC
     nav,
     tooltip,
     update(nextTurns, nextStageWidth, nextActive) {
-      const show = nextActive && nextTurns.length >= 2 && nextStageWidth > TURN_RAIL_MIN_WIDTH_PX;
-      if (nextTurns === turns && show === visible) return;
-      const turnsChanged = turns !== nextTurns;
-      const resized = turns.length !== nextTurns.length || visible !== show;
+      const nextView = options.view();
+      const nextOffset = nextView?.earlierTurns ?? 0;
+      const total = (nextTurns.at(-1)?.ordinal ?? 0) + nextOffset;
+      const show = nextActive && total >= 2 && nextStageWidth > TURN_RAIL_MIN_WIDTH_PX;
+      const changedView = view !== nextView;
+      if (!changedView && nextTurns === turns && nextOffset === offset && show === visible && latestOpen === view?.runningTurn) return;
+      if (changedView || !show) {
+        retireRequest(true);
+        hideTooltip();
+      }
+      view = nextView;
+      latestOpen = view?.runningTurn;
+      const resized = count !== total || visible !== show;
       turns = nextTurns;
-      if (resized || turnsChanged) {
+      offset = nextOffset;
+      count = total;
+      if (resized || changedView) {
         visible = show;
-        nav.dataset.turnCount = String(turns.length);
-        if (activeTurn > turns.length) {
-          activeTurn = Math.max(1, turns.length);
+        nav.dataset.turnCount = String(count);
+        if (activeTurn > count) {
+          activeTurn = Math.max(1, count);
           mountedMarks.get(activeTurn - 1)?.setAttribute("aria-current", "true");
         }
         nav.hidden = !show;
         if (!show) {
-          hideTooltip();
           setTabStop(undefined);
           focusedIndex = -1;
-          if (turns.length === 0) {
+          if (count === 0) {
             mountedMarks.clear();
             spacer.replaceChildren();
           }
           gutter.remove();
           return;
         }
-        spacer.style.height = `${turns.length * TURN_RAIL_PITCH_PX}px`;
+        spacer.style.height = `${count * TURN_RAIL_PITCH_PX}px`;
         if (!gutter.isConnected) stage.append(gutter);
         // The first measured transcript position chooses the initial window.
         if (mountedMarks.size) renderWindow();
@@ -240,7 +333,8 @@ export function createTurnOutlineRail(options: TurnOutlineOptions): TurnOutlineC
       const button = mountedMarks.get(previewIndex);
       if (button) showTooltip(previewIndex, button);
     },
-    setActiveTurn(turnNumber) {
+    setActiveTurn(localTurn) {
+      const turnNumber = Math.max(1,(turns[localTurn-1]?.ordinal ?? localTurn) + offset);
       if (activeTurn === turnNumber && mountedMarks.has(turnNumber - 1)) return;
       mountedMarks.get(activeTurn - 1)?.removeAttribute("aria-current");
       activeTurn = turnNumber;
@@ -253,6 +347,7 @@ export function createTurnOutlineRail(options: TurnOutlineOptions): TurnOutlineC
     getVisibleMarkCount: () => (visible ? mountedMarks.size : 0),
     refreshLabels,
     dispose() {
+      retireRequest(true);
       if (scrollRaf !== null && typeof cancelAnimationFrame === "function") {
         cancelAnimationFrame(scrollRaf);
         scrollRaf = null;
