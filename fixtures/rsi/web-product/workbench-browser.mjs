@@ -13,6 +13,7 @@ export const protocols = Object.freeze({
   workspaceDefault: wireDescriptor(new URL('../../../crates/rsi/workspace-default-api/wire-contract.json', import.meta.url)),
   files: wireDescriptor(new URL('../../../crates/rsi/session-files/wire-contract.json', import.meta.url)),
   configuration: wireDescriptor(new URL('../../../crates/rsi/configuration-api/wire-contract.json', import.meta.url)),
+  pluginHost: wireDescriptor(new URL('../../../crates/rsi/plugin-host-api/wire-contract.json', import.meta.url)),
   picker: wireDescriptor(new URL('../../../crates/rsi/directory-picker-api/wire-contract.json', import.meta.url)),
   automation: wireDescriptor(new URL('../../../crates/rsi/deploy-check-api/wire-contract.json', import.meta.url)),
   acp: wireDescriptor(new URL('../../../crates/rsi-acp/api/wire-contract.json', import.meta.url)),

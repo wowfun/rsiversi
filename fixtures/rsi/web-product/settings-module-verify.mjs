@@ -4,7 +4,7 @@ import {appendFile, mkdir, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {closePaired, paired} from './paired-env.mjs';
 import {startService, waitUntil} from './service.mjs';
-import { openSidebarSettings,connectWithDeviceReceipt, launchWorkbenchBrowser, writeBrowserResult, protocols, rsiApi} from './workbench-browser.mjs';
+import {openSidebarSettings, connectWithDeviceReceipt, launchWorkbenchBrowser, writeBrowserResult, protocols, rsiApi, rsiStream} from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
 assert(report, 'Set RSI_WEB_REPORT to the output directory');
@@ -117,6 +117,28 @@ const source = `export function activate({slots}) {
   return () => { releaseLauncher?.(); dismissTip(); panelAction(); footer(); overlay(); settings(); preference(); heading(); closeLabel(); headerAction(); dataAction(); bottom(); };
 }`;
 
+async function observeNotebook(page, locale) {
+  const cursor = `note-${locale}`;
+  const filter = {locale, tags:['draft', '笔记']};
+  const events = await rsiStream(page, protocols.pluginHost, 'plugin-host', 'observe', 1, {
+    topic:'notebook/updates', cursor, payload:filter,
+  }, 1);
+  assert.equal(events.length, 1);
+  const [{host_generation, event}] = events;
+  assert.deepEqual(event, {cursor, filter});
+  const endpoint = 'notebook/status';
+  const denied = await rsiApi(page, protocols.pluginHost, 'plugin-host', 'invoke', 1, 'mutation', {endpoint});
+  assert.equal(denied.status, 401);
+  await waitUntil(async () => {
+    const status = await rsiApi(page, protocols.pluginHost, 'plugin-host', 'query', 1, 'read', {endpoint});
+    assert.equal(status.status, 200);
+    assert.equal(status.body.host_generation, host_generation);
+    assert.equal(status.body.result.owner, false);
+    return status.body.result.closed === cursor;
+  }, 'Node receives early observation close');
+  return {host_generation, cursor};
+}
+
 let service, browser;
 try {
   service = await startService({binary:paired.binary, assets:paired.assets, report, async configure({config, run}) {
@@ -124,16 +146,29 @@ try {
     await mkdir(join(directory, 'client'), {recursive:true, mode:0o700});
     const hostEntry = Buffer.from(`import {createInterface} from 'node:readline';
 const generation = process.argv[2];
+const streams = new Map();
+let closed = null;
 const send = message => process.stdout.write(JSON.stringify({generation, message}) + '\\n');
 createInterface({input: process.stdin}).on('line', line => {
   if (!line) return;
   const {message} = JSON.parse(line);
   if (message.kind !== 'request') return;
-  const {id, method} = message;
-  if (method === 'extension.hello') return send({kind:'reply', id, result:{status:'ok', value:{protocol:3}}});
-  if (method === 'extension.close') { send({kind:'reply', id, result:{status:'ok', value:null}}); process.exit(0); }
-  if (method === 'plugin_host.activate') return send({kind:'reply', id, result:{status:'ok', value:{}}});
-  send({kind:'reply', id, result:{status:'ok', value:{ok:true}}});
+  const {id, method, payload} = message;
+  const reply = value => send({kind:'reply', id, result:{status:'ok', value}});
+  if (method === 'extension.hello') return reply({protocol:3});
+  if (method === 'extension.ping') return reply(null);
+  if (method === 'extension.close') { reply(null); process.exit(0); }
+  if (method === 'plugin_host.activate') return reply({});
+  if (method === 'plugin_host.api_query') return reply({owner:payload.is_owner, closed});
+  if (method === 'plugin_host.api_observe_open') {
+    streams.set(payload.stream_id, payload.cursor);
+    return reply({initial_events:[{cursor:payload.cursor,filter:payload.payload}],done:false});
+  }
+  if (method === 'plugin_host.api_observe_close') {
+    closed = streams.get(payload.stream_id);
+    streams.delete(payload.stream_id);
+  }
+  reply({ok:true});
 });\n`);
     const treeHeader = Buffer.from(JSON.stringify({
       format:1,
@@ -175,7 +210,11 @@ createInterface({input: process.stdin}).on('line', line => {
     }));
     run(['plugin','install','--local',directory]);
     const nodeJson = JSON.stringify({node:process.execPath});
-    const configJson = JSON.stringify({runtime:{package:name, process_export:'extension', web_export:{export:'client', entry:'index.js'}}});
+    const configJson = JSON.stringify({
+      runtime:{package:name, process_export:'extension', web_export:{export:'client', entry:'index.js'}},
+      public_read_endpoints:['notebook/status'],
+      public_observe_topics:['notebook/updates'],
+    });
     await appendFile(join(config,'host-profiles/fixture/host.profile.toml'),
       '\n[[steps]]\nkind = "patch"\ntarget = "node-runtime"\nenabled = true\n' +
       '\n[[steps]]\nkind = "patch"\ntarget = "node-runtime"\nconfig_json = '+JSON.stringify(nodeJson)+'\n' +
@@ -431,7 +470,8 @@ createInterface({input: process.stdin}).on('line', line => {
     await page.keyboard.press('Escape');
     assert(await launcher.evaluate(el => el === document.activeElement));
     await page.screenshot({path:join(report,locale+'-settings-launcher.png')});
-    results.push({locale, colorScheme, heading, closeLabel, defaultHeading, backdrop, entry:entry.entry_url, draft, expandedLabel, railLabel, headerAction:editTitle, menuAction:editTitle, overlayDraft:draft, bottomRow:row, railLauncher, expandedLauncher:editTitle});
+    const observation = await observeNotebook(page,locale);
+    results.push({locale, colorScheme, heading, closeLabel, defaultHeading, backdrop, entry:entry.entry_url, draft, expandedLabel, railLabel, headerAction:editTitle, menuAction:editTitle, overlayDraft:draft, bottomRow:row, railLauncher, expandedLauncher:editTitle,observation});
     await context.close();
   }
   assert.equal(service.provider.requests.length, 0);
