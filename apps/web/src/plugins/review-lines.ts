@@ -180,14 +180,11 @@ export function renderReviewLines(
   toolbar.append(splitBtn, wrapBtn);
   tools.append(toolbar);
 
-  function syncWrap() {
+  function syncMode() {
     const wrap = Boolean(view.wrap);
     wrapBtn.title = t(wrap ? "review.nowrap" : "review.wrap");
     wrapBtn.setAttribute("aria-pressed", String(wrap));
     body.classList.toggle("is-wrapped", wrap);
-  }
-
-  function syncMode() {
     split = view.mode === "split";
     layout = index[view.mode];
     pages = layout.length;
@@ -196,14 +193,14 @@ export function renderReviewLines(
     splitBtn.title = t(split ? "review.unified" : "review.split");
     splitBtn.setAttribute("aria-pressed", String(split));
     body.dataset.diffView = view.mode;
-    if (split) {
+    if (split && !wrap) {
       body.removeAttribute("tabindex");
       body.removeAttribute("role");
       body.removeAttribute("aria-label");
     } else {
       body.tabIndex = 0;
       body.setAttribute("role", "region");
-      body.setAttribute("aria-label", t("review.unified"));
+      body.setAttribute("aria-label", t(split ? "review.split" : "review.unified"));
     }
   }
 
@@ -213,11 +210,11 @@ export function renderReviewLines(
     const contents = doc.createDocumentFragment();
     const highlightTargets: HighlightTarget[] = [];
 
-    function cell({hunk, count, compare, left, right}: Block, start: number | null, side: "old" | "new") {
+    function cell({hunk, compare, left, right}: Block, start: number | null, side: "old" | "new", offset: number, count: number) {
       const el = doc.createElement("div");
       if (start === null) {
         el.className = "rsi-diff-cell rsi-diff-empty";
-        el.style.blockSize = count + "lh";
+        if (!view.wrap) el.style.blockSize = count + "lh";
         return el;
       }
       const {lines} = hunk;
@@ -229,9 +226,10 @@ export function renderReviewLines(
       let oldNumbers = "";
       let newNumbers = "";
       let text = "";
-      for (let i = start; i < start + count; i++) {
-        const line = lines[i]!;
-        if (i !== start) {
+      const partner = split ? (side === "old" ? right : left) : compare;
+      for (let i = offset; i < offset + count; i++) {
+        const line = lines[start + i]!;
+        if (i !== offset) {
           numbers += "\n";
           if (!split) {
             oldNumbers += "\n";
@@ -248,8 +246,7 @@ export function renderReviewLines(
           newNumbers += line.newLine ?? "";
         }
         text += prefix;
-        const partner = split ? (side === "old" ? right : left) : compare;
-        const peer = partner == null ? undefined : lines[partner + i - start];
+        const peer = partner == null ? undefined : lines[partner + i];
         const change = (kind === "add" && peer?.kind === "del") || (kind === "del" && peer?.kind === "add");
         if (kind !== "meta" && (lang !== "text" || change)) {
           highlightTargets.push({textNode, text:line.text, offset:text.length,
@@ -291,8 +288,9 @@ export function renderReviewLines(
       }
     }
 
-    const left = split ? column("left") : undefined;
-    const right = split ? column("right") : undefined;
+    const columns = split && !view.wrap;
+    const left = columns ? column("left") : undefined;
+    const right = columns ? column("right") : undefined;
     if (left && right) followScroll(left, right);
     const before = left ?? contents;
     let active: ParsedDiffHunk | undefined;
@@ -303,9 +301,13 @@ export function renderReviewLines(
         section(before, hunk);
         if (right) section(right, hunk);
       }
-      if (!block.count) continue;
-      before.append(cell(block, split ? block.left : block.left ?? block.right, "old"));
-      if (right) right.append(cell(block, block.right, "new"));
+      // A wrapped pair needs one shared grid row. Fixed-height runs can share a text node.
+      const count = view.wrap ? 1 : block.count;
+      const start = split ? block.left : block.left ?? block.right;
+      for (let offset = 0; offset < block.count; offset += count) {
+        before.append(cell(block, start, "old", offset, count));
+        if (split) (right ?? contents).append(cell(block, block.right, "new", offset, count));
+      }
     }
     body.replaceChildren(contents);
     body.scrollTop = body.scrollLeft = container.scrollTop = 0;
@@ -319,7 +321,8 @@ export function renderReviewLines(
   };
   wrapBtn.onclick = () => {
     view.wrap = !view.wrap;
-    syncWrap();
+    syncMode();
+    paint(view.page);
   };
 
   if (index.unified.length > 1) {
@@ -373,7 +376,6 @@ export function renderReviewLines(
     tools.append(pager);
   }
   syncMode();
-  syncWrap();
   paint(view.page);
   container.append(tools, body);
   return () => clearHighlights?.();

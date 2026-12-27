@@ -749,7 +749,7 @@ Review keeps source text selectable and line numbers visible
 even when highlighting is unavailable. Lines longer than 1,000 UTF-16 code
 units display as plain text. Syntax highlights belong to the mounted review
 and leave the document registry when the user closes or replaces it.
-Lines of one kind within a hunk share a selectable text block. Empty
+With wrapping off, lines of one kind within a hunk share a selectable text block. Empty
 lines keep their line number and sign. The Unified review fills the available
 height beneath the controls. All hunks on a page share one horizontal scroll
 position and one line width. The background
@@ -765,12 +765,16 @@ are at least 44 CSS pixels tall on touch screens. Changing the page or
 layout starts at the top of the selected page.
 Split aligns each run of deletions with the following additions before
 paging, including replacements longer than a page. A context line occupies both columns and unpaired changes leave
-the opposite cell empty. In Split, Before and After are two named,
+the opposite cell empty. With wrapping off, Before and After are two named,
 keyboard-scrollable columns for the whole page. Scrolling either moves
 both by the same coordinates. When one side reaches its horizontal
 limit, the other can keep scrolling. Long lines stay within their
-column. Hunk headers keep their full text in the code font with room
-for the gutter. Switching layout keeps the current page,
+column. Wrap fits long lines inside the pane. Keep one line number per
+source line. Wrapped Split pairs each before and after line in a shared
+row, so both sides grow to the taller of the two and scroll vertically as
+one keyboard region. Switching Wrap retains the current page. Hunk headers
+keep their full text in the code font with room for the gutter.
+Switching layout keeps the current page,
 clamped to the last available page. Reopening Review without a loaded comparison
 requests it for the current Session. Refresh and new terminal actions
 remain explicit.

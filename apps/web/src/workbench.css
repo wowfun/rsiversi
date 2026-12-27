@@ -6894,10 +6894,6 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
   line-height: 22px;
   padding-inline-end: 16px;
 }
-[data-diff-view].is-wrapped .rsi-diff-line {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
 .rsi-diff-line[data-ln] {
   position: relative;
   padding-inline-start: 6.5ch;
@@ -6961,6 +6957,18 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
   white-space: pre;
   outline-offset: -2px;
 }
+[data-diff-view].is-wrapped {
+  grid-template-rows: none;
+  align-content: start;
+  overflow: auto;
+  overscroll-behavior: contain;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  outline-offset: -2px;
+}
+[data-diff-view="unified"].is-wrapped { grid-template-columns: minmax(0, 1fr); }
+[data-diff-view].is-wrapped .rsi-diff-line { white-space: pre-wrap; }
+[data-diff-view].is-wrapped :is(.rsi-diff-header, .rsi-diff-warn) { grid-column: 1 / -1; }
 [data-diff-side] {
   overflow: scroll;
   overscroll-behavior: contain;

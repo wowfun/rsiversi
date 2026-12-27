@@ -4124,6 +4124,15 @@ Object.assign(window.__E2E__, {
       assert.equal(await diffRow.last().evaluate(el => (el.dataset.lnNew?.trim() ? el.dataset.lnNew : el.dataset.ln).split("\n").at(-1)),"10000");
     }
     const repeatReads = await reviewRequests();
+    const wrapReview = page.locator('[data-review-tool="wrap"]');
+    await wrapReview.click();
+    assert.equal(await linePage.inputValue(), lastPage);
+    assert.equal(await diffRow.count(), 5000);
+    assert.equal(await diffRow.first().getAttribute("data-ln-new"), "5001");
+    assert.equal(await diffRow.last().getAttribute("data-ln-new"), "10000");
+    await wrapReview.click();
+    assert.equal(await diffRow.count(), 1);
+    assert.equal(await reviewRequests(), repeatReads, "wrapping reuses the selected diff page");
     const clearing = await page.evaluate(async () => {
       const {controller} = window.__E2E__;
       const check = controller.loadDiffReview({kind:"open",path:"two.txt"});
@@ -7235,9 +7244,29 @@ async function checkReviewRows(context, origin, locale) {
     assert.equal(left.y,right.y);
     assert.equal(left.height,right.height);
     if(process.env.RSI_WEB_REPORT) await split.screenshot({path:join(process.env.RSI_WEB_REPORT,"review-grid-"+profile+".png")});
+    const wrap=page.locator('[data-review-tool="wrap"]');
+    await wrap.press("Enter");
+    assert.equal(await wrap.getAttribute("aria-pressed"),"true");
+    assert(await split.evaluate(body=>{
+      const added=body.querySelectorAll(".rsi-diff-add");
+      const empty=body.querySelectorAll(".rsi-diff-empty");
+      return body.tabIndex===0 && body.scrollWidth===body.clientWidth &&
+        added[1].offsetHeight>added[0].offsetHeight && added[1].offsetHeight===empty[1].offsetHeight &&
+        added[2].offsetTop===empty[2].offsetTop;
+    }),"Wrapped split lines must fit and stay paired");
+    if(process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"review-wrap-"+profile+".png")});
     await toggle.press("Enter");
     assert.equal(await toggle.getAttribute("aria-pressed"),"false");
     assert(await toggle.evaluate(el=>el === document.activeElement));
+    assert(await pageBody.evaluate(body=>{
+      const added=body.querySelectorAll(".rsi-diff-add");
+      return body.scrollWidth===body.clientWidth && added[1].offsetHeight>added[0].offsetHeight &&
+        added[2].dataset.lnNew==="3";
+    }),"Wrapped unified lines must retain individual numbers and fit the viewport");
+    await wrap.press("Space");
+    assert.equal(await wrap.getAttribute("aria-pressed"),"false");
+    assert(await pageBody.evaluate(body=>body.scrollWidth>body.clientWidth));
+    assert(await wrap.evaluate(el=>el === document.activeElement));
     if(process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"review-one-"+profile+".png")});
     await page.setViewportSize({width:320,height:260});
     const previousFile = page.locator('[data-review-control="previous"]');
