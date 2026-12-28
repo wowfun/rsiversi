@@ -272,7 +272,7 @@ impl Runtime {
         services: &[(ServiceSlot, Arc<ProviderBinding>)],
         locals: &[(LocalSlot, Arc<LocalBinding>)],
         except: Option<FiberId>,
-    ) -> Vec<(FiberId, ReconciliationTicket)> {
+    ) -> Vec<ReconciliationTicket> {
         if services.is_empty() && locals.is_empty() {
             return Vec::new();
         }
@@ -318,7 +318,6 @@ impl Runtime {
 
     pub(super) async fn dispose_fiber_instance(&self, fiber: &Arc<Fiber>) -> CleanupReport {
         self.request_disposal(fiber);
-        self.drive_nested_intent(fiber.id).await;
         fiber.disposal.join().await.report
     }
 

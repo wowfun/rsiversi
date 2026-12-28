@@ -40,14 +40,6 @@ impl ReconciliationFrontier {
         ticket
     }
 
-    fn claim(&mut self, id: FiberId) -> bool {
-        let Some(observers) = self.ready.remove(&id) else {
-            return false;
-        };
-        self.active.insert(id, observers);
-        true
-    }
-
     fn take(&mut self, active_limit: usize) -> Option<FiberId> {
         if self.active.len() >= active_limit {
             return None;
@@ -67,16 +59,6 @@ impl ReconciliationFrontier {
             }
         }
         waiters
-    }
-
-    fn abandon(&mut self, id: FiberId) {
-        // A cancelled nested poll has not completed either group.
-        let waiters = self.finish(id, false);
-        self.ready.insert(id, waiters);
-    }
-
-    fn has_queued(&self) -> bool {
-        !self.ready.is_empty() || !self.rerun.is_empty()
     }
 
     fn is_idle(&self) -> bool {
@@ -150,44 +132,6 @@ struct PausedReconciliation<'a> {
     inner: &'a RuntimeInner,
 }
 
-struct NestedIntentClaim<'a> {
-    runtime: &'a Runtime,
-    fiber: Arc<Fiber>,
-    completed: bool,
-}
-
-impl NestedIntentClaim<'_> {
-    fn finish(mut self) {
-        self.completed = true;
-        let completion = self
-            .runtime
-            .inner
-            .state
-            .lock()
-            .expect("runtime state poisoned")
-            .finish_scheduled_intent(&self.fiber);
-        completion.deliver();
-        self.runtime.inner.scheduler_wakeup.notify_one();
-    }
-}
-
-impl Drop for NestedIntentClaim<'_> {
-    fn drop(&mut self) {
-        if self.completed {
-            return;
-        }
-        let mut state = self
-            .runtime
-            .inner
-            .state
-            .lock()
-            .expect("runtime state poisoned");
-        state.reconciliations.abandon(self.fiber.id);
-        drop(state);
-        self.runtime.inner.scheduler_wakeup.notify_one();
-    }
-}
-
 impl<'a> PausedReconciliation<'a> {
     fn new(inner: &'a RuntimeInner) -> Self {
         inner.paused_reconciliations.fetch_add(1, Ordering::AcqRel);
@@ -208,9 +152,7 @@ impl Drop for PausedReconciliation<'_> {
 }
 
 tokio::task_local! {
-    /// The one scheduler slot held by the current Fiber transition. Nested
-    /// apply and dependent barriers temporarily transfer this slot instead of
-    /// blocking behind their own parent.
+    /// Release the current transition's slot before waiting on plugin work.
     static RECONCILIATION_SLOT: std::cell::RefCell<Option<tokio::sync::OwnedSemaphorePermit>>;
 }
 
@@ -290,28 +232,6 @@ impl Runtime {
             state.claim_scheduler()
         };
         self.start_reconciliation_requests(spawn);
-    }
-
-    /// Nested work may claim its own ready intent when a single scheduler
-    /// slot is being shared with the parent.
-    pub(super) async fn drive_nested_intent(&self, id: FiberId) {
-        if RECONCILIATION_SLOT.try_with(|_| ()).is_err() {
-            return;
-        }
-        let fiber = {
-            let mut state = self.inner.state.lock().expect("runtime state poisoned");
-            if !state.reconciliations.claim(id) {
-                return;
-            }
-            Arc::clone(&state.fibers[&id])
-        };
-        let claim = NestedIntentClaim {
-            runtime: self,
-            fiber,
-            completed: false,
-        };
-        self.drive_transition(&claim.fiber).await;
-        claim.finish();
     }
 
     /// Runs an operation without retaining the current transition slot, then
@@ -397,12 +317,12 @@ impl Runtime {
         services: &[ServiceSlot],
         locals: &[LocalSlot],
         except: Option<FiberId>,
-    ) -> (Vec<(FiberId, ReconciliationTicket)>, bool) {
+    ) -> (Vec<ReconciliationTicket>, bool) {
         let ids = Self::dependent_ids(state, services, locals, except);
         let mut tickets = Vec::with_capacity(ids.len());
         for id in ids {
             state.fibers[&id].cancel_loading_activation();
-            tickets.push((id, state.reconciliations.barrier(id)));
+            tickets.push(state.reconciliations.barrier(id));
         }
         let spawn = !tickets.is_empty() && state.claim_scheduler();
         (tickets, spawn)
@@ -444,7 +364,7 @@ impl Runtime {
                 while let Some(id) = state.reconciliations.take(active_limit) {
                     active.push(self.run_scheduled_transition(Arc::clone(&state.fibers[&id])));
                 }
-                let idle = active.is_empty() && !state.reconciliations.has_queued();
+                let idle = active.is_empty();
                 if idle {
                     state.reconciliation_worker_running = false;
                     worker_usage.shrink_to(0);
@@ -500,8 +420,6 @@ impl Runtime {
     }
 
     async fn drive_transition(&self, fiber: &Arc<Fiber>) {
-        // Only the active queue owner can enter. Re-requests stay in the
-        // rerun queue until this transition finishes or returns its claim.
         if fiber.disposal_started() {
             self.run_scheduled_disposal(Arc::clone(fiber)).await;
         } else {
@@ -510,28 +428,18 @@ impl Runtime {
         }
     }
 
-    pub(super) async fn join_reconciliation_requests(
-        &self,
-        tickets: Vec<(FiberId, ReconciliationTicket)>,
-    ) {
+    pub(super) async fn join_reconciliation_requests(&self, tickets: Vec<ReconciliationTicket>) {
         if tickets.is_empty() {
             return;
         }
         self.yield_reconciliation_slot(async {
-            futures_util::stream::iter(tickets)
-                .for_each_concurrent(
-                    self.inner
-                        .limits
-                        .execution
-                        .maximum_concurrent_reconciliations,
-                    |(id, ticket)| async move {
-                        self.drive_nested_intent(id).await;
-                        ticket
-                            .await
-                            .expect("admitted withdrawal settles before its driver retires");
-                    },
-                )
-                .await;
+            // Every dependency is already queued on the worker. Awaiting
+            // their receipts in order does not serialize the transitions.
+            for ticket in tickets {
+                ticket
+                    .await
+                    .expect("admitted withdrawal settles before its driver retires");
+            }
         })
         .await;
     }
@@ -594,55 +502,24 @@ mod tests {
     }
 
     #[test]
-    fn requeued_arbitrary_claim_joins_the_ready_tail() {
-        let first = FiberId(1);
-        let claimed = FiberId(2);
+    fn a_duplicate_request_keeps_its_place_in_the_ready_queue() {
         let mut frontier = ReconciliationFrontier::default();
-
-        frontier.enqueue(first);
-        frontier.enqueue(claimed);
-        frontier.enqueue(first);
-        assert_eq!(frontier.ready.front().unwrap().0, &first);
-        assert!(frontier.claim(claimed));
-        frontier.enqueue(claimed);
-        frontier.finish(claimed, true);
-
-        assert_eq!(frontier.take(1), Some(first));
-        assert_eq!(frontier.take(2), Some(claimed));
-        assert!(frontier.invariants_hold());
+        frontier.enqueue(FiberId(1));
+        frontier.enqueue(FiberId(2));
+        frontier.enqueue(FiberId(1));
+        assert_eq!(frontier.take(1), Some(FiberId(1)));
+        frontier.finish(FiberId(1), true);
+        assert_eq!(frontier.take(1), Some(FiberId(2)));
+        frontier.finish(FiberId(2), true);
+        assert!(frontier.is_idle());
     }
 
     #[test]
-    fn arbitrary_claims_leave_no_ready_work() {
-        const FIBERS: u64 = 4_096;
-        let mut frontier = ReconciliationFrontier::default();
-        for raw in 1..=FIBERS {
-            frontier.enqueue(FiberId(raw));
-        }
-        for raw in (1..=FIBERS).rev() {
-            let id = FiberId(raw);
-            assert!(frontier.claim(id));
-            frontier.finish(id, false);
-        }
-
-        assert!(frontier.ready.is_empty());
-        assert_eq!(frontier.take(1), None);
-        assert!(frontier.invariants_hold());
-    }
-
-    #[test]
-    fn abandoned_and_removed_work_preserves_frontier_ownership() {
-        let abandoned = FiberId(1);
+    fn terminal_disposal_retires_the_queued_rerun() {
         let removed = FiberId(2);
         let mut frontier = ReconciliationFrontier::default();
-
-        frontier.enqueue(abandoned);
-        assert!(frontier.claim(abandoned));
-        frontier.abandon(abandoned);
-        assert!(frontier.ready.contains_key(&abandoned));
-
         frontier.enqueue(removed);
-        assert!(frontier.claim(removed));
+        assert_eq!(frontier.take(1), Some(removed));
         frontier.enqueue(removed);
         frontier.finish(removed, false);
         assert!(!frontier.ready.contains_key(&removed));
@@ -748,7 +625,7 @@ mod tests {
         let id = FiberId(1);
         let mut queue = ReconciliationFrontier::default();
         let mut first = queue.barrier(id);
-        assert!(queue.claim(id));
+        assert_eq!(queue.take(1), Some(id));
         let mut second = queue.barrier(id);
         for waiter in queue.finish(id, true) {
             let Waiter::Done(done) = waiter else {

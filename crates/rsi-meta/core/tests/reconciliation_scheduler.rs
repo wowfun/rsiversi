@@ -288,6 +288,73 @@ impl PluginFactory for RecordingTarget {
     }
 }
 
+#[tokio::test]
+async fn a_prepared_child_does_not_reenter_the_callers_activation_poll() {
+    #[derive(Debug)]
+    struct Parent {
+        child: Mutex<Option<rsi_meta::PreparedPlugin>>,
+        calls: Arc<Mutex<Vec<Value>>>,
+    }
+
+    #[async_trait]
+    impl PluginFactory for Parent {
+        fn prepare(&self, desired: &Value) -> Result<PreparedActivation> {
+            Ok(PreparedActivation::new(desired.clone()))
+        }
+
+        async fn activate(&self, plan: ActivationPlan) -> Result<()> {
+            let child = self.child.lock().unwrap().take().unwrap();
+            let mut applying = std::pin::pin!(plan.context().apply_prepared(child));
+            let first = futures_util::poll!(&mut applying);
+            self.calls
+                .lock()
+                .unwrap()
+                .push(Value::from("parent yielded"));
+            match first {
+                std::task::Poll::Ready(child) => child?,
+                std::task::Poll::Pending => applying.await?,
+            };
+            Ok(())
+        }
+    }
+
+    let runtime = Runtime::new(RuntimeLimits {
+        execution: ExecutionLimits {
+            maximum_concurrent_reconciliations: 1,
+            ..ExecutionLimits::default()
+        },
+        ..RuntimeLimits::default()
+    })
+    .unwrap();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let child = runtime
+        .prepare(
+            resolved(Arc::new(RecordingTarget {
+                spec: FactorySpec::new(FactoryIdentity::linked("prepared-child", "1")),
+                configurations: calls.clone(),
+            })),
+            Value::from("child activated"),
+        )
+        .unwrap();
+    let parent = runtime
+        .root()
+        .apply(
+            resolved(Arc::new(Parent {
+                child: Mutex::new(Some(child)),
+                calls: calls.clone(),
+            })),
+            Value::Null,
+        )
+        .await
+        .unwrap();
+    assert_eq!(parent.snapshot().state, FiberState::Active);
+    assert!(runtime.shutdown().await.is_clean());
+    assert_eq!(
+        *calls.lock().unwrap(),
+        ["parent yielded", "child activated"]
+    );
+}
+
 #[derive(Debug)]
 struct AwaitingReconfiguration {
     spec: FactorySpec,
@@ -842,7 +909,7 @@ impl PluginFactory for AwaitingHangingChild {
 }
 
 #[tokio::test]
-async fn timed_out_parent_requeues_its_cancelled_nested_apply_claim() {
+async fn timed_out_parent_leaves_nested_apply_owned_by_the_scheduler() {
     let (runtime, clock) = support::clock::ManualClock::runtime(RuntimeLimits {
         execution: ExecutionLimits {
             maximum_concurrent_reconciliations: 1,
@@ -890,7 +957,7 @@ async fn timed_out_parent_requeues_its_cancelled_nested_apply_claim() {
         }
     })
     .await
-    .expect("a cancelled nested apply claim stranded its Fiber in the scheduler");
+    .expect("a cancelled nested apply waiter stranded its Fiber in the scheduler");
     assert!(runtime.shutdown().await.is_complete());
 }
 
@@ -929,7 +996,7 @@ impl PluginFactory for BlockingCleanupTarget {
 }
 
 #[tokio::test]
-async fn timed_out_parent_requeues_its_cancelled_nested_disposal_claim() {
+async fn timed_out_parent_leaves_one_nested_disposal_owned_by_the_scheduler() {
     let (runtime, clock) = support::clock::ManualClock::runtime(RuntimeLimits {
         execution: ExecutionLimits {
             maximum_concurrent_reconciliations: 1,
@@ -1000,7 +1067,7 @@ async fn timed_out_parent_requeues_its_cancelled_nested_disposal_claim() {
             && snapshot.fibers.is_empty()
             && resources.reconciliations.current == 0
             && resources.cleanup_runs.current == 0,
-        "a cancelled nested disposal claim stranded its cleanup run: {snapshot:?}; {resources:?}",
+        "a cancelled nested disposal waiter stranded its cleanup run: {snapshot:?}; {resources:?}",
     );
     assert_eq!(cleanups.load(Ordering::Acquire), 1);
     assert!(runtime.shutdown().await.is_complete());

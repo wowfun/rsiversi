@@ -45,10 +45,6 @@ impl ActivationDriver<'_> {
         let (selected, panic_payload) = tokio::select! {
             biased;
             () = generation_cancellation.cancelled() => (Err(MetaError::Cancelled), None),
-            () = deadline.wait() => (
-                Err(MetaError::Timeout("plugin activation")),
-                None,
-            ),
             result = std::panic::AssertUnwindSafe(operation.operation.as_mut()
                 .expect("the activation future lives through selection")).catch_unwind() => match result {
                     Ok(result) => (result, None),
@@ -57,6 +53,7 @@ impl ActivationDriver<'_> {
                         Some(payload),
                     ),
                 },
+            () = deadline.wait() => (Err(MetaError::Timeout("plugin activation")), None),
         };
         let operation_drop_panicked = operation.destroy();
         let payload_drop_panicked = panic_payload.is_some_and(drop_catching_unwind);

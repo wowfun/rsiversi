@@ -140,11 +140,12 @@ request for an active Fiber enters a separate one-entry rerun frontier and is
 promoted to the ready tail only when that exact transition finishes. Ready
 selection is FIFO, so a repeatedly requested Fiber cannot overtake work that
 was already waiting, and takes a ready Fiber directly instead of rescanning
-active IDs. The ready queue supports direct claim and removal without
-leaving obsolete entries behind. Each intent owns the callers waiting for
-it. Claiming an intent fixes its waiters. Callers that arrive later wait for
-the rerun. Abandoning a nested claim returns all its waiters to the queue,
-and terminal disposal resolves both groups. Apply and withdrawal need only a
+active IDs. The worker alone claims and polls transitions, including nested
+apply, withdrawal and disposal. A plugin can enqueue a prepared child and
+await it without reentering another activation from its own poll. Dropping
+that waiter leaves the worker's claim intact. Claiming an intent fixes its
+waiters. Callers that arrive later wait for the rerun. Terminal disposal
+resolves both groups. Apply and withdrawal need only a
 completion signal. Reconfiguration receives the exact snapshot for its run.
 No caller holds a registry lock while waiting or takes one to consume a
 completed ticket. Under one registry guard, the worker completes its previous
@@ -166,7 +167,11 @@ preparation permits retire before their Runtime admission. Reconciliation
 permits retire within their scheduler or cleanup runs.
 Caller cancellation or deadline expiry detaches only the waiter; admitted
 preparation, activation rollback, retirement, and shutdown remain owned and
-joinable.
+joinable. Inside the activation driver, explicit generation cancellation
+takes precedence. A ready plugin result wins a simultaneous timer wakeup
+so a parent can handle an expired child request. A still-pending activation
+times out. The caller's absolute deadline always takes precedence over a
+late public result.
 An inserted apply retains its disposal guard through the final deadline check.
 Only acceptance of the result transfers that responsibility to the returned
 Fiber handle; a late successful activation is still disposed when its result is rejected.

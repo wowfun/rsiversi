@@ -717,20 +717,15 @@ impl Runtime {
         // of the shutdown root snapshot; the proof's external admission can
         // be released before reconciliation continues.
         drop(admission);
-        let id = fiber.id;
         let ownership = PendingApplyOwnership {
             runtime: owner_runtime,
             fiber,
             armed: true,
         };
         self.start_reconciliation_requests(spawn);
-        self.yield_reconciliation_slot(async {
-            self.drive_nested_intent(id).await;
-            ticket
-                .await
-                .expect("an admitted apply settles before the worker retires");
-        })
-        .await;
+        self.yield_reconciliation_slot(ticket)
+            .await
+            .expect("an admitted apply settles before the worker retires");
         Ok(ownership)
     }
 
