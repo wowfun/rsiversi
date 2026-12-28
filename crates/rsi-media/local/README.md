@@ -111,11 +111,15 @@ configuration on an unsupported platform returns `Unsupported`.
 Every read opens a regular file without following any internal directory or file
 symlink, then validates its envelope, reference, length, and SHA-256 digest on
 first read in a Store generation (or whenever opened file metadata identity
-changes on disk). Within one active Store generation, a bounded verified read
-cache (`<= 128` entries, `<= 8 MiB` total) reuses verified immutable `StoredMedia`
-objects when the opened no-follow file's exact metadata identity (`len`, `mtime`,
-`ctime`, and OS file identifier) matches, avoiding repeated SHA-256 hashing of
-hot immutable objects while detecting any disk corruption or cold restart.
+changes on disk). One Store generation can reuse up to 128 verified objects
+and 8 MiB of complete envelopes. Hits preserve insertion order. The file
+stamp from the opened regular file
+supplies its length. A hit requires matching length, modification and change
+times and OS file identity. These metadata checks assume an immutable
+namespace. A cold open verifies the bytes independently.
+The first reader and cache share one immutable allocation, including the
+header. Every independent read owns its own charge. An envelope larger
+than the cache bypasses lookup and retention.
 Reads, publication and activation classify rejected links or non-directory
 components as `Corrupt`. Native backends share the immutable object publication
 algorithm; platform code owns root acquisition, private permissions and the

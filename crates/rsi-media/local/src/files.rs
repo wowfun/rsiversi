@@ -119,7 +119,20 @@ impl MediaObjectReader for LocalAttachmentReader {
                         super::read_error(&error, &id)
                     }
                 })?;
-            let bytes = super::read_opened_file(file, &id, &reads, MAXIMUM_IMAGE_DESCRIPTOR_BYTES)?
+            let metadata = file
+                .metadata()
+                .map_err(|error| super::read_error(&error, &id))?;
+            if !metadata.is_file() {
+                return Err(MediaError::Corrupt(
+                    "Media object must be a regular file".into(),
+                ));
+            }
+            let capacity =
+                super::admit_read(&reads, metadata.len(), MAXIMUM_IMAGE_DESCRIPTOR_BYTES)?;
+            let bytes = super::read_opened_file(file, &id, &capacity)?;
+            let bytes = capacity
+                .retain_vec(bytes)
+                .map_err(|error| MediaError::Io(error.to_string()))?
                 .into_bytes();
             if hex::encode(Sha256::digest(&bytes)) != id.as_str() {
                 return Err(MediaError::Corrupt(

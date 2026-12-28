@@ -5,7 +5,7 @@
 #![allow(clippy::missing_errors_doc)]
 
 use async_trait::async_trait;
-use rsi_api_protocol::{ByteBudget, RetainedBytes};
+use rsi_api_protocol::{ByteBudget, ByteReservation};
 use rsi_media_protocol::{
     MAXIMUM_IMAGE_DESCRIPTOR_BYTES, MediaBackend, MediaBackendContract, MediaError, MediaId,
     MediaObjectReader, MediaRef, Result, StoredMedia,
@@ -217,24 +217,25 @@ impl<'a> From<&'a MediaRef> for ObjectHeader<'a> {
     }
 }
 
-fn decode_object(bytes: RetainedBytes, expected_id: &MediaId) -> Result<StoredMedia> {
+fn decode_object(mut bytes: bytes::Bytes, expected_id: &MediaId) -> Result<StoredMedia> {
+    use bytes::Buf as _;
     let newline = bytes
-        .as_bytes()
         .iter()
         .take(MAXIMUM_HEADER_BYTES + 1)
         .position(|byte| *byte == b'\n')
         .ok_or_else(|| MediaError::Corrupt("object header terminator is missing".into()))?;
-    let header: ObjectHeader<'_> = serde_json::from_slice(&bytes.as_bytes()[..newline])
+    let header: ObjectHeader<'_> = serde_json::from_slice(&bytes[..newline])
         .map_err(|error| MediaError::Corrupt(error.to_string()))?;
     if header.id.as_ref().is_some_and(|id| id != expected_id) {
         return Err(MediaError::Corrupt(
             "object path identity does not match its header".into(),
         ));
     }
-    let bytes = bytes.into_bytes().slice(newline + 1..);
+    let mime = header.mime.into_owned();
+    bytes.advance(newline + 1);
     let reference = MediaRef {
         id: header.id.unwrap_or_else(|| expected_id.clone()),
-        mime: header.mime.into_owned(),
+        mime,
         width: header.width,
         height: header.height,
         bytes: header.bytes.unwrap_or(bytes.len() as u64),
@@ -257,37 +258,25 @@ fn read_error(error: &std::io::Error, id: &MediaId) -> MediaError {
     }
 }
 
-fn read_opened_file(
-    mut file: File,
-    id: &MediaId,
-    reads: &ByteBudget,
-    maximum: u64,
-) -> Result<RetainedBytes> {
-    let map_io = |error| read_error(&error, id);
-    let metadata = file.metadata().map_err(map_io)?;
-    if !metadata.is_file() {
-        return Err(MediaError::Corrupt(
-            "Media object must be a regular file".into(),
-        ));
-    }
-    let length = metadata.len();
+fn admit_read(reads: &ByteBudget, length: u64, maximum: u64) -> Result<ByteReservation> {
     if length > maximum {
         return Err(MediaError::Corrupt("Media object is too large".into()));
     }
-    let length = usize::try_from(length).expect("bounded file length");
-    let capacity = reads
-        .reserve(length)
-        .map_err(|_| MediaError::AdmissionFull("local Media read bytes".into()))?;
-    let mut bytes = vec![0; length];
+    reads
+        .reserve(usize::try_from(length).expect("bounded file length"))
+        .map_err(|_| MediaError::AdmissionFull("local Media read bytes".into()))
+}
+
+fn read_opened_file(mut file: File, id: &MediaId, capacity: &ByteReservation) -> Result<Vec<u8>> {
+    let map_io = |error| read_error(&error, id);
+    let mut bytes = vec![0; capacity.bytes()];
     file.read_exact(&mut bytes).map_err(map_io)?;
     if file.read(&mut [0]).map_err(map_io)? != 0 {
         return Err(MediaError::Corrupt(
             "object envelope changed length while reading".into(),
         ));
     }
-    capacity
-        .retain_vec(bytes)
-        .map_err(|error| MediaError::Io(error.to_string()))
+    Ok(bytes)
 }
 
 fn publication_unknown() -> MediaError {
