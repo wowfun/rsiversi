@@ -1,14 +1,15 @@
 import type { SlotAuthorityHandle } from "../../kernel/slots.ts";
+import type { FenceBlock } from "../../primitives/syntax-highlight.ts";
 
 export function mountFences(body: HTMLElement, owner: SlotAuthorityHandle, current?: HTMLElement) {
-  const releases: (() => void)[] = [];
+  let releases: Map<HTMLElement, () => void> | undefined;
   let active: ((open: boolean) => void) | undefined;
 
-  function add(block: HTMLElement, open: boolean) {
+  function add(block: FenceBlock, open: boolean) {
     const bar = block.firstElementChild!;
     const pre = block.lastElementChild!;
-    const source = pre.firstElementChild!.firstChild as Text;
-    const lang = bar.firstElementChild!.textContent!.split(/\s/, 1)[0]!.toLowerCase();
+    const source = block.source;
+    const lang = (block.codeInfo || "text").split(/\s/, 1)[0]!.toLowerCase();
     const host = body.ownerDocument.createElement("div");
     host.dataset.slot = owner.name;
     pre.before(host);
@@ -33,7 +34,7 @@ export function mountFences(body: HTMLElement, owner: SlotAuthorityHandle, curre
       host.replaceWith(pre);
       if (focused) bar.querySelector("button")?.focus({preventScroll:true});
     };
-    releases.push(release);
+    (releases ??= new Map()).set(block, release);
     if (open) active = next => {
       open = next;
       if (!listeners?.size) return;
@@ -41,8 +42,7 @@ export function mountFences(body: HTMLElement, owner: SlotAuthorityHandle, curre
         for (const listener of listeners) listener();
       } catch {
         active = undefined;
-        // Only the last fence can still receive source updates.
-        releases.pop();
+        releases?.delete(block);
         release();
       }
     };
@@ -55,15 +55,20 @@ export function mountFences(body: HTMLElement, owner: SlotAuthorityHandle, curre
 
   function reset() {
     active = undefined;
-    for (const release of releases) release();
-    releases.length = 0;
+    releases?.forEach(release => release());
+    releases = undefined;
   }
 
   function mount() {
-    if (releases.length) return;
-    for (const block of body.querySelectorAll<HTMLElement>(":scope > .rsi-md-codeblock")) {
-      add(block, block === current);
+    if (releases) for (const [block, release] of releases) {
+      if (block.parentNode === body) continue;
+      releases.delete(block);
+      release();
     }
+    for (const block of body.querySelectorAll<FenceBlock>(":scope > .rsi-md-codeblock")) {
+      if (!releases?.has(block)) add(block, block === current);
+    }
+    current = undefined;
   }
   mount();
   return {body, update, reset, add, mount};

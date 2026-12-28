@@ -143,7 +143,7 @@ export interface MarkdownStream {
   open?: FenceBlock;
   fences?: {
     reset(): void;
-    add(block: HTMLElement, open: boolean): void;
+    add(block: FenceBlock, open: boolean): void;
     update(open: boolean): void;
   };
 }
@@ -216,7 +216,7 @@ function link(doc: Document, token: Tokens.Link, view: Rendering) {
   return node;
 }
 
-function fence(doc: Document, token: Tokens.Code, view: Rendering, previous?: FenceBlock) {
+function fence(doc: Document, token: Tokens.Code, view: Rendering, node?: HTMLElement) {
   const language = token.lang ?? "";
   if (!view.stream && /^(?:math|tex|latex)$/i.test(language)) {
     return formula(doc, token.text, token.raw, true, view);
@@ -226,19 +226,26 @@ function fence(doc: Document, token: Tokens.Code, view: Rendering, previous?: Fe
   const open = !!opening && !(closing && opening[0] === closing[0] && closing.length >= opening.length);
   const text = open && token.raw.endsWith("\n") && token.raw.indexOf("\n") < token.raw.length - 1
     ? token.text + "\n" : token.text;
-  let block = previous;
+  let block = node && "codeInfo" in node && node.codeInfo === language ? node as FenceBlock : undefined;
   if (block) {
     const code = block.source;
-    if (text.startsWith(code.data)) {
-      const appended = text.slice(code.data.length);
-      code.appendData(appended);
-      block.highlight?.(appended);
-    } else {
-      code.data = text;
-      block.highlight?.("");
+    const prior = code.data;
+    if (text !== prior) {
+      if (text.startsWith(prior)) {
+        const appended = text.slice(prior.length);
+        code.appendData(appended);
+        block.highlight?.(appended);
+      } else if (view.stream || (closing && prior.startsWith(text) && /^\r?\n? {0,3}[`~]*$/.test(prior.slice(text.length)))) {
+        // A closing fence can arrive across chunks after its newline or first markers.
+        code.data = text;
+        block.highlight?.("");
+      } else {
+        block = undefined;
+      }
     }
     view.stream?.fences?.update(open);
-  } else {
+  }
+  if (!block) {
     const code = doc.createTextNode(text);
     block = createFenceBlock(doc, code, language);
     block.className = "rsi-md-codeblock";
@@ -316,7 +323,7 @@ function element(doc: Document, token: MarkdownToken, view: Rendering, linked: b
       return sup;
     }
     case "math": return formula(doc, token.text, token.raw, token.display, view);
-    case "code": return fence(doc, token, view, old?.type === 'code' && old.lang === token.lang ? previous as FenceBlock : undefined);
+    case "code": return fence(doc, token, view, node);
     case "codespan": {
       const code = doc.createElement("code");
       code.className = "rsi-md-inline-code";
@@ -437,19 +444,24 @@ function parse(source: string, streaming: boolean): Token[] {
 
 /** A settled reply may need the full grammar even when its text has not changed. */
 export function needsSettledMarkdown(text: string): boolean {
+  const dollar = text.indexOf("$");
   return (!grammarModCache && !isPlainSingleLineProse(text)) ||
-    text.includes("$") || text.includes("[^") || /^(?:`{3,}|~{3,})(?:math|tex|latex)\s*$/im.test(text);
+    (dollar >= 0 && text.indexOf("$", dollar + 1) >= 0) || text.includes("[^") ||
+    /^ {0,3}(?:`{3,}|~{3,})[ \t]*(?:math|tex|latex)\s*$/im.test(text);
 }
 
 export function renderSafeMarkdown(
   container: HTMLElement, markdown: string, copy?: CopyText, files?: MarkdownFiles,
+  mode: "replace" | "settle" = "replace",
 ): Promise<HTMLElement | undefined> | void {
-  container.replaceChildren();
-  if (!markdown) return;
+  if (!markdown) {
+    container.replaceChildren();
+    return;
+  }
   if (!grammarModCache && !isPlainSingleLineProse(markdown)) {
     const fallback = container.ownerDocument.createElement("p");
     fallback.textContent = markdown;
-    container.append(fallback);
+    container.replaceChildren(fallback);
     return loadMarkdownGrammar().then(() => {
       if (container.firstChild !== fallback) return;
       renderSafeMarkdown(container, markdown, copy, files);
@@ -465,7 +477,8 @@ export function renderSafeMarkdown(
       if (!notes.byId.has(token.id)) notes.byId.set(token.id, {tokens:token.tokens!, references:0});
     }
   }
-  content(container, tokens, view);
+  if (mode === "replace" && container.firstChild) container.replaceChildren();
+  content(container, tokens, view, undefined, false, 0);
   if (view.math) container.addEventListener("copy", copyKatexAsTex);
   if (view.notes?.order.length) {
     const doc = container.ownerDocument;

@@ -12765,11 +12765,27 @@ async function checkFenceLayers(context, origin, locale) {
     await size.last().waitFor();
     await grow("No code",false);
     assert((await traces()).every(([valid,n])=>!valid && !n));
-    await grow("```ts\nnext",true);
+    await grow("```ts\nnext\n``",true);
+    const wrap=row.locator(".rsi-code-wrap");
+    await wrap.press("Enter");
+    await size.focus();
+    const layer=await size.elementHandle();
+    const painted=await pre.elementHandle();
     await grow("```ts\nnext\n```\n\nResult[^a]\n\n[^a]: Final",false);
-    assert.equal(await size.count(),1,"a settled parse restores the fence next to the footnote");
+    assert.equal(await size.count(),1,"the footnote and its fence share a settled reply");
+    assert(await painted.evaluate(el=>el.isConnected),"footnote settlement must preserve the code block");
+    assert(await layer.evaluate(el=>el===document.activeElement),"settling a reply must not blur its layer");
+    assert.equal(await wrap.getAttribute("aria-pressed"),"false");
     assert.equal(await size.innerText(),title+"4");
     assert.match(await row.locator(".rsi-footnotes").innerText(), /Final/);
+    await grow("```sh\necho $HOME\n```",true);
+    await wrap.press("Enter");
+    const dollars=await pre.elementHandle();
+    await grow("```sh\necho $HOME\n```\n\nCost $5.",false);
+    assert(await dollars.evaluate(el=>el.isConnected),"a literal dollar must not remount the code block");
+    assert(await wrap.evaluate(el=>el===document.activeElement));
+    assert.equal(await wrap.getAttribute("aria-pressed"),"false");
+    assert.equal(await size.count(),0);
     await grow("```ts\nold",true);
     await grow("```ts\nrevised",true);
     assert.deepEqual((await traces()).slice(-2),[[false,0],[true,7]]);
@@ -18630,13 +18646,16 @@ async function checkCodeFenceHighlights(page) {
 }
 
 async function checkMarkdownControls(page, locale) {
-  const result = await page.evaluate(async () => {
+  await page.evaluate(() => {
     const text = ['Try $x^2 + y^2$ or $$\\frac{1}{2}$$.[^B] See [^a] and [^b].',
       '', '[^a]: Source **one**', '[^B]: Second note', '', '```js', 'const x = "' + 'a'.repeat(150) + '";', '```'].join("\n");
     const {controller} = window.__E2E__;
     controller.store.setState(s => ({...s, viewMode:'chat', activeSessionRunning:false, liveEntries:[],
       entries:[{id:"md-controls",role:"assistant",text}]}));
-    const body = document.querySelector('[data-entry-id="md-controls"] .rsi-entry-body');
+  });
+  const body = page.locator('[data-entry-id="md-controls"] .rsi-entry-body');
+  await body.locator(".rsi-code-wrap").waitFor();
+  const result = await body.evaluate(body => {
     const wrap = body.querySelector(".rsi-code-wrap");
     const pre = body.querySelector("pre");
     wrap.click();
@@ -18650,7 +18669,6 @@ async function checkMarkdownControls(page, locale) {
   assert.match(result.notes[0],/Second note/);
   assert.match(result.notes[1],/Source one/);
   assert.deepEqual(result.refs.slice(0,3),["1","2","1"]);
-  const body = page.locator('[data-entry-id="md-controls"] .rsi-entry-body');
   await body.locator('math').nth(1).waitFor({state:'attached'});
   const copy = await body.evaluate(host => {
     const formulas = host.querySelectorAll("math");
@@ -18665,7 +18683,7 @@ async function checkMarkdownControls(page, locale) {
     host.dispatchEvent(event);
     const unchanged = range.startContainer === formulas[0].querySelector("mi").firstChild && range.endOffset === 1;
     selection.removeAllRanges();
-    return {unchanged, handled:event.defaultPrevented, text:clipboardData.getData("text/plain"), html:clipboardData.getData("text/html")};
+    return {unchanged, handled:event.defaultPrevented, text:event.clipboardData.getData("text/plain"), html:event.clipboardData.getData("text/html")};
   });
   assert(copy.unchanged && copy.handled, JSON.stringify(copy));
   for (const rendered of [copy.text, copy.html]) {

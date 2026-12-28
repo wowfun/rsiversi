@@ -247,7 +247,8 @@ function tokenRange(source: Text, offset: number, start: number, end: number): S
 }
 
 export interface FenceBlock extends HTMLElement {
-  source: Text;
+  readonly codeInfo: string;
+  readonly source: Text;
   highlight?(appended: string): void;
 }
 
@@ -351,9 +352,9 @@ function registerCodeBlock() {
 export function createFenceBlock(doc: Document, source: Text, info: string): FenceBlock {
   const label = info.split(/\s/, 1)[0]!.toLowerCase();
   const grammar = Object.hasOwn(EXT_TO_LANG, label) && EXT_TO_LANG[label];
-  if (!grammar || !globalThis.CSS?.highlights) return Object.assign(doc.createElement("div"), {source});
+  if (!grammar || !globalThis.CSS?.highlights) return Object.assign(doc.createElement("div"), {source, codeInfo:info});
   if (!customElements.get("rsi-code-block")) registerCodeBlock();
-  return Object.assign(doc.createElement("rsi-code-block"), { source, grammar });
+  return Object.assign(doc.createElement("rsi-code-block"), { source, grammar, codeInfo:info });
 }
 
 /** Read-only code from recorded tool arguments and results. */

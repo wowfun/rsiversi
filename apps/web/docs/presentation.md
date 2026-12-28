@@ -378,7 +378,10 @@ line in the inspector after the ordinary workspace path check.
 
 Fenced code groups its language label, Copy and Wrap lines controls in a
 header above the snippet. Once the opening line ends, the source and controls
-stay mounted as the code arrives and when the fence closes. Copy uses the code
+stay mounted as the code arrives and when the fence closes. A settled
+parse for formulas, footnotes or delivered files keeps the same code block,
+its keyboard focus, wrapping and language controls when the block remains
+at its position with the same language and source. Copy uses the code
 displayed at activation. Lines wrap initially. Turning wrapping off scrolls
 the snippet horizontally. That choice belongs to the mounted block. Long
 labels and source lines fit the transcript on a phone.

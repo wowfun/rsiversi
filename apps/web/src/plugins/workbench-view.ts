@@ -3263,7 +3263,7 @@ export function mountWorkbenchApp(
       const files = row.closing && source.includes("`")
         ? {...markdownFiles, mentions:fileMentions(row.closing.files, row.closing.edits, markdownFiles.root)}
         : markdownFiles;
-      const pending = renderSafeMarkdown(body, source, copyText, files);
+      const pending = renderSafeMarkdown(body, source, copyText, files, "settle");
       if (pending) void pending.then(rendered => {
         if (rendered && row.fences?.body === rendered) row.fences.mount();
       });

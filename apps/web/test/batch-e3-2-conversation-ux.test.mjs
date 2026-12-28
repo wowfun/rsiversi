@@ -50,7 +50,7 @@ import { createStore } from "../src/kernel/store.ts";
 import { createTeamMode } from "../src/features/composer/team-mode.ts";
 import { createPermissionPresets } from "../src/features/composer/permission-presets.ts";
 import { ModelLiveDecoder } from "../src/models/model-live.ts";
-import { loadMarkdownGrammar, renderSafeMarkdown, sanitizeImageSrc, streamMarkdown } from "../src/plugins/markdown.ts";
+import { loadMarkdownGrammar, needsSettledMarkdown, renderSafeMarkdown, sanitizeImageSrc, streamMarkdown } from "../src/plugins/markdown.ts";
 import { workspaceLabels } from "../src/models/navigation.ts";
 import { createWorkspaceBrowser } from "../src/plugins/workspace-browser.ts";
 import {
@@ -3298,6 +3298,27 @@ test("the first Markdown load honors replacement, settlement and the latest stre
   assert.equal(live.querySelector("strong").textContent, "Latest");
   assert.equal(retired.textContent, "New message");
   assert.match(settled.querySelector(".rsi-footnotes").textContent, /Complete/);
+});
+
+test("a settled grammar pass reuses the same code and retires a replaced block", () => {
+  const {doc} = createFakeDoc();
+  const body = doc.createElement("div");
+  const source = "```sh\necho $HOME\n```";
+  const note = "\n\nA reference[^a]\n\n[^a]: Done";
+  appendStream(body)(source);
+  const pre = body.querySelector("pre");
+  const settle = text => renderSafeMarkdown(body, text, undefined, undefined, "settle");
+  settle(source + note);
+  assert(pre && body.querySelector("pre") === pre);
+  assert.match(body.querySelector(".rsi-footnotes").textContent, /Done/);
+  settle(source.replace("sh", "js"));
+  assert(body.querySelector("pre") !== pre);
+  assert.equal(body.querySelector(".rsi-footnotes"), null);
+  settle(source.replace("echo $HOME", "pwd"));
+  assert.equal(body.querySelector("pre").textContent, "pwd");
+  assert(!needsSettledMarkdown(source));
+  assert(needsSettledMarkdown("   ``` math\nx+1\n   ```"));
+  assert(needsSettledMarkdown("An equation $x+1$."));
 });
 
 test("Markdown footnotes respect first use and keep literal references out of the note list", () => {

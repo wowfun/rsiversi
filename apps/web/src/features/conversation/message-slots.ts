@@ -324,8 +324,9 @@ export function createMessageSlots(
     if (row.entry.role === "user") updateUser(row);
     else {
       if (row.needsMarkdown) {
-        releaseFences(row);
+        if (row.entry.streaming) releaseFences(row);
         options.renderAssistant(row);
+        if (row.fences && row.fences.body === row.bodyEl) row.fences.mount();
       }
       updateMarkdown(row);
     }
