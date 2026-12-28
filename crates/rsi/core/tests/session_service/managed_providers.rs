@@ -47,6 +47,83 @@ async fn replace(
     .await
 }
 
+fn managed_children(running: &RunningRsi) -> usize {
+    let mut request = rsi_meta::InspectionRequest::default();
+    loop {
+        let inspection = running.inspect(request).unwrap().runtime;
+        for fiber in inspection.fibers {
+            if let rsi_meta::FactoryIdentity::Linked { plugin, .. } = fiber.factory
+                && plugin.as_str() == "rsi.managed-providers"
+            {
+                return fiber.children;
+            }
+        }
+        request.after = Some(inspection.next_after.expect("managed provider owner"));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn first_provider_writers_share_one_profile_and_empty_restart_keeps_the_revision() {
+    let fixture = fixture("http://127.0.0.1:1");
+    let running =
+        RunningRsi::boot_host_profile(composition(fixture.paths.clone()), &host_profile(&fixture))
+            .await
+            .unwrap();
+    assert_eq!(managed_children(&running), 0);
+    let empty = replace(&running, "0", vec![]).await.unwrap();
+    assert_eq!(empty.applied_revision, "1");
+    assert_eq!(managed_children(&running), 0);
+    let (first, second) = tokio::join!(
+        replace(&running, "1", vec![deployment("first")]),
+        replace(&running, "1", vec![deployment("second")])
+    );
+    let (winner, rejected) = match (first, second) {
+        (Ok(winner), Err(error)) | (Err(error), Ok(winner)) => (winner, error),
+        result => panic!("expected one accepted first deployment, got {result:?}"),
+    };
+    assert!(matches!(
+        rejected,
+        ApiError::Capacity | ApiError::Invalid(_)
+    ));
+    assert_eq!(winner.applied_revision, "2");
+    assert_eq!(managed_children(&running), 1);
+    let removed = wire(
+        &running,
+        CallOrigin::Local,
+        ProvidersOperation::Remove.spec(),
+        removal(
+            "2",
+            winner.deployments[0].config["deployment"].as_str().unwrap(),
+            false,
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(removed["snapshot"]["applied_revision"], "3");
+    assert_eq!(managed_children(&running), 1);
+    assert!(running.shutdown().await.is_clean());
+
+    let running =
+        RunningRsi::boot_host_profile(composition(fixture.paths.clone()), &host_profile(&fixture))
+            .await
+            .unwrap();
+    let status = call(
+        &running,
+        CallOrigin::Local,
+        ProvidersOperation::Read,
+        json!({}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(status.desired_revision, "3");
+    assert_eq!(status.applied_revision, "3");
+    assert!(!status.applying);
+    assert!(status.diagnostic.is_none());
+    assert!(status.deployments.is_empty());
+    assert_eq!(managed_children(&running), 0);
+    assert!(running.shutdown().await.is_clean());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn service_preset_settings_select_future_headers_through_the_actual_api_scope() {
     use rsi_configuration_api::agent_presets::AgentPresetsClient;
@@ -275,6 +352,7 @@ async fn managed_provider_public_api_preflights_converges_and_reconstructs_witho
             "0"
         );
     }
+    assert_eq!(managed_children(&running), 0);
     let applied = replace(&running, "0", vec![deployment("managed")])
         .await
         .unwrap();
@@ -719,9 +797,25 @@ async fn removal_keeps_the_key_on_rollback_and_reports_post_commit_store_failure
             .unwrap();
     let mut conflict = deployment("fixture");
     conflict.config["credential"]["slot"] = json!("another");
-    replace(&running, "0", vec![deployment("managed"), conflict])
+    let first = replace(&running, "0", vec![deployment("managed"), conflict])
         .await
         .unwrap();
+    assert_eq!(first.desired_revision, "1");
+    assert_eq!(first.applied_revision, "0");
+    assert!(first.diagnostic.is_some());
+    assert_eq!(managed_children(&running), 1);
+    assert_eq!(
+        running
+            .language_models()
+            .unwrap()
+            .list_models(None, 16)
+            .await
+            .unwrap()
+            .models
+            .len(),
+        1,
+        "failed first activation must retain only the source route"
+    );
     let remove = |expected, name| {
         wire(
             &running,

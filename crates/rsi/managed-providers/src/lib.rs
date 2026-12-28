@@ -18,10 +18,11 @@ use rsi_credentials_protocol::{
     CredentialRef, CredentialsAdmin, CredentialsAdminContract, CredentialsError,
 };
 use rsi_host::{
-    Host, HostBuilder, Profile, ProfileEntry, ProfileInput, ProfileProgram, ReloadOutcome,
+    Host, HostBuilder, Profile, ProfileEntry, ProfileInput, ProfileProgram, ProfileUpdateHandle,
+    ReloadOutcome,
 };
 use rsi_meta::{
-    ActivationPlan, ConfigValue, Execution, LocalContract, MetaError, PluginFactory,
+    ActivationPlan, ConfigValue, Context, Execution, LocalContract, MetaError, PluginFactory,
     PreparedActivation, UpdateMode,
 };
 use rsi_storage_domain::storage_error;
@@ -31,7 +32,7 @@ use std::{
     collections::BTreeSet,
     sync::{Arc, Mutex},
 };
-use tokio::sync::Semaphore;
+use tokio::sync::{Mutex as AsyncMutex, Semaphore};
 use tokio_util::task::TaskTracker;
 
 mod discovery;
@@ -58,7 +59,7 @@ struct State {
     document: Arc<Document>,
     applied: u64,
     applying: bool,
-    diagnostic: Option<String>,
+    diagnostic: Option<&'static str>,
     closed: bool,
 }
 
@@ -77,6 +78,13 @@ fn provider_key(entry: &ManagedProvider) -> Result<CredentialRef> {
     CredentialRef::new(entry.provider.owner(), slot).map_err(|_| ApiError::Unavailable)
 }
 
+#[derive(Debug)]
+struct ProviderProfile {
+    host: Arc<Host>,
+    profile: ScopedProfile,
+}
+type ProviderUpdate = (ProfileUpdateHandle, ProfileInput);
+
 /// One Host-owned durable desired document and its child Profile convergence.
 #[derive(Debug)]
 pub struct ManagedProviders {
@@ -84,12 +92,10 @@ pub struct ManagedProviders {
     credentials: Arc<dyn CredentialsAdmin>,
     domain: Domain,
     access: Arc<ConfigurationAccess>,
-    host: Arc<Host>,
-    profile: ScopedProfile,
+    parent: Context,
     state: Mutex<State>,
-    writer: Arc<Semaphore>,
+    writer: Arc<AsyncMutex<Option<ProviderProfile>>>,
     tasks: TaskTracker,
-    execution: Execution,
 }
 impl ManagedProviders {
     /// Reads desired and applied state without claiming provider connectivity.
@@ -110,7 +116,7 @@ impl ManagedProviders {
             applied_revision: state.applied.to_string(),
             deployments: state.document.deployments.clone(),
             applying: state.applying,
-            diagnostic: state.diagnostic.clone(),
+            diagnostic: state.diagnostic.map(str::to_owned),
         })
     }
     /// Admits one exact replacement; the owner retains execution if its waiter is lost.
@@ -180,10 +186,10 @@ impl ManagedProviders {
                 "provider revision conflict; refresh configuration".into(),
             ));
         }
-        let permit = self
+        let writer = self
             .writer
             .clone()
-            .try_acquire_owned()
+            .try_lock_owned()
             .map_err(|_| ApiError::Capacity)?;
         let revision = expected
             .checked_add(1)
@@ -194,9 +200,10 @@ impl ManagedProviders {
             deployments: Arc::new(deployments),
         };
         let owner = self.clone();
-        let task = self.execution.spawn(self.tasks.track_future(async move {
-            let (_permit, _lease) = (permit, lease);
-            let input = owner.preflight(&document).await?;
+        let execution = self.parent.runtime().execution();
+        let task = execution.spawn(self.tasks.track_future(async move {
+            let (mut child, _lease) = (writer, lease);
+            let input = owner.preflight(&mut child, &document).await?;
             let document = owner
                 .domain
                 .global::<Document>()
@@ -240,73 +247,94 @@ impl ManagedProviders {
         drop(state);
         Ok(async move { task.await.map_err(|_| ApiError::OutcomeUnknown)? })
     }
-    async fn preflight(&self, document: &Document) -> Result<ProfileInput> {
-        let host = self.host.clone();
-        let program = program(document);
-        self.execution
+    async fn preflight(
+        &self,
+        child: &mut Option<ProviderProfile>,
+        document: &Document,
+    ) -> Result<Option<ProviderUpdate>> {
+        // An existing child must still withdraw its last deployment.
+        if child.is_none() && document.deployments.is_empty() {
+            return Ok(None);
+        }
+        let execution = self.parent.runtime().execution();
+        let host = match child {
+            Some(active) => active.host.clone(),
+            None => Arc::new(catalog(execution.clone()).map_err(|_| ApiError::Unavailable)?),
+        };
+        let deployments = document.deployments.clone();
+        let (host, input) = execution
             .prepare(move || {
                 let input = host
-                    .profile_input(program)
+                    .profile_input(program(&deployments))
                     .map_err(|_| ApiError::Invalid("invalid managed provider profile".into()))?;
                 input
                     .preflight_linked(&BTreeSet::new(), |_, _| true)
                     .map_err(|_| {
                         ApiError::Invalid("provider configuration rejected by its factory".into())
                     })?;
-                Ok(input)
+                Ok::<_, ApiError>((host, input))
             })
             .await
-            .map_err(|_| ApiError::Unavailable)?
+            .map_err(|_| ApiError::Unavailable)??;
+        let active = if let Some(active) = child {
+            active
+        } else {
+            let empty = ProfileProgram::from_profile(Profile::default());
+            let profile = ScopedProfile::start(&host, &self.parent, empty)
+                .await
+                .map_err(|_| ApiError::Unavailable)?;
+            child.insert(ProviderProfile { host, profile })
+        };
+        Ok(Some((active.profile.updater(), input)))
     }
-    async fn converge(&self, input: ProfileInput) {
-        let updater = self.profile.updater();
-        let outcome = match updater.submit(updater.input_revision(), input) {
-            Ok(ticket) => ticket.wait().await,
-            Err(error) => Err(error),
+    async fn converge(&self, update: Option<ProviderUpdate>) {
+        let diagnostic = match update {
+            Some(update) => apply_routes(update).await.err(),
+            None => None,
         };
         let mut state = self.state.lock().expect("managed providers state poisoned");
         state.applying = false;
-        match outcome {
-            Ok(ReloadOutcome::Applied(_) | ReloadOutcome::Unchanged(_)) => {
-                state.applied = state.document.revision;
-                state.diagnostic = None;
-            }
-            Ok(ReloadOutcome::RestartRequired(_)) => {
-                state.diagnostic = Some("Managed provider requires restart".into());
-            }
-            Ok(ReloadOutcome::Partial { .. }) => {
-                state.diagnostic = Some(
-                    "Provider changes applied partially; inspect current Models before retrying."
-                        .into(),
-                );
-            }
-            Ok(ReloadOutcome::RolledBack { .. }) => state.diagnostic = Some(
-                "Provider activation failed; previous routes restored. Check deployment conflicts."
-                    .into(),
-            ),
-            Ok(ReloadOutcome::Degraded { .. }) => state.diagnostic = Some(
-                "Provider activation and recovery failed; inspect current Models before retrying."
-                    .into(),
-            ),
-            Err(_) => {
-                state.diagnostic = Some(
-                    "Provider application did not complete; refresh before making another change."
-                        .into(),
-                );
-            }
+        if diagnostic.is_none() {
+            state.applied = state.document.revision;
         }
+        state.diagnostic = diagnostic;
     }
     async fn close(&self) -> rsi_meta::CleanupReport {
         {
             let mut state = self.state.lock().expect("managed providers state poisoned");
             state.closed = true;
-            self.writer.close();
             self.discovery.close();
             self.tasks.close();
         }
         self.tasks.wait().await;
         self.domain.close().await;
-        self.profile.shutdown().await
+        let child = self.writer.lock().await.take();
+        match child {
+            Some(active) => active.profile.shutdown().await,
+            None => rsi_meta::CleanupReport::default(),
+        }
+    }
+}
+async fn apply_routes((updater, input): ProviderUpdate) -> std::result::Result<(), &'static str> {
+    let outcome = match updater.submit(updater.input_revision(), input) {
+        Ok(ticket) => ticket.wait().await,
+        Err(error) => Err(error),
+    };
+    match outcome {
+        Ok(ReloadOutcome::Applied(_) | ReloadOutcome::Unchanged(_)) => Ok(()),
+        Ok(ReloadOutcome::RestartRequired(_)) => Err("Managed provider requires restart"),
+        Ok(ReloadOutcome::Partial { .. }) => {
+            Err("Provider changes applied partially; inspect current Models before retrying.")
+        }
+        Ok(ReloadOutcome::RolledBack { .. }) => {
+            Err("Provider activation failed; previous routes restored. Check deployment conflicts.")
+        }
+        Ok(ReloadOutcome::Degraded { .. }) => {
+            Err("Provider activation and recovery failed; inspect current Models before retrying.")
+        }
+        Err(_) => {
+            Err("Provider application did not complete; refresh before making another change.")
+        }
     }
 }
 fn validate_deployments(deployments: &[ManagedProvider]) -> Result<()> {
@@ -338,19 +366,17 @@ fn validate_deployments(deployments: &[ManagedProvider]) -> Result<()> {
     }
     Ok(())
 }
-fn program(document: &Document) -> ProfileProgram {
-    ProfileProgram::from_profile(Profile::new(document.deployments.iter().map(
-        |definition| {
-            ProfileEntry::new(
-                format!(
-                    "managed.{}",
-                    definition.config["deployment"].as_str().unwrap_or_default()
-                ),
-                definition.provider.owner(),
-                definition.config.clone(),
-            )
-        },
-    )))
+fn program(deployments: &[ManagedProvider]) -> ProfileProgram {
+    ProfileProgram::from_profile(Profile::new(deployments.iter().map(|definition| {
+        ProfileEntry::new(
+            format!(
+                "managed.{}",
+                definition.config["deployment"].as_str().unwrap_or_default()
+            ),
+            definition.provider.owner(),
+            definition.config.clone(),
+        )
+    })))
 }
 /// The linked provider definitions available to standard and form-managed profiles.
 #[must_use]
@@ -436,7 +462,8 @@ impl PluginFactory for ManagedProvidersFactory {
                 "invalid managed provider backend".into(),
             ));
         }
-        Ok(PreparedActivation::unchanged()
+        let retained = size_of::<Config>() + input.backend.capacity();
+        Ok(PreparedActivation::unchanged_with_state(input, retained)
             .requiring_local::<rsi_credentials_protocol::CredentialsResolveContract>()
             .requiring_local::<CredentialsAdminContract>()
             .requiring_local::<DomainFacilityContract>()
@@ -446,11 +473,8 @@ impl PluginFactory for ManagedProvidersFactory {
             .requiring_local::<rsi_ai_provider::LanguageRegistrarContract>()
             .requiring_local::<rsi_ai_provider::ImageRegistrarContract>())
     }
-    async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let input: Config = serde::Deserialize::deserialize(plan.config().as_ref())
-            .map_err(|_| MetaError::Activation("invalid managed provider configuration".into()))?;
-        let execution = plan.context().runtime().execution().clone();
-        let host = Arc::new(catalog(execution.clone()).map_err(activation)?);
+    async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {
+        let input = plan.take_state::<Config>()?;
         let domain = plan
             .local::<DomainFacilityContract>()?
             .open(
@@ -465,21 +489,6 @@ impl PluginFactory for ManagedProvidersFactory {
             .get()
             .map_err(activation)?
             .unwrap_or_default();
-        // Preflight durable inputs before even the empty child scope is activated.
-        let capture = host.clone();
-        let desired = program(&document);
-        let prepared = execution
-            .prepare(move || {
-                let input = capture.profile_input(desired)?;
-                input.preflight_linked(&BTreeSet::new(), |_, _| true)?;
-                Ok::<_, rsi_host::HostError>(input)
-            })
-            .await
-            .map_err(activation)?
-            .map_err(activation)?;
-        let profile = ScopedProfile::start(&host, plan.context(), program(&Document::default()))
-            .await
-            .map_err(activation)?;
         let owner = Arc::new(ManagedProviders {
             credentials: plan.local::<CredentialsAdminContract>()?,
             discovery: discovery::Discovery::new(
@@ -488,20 +497,25 @@ impl PluginFactory for ManagedProvidersFactory {
             ),
             domain,
             access: plan.local::<ConfigurationAccessContract>()?,
-            host,
-            profile,
+            parent: plan.context().clone(),
             state: Mutex::new(State {
-                document,
+                document: document.clone(),
                 applied: 0,
                 applying: true,
                 diagnostic: None,
                 closed: false,
             }),
-            writer: Arc::new(Semaphore::new(1)),
+            writer: Arc::new(AsyncMutex::new(None)),
             tasks: TaskTracker::new(),
-            execution,
         });
-        owner.converge(prepared).await;
+        {
+            let mut child = owner.writer.lock().await;
+            let update = owner
+                .preflight(&mut child, &document)
+                .await
+                .map_err(activation)?;
+            owner.converge(update).await;
+        }
         // Register cleanup before fallible publication so partial activation also drains.
         let closing = owner.clone();
         plan.defer(

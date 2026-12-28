@@ -72,20 +72,24 @@ A deployment name uses the AI identifier alphabet (printable ASCII without
 whitespace). The Host puts it after `managed.` in a Profile entry with a
 256-byte ID limit. This leaves 248 characters for the deployment name.
 
-The standard Host and the child Host share one provider factory catalog.
-The child catalog contains only those linked Replayable factories
-and inherits the parent's Language/Image registrars. Its ordinary ScopedProfile
-owns deployment generations. Configurations are preflighted before the desired
-document is durably published, then applied using that Profile's input updater.
+The standard Host and the managed child Host share the same provider factories.
+Startup opens the deployment document even when empty. An empty document
+already matches the initial routes at its saved revision and needs no child
+Profile. The first nonempty configuration, restored or edited, must pass
+preflight against the linked Replayable provider catalog before the writer
+mounts an empty ScopedProfile with the parent's Language/Image registrars.
+Edits complete preflight and any initial mount before durable publication.
+The writer then applies the desired routes through the Profile's input
+updater. Once mounted, that Profile owns subsequent generations through
+retirement, including withdrawal of the last deployment.
 The owner requires the enclosing Profile control publication, so the source
 Profile completes its initial route publication before saved managed routes are
 restored. Generic Host initial convergence can therefore return while this owner
 is Pending; standard product startup waits for its Active Profile status.
 Desired and successfully applied revisions remain separate through convergence,
-rollback and uncertain replies. Startup creates the child scope and reconstructs
-the saved desired configuration; provider activation failure remains a visible
-configuration diagnostic so the management API can repair it. Malformed durable
-configuration is rejected before provider activation.
+rollback and uncertain replies. Provider activation failure remains a visible
+configuration diagnostic so the management API can repair it. Malformed
+durable configuration is rejected before provider activation.
 
 One non-queued writer owns desired-revision CAS. The plugin retains admitted
 writes through durable publication and convergence even if the caller disappears.
