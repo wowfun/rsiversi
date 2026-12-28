@@ -62,6 +62,10 @@ loaded only when rendering a pairing invitation QR canvas.
 A blank document and single lines of plain prose need no Markdown parser.
 On the first formatted message or Markdown preview, the browser loads
 one shared parser module with the local Marked GFM lexer and CJK emphasis.
+Each parse owns its lexer and tokens. The loaded module holds no previous
+document. After block parsing, a plain line can become a single text token
+under the same rule used for plain messages. Possible formatting, links,
+raw HTML, escapes and line breaks go through the full inline grammar.
 It decodes character references consistently from the first render. Only
 a complete formula in settled content imports the separate KaTeX module,
 external HTTP links lazily import the site-glyph chunk, and browser documents

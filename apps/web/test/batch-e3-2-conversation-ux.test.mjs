@@ -5,6 +5,8 @@ import { installWorkbenchComposition } from "../src/plugins/core-factories.ts";
 import { SlotRegistry } from "../src/kernel/slots.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
+import { Marked } from "marked";
+import markedCjkFriendly from "marked-cjk-friendly";
 import { setLocale } from "../src/kernel/i18n.ts";
 import {
   CONTENT_MIN,
@@ -3258,6 +3260,23 @@ test("workspace labels distinguish peers before filtering and preserve roots, ho
   const tail = "/x".repeat(8000);
   const deep = workspaceLabels([local("/one" + tail), local("/two" + tail)]);
   assert.equal(deep.get("/two" + tail).detail, "two" + tail);
+});
+
+test("plain runs in streamed and settled Markdown preserve GFM tokens and link scope", async () => {
+  const {lexMarkdown} = await loadMarkdownGrammar();
+  for (const source of [
+    "Notes: ordinary prose.\n\n# Status: done\n\n- First item\n- Second item",
+    "www.example.org HTTPS://example.org/register ftp://example.org/path a@example.org",
+    "Read [a note][id], [a](https://example.org) and <https://example.org>.\n\n[id]: /docs",
+    "Start <code>literal\n\nAnother line\n\nEnd</code> &amp; a\\*b  \nnext",
+    "**strong**, _emphasis_, ~~gone~~ and `code`.",
+    "标题：内容。\n\n请**「检查」**它，~~完成~~ [更多][id]。\n\n[id]: /docs",
+    "[id] in a later document remains unresolved.",
+  ]) {
+    const grammar = /[^\x00-\x7f]/.test(source) ? new Marked(markedCjkFriendly()) : new Marked();
+    const expected = grammar.lexer(source);
+    for (const streaming of [true, false]) assert.deepEqual(lexMarkdown(source, streaming), expected);
+  }
 });
 
 test("GFM nested structure, CJK punctuation, escapes and literal HTML stay safe", () => {

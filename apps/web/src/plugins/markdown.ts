@@ -6,6 +6,7 @@ import { failedImageLabel } from "../features/conversation/image-lightbox.ts";
 import { icon } from "../primitives/icon.ts";
 import { t } from "../kernel/i18n.ts";
 import { createFenceBlock, type FenceBlock } from "../primitives/syntax-highlight.ts";
+import { isPlainSingleLineProse, textToken } from "./markdown-prose.ts";
 
 let grammarModCache: typeof import("./markdown-grammar.ts") | undefined;
 let grammarModPromise: Promise<typeof import("./markdown-grammar.ts")> | undefined;
@@ -73,12 +74,6 @@ function markdownImage(doc: Document, src: string, alt: string): HTMLImageElemen
   return img;
 }
 
-
-const SINGLE_LINE_PROSE_EXCLUDED = /[\n\r\\`*_[\]<>&~@:$]|^(?: {2}|[ \t#>+-]|[0-9]+[.)])|www\./i;
-
-export function isPlainSingleLineProse(source: string): boolean {
-  return !SINGLE_LINE_PROSE_EXCLUDED.test(source);
-}
 
 function copyKatexAsTex(event: ClipboardEvent) {
   if (event.defaultPrevented || !event.clipboardData) return;
@@ -436,7 +431,7 @@ function content(
 function parse(source: string, streaming: boolean): Token[] {
   // A single prose line is by far the most common message.
   if (isPlainSingleLineProse(source) || !grammarModCache) {
-    return [{type:"paragraph", raw:source, text:source, tokens:[{type:"text", raw:source, text:source}]}];
+    return [{type:"paragraph", raw:source, text:source, tokens:[textToken(source)]}];
   }
   try {
     const tokens = grammarModCache.lexMarkdown(source, streaming);

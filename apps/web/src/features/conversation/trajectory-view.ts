@@ -7,7 +7,8 @@ import { recordedCode } from "../../primitives/syntax-highlight.ts";
 
 import { mergeRequests, renderRequest, type LedgerEntry as Entry } from "./trajectory-request.ts";
 import type { MarkedToken, Token } from "marked";
-import { isPlainSingleLineProse, loadMarkdownGrammar } from "../../plugins/markdown.ts";
+import { isPlainSingleLineProse } from "../../plugins/markdown-prose.ts";
+import { loadMarkdownGrammar } from "../../plugins/markdown.ts";
 
 const {lexMarkdown, decodeHtmlEntities} = await loadMarkdownGrammar();
 

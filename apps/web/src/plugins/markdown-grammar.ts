@@ -1,11 +1,7 @@
-import { Marked, walkTokens, type Token, type TokenizerExtension } from "marked";
+import { getDefaults, Lexer, Marked, walkTokens, type Token, type TokenizerExtension } from "marked";
 import markedCjkFriendly from "marked-cjk-friendly";
+import { isPlainSingleLineProse, textToken } from "./markdown-prose.ts";
 export { decodeHTMLStrict as decodeHtmlEntities } from "entities/decode";
-
-let asciiGfm: Marked | undefined;
-let gfm: Marked | undefined;
-let notes: Marked | undefined;
-let formulas: Marked | undefined;
 
 const NON_ASCII_RE = /[^\x00-\x7f]/;
 
@@ -42,19 +38,24 @@ const footnoteReference: TokenizerExtension = {
   },
 };
 
+class MarkdownLexer extends Lexer {
+  override inlineTokens(source: string, tokens: Token[] = []): Token[] {
+    if (source && !tokens.length && !this.state.inLink && !this.state.inRawBlock && isPlainSingleLineProse(source)) {
+      tokens.push(textToken(source));
+      return tokens;
+    }
+    return super.inlineTokens(source, tokens);
+  }
+}
+
 export function lexMarkdown(source: string, streaming: boolean): Token[] {
-  if (!streaming && source.includes("[^")) {
-    notes ??= new Marked(markedCjkFriendly(), {extensions:[math, footnote, footnoteReference]});
-    return notes.lexer(source);
-  }
-  if (!streaming && source.includes("$")) {
-    formulas ??= new Marked(markedCjkFriendly(), {extensions:[math]});
-    return formulas.lexer(source);
-  }
-  const engine = NON_ASCII_RE.test(source)
-    ? (gfm ??= new Marked(markedCjkFriendly()))
-    : (asciiGfm ??= new Marked());
-  return engine.lexer(source);
+  // Marked stores the tokenizer, lexer and last token tree on the options.
+  const notes = !streaming && source.includes("[^");
+  const formulas = !streaming && (notes || source.includes("$"));
+  if (!formulas && !NON_ASCII_RE.test(source)) return new MarkdownLexer(getDefaults()).lex(source);
+  const engine = new Marked(markedCjkFriendly());
+  if (formulas) engine.use({extensions:notes ? [math, footnote, footnoteReference] : [math]});
+  return new MarkdownLexer(engine.defaults).lex(source);
 }
 
 /** Local documents use the same GFM tree for asset resolution and visible blocks. */
