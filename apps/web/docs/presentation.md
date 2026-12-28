@@ -29,8 +29,8 @@ The owned workbench uses a nine-layer `--rsi-*` semantic style architecture:
 base reset and window-drag guards, three-weight Montserrat (`300`, `400`, `500`)
 brand typography, `@supports (corner-shape: superellipse(1.5))` concentric corners
 (pairing `corner-shape: round` on circular and capsule controls), light/dark
-static and semantic alias tokens, pointer-vs-keyboard focus-ring suppression via
-`data-input-modality`, onboarding surface styles, registered `@property`
+static and semantic alias tokens, focus rings, onboarding surface styles,
+registered `@property`
 `5px` fading scrollbars with a mutually exclusive
 `@supports not selector(::-webkit-scrollbar)` `scrollbar-width: thin` fallback,
 hairline elevation shadows with typography delta tokens, and dual-theme
@@ -67,6 +67,18 @@ contains no separate icon sprite. File rows and cards render the 48
 embedded `CodeFileType` glyphs plus 11 traditional
 `FileTypeIcon` categories, and external Markdown links identify 34 well-known
 hosts with `SiteGlyph` marks using longest-suffix host matching.
+
+A pointer press marks only the focused control with `data-rsi-pointer-focus`.
+Focus styles read that local marker so switching input devices leaves
+unrelated rows alone. Editable regions use their own focus styles. Recheck
+the marker on focus because detaching a menu can skip blur. A press can
+hide the ring without moving focus. Tab, arrows, Home,
+End, Page Up and Page Down restore keyboard feedback, as does a different
+control receiving focus after another key. Typing in place and IME
+composition keep pointer feedback. Refocusing the same control or returning
+to the window does not count as keyboard navigation. Automatic focus in
+the shortcuts dialog has its own suppression until navigation or blur.
+The sidebar launcher exposes Pin when either button has keyboard focus.
 
 The owned workbench implements responsive three-pane layout (`leftAside` primary
 navigation, `main` conversation/trajectory surface, and `rightAside` workspace

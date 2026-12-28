@@ -7796,6 +7796,10 @@ async function checkSidebarPanels(context, origin, locale, touch = false) {
       await schedule.focus();
       assert.equal(await opacity(mark), "0");
       assert.equal(await opacity(pin), "1");
+      await page.keyboard.press("Tab");
+      assert(await focused(pin));
+      assert.equal(await opacity(pin), "1", "Pin stays visible as focus moves onto it");
+      assert.equal(await opacity(mark), "0");
     }
     const start = published.locator('[data-slot="sidebar.session.row.leading"]');
     const end = published.locator('[data-slot="sidebar.session.row.trailing"]');
@@ -8258,6 +8262,17 @@ async function checkShortcutConflict(browser, origin, locale, userAgent) {
     assert.equal(await outline(), "none", "automatic focus");
     await field.press("ArrowLeft");
     assert.equal(await outline(), "solid", "keyboard navigation");
+    await field.click();
+    assert.equal(await outline(), "none", "pointer returns to the same control");
+    await field.press("a");
+    await field.press("Backspace");
+    assert.equal(await outline(), "none", "editing in place keeps pointer focus");
+    await field.evaluate(input => input.dispatchEvent(new KeyboardEvent("keydown", {
+      key:"ArrowRight", isComposing:true, bubbles:true,
+    })));
+    assert.equal(await outline(), "none", "composition keys do not navigate focus");
+    await field.press("End");
+    assert.equal(await outline(), "solid", "normal end navigation restores keyboard focus");
     for (const colorScheme of ["light","dark"]) {
       await page.emulateMedia({colorScheme});
       const colors = await field.evaluate(input => [

@@ -188,19 +188,70 @@ test("Inline dual-weight icons render without external sprite fetches", () => {
   for (const id of ids1) assert.equal(ids2.includes(id), false, `duplicate gradient id across renders: ${id}`);
 });
 
-test("bindInputModality toggles data-input-modality between pointer and keyboard", () => {
+test("pointer suppression follows focus until keyboard navigation, including on the same control", () => {
   const doc = makeMiniDoc();
+  const win = doc.defaultView;
+  class Control {
+    marked = false;
+    hasAttribute(name) { return name === "contenteditable" && this.editable; }
+    toggleAttribute(name, present) {
+      assert.equal(name, "data-rsi-pointer-focus");
+      this.marked = present;
+    }
+    removeAttribute(name) { this.toggleAttribute(name, false); }
+  }
+  win.Element = Control;
+  const a = new Control(), b = new Control();
+  const focus = target => {
+    if (doc.activeElement) win.dispatch("blur", {target:doc.activeElement});
+    doc.activeElement = target;
+    win.dispatch("focus", {target, composedPath:() => [target]});
+  };
+  const key = (key, isComposing = false) =>
+    win.dispatch("keydown", {key, isComposing, composedPath:() => [doc.activeElement]});
+  const state = () => [a.marked, b.marked];
   const stop = bindInputModality(doc);
-  assert.equal(doc.documentElement.dataset.inputModality, "keyboard");
-  doc.defaultView.dispatch("pointerdown", {});
-  assert.equal(doc.documentElement.dataset.inputModality, "pointer");
-  doc.defaultView.dispatch("keydown", { key: "Shift" });
-  assert.equal(doc.documentElement.dataset.inputModality, "pointer");
-  doc.defaultView.dispatch("keydown", { key: "Tab" });
-  assert.equal(doc.documentElement.dataset.inputModality, "keyboard");
+  const editor = new Control();
+  editor.editable = true;
+  focus(editor);
+  win.dispatch("pointerdown");
+  assert.equal(editor.marked, false);
+  key("Tab");
+  focus(a);
+  assert.deepEqual(state(), [false, false]);
+  win.dispatch("pointerdown");
+  assert.deepEqual(state(), [true, false]);
+  focus(b);
+  for (const name of ["Shift", "a", "Enter", "Escape"]) key(name);
+  focus(b);
+  assert.deepEqual(state(), [false, true]);
+  focus(a);
+  assert.deepEqual(state(), [false, false]);
+  win.dispatch("pointerdown");
+  key("Escape");
+  doc.activeElement = undefined; // Removing a menu can skip blur.
+  focus(b);
+  focus(a);
+  assert.deepEqual(state(), [false, false]);
+  for (const name of ["Tab", "Home", "End", "ArrowUp", "PageUp", "PageDown"]) {
+    win.dispatch("pointerdown");
+    key(name);
+    assert.deepEqual(state(), [false, false]);
+  }
+  win.dispatch("pointerdown");
+  key("a");
+  key("ArrowDown", true);
+  focus(b);
+  assert.deepEqual(state(), [false, true]);
+  key("Meta");
+  win.dispatch("blur", {target:win});
+  focus(a);
+  assert.deepEqual(state(), [true, false]);
   stop();
-  doc.defaultView.dispatch("pointerdown", {});
-  assert.equal(doc.documentElement.dataset.inputModality, "keyboard");
+  key("Tab");
+  focus(b);
+  assert.deepEqual(state(), [false, false]);
+  assert.equal(doc.documentElement.dataset.inputModality, undefined);
 });
 
 test("i18n dictionaries keep identical en and zh-CN key sets and resolve every literal t() call site", () => {
@@ -230,10 +281,9 @@ test("i18n dictionaries keep identical en and zh-CN key sets and resolve every l
   }
 });
 
-test("focus modality suppresses pointer input outlines while preserving keyboard focus rings and defined CSS tokens", () => {
+test("focus styles avoid a document-wide focus rule on every modality switch and use defined tokens", () => {
   const css = readFileSync(resolve(import.meta.dirname, "../src/workbench.css"), "utf8");
-  assert.match(css, /html\[data-input-modality="pointer"\]\s*:is\(\s*textarea,/);
-  assert.match(css, /html\[data-input-modality="keyboard"\]\s*:is\(\s*textarea:not\(\.rsi-child-composer textarea, \.rsi-term-ime\),/);
+  assert.equal(css.includes("data-input-modality"), false);
   assert.match(css, /\.rsi-composer-input:is\(:focus,\s*:focus-visible\)\s*\{\s*outline:\s*none;\s*\}/);
   assert.match(css, /\.rsi-child-composer textarea:is\(:focus,\s*:focus-visible\)\s*\{\s*outline:\s*none;\s*\}/);
   // Undefined custom properties that caused broken styles must never reappear.

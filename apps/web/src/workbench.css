@@ -215,7 +215,8 @@ body * {
   outline-width: var(--rsi-focus-ring-width);
 }
 
-html[data-input-modality="pointer"] body :focus-visible {
+/* A document-level modality selector above :focus-visible restyles every row on each switch. */
+html body [data-rsi-pointer-focus]:focus-visible:not(:read-write) {
   --rsi-focus-ring-color: transparent;
   outline-color: transparent;
 }
@@ -226,16 +227,16 @@ html[data-input-modality="pointer"] body :focus-visible {
 }
 
 /* Pointer clicks omit focus rings on text fields; keyboard Tab keeps a visible focus indicator. */
-html[data-input-modality="pointer"] :is(
+html [data-rsi-pointer-focus]:is(
   textarea,
   input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"], [type="button"], [type="submit"], [type="reset"])
 ):is(:focus, :focus-visible) {
   outline: none;
 }
-html[data-input-modality="keyboard"] :is(
+html :is(
   textarea:not(.rsi-child-composer textarea, .rsi-term-ime),
   input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"], [type="button"], [type="submit"], [type="reset"])
-):focus-visible:not([data-rsi-automatic-focus]) {
+):focus-visible:not([data-rsi-pointer-focus]):not([data-rsi-automatic-focus]) {
   outline: var(--rsi-focus-ring-width) solid var(--rsi-focus-ring);
   outline-offset: -1px;
 }
@@ -799,7 +800,7 @@ pre,
   .rsi-panel-list > button:hover, .rsi-panel-row:hover { background-color: var(--rsi-hover-bg); }
   .rsi-panel-row [data-panel-pin]:hover .rsi-icon { color: var(--rsi-text); }
   .rsi-panel-row [data-panel-pin] { opacity: 0; }
-  .rsi-panel-row:hover, html[data-input-modality="keyboard"] .rsi-panel-row:focus-within {
+  .rsi-panel-row:hover, .rsi-panel-row:has(> button:focus:not([data-rsi-pointer-focus])) {
     & [data-panel-pin] { opacity: 1; }
     :is(.rsi-panel-choices, .rsi-pane-left:not(.is-rail)) & [data-slot="sidebar.panellist.trailing"] { opacity: 0; }
   }
@@ -1923,8 +1924,7 @@ button.rsi-float-title {
 [data-slot="sidebar.right.tab.files.actions"] { display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 6px; }
 .rsi-file-nav-header { display: flex; align-items: center; gap: 4px; margin-bottom: 6px; }
 .rsi-file-nav-header input[type="search"] { flex: 1 1 auto; min-width: 0; margin: 0; }
-.rsi-file-nav-header input[type="search"]:is(:focus, :focus-visible),
-html[data-input-modality="keyboard"] .rsi-file-nav-header input[type="search"]:focus-visible {
+.rsi-file-nav-header input[type="search"]:is(:focus, :focus-visible) {
   outline: none;
   border-color: var(--rsi-focus-ring);
 }
@@ -3199,7 +3199,7 @@ small.rsi-turn-trigger-head { cursor: default; }
 }
 .rsi-child-live { white-space: pre-wrap; }
 .rsi-child-composer-card:focus-within { --rsi-elevation-stroke-color: var(--rsi-border-l4); }
-html[data-input-modality="keyboard"] .rsi-child-composer-card:has(textarea:focus-visible) { outline: var(--rsi-focus-ring-width) solid var(--rsi-focus-ring); }
+.rsi-child-composer-card:has(textarea:focus-visible:not([data-rsi-pointer-focus])) { outline: var(--rsi-focus-ring-width) solid var(--rsi-focus-ring); }
 .rsi-child-composer-card .rsi-attachments { padding-inline: 12px; }
 .rsi-child-composer textarea:is(:focus, :focus-visible) { outline: none; }
 .rsi-child-composer textarea {

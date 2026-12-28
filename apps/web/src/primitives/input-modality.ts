@@ -1,55 +1,55 @@
-export type InputModality = "keyboard" | "pointer";
+const NAVIGATION = new Set(["Tab", "Home", "End", "PageUp", "PageDown"]);
+const POINTER_FOCUS = "data-rsi-pointer-focus";
 
-const MODIFIER_KEYS = new Set([
-  "Alt",
-  "AltGraph",
-  "CapsLock",
-  "Control",
-  "Meta",
-  "NumLock",
-  "ScrollLock",
-  "Shift",
-]);
-
-/**
- * Tracks whether the most recent user interaction came from keyboard or pointer
- * input and publishes `data-input-modality` on `<html>` so pointer clicks can
- * suppress focus rings on non-editable controls while keyboard focus stays clear.
- */
 export function bindInputModality(doc: Document, signal?: AbortSignal): () => void {
-  const root = doc.documentElement;
   const win = doc.defaultView;
-  if (!root || !win) return () => {};
+  if (!win || signal?.aborted) return () => {};
 
-  let current: InputModality | undefined;
-  const set = (modality: InputModality) => {
-    if (current !== modality) {
-      current = modality;
-      if (root.dataset.inputModality !== modality) {
-        root.dataset.inputModality = modality;
-      }
+  let pointer = false;
+  let keyOrigin: EventTarget | undefined;
+  function markFocus() {
+    const active = doc.activeElement;
+    if (active && active !== doc.body && !active.hasAttribute("contenteditable")) {
+      active.toggleAttribute(POINTER_FOCUS, pointer);
     }
-  };
-
-  set("keyboard");
-
-  const onPointer = () => set("pointer");
-  const onKeyDown = (event: KeyboardEvent) => {
-    if (event.metaKey || event.ctrlKey || event.altKey) {
-      if (event.key === "Tab" || event.key === "Escape") set("keyboard");
-      return;
-    }
-    if (!MODIFIER_KEYS.has(event.key)) set("keyboard");
-  };
+  }
+  function keyboardFocus() {
+    keyOrigin = undefined;
+    pointer = false;
+    markFocus();
+  }
 
   const controller = signal ? undefined : new AbortController();
   const activeSignal = signal ?? controller!.signal;
   const opts = { capture: true, passive: true, signal: activeSignal } as const;
-  win.addEventListener("pointerdown", onPointer, opts);
-  win.addEventListener("mousedown", onPointer, opts);
-  win.addEventListener("keydown", onKeyDown, opts);
+  win.addEventListener("pointerdown", () => {
+    keyOrigin = undefined;
+    if (!pointer) {
+      pointer = true;
+      markFocus();
+    }
+  }, opts);
+  win.addEventListener("keydown", event => {
+    if (!pointer) return;
+    if (event.isComposing) {
+      keyOrigin = undefined;
+    } else if (NAVIGATION.has(event.key) || event.key.startsWith("Arrow")) {
+      keyboardFocus();
+    } else {
+      // A keystroke that moves focus can originate inside an open shadow root.
+      keyOrigin ??= event.composedPath()[0];
+    }
+  }, opts);
+  win.addEventListener("focus", event => {
+    if (keyOrigin !== undefined && event.composedPath()[0] !== keyOrigin) keyboardFocus();
+    else markFocus();
+  }, opts);
+  win.addEventListener("blur", event => {
+    if (!pointer) return;
+    if (event.target === win) keyOrigin = undefined;
+    else if (event.target instanceof win.Element) event.target.removeAttribute(POINTER_FOCUS);
+  }, opts);
+  activeSignal.addEventListener("abort", () => doc.activeElement?.removeAttribute(POINTER_FOCUS), { once: true });
 
-  return () => {
-    controller?.abort();
-  };
+  return () => controller?.abort();
 }
