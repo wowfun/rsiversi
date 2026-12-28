@@ -126,6 +126,8 @@ consumer needs no extra registry acquisition.
 Dynamic supply tests cover:
 
 - Loading slot occupation and duplicate rejection;
+- immediate reuse of effect capacity after an Active duplicate, with no
+  cleanup driver for an unpublished supply;
 - Local provider self-lookup during Loading while external lookup and hard
   dependency resolution remain unavailable;
 - activation failure withdrawing the internal supply without ever binding a

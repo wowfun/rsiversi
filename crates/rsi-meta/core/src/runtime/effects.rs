@@ -640,6 +640,16 @@ impl Runtime {
         let state = self.inner.state.lock().expect("runtime state poisoned");
         let mut data = owner.active_in(&state.fibers)?;
         let active = data.active.as_mut().expect("active Fiber has a generation");
+        self.install_single_effect(owner, active, label, cleanup)
+    }
+
+    pub(super) fn install_single_effect(
+        &self,
+        owner: Owner,
+        active: &mut GenerationData,
+        label: String,
+        cleanup: Cleanup,
+    ) -> Result<EffectHandle> {
         let record = self.prepare_effect(owner, label, active)?;
         let entry = record.reserve_entry(self)?;
         Ok(EffectHandle {

@@ -101,21 +101,94 @@ impl Supplied {
         }
     }
 
-    fn register(&self, runtime: &Runtime) -> Result<()> {
+    fn register<T>(
+        &self,
+        runtime: &Runtime,
+        install: impl FnOnce(Owner, &mut GenerationData) -> Result<T>,
+    ) -> Result<T> {
+        use std::collections::hash_map::Entry;
         let owner = self.owner();
-        match self {
+        let mut guard = runtime.inner.state.lock().expect("runtime state poisoned");
+        let state = &mut *guard;
+        let (_, mut data) = owner.live_in(&state.fibers)?;
+        let active = data.active.as_mut().ok_or_else(|| owner.stale())?;
+        let visibility = if active.published {
+            SupplyVisibility::Active
+        } else {
+            SupplyVisibility::Loading
+        };
+        // Only a vacant slot may consume service and undo capacity. Once
+        // ownership is installed, publication has no fallible steps left.
+        let admit = |active: &mut GenerationData| {
+            let reservation = runtime.inner.resources.services.try_reserve(1).ok_or(
+                MetaError::CapacityExhausted {
+                    resource: "services",
+                },
+            )?;
+            let undo = install(owner, active)?;
+            Ok::<_, MetaError>((reservation, undo))
+        };
+        let undo = match self {
             Self::Local(slot, binding) => {
-                if runtime.register_local_supply(owner, *slot, binding)? {
-                    runtime.notify_appearances(&[], std::slice::from_ref(slot), Some(owner.fiber));
-                }
+                let Entry::Vacant(entry) = state.local_providers.entry(*slot) else {
+                    return Err(MetaError::DuplicateLocalProvider {
+                        contract: binding.key.clone(),
+                    });
+                };
+                let (reservation, undo) = admit(active)?;
+                active.local_services.insert(
+                    *slot,
+                    StagedLocalService {
+                        binding: Arc::clone(binding),
+                        _reservation: reservation,
+                    },
+                );
+                entry.insert(LocalSupplyEntry {
+                    binding: Arc::clone(binding),
+                    visibility,
+                });
+                undo
             }
             Self::Portable(slot, binding) => {
-                if runtime.register_supply(owner, slot, binding)? {
-                    runtime.notify_appearances(std::slice::from_ref(slot), &[], Some(owner.fiber));
+                let Entry::Vacant(entry) = state.providers.entry(slot.clone()) else {
+                    return Err(MetaError::DuplicateProvider {
+                        service: binding.key.clone(),
+                    });
+                };
+                let (reservation, undo) = admit(active)?;
+                active.services.insert(
+                    slot.clone(),
+                    StagedService {
+                        binding: Arc::clone(binding),
+                        _reservation: reservation,
+                    },
+                );
+                entry.insert(SupplyEntry {
+                    binding: Arc::clone(binding),
+                    visibility,
+                });
+                undo
+            }
+        };
+        drop(data);
+        state.advance_revision();
+        let wake = if visibility == SupplyVisibility::Loading {
+            None
+        } else {
+            match self {
+                Self::Local(slot, _) => {
+                    Runtime::request_appearances_locked(state, [], [slot], Some(owner.fiber))
+                }
+                Self::Portable(slot, _) => {
+                    Runtime::request_appearances_locked(state, [slot], [], Some(owner.fiber))
                 }
             }
+        };
+        drop(guard);
+        if let Some(spawn) = wake {
+            runtime.start_reconciliation_requests(spawn);
         }
-        Ok(())
+        Ok(undo)
     }
 
     pub(super) fn publish(self, context: &Context) -> Result<SupplyEffect> {
@@ -138,45 +211,39 @@ impl Supplied {
                 maximum_diagnostic_bytes: limits.maximum_diagnostic_bytes,
                 withdrawal: SharedRun::default(),
             });
-            let cleanup = Arc::clone(&disposal);
-            let effect = setup.defer_owned(
-                runtime,
-                label,
-                Box::new(move || cleanup.run_from_effect().boxed()),
-            )?;
-            if let Err(error) = disposal.supplied.register(runtime) {
-                drop(effect.detach());
-                return Err(error);
-            }
+            let effect = disposal.supplied.register(runtime, |_, _| {
+                let cleanup = Arc::clone(&disposal);
+                setup.defer_owned(
+                    runtime,
+                    label,
+                    Box::new(move || cleanup.run_from_effect().boxed()),
+                )
+            })?;
             return Ok(SupplyEffect::Setup { disposal, effect });
         }
 
-        let transaction_label = match self {
-            Self::Local(..) => "dynamic Local service",
-            Self::Portable(..) => "dynamic service supply",
-        };
-        let mut transaction = runtime.begin_effect(
-            self.owner(),
-            diagnostics::bound_owned(
-                transaction_label.to_owned(),
-                limits.maximum_diagnostic_bytes,
-            ),
-        )?;
-        let cleanup = self.clone();
-        transaction.defer(
-            label,
-            Box::new(move || {
-                async move {
-                    let Some(inner) = weak.upgrade() else {
-                        return Ok(());
-                    };
-                    cleanup.withdraw(&Runtime { inner }).await
-                }
-                .boxed()
-            }),
-        )?;
-        self.register(runtime)?;
-        Ok(SupplyEffect::Dynamic(transaction.commit()?))
+        self.register(runtime, |owner, active| {
+            if !active.published {
+                return Err(owner.stale());
+            }
+            let cleanup = self.clone();
+            runtime
+                .install_single_effect(
+                    owner,
+                    active,
+                    label,
+                    Box::new(move || {
+                        async move {
+                            let Some(inner) = weak.upgrade() else {
+                                return Ok(());
+                            };
+                            cleanup.withdraw(&Runtime { inner }).await
+                        }
+                        .boxed()
+                    }),
+                )
+                .map(SupplyEffect::Dynamic)
+        })
     }
 
     async fn withdraw(&self, runtime: &Runtime) -> std::result::Result<(), String> {
@@ -405,70 +472,6 @@ impl Runtime {
             self.inner.limits.payloads.maximum_diagnostic_entries,
             self.inner.limits.payloads.maximum_diagnostic_bytes,
         );
-    }
-
-    fn register_supply(
-        &self,
-        owner: Owner,
-        slot: &ServiceSlot,
-        binding: &Arc<ProviderBinding>,
-    ) -> Result<bool> {
-        let mut state = self.inner.state.lock().expect("runtime state poisoned");
-        let fiber = state
-            .fibers
-            .get(&owner.fiber)
-            .cloned()
-            .ok_or(MetaError::StaleContext {
-                fiber: owner.fiber,
-                generation: owner.generation,
-            })?;
-        let mut data = fiber.data.lock().expect("fiber state poisoned");
-        if data.generation != owner.generation
-            || !matches!(data.state, FiberState::Loading | FiberState::Active)
-        {
-            return Err(MetaError::StaleContext {
-                fiber: owner.fiber,
-                generation: owner.generation,
-            });
-        }
-        let visible = matches!(data.state, FiberState::Active);
-        let active = data.active.as_mut().ok_or(MetaError::StaleContext {
-            fiber: owner.fiber,
-            generation: owner.generation,
-        })?;
-        if active.services.contains_key(slot) || state.providers.contains_key(slot) {
-            return Err(MetaError::DuplicateProvider {
-                service: binding.key.clone(),
-            });
-        }
-        let reservation =
-            self.inner
-                .resources
-                .services
-                .try_reserve(1)
-                .ok_or(MetaError::CapacityExhausted {
-                    resource: "services",
-                })?;
-        active.services.insert(
-            slot.clone(),
-            StagedService {
-                binding: Arc::clone(binding),
-                _reservation: reservation,
-            },
-        );
-        state.providers.insert(
-            slot.clone(),
-            SupplyEntry {
-                binding: Arc::clone(binding),
-                visibility: if visible {
-                    SupplyVisibility::Active
-                } else {
-                    SupplyVisibility::Loading
-                },
-            },
-        );
-        state.advance_revision();
-        Ok(visible)
     }
 
     async fn withdraw_supply(

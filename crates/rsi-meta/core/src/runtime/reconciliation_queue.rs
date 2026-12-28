@@ -340,21 +340,6 @@ impl Runtime {
             .await
     }
 
-    pub(super) fn notify_appearances(
-        &self,
-        services: &[ServiceSlot],
-        locals: &[LocalSlot],
-        except: Option<FiberId>,
-    ) {
-        let wake = {
-            let mut state = self.inner.state.lock().expect("runtime state poisoned");
-            Self::request_appearances_locked(&mut state, services, locals, except)
-        };
-        if let Some(spawn) = wake {
-            self.start_reconciliation_requests(spawn);
-        }
-    }
-
     pub(super) fn request_appearances_locked<'a>(
         state: &mut RuntimeState,
         services: impl IntoIterator<Item = &'a ServiceSlot>,

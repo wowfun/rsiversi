@@ -58,7 +58,22 @@ async fn publication_and_completed_disposals_do_not_reenter_the_registry() {
     let (supply, context) = provider.0.get().unwrap();
     assert!(runtime.root().lookup_local::<Provider>().is_some());
     assert!(supply.dispose().await.is_clean());
+    snapshot(true);
     let dynamic = context.provide_local::<Provider>(Arc::new(())).unwrap();
+    let added = snapshot(true)[Locking as usize];
+    let baseline = runtime.resource_snapshot();
+    assert!(matches!(
+        context.provide_local::<Provider>(Arc::new(())),
+        Err(rsi_meta::MetaError::DuplicateLocalProvider { .. })
+    ));
+    let refused = runtime.resource_snapshot();
+    assert_eq!(refused.services.current, baseline.services.current);
+    assert_eq!(refused.effects.current, baseline.effects.current);
+    assert_eq!(
+        refused.effect_transactions.current,
+        baseline.effect_transactions.current
+    );
+    assert_eq!(added, 2, "one registry guard and one generation guard");
     assert!(dynamic.dispose().await.is_clean());
     assert!(fiber.dispose().await.is_clean());
     rsi_counters::snapshot(true);

@@ -45,6 +45,11 @@ drops Runtime ownership without waiting for escaped objects. Portable
 withdrawal additionally drains calls admitted before closure. No notification
 is derived from a declaration.
 
+Registration admits the slot and its exact undo under the same owner and
+registry guards. A rejected duplicate reserves no service or cleanup capacity.
+An Active registration uses one committed cleanup entry. A Loading
+registration joins the activation's setup record.
+
 A dormant supply cleanup retains its exact slot, binding and resource
 reservations with a weak Runtime reference. A strong reference here would
 form a cycle through the owning effect record. The Runtime-owned effect

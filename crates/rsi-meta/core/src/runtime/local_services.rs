@@ -139,56 +139,6 @@ impl Runtime {
         visible.then(|| entry.binding.service::<C>())
     }
 
-    pub(super) fn register_local_supply(
-        &self,
-        owner: Owner,
-        slot: LocalSlot,
-        binding: &Arc<LocalBinding>,
-    ) -> Result<bool> {
-        let mut state = self.inner.state.lock().expect("runtime state poisoned");
-        let state = &mut *state;
-        let (_, mut data) = owner.live_in(&state.fibers)?;
-        let visible = matches!(data.state, FiberState::Active);
-        let active = data.active.as_mut().ok_or(MetaError::StaleContext {
-            fiber: owner.fiber,
-            generation: owner.generation,
-        })?;
-        if active.local_services.contains_key(&slot) || state.local_providers.contains_key(&slot) {
-            return Err(MetaError::DuplicateLocalProvider {
-                contract: binding.key.clone(),
-            });
-        }
-        let reservation =
-            self.inner
-                .resources
-                .services
-                .try_reserve(1)
-                .ok_or(MetaError::CapacityExhausted {
-                    resource: "services",
-                })?;
-        active.local_services.insert(
-            slot,
-            StagedLocalService {
-                binding: Arc::clone(binding),
-                _reservation: reservation,
-            },
-        );
-        state.local_providers.insert(
-            slot,
-            LocalSupplyEntry {
-                binding: Arc::clone(binding),
-                visibility: if visible {
-                    SupplyVisibility::Active
-                } else {
-                    SupplyVisibility::Loading
-                },
-            },
-        );
-        drop(data);
-        state.advance_revision();
-        Ok(visible)
-    }
-
     pub(super) async fn withdraw_local_supply(
         &self,
         owner: Owner,
