@@ -226,6 +226,11 @@ class FakeElement extends FakeNode {
   get firstElementChild() {
     return this.children[0] ?? null;
   }
+  get nextElementSibling() {
+    let next = this.nextSibling;
+    while (next && next.nodeType !== 1) next = next.nextSibling;
+    return next;
+  }
   get lastElementChild() {
     const els = this.children;
     return els[els.length - 1] ?? null;
@@ -1462,6 +1467,56 @@ test("history promotes the same focused title button and never leaves a duplicat
     assert.equal(form.querySelectorAll("[data-session-id='one']").length, 1);
     target.click();
     assert.deepEqual(selected, {sessionId:"one",title:"Find current",archived:true});
+  } finally {
+    search.dispose();
+    globalThis.window = previous;
+  }
+});
+
+test("history uses the first distinct excerpt and keeps title repeats in the match count across pages", () => {
+  const {doc, win} = createFakeEnv();
+  const previous = globalThis.window;
+  globalThis.window = win;
+  let body;
+  const search = createHistorySearch(doc, {
+    store: createStore({sessions:[]}),
+    searchConversations: async () => ({entries:[],next:null}),
+    mux: { subscribe(_path, _input, handlers) { body = handlers; return () => {}; } },
+  }, () => {}, historyDirectory());
+  const title = "Find this";
+  const hit = (preview, id = "one") => ({
+    label: "Workspace", scope:{conversation:{kind:"native",id}},
+    hit:{preview}, highlights:[{start:0,end:4}],
+  });
+  try {
+    search.element.querySelector("input[role='searchbox']").value = "Find";
+    search.element.querySelector("form").dispatchEvent({type:"submit"});
+    const secret = "Find gh" + "p_" + "q".repeat(36);
+    body.onItem({type:"matches", labels:{
+      one:{title,archived:false}, two:{title:secret,archived:false},
+    }, matches:[hit(title), hit(secret, "two")]});
+    const [row, masked] = search.element.querySelector("[data-history='messages']").children;
+    const button = row.querySelector("button");
+    assert.equal(button.textContent, title);
+    const visible = () => [...row.children].filter(el => el.tagName === "P" && !el.hidden).map(el => el.textContent);
+    assert.deepEqual(visible(), []);
+    assert.equal(row.querySelector("summary"), null);
+    assert.ok(masked.querySelector("p").querySelector(".rsi-mask-toggle"));
+    assert.equal(masked.querySelector("p").hidden, false);
+    assert.ok(!masked.textContent.includes("q".repeat(9)));
+    body.onItem({type:"matches", labels:{}, matches:[hit(title)]});
+    assert.deepEqual(visible(), []);
+    assert.equal(row.querySelector("summary").textContent, "+1");
+    body.onItem({type:"done",progress:{discovery_complete:true,pending_sources:0},next:{after:"two"}});
+    search.element.querySelector("footer").querySelector("button").click();
+    button.focus();
+    body.onItem({type:"matches", labels:{}, matches:[hit("Find this in the answer"), hit("Find the next one")]});
+    assert.ok(doc.activeElement === button);
+    assert.deepEqual(visible(), ["Find this in the answer"]);
+    assert.equal(row.querySelector("summary").textContent, "+3");
+    assert.deepEqual([...row.querySelector("details").querySelectorAll("p")].map(el => el.textContent),
+      [title,title,"Find the next one"]);
+    assert.equal(row.querySelector("details").querySelector("p").hidden, false);
   } finally {
     search.dispose();
     globalThis.window = previous;

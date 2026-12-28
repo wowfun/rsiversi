@@ -1836,9 +1836,12 @@ or whitespace characters. Keep up to 16 UTF-16 units before that phrase,
 preserve whole code points and show an ellipsis for an omitted prefix.
 Scan the complete preview for credentials before shortening it. Previews
 with a credential retain the full masked rendering and its reveal controls.
-Native hits share one conversation button across pages. Show the first matching excerpt
-under its title. Keep subsequent excerpts in a single disclosure in result order
-so long conversations cannot crowd out other hits. External hits open different original
+Native hits share one conversation button across pages. Show the first matching
+excerpt under its title. If the complete, unmasked excerpt repeats the displayed
+title exactly, let the title stand for that hit and show the first different
+excerpt instead. Keep all other hits in one disclosure in result order,
+including the repeated hit when a different one takes its place. This keeps
+the match count intact across streamed pages. External hits open different original
 records and keep separate buttons. The first match includes its current native label from
 Navigation when available. Use that label while rendering the first excerpt
 without a follow-up request. Fall back to a loaded label or the authorized

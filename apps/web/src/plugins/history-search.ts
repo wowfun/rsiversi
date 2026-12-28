@@ -517,6 +517,7 @@ export function createHistorySearch(
       const existing = kind === "native" ? rows.get(id) : undefined;
       if (existing === null) return;
       let row = existing;
+      let title: string | undefined;
       if (!row) {
         let label: ConversationLabel | undefined;
         if (kind === "native") {
@@ -561,7 +562,7 @@ export function createHistorySearch(
           rows.set(id, row);
           if (id === controller.store.getSnapshot().activeSessionId) row.className = "is-active";
           if (label) {
-            const title = conversationTitle(label.title, label.draftKind);
+            title = conversationTitle(label.title, label.draftKind);
             if (!candidate || open.textContent !== title) markTitle(open, title, terms);
             if (label.archived) markArchived(row, id, title);
           }
@@ -571,7 +572,9 @@ export function createHistorySearch(
       mask(excerpt, match.hit.preview, undefined, (host, kind, part, offset, source) => {
         if (kind !== "text") return;
         // Keep the complete masked preview whenever the scanner found a credential.
-        const skip = part.length === source.length ? excerptOffset(part, match.highlights) : 0;
+        const whole = part.length === source.length;
+        const skip = whole ? excerptOffset(part, match.highlights) : 0;
+        if (whole && !skip && part === title) excerpt.hidden = true;
         if (skip) host.append("…");
         mark(host, part.slice(skip), match.highlights, offset + skip);
         return undefined;
@@ -579,7 +582,8 @@ export function createHistorySearch(
       if (!existing) {
         row.append(excerpt);
       } else {
-        let more = row.querySelector("details");
+        const first = row.querySelector("p")!;
+        let more = first.nextElementSibling;
         if (!more) {
           more = doc.createElement("details");
           const summary = doc.createElement("summary");
@@ -588,7 +592,12 @@ export function createHistorySearch(
           more.append(summary);
           row.append(more);
         }
-        more.append(excerpt);
+        if (first.hidden && first.textContent !== match.hit.preview) {
+          // Keep the original hit in order when a later page supplies distinct context.
+          first.hidden = false;
+          row.insertBefore(excerpt, first);
+          more.insertBefore(first, more.children[1] ?? null);
+        } else more.append(excerpt);
         more.children[0]!.textContent = "+" + (more.children.length - 1);
       }
     }
