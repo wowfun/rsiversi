@@ -103,11 +103,6 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
     return button;
   }
 
-  function setSheetHostClass(isSheet) {
-    if (isDocumentBody) hostElement.className = isSheet ? "sheet" : "";
-    else hostElement.classList.toggle("sheet", isSheet);
-  }
-
   let renderGeneration = 0;
 
   function resetPreviewState() {
@@ -124,7 +119,7 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
         try { fn(); } catch {}
       }
     }
-    setSheetHostClass(false);
+    hostElement.classList.remove("sheet");
     if (hostElement.firstChild) hostElement.replaceChildren();
   }
 
@@ -293,7 +288,7 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
       const wrapped = restore?.wrapped ?? false;
       const lang = langFromName(name);
       const shell = node("div", "preview-shell");
-      const stage = node("div", lang === "text" ? "preview-stage code-wrap is-plain-text" : "preview-stage code-wrap");
+      const stage = node("div", lang === "text" ? "preview-stage is-plain-text" : "preview-stage");
       const bar = lang === "text" ? null : node("div", "preview-bar");
       if (bar) {
         const wrapBtn = makeButton(strings.wrap, () => {
@@ -860,7 +855,7 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
   }
 
   function mountSheet(sheets, strings) {
-    setSheetHostClass(true);
+    hostElement.classList.add("sheet");
     const toolbar = node("div", "sheet-toolbar");
     const address = node("b"), value = node("output");
     const notice = node("div", "sheet-formula-notice", strings.formulaWarn);

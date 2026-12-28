@@ -42,6 +42,9 @@ draws the latest selected file in the mounted native pane. A renderer
 failure keeps file selection available and recommends reloading the page.
 Pending, expired, or failed comparison requests still offer Refresh.
 Each mounted preview applies theme changes to its own active renderer.
+The workbench stylesheet and opaque document both include the same
+[preview controls](../viewers/preview.css) at build time. The frame
+needs no additional style request and receives no workbench theme rules.
 Every bundled shell, stylesheet, worker and lazy chunk links its Source Map v3
 by relative basename `sha256-<64 lowercase hex digits>.map` in the same
 directory. The name commits to the final, unmodified map bytes, including

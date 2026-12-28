@@ -444,6 +444,7 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
       window.showTestDocument(0,"note.md","# Ready\nDetails",2);
       return !!pane.querySelector('.code-line.is-target[data-line="2"]');
     }));
+    assert.match(await source.evaluate(el => getComputedStyle(el).fontFamily),/monospace/);
     const modes = left.locator(".preview-bar button[aria-pressed]");
     assert.equal(await modes.count(),2);
     assert.equal(await modes.last().getAttribute("aria-pressed"),"true");
@@ -874,6 +875,7 @@ async function checkLocalFrameIsolation(context, origin, locale) {
     await outer.locator(".preview-bar button").nth(2).click();
     await outer.locator("pre").waitFor();
     assert.equal(await outer.locator("iframe").count(),0);
+    assert.match(await outer.locator("pre").evaluate(el => getComputedStyle(el).fontFamily),/monospace/);
     const find = outer.getByRole("button",{name:locale==="en" ? "Find in file" : "在文件中查找"});
     await find.click();
     const input = outer.locator(".source-find input");
@@ -1134,6 +1136,10 @@ async function checkPreviewRace(browser, origin, locale) {
       const extent = await form.evaluate(el => [el.querySelector("input").clientWidth,el.clientWidth,el.scrollWidth]);
       if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"source-"+width+"-"+locale+".png")});
       assert(extent[0] >= 120 && extent[1] === extent[2], "source search field and controls fit " + JSON.stringify(extent));
+      assert(await form.evaluate(el => {
+        const center = item => { const box = item.getBoundingClientRect(); return box.top + box.height / 2; };
+        return Math.abs(center(el.querySelector("input")) - center(el.querySelector("button"))) <= 1;
+      }),"the source query shares a row with its options");
       await touchTargets(form.locator("button"),6);
     }
     await search.press("Escape");

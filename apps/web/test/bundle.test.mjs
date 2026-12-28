@@ -46,7 +46,18 @@ test("the HTML and XLS frame excludes inline document controls", async () => {
   const frame = await localPreviewDocument();
   assert.match(frame, /html-sandbox-host/);
   assert.match(frame, /sheet-toolbar/);
+  assert.match(frame, /<style>[^<]*\.source-find/);
+  assert.doesNotMatch(frame, /@import\b|<link\b/);
   assert.doesNotMatch(frame, /img-stage|is-panning|md-frontmatter|md-chunk|md-tail-sentinel|ooxml-page|pdf-page/);
+});
+
+test("development workbench keeps shared preview styles in the shell", async () => {
+  const files = await compileOwnedWorkbenchAssets();
+  const styles = files.get("assets/workbench.css").toString();
+  assert.match(styles, /\.source-find/);
+  assert.match(styles, /\.sheet-toolbar/);
+  assert.doesNotMatch(styles, /@import\b/);
+  assert.ok(files.has("assets/vendor/local-preview.js"));
 });
 
 test("release workbench loads one JavaScript shell and stylesheet with source maps", async () => {
@@ -54,6 +65,9 @@ test("release workbench loads one JavaScript shell and stylesheet with source ma
   assert.ok(files.has("index.html"));
   assert.match(files.get("index.html").toString(), /data-rsi-version="1\.2\.3\+&quot;test&amp;&lt;build"/);
   assert.ok(files.has("assets/workbench.css"));
+  const styles = files.get("assets/workbench.css").toString();
+  assert.match(styles, /\.source-find/);
+  assert.doesNotMatch(styles, /@import\b/);
   assert.equal(files.has("assets/icons.svg"), false, "workbench controls own their inline SVGs");
   const jsAssets = [...files.keys()].filter(path => path.endsWith(".js")).sort();
   for (const required of [
@@ -82,6 +96,7 @@ test("release workbench loads one JavaScript shell and stylesheet with source ma
     maps.set(path, map);
   }
   assert.deepEqual(linked, new Set([...files.keys()].filter(path => path.endsWith(".map"))));
+  assert.ok(maps.get("assets/workbench.css").sources.some(source => source.endsWith("viewers/preview.css")));
   const chunkAssets = jsAssets.filter(path => path.startsWith("assets/chunks/"));
   for (const prefix of ["katex-", "local-preview-", "models-settings-", "workspace-files-"]) {
     assert.ok(

@@ -972,7 +972,9 @@ and enforce the complete client composition contract:
     construction of a rendered article or child frame. Load the Markdown
     renderer only in rendered mode. Reserve an unruled gutter wide
     enough for the last line number before and after expansion, so
-    wrapped rows stay anchored as their syntax becomes visible. Direct jumps
+    wrapped rows stay anchored as their syntax becomes visible. Source
+    uses the same monospace type and block inset in code files, Markdown
+    and the opaque HTML viewer. Direct jumps
     scan skipped chunks only for multiline delimiter state. The [long
     line rule](presentation.md) also applies to visible source, Markdown
     and review rows. Delimiter state agrees across jumps and ordinary

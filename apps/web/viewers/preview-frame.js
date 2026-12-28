@@ -1,4 +1,5 @@
 import DOMPurify from "dompurify";
+import "./preview.css";
 import {linkedHtmlReference} from "../src/features/files/html-link.ts";
 import {createLocalPreviewRenderer} from "./local-preview.js";
 

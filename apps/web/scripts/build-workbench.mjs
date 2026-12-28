@@ -29,6 +29,7 @@ export async function localPreviewDocument() {
     build({
       absWorkingDir: webDir,
       entryPoints: ["viewers/preview-frame.js"],
+      outfile: "preview-frame.js",
       bundle: true,
       minify: true,
       format: "iife",
@@ -36,8 +37,10 @@ export async function localPreviewDocument() {
       write: false,
     }),
   ]);
-  const script = bundled.outputFiles[0].text;
-  return html.replace("<!-- preview script -->", () => frameChords + "<script>" + script + "</script>");
+  const script = bundled.outputFiles.find(file => file.path.endsWith(".js")).text;
+  const styles = bundled.outputFiles.find(file => file.path.endsWith(".css")).text;
+  return html.replace("/* preview styles */", () => styles)
+    .replace("<!-- preview script -->", () => frameChords + "<script>" + script + "</script>");
 }
 
 // The terminal projects an RGB color as six hexadecimal digits, keeping
@@ -113,11 +116,14 @@ async function buildWithNativeStrip(srcRoot) {
   const { build } = await import("esbuild");
   const dependencies = ["uqr", "marked", "marked-cjk-friendly", "katex", "entities/decode"];
   const vendor = await build({
-    absWorkingDir: webDir, outdir:"assets/vendor", bundle:true, splitting:true, format:"esm", write:false,
+    absWorkingDir:webDir, outdir:"assets", chunkNames:"vendor/chunk-[hash]",
+    bundle:true, splitting:true, format:"esm", write:false,
     define: { "__RSI_PREVIEW_FRAME__": "false" },
+    external:["*.woff2"],
     entryPoints: [
-      ...dependencies.map(name => ({ in: fileURLToPath(import.meta.resolve(name)), out: name })),
-      { in: "viewers/local-preview.js", out: "local-preview" },
+      { in: "src/workbench.css", out: "workbench" },
+      ...dependencies.map(name => ({ in: fileURLToPath(import.meta.resolve(name)), out: "vendor/" + name })),
+      { in: "viewers/local-preview.js", out: "vendor/local-preview" },
     ],
   });
   collectOutputs(outputFiles, vendor.outputFiles);
@@ -372,7 +378,6 @@ export async function compileOwnedWorkbenchAssets({ minify = false, releaseVersi
     entryRelPath = modules.entryPath;
     for (const [path, bytes] of modules.files) files.set(path, bytes);
     files.set("assets/workbench.js", Buffer.from('export { bootOwnedWorkbench } from "./main.js";\n', "utf8"));
-    files.set(cssRelPath, await readFile(join(srcRoot, "workbench.css")));
   }
 
   files.set(cssRelPath, Buffer.concat([files.get(cssRelPath), terminalColors()]));
