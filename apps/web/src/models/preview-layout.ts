@@ -1,4 +1,4 @@
-/** Files navigators share one worker, started on demand and released with the last tab. */
+/** Files keeps a used parser warm between selections. Only live layout requests own it otherwise. */
 let navigators = 0;
 let worker: Worker | undefined;
 let legacy: Promise<Blob> | undefined;
@@ -13,14 +13,15 @@ function stop() {
   viewers.clear();
 }
 
-export function retainPreviewLayout(signal: AbortSignal) {
+export function retainFileNavigator() {
   navigators++;
-  signal.addEventListener("abort", () => {
-    if (--navigators) return;
-    legacy = undefined;
-    stop();
-  }, {once:true});
-  return layoutSession;
+  return releaseFileNavigator;
+}
+
+function releaseFileNavigator() {
+  if (--navigators) return;
+  legacy = undefined;
+  if (!viewers.size) stop();
 }
 
 export function loadLegacyParser(unavailable: string) {
@@ -28,14 +29,14 @@ export function loadLegacyParser(unavailable: string) {
   const request = fetch("assets/preview-xls.js").then(response => {
     if (!response.ok) throw new Error(unavailable);
     return response.blob();
-  }).catch(error => {
-    if (legacy === request) legacy = undefined;
-    throw error;
   });
-  return legacy = request;
+  legacy = request;
+  const discard = () => { if (legacy === request) legacy = undefined; };
+  void request.then(() => { if (!navigators) discard(); }, discard);
+  return request;
 }
 
-function layoutSession(receive: Receive) {
+export function layoutSession(format: "pdf" | "xlsx", receive: Receive) {
   if (!worker) {
     worker = new Worker("/document/assets/preview-layout.js");
     worker.onmessage = ({data}:MessageEvent<LayoutResult>) => {
@@ -56,7 +57,9 @@ function layoutSession(receive: Receive) {
       worker?.postMessage({id,...data},data.bytes ? [data.bytes.buffer] : []);
     },
     close() {
-      if (viewers.delete(id)) worker!.postMessage({id,format:"close"});
+      if (!viewers.delete(id)) return;
+      if (!navigators && !viewers.size) stop();
+      else if (format === "pdf") worker!.postMessage({id,format:"close"});
     },
   };
 }

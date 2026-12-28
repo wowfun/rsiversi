@@ -925,10 +925,15 @@ and enforce the complete client composition contract:
     preserving CSS scale. A damaged page retires its own raster and offers a
     notice. Workbook parsing returns the layout of every visible sheet.
     Dispose pages and sheets on document retirement. The first PDF or
-    XLSX opens the worker. Closing the last Files navigator stops it. Delimited text and paginated OOXML load their local
+    XLSX opens the worker. Open Files navigators, including the tree in a
+    document tab, keep it available across file changes. When the last
+    navigator closes, only an open PDF or a pending
+    XLSX parse keeps it running. A parsed sheet can display its cells
+    independently. Delimited text and paginated OOXML load their local
     parsers on first use. Files navigators share the legacy XLS parser
-    Blob until the last tab closes. Each XLS tab runs that parser in its
-    own opaque-origin `/preview-local.html` frame. HTML stays in that frame too.
+    Blob until the last navigator closes. Each XLS tab runs that parser
+    in its own opaque-origin `/preview-local.html` frame. HTML stays in
+    that frame too.
     `local-preview.js` displays virtualized
     spreadsheets that keep the mounted cells while scrolling within the same
     row and column window, paginated OOXML, progressive viewport-first

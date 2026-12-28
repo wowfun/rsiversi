@@ -19,7 +19,7 @@ import {
 } from "../features/files/file-actions.ts";
 import { workspacePathHex, workspacePathText } from "../features/files/file-path.ts";
 import type { FileTransferManager } from "../features/files/file-drag.ts";
-import { loadLegacyParser, retainPreviewLayout } from "../models/preview-layout.ts";
+import { layoutSession, loadLegacyParser, retainFileNavigator } from "../models/preview-layout.ts";
 import type { SessionObservations } from "../models/session-observations.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
 import { createDirectoryListing, type DirectoryState, type TreeEntry } from "../models/directory-listing.ts";
@@ -64,7 +64,6 @@ export function mountWorkspaceFiles(
 ) {
   const doc = content.ownerDocument;
   const lifetime = new AbortController();
-  const layoutSession = retainPreviewLayout(lifetime.signal);
   const listeners = {signal: lifetime.signal};
   const contextMenu = createContextMenu(doc);
   const {mux, desktopBridge} = controller;
@@ -1039,8 +1038,7 @@ export function mountWorkspaceFiles(
     search.addEventListener("input", queryFiles, listeners);
     search.addEventListener("compositionend", queryFiles, listeners);
 
-    let stopReveal: (() => void) | undefined;
-    let stopPermission: (() => void) | undefined;
+    let stopControls: (() => void) | undefined;
     function sync() {
       syncCreationActions();
       syncReveal();
@@ -1061,12 +1059,18 @@ export function mountWorkspaceFiles(
         resizer?.show(active);
         actions?.show(active);
         if (active) {
-          stopReveal = launcher.state.subscribe(syncReveal);
-          stopPermission = permission.subscribe(syncCreationActions);
+          const stopReveal = launcher.state.subscribe(syncReveal);
+          const stopPermission = permission.subscribe(syncCreationActions);
+          const releaseLayout = retainFileNavigator();
+          stopControls = () => {
+            stopReveal();
+            stopPermission();
+            releaseLayout();
+          };
           sync();
         } else {
-          stopReveal?.();
-          stopPermission?.();
+          stopControls?.();
+          stopControls = undefined;
         }
         if (active && !directories.size) directory(browse, "");
         else for (const dir of directories.values()) dir.hold(active);
@@ -1085,8 +1089,7 @@ export function mountWorkspaceFiles(
         resizer?.dispose();
         stopNavigator();
         stopTree();
-        stopReveal?.();
-        stopPermission?.();
+        stopControls?.();
         for (const dir of directories.values()) dir.dispose();
       },
     };

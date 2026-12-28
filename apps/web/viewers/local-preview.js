@@ -790,7 +790,7 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
       }
       if (format === "pdf" || format === "xlsx") {
         let showPage;
-        const worker = payload.layoutSession(result => {
+        const worker = payload.layoutSession(format, result => {
           if (result.error) {
             worker.close();
             mountErrorNotice(new Error(result.error),strings);

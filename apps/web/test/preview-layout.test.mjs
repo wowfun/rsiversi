@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import {retainPreviewLayout} from "../src/models/preview-layout.ts";
+import {layoutSession,loadLegacyParser,retainFileNavigator} from "../src/models/preview-layout.ts";
 import {fitWidthZoom,orientedSize,quarterTurn,rasterSize,textRuns} from "../viewers/pdf-raster.js";
 
 test("PDF zoom fits very wide pages and preserves anchors on every quarter turn", () => {
@@ -35,30 +35,53 @@ test("files only allocate one worker on first use, ignore late pages and release
     postMessage(message,transfer) { this.messages.push(structuredClone(message,{transfer})); }
     terminate() { this.terminated = true; }
   };
-  const nav = new AbortController(), file = new AbortController();
-  const retain = retainPreviewLayout(nav.signal);
-  const open = retainPreviewLayout(file.signal);
+  const closeNavigator = retainFileNavigator();
   assert.equal(workers.length,0);
-  const pdf = open(()=>assert.fail("closed viewer"));
+  const pdf = layoutSession("pdf",()=>assert.fail("closed viewer"));
   const bytes = new Uint8Array([1,2,3]);
   pdf.send({format:"pdf",bytes});
   assert.equal(bytes.byteLength,0);
   const [worker] = workers;
   const [{id}] = worker.messages;
   pdf.close();
-  file.abort();
   assert.equal(worker.messages[1].format,"close");
   assert(!worker.terminated);
   let disposed = false;
   worker.onmessage({data:{id,bitmap:{close() {disposed = true;}}}});
   assert(disposed);
   let message;
-  const sheet = retain(result=>message=result);
+  const sheet = layoutSession("xlsx",result=>message=result);
   sheet.send({format:"xlsx"});
   assert.equal(workers.length,1);
   worker.onmessage({data:{id:worker.messages.at(-1).id,sheets:["Second"]}});
   assert.deepEqual(message.sheets,["Second"]);
   sheet.close();
-  nav.abort();
+  assert.equal(worker.messages.at(-1).format, "xlsx", "parsed sheets leave no worker document to close");
+  const other = layoutSession("pdf",result=>message=result);
+  other.send({format:"pdf"});
+  closeNavigator();
+  assert(!worker.terminated, "an open PDF survives the last navigator");
+  worker.onmessage({data:{id:worker.messages.at(-1).id,index:2}});
+  assert.equal(message.index, 2);
+  other.close();
   assert(worker.terminated);
+});
+
+test("legacy XLS requests share a pending load and only Files retains its result", async t => {
+  let requests = 0;
+  t.mock.method(globalThis, "fetch", async () => new Response("parser", {status: ++requests === 1 ? 503 : 200}));
+  const first = retainFileNavigator(), second = retainFileNavigator();
+  const load = () => loadLegacyParser("unavailable");
+  await assert.rejects(load(), /unavailable/);
+  const blob = await load();
+  first();
+  assert.equal(await load(), blob);
+  assert.equal(requests, 2);
+  second();
+  const direct = load();
+  assert.equal(load(), direct);
+  assert.notEqual(await direct, blob);
+  assert.equal(requests, 3);
+  await load();
+  assert.equal(requests, 4);
 });

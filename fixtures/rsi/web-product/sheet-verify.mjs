@@ -271,10 +271,21 @@ async function exercise(engine, name, locale) {
     await grid().getByRole('gridcell', {name:'=3+4'}).click();
     assert.equal(await copySelection(grid()), '=3+4');
     assert.equal(await warning().count(), 0);
-    await close.click();
+    const textSheet = page.locator('.rsi-inline-preview[data-preview-name="sample.tsv"] [role="grid"]');
+    await page.locator('[data-dock-strip-tab="files"]').click();
     await open('broken.xlsx');
     await frame.getByRole('status').filter({hasText:locale === 'en' ? 'could not be read' : '无法将此文件'}).waitFor();
     assert.equal(await grid().count(), 0);
+    await close.click();
+    await textSheet.waitFor({state:'attached'});
+    assert(await textSheet.isHidden());
+    const layoutWorkers = () => page.workers().filter(worker => worker.url().endsWith('/preview-layout.js')).length;
+    const warm = layoutWorkers();
+    assert.equal(warm, 1);
+    await page.locator('[data-close-dock-tab="files"]').click();
+    await waitUntil(() => layoutWorkers() === 0, 'retire layout worker with an unrelated TSV retained');
+    await textSheet.getByRole('gridcell', {name:'=3+4'}).click();
+    assert.equal(await copySelection(textSheet), '=3+4');
     assert.equal(service.provider.requests.length, 1);
     assert.deepEqual(errors, []);
     assert.deepEqual(parserRequests, ['layout','xls']);
@@ -286,7 +297,7 @@ async function exercise(engine, name, locale) {
     }
     await writeFile(join(directory,'result.json'), JSON.stringify({browser:browser.version(), locale,
       sha256:await paired.sha256(), parserRequests, startupParserRequests:0, visibleCells, totalCells:2002 * 12,
-      selection:{visibleCells:cells,detached}, mobile,
+      selection:{visibleCells:cells,detached}, mobile, layoutWorkers:{warm,afterFilesClose:layoutWorkers()},
       hiddenDimensions:{xlsx:'A2:C4',xls:'A2:D4'},
       formats:['csv','tsv','xls','xlsx'], policy:policies[0], modelRequestsDuringPreview:0}, null, 2));
   } catch (error) {
