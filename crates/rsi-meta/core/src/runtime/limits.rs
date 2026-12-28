@@ -475,22 +475,26 @@ impl RuntimeResources {
     pub(super) async fn wait_zero(&self) {
         // Preparation slots drain with Runtime admission. Reconciliation
         // slots belong to the scheduler worker or an owned cleanup run.
-        tokio::join!(
-            self.fibers.wait_zero(),
-            self.retained_plugin_bytes.wait_zero(),
-            self.dependency_edges.wait_zero(),
-            self.services.wait_zero(),
-            self.effects.wait_zero(),
-            self.effect_transactions.wait_zero(),
-            self.listeners.wait_zero(),
-            self.capability_entries.wait_zero(),
-            self.queued_capability_references.wait_zero(),
-            self.service_calls.wait_zero(),
-            self.buffered_message_bytes.wait_zero(),
-            self.pending_message_sends.wait_zero(),
-            self.scheduler_workers.wait_zero(),
-            self.cleanup_runs.wait_zero(),
-        );
+        for ledger in [
+            &self.fibers,
+            &self.retained_plugin_bytes,
+            &self.dependency_edges,
+            &self.services,
+            &self.effects,
+            &self.effect_transactions,
+            &self.listeners,
+            &self.capability_entries,
+            &self.queued_capability_references,
+            &self.service_calls,
+            &self.buffered_message_bytes,
+            &self.pending_message_sends,
+            &self.scheduler_workers,
+            &self.cleanup_runs,
+        ] {
+            while ledger.current.load(Ordering::Acquire) != 0 {
+                ledger.zero.notified().await;
+            }
+        }
     }
 }
 
@@ -629,19 +633,9 @@ impl ResourceLedger {
         let previous = self.current.fetch_sub(amount, Ordering::AcqRel);
         debug_assert!(previous >= amount, "resource reservation underflow");
         if previous == amount {
-            self.zero.notify_waiters();
-        }
-    }
-
-    pub(crate) async fn wait_zero(&self) {
-        loop {
-            let notified = self.zero.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if self.current.load(Ordering::Acquire) == 0 {
-                return;
-            }
-            notified.as_mut().await;
+            // Only the shared shutdown driver waits here. A permit also
+            // covers release between its count check and the first poll.
+            self.zero.notify_one();
         }
     }
 

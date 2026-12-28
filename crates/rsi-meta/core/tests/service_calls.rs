@@ -455,9 +455,15 @@ async fn unread_terminal_delays_shutdown_without_blocking_independent_cleanup() 
     ));
     assert_eq!(runtime.resource_snapshot().service_calls.current, 1);
 
+    let first_join = runtime.shutdown();
+    let second_join = runtime.shutdown();
+    tokio::pin!(first_join, second_join);
+    assert!(futures_util::poll!(&mut first_join).is_pending());
+    assert!(futures_util::poll!(&mut second_join).is_pending());
     drop(call);
     drop(service);
-    assert!(runtime.shutdown().await.is_complete());
+    let (first, second) = tokio::join!(first_join, second_join);
+    assert!(first.is_complete() && second.is_complete());
     assert_eq!(runtime.resource_snapshot().service_calls.current, 0);
     assert!(runtime.snapshot().fibers.is_empty());
 }
