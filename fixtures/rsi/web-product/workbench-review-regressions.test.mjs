@@ -3633,13 +3633,10 @@ Object.assign(window.__E2E__, {
       await eye.tap();
       assert.equal((await message.textContent()).includes(longToken), false);
       const toggle = touchPage.locator('[data-action=toggle-session-panel]');
-      assert.equal((await touchPage.locator(".rsi-topbar").boundingBox()).height, 76);
       const titleActions = touchPage.locator('.rsi-conversation-identity button[data-action]:visible');
-      const hitAreas = await titleActions.evaluateAll(actions => actions.map(el => {
-        const {x, y, width, height} = el.getBoundingClientRect();
-        return width >= 44 && height >= 44 && el.contains(document.elementFromPoint(x + width / 2, y + height / 2));
-      }));
-      assert(hitAreas.length >= 3 && hitAreas.every(Boolean), JSON.stringify(hitAreas));
+      const actionCount = await titleActions.count();
+      assert(actionCount >= 3);
+      await touchTargets(titleActions, actionCount);
       const opener = touchPage.locator('[data-action=open-inspector]');
       await opener.tap();
       await touchPage.locator('[data-action=close-inspector]').tap();
@@ -6967,8 +6964,11 @@ async function checkComposerControls(context, origin, locale) {
         const {x,y,width,height} = el.getBoundingClientRect();
         return x >= 0 && x + width <= innerWidth && el.contains(document.elementFromPoint(x + width/2,y + height/2));
       }), 'extensions leave Send reachable at ' + width);
-      assert(await page.locator('.rsi-conversation-identity h1').evaluate(el => el.clientWidth >= 40),
-        'extensions leave a readable title at ' + width);
+      if (await page.evaluate(() => matchMedia("(pointer: coarse)").matches)) {
+        await touchTargets(page.locator(".rsi-topbar .rsi-contributed-controls button:visible"), 3);
+      }
+      assert(await page.locator('.rsi-session-rename').evaluate(el => el.scrollWidth <= el.clientWidth),
+        'extensions leave the short title readable at ' + width);
       assert.equal(await prompt.evaluate(field => field.value), 'Keep editing');
       if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,`composer-controls-${width}-${locale}.png`)});
     }
@@ -15396,6 +15396,14 @@ async function checkDrawerLeading(browser, origin, locale) {
     assert(await toggle.evaluate(el => el === document.activeElement));
     await toggle.tap();
     await page.keyboard.press("Escape");
+    await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({
+      ...s, sessions:s.sessions.map(row => row.sessionId === s.activeSessionId ? {...row,title:"A"} : row),
+    })));
+    await page.locator(".rsi-session-rename").filter({hasText:/^A$/}).waitFor();
+    for (const width of [320,390]) {
+      await page.setViewportSize({width,height:844});
+      await touchTargets(page.locator(".rsi-topbar button:visible"), 8);
+    }
     await page.evaluate(() => window.__E2E__.controller.selectWorkspace(window.__E2E__.wsA, "blank"));
     const edges = await page.locator(".rsi-topbar:visible").evaluate(header => {
       const row = header.getBoundingClientRect();
@@ -18528,11 +18536,12 @@ async function checkWorkDetails(page, locale) {
           const {x, y, height, width} = el.getBoundingClientRect();
           return {y:y + height / 2, hit:el.contains(document.elementFromPoint(x + width / 2, y + height / 2))};
         });
-        return {centers, height:header.offsetHeight,
+        return {centers, height:header.offsetHeight, touch:matchMedia("(pointer:coarse)").matches,
           sameBackground:getComputedStyle(header).backgroundColor === getComputedStyle(document.querySelector(".rsi-pane-main")).backgroundColor};
       });
       const [title, actions, panelToggle, tab] = layout.centers;
-      assert(layout.centers.every(control => control.hit) && layout.height === 76 &&
+      assert(layout.centers.every(control => control.hit) &&
+        (layout.touch ? layout.height >= 88 && layout.height <= 89 : layout.height === 76) &&
         layout.sameBackground && actions.y === title.y && panelToggle.y === title.y &&
         tab.y > title.y, JSON.stringify(layout));
     }

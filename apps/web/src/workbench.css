@@ -3521,7 +3521,6 @@ small.rsi-turn-trigger-head { cursor: default; }
 @media (pointer: coarse) {
   [data-action="more-views"], [data-slot="conversation.session.header.views.actions"] button {
     min-height: 44px;
-    margin-block: -5px -4px;
     border-block: 5px solid transparent;
     background-clip: padding-box;
   }
@@ -13960,18 +13959,11 @@ button.rsi-history-notice { cursor: pointer; }
   .rsi-custom-header button,
   .rsi-composer-slot > div:not([data-slot-role]) button,
   [data-slot="shell.leading"] button { min-width: 44px; min-height: 44px; }
-  .rsi-topbar:has(> .rsi-conversation-identity) { padding: 10px 12px 0 4px; }
+  .rsi-topbar:has(> .rsi-conversation-identity) { padding: 0 4px; }
   .rsi-topbar .rsi-conversation-identity { gap: 0; }
-  .rsi-conversation-identity [data-slot="shell.leading"] button {
-    box-sizing: border-box;
-    min-width: 44px;
-    width: 44px;
-    height: 44px;
-    min-height: 44px;
-    border: 8px solid transparent;
-    margin: -8px 0;
-    background-clip: padding-box;
-  }
+  .rsi-topbar .rsi-conversation-identity h1 { min-width: 44px; margin-inline: 4px; }
+  .rsi-topbar .rsi-session-rename { min-width: 44px; min-height: 44px; text-align: start; }
+  .rsi-conversation-identity [data-slot="shell.leading"] button,
   .rsi-topbar .rsi-conversation-identity > button,
   .rsi-topbar .rsi-conversation-identity [data-slot="conversation.session.header.actions"] > button,
   .rsi-topbar .rsi-session-island > .rsi-session-panel-toggle {
@@ -13983,7 +13975,7 @@ button.rsi-history-notice { cursor: pointer; }
     min-height: 44px;
     padding: 0;
     border: 8px solid transparent;
-    margin: -8px -6px;
+    margin: 0;
     background-clip: padding-box;
     border-radius: calc(var(--rsi-radius-sm) + 8px);
   }
@@ -13991,14 +13983,8 @@ button.rsi-history-notice { cursor: pointer; }
     width: auto;
     padding-inline: 6px;
   }
-  .rsi-topbar .rsi-conversation-identity > button {
-    margin-inline-start: -2px;
-  }
-  .rsi-topbar .rsi-conversation-identity > [data-action="open-inspector"] {
-    margin-inline-end: -9px;
-  }
   .rsi-topbar .rsi-segmented { margin-inline-start: 6px; }
-  .rsi-topbar [role="tab"] { min-height: 35px; padding-block: 10px 9px; }
+  .rsi-topbar [role="tab"] { min-width: 44px; min-height: 44px; }
 }
 [data-slot="conversation.session.panel.activity.icon"] {
   display: grid;

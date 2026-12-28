@@ -913,9 +913,11 @@ transcript and preserves the composer. The More views button names the active
 view when its tab is folded. A tab only references a mounted panel. When
 switching between Sessions, preserve the shared tabs and their keyboard
 focus. Close the previous view and menu before binding new content.
-The two rows normally occupy 76 pixels including the bottom rule. On touch screens the
-navigation, action and panel buttons retain 44 pixel targets. Keyboard order
-follows the visible rows.
+The two rows normally occupy 76 pixels including the bottom rule. On touch
+screens each row needs at least 44 pixels. Navigation, title, panel, action
+and view buttons must leave adjacent targets clickable all the way to the
+edge. Extra controls can wrap with the title at narrow widths. Keyboard
+order follows the visible rows.
 More conversation actions groups export formats, an Open in submenu for local
 Session workspaces (when desktop applications are available), feedback, and
 Service extensions. Build the choices when the menu opens. Place Open in
