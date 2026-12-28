@@ -2571,7 +2571,11 @@ row's effort in the same operation. Each direct choice, including the title
 generation switch, applies immediately with the revision from the settings
 read. A conflict or uncertain result offers Reload before another edit.
 Show the relevant sharing, cost and review implications beside these choices.
-Explain that Auto review follows the conversation by default. The timeline
+Keep the shared hint short enough to see both selector labels at desktop
+width. Explain the default for titles and that Auto review follows the
+conversation by default. When a read or save finishes, the controls and
+read-only notice reflect current access. Preserve a confirmed save when
+access changes during the write. The timeline
 and translation settings choose models for tools that request those tasks.
 Selecting a model does not run either task.
 

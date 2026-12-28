@@ -141,6 +141,8 @@ itself negotiates the service connection.
   Set a shared model and effort in Models. Exercise all four task overrides,
   return each to inheritance, and confirm title generation and the shared
   choice survive the other edits in both languages.
+  The browser regression changes write access during a save and a reload.
+  Check the current access notice, confirmed save and restored selections.
   Set a default Subagent model and an explicit allowlist. Check that the
   chosen option stays mounted through the save and that both settings can
   return to inheritance after reopening the page.

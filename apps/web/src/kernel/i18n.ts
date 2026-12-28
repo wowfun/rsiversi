@@ -677,7 +677,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "pluginSettings.shell": "Shell",
     "pluginSettings.shell.hint": "Limit how long each command blocks and how much output it keeps.",
     "auxiliary.title": "Auxiliary models",
-    "auxiliary.hint": "Choose a model for session titles and other tasks. Auto review uses the conversation model by default. You can change each task’s model in Plugins.",
+    "auxiliary.hint": "Session titles default to this model. Auto review defaults to the conversation model. Set each task’s model in Plugins.",
     "auxiliary.default": "Default auxiliary model",
     "auxiliary.automatic": "Automatic · use primary model",
     "auxiliary.shared": "Use auxiliary model",

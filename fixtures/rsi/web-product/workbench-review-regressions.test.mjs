@@ -10097,13 +10097,32 @@ async function checkAuxiliaryModels(context, origin, locale) {
     const model=card.locator('select[name="model"]');
     const effort=card.locator('select[name="reasoning_effort"]');
     const settled=()=>page.waitForFunction(()=>document.querySelector('[data-auxiliary-models][aria-busy="false"] select[name=model]:enabled'));
+    const restrictDuring = async (control, value = null) => {
+      await control.evaluate((el,route)=>{
+        if (route) {
+          el.value = route;
+          el.dispatchEvent(new Event("change"));
+        } else el.click();
+        // Revoke access in the same turn, before the settings promise resolves.
+        window.__E2E__.controller.setup.store.setState(s=>({...s,allowed:false}));
+      },value);
+      await page.waitForFunction(()=>document.querySelector('[data-auxiliary-models][aria-busy="false"]'));
+      assert(await model.isDisabled());
+      const status=card.locator('[role="status"]');
+      const text=await status.textContent();
+      assert(text.includes(locale==="en" ? "read-only" : "只读"),text);
+      if (value) assert(text.includes(locale==="en" ? "Changes saved." : "已保存更改。"),text);
+      await page.evaluate(()=>window.__E2E__.controller.setup.store.setState(s=>({...s,allowed:true})));
+      await settled();
+      assert.equal(await status.textContent(),"");
+    };
     await settled();
     assert.equal(await model.inputValue(),"primary");
     assert.equal(await effort.inputValue(),"");
     assert.deepEqual(await writes(),[]);
     const choice = await model.locator('option[value="lab / vendor/chat:v1"]').elementHandle();
-    await model.selectOption("lab / vendor/chat:v1");
-    await settled();
+    await restrictDuring(model,"lab / vendor/chat:v1");
+    assert.equal(await model.inputValue(),"lab / vendor/chat:v1");
     await effort.selectOption("low");
     await settled();
     assert(await choice.evaluate(option=>option.isConnected), "saving effort retains model options");
@@ -10159,8 +10178,7 @@ async function checkAuxiliaryModels(context, origin, locale) {
         await effort.selectOption("high");
         await card.locator('button[data-action=reload-auxiliary]').waitFor();
         assert(await model.isDisabled());
-        await card.locator('button[data-action=reload-auxiliary]').click();
-        await settled();
+        await restrictDuring(card.locator('button[data-action=reload-auxiliary]'));
         assert.equal(await effort.inputValue(),"");
       }
       await page.locator('.rsi-plugin-back:visible').click();

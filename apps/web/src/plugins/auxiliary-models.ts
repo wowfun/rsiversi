@@ -90,9 +90,13 @@ export function mountAuxiliaryModels(panel: HTMLElement, {mux, setup}: Pick<Work
     select.append(item);
   }
 
-  function show() {
+  function show(status?: string) {
     const previous = catalog;
     catalog = setup.store.getSnapshot();
+    if (status !== undefined || previous.allowed !== catalog.allowed) {
+      const readOnly = writable && catalog.allowed ? "" : t("settings.models.readOnly");
+      notice.textContent = [status, readOnly].filter(Boolean).join(" ");
+    }
     if (!model.options.length || previous.configuredModels !== catalog.configuredModels ||
         previous.modelDisplayNames !== catalog.modelDisplayNames) {
       model.replaceChildren();
@@ -154,8 +158,7 @@ export function mountAuxiliaryModels(panel: HTMLElement, {mux, setup}: Pick<Work
       busy = false;
       reload.hidden = true;
       notice.className = "rsi-plugin-hint";
-      notice.textContent = writable && catalog.allowed ? "" : t("settings.models.readOnly");
-      show();
+      show("");
     } catch (error) {
       if (!signal.aborted) failed(error);
     }
@@ -180,8 +183,7 @@ export function mountAuxiliaryModels(panel: HTMLElement, {mux, setup}: Pick<Work
       version = {scope_id,revision};
       saved = next;
       busy = false;
-      notice.textContent = t("pluginSettings.saved");
-      show();
+      show(t("pluginSettings.saved"));
     } catch (error) {
       if (!signal.aborted) failed(error);
     }
@@ -205,9 +207,6 @@ export function mountAuxiliaryModels(panel: HTMLElement, {mux, setup}: Pick<Work
   const stop = setup.store.subscribe(() => {
     if (busy || !reload.hidden) return;
     const next = setup.store.getSnapshot();
-    if (next.allowed !== catalog.allowed) {
-      notice.textContent = writable && next.allowed ? "" : t("settings.models.readOnly");
-    }
     if (next.configuredModels !== catalog.configuredModels || next.modelDisplayNames !== catalog.modelDisplayNames ||
         next.defaultModel !== catalog.defaultModel || next.allowed !== catalog.allowed ||
         (next.latestDescription !== catalog.latestDescription && next.latestDescription &&

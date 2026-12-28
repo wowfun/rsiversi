@@ -672,7 +672,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "pluginSettings.shell": "终端",
     "pluginSettings.shell.hint": "限制每条命令的前台等待时间和保留的输出量。",
     "auxiliary.title": "辅助模型",
-    "auxiliary.hint": "为会话标题等任务选择模型。自动审查默认使用对话模型。你可以在插件设置中为每项任务单独选择模型。",
+    "auxiliary.hint": "会话标题等任务默认使用辅助模型，自动审查默认使用对话模型。可在插件设置中逐项更改。",
     "auxiliary.default": "默认辅助模型",
     "auxiliary.automatic": "自动 · 使用主模型",
     "auxiliary.shared": "使用辅助模型",
