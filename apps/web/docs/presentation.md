@@ -2257,18 +2257,21 @@ usage and context breakdowns when the Host supplies complete readings.
 Each pane owns its controls and dismissal focus. Hiding it closes both
 Session and Turn breakdowns. A delayed footer reading leaves an open Turn
 breakdown intact. On phones the prompt and its controls retain separate
-44 px rows using the main editor’s text inset. The prompt identifies the follow-up target
-and shares the main composer's hint contrast in both themes.
-Long model labels truncate before the attachment and send controls.
+44 px rows using the main editor’s text inset. The attachment and send
+icons keep the same inset as on desktop, with larger touch targets.
+The prompt identifies the follow-up target and shares the main composer's
+hint contrast in both themes. The model uses the compact secondary text
+style. Long labels truncate before the attachment and send controls.
 Interaction cards belong to their displayed
 conversation. Show timing and token counts only when supplied by the Host.
 In Detailed mode the final reply of a complete side Turn opens the same token
 breakdown as the main transcript. Use the side conversation's own loaded
 history, excluding inherited records, and close its breakdown when the row
 or pane retires. The breakdown stays focusable when the side pane fills the
-window. Keep the token count visible in the shorter side action row. Narrow
-mouse-driven panes use closer spacing to fit the time and the full count.
-Larger targets or longer labels wrap onto a second line.
+window. Align the first reply action glyph with the response text and
+keep the token count visible in the shorter side action row. Longer
+labels or larger targets wrap onto a second line as needed. Touch targets
+on task notifications include the card's border.
 Loading older history can complete an earlier partial Turn.
 A side conversation opens at the latest message, including when its
 history loaded in a background tab. While reading at the end, changes

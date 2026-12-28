@@ -20641,6 +20641,13 @@ async function checkChildFollowUp(context, origin, locale, compact = false) {
     await meter.waitFor();
     assert.match(await meter.getAttribute("aria-label"),/50 tok/);
     assert.match(await editor.locator(".rsi-child-model-trigger").textContent(),/fast/);
+    const inset = await editor.locator(".rsi-child-composer-bar").evaluate(bar => {
+      const row = bar.getBoundingClientRect();
+      const first = bar.querySelector(".rsi-child-plus").getBoundingClientRect();
+      const last = bar.querySelector(".rsi-send").getBoundingClientRect();
+      return [first.left + first.width / 2 - row.left, row.right - last.right + last.width / 2];
+    });
+    assert.deepEqual(inset,[24,24],"touch keeps the desktop attachment and send insets");
     await meter.click();
     assert.equal(await pane.locator('.rsi-stat-popup:popover-open dd').first().textContent(),"50");
     await page.keyboard.press("Escape");
@@ -20709,6 +20716,11 @@ async function checkChildFollowUp(context, origin, locale, compact = false) {
     const beforeUsage = await page.evaluate(() => window.__E2E__.rpcLog.length);
     assert.match(await usage.getAttribute("aria-label"),/50/);
     assert.match(await usage.innerText(),/50/);
+    assert(await usage.evaluate(el => {
+      const row = el.closest(".rsi-entry-assistant");
+      const glyph = row.querySelector(".rsi-entry-actions button .rsi-icon");
+      return Math.abs(row.getBoundingClientRect().left - glyph.getBoundingClientRect().left) <= 1;
+    }),"the first reply action lines up with the message");
     if (compact) await checkMessageTargets(pane.locator('.rsi-entry-assistant'));
     await usage.press("Enter");
     await popup.waitFor();
