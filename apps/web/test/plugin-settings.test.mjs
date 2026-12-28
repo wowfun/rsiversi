@@ -209,6 +209,45 @@ test("retrieval key status binds to the selected owner and a successful save nee
   controller.abort();
 });
 
+test("retrieval key controls reject invalid edit access and ambiguous write receipts without replay", async () => {
+  setLocale("en");
+  const doc = makeDoc();
+  const calls = [];
+  const status = {provider:"exa", availability:{kind:"missing"}, editable:true};
+  const replies = [
+    {...status, editable:"false"}, status, {removed:true},
+    {...status,availability:{kind:"configured",source:{kind:"file"}}}, {removed:null}, status,
+  ];
+  const mux = {async call(path) {
+    calls.push(path.split("/").at(-3));
+    return replies.shift();
+  }};
+  const controller = new AbortController();
+  credentialEditor(doc.body, mux, controller.signal, "exa");
+  await flush();
+  const retry = async () => {
+    assert.equal(doc.body.querySelector("input"),null);
+    doc.body.find(el => el.textContent === "Refresh").click();
+    await flush();
+  };
+  await retry();
+  const secret = doc.body.querySelector("input");
+  secret.value = "fixture";
+  secret.dispatchEvent({type:"input"});
+  secret.dispatchEvent({type:"keydown",key:"Enter"});
+  await flush();
+  assert.equal(secret.value,"");
+  assert.match(doc.body.querySelector("p").textContent,/Could not confirm/);
+  await retry();
+  doc.body.find(el => el.textContent === "Disconnect").click();
+  doc.body.find(el => el.textContent === "Remove credential").click();
+  await flush();
+  assert.match(doc.body.querySelector("p").textContent,/Could not confirm/);
+  await retry();
+  assert.deepEqual(calls, ["status","status","set","status","unset","status"]);
+  controller.abort();
+});
+
 test("closing a Shell form retires its pending save and keeps the controls locked", async () => {
   setLocale("en");
   const doc = makeDoc();

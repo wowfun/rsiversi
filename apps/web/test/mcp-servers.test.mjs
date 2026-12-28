@@ -1,12 +1,30 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { MuxCallError } from "../src/kernel/mux-client.ts";
-import { refreshConnector, saveServers } from "../src/models/mcp-servers.ts";
+import { connectorCredential, refreshConnector, saveServers } from "../src/models/mcp-servers.ts";
 
 const version = {scope_id:"scope",revision:1};
 const change = {action:"upsert", server:{id:"saved"}, secrets:{bearer:"private marker"}};
 const saved = {version:{scope_id:"scope",revision:2},servers:[{id:"saved"}]};
 const signal = new AbortController().signal;
+
+test("an unconfirmed connector removal never reports success or replays the request", async () => {
+  const reference = {owner:"rsi.mcp",slot:"notes"};
+  const target = {server:"notes",reference};
+  const server = {id:target.server,transport:{credential:reference}};
+  const calls = [];
+  const remove = reply => connectorCredential({async call(path,body) {
+    calls.push(body);
+    assert.match(path,/\/credential-unset\/1\/mutation$/);
+    return reply;
+  }}, "credential-unset", server, signal);
+  for (const reply of [
+    {target, removed:null}, {target:{...target,server:"other"},removed:true},
+    {target:{...target,reference:{...reference,owner:"other"}},removed:true},
+  ]) await assert.rejects(remove(reply), {kind:"outcome_unknown"});
+  assert.equal((await remove({target,removed:false})).removed,false);
+  assert.deepEqual(calls,Array(4).fill(target));
+});
 
 test("refresh uses only the requested connection's verified tool list", async () => {
   const credential = {owner:"rsi.mcp",slot:"notes"};

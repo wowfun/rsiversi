@@ -59,15 +59,30 @@ export function readServers(mux:MuxClient, signal:AbortSignal) {
   return mcp<Servers>(mux, "read", {}, signal);
 }
 
+type Binding = HttpServer["transport"]["credential"];
+function sameCredential(expected:Binding, actual:Binding) {
+  return !!expected && actual?.owner === expected.owner && actual.slot === expected.slot;
+}
+
+export async function connectorCredential(mux:MuxClient, operation:"credential-status" | "credential-unset",
+    server:HttpServer, signal:AbortSignal) {
+  const target = {server:server.id, reference:server.transport.credential};
+  const reply = await mcp<{target:typeof target; removed?:boolean}>(mux, operation, target, signal);
+  const removing = operation === "credential-unset";
+  if (reply?.target?.server !== target.server || !sameCredential(target.reference, reply.target.reference) ||
+      (removing && typeof reply.removed !== "boolean")) {
+    throw new MuxCallError(removing ? "outcome_unknown" : "api", "Unexpected connector credential reply");
+  }
+  return reply;
+}
+
 export async function refreshConnector(mux:MuxClient, server:HttpServer, signal:AbortSignal) {
   const reply = await mcp<{server:string; error:string|null; status:Servers["status"]}>(
     mux, "refresh", {server:server.id}, signal,
   );
   if (reply.server !== server.id || reply.error !== null) return;
   const observed = reply.status.servers.find(item => item.id === server.id);
-  const expected = server.transport.credential;
-  if (!observed?.ready || !expected || observed.credential?.owner !== expected.owner ||
-      observed.credential.slot !== expected.slot) return;
+  if (!observed?.ready || !sameCredential(server.transport.credential, observed.credential)) return;
   return {status:reply.status, observed};
 }
 

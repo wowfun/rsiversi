@@ -8067,6 +8067,7 @@ async function checkConnectorTabs(context, origin, locale) {
     await page.evaluate(() => {
       const env = window.__E2E__;
       env.interruptMcp = true;
+      env.accountReads = 0;
       const mux = env.controller.mux;
       const call = mux.call.bind(mux);
       mux.call = async (path, req, signal) => {
@@ -8078,7 +8079,10 @@ async function checkConnectorTabs(context, origin, locale) {
           return current;
         }
         if (path.includes('/mcp-configuration/credential-status/')) {
-          return {availability:{kind:'missing'}, editable:true};
+          const count = ++env.accountReads;
+          const target = count === 1 ? {...req,server:'other'}
+            : count === 2 ? {...req,reference:{...req.reference,slot:'other'}} : req;
+          return {target, availability:{kind:'missing'}, editable:true};
         }
         if (path.includes('/mcp-configuration/oauth-start/')) {
           return new Promise(resolve => {
@@ -8128,6 +8132,11 @@ async function checkConnectorTabs(context, origin, locale) {
     await page.locator('[data-server="sample"] button').first().click();
     const oauth = servers.locator('details');
     await oauth.locator('summary').click();
+    const retry = oauth.getByRole('button',{name:locale === 'en' ? 'Refresh' : '刷新'});
+    await retry.click();
+    await retry.click();
+    assert.deepEqual(await page.evaluate(() => [window.__E2E__.accountReads,
+      Boolean(window.__E2E__.finishSignIn)]),[3,false]);
     await oauth.getByRole('button').click();
     await page.waitForFunction(()=>!!window.__E2E__.finishSignIn);
     await installed.click();

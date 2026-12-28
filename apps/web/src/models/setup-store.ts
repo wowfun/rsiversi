@@ -153,7 +153,7 @@ export interface CredentialStatusWire {
   editable: boolean;
 }
 
-function credentialStatus(value: unknown): CredentialStatusWire | undefined {
+export function credentialStatus(value: unknown): CredentialStatusWire | undefined {
   const row = value as CredentialStatusWire | null;
   if (typeof row?.editable !== "boolean") return;
   const availability = row.availability;

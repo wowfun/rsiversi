@@ -1,9 +1,10 @@
 import { t } from "../kernel/i18n.ts";
 import { pluginControls, reviewPackage } from "./plugin-controls.ts";
 import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
-import { mcp, type HttpServer } from "../models/mcp-servers.ts";
+import { connectorCredential, mcp, type HttpServer } from "../models/mcp-servers.ts";
+import { credentialStatus } from "../models/setup-store.ts";
 import { packageOffer, installPackage } from "../models/package-market.ts";
-import { settingsError, type CredentialStatus } from "./plugin-configuration.ts";
+import { settingsError } from "./plugin-configuration.ts";
 
 interface Attempt { server: string; request_nonce: string }
 type Outcome = "connected" | "denied" | "changed" | "revoked" | "expired" | "cancelled" | "unavailable";
@@ -21,8 +22,7 @@ export function oauthEditor(section: HTMLElement, mux: MuxClient, signal: AbortS
       : code === "capacity" ? "connector.busy" : "connector.unavailable");
   }
 
-  const { id, transport } = server;
-  const target = { server: id, reference: transport.credential };
+  const { id } = server;
   const notice = doc.createElement("p");
   notice.setAttribute("role", "status");
   const actions = doc.createElement("div");
@@ -36,7 +36,7 @@ export function oauthEditor(section: HTMLElement, mux: MuxClient, signal: AbortS
   acceptEnabled(server.enabled);
 
   function focusAction() {
-    if (doc.activeElement === doc.body) actions.querySelector<HTMLElement>("a, button")?.focus();
+    if (doc.activeElement === doc.body) actions.querySelector<HTMLElement>("a, button:enabled")?.focus();
   }
   function controls() {
     if (!configured) {
@@ -68,7 +68,7 @@ export function oauthEditor(section: HTMLElement, mux: MuxClient, signal: AbortS
     actions.replaceChildren(cancel, button("connector.confirm", async () => {
       actions.replaceChildren();
       try {
-        await mcp(mux, "credential-unset", target, signal);
+        await connectorCredential(mux, "credential-unset", server, signal);
         if (signal.aborted) return;
         configured = false;
         notice.textContent = t("connector.missing");
@@ -90,8 +90,9 @@ export function oauthEditor(section: HTMLElement, mux: MuxClient, signal: AbortS
     notice.textContent = t("plugin.state.loading");
     actions.replaceChildren();
     try {
-      const current = await mcp<CredentialStatus>(mux, "credential-status", target, signal);
+      const current = credentialStatus(await connectorCredential(mux, "credential-status", server, signal));
       if (signal.aborted) return;
+      if (!current) throw new Error("Invalid connector credential status");
       configured = current.availability.kind === "configured";
       notice.textContent = t(configured ? "connector.saved"
         : current.availability.kind === "missing" ? "connector.missing" : "connector.unavailable");

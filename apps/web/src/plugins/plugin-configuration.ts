@@ -2,7 +2,7 @@ import type { SlotRegistry } from "../kernel/slots.ts";
 import { pluginControls } from "./plugin-controls.ts";
 import { t } from "../kernel/i18n.ts";
 import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
-import { CONFIG_API, SETTINGS_API, type SettingsVersionWire } from "../models/setup-store.ts";
+import { CONFIG_API, SETTINGS_API, credentialStatus, type CredentialStatusWire, type SettingsVersionWire } from "../models/setup-store.ts";
 
 export interface SettingsDescription<T = Record<string, unknown>> {
   namespace: string;
@@ -50,11 +50,6 @@ export function settingsError(error: unknown) {
     }
   }
   return t("pluginSettings.failed");
-}
-
-export interface CredentialStatus {
-  availability: {kind: "configured" | "missing" | "unavailable"};
-  editable: boolean;
 }
 
 function clearCredential(actions: HTMLFieldSetElement) {
@@ -118,11 +113,11 @@ export function credentialEditor(section: HTMLElement, mux: MuxClient, signal: A
       secret ? {provider, secret} : {provider}, signal);
   }
 
-  function controls(info: CredentialStatus) {
-    const configured = info.availability.kind === "configured";
+  function controls(kind: CredentialStatusWire["availability"]["kind"], editable: boolean) {
+    const configured = kind === "configured";
     state.textContent = t(configured ? "connector.saved"
-      : info.availability.kind === "missing" ? "connector.missing" : "connector.unavailable");
-    if (!info.editable) return;
+      : kind === "missing" ? "connector.missing" : "connector.unavailable");
+    if (!editable) return;
     const secret = field("secret", t("pluginSettings." + provider), "password");
     secret.input.autocomplete = "new-password";
     const put = button(t("settings.models.saveKey"), () => {
@@ -142,7 +137,7 @@ export function credentialEditor(section: HTMLElement, mux: MuxClient, signal: A
       state.textContent = t("connector.remove", {name: provider === "exa" ? "Exa" : "DeepSeek Web"});
       const cancel = button(t("common.cancel"), () => {
         actions.replaceChildren();
-        controls(info);
+        controls(kind, editable);
         actions.querySelector("input")?.focus();
       });
       actions.replaceChildren(cancel, button(t("connector.confirm"), () => void update("unset"), "rsi-btn-danger"));
@@ -154,16 +149,19 @@ export function credentialEditor(section: HTMLElement, mux: MuxClient, signal: A
     clearCredential(actions);
     state.textContent = t(operation ? "pluginSettings.saving" : "plugin.state.loading");
     try {
-      if (operation === "set") {
-        await call("set", value);
-        if (!signal.aborted) controls({availability: {kind: "configured"}, editable: true});
-        return;
+      if (operation) {
+        const receipt = await call<{removed:boolean|null}>(operation, value);
+        if (signal.aborted) return;
+        if (operation === "set" ? receipt?.removed !== null : typeof receipt?.removed !== "boolean") {
+          throw new MuxCallError("outcome_unknown", "Unexpected retrieval credential receipt");
+        }
+        if (operation === "set") return controls("configured", true);
       }
-      if (operation === "unset") await call("unset");
+      const reply = await call<{provider: RetrievalCredential}>("status");
       if (signal.aborted) return;
-      const info = await call<CredentialStatus & {provider: RetrievalCredential}>("status");
-      if (info.provider !== provider) throw new Error("Unexpected retrieval credential");
-      if (!signal.aborted) controls(info);
+      const info = credentialStatus(reply);
+      if (!info || reply.provider !== provider) throw new Error("Unexpected retrieval credential");
+      controls(info.availability.kind, info.editable);
     } catch (error) {
       if (signal.aborted) return;
       state.textContent = settingsError(error);

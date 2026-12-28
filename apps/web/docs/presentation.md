@@ -3271,7 +3271,13 @@ without discarding edits or reading a credential. Enter in a key field saves
 only that credential, leaving provider drafts untouched.
 Credential controls read availability on demand, erase the
 input when saving, collapsing the editor or leaving its page, and confirm
-deletion by name. This also applies to MCP bearer tokens. Collapsing a
+deletion by name. This also applies to MCP bearer tokens.
+A retrieval status must match its provider. Connector
+status and removal receipts must match the displayed server and the
+credential owner and slot. Only a valid, editable status enables changes.
+A write receipt cannot represent a removal, and a removal receipt must say
+whether it removed a value. An unconfirmed mutation offers a fresh status
+read without replaying the write. Collapsing a
 server account, leaving its list or switching tabs ends the account
 interaction and cancels a pending sign-in, including one whose link arrives
 late. Expanding it again reads credential availability afresh. Retired

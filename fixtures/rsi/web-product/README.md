@@ -190,6 +190,8 @@ itself negotiates the service connection.
   then reopen the saved choices without sending a provider request. Save
   distinct synthetic keys and verify that removing Exa leaves DeepSeek intact.
   Exercise each full-height credential disclosure and keyboard access.
+  A connector status for another server or credential must offer only a
+  retry. A retry reads the original target without initiating authorization.
   Check Shell artwork at both list and
   detail size, that the credential hit area leaves the search
   explanation readable, and that Back is visible and clear of the detail
