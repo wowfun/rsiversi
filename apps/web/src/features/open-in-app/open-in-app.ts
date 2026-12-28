@@ -62,11 +62,9 @@ function createAppCatalog(mux: MuxClient, storage?: Pick<Storage, "getItem" | "s
     settingsDocument: false,
     choice: loadSavedAppChoice(storage),
     busy: false,
-    iconRevision: 0,
   });
   let loading: Promise<void> | undefined;
-  const iconUrls = new Map<string, string | null>();
-  const iconFlights = new Set<string>();
+  const icons = new Map<string, string | null | Promise<string | null>>();
 
   function load() {
     return loading ??= mux.call<unknown>(OPEN_TARGETS_API, null).then(reply => {
@@ -80,29 +78,22 @@ function createAppCatalog(mux: MuxClient, storage?: Pick<Storage, "getItem" | "s
     }, () => { loading = undefined; });
   }
 
-  function iconUrl(app: LocalApp): string | null {
+  function iconUrl(app: LocalApp) {
     if (!app.has_icon) return null;
-    if (iconUrls.has(app.id)) return iconUrls.get(app.id) ?? null;
-    if (!iconFlights.has(app.id)) {
-      iconFlights.add(app.id);
-      void mux.call<AppIconWire | null>(`${DIRECTORY_PICKER_API}/app-icon/1/read`, app.id).then(
-        reply => {
-          iconFlights.delete(app.id);
-          const url = reply &&
-              (reply.content_type === "image/png" || reply.content_type === "image/svg+xml") &&
-              typeof reply.data_base64 === "string" && reply.data_base64.length > 0
-            ? `data:${reply.content_type};base64,${reply.data_base64}`
-            : null;
-          iconUrls.set(app.id, url);
-          if (url) state.setState(s => ({...s, iconRevision: s.iconRevision + 1}));
-        },
-        () => {
-          iconFlights.delete(app.id);
-          iconUrls.set(app.id, null);
-        },
-      );
+    const existing = icons.get(app.id);
+    if (existing !== undefined) return existing;
+    function complete(reply: AppIconWire | null) {
+      const url = reply && (reply.content_type === "image/png" || reply.content_type === "image/svg+xml") &&
+          typeof reply.data_base64 === "string" && reply.data_base64.length > 0
+        ? `data:${reply.content_type};base64,${reply.data_base64}`
+        : null;
+      icons.set(app.id, url);
+      return url;
     }
-    return null;
+    const pending = mux.call<AppIconWire | null>(`${DIRECTORY_PICKER_API}/app-icon/1/read`, app.id)
+      .then(complete, () => complete(null));
+    icons.set(app.id, pending);
+    return pending;
   }
 
   let checking: Promise<void> | undefined;
@@ -224,6 +215,26 @@ function createAppControls(host: HTMLElement, launcher: ReturnType<typeof create
     moveMenuFocus(event);
   });
 
+  function appImage(url: string) {
+    const image = doc.createElement("img");
+    image.className = "rsi-open-in-icon";
+    image.alt = "";
+    image.draggable = false;
+    image.onerror = () => image.replaceWith(icon(doc, "open-external"));
+    image.src = url;
+    return image;
+  }
+
+  function appIcon(app: LocalApp) {
+    const source = launcher.iconUrl(app);
+    if (typeof source === "string") return appImage(source);
+    const glyph = icon(doc, "open-external");
+    if (source) void source.then(url => {
+      if (url && glyph.parentNode?.parentNode) glyph.replaceWith(appImage(url));
+    });
+    return glyph;
+  }
+
   function button({workspace, path:relative, onStatus}: ButtonOptions) {
     const suffix = relative ? " · " + relative.slice(relative.lastIndexOf("/") + 1) : "";
     const getTargetPath = () => localFileTarget(workspace(),relative);
@@ -235,9 +246,7 @@ function createAppControls(host: HTMLElement, launcher: ReturnType<typeof create
     primary.type = "button";
     primary.className = "rsi-btn rsi-open-in-primary";
     primary.dataset.action = "open-in-app";
-    let primaryGlyphUrl: string | null = null;
     const caption = doc.createElement("span");
-    primary.append(icon(doc, "open-external"), caption);
     const toggle = doc.createElement("button");
     toggle.type = "button";
     toggle.className = "rsi-btn rsi-open-in-caret";
@@ -246,15 +255,6 @@ function createAppControls(host: HTMLElement, launcher: ReturnType<typeof create
     toggle.setAttribute("aria-expanded", "false");
     toggle.append(icon(doc, "chevron-down"));
     let chosen: LocalApp | undefined;
-
-    function makeIconImg(url: string) {
-      const img = doc.createElement("img");
-      img.className = "rsi-open-in-icon";
-      img.src = url;
-      img.alt = "";
-      img.setAttribute("aria-hidden", "true");
-      return img;
-    }
 
     const isReveal = (app: LocalApp) => app.category === "file_manager";
     const labelFor = (app: LocalApp) => isReveal(app) ? t("openIn.reveal") :
@@ -281,8 +281,7 @@ function createAppControls(host: HTMLElement, launcher: ReturnType<typeof create
         item.setAttribute("role", isReveal(app) ? "menuitem" : "menuitemradio");
         if (!isReveal(app)) item.setAttribute("aria-checked", String(app === chosen));
         item.dataset.openAppId = app.id;
-        const url = launcher.iconUrl(app);
-        if (url) item.append(makeIconImg(url));
+        item.append(appIcon(app));
         const span = doc.createElement("span");
         span.textContent = labelFor(app);
         item.append(span);
@@ -333,20 +332,16 @@ function createAppControls(host: HTMLElement, launcher: ReturnType<typeof create
       const path = getTargetPath();
       if (path) void launcher.load();
       const {choice, busy, fileApps:apps} = launcher.state.getSnapshot();
-      chosen = apps.find(app => app.id === choice && !isReveal(app)) ?? apps[0];
+      const previous = chosen;
+      chosen = path ? apps.find(app => app.id === choice && !isReveal(app)) ?? apps[0] : undefined;
       if (anchor?.toggle === toggle && (busy || apps.length < 2 || anchor.path !== path || !host.contains(root))) closeMenu();
-      root.hidden = !path || !chosen;
-      if (!path || !chosen) {
+      root.hidden = !chosen;
+      if (!chosen) {
         if (primary.parentNode) root.replaceChildren();
         return;
       }
       if (!primary.parentNode) root.append(primary);
-      const nextUrl = launcher.iconUrl(chosen);
-      if (nextUrl !== primaryGlyphUrl) {
-        const replacement: Element = nextUrl ? makeIconImg(nextUrl) : icon(doc, "open-external");
-        primary.replaceChildren(replacement, caption);
-        primaryGlyphUrl = nextUrl;
-      }
+      if (chosen !== previous) primary.replaceChildren(appIcon(chosen), caption);
       const label = isReveal(chosen) ? labelFor(chosen) : t("openIn.prefix") + " " + labelFor(chosen);
       if (caption.textContent !== label) {
         caption.textContent = label;

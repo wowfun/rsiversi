@@ -2972,7 +2972,7 @@ html[data-input-modality="keyboard"] .rsi-file-nav-header input[type="search"]:f
   color: var(--rsi-text-muted);
   border: 1px solid var(--rsi-border-l2);
 }
-.rsi-delivery .rsi-open-in-split .rsi-icon { width: 12px; height: 12px; }
+.rsi-delivery .rsi-open-in-split > button > :is(.rsi-icon, .rsi-open-in-icon) { width: 12px; height: 12px; }
 .rsi-delivery .rsi-open-in-split > .rsi-open-in-primary { border-start-start-radius: 6px; border-end-start-radius: 6px; }
 .rsi-delivery .rsi-open-in-split > .rsi-open-in-caret { border-start-end-radius: 6px; border-end-end-radius: 6px; }
 @media (hover: hover) {
@@ -6639,10 +6639,14 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
   font-size: 13px;
 }
 .rsi-open-in-split[data-size="large"] .rsi-open-in-primary > span { display: block; }
+.rsi-open-in-menu .rsi-icon,
+.rsi-open-in-primary > .rsi-icon,
 .rsi-open-in-icon {
   width: 16px;
   height: 16px;
   flex: none;
+}
+.rsi-open-in-icon {
   object-fit: contain;
   border-radius: 3px;
 }

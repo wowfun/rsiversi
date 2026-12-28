@@ -1951,7 +1951,10 @@ terminals). File targets offer the OS default opener, verified editors and Revea
 the file manager. A Default badge marks the selected handler. The **Open locally** shortcut
 opens the current workspace. Launcher controls lazily fetch verified icons via
 `directory-picker/app-icon/1/read` once per app ID and fall back to built-in
-glyphs when unavailable. Local Web sessions whose Host reports `native_pick`
+glyphs when unavailable or undecodable. A late icon updates the button or
+open menu item in place. Reserve the same space for a glyph and its
+replacement. Keep keyboard focus, menu choices and the other files'
+controls unchanged. Local Web sessions whose Host reports `native_pick`
 also offer the native OS folder picker (`directory-picker/pick-native/1/mutation`)
 inside the workspace directory dialog. The file toolbar and presented files use
 a compact icon launcher. Only multiple available applications add a separate

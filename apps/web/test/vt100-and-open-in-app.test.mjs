@@ -95,6 +95,13 @@ class MockElement {
     this.childNodes = [];
     this.append(...nodes);
   }
+  replaceWith(node) {
+    if (!this.parentNode) return;
+    const siblings = this.parentNode.childNodes;
+    siblings[siblings.indexOf(this)] = node;
+    node.parentNode = this.parentNode;
+    this.parentNode = null;
+  }
   remove() {
     if (!this.parentNode) return;
     const idx = this.parentNode.childNodes.indexOf(this);
@@ -1187,7 +1194,15 @@ test("open-in-app loads file-capable launchers and lazily caches verified app ic
   assert.equal(doc.activeElement?.dataset.openAppId, "system-default");
   assert.equal(fileBtn.element.find(el => el.dataset.openAppId === "alacritty"), null);
   assert.equal(fileBtn.element.find(el => el.dataset.openAppId === "file-manager").getAttribute("role"), "menuitem");
+  const editor = fileBtn.element.find(el => el.dataset.openAppId === "vscode");
+  editor.focus();
+  let scans = 0;
+  const scan = doc.body.getElementsByClassName;
+  doc.body.getElementsByClassName = name => { scans++; return scan(name); };
   await new Promise(resolve => setImmediate(resolve));
+  assert.equal(editor.find(el => el.tagName === "IMG")?.src, "data:image/svg+xml;base64,PHN2Zy8+");
+  assert.equal(doc.activeElement,editor);
+  assert.equal(scans,0,"an icon arrival cannot refresh every file action");
   menu.click();
   menu.click();
   assert.equal(fileBtn.element.find(el => el.tagName === "IMG").src, "data:image/svg+xml;base64,PHN2Zy8+");

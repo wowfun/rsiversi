@@ -11388,6 +11388,23 @@ async function checkDeliveryActions(context, origin, locale) {
     await page.evaluate(locale=>{
       const env=window.__E2E__;
       env.delivery=[];
+      const mux=env.controller.mux;
+      const call=mux.call.bind(mux);
+      env.icons=[];
+      mux.call=async(path,input,...args)=>{
+        if (path.endsWith("/directory/open-targets/2/read")) {
+          const apps=await call(path,input,...args);
+          return apps.map(app=>({...app,has_icon:app.id==="vscode" || app.id==="file-manager"}));
+        }
+        if (path.endsWith("/directory-picker/app-icon/1/read")) {
+          env.icons.push(input);
+          if (input==="vscode") return new Promise(resolve=>{env.editorIcon=()=>resolve({
+            content_type:"image/svg+xml",data_base64:btoa('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="teal"/></svg>'),
+          });});
+          return {content_type:"image/png",data_base64:btoa("invalid")};
+        }
+        return call(path,input,...args);
+      };
       const owner=env.slots.forGeneration("delivery@1","delivery");
       env.offerFiles=()=>["deliverables.file.actions","deliverables.review.file.actions"].map(slot=>
         owner.register({slot,id:slot,render(host,ctx){
@@ -11414,6 +11431,25 @@ async function checkDeliveryActions(context, origin, locale) {
     await more.click();
     const last=page.locator(".rsi-delivery-card").nth(5);
     await last.waitFor();
+    const card=page.locator(".rsi-delivery").first();
+    const chooser=card.locator('[data-action="open-in-app-menu"]');
+    await chooser.scrollIntoViewIfNeeded();
+    await touchTargets(card.locator("button"),3);
+    await chooser.click();
+    const editor=card.locator('[data-open-app-id="vscode"]');
+    await page.keyboard.press("ArrowDown");
+    assert(await editor.evaluate(el=>el===document.activeElement));
+    const label = editor.locator("span");
+    const left = (await label.boundingBox()).x;
+    await page.evaluate(()=>window.__E2E__.editorIcon());
+    await editor.locator("img").evaluate(el=>el.decode());
+    assert(await editor.evaluate(el=>el===document.activeElement));
+    assert.equal((await label.boundingBox()).x,left,"the app name stays still when its icon arrives");
+    await card.locator('[data-open-app-id="file-manager"] svg').waitFor();
+    assert.deepEqual(await page.evaluate(()=>window.__E2E__.icons),["vscode","file-manager"]);
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"delivery-apps-"+locale+".png")});
+    await page.keyboard.press("Escape");
+    assert(await chooser.evaluate(el=>el===document.activeElement));
     const empty=await page.locator(".rsi-delivery .rsi-file-actions").count();
     console.info("empty action rows",empty);
     assert.equal(empty,0);
