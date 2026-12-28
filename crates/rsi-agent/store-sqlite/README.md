@@ -352,7 +352,10 @@ directory entries before their byte offsets or checkpoint generations commit in
 SQLite. On Unix, creation and update both use the retained shard directory.
 A writable open rejects links without following the name. Before any
 write, the opened regular file must still match the current shard path.
-Only logs with a zero committed length may be created on append.
+Only logs with a zero committed length may be created on append. Each
+validated transaction extends a Session at most once. Its rollback list
+owns the same shard handles used for the writes. The log shard and staging
+directory open relative to the same retained Sessions directory.
 Under the writer lease, intent publication writes and syncs a private
 `intent.tmp`, atomically renames it to its final name and syncs the staging directory
 before any log extension. Recovery discards an unpublished temporary file and

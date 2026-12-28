@@ -1070,16 +1070,20 @@ fn ensure_existing_directory_private(
     }
 }
 
-fn ensure_shard_directory(
-    root: &Path,
-    session_id: &SessionId,
-) -> Result<(Directory, PathBuf, String)> {
+fn ensure_sessions_directory(root: &Path) -> Result<Directory> {
     let root_dir =
         rsi_files_native_fs::open_absolute_directory_no_follow(root).map_err(io_error)?;
-    let sessions_dir = ensure_child_directory(&root_dir, "sessions", "Sessions directory")?;
+    ensure_child_directory(&root_dir, "sessions", "Sessions directory")
+}
+
+fn ensure_shard_directory(
+    root: &Path,
+    sessions_dir: &Directory,
+    session_id: &SessionId,
+) -> Result<(Directory, PathBuf, String)> {
     let digest = session_digest_hex(session_id);
     let shard = &digest[..2];
-    let shard_dir = ensure_child_directory(&sessions_dir, shard, "Session shard directory")?;
+    let shard_dir = ensure_child_directory(sessions_dir, shard, "Session shard directory")?;
     let shard_path = root.join("sessions").join(shard);
     Ok((shard_dir, shard_path, digest))
 }
@@ -1169,32 +1173,19 @@ struct RollbackEntry {
 }
 
 /// RAII rollback journal & crash-intent recorder for `.log.zst` extensions across writer transactions.
+#[derive(Default)]
 pub(super) struct LogRollbackJournal {
     pub active: Option<ActiveTail>,
-    root: PathBuf,
     staging_dir: Option<Directory>,
-    entries: BTreeMap<String, RollbackEntry>,
+    entries: Vec<RollbackEntry>,
     has_batch_intent: bool,
 }
 
 impl LogRollbackJournal {
-    pub(super) fn new(root: &Path) -> Self {
-        Self {
-            active: None,
-            root: root.to_path_buf(),
-            staging_dir: None,
-            entries: BTreeMap::new(),
-            has_batch_intent: false,
-        }
-    }
-
-    fn publish_intent(&mut self, name: &str, payload: &[u8]) -> Result<()> {
+    fn publish_intent(&mut self, sessions: &Directory, name: &str, payload: &[u8]) -> Result<()> {
         if self.staging_dir.is_none() {
-            let root = rsi_files_native_fs::open_absolute_directory_no_follow(&self.root)
-                .map_err(io_error)?;
-            let sessions = ensure_child_directory(&root, "sessions", "Sessions directory")?;
             self.staging_dir = Some(ensure_child_directory(
-                &sessions,
+                sessions,
                 "staging",
                 "Session staging directory",
             )?);
@@ -1219,44 +1210,22 @@ impl LogRollbackJournal {
         staging.sync_all().map_err(io_error)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    // Agent commits and purges validate distinct Session IDs before writing.
     fn record_before_extend(
         &mut self,
+        sessions: &Directory,
         session_id: &SessionId,
-        shard_dir: &Directory,
-        shard_path: &Path,
-        digest: &str,
-        log_name: &str,
-        prev_log_bytes: u64,
-        current_file_len: u64,
-    ) -> Result<()> {
-        if current_file_len < prev_log_bytes {
-            return Err(StoreError::Corrupt(
-                "session log file is shorter than its committed catalog watermark".into(),
-            ));
-        }
-        if self.entries.contains_key(digest) {
-            return Ok(());
-        }
-        let shard_clone = shard_dir.try_clone().map_err(io_error)?;
-        let intent_name = format!("{digest}.intent");
-        self.publish_intent(&intent_name, session_id.as_str().as_bytes())?;
-        self.entries.insert(
-            digest.to_owned(),
-            RollbackEntry {
-                shard_dir: Arc::new(shard_clone),
-                shard_path: shard_path.to_path_buf(),
-                log_name: log_name.to_owned(),
-                intent_name,
-                prev_log_bytes,
-            },
-        );
-        Ok(())
+        entry: RollbackEntry,
+    ) -> Result<&RollbackEntry> {
+        self.publish_intent(sessions, &entry.intent_name, session_id.as_str().as_bytes())?;
+        self.entries.push(entry);
+        Ok(self.entries.last().expect("just recorded this Session"))
     }
 
     // A seal transaction supplies one row per Session primary key and its own fresh journal.
     fn record_seal_batch(
         &mut self,
+        sessions: &Directory,
         writes: &[ResolvedWrite],
         shards: &BTreeMap<String, SealShard>,
     ) -> Result<()> {
@@ -1265,21 +1234,18 @@ impl LogRollbackJournal {
             payload.push_str(entry.write.session_id.as_str());
             payload.push('\n');
         }
-        self.publish_intent(BATCH_INTENT_FILE_NAME, payload.as_bytes())?;
+        self.publish_intent(sessions, BATCH_INTENT_FILE_NAME, payload.as_bytes())?;
         self.has_batch_intent = true;
-        for entry in writes {
+        self.entries.extend(writes.iter().map(|entry| {
             let shard = &shards[&entry.digest[..2]];
-            self.entries.insert(
-                entry.digest.clone(),
-                RollbackEntry {
-                    shard_dir: Arc::clone(&shard.directory),
-                    shard_path: shard.path.clone(),
-                    log_name: entry.log_name.clone(),
-                    intent_name: String::new(),
-                    prev_log_bytes: entry.write.prev_log_bytes,
-                },
-            );
-        }
+            RollbackEntry {
+                shard_dir: Arc::clone(&shard.directory),
+                shard_path: shard.path.clone(),
+                log_name: entry.log_name.clone(),
+                intent_name: String::new(),
+                prev_log_bytes: entry.write.prev_log_bytes,
+            }
+        }));
         Ok(())
     }
 
@@ -1292,9 +1258,9 @@ impl LogRollbackJournal {
         Ok(outcome)
     }
 
-    fn clear_intents(&self, entries: &BTreeMap<String, RollbackEntry>) {
+    fn clear_intents(&self, entries: &[RollbackEntry]) {
         if let Some(staging_dir) = &self.staging_dir {
-            for entry in entries.values() {
+            for entry in entries {
                 if !entry.intent_name.is_empty() {
                     let _ = staging_dir.remove_child(Path::new(&entry.intent_name));
                 }
@@ -1313,7 +1279,7 @@ impl Drop for LogRollbackJournal {
         }
         let mut restored = true;
         let mut dirs_to_sync: BTreeMap<&Path, &Directory> = BTreeMap::new();
-        for entry in self.entries.values() {
+        for entry in &self.entries {
             match restore_log(
                 &entry.shard_dir,
                 &entry.shard_path,
@@ -1336,16 +1302,15 @@ impl Drop for LogRollbackJournal {
     }
 }
 
-fn open_staging_intent_file(staging_dir: &Directory, name: &str) -> Result<File> {
+fn open_session_file(directory: &Directory, name: &str) -> Result<File> {
     #[cfg(unix)]
-    let intent_file =
-        rsi_files_native_fs::open_relative_file_no_follow(staging_dir, Path::new(name))
-            .map_err(io_error)?;
+    let file = rsi_files_native_fs::open_relative_file_no_follow(directory, Path::new(name))
+        .map_err(io_error)?;
     #[cfg(windows)]
-    let intent_file =
-        rsi_files_native_fs::open_relative_private_file_no_follow(staging_dir, Path::new(name))
+    let file =
+        rsi_files_native_fs::open_relative_private_file_no_follow(directory, Path::new(name))
             .map_err(io_error)?;
-    Ok(intent_file)
+    Ok(file)
 }
 
 fn trim_log(file: &File, committed: u64) -> Result<()> {
@@ -1439,7 +1404,7 @@ fn reconcile_batch_intent(
     staging_dir: &Directory,
     connection: &Connection,
 ) -> Result<()> {
-    let mut intent_file = open_staging_intent_file(staging_dir, BATCH_INTENT_FILE_NAME)?;
+    let mut intent_file = open_session_file(staging_dir, BATCH_INTENT_FILE_NAME)?;
     let len = intent_file.metadata().map_err(io_error)?.len();
     if len == 0 || len > MAXIMUM_BATCH_INTENT_FILE_BYTES as u64 {
         return Err(StoreError::Corrupt(
@@ -1544,7 +1509,7 @@ pub(super) fn reconcile_staged_log_intents(root: &Path, connection: &Connection)
     }
 
     for (intent_name, expected_digest) in &intent_names {
-        let mut intent_file = open_staging_intent_file(&staging_dir, intent_name)?;
+        let mut intent_file = open_session_file(&staging_dir, intent_name)?;
         let len = intent_file.metadata().map_err(io_error)?.len();
         if len == 0 || len > MAXIMUM_INTENT_FILE_BYTES as u64 {
             return Err(StoreError::Corrupt(
@@ -1890,31 +1855,27 @@ pub(super) struct PendingLogWrite {
     frames: Vec<Vec<u8>>,
 }
 
-fn existing_log_len(shard_dir: &Directory, log_name: &str, prev_log_bytes: u64) -> Result<u64> {
+fn preflight_log(shard_dir: &Directory, log_name: &str, committed: u64) -> Result<()> {
     match shard_dir.child_kind(Path::new(log_name)) {
         Ok(EntryKind::File) => {
-            #[cfg(unix)]
-            let f =
-                rsi_files_native_fs::open_relative_file_no_follow(shard_dir, Path::new(log_name))
-                    .map_err(io_error)?;
-            #[cfg(windows)]
-            let f = rsi_files_native_fs::open_relative_private_file_no_follow(
-                shard_dir,
-                Path::new(log_name),
-            )
-            .map_err(io_error)?;
-            Ok(f.metadata().map_err(io_error)?.len())
+            let file = open_session_file(shard_dir, log_name)?;
+            if file.metadata().map_err(io_error)?.len() < committed {
+                return Err(StoreError::Corrupt(
+                    "session log file is shorter than its committed catalog watermark".into(),
+                ));
+            }
+            Ok(())
         }
         Ok(_) => Err(StoreError::Corrupt(
             "session .log.zst entry is not a regular file".into(),
         )),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            if prev_log_bytes > 0 {
+            if committed > 0 {
                 return Err(StoreError::Corrupt(
                     "missing session .log.zst for positive catalog watermark".into(),
                 ));
             }
-            Ok(0)
+            Ok(())
         }
         Err(error) => Err(io_error(error)),
     }
@@ -1988,9 +1949,7 @@ fn flush_pending_writes_batched(
             .flush_to_disk(root, journal);
     }
 
-    let root_dir =
-        rsi_files_native_fs::open_absolute_directory_no_follow(root).map_err(io_error)?;
-    let sessions_dir = ensure_child_directory(&root_dir, "sessions", "Sessions directory")?;
+    let sessions_dir = ensure_sessions_directory(root)?;
     let mut shards = BTreeMap::new();
     let mut any_new_shard = false;
     let mut resolved = Vec::with_capacity(writes.len());
@@ -2014,12 +1973,7 @@ fn flush_pending_writes_batched(
             }
         };
         let log_name = format!("{digest}.log.zst");
-        let existing = existing_log_len(&shard.directory, &log_name, write.prev_log_bytes)?;
-        if existing < write.prev_log_bytes {
-            return Err(StoreError::Corrupt(
-                "session log file is shorter than its committed catalog watermark".into(),
-            ));
-        }
+        preflight_log(&shard.directory, &log_name, write.prev_log_bytes)?;
         // A new file cannot have a positive committed watermark.
         shard.needs_sync |= write.prev_log_bytes == 0;
         resolved.push(ResolvedWrite {
@@ -2029,7 +1983,7 @@ fn flush_pending_writes_batched(
         });
     }
 
-    journal.record_seal_batch(&resolved, &shards)?;
+    journal.record_seal_batch(&sessions_dir, &resolved, &shards)?;
     sync_in_parallel(&resolved, |entry| {
         let shard = &shards[&entry.digest[..2]];
         let file = write_log_frames_unsynced(
@@ -2056,30 +2010,32 @@ impl PendingLogWrite {
         if self.frames.is_empty() {
             return Ok(());
         }
-        let (shard_dir, shard_path, digest) = ensure_shard_directory(root, &self.session_id)?;
+        let sessions_dir = ensure_sessions_directory(root)?;
+        let (shard_dir, shard_path, digest) =
+            ensure_shard_directory(root, &sessions_dir, &self.session_id)?;
         let log_name = format!("{digest}.log.zst");
-        let existing_len = existing_log_len(&shard_dir, &log_name, self.prev_log_bytes)?;
-
-        journal.record_before_extend(
+        preflight_log(&shard_dir, &log_name, self.prev_log_bytes)?;
+        let entry = journal.record_before_extend(
+            &sessions_dir,
             &self.session_id,
-            &shard_dir,
-            &shard_path,
-            &digest,
-            &log_name,
-            self.prev_log_bytes,
-            existing_len,
+            RollbackEntry {
+                shard_dir: Arc::new(shard_dir),
+                shard_path,
+                log_name,
+                intent_name: format!("{digest}.intent"),
+                prev_log_bytes: self.prev_log_bytes,
+            },
         )?;
-
         let file = write_log_frames_unsynced(
-            &shard_dir,
-            &shard_path,
-            &log_name,
-            self.prev_log_bytes,
+            &entry.shard_dir,
+            &entry.shard_path,
+            &entry.log_name,
+            entry.prev_log_bytes,
             &self.frames,
         )?;
-        if self.prev_log_bytes == 0 {
+        if entry.prev_log_bytes == 0 {
             file.sync_all().map_err(io_error)?;
-            shard_dir.sync_all().map_err(io_error)?;
+            entry.shard_dir.sync_all().map_err(io_error)?;
         } else {
             file.sync_data().map_err(io_error)?;
         }
@@ -2358,7 +2314,7 @@ pub(super) fn seal_all_open_tails_with_limit(
             break;
         };
         last.as_str().clone_into(&mut after);
-        let mut journal = LogRollbackJournal::new(root);
+        let mut journal = LogRollbackJournal::default();
         let tx = crate::begin_write(connection)?;
         let mut pending_writes = Vec::with_capacity(batch_ids.len());
         let mut batch_sealed = 0_usize;
@@ -3637,7 +3593,8 @@ pub(super) fn write_checkpoint_file(
     generation: u64,
     raw: &[u8],
 ) -> Result<(u32, Option<u32>)> {
-    let (shard_dir, shard_path, digest) = ensure_shard_directory(root, session_id)?;
+    let (shard_dir, shard_path, digest) =
+        ensure_shard_directory(root, &ensure_sessions_directory(root)?, session_id)?;
     let name = format!("{digest}.{generation}.ckpt.zst");
     let compressed = compress_frame(raw)?;
     let (body, uncompressed_len) = if compressed.len() < raw.len() {

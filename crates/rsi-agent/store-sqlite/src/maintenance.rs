@@ -373,7 +373,7 @@ impl StoreMaintenance for SqliteStore {
         let (outcome, promoted_any) = self
             .with_writer(move |connection| {
                 let audit = owner.track_references(connection)?;
-                let mut journal = session_log::LogRollbackJournal::new(&owner.root);
+                let mut journal = session_log::LogRollbackJournal::default();
                 let transaction = crate::begin_write(connection)?;
                 let id = request.operation_id.as_str();
                 if let Some(existing) = read_purge_operation(&transaction, id)? {

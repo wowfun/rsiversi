@@ -1422,7 +1422,7 @@ async fn reader_observes_complete_snapshots_across_an_uncommitted_writer() {
             facts: (vec![test_fact(2)]).into_iter().map(Into::into).collect(),
         };
         let references = reference_index::Writer::new(&transaction, &batch.session_id).unwrap();
-        let mut journal = crate::session_log::LogRollbackJournal::new(&writer_root);
+        let mut journal = crate::session_log::LogRollbackJournal::default();
         append_facts(
             &writer_root,
             &transaction,
@@ -4213,7 +4213,7 @@ async fn atomic_append_reads_retirement_and_session_head_once() {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .unwrap();
         READS.set([0; 3]);
-        let mut journal = crate::session_log::LogRollbackJournal::new(root.path());
+        let mut journal = crate::session_log::LogRollbackJournal::default();
         let result = apply_atomic_sqlite_append(
             root.path(),
             &transaction,

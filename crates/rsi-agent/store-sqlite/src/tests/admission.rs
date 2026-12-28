@@ -47,7 +47,7 @@ async fn crash_during_multi_frame_seal_recovers_the_committed_tail() {
         let store = SqliteStore::open(root).unwrap();
         let mut writer = store.test_catalog().writer.lock().unwrap();
         let tx = writer.connection.as_mut().unwrap().transaction().unwrap();
-        let mut journal = session_log::LogRollbackJournal::new(root);
+        let mut journal = session_log::LogRollbackJournal::default();
         session_log::seal_open_tail_in_tx(&tx, root, &id, &mut journal).unwrap();
         // Neither SQLite COMMIT nor the journal's rollback destructor runs.
         std::process::exit(86);

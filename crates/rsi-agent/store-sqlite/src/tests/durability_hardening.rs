@@ -344,7 +344,7 @@ async fn failed_rollback_keeps_recovery_intent_and_never_pads_missing_log_bytes(
         store
             .with_writer(move |db| {
                 let transaction = crate::begin_write(db)?;
-                let mut journal = crate::session_log::LogRollbackJournal::new(&writer_root);
+                let mut journal = crate::session_log::LogRollbackJournal::default();
                 let turn = TurnId::new("turn-1").unwrap();
                 let path = session_log_path(&writer_root, &id);
                 let batch = AppendBatch {

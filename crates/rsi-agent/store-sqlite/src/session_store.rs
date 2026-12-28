@@ -908,7 +908,7 @@ impl SessionStore for SqliteStore {
         let owner = Arc::clone(&self.inner);
         let (commit, promoted_any) = self
             .with_writer_state(move |connection, active| {
-                let mut journal = session_log::LogRollbackJournal::new(&owner.root);
+                let mut journal = session_log::LogRollbackJournal::default();
                 journal.active = active.take();
                 let transaction = crate::begin_write(connection)?;
                 let promoted = owner.blanks.promote(&transaction, [&batch.session_id])?;
@@ -953,7 +953,7 @@ impl SessionStore for SqliteStore {
             let owner = Arc::clone(&self.inner);
             let attempt = self
                 .with_writer_state(move |connection, active| {
-                    let mut journal = session_log::LogRollbackJournal::new(&owner.root);
+                    let mut journal = session_log::LogRollbackJournal::default();
                     journal.active = active.take();
                     let transaction = crate::begin_write(connection)?;
                     validate_sqlite_activation_guards(&transaction, &commit)?;
