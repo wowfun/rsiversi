@@ -162,12 +162,7 @@ impl ManagedProviders {
             let endpoint = entry.config["endpoint"]
                 .as_str()
                 .ok_or(ApiError::Unavailable)?;
-            let slot = entry.config["credential"]["slot"]
-                .as_str()
-                .ok_or(ApiError::Unavailable)?;
-            let reference = CredentialRef::new(entry.provider.owner(), slot)
-                .map_err(|_| ApiError::Unavailable)?;
-            (endpoint.to_owned(), reference)
+            (endpoint.to_owned(), super::provider_key(entry)?)
         };
         self.discovery.quota(&endpoint, &reference).await
     }

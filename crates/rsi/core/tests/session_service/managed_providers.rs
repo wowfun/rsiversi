@@ -389,6 +389,41 @@ struct GatedFileSecrets {
     unknown: bool,
     writes: std::sync::atomic::AtomicUsize,
 }
+impl GatedFileSecrets {
+    fn new(fixture: &Fixture, unknown: bool) -> Arc<Self> {
+        Arc::new(Self {
+            file: rsi_credentials_local::FileSecretStore::new(
+                fixture.paths.data().join("credentials/credentials.json"),
+            ),
+            entered: tokio::sync::Notify::new(),
+            completed: tokio::sync::Notify::new(),
+            released: Mutex::new(false),
+            gate: std::sync::Condvar::new(),
+            unknown,
+            writes: std::sync::atomic::AtomicUsize::new(0),
+        })
+    }
+    fn write<T>(&self, apply: impl FnOnce() -> CredentialResult<T>) -> CredentialResult<T> {
+        self.entered.notify_one();
+        let mut released = self.released.lock().unwrap();
+        while !*released {
+            released = self.gate.wait(released).unwrap();
+        }
+        self.writes
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let value = apply()?;
+        self.completed.notify_one();
+        if self.unknown {
+            Err(CredentialsError::OutcomeUnknown)
+        } else {
+            Ok(value)
+        }
+    }
+    fn release(&self) {
+        *self.released.lock().unwrap() = true;
+        self.gate.notify_all();
+    }
+}
 impl SecretStore for GatedFileSecrets {
     fn get(
         &self,
@@ -401,23 +436,10 @@ impl SecretStore for GatedFileSecrets {
         reference: &rsi_credentials_protocol::CredentialRef,
         secret: SecretValue,
     ) -> CredentialResult<()> {
-        self.entered.notify_one();
-        let mut released = self.released.lock().unwrap();
-        while !*released {
-            released = self.gate.wait(released).unwrap();
-        }
-        self.writes
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        self.file.set(reference, secret)?;
-        self.completed.notify_one();
-        if self.unknown {
-            Err(CredentialsError::OutcomeUnknown)
-        } else {
-            Ok(())
-        }
+        self.write(|| self.file.set(reference, secret))
     }
     fn unset(&self, reference: &rsi_credentials_protocol::CredentialRef) -> CredentialResult<bool> {
-        self.file.unset(reference)
+        self.write(|| self.file.unset(reference))
     }
     fn location(&self) -> Option<String> {
         self.file.location()
@@ -429,17 +451,7 @@ async fn admitted_credential_write_survives_lost_waiter_and_unknown_is_never_rep
     use rsi_configuration_api::CredentialOperation;
     for unknown in [false, true] {
         let fixture = fixture("http://127.0.0.1:1");
-        let store = Arc::new(GatedFileSecrets {
-            file: rsi_credentials_local::FileSecretStore::new(
-                fixture.paths.data().join("credentials/credentials.json"),
-            ),
-            entered: tokio::sync::Notify::new(),
-            completed: tokio::sync::Notify::new(),
-            released: Mutex::new(false),
-            gate: std::sync::Condvar::new(),
-            unknown,
-            writes: std::sync::atomic::AtomicUsize::new(0),
-        });
+        let store = GatedFileSecrets::new(&fixture, unknown);
         let running = RunningRsi::boot_host_profile(
             composition(fixture.paths.clone()).with_credential_store(store.clone()),
             &host_profile(&fixture),
@@ -463,8 +475,7 @@ async fn admitted_credential_write_survives_lost_waiter_and_unknown_is_never_rep
         if !unknown {
             waiter.abort();
         }
-        *store.released.lock().unwrap() = true;
-        store.gate.notify_all();
+        store.release();
         store.completed.notified().await;
         if unknown {
             assert!(matches!(
@@ -605,6 +616,193 @@ impl SecretStore for MemorySecrets {
         Ok(self.0.lock().unwrap().remove(reference).is_some())
     }
 }
+fn removal(expected: &str, name: &str, cleanup: bool) -> Value {
+    json!({"deployment":name,"expected_revision":expected,"remove_credential":cleanup})
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn removal_checks_authority_revision_and_remaining_references_before_cleaning_a_named_key() {
+    let fixture = fixture("http://127.0.0.1:1");
+    let store = Arc::new(MemorySecrets::default());
+    let reference =
+        rsi_credentials_protocol::CredentialRef::new(ProviderKind::Deepseek.owner(), "managed")
+            .unwrap();
+    store
+        .set(
+            &reference,
+            SecretValue::new("fixture-private-secret").unwrap(),
+        )
+        .unwrap();
+    let running = RunningRsi::boot_host_profile(
+        composition(fixture.paths.clone()).with_credential_store(store.clone()),
+        &host_profile(&fixture),
+    )
+    .await
+    .unwrap();
+    let device = running
+        .device_administration()
+        .unwrap()
+        .register("ungranted")
+        .await
+        .unwrap();
+    let origin = CallOrigin::Device(
+        running
+            .device_authentication()
+            .unwrap()
+            .authenticate(&device.token)
+            .unwrap(),
+    );
+    let named = |name| {
+        let mut entry = deployment(name);
+        entry.config["credential"]["slot"] = json!("managed");
+        entry
+    };
+    let remove = |origin, input| wire(&running, origin, ProvidersOperation::Remove.spec(), input);
+    replace(&running, "0", vec![named("first"), named("other")])
+        .await
+        .unwrap();
+    assert_eq!(
+        remove(origin, removal("1", "first", true)).await,
+        Err(ApiError::Unauthorized)
+    );
+    let mut redirected = removal("1", "first", true);
+    redirected["slot"] = json!("other-key");
+    for invalid in [
+        removal("0", "first", true),
+        removal("1", "missing", true),
+        redirected,
+    ] {
+        assert!(matches!(
+            remove(CallOrigin::Local, invalid).await,
+            Err(ApiError::Invalid(_))
+        ));
+    }
+    let shared = remove(CallOrigin::Local, removal("1", "first", true))
+        .await
+        .unwrap();
+    assert_eq!(shared["credential"], "kept");
+    assert_eq!(shared["snapshot"]["deployments"], json!([named("other")]));
+    let unblock = fixture.block_base_write("rsi.managed-providers");
+    let rejected = remove(CallOrigin::Local, removal("2", "other", true)).await;
+    unblock();
+    assert_eq!(rejected, Err(ApiError::Unavailable));
+    let kept = remove(CallOrigin::Local, removal("2", "other", false))
+        .await
+        .unwrap();
+    assert_eq!(kept["credential"], "kept");
+    assert_eq!(kept["snapshot"]["applied_revision"], "3");
+    assert!(store.get(&reference).unwrap().is_some());
+    for (revision, expected) in [(3, "removed"), (5, "absent")] {
+        let current = replace(&running, &revision.to_string(), vec![named("last")])
+            .await
+            .unwrap();
+        let receipt = remove(
+            CallOrigin::Local,
+            removal(&current.desired_revision, "last", true),
+        )
+        .await
+        .unwrap();
+        assert_eq!(receipt["credential"], expected);
+        assert_eq!(receipt["snapshot"]["deployments"], json!([]));
+        assert!(!receipt.to_string().contains("fixture-private-secret"));
+        assert!(store.get(&reference).unwrap().is_none());
+    }
+    assert!(running.shutdown().await.is_clean());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn removal_keeps_the_key_on_rollback_and_reports_post_commit_store_failure_separately() {
+    let fixture = fixture("http://127.0.0.1:1");
+    let running =
+        RunningRsi::boot_host_profile(composition(fixture.paths.clone()), &host_profile(&fixture))
+            .await
+            .unwrap();
+    let mut conflict = deployment("fixture");
+    conflict.config["credential"]["slot"] = json!("another");
+    replace(&running, "0", vec![deployment("managed"), conflict])
+        .await
+        .unwrap();
+    let remove = |expected, name| {
+        wire(
+            &running,
+            CallOrigin::Local,
+            ProvidersOperation::Remove.spec(),
+            removal(expected, name, true),
+        )
+    };
+    let rollback = remove("1", "managed").await.unwrap();
+    assert_eq!(rollback["snapshot"]["desired_revision"], "2");
+    assert_eq!(rollback["snapshot"]["applied_revision"], "0");
+    assert_eq!(rollback["credential"], "kept");
+    let failed = remove("2", "fixture").await.unwrap();
+    assert_eq!(failed["snapshot"]["applied_revision"], "3");
+    assert_eq!(failed["credential"], "failed");
+    assert!(running.shutdown().await.is_clean());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn removal_holds_both_writers_through_uncertain_cleanup_without_replay() {
+    use rsi_configuration_api::CredentialOperation;
+    let fixture = fixture("http://127.0.0.1:1");
+    let store = GatedFileSecrets::new(&fixture, true);
+    let reference =
+        rsi_credentials_protocol::CredentialRef::new(ProviderKind::Deepseek.owner(), "default")
+            .unwrap();
+    store
+        .file
+        .set(
+            &reference,
+            SecretValue::new("fixture-private-secret").unwrap(),
+        )
+        .unwrap();
+    let running = RunningRsi::boot_host_profile(
+        composition(fixture.paths.clone()).with_credential_store(store.clone()),
+        &host_profile(&fixture),
+    )
+    .await
+    .unwrap();
+    replace(&running, "0", vec![deployment("managed")])
+        .await
+        .unwrap();
+    let spec = ProvidersOperation::Remove.spec();
+    let request = ByteBudget::default()
+        .encode(&removal("1", "managed", true), spec.maximum_request_bytes)
+        .unwrap();
+    let admitted = running
+        .api_dispatch()
+        .unwrap()
+        .admit(&spec.call(), CallOrigin::Local)
+        .unwrap();
+    let waiter = tokio::spawn(async move { admitted.invoke(request).await });
+    let competing = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        store.entered.notified().await;
+        let route = replace(&running, "2", vec![deployment("new")]).await;
+        let key = wire(
+            &running,
+            CallOrigin::Local,
+            CredentialOperation::Set.spec(),
+            json!({"provider":"deepseek","slot":"default","secret":"new-key"}),
+        )
+        .await;
+        (route, key)
+    })
+    .await;
+    store.release();
+    assert_eq!(
+        competing.unwrap(),
+        (Err(ApiError::Capacity), Err(ApiError::Capacity))
+    );
+    let ApiOutput::Reply(output) = waiter.await.unwrap().unwrap() else {
+        panic!("unexpected stream");
+    };
+    let receipt: Value = serde_json::from_slice(output.json.as_bytes()).unwrap();
+    assert_eq!(receipt["snapshot"]["applied_revision"], "2");
+    assert_eq!(receipt["credential"], "unknown");
+    assert!(store.file.get(&reference).unwrap().is_none());
+    assert_eq!(store.writes.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(running.shutdown().await.is_clean());
+}
+
 async fn wire(
     running: &RunningRsi,
     origin: CallOrigin,

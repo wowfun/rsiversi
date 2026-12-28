@@ -70,7 +70,7 @@ The handler checks page bounds before calling the source and checks the
 returned page against that request before serializing it for the caller.
 
 The same plugin exposes redacted credential status and separately receipted
-set/unset operations for the three closed managed provider owner identities.
+set/unset operations for the closed managed provider owner identities.
 There is no remote resolve operation. One authenticated
 [status read](../configuration-api/README.md) passes the validated list to
 [Credentials](../../rsi-credentials/protocol/README.md) in one operation. Mutations require
@@ -80,6 +80,10 @@ Environment-provided credentials may be replaced by a saved file entry. Each adm
 is retained through completion independently of its response waiter. A successful
 receipt confirms only that credential operation; provider apply and default-model
 selection are separate operations. An uncertain store result is never replayed.
+Direct provider credential writes and [managed deployment
+cleanup](../managed-providers/README.md) reserve their exact owner and
+slot while admitted. A competing write to that address returns
+`Capacity`. Other addresses and status reads keep their normal admission.
 
 A determinate credential store failure uses the credential API's closed domain
 failure payload; invalid caller input remains `Invalid`. A writer lock timeout

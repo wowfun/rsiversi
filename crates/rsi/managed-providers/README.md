@@ -93,6 +93,16 @@ Every mutation also holds the shared configuration grant lease, including existi
 Settings writes elsewhere. Retirement closes admission, drains writes, then closes
 the child Profile. Provider request lifetimes remain with the existing routers.
 
+An explicit [removal](../configuration-api/README.md#managed-models) resolves
+the target and its provider-owned key from that exact desired revision.
+The same writer guards publication, convergence and optional key cleanup.
+Only a fully applied removal with no remaining managed reference to that
+owner and slot can clear a stored key. Configuration credential changes to
+the same address are excluded during cleanup. Removing an entry never
+changes an environment fallback. A failed or uncertain cleanup is reported
+separately and does not roll back the deployment document. A lost response
+does not trigger an automatic retry.
+
 [Model controls](../configuration-api/README.md#managed-models) are part
 of the existing provider configuration. Provider preparation validates
 model references and wire choices before publication. Changing a retry

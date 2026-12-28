@@ -18,6 +18,13 @@ struct Replace {
     expected_revision: String,
     deployments: Vec<ManagedProvider>,
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Removal {
+    expected_revision: String,
+    deployment: String,
+    remove_credential: bool,
+}
 pub(super) fn register(
     registrar: &dyn ApiRegistrar,
     owner: Arc<ManagedProviders>,
@@ -58,6 +65,23 @@ pub(super) fn register(
             async move { service.snapshot(&context.origin).map(Ok::<_, Never>) }
         }),
     )?;
+    let service = owner.clone();
+    let remove = registrar.register(
+        ProvidersOperation::Remove.spec(),
+        json_handler(move |context, input: Removal| {
+            let service = service.clone();
+            async move {
+                let change = super::Change::Remove {
+                    deployment: input.deployment,
+                    remove_credential: input.remove_credential,
+                };
+                service
+                    .change(&context.origin, &input.expected_revision, change)?
+                    .await
+                    .map(Ok::<_, Never>)
+            }
+        }),
+    )?;
     let replace = registrar.register(
         ProvidersOperation::Replace.spec(),
         json_handler(move |context, input: Replace| {
@@ -70,5 +94,5 @@ pub(super) fn register(
             }
         }),
     )?;
-    Ok(vec![read, replace, discover, quota])
+    Ok(vec![read, replace, remove, discover, quota])
 }

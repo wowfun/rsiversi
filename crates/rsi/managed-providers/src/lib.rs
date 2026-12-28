@@ -7,9 +7,15 @@ use async_trait::async_trait;
 use futures_util::future::BoxFuture;
 use rsi_api_protocol::{ApiError, ApiRegistrarContract, CallOrigin, Result};
 use rsi_application::ScopedProfile;
-use rsi_configuration_access::{ConfigurationAccess, ConfigurationAccessContract};
+use rsi_configuration_access::{
+    ConfigurationAccess, ConfigurationAccessContract, ProviderCredentialWrite,
+};
 use rsi_configuration_api::{
-    MAXIMUM_PROVIDER_DEPLOYMENTS, ManagedProvider, ProviderKind, ProvidersSnapshot,
+    MAXIMUM_PROVIDER_DEPLOYMENTS, ManagedProvider, ProviderKeyOutcome, ProviderKind,
+    ProviderRemoval, ProvidersSnapshot,
+};
+use rsi_credentials_protocol::{
+    CredentialRef, CredentialsAdmin, CredentialsAdminContract, CredentialsError,
 };
 use rsi_host::{
     Host, HostBuilder, Profile, ProfileEntry, ProfileInput, ProfileProgram, ReloadOutcome,
@@ -56,10 +62,26 @@ struct State {
     closed: bool,
 }
 
+enum Change {
+    Replace(Vec<ManagedProvider>),
+    Remove {
+        deployment: String,
+        remove_credential: bool,
+    },
+}
+
+fn provider_key(entry: &ManagedProvider) -> Result<CredentialRef> {
+    let slot = entry.config["credential"]["slot"]
+        .as_str()
+        .ok_or(ApiError::Unavailable)?;
+    CredentialRef::new(entry.provider.owner(), slot).map_err(|_| ApiError::Unavailable)
+}
+
 /// One Host-owned durable desired document and its child Profile convergence.
 #[derive(Debug)]
 pub struct ManagedProviders {
     discovery: discovery::Discovery,
+    credentials: Arc<dyn CredentialsAdmin>,
     domain: Domain,
     access: Arc<ConfigurationAccess>,
     host: Arc<Host>,
@@ -101,6 +123,48 @@ impl ManagedProviders {
         expected: &str,
         deployments: Vec<ManagedProvider>,
     ) -> Result<BoxFuture<'static, Result<ProvidersSnapshot>>> {
+        let update = self.change(origin, expected, Change::Replace(deployments))?;
+        Ok(Box::pin(async move { Ok(update.await?.snapshot) }))
+    }
+    fn prepare_change(
+        &self,
+        change: Change,
+        current: &[ManagedProvider],
+    ) -> Result<(Vec<ManagedProvider>, Option<ProviderCredentialWrite>)> {
+        match change {
+            Change::Replace(deployments) => {
+                validate_deployments(&deployments)?;
+                Ok((deployments, None))
+            }
+            Change::Remove {
+                deployment,
+                remove_credential,
+            } => {
+                let index = current
+                    .iter()
+                    .position(|entry| entry.config["deployment"] == deployment)
+                    .ok_or_else(|| ApiError::Invalid("unknown deployment".into()))?;
+                let cleanup = if remove_credential {
+                    let key = provider_key(&current[index])?;
+                    Some(self.access.reserve_provider_credential(key)?)
+                } else {
+                    None
+                };
+                let deployments = current[..index]
+                    .iter()
+                    .chain(&current[index + 1..])
+                    .cloned()
+                    .collect();
+                Ok((deployments, cleanup))
+            }
+        }
+    }
+    fn change(
+        self: &Arc<Self>,
+        origin: &CallOrigin,
+        expected: &str,
+        change: Change,
+    ) -> Result<impl Future<Output = Result<ProviderRemoval>> + use<>> {
         self.domain
             .ensure_available()
             .map_err(rsi_storage_domain::storage_error)?;
@@ -124,7 +188,7 @@ impl ManagedProviders {
         let revision = expected
             .checked_add(1)
             .ok_or_else(|| ApiError::Invalid("provider revision exhausted".into()))?;
-        validate_deployments(&deployments)?;
+        let (deployments, cleanup) = self.prepare_change(change, &state.document.deployments)?;
         let document = Document {
             revision,
             deployments: Arc::new(deployments),
@@ -150,12 +214,31 @@ impl ManagedProviders {
                 state.diagnostic = None;
             }
             owner.converge(input).await;
-            owner.admitted_snapshot()
+            let snapshot = owner.admitted_snapshot()?;
+            let credential = if let Some(write) = cleanup
+                && snapshot.applied_revision == snapshot.desired_revision
+                && !snapshot.deployments.iter().any(|entry| {
+                    entry.provider.owner() == write.reference().owner().as_str()
+                        && entry.config["credential"]["slot"] == write.reference().slot()
+                }) {
+                match owner.credentials.unset(write.reference()).await {
+                    Ok(true) => ProviderKeyOutcome::Removed,
+                    Ok(false) => ProviderKeyOutcome::Absent,
+                    Err(CredentialsError::Store(_) | CredentialsError::InvalidInput(_)) => {
+                        ProviderKeyOutcome::Failed
+                    }
+                    Err(_) => ProviderKeyOutcome::Unknown,
+                }
+            } else {
+                ProviderKeyOutcome::Kept
+            };
+            Ok(ProviderRemoval {
+                snapshot,
+                credential,
+            })
         }));
         drop(state);
-        Ok(Box::pin(async move {
-            task.await.map_err(|_| ApiError::OutcomeUnknown)?
-        }))
+        Ok(async move { task.await.map_err(|_| ApiError::OutcomeUnknown)? })
     }
     async fn preflight(&self, document: &Document) -> Result<ProfileInput> {
         let host = self.host.clone();
@@ -355,6 +438,7 @@ impl PluginFactory for ManagedProvidersFactory {
         }
         Ok(PreparedActivation::unchanged()
             .requiring_local::<rsi_credentials_protocol::CredentialsResolveContract>()
+            .requiring_local::<CredentialsAdminContract>()
             .requiring_local::<DomainFacilityContract>()
             .requiring_local::<ConfigurationAccessContract>()
             .requiring_local::<rsi_host::ProfileControlContract>()
@@ -397,6 +481,7 @@ impl PluginFactory for ManagedProvidersFactory {
             .await
             .map_err(activation)?;
         let owner = Arc::new(ManagedProviders {
+            credentials: plan.local::<CredentialsAdminContract>()?,
             discovery: discovery::Discovery::new(
                 plan.local::<rsi_credentials_protocol::CredentialsResolveContract>()?,
                 self.transport()?,

@@ -31,6 +31,7 @@ use tokio_util::task::{TaskTracker, task_tracker::TaskTrackerToken};
 mod credentials;
 mod endpoint;
 mod plugins;
+pub use credentials::ProviderCredentialWrite;
 pub use plugins::register_plugin_status;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -82,6 +83,7 @@ struct Admission {
     closed: bool,
     local: Gate,
     devices: BTreeMap<DeviceId, Gate>,
+    provider_writes: BTreeSet<rsi_credentials_protocol::CredentialRef>,
 }
 
 impl Admission {
@@ -131,6 +133,7 @@ impl ConfigurationAccess {
                 closed: false,
                 local: Gate::default(),
                 devices: BTreeMap::new(),
+                provider_writes: BTreeSet::new(),
             }),
             slots: Arc::new(Semaphore::new(8)),
             writer: Arc::new(Semaphore::new(1)),

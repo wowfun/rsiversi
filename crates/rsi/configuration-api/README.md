@@ -254,6 +254,16 @@ transient discovery requests; it never enters a response or retained setup view.
 
 ## Managed models
 
+The configuration-authorized `providers/remove/1` mutation takes only
+`deployment`, `expected_revision` and `remove_credential` within 1 KiB.
+It returns the committed `snapshot` and a separate `credential` outcome.
+`kept` means no cleanup was requested, another managed route still uses
+the address, or the new configuration did not converge. `removed`
+and `absent` describe the stored entry. `failed` and `unknown` leave
+the confirmed provider removal in place. Reconcile uncertain outcomes
+by reading the configuration and credential status before another edit.
+The caller cannot supply a credential reference or secret.
+
 The [deployment owner](../managed-providers/README.md) accepts exact named
 routes and keeps their provider-specific configuration together. A provider
 edit replaces one deployment against its desired revision. Optional model

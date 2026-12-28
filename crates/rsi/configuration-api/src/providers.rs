@@ -101,6 +101,33 @@ impl ProvidersSnapshot {
         Ok(())
     }
 }
+
+/// Outcome of optional stored-key cleanup after a committed provider removal.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderKeyOutcome {
+    /// Cleanup was not requested or the address could still be in use.
+    Kept,
+    /// The stored entry was removed.
+    Removed,
+    /// The store had no such entry.
+    Absent,
+    /// The store rejected the cleanup before publication.
+    Failed,
+    /// The store could not confirm the outcome.
+    Unknown,
+}
+
+/// Removing one provider cannot be rolled back by a later credential failure.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderRemoval {
+    /// Committed desired configuration and actual convergence state.
+    pub snapshot: ProvidersSnapshot,
+    /// Result for this deployment's stored key only.
+    pub credential: ProviderKeyOutcome,
+}
+
 /// Exact managed-provider wire operations.
 #[derive(Clone, Copy, Debug)]
 pub enum ProvidersOperation {
@@ -112,6 +139,8 @@ pub enum ProvidersOperation {
     Read,
     /// Preflight and apply one desired replacement against its revision.
     Replace,
+    /// Remove one deployment and optionally clean up its exclusive stored key.
+    Remove,
 }
 impl ProvidersOperation {
     /// Returns the registered finite wire contract.
@@ -128,6 +157,7 @@ impl ProvidersOperation {
                     Self::Discover => "discover",
                     Self::Read => "read",
                     Self::Replace => "replace",
+                    Self::Remove => "remove",
                 },
                 if matches!(self, Self::Discover) { 2 } else { 1 },
             )
@@ -136,10 +166,10 @@ impl ProvidersOperation {
             class: OperationClass::Data,
             effect: match self {
                 Self::Read | Self::Discover | Self::Quota => OperationEffect::Read,
-                Self::Replace => OperationEffect::Mutation,
+                Self::Replace | Self::Remove => OperationEffect::Mutation,
             },
             encoding: RequestEncoding::Json,
-            maximum_request_bytes: if matches!(self, Self::Quota) {
+            maximum_request_bytes: if matches!(self, Self::Quota | Self::Remove) {
                 1024
             } else {
                 2 * 1024 * 1024

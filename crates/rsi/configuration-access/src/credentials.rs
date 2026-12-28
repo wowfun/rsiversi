@@ -22,6 +22,52 @@ impl Reference {
             .map_err(|_| ApiError::Invalid("invalid credential reference".into()))
     }
 }
+
+/// Serializes a provider credential edit with cleanup of the same address.
+#[derive(Debug)]
+pub struct ProviderCredentialWrite {
+    access: Arc<ConfigurationAccess>,
+    reference: CredentialRef,
+}
+impl ProviderCredentialWrite {
+    /// Exact address reserved until this guard is dropped.
+    pub fn reference(&self) -> &CredentialRef {
+        &self.reference
+    }
+}
+impl Drop for ProviderCredentialWrite {
+    fn drop(&mut self) {
+        self.access
+            .admission
+            .lock()
+            .expect("configuration admission poisoned")
+            .provider_writes
+            .remove(&self.reference);
+    }
+}
+impl ConfigurationAccess {
+    /// Reserves one address for an already admitted configuration operation.
+    ///
+    /// # Panics
+    /// Panics if an earlier owner panic poisoned admission state.
+    pub fn reserve_provider_credential(
+        self: &Arc<Self>,
+        reference: CredentialRef,
+    ) -> Result<ProviderCredentialWrite> {
+        let mut admission = self
+            .admission
+            .lock()
+            .expect("configuration admission poisoned");
+        if !admission.provider_writes.insert(reference.clone()) {
+            return Err(ApiError::Capacity);
+        }
+        Ok(ProviderCredentialWrite {
+            access: self.clone(),
+            reference,
+        })
+    }
+}
+
 fn mutation_result<T>(
     result: rsi_credentials_protocol::Result<T>,
 ) -> Result<std::result::Result<T, CredentialStoreFailure>> {
@@ -78,14 +124,16 @@ pub(super) fn register(
                     slot: input.slot,
                 }
                 .validated()?;
+                let writes = authority.clone();
                 authority
                     .retained(&context.origin, async move {
-                        mutation_result(credentials.set(&reference, input.secret).await.map(|()| {
-                            CredentialReceipt {
+                        let write = writes.reserve_provider_credential(reference)?;
+                        mutation_result(credentials.set(write.reference(), input.secret).await.map(
+                            |()| CredentialReceipt {
                                 operation: CredentialOperation::Set,
                                 removed: None,
-                            }
-                        }))
+                            },
+                        ))
                     })?
                     .await
             }
@@ -98,9 +146,11 @@ pub(super) fn register(
             let credentials = admin.clone();
             async move {
                 let reference = input.validated()?;
+                let writes = authority.clone();
                 authority
                     .retained(&context.origin, async move {
-                        mutation_result(credentials.unset(&reference).await.map(|removed| {
+                        let write = writes.reserve_provider_credential(reference)?;
+                        mutation_result(credentials.unset(write.reference()).await.map(|removed| {
                             CredentialReceipt {
                                 operation: CredentialOperation::Unset,
                                 removed: Some(removed),
