@@ -2092,12 +2092,15 @@ draft. A manual Workspace creation can finish before its catalog update.
 Clear the search, switch to All and keep the submitted detail in view
 until the saved task appears, even when it has already run. Switching
 tasks, filtering or closing the detail cancels automatic selection.
+The saved heading receives focus if the user is still in the editor.
+Finishing the save leaves focus on Search if the user has moved there.
 Updates to the linked Session catalog cannot dismiss a saved Workspace task.
 If a Workspace create acknowledgement is lost, the editor warns that the
 task may already exist and offers Check all tasks. That action clears the
 query, selects All and focuses Search. Reopening manual setup restores the
 draft until the operator saves or cancels it.
-Confirming deletion dismisses the prompt. The task remains visible until
+Confirming deletion sends the request before returning focus from the
+prompt to the actions button. The task remains visible until
 the Host confirms its removal through the change receipt or the catalog.
 Either result retires the deleted task immediately. Search receives focus
 when the deleted detail held it. A pending or failed request cannot close

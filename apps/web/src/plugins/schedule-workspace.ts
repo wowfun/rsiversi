@@ -182,6 +182,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   recordsTab.type = "button";
   recordsTab.setAttribute("role", "tab");
   recordsTab.setAttribute("aria-selected", "false");
+  recordsTab.tabIndex = -1;
   detailTabs.append(rulesTab, recordsTab);
   const detailActions = doc.createElement("div");
   detailActions.className = "rsi-schedule-detail-actions";
@@ -225,8 +226,8 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   }
   const cancel = button("cancel-delete-reminder", dismissDelete);
   const confirm = button("confirm-delete-reminder", () => {
-    dismissDelete();
     void mutate("delete");
+    dismissDelete();
   });
   confirming.append(question, cancel, confirm);
   detail.addEventListener("keydown", event => {
@@ -337,6 +338,8 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
         const saved=draft.failure===undefined;
         if(saved) drafts.delete(key);
         if(key!==(creating?"new":selected?.key)) return;
+        // Disabling the submitting control can return focus to the document.
+        const restoreFocus=doc.activeElement===doc.body || editor?.form.contains(doc.activeElement);
         if(creating && saved) {
           const view=id ? rows.get(rowKey(id)) : undefined;
           if(id && !view) {
@@ -345,11 +348,11 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
             feedback.textContent=t("schedule.loading");
           } else select(view ?? null);
           showTasks(id?"all":"active");
-          (selected||creating?name:search).focus();
+          if(restoreFocus) (selected||creating?name:search).focus();
         } else {
           mountEditor();
           syncActions();
-          if(saved) name.focus(); else editor?.focus();
+          if(restoreFocus) (saved?name:editor)?.focus();
         }
       },
     });
@@ -368,7 +371,6 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     detail.hidden=false;
     pane.classList.add("is-detail-open");
     recordsTab.disabled=true;
-    setDetailTab(false);
     name.textContent=t("schedule.new");
     info.hidden=session.hidden=true;
     mountEditor();
@@ -409,13 +411,18 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     return parts.join(" · ");
   }
   function select(view: Row | null) {
+    if (!updateDetail(view)) return;
+    placeFeedback();
+    syncActions();
+  }
+  function updateDetail(view: Row | null) {
     reveal=undefined;
-    if (view === selected && !creating) return;
+    if (view === selected && !creating) return false;
     selected?.row.removeAttribute("aria-current");
     selected = view;
     creating=false;
     recordsTab.disabled=false;
-    setDetailTab(false);
+    if (!history.hidden) setDetailTab(false);
     resetHistory();
     detail.hidden = !view;
     pane.classList.toggle("is-detail-open",!!view);
@@ -427,8 +434,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
       showText(view);
     }
     mountEditor();
-    placeFeedback();
-    syncActions();
+    return true;
   }
   function showText(view: Row) {
     const {rule,group,delivery}=view.entry;
@@ -549,7 +555,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
           if((changed || relabel) && !drafts.has(key)) mountEditor();
         }
       }
-      if(reveal?.id===rule.id && reveal.session===group?.position.session_id) select(view);
+      if(reveal?.id===rule.id && reveal.session===group?.position.session_id) updateDetail(view);
       if (view.li === cursor) cursor = cursor.nextElementSibling;
       else list.insertBefore(view.li, cursor);
     }
@@ -559,10 +565,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
       cursor.remove();
       cursor = next;
     }
-    if (selected && !selected.li.isConnected) select(null);
-    if (hadRowFocus && doc.activeElement !== focused) {
-      (focused instanceof HTMLElement && focused.isConnected ? focused : search).focus();
-    } else if (hadDetailFocus && !selected && !creating) search.focus();
+    if (selected && !selected.li.isConnected) updateDetail(null);
     const message = failure || (!ready ? t("files.loading") : list.childElementCount ? ""
       : needle ? t("composer.noMatches") : t("schedule.empty." + filter));
     if (notice.textContent !== message) {
@@ -579,6 +582,9 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
       suggestions ??= schedulePresets(doc, create);
       if (!suggestions.parentNode) column.append(suggestions);
     } else suggestions?.remove();
+    if (hadRowFocus && doc.activeElement !== focused) {
+      (focused instanceof HTMLElement && focused.isConnected ? focused : search).focus();
+    } else if (hadDetailFocus && !selected && !creating) search.focus();
   }
   function resetHistory() {
     historyRequest?.abort();

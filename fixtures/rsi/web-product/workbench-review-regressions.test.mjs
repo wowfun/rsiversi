@@ -21638,8 +21638,12 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     await field("frequency").selectOption("weekly");
     await editor.locator(".rsi-rule-week button").last().click();
     await shot("weekly");
+    await page.evaluate(()=>{window.holdWorkspaceSave=true;});
     await action("save-reminder").click();
+    await query.focus();
+    await page.evaluate(()=>window.releaseWorkspaceSave());
     await page.locator('[data-task-id="task-1"]').waitFor();
+    assert(await query.evaluate(field=>field===document.activeElement),"a late creation cannot take focus back from Search");
     assert.equal(await field("destination").locator("option").count(),0);
     const first=await page.evaluate(()=>window.workspaceChanges[0]);
     assert.deepEqual(first.rule,{kind:"weekly",weekdays_mask:66,time:"12:15",time_zone:"America/New_York"});
@@ -21724,6 +21728,8 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     await action("confirm-delete-reminder").click();
     const deletedTask=page.locator('[data-task-id="task-1"]');
     assert(await deletedTask.isVisible(),"a pending deletion must retain the last confirmed view");
+    assert(await action("reminder-actions").evaluate(button=>button===document.activeElement),
+      "a pending deletion returns focus to the actions button");
     await page.evaluate(()=>window.releaseWorkspaceSave());
     assert.equal(await deletedTask.count(),0,"a durable Workspace delete must retire the row before the catalog catches up");
     assert.equal(await page.evaluate(()=>window.replayWorkspaceCatalog()),0,"the deletion echo must not rewrite the panel");
