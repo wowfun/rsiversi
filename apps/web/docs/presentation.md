@@ -2203,6 +2203,9 @@ destination and timing while switching rows. Discard restores the last
 observed rule. Choose an existing conversation, Create and reuse, or Create
 each time. Creating modes select a Workspace and save before the first
 conversation exists. The Workspace picker preserves the current draft.
+Destination options use the sidebar's Workspace labels, including the SSH
+host and shortest distinguishing folder suffix. Registering another
+Workspace updates those labels and selects the returned Workspace ID.
 The editor provides date, clock and time-zone pickers, intervals,
 weekday selection, monthly dates, five-field Cron and two-line RRULE.
 The date picker opens on the staged day and marks today independently.

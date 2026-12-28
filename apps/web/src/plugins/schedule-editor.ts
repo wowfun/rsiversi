@@ -3,7 +3,7 @@ import { t } from "../kernel/i18n.ts";
 import { randomHex } from "../kernel/mux-client.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";
 import { SCHEDULE_API } from "../kernel/wire-contracts.ts";
-import { conversationTitle } from "../models/navigation.ts";
+import { conversationTitle, workspaceLabels } from "../models/navigation.ts";
 import { uncertainCommandOutcome, type CommandInput, type WorkbenchController } from "../models/session-store.ts";
 import { icon } from "../primitives/icon.ts";
 import { schedulePicker, scheduleWeekdays, localParts } from "./schedule-pickers.ts";
@@ -108,7 +108,6 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
   const initial=source.draft?.values ?? original;
   const linked=entry?.group?.position.session_id;
   const workspace=entry?.workspace;
-  const state=controller.store.getSnapshot();
   const form=doc.createElement("form");
   form.className="rsi-schedule-editor";
   const fields=doc.createElement("fieldset");
@@ -180,27 +179,26 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
   }
 
   const folder=field("select","workspace");
-  if (!linked) {
-    for (const item of state.workspaces) option(folder,item.id,item.name);
-    if (initial.workspace) folder.value=initial.workspace;
-  }
   const host=doc.createElement("div");
   const controls=doc.createElement("div");
   controls.className="rsi-schedule-destination";
   folder.replaceWith(host);
   const choose=button("schedule-workspace",t("workspace.add"));
   choose.title=t("workspace.add");
-  if (folder.length) choose.replaceChildren(icon(doc,"folder-plus"));
   choose.setAttribute("aria-label",choose.title);
+  function loadWorkspaces(selected:string) {
+    folder.replaceChildren();
+    const labels=workspaceLabels(controller.store.getSnapshot().workspaces);
+    for (const [id, label] of labels) option(folder,id,label.name);
+    if (selected) folder.value=selected;
+    if (folder.length && !choose.firstElementChild) choose.replaceChildren(icon(doc,"folder-plus"));
+  }
+  if (!linked) loadWorkspaces(initial.workspace);
   controls.append(folder,choose);
   let picker:HTMLDialogElement|undefined;
   choose.onclick=()=>{
     picker=source.pickWorkspace(id=>{
-      folder.value=id;
-      if (folder.selectedIndex<0) {
-        const added=controller.store.getSnapshot().workspaces.find(item=>item.id===id);
-        option(folder,id,added?.name??id).selected=true;
-      }
+      loadWorkspaces(id);
       folder.dispatchEvent(new Event("input",{bubbles:true}));
     });
     picker.addEventListener("close",()=>{picker=undefined;},{once:true});

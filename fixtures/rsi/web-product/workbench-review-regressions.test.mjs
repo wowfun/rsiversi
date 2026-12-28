@@ -8564,6 +8564,9 @@ async function checkWorkspacePicker(context,origin,locale) {
     await page.evaluate(()=>{
       const env=window.__E2E__;
       const plugin=env.slots.forGeneration("schedule@1","schedule");
+      env.controller.store.setState(state=>({...state,workspaces:state.workspaces.map(item=>
+        item.id===env.wsA ? {...item,name:"a"} : {...item,name:"a",sshName:"Remote build",
+          location:{kind:"ssh",target:"f".repeat(32)}})}));
       env.pickViews=[];
       env.dropPicker=plugin.registerFactory("workspace.picker",{
         render(host,ctx) {
@@ -8586,16 +8589,19 @@ async function checkWorkspacePicker(context,origin,locale) {
     assert(await page.evaluate(()=>window.__E2E__.pickViews[0].props.selectedId===window.__E2E__.wsA));
     await destination.evaluate(el=>{window.destination=el;});
     const count=await destination.locator("option").count();
+    const labels=()=>destination.locator("option").allTextContents();
+    assert.deepEqual(await labels(),["a","a · Remote build"]);
     for (let i=0;i<2;i++) {
       await add.click();
       const dialog=page.locator("dialog.rsi-workspace-picker[open]");
       await dialog.locator(".rsi-dir-edit-zone").click();
-      await dialog.locator(".rsi-dir-path-input").fill("/new");
+      await dialog.locator(".rsi-dir-path-input").fill("/deploy/a");
       await dialog.locator(".rsi-dir-path-input").press("Enter");
       await dialog.locator(".rsi-dir-footer-action.rsi-btn-primary:enabled").click();
       await dialog.waitFor({state:"detached"});
       assert.equal(await destination.inputValue(),"ws_extra");
       assert.equal(await destination.locator("option").count(),count+1);
+      assert.deepEqual(await labels(),["a · deploy/a","a · repo/a","a · Remote build"]);
     }
     assert(await page.evaluate(()=>window.__E2E__.pickViews[0].props.selectedId==="ws_extra"));
     if (process.env.RSI_WEB_REPORT) await editor.screenshot({path:join(process.env.RSI_WEB_REPORT,"picker-"+locale+".png")});
