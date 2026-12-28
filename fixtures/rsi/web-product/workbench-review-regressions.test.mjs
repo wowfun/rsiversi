@@ -24388,11 +24388,21 @@ async function checkWorkspaceSchedule(context, origin, locale) {
         ? window.savedScheduleFolders : state.workspaces.filter(item=>item.id!==id)}));
     },{id:currentWorkspace,visible});
     const unavailable=locale==="en" ? "Workspace unavailable" : "工作区不可用";
+    const workspaceHint=locale==="en"
+      ? "Choose an available workspace to save these changes."
+      : "请选择可用的工作区以保存这些修改。";
+    const status=editor.locator('p[role="status"]');
     await setWorkspaceVisible(false);
     assert.equal(await field("workspace").locator("option:checked").textContent(),unavailable);
     assert(await action("save-reminder").isDisabled());
     assert(await field("task").evaluate(input=>input===document.activeElement));
+    assert.equal(await status.textContent(),workspaceHint);
+    const guidance=await status.evaluateHandle(el=>el.firstChild);
+    await field("task").fill("Still editing");
+    await field("task").fill("Send status");
+    assert(await guidance.evaluate(node=>node.isConnected),"typing must not repeat the announcement");
     await setWorkspaceVisible(true);
+    assert.equal(await status.textContent(),"");
     assert.equal(await field("workspace").inputValue(), currentWorkspace);
     assert.equal(await field("task").inputValue(),"Send status");
     assert(await action("save-reminder").isEnabled());
@@ -24465,9 +24475,12 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     assert.equal(await field("workspace").locator("option:checked").textContent(),unavailable);
     await field("title").fill("Rename only");
     assert(await action("save-reminder").isEnabled());
+    assert.equal(await status.textContent(),"");
     await field("task").fill("Updated status");
     assert(await action("save-reminder").isDisabled());
+    assert.equal(await status.textContent(),workspaceHint);
     await setWorkspaceVisible(true);
+    assert.equal(await status.textContent(),"");
     assert.equal(await field("task").inputValue(),"Updated status");
     assert(await action("save-reminder").isEnabled());
     await field("task").fill("Send status");

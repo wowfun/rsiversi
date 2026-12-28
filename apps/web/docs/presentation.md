@@ -2229,6 +2229,9 @@ choices readable.
 The workspace selector follows the open client's authorized directory.
 If the selected registration disappears, replace its label with
 **Workspace unavailable** and keep the draft, selection and focus.
+When this blocks saving the draft, the editor's status asks the user
+to choose an available workspace. Announce this once while it applies,
+keep any pending save error visible, and clear the guidance on recovery.
 Never substitute the first remaining workspace. Restoring the original
 registration or explicitly choosing another one permits delivery changes
 again. The owner can still rename, pause, inspect and delete the task.

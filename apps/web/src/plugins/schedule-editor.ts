@@ -306,23 +306,12 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
   let draft=source.draft;
   let available=true;
   let check:HTMLButtonElement|undefined;
-  if (draft?.failure) {
-    notice.textContent=draft.failure.message;
-    if (draft.failure.checkTasks) {
-      notice.id="rsi-task-save-status";
-      check=button("check-created-reminder",t("schedule.checkTasks"));
-      check.setAttribute("aria-describedby",notice.id);
-      check.onclick=source.checkTasks;
-      notice.after(check);
-    }
-  }
-
-  function clearNotice() {
-    if (notice.firstChild) notice.textContent="";
-    if (check) {
-      check.remove();
-      check=undefined;
-    }
+  if (draft?.failure?.checkTasks) {
+    notice.id="rsi-task-save-status";
+    check=button("check-created-reminder",t("schedule.checkTasks"));
+    check.setAttribute("aria-describedby",notice.id);
+    check.onclick=source.checkTasks;
+    notice.after(check);
   }
 
   function refresh(current=values()) {
@@ -331,6 +320,13 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
     const unavailable=!linked && current.target!=="linked" && folder.selectedOptions[0]?.disabled;
     const needsDestination=unavailable && (!workspace || current.workspace!==original.workspace ||
       changes(original,{...current,title:original.title}));
+    const message=draft?.failure?.message ?? (draft && !busy && current.workspace && needsDestination
+      ? t("schedule.chooseAvailableWorkspace") : "");
+    if (notice.textContent!==message) notice.textContent=message;
+    if (check && !draft?.failure?.checkTasks) {
+      check.remove();
+      check=undefined;
+    }
     const missing=title.required && !current.title.trim() || !current.task.trim() ||
       (current.target==="linked" ? !current.session : !linked && !current.workspace || !!needsDestination);
     fields.disabled=busy || !!retry;
@@ -350,7 +346,6 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
       !changes(original,current);
     draft=unchanged?undefined:{values:current,original,entry};
     source.retain(draft);
-    clearNotice();
     refresh(current);
   }
   discard.onclick=source.discard;
@@ -361,10 +356,13 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
     if(!draft || save.disabled) return;
     const submitted=draft;
     const current=submitted.values;
-    if(current.frequency==="weekly" && !mask) {notice.textContent=t("schedule.noWeekdays");return;}
+    if(current.frequency==="weekly" && !mask) {
+      submitted.failure={message:t("schedule.noWeekdays")};
+      refresh(current);
+      return;
+    }
     submitted.saving=true;
     submitted.failure=undefined;
-    clearNotice();
     refresh(current);
     let id:string|undefined;
     try {

@@ -1456,6 +1456,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "schedule.retentionInfo": "此任务保留最近 {count} 次发送记录。删除任务会同时删除这些记录。",
     "schedule.workspace_not_found": "工作区已移除。请选择其他工作区以恢复此任务。",
     "schedule.unavailableWorkspace": "工作区不可用",
+    "schedule.chooseAvailableWorkspace": "请选择可用的工作区以保存这些修改。",
     "schedule.delivery_failed": "无法确认发送结果。重试以检查原消息。",
     "schedule.target_conflict": "目标不可用。请选择其他工作区。",
     "schedule.permission_changed": "当前权限不再允许发送此任务。",
