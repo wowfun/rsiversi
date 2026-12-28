@@ -21971,6 +21971,19 @@ async function checkConversationKeys(browser, origin, locale, userAgent) {
     await page.keyboard.up("Escape");
     await page.keyboard.press("Escape");
     assert.equal((await calls()).length,0,"a key repeat cannot act as a second press");
+    const owner = value => page.evaluate(value => window.__E2E__.controller.hostOwner.setState(value), value);
+    const stop = page.locator("[data-action=stop-turn]");
+    await owner(false);
+    assert(await stop.isDisabled());
+    await stop.focus();
+    await page.keyboard.press("Enter");
+    await input.press("Escape");
+    await input.press("Escape");
+    assert.equal((await calls()).length, 0, "a participant cannot cancel the Session");
+    await owner(true);
+    assert(await stop.isEnabled());
+    await input.press("Escape");
+    assert.equal((await calls()).length, 0, "an earlier gesture cannot cross an authority change");
     await page.keyboard.press("x");
     await page.keyboard.press("Escape");
     await page.evaluate(()=>{

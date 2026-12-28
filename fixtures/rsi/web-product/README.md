@@ -427,7 +427,9 @@ session paths in the [paired visual and operation checks](../parity-bench/README
     Open an archived conversation on desktop and touch, read the transcript
     and retain the draft through Unarchive. A separately paired reader must
     observe another client's archive and restore while a queue is paused.
-    Neither Send nor Resume may consume input during the archive.
+    The reader cannot stop the Turn by button or Escape and can withdraw
+    its own queued input. Neither Send nor Resume may consume input during
+    the archive.
   - `market-verify.mjs` serves locally signed repositories to Discover.
     It checks the empty catalog's single action, keyboard access to source
     setup, and direct Add from My plugins before any repository request.

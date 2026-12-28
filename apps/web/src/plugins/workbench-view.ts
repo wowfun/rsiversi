@@ -612,8 +612,17 @@ export function mountWorkbenchApp(
   stopBtn.dataset.action = "stop-turn";
   stopBtn.hidden = true;
   stopBtn.addEventListener("click", () => {
-    void controller.cancelActiveTurn();
+    if (stopBtn.ariaDisabled !== "true") void controller.cancelActiveTurn();
   });
+  function syncStopPermission() {
+    if (controller.hostOwner.getSnapshot() === false) {
+      stopBtn.ariaDisabled = "true";
+      stopBtn.title = t("composer.stopOwner");
+    } else {
+      stopBtn.ariaDisabled = null;
+      stopBtn.removeAttribute("title");
+    }
+  }
 
   const sendBtn = doc.createElement("button");
   sendBtn.type = "button";
@@ -3071,6 +3080,7 @@ export function mountWorkbenchApp(
     addButton.title = t("composer.actions");
     addButton.setAttribute("aria-label", addButton.title);
     stopBtn.textContent = t("composer.cancel");
+    syncStopPermission();
     renderSubmission();
   };
 
@@ -5635,6 +5645,8 @@ export function mountWorkbenchApp(
   composerSeat.append(interactionZone, stackOutlet ? composerStack : nativeStack);
 
   const stopOwner = controller.hostOwner.subscribe(() => {
+    firstEscape = undefined;
+    syncStopPermission();
     if (controller.store.getSnapshot().approvals.length) interactions.render(true);
     preset.sync();
     updatePlanMode();
@@ -6425,7 +6437,7 @@ export function mountWorkbenchApp(
           && !historySearch && drawerScrim.hidden && panelArea.hidden
           && (sessionPanel.getLayoutMode() !== "overlay" || sessionPanel.panel.hidden)) {
         const state = controller.store.getSnapshot();
-        if (state.activeSessionRunning && state.activeSessionId && !state.approvals.length && !state.questions.length) {
+        if (stopBtn.ariaDisabled !== "true" && state.activeSessionRunning && state.activeSessionId && !state.approvals.length && !state.questions.length) {
           ev.preventDefault();
           if (previousEscape?.released && previousEscape.target === target && ev.timeStamp - previousEscape.at <= 500) {
             void controller.cancelActiveTurn();

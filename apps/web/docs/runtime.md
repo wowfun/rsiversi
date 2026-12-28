@@ -551,7 +551,11 @@ that revision it completes the refresh. Otherwise one fresh first page
 replaces the stale result, including a continuation whose cursor expired.
 
 The keyboard Stop gesture uses the same Session cancellation and queue
-pause as the visible Stop button. Only the current occurrence of a running
+pause as the visible Stop button. The Host requires its owner for this
+cancellation of a published Session. When the shared owner indication
+identifies a paired participant, Stop stays visible and focusable with its
+reason, and neither activation nor Escape invokes cancellation. The
+participant can still withdraw a pending message. Only the current occurrence of a running
 conversation can complete the gesture. No pending key survives a Session
 switch, a Turn boundary, a modal interaction or loss of focus.
 
