@@ -433,6 +433,13 @@ the builder reserves 64 KiB for a terminal event. The complete body writer
 also enforces the 32 MiB limit. Capacity failure cancels the provider and settles the accepted prefix
 with `model_output.capacity`; it never silently drops evidence or authorizes
 tools. The existing 36 MiB Fact and 64 MiB Store transaction bounds remain.
+The reader validates every event and clock. For finished streams it can
+establish the byte limit from the validated event and record counts, the
+[assembled UTF-8 bytes](../../rsi-ai/protocol/README.md) at maximum JSON
+expansion and the admitted replay length. A stream that may exceed the
+limit needs exact compact sizing. Failure records always use exact sizing
+because the assembled output excludes error details. Neither path accepts
+a length supplied by the sender.
 Exactly one settlement must match a started effect, including after controlled
 cancellation, before Step/Turn termination. A crash leaves no fabricated
 settlement. Intermediate retry attempts have `retain_context: false`; final

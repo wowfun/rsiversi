@@ -34,6 +34,13 @@ impl LanguageStreamValidator {
         }
     }
 
+    /// Admitted UTF-8 bytes of content, Tool identifiers, sources and warnings.
+    /// This excludes wire framing, provider replay and terminal error fields.
+    #[must_use]
+    pub const fn assembled_bytes(&self) -> usize {
+        self.assembled_bytes
+    }
+
     /// Checks one event's fields, ordering, block type, and aggregate bounds.
     #[allow(clippy::too_many_lines)] // One exhaustive transition owns the stream grammar.
     #[allow(clippy::missing_panics_doc)] // Event field validation establishes index conversion bounds.
@@ -138,7 +145,8 @@ impl LanguageStreamValidator {
         Ok(())
     }
 
-    /// Accepts consecutive fragments for one open block as a single transition.
+    /// Accepts consecutive fragments for one open block as a single transition
+    /// and returns the admitted run's UTF-8 byte count.
     ///
     /// # Errors
     /// Rejects an empty run, an empty fragment, a wrong or closed block, or
@@ -148,19 +156,20 @@ impl LanguageStreamValidator {
         index: u32,
         kind: ContentDeltaKind,
         fragments: &[impl std::ops::Deref<Target = str>],
-    ) -> Result<(), StreamError> {
+    ) -> Result<usize, StreamError> {
         self.require_open()?;
-        let mut bytes = 0;
+        let mut bytes = 0_usize;
         for fragment in fragments {
             if fragment.is_empty() {
                 return Err(empty_delta());
             }
-            bytes += fragment.len();
+            bytes = bytes.saturating_add(fragment.len());
         }
         if bytes == 0 {
             return Err(empty_delta());
         }
-        self.append(index, kind, bytes)
+        self.append(index, kind, bytes)?;
+        Ok(bytes)
     }
 
     fn require_open(&self) -> Result<(), StreamError> {

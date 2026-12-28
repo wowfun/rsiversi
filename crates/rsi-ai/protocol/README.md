@@ -111,12 +111,16 @@ for the same open block. The caller may use any stable string storage that
 dereferences to UTF-8 text. Neither operation requires converting the run to
 owned strings. A run must contain at least one fragment. Every
 fragment makes nonempty progress and the whole run fits the same assembled
-byte bound as individual deltas. A rejected event or run leaves the accepted
-prefix intact. A caller replacing a
-rejected event with a failure terminal may continue from that prefix.
-`LanguageAssembler` uses that same validator and appends each accepted text,
-reasoning or Tool-argument fragment directly to its output block. Its
-serialized state is diagnostic.
+byte bound as individual deltas, including when fragments share storage.
+A rejected event or run leaves the accepted prefix intact. A caller replacing
+a rejected event with a failure terminal may continue from that prefix.
+`assembled_bytes()` reports the prefix's admitted UTF-8 bytes across content
+fragments, Tool IDs and names, source fields and warning fields. It excludes
+JSON framing, replay state and terminal errors.
+`LanguageStreamValidator::push_deltas` returns the admitted run's UTF-8
+byte count. `LanguageAssembler` uses it to reserve space once for the run
+before appending fragments directly to the destination block. Its serialized
+state is diagnostic.
 
 For parsed JSON, `validate_json_structure` enforces depth and node
 limits. `validated_compact_json_len` also measures the compact encoding

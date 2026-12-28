@@ -9,6 +9,67 @@ fn usage() -> TokenUsage {
 }
 
 #[test]
+fn assembled_bytes_count_the_admitted_prefix_without_replay_or_rejected_runs() {
+    use rsi_ai_protocol::{ContentDeltaKind, LanguageStreamValidator, ToolCallKind};
+
+    let mut validator = LanguageStreamValidator::new();
+    validator
+        .push(&LanguageEvent::ContentStarted {
+            index: 0,
+            content: ContentStart::ToolCall {
+                id: "call".into(),
+                name: "read".into(),
+                kind: ToolCallKind::Function,
+            },
+        })
+        .unwrap();
+    assert!(
+        validator
+            .push_deltas(0, ContentDeltaKind::ToolArguments, &["drop", ""])
+            .is_err()
+    );
+    // The same borrowed fragment can appear often enough to wrap a 32-bit sum.
+    let shared = "x".repeat(65_536);
+    let run = vec![shared.as_str(); 65_537];
+    let err = validator
+        .push_deltas(0, ContentDeltaKind::ToolArguments, &run)
+        .unwrap_err();
+    assert_eq!(err.code(), "stream.output_too_large");
+    assert_eq!(validator.assembled_bytes(), "callread".len());
+    let accepted = validator
+        .push_deltas(0, ContentDeltaKind::ToolArguments, &["{", "}"])
+        .unwrap();
+    assert_eq!(accepted, 2);
+    for event in [
+        LanguageEvent::ContentFinished { index: 0 },
+        LanguageEvent::Source {
+            source: Source {
+                id: "ref".into(),
+                title: Some("文".into()),
+                url: Some("https://example.test".into()),
+            },
+        },
+        LanguageEvent::Warning {
+            warning: Warning {
+                code: "warn".into(),
+                message: "details".into(),
+            },
+        },
+        LanguageEvent::Usage { usage: usage() },
+        LanguageEvent::Finished {
+            reason: FinishReason::ToolCalls,
+            replay: Some(ProviderExtension::new("fixture", 1, serde_json::json!({"x":1})).unwrap()),
+        },
+    ] {
+        validator.push(&event).unwrap();
+    }
+    assert_eq!(
+        validator.assembled_bytes(),
+        "callread{}ref文https://example.testwarndetails".len()
+    );
+}
+
+#[test]
 fn token_limit_is_incomplete_for_empty_text_reasoning_and_tool_arguments() {
     for start in [
         None,

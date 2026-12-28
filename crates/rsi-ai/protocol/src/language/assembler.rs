@@ -83,8 +83,9 @@ impl LanguageAssembler {
         kind: ContentDeltaKind,
         fragments: &[impl std::ops::Deref<Target = str>],
     ) -> Result<(), StreamError> {
-        self.grammar.push_deltas(index, kind, fragments)?;
+        let bytes = self.grammar.push_deltas(index, kind, fragments)?;
         let buffer = self.content_buffer(index);
+        buffer.reserve(bytes);
         for fragment in fragments {
             buffer.push_str(fragment);
         }

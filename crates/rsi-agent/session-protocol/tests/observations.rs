@@ -60,6 +60,66 @@ fn length_passes_and_domain_admission_count_attempted_operations_only() {
     assert_eq!(counts[Budgets as usize], 2);
 
     model_prefix_reuses_complete_run_lengths();
+    one_hundred_thousand_character_reply_keeps_usage_without_a_second_length_scan();
+}
+
+fn one_hundred_thousand_character_reply_keeps_usage_without_a_second_length_scan() {
+    use rsi_agent_session_protocol::{ModelAttemptBuilder, ModelAttemptLog};
+    use rsi_ai_protocol::{ContentDelta, ContentStart, FinishReason, LanguageEvent, TokenUsage};
+    use rsi_counters::Category::{Budgets, Counting, Verification};
+
+    let mut builder = ModelAttemptBuilder::new();
+    builder
+        .push(
+            0,
+            LanguageEvent::ContentStarted {
+                index: 0,
+                content: ContentStart::Text,
+            },
+        )
+        .unwrap();
+    let fragment = "ab\n\\".repeat(100);
+    for timestamp in 1..=250 {
+        builder
+            .push(
+                timestamp,
+                LanguageEvent::ContentDelta {
+                    index: 0,
+                    delta: ContentDelta::Text(fragment.clone()),
+                },
+            )
+            .unwrap();
+    }
+    builder
+        .push(251, LanguageEvent::ContentFinished { index: 0 })
+        .unwrap();
+    let usage = TokenUsage::new(32, 25_000, Some(16), Some(8), Some(50)).unwrap();
+    builder.push(252, LanguageEvent::Usage { usage }).unwrap();
+    builder
+        .push(
+            253,
+            LanguageEvent::Finished {
+                reason: FinishReason::Stop,
+                replay: None,
+            },
+        )
+        .unwrap();
+    let attempt = builder.finish(true).unwrap();
+    let bytes = serde_json::to_vec(&attempt).unwrap();
+
+    rsi_counters::snapshot(true);
+    let restored: ModelAttemptLog = serde_json::from_slice(&bytes).unwrap();
+    let counts = rsi_counters::snapshot(true);
+    assert_eq!(restored.usage(), Some(usage));
+    assert!(restored.eq(&attempt), "restored model attempt changed");
+    assert_eq!(
+        (
+            counts[Verification as usize],
+            counts[Counting as usize],
+            counts[Budgets as usize]
+        ),
+        (1, 0, 1)
+    );
 }
 
 fn model_prefix_reuses_complete_run_lengths() {

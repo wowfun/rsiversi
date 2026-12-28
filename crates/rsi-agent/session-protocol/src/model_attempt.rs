@@ -17,6 +17,8 @@ pub const MODEL_ATTEMPT_TERMINAL_RESERVE: usize = 64 * 1024;
 const STREAM_BYTES: usize = MAXIMUM_MODEL_ATTEMPT_BYTES - 4096;
 /// `{"v":2,"retain_context":false,"records":[]}` exact JSON byte length.
 const STREAM_ENVELOPE_BASE_BYTES: usize = 43;
+const EVENT_FRAME_BYTES: usize = br#"{"k":"event","t":,"e":}"#.len();
+const USAGE_FRAME_BYTES: usize = 122;
 /// Seal active in-process delta runs at 32 KiB JSON or 256 fragments so `prefix()` shares `Arc`s.
 const MAX_OPEN_RUN_BYTES: usize = 32 * 1024;
 const MAX_OPEN_RUN_FRAGMENTS: usize = 256;
@@ -113,7 +115,8 @@ fn language_event_json_len(event: &LanguageEvent) -> Result<usize> {
         }
         LanguageEvent::ContentFinished { index } => 36 + u64_decimal_len(u64::from(*index)),
         LanguageEvent::Usage { usage } => {
-            122 + u64_decimal_len(usage.input_tokens())
+            USAGE_FRAME_BYTES
+                + u64_decimal_len(usage.input_tokens())
                 + u64_decimal_len(usage.output_tokens())
                 + opt_u64_json_len(usage.cache_read_tokens())
                 + opt_u64_json_len(usage.cache_write_tokens())
@@ -137,8 +140,7 @@ fn language_event_json_len(event: &LanguageEvent) -> Result<usize> {
 }
 
 fn event_record_json_len(t: u64, event: &LanguageEvent) -> Result<usize> {
-    // `{"k":"event","t":` (17) + t + `,"e":` (5) + event + `}` (1)
-    Ok(17 + u64_decimal_len(t) + 5 + language_event_json_len(event)? + 1)
+    Ok(EVENT_FRAME_BYTES + u64_decimal_len(t) + language_event_json_len(event)?)
 }
 
 /// One packed UTF-8 JSON record inside a version-2 durable or prefix model stream.
@@ -379,8 +381,6 @@ impl ModelAttemptLog {
         if data.v != 2 {
             return Err(invalid("unsupported version"));
         }
-        // The settlement envelope reserve covers the retry chosen after the terminal.
-        let mut encoded = STREAM_ENVELOPE_BASE_BYTES - usize::from(data.retain_context);
         let mut starts = Vec::with_capacity(data.records.len());
         let mut validator = LanguageStreamValidator::new();
         let mut elapsed = 0_u64;
@@ -388,10 +388,6 @@ impl ModelAttemptLog {
         let mut previous_delta = None;
 
         for record in &data.records {
-            encoded += usize::from(!starts.is_empty()) + record.json_len()?;
-            if rsi_counters::observe!(Budgets, encoded > STREAM_BYTES) {
-                return Err(invalid("encoded evidence exceeds 32 MiB"));
-            }
             starts.push(event_total);
             if let ModelStreamRecord::Event { t, e } = record {
                 if matches!(e, LanguageEvent::ContentDelta { .. }) {
@@ -426,7 +422,43 @@ impl ModelAttemptLog {
             }
             event_total += record.event_count() as u64;
         }
+        Self::check_encoded_size(&data, event_total, validator.assembled_bytes())?;
         Self::from_validated_stream(data, starts)
+    }
+
+    fn check_encoded_size(data: &StreamData, events: u64, assembled_bytes: usize) -> Result<()> {
+        if let Some(ModelStreamRecord::Event {
+            e: LanguageEvent::Finished { replay, .. },
+            ..
+        }) = data.records.last()
+        {
+            // Usage has the largest fixed frame (comma, timestamp and five u64s).
+            // Further fragments add two commas, two quotes and one u64 gap each.
+            // JSON escapes expand each admitted UTF-8 byte to at most six bytes.
+            const FRAME: u64 = (1 + EVENT_FRAME_BYTES + USAGE_FRAME_BYTES + 6 * 20) as u64;
+            let records = data.records.len() as u64;
+            let upper = STREAM_ENVELOPE_BASE_BYTES as u64
+                + FRAME * records
+                + 24 * (events - records)
+                + 6 * assembled_bytes as u64
+                + replay
+                    .as_ref()
+                    .map_or(0, rsi_ai_protocol::ProviderExtension::encoded_len)
+                    as u64;
+            if rsi_counters::observe!(Budgets, upper <= STREAM_BYTES as u64) {
+                return Ok(());
+            }
+        }
+        // Size near-limit evidence and failures exactly. Retry metadata fits the
+        // settlement envelope reserve and errors are outside the assembled output.
+        let mut encoded = STREAM_ENVELOPE_BASE_BYTES - usize::from(data.retain_context);
+        for (i, record) in data.records.iter().enumerate() {
+            encoded += usize::from(i != 0) + record.json_len()?;
+            if rsi_counters::observe!(Budgets, encoded > STREAM_BYTES) {
+                return Err(invalid("encoded evidence exceeds 32 MiB"));
+            }
+        }
+        Ok(())
     }
 
     /// Borrows the original admitted stream in record order, including its terminal event.
@@ -2173,6 +2205,80 @@ mod tests {
         let (answer, _, more) = attempt.visible_text_prefixes(5, false);
         assert_eq!(answer, "界al");
         assert!(more);
+    }
+
+    #[test]
+    fn durable_attempt_lengths_cannot_come_from_the_sender() {
+        let mut body = serde_json::json!({
+            "v": 2, "retain_context": true,
+            "records": [{"k": "event", "t": 0, "e": {
+                "type": "finished", "reason": "max_tokens",
+                "replay": {"namespace": "fixture", "version": 1, "value": {"x": 1}}
+            }}]
+        });
+        serde_json::from_value::<ModelAttemptLog>(body.clone()).unwrap();
+        body["assembled_bytes"] = 0.into();
+        assert!(serde_json::from_value::<ModelAttemptLog>(body.clone()).is_err());
+        body.as_object_mut().unwrap().remove("assembled_bytes");
+        body["records"][0]["e"]["replay"]["encoded_len"] = 0.into();
+        assert!(serde_json::from_value::<ModelAttemptLog>(body).is_err());
+    }
+
+    #[test]
+    fn escaped_fragments_and_replay_observe_the_exact_durable_stream_boundary() {
+        let mut data = StreamData {
+            v: 2,
+            retain_context: true,
+            scheduled_retry: None,
+            records: vec![
+                ModelStreamRecord::Event {
+                    t: 0,
+                    e: LanguageEvent::ContentStarted {
+                        index: 0,
+                        content: ContentStart::Text,
+                    },
+                },
+                ModelStreamRecord::Text {
+                    i: 0,
+                    t0: 0,
+                    dt: vec![u64::MAX],
+                    s: vec![SmolStr::default(), "a".into()],
+                },
+                ModelStreamRecord::Event {
+                    t: u64::MAX,
+                    e: LanguageEvent::ContentFinished { index: 0 },
+                },
+                ModelStreamRecord::Event {
+                    t: u64::MAX,
+                    e: LanguageEvent::Finished {
+                        reason: FinishReason::Stop,
+                        replay: Some(
+                            rsi_ai_protocol::ProviderExtension::new(
+                                "fixture.replay",
+                                1,
+                                serde_json::json!({"x":"a".repeat(4096)}),
+                            )
+                            .unwrap(),
+                        ),
+                    },
+                },
+            ],
+        };
+        let remaining = STREAM_BYTES - serde_json::to_vec(&data).unwrap().len();
+        let ModelStreamRecord::Text { s, .. } = &mut data.records[1] else {
+            unreachable!()
+        };
+        s[0] = ("\0".repeat(remaining / 6) + &"x".repeat(remaining % 6)).into();
+        let mut bytes = serde_json::to_vec(&data).unwrap();
+        assert_eq!(bytes.len(), STREAM_BYTES);
+        let attempt: ModelAttemptLog = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(attempt.elapsed_ms(), u64::MAX);
+        let fragment = bytes.iter().position(|b| *b == b'\\').unwrap();
+        bytes.insert(fragment, b'x');
+        let rejected = serde_json::from_slice::<ModelAttemptLog>(&bytes);
+        assert!(
+            matches!(rejected, Err(err) if err.to_string().contains("encoded evidence exceeds"))
+        );
     }
 
     #[test]
