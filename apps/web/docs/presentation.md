@@ -2660,7 +2660,9 @@ Opening Models shows its section heading, intro, optional default conversation
 model selector, configured provider rows and a full-width dashed add action.
 The Auxiliary models card follows the provider list and uses the same model
 catalog. Use a 22px heading line, 12px/18px guidance and 10px between
-sections. Keep both selector labels visible. Route options stay mounted
+sections. Keep both selector labels visible. Stack the model and effort
+selectors when the card is too narrow for both, so the inherited effort
+stays readable beside the Installed list. Route options stay mounted
 across saves. Unrelated setup updates leave the selected reasoning level and
 its options mounted. Loading effort choices
 for another route preserves a provider draft and its focus. Its default

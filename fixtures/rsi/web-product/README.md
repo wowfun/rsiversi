@@ -142,7 +142,8 @@ itself negotiates the service connection.
   Session titles to Add MCP server and from Timeline reports to Translation.
   Set a shared model and effort in Models. Exercise all four task overrides,
   return each to inheritance, and confirm title generation and the shared
-  choice survive the other edits in both languages.
+  choice survive the other edits in both languages. Check that the
+  inherited effort fits beside the Installed list at tablet width.
   The browser regression changes write access during a save and a reload.
   Check the current access notice, confirmed save and restored selections.
   Set a default Subagent model and an explicit allowlist. Check that the

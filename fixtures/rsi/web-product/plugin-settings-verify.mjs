@@ -156,6 +156,18 @@ async function exercise(locale) {
   const saved = () => auxiliary.getByText(zh ? '已保存更改。':'Changes saved.',{exact:true}).waitFor();
   const generate=auxiliary.locator('input[name="generate_titles"]:enabled');
   await generate.waitFor();
+  const effort = input('reasoning_effort');
+  await effort.locator('option[value=low]').waitFor({state:'attached'});
+  await page.setViewportSize({width:768,height:844});
+  assert.equal(await effort.locator('option:checked').textContent(),zh ? '默认 · low':'Default · low');
+  assert(await effort.evaluate(select => {
+    const style = getComputedStyle(select);
+    const context = document.createElement('canvas').getContext('2d');
+    context.font = style.font;
+    const available = select.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    return context.measureText(select.selectedOptions[0].textContent).width <= available;
+  }), 'The inherited effort must remain readable next to the Installed list');
+  await page.setViewportSize(desktop);
   assert.equal(await generate.isChecked(),titles.value.generate_titles);
   await generate.setChecked(!titles.value.generate_titles);
   await saved();

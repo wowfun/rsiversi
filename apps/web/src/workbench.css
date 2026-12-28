@@ -7912,10 +7912,11 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
   gap: 12px;
 }
 
-@media (width > 560px) {
-  .rsi-models-default-card .rsi-models-field-pair {
-    grid-template-columns: minmax(0, 1fr) minmax(7rem, 34%);
-  }
+.rsi-models-default-card .rsi-models-field-pair {
+  display: flex;
+  flex-wrap: wrap;
+  & > :first-child { flex: 2 1 17rem; }
+  & > :last-child { flex: 1 1 11rem; }
 }
 
 .rsi-models-field-pair select.rsi-models-input {
