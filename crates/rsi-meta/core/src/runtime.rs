@@ -59,7 +59,6 @@ mod state;
 mod supplies;
 
 pub use capabilities::DetachedCapability;
-use capabilities::GenerationCapabilitySet;
 pub(crate) use capabilities::{CapabilityEntry, CapabilityUse};
 pub(crate) use effects::CallbackLease;
 pub use effects::{CallerEffect, EffectHandle, EffectTxn};
@@ -150,7 +149,6 @@ struct RuntimeInner {
     next_isolation: AtomicU64,
     next_listener: AtomicU64,
     next_registration: AtomicU64,
-    next_capability_entry: AtomicU64,
     next_call: AtomicU64,
     next_effect: AtomicU64,
     next_supply: AtomicU64,
@@ -278,7 +276,6 @@ struct GenerationData {
     retired_owned_report: CleanupReport,
     registration_closed: Option<Arc<AtomicBool>>,
     cleanup_phase: Option<CleanupPhase>,
-    capabilities: Arc<GenerationCapabilitySet>,
     lease: Arc<AdmissionLease>,
     published: bool,
     target_revision: u64,
@@ -299,7 +296,6 @@ struct ClaimedCleanup {
     services: Vec<(ServiceSlot, Arc<ProviderBinding>)>,
     local_services: Vec<(LocalSlot, Arc<LocalBinding>)>,
     has_listeners: bool,
-    capabilities: Arc<GenerationCapabilitySet>,
     lease: Arc<AdmissionLease>,
     children: Vec<Arc<Fiber>>,
     retired_owned_report: CleanupReport,
@@ -526,7 +522,6 @@ impl Runtime {
                 next_isolation: AtomicU64::new(0),
                 next_listener: AtomicU64::new(0),
                 next_registration: AtomicU64::new(0),
-                next_capability_entry: AtomicU64::new(0),
                 next_call: AtomicU64::new(0),
                 next_effect: AtomicU64::new(0),
                 next_supply: AtomicU64::new(0),

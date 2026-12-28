@@ -86,10 +86,12 @@ metadata. Native ABI capability IDs belong to independent Loader-owned adapter
 tables. A core capability is not an implementation pointer or a product schema.
 Its safe diagnostic form shows only bounded logical service and provider facts.
 Retirement follows the [holder and cleanup ordering](runtime-lifecycle.md#retirement-and-shutdown).
-Each entry has one admission gate. Closing it revokes further transfer
-and calls together. Retirement takes the set of entries once and closes
-all their gates before awaiting any outstanding use. The last live handle
-removes an entry individually only while its generation still owns the set.
+Entries minted by one generation share its outbound admission gate.
+Closing it after effects fences all of that generation's transfers, calls
+and minting at once, including entries now held by another generation.
+Each admitted use pins the issuing gate until its driver finishes. The
+generation drains all such uses and its own outbound calls together.
+Core entries need no numeric identity or per-generation registry.
 After revocation, a live safe handle continues to own its unique entry
 reservation until its final clone or containing Message drops. This prevents
 repeated mint-retire-retain cycles from bypassing the Runtime memory bound. A

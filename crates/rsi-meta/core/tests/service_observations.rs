@@ -39,6 +39,7 @@ async fn one_call_pins_its_holder_through_the_last_inbox_read() {
         let mut locks = [0; 2];
         for (cost, count) in locks.iter_mut().zip([1, 8]) {
             let current = context.lock().unwrap().take().unwrap();
+            check_possession_cost(&current);
             let held: Vec<_> = (0..count)
                 .map(|_| current.service("echo").unwrap())
                 .collect();
@@ -59,7 +60,7 @@ async fn one_call_pins_its_holder_through_the_last_inbox_read() {
         }
         assert_eq!(
             locks[0], locks[1],
-            "retirement drains the whole generation in one pass"
+            "retirement seals one gate regardless of the number of handles"
         );
     }
     let service = context
@@ -108,4 +109,23 @@ async fn one_call_pins_its_holder_through_the_last_inbox_read() {
             "registry, holder, provider, endpoint"
         );
     }
+}
+
+#[cfg(feature = "parity-counters")]
+fn check_possession_cost(context: &rsi_meta::Context) {
+    rsi_counters::snapshot(true);
+    let temporary = context.service("echo").unwrap();
+    let minted = rsi_counters::snapshot(true);
+    drop(temporary);
+    let released = rsi_counters::snapshot(true);
+    assert_eq!(
+        released[rsi_counters::Category::Locking as usize],
+        0,
+        "dropping possession releases capacity without a registry"
+    );
+    assert_eq!(
+        minted[rsi_counters::Category::Locking as usize],
+        2,
+        "only the Runtime and owning generation participate in lookup"
+    );
 }

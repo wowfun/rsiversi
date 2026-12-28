@@ -204,3 +204,67 @@ async fn request_and_response_transfer_rebind_the_exact_call_context() {
         "request capabilities must bind to the provider Context and returned capabilities to the caller Context",
     );
 }
+
+#[tokio::test]
+async fn issuer_retirement_drains_a_transferred_call_but_leaves_its_inbox_to_the_holder() {
+    let runtime = Runtime::default();
+    let captured = Arc::new(Mutex::new(None));
+    support::install_provider(
+        &runtime,
+        "retain-relay",
+        "relay",
+        Arc::new(RetainTransfer(Arc::clone(&captured))),
+    )
+    .await;
+    support::install_provider(
+        &runtime,
+        "cap-echo",
+        "echo",
+        Arc::new(CallerRecordingEcho {
+            callers: Arc::default(),
+        }),
+    )
+    .await;
+    let (issuer, capture) =
+        support::install_consumer(&runtime, "issuer", vec!["echo", "relay"]).await;
+    capture.capabilities[1]
+        .invoke(Message::from_parts(
+            b"transfer".as_slice(),
+            vec![capture.capabilities[0].clone()],
+        ))
+        .await
+        .unwrap();
+    drop(capture);
+
+    let transferred = captured.lock().unwrap().take().unwrap();
+    let mut call = transferred.open().unwrap();
+    let detached = transferred.clone().detach();
+    let retiring = tokio::spawn(async move { issuer.dispose().await });
+    let deadline = std::time::Duration::from_secs(2);
+    tokio::time::timeout(deadline, async {
+        while detached.upgrade().is_ok() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("issuer did not revoke the transferred entry");
+    assert_eq!(transferred.open().unwrap_err(), MetaError::StaleCapability);
+    assert!(!retiring.is_finished());
+
+    call.send(Message::new(b"admitted".as_slice()))
+        .await
+        .unwrap();
+    call.finish();
+    assert!(
+        tokio::time::timeout(deadline, retiring)
+            .await
+            .expect("issuer waited for a different holder's inbox")
+            .unwrap()
+            .is_clean()
+    );
+    assert_eq!(runtime.resource_snapshot().service_calls.current, 1);
+    assert_eq!(call.recv().await.unwrap().unwrap().as_bytes(), b"admitted");
+    assert!(call.recv().await.unwrap().is_none());
+    drop((call, transferred, detached));
+    assert!(runtime.shutdown().await.is_clean());
+}

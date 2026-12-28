@@ -93,12 +93,11 @@ impl Runtime {
                         retired_owned_report: CleanupReport::default(),
                         registration_closed: None,
                         cleanup_phase: None,
-                        capabilities: GenerationCapabilitySet::new(),
                         lease: Arc::new(AdmissionLease::default()),
                         published: false,
                         target_revision,
                     };
-                    let capabilities = Arc::clone(&active.capabilities);
+                    let issuer = Arc::clone(&active.lease);
                     let activation = self.begin_admission().and_then(|_admission| {
                         self.install_effect(owner, activation_label, &mut active)
                     });
@@ -117,7 +116,7 @@ impl Runtime {
                                 .config,
                         ),
                         prepared_state,
-                        capabilities,
+                        issuer,
                         data.target_revision,
                         activation,
                     ))
@@ -128,7 +127,7 @@ impl Runtime {
                 None
             }
         };
-        let Some((factory, config, prepared_state, capabilities, target_revision, activation)) =
+        let Some((factory, config, prepared_state, issuer, target_revision, activation)) =
             installed
         else {
             // A provider, attempt, desired revision, or disposal state changed
@@ -149,7 +148,7 @@ impl Runtime {
         let inject = resolved_bindings
             .into_iter()
             .map(|(key, binding)| {
-                self.mint_capability(&context, owner, &capabilities, binding)
+                self.mint_capability(&context, owner, Arc::clone(&issuer), binding)
                     .map(|capability| (key, capability))
             })
             .collect::<Result<BTreeMap<_, _>>>();

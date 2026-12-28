@@ -412,17 +412,17 @@ impl Runtime {
 
         let capability = if capture {
             let fiber = self.owner_fiber(owner)?;
-            let capabilities = {
+            let issuer = {
                 let data = owner.live_on(&fiber)?;
                 Arc::clone(
                     &data
                         .active
                         .as_ref()
                         .expect("live Fiber has a generation")
-                        .capabilities,
+                        .lease,
                 )
             };
-            Some(self.mint_capability(context, owner, &capabilities, Arc::clone(&binding))?)
+            Some(self.mint_capability(context, owner, issuer, Arc::clone(&binding))?)
         } else {
             None
         };

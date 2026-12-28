@@ -1,69 +1,11 @@
 #![allow(clippy::wildcard_imports)] // This is one implementation partition of runtime.
 
 use super::*;
-use std::collections::BTreeMap;
-
-/// The generation takes the table once to close admission on every live entry.
-#[derive(Debug)]
-pub(crate) struct GenerationCapabilitySet {
-    entries: Mutex<Option<BTreeMap<u64, Weak<CapabilityEntry>>>>,
-}
-
-impl GenerationCapabilitySet {
-    pub(super) fn new() -> Arc<Self> {
-        Arc::new(Self {
-            entries: Mutex::new(Some(BTreeMap::new())),
-        })
-    }
-
-    fn register(&self, entry: &Arc<CapabilityEntry>) -> Result<()> {
-        let mut entries = self
-            .entries
-            .lock()
-            .expect("generation capability set poisoned");
-        let entries = entries.as_mut().ok_or_else(|| entry.owner.stale())?;
-        entries.insert(entry.id, Arc::downgrade(entry));
-        Ok(())
-    }
-
-    fn unregister(&self, id: u64) {
-        if let Some(entries) = self
-            .entries
-            .lock()
-            .expect("generation capability set poisoned")
-            .as_mut()
-        {
-            entries.remove(&id);
-        }
-    }
-
-    pub(super) async fn revoke(&self) {
-        let entries = self
-            .entries
-            .lock()
-            .expect("generation capability set poisoned")
-            .take()
-            .expect("the generation owns one revocation");
-        let mut draining = Vec::new();
-        for entry in entries.into_values().filter_map(|entry| entry.upgrade()) {
-            if entry.admission.close() {
-                draining.push(entry);
-            }
-        }
-        // Existing drivers own their use through completion. Close all entries
-        // before joining any of them, so none can admit another call.
-        for entry in draining {
-            entry.admission.wait_drained().await;
-        }
-    }
-}
 
 pub(crate) struct CapabilityEntry {
-    id: u64,
     owner: Owner,
     pub(crate) binding: Arc<ProviderBinding>,
-    admission: AdmissionLease,
-    generation: Weak<GenerationCapabilitySet>,
+    issuer: Arc<AdmissionLease>,
     _reservation: ResourceReservation,
 }
 
@@ -146,7 +88,7 @@ impl fmt::Debug for CapabilityEntry {
 
 impl CapabilityEntry {
     pub(crate) fn validate_transfer(&self) -> Result<()> {
-        if self.admission.is_closed() {
+        if self.issuer.is_closed() {
             Err(MetaError::StaleCapability)
         } else {
             Ok(())
@@ -154,20 +96,10 @@ impl CapabilityEntry {
     }
 
     pub(super) fn acquire_use(self: &Arc<Self>) -> Result<CapabilityUse> {
-        if !self.admission.try_acquire() {
+        if !self.issuer.try_acquire() {
             return Err(MetaError::StaleCapability);
         }
         Ok(CapabilityUse(Arc::clone(self)))
-    }
-}
-
-impl Drop for CapabilityEntry {
-    fn drop(&mut self) {
-        if !self.admission.is_closed()
-            && let Some(generation) = self.generation.upgrade()
-        {
-            generation.unregister(self.id);
-        }
     }
 }
 
@@ -175,7 +107,7 @@ pub(crate) struct CapabilityUse(Arc<CapabilityEntry>);
 
 impl Drop for CapabilityUse {
     fn drop(&mut self) {
-        self.0.admission.release();
+        self.0.issuer.release();
     }
 }
 
@@ -188,26 +120,11 @@ impl fmt::Debug for CapabilityUse {
 }
 
 impl Runtime {
-    fn next_capability_entry_id(&self) -> Result<u64> {
-        self.inner
-            .next_capability_entry
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| {
-                value.checked_add(1)
-            })
-            .map(|previous| previous + 1)
-            .map_err(|_| {
-                self.inner.resources.capability_entries.record_rejection();
-                MetaError::CapacityExhausted {
-                    resource: "capability entry identities",
-                }
-            })
-    }
-
     pub(super) fn mint_capability(
         &self,
         context: &Context,
         owner: Owner,
-        generation: &Arc<GenerationCapabilitySet>,
+        issuer: Arc<AdmissionLease>,
         binding: Arc<ProviderBinding>,
     ) -> Result<Capability> {
         let reservation = self
@@ -218,16 +135,15 @@ impl Runtime {
             .ok_or(MetaError::CapacityExhausted {
                 resource: "capability entries",
             })?;
-        let id = self.next_capability_entry_id()?;
+        if issuer.is_closed() {
+            return Err(owner.stale());
+        }
         let entry = Arc::new(CapabilityEntry {
-            id,
             owner,
             binding,
-            admission: AdmissionLease::default(),
-            generation: Arc::downgrade(generation),
+            issuer,
             _reservation: reservation,
         });
-        generation.register(&entry)?;
         Ok(Capability {
             holder: context.clone(),
             entry,
@@ -241,7 +157,6 @@ mod tests {
 
     fn occupied_entry() -> (Runtime, Arc<CapabilityEntry>) {
         let runtime = Runtime::default();
-        let generation = GenerationCapabilitySet::new();
         let binding = Arc::new(ProviderBinding {
             supply: SupplyId::new(FiberId(1), FiberGeneration(1), 1),
             key: ServiceKey::new("direct-entry-test"),
@@ -259,17 +174,14 @@ mod tests {
             .try_reserve(1)
             .unwrap();
         let entry = Arc::new(CapabilityEntry {
-            id: 1,
             owner: Owner {
                 fiber: FiberId(2),
                 generation: FiberGeneration(2),
             },
             binding,
-            admission: AdmissionLease::default(),
-            generation: Arc::downgrade(&generation),
+            issuer: Arc::new(AdmissionLease::default()),
             _reservation: reservation,
         });
-        generation.register(&entry).unwrap();
         (runtime, entry)
     }
 
@@ -292,21 +204,19 @@ mod tests {
     }
 
     #[test]
-    fn capability_entry_identity_exhaustion_fails_closed() {
+    fn mint_racing_with_a_closed_generation_releases_capacity() {
         let executor = tokio::runtime::Runtime::new().unwrap();
         let _entered = executor.enter();
-        let runtime = Runtime::default();
-        runtime
-            .inner
-            .next_capability_entry
-            .store(u64::MAX, Ordering::Release);
-
-        assert_eq!(
-            runtime.next_capability_entry_id(),
-            Err(MetaError::CapacityExhausted {
-                resource: "capability entry identities",
-            }),
+        let (runtime, entry) = occupied_entry();
+        let owner = entry.owner;
+        entry.issuer.close();
+        let result = runtime.mint_capability(
+            &runtime.root(),
+            owner,
+            Arc::clone(&entry.issuer),
+            Arc::clone(&entry.binding),
         );
-        assert_eq!(runtime.resource_snapshot().capability_entries.rejected, 1);
+        assert_eq!(result.unwrap_err(), owner.stale());
+        assert_eq!(runtime.resource_snapshot().capability_entries.current, 1);
     }
 }

@@ -63,7 +63,6 @@ impl Runtime {
                     .map(|(slot, service)| (*slot, Arc::clone(&service.binding)))
                     .collect::<Vec<_>>(),
                 has_listeners: !active.local_listeners.is_empty(),
-                capabilities: Arc::clone(&active.capabilities),
                 lease: Arc::clone(&active.lease),
                 children: std::mem::take(&mut active.children),
                 retired_owned_report: std::mem::take(&mut active.retired_owned_report),
@@ -129,7 +128,6 @@ impl Runtime {
             services,
             local_services,
             has_listeners,
-            capabilities,
             lease,
             children,
             retired_owned_report,
@@ -183,9 +181,9 @@ impl Runtime {
             for effect in effects.into_values().rev() {
                 report.extend_bounded(effect.retire(self).await, maximum_entries, maximum_bytes);
             }
-            lease.close();
-            capabilities.revoke().await;
-            lease.wait_drained().await;
+            if lease.close() {
+                lease.wait_drained().await;
+            }
         })
         .await;
         report

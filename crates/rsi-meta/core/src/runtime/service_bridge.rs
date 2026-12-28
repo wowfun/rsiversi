@@ -13,7 +13,7 @@ impl Runtime {
         let owner = context.owner.ok_or_else(|| MetaError::ServiceUnavailable {
             service: key.clone(),
         })?;
-        let (binding, capabilities) = {
+        let (binding, issuer) = {
             let state = self.inner.state.lock().expect("runtime state poisoned");
             let (_, data) = owner.live_in(&state.fibers)?;
             let active = data
@@ -32,9 +32,9 @@ impl Runtime {
                     service: key.clone(),
                 });
             };
-            (binding, Arc::clone(&active.capabilities))
+            (binding, Arc::clone(&active.lease))
         };
-        self.mint_capability(context, owner, &capabilities, binding)
+        self.mint_capability(context, owner, issuer, binding)
     }
 
     #[allow(clippy::too_many_lines)] // Admission, tracing, channels, and the owned task form one seam.
