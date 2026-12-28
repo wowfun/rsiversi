@@ -695,7 +695,7 @@ async fn launch(dev: &Development, options: &Options, signals: &mut Signals) -> 
             .arg("--assets")
             .arg(dev.directory.join("publication/bundle/assets"));
         eprintln!(
-            "Open {origin}. In another terminal, run {} run devices register dev-web and paste the receipt into the sign-in form. Select 'Allow local HTTP for development' before connecting.",
+            "Open {origin}. In another terminal, run {} run devices register dev-web and paste the receipt into the sign-in form.",
             shell_argument(
                 dev.directory
                     .join("run")
