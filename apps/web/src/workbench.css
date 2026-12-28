@@ -335,16 +335,14 @@ html[data-input-modality="keyboard"] :is(
     text-overflow: ellipsis;
     pointer-events: none;
   }
-  @container (width < 33em) {
+  @container (width < 66ch) {
     &[data-compact-hint]::after { content: attr(data-compact-hint); }
   }
-  @container (width >= 22em) {
-    .rsi-new-conversation &[data-compact-hint]::after {
-      content: attr(placeholder);
-      white-space: normal;
-      word-break: keep-all;
-      text-wrap: balance;
-    }
+  .rsi-new-conversation &[data-compact-hint]::after {
+    white-space: normal;
+    word-break: keep-all;
+    text-wrap: balance;
+    @container (width >= 33ch) { content: attr(placeholder); }
   }
 }
 
@@ -5558,7 +5556,8 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   overflow-y: auto;
-  contain: layout style inline-size;
+  contain: layout style;
+  container-type: inline-size;
   cursor: text;
 }
 .rsi-input-attachments:not([hidden]) { display: contents; }

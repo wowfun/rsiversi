@@ -21633,6 +21633,34 @@ async function checkInputHint(context, origin, locale) {
     assert.equal(phone.height, wide.height);
     assert.equal(await prompt.evaluate(el => getComputedStyle(el,"::after").textWrapMode), "wrap");
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,`hint-phone-${locale}.png`)});
+    const font = (size, family) => page.evaluate(async ([size, family]) => {
+      const {preferences} = window.__E2E__.controller;
+      await preferences.save("appearance", "content_font_size", size);
+      await preferences.save("appearance", "text_font_family", family);
+    }, [size, family]);
+    await font(22, "monospace");
+    for (const width of [390, 320]) {
+      await page.setViewportSize({width, height:700});
+      const measured = await prompt.evaluate(el => {
+        const style = getComputedStyle(el, "::after");
+        const sample = document.createElement("span");
+        const available = el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+        Object.assign(sample.style, {
+          position:"absolute", visibility:"hidden", width:available+"px",
+          font:style.font, whiteSpace:style.whiteSpace, textWrap:style.textWrap,
+          wordBreak:style.wordBreak, overflowWrap:style.overflowWrap,
+        });
+        sample.textContent = JSON.parse(style.content);
+        document.body.append(sample);
+        const height = el.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+        const fits = sample.scrollWidth <= sample.clientWidth && sample.scrollHeight <= height + 1;
+        sample.remove();
+        return {fits, text:sample.textContent, size:style.fontSize};
+      });
+      assert.deepEqual(measured, {fits:true, text:hint.text, size:"22px"}, "large hints fit the reserved lines");
+      assert.equal(await prompt.getAttribute("aria-placeholder"), normal);
+    }
+    await font(14, "");
     await page.setViewportSize({width:320,height:700});
     const label = await prompt.getAttribute("aria-label");
     await page.evaluate(guide => {
