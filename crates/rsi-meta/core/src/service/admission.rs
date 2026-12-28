@@ -1,13 +1,11 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::Notify;
-use tokio_util::sync::CancellationToken;
 
 #[derive(Debug, Default)]
 pub(crate) struct AdmissionLease {
     state: AtomicUsize,
     drained: Notify,
-    closed: CancellationToken,
 }
 
 impl AdmissionLease {
@@ -39,37 +37,21 @@ impl AdmissionLease {
     }
 
     pub(crate) fn close(&self) {
-        let previous = self.state.fetch_or(Self::CLOSED, Ordering::AcqRel);
-        self.retire();
-        if previous & Self::ACTIVE == 0 {
-            self.drained.notify_waiters();
-        }
+        self.state.fetch_or(Self::CLOSED, Ordering::AcqRel);
     }
 
-    pub(crate) fn retire(&self) {
-        self.closed.cancel();
-    }
-
+    /// Call after closing. The count can only fall and zero is final.
     pub(crate) async fn wait_drained(&self) {
-        loop {
-            let notified = self.drained.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if self.state.load(Ordering::Acquire) & Self::ACTIVE == 0 {
-                return;
-            }
-            notified.as_mut().await;
+        let drained = self.drained.notified();
+        if self.state.load(Ordering::Acquire) != Self::CLOSED {
+            drained.await;
         }
-    }
-
-    pub(crate) fn retirement_observer(&self) -> super::CancellationObserver {
-        super::CancellationObserver::new(self.closed.clone())
     }
 
     fn release(&self) {
         let previous = self.state.fetch_sub(1, Ordering::AcqRel);
         debug_assert_ne!(previous & Self::ACTIVE, 0);
-        if previous & Self::ACTIVE == 1 {
+        if previous == Self::CLOSED | 1 {
             self.drained.notify_waiters();
         }
     }
@@ -90,18 +72,24 @@ impl Drop for LeaseGuard {
 mod tests {
     use super::*;
 
-    #[test]
-    fn retirement_notifies_before_closure_fences_all_new_acquisitions() {
+    #[tokio::test]
+    async fn only_the_last_release_after_closure_notifies_drainers() {
         let lease = Arc::new(AdmissionLease::default());
-        let observer = lease.retirement_observer();
-        lease.retire();
-        assert!(observer.is_cancelled());
-        let admitted_before_seal = lease
-            .acquire()
-            .expect("existing holders can call until closure");
-        lease.close();
+        let mut signal = std::pin::pin!(lease.drained.notified());
+        drop(lease.acquire().unwrap());
+        assert!(futures_util::poll!(&mut signal).is_pending());
 
+        let first = lease.acquire().unwrap();
+        let last = lease.acquire().unwrap();
+        lease.close();
+        let mut draining = std::pin::pin!(lease.wait_drained());
+        assert!(futures_util::poll!(&mut draining).is_pending());
+        drop(first);
+        assert!(futures_util::poll!(&mut signal).is_pending());
+        drop(last);
+        assert!(futures_util::poll!(&mut signal).is_ready());
+        assert!(futures_util::poll!(&mut draining).is_ready());
         assert!(lease.acquire().is_none());
-        drop(admitted_before_seal);
+        assert!(futures_util::poll!(std::pin::pin!(lease.wait_drained())).is_ready());
     }
 }

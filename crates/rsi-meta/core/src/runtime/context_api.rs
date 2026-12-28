@@ -37,7 +37,9 @@ impl Context {
     /// the owner; adapters still join their work through ordinary owned cleanup.
     pub fn retirement_observer(&self) -> Result<crate::CancellationObserver> {
         let Some(owner) = self.owner else {
-            return Ok(self.runtime.inner.runtime_admission.retirement_observer());
+            return Ok(crate::CancellationObserver::new(
+                self.runtime.inner.terminal_cancellation.clone(),
+            ));
         };
         let state = self
             .runtime
@@ -45,12 +47,10 @@ impl Context {
             .state
             .lock()
             .expect("runtime state poisoned");
-        let (_, data) = owner.live_in(&state.fibers)?;
-        let active = data.active.as_ref().ok_or(MetaError::StaleContext {
-            fiber: owner.fiber,
-            generation: owner.generation,
-        })?;
-        Ok(active.lease.retirement_observer())
+        let (_, mut data) = owner.live_in(&state.fibers)?;
+        let active = data.active.as_mut().expect("live owner has a generation");
+        let token = active.retirement.get_or_insert_with(CancellationToken::new);
+        Ok(crate::CancellationObserver::new(token.clone()))
     }
 
     /// Returns the currently visible safe-Rust Local object, if any.

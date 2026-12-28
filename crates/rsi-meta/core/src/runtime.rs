@@ -268,6 +268,7 @@ struct GenerationData {
     bindings: BTreeMap<ServiceKey, Arc<ProviderBinding>>,
     local_bindings: BTreeMap<TypeId, Arc<LocalBinding>>,
     activation_cancellation: CancellationToken,
+    retirement: Option<CancellationToken>,
     effects: BTreeMap<u64, Arc<EffectRecord>>,
     effect_budget: Arc<GenerationBudget>,
     effect_transaction_budget: Arc<GenerationBudget>,
@@ -295,6 +296,7 @@ struct StagedLocalService {
 }
 
 struct ClaimedCleanup {
+    retirement: Option<CancellationToken>,
     generation: FiberGeneration,
     services: Vec<(ServiceSlot, Arc<ProviderBinding>)>,
     local_services: Vec<(LocalSlot, Arc<LocalBinding>)>,

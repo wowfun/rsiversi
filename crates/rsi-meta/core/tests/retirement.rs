@@ -55,7 +55,9 @@ async fn retirement_observation_is_exact_to_generation_and_does_not_hold_admissi
         .await
         .unwrap();
     let (old, first) = capture.generations.lock().unwrap()[0].clone();
+    let another = old.retirement_observer().unwrap();
     assert!(!first.is_cancelled());
+    assert!(!another.is_cancelled());
     tokio::time::timeout(
         Duration::from_secs(5),
         fiber.reconfigure(ConfigValue::Bool(true)),
@@ -64,6 +66,7 @@ async fn retirement_observation_is_exact_to_generation_and_does_not_hold_admissi
     .unwrap()
     .unwrap();
     assert!(first.is_cancelled());
+    assert!(another.is_cancelled());
     assert!(matches!(
         old.retirement_observer(),
         Err(MetaError::StaleContext { .. })
@@ -86,4 +89,16 @@ async fn retirement_observation_is_exact_to_generation_and_does_not_hold_admissi
             .is_clean()
     );
     assert!(root.is_cancelled());
+    assert!(runtime.root().retirement_observer().unwrap().is_cancelled());
+}
+
+#[tokio::test]
+async fn terminal_publication_notifies_existing_and_late_root_observers() {
+    let runtime = Runtime::default();
+    let root = runtime.root();
+    let observer = root.retirement_observer().unwrap();
+    runtime.mark_terminal("stopped");
+    assert!(observer.is_cancelled());
+    assert!(root.retirement_observer().unwrap().is_cancelled());
+    assert!(runtime.shutdown().await.is_complete());
 }

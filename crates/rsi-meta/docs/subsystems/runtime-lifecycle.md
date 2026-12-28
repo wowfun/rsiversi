@@ -36,7 +36,11 @@ Rejected application drops the preparation outside the guards.
 `Context::retirement_observer` captures an observation-only signal for the exact
 live generation, or Runtime admission for a root Context. It fires when that
 owner starts retirement, before draining calls, children, or deferred cleanup.
-It retains neither execution admission nor the Runtime. Local adapters use it
+Root observers share the Runtime stop signal. Each generation creates its own
+signal on the first observation. An admission gate only tracks closure and
+outstanding uses. Drain waits begin after closure and only the last release
+of a closed gate wakes them.
+The observer retains neither execution admission nor the Runtime. Local adapters use it
 to release suspended outbound calls that their later deferred cleanup must join;
 the signal grants no cleanup authority and does not replace owned cleanup.
 

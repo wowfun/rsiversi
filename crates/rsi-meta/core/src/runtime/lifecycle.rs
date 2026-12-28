@@ -102,6 +102,7 @@ impl Runtime {
                 };
                 let run = Arc::clone(&active.cleanup);
                 let claimed = run.try_start().then(|| ClaimedCleanup {
+                    retirement: active.retirement.take(),
                     generation: active.generation,
                     services: active
                         .services
@@ -200,6 +201,7 @@ impl Runtime {
         claimed: ClaimedCleanup,
     ) -> CleanupReport {
         let ClaimedCleanup {
+            retirement,
             generation,
             services,
             local_services,
@@ -213,7 +215,9 @@ impl Runtime {
         let maximum_entries = self.inner.limits.payloads.maximum_diagnostic_entries;
         let maximum_bytes = self.inner.limits.payloads.maximum_diagnostic_bytes;
         let mut report = retired_owned_report;
-        lease.retire();
+        if let Some(signal) = retirement {
+            signal.cancel();
+        }
         let reconciliation =
             self.withdraw_generation_services(&services, &local_services, Some(fiber.id));
         if has_listeners {

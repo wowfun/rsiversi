@@ -69,6 +69,7 @@ impl Runtime {
                         bindings,
                         local_bindings,
                         activation_cancellation: activation_cancellation.clone(),
+                        retirement: None,
                         effects: BTreeMap::new(),
                         effect_budget: Arc::new(GenerationBudget::new(
                             self.inner.limits.topology.maximum_effects_per_fiber,
