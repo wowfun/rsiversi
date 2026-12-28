@@ -91,6 +91,29 @@ fn slice(text: &str, start: usize) -> Result<String> {
     }
     Ok(text[start..end].to_owned())
 }
+impl TermState {
+    pub(super) fn push_output(&mut self, text: &str) -> Result<()> {
+        if text.is_empty() {
+            return Ok(());
+        }
+        let text: Arc<str> = text.into();
+        let size = self.status.size;
+        for follower in self.followers.values_mut() {
+            follower.push(text.clone(), size)?;
+        }
+        self.unparsed_bytes += chunk_cost(text.len());
+        self.unparsed.push_back(text);
+        if self.unparsed_bytes > MAXIMUM_FOLLOWER_BYTES {
+            self.fit_parser();
+            while self.unparsed_bytes > MAXIMUM_FOLLOWER_BYTES {
+                let evicted = self.unparsed.pop_front().expect("nonempty unparsed output");
+                self.unparsed_bytes -= chunk_cost(evicted.len());
+                self.parser.process(evicted.as_bytes());
+            }
+        }
+        Ok(())
+    }
+}
 impl Term {
     fn refresh_snapshot(&self, state: &mut TermState, attachment: &str) -> Result<()> {
         if state.resizing {
@@ -151,29 +174,10 @@ impl Term {
                 follower.appearance_pending = true;
             }
         }
-        if text.is_empty() {
-            if state.filter.changed {
-                drop(state);
-                self.changed.notify_waiters();
-            }
+        if text.is_empty() && !state.filter.changed {
             return Ok(());
         }
-        let text: Arc<str> = text.as_ref().into();
-        let size = state.status.size;
-        for follower in state.followers.values_mut() {
-            follower.push(text.clone(), size)?;
-        }
-        state.unparsed_bytes += chunk_cost(text.len());
-        state.unparsed.push_back(text);
-        while state.unparsed_bytes > MAXIMUM_FOLLOWER_BYTES {
-            let Some(evicted) = state.unparsed.pop_front() else {
-                state.unparsed_bytes = 0;
-                break;
-            };
-            state.unparsed_bytes -= chunk_cost(evicted.len());
-            state.fit_parser();
-            state.parser.process(evicted.as_bytes());
-        }
+        state.push_output(&text)?;
         drop(state);
         self.changed.notify_waiters();
         Ok(())

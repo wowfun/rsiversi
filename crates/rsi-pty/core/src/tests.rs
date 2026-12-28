@@ -14,6 +14,7 @@ struct Fake {
     stopped: AtomicBool,
     hold_reap: AtomicBool,
     fail_reap: AtomicBool,
+    final_bytes: Mutex<Vec<u8>>,
     changed: Notify,
     writes: Mutex<Vec<Vec<u8>>>,
     waits: AtomicUsize,
@@ -34,7 +35,7 @@ impl PtyControl for Fake {
     async fn read(&self) -> rsi_process::Result<PtyRead> {
         self.wait().await?;
         Ok(PtyRead {
-            bytes: vec![],
+            bytes: std::mem::take(&mut *lock(&self.final_bytes)),
             eof: true,
         })
     }
@@ -170,6 +171,54 @@ fn fixture_with_process(
     });
     (scope, term, process)
 }
+#[tokio::test]
+async fn eof_publishes_a_truncated_scalar_once_and_keeps_control_payloads_hidden() {
+    for (first, last, expected, columns) in [
+        (b"\xe2".as_slice(), b"".as_slice(), "ok◊", 3),
+        (b"\xf0\x9f", b"\x9a", "ok◊", 3),
+        (b"\xf0\x9f", b"\x9a\x80!", "ok🚀!", 5),
+        (b"\xe0", b"\x80a", "ok◊◊a", 5),
+        (b"\x1b]2;hidden\xf0", b"\x9f", "ok", 2),
+        (b"\x1bPpayload\xe2", b"", "ok", 2),
+        (b"\x1b[31\xe2", b"", "ok", 2),
+        (b"\x1b", b"\xf0\x9f", "ok", 2),
+    ] {
+        let (scope, term, process) = fixture();
+        let mut output = scope.output("pty".into(), "writer".into(), 1, 0, false);
+        let initial = output.next().await.unwrap().unwrap();
+        term.feed(b"ok").unwrap();
+        term.feed(first).unwrap();
+        lock(&process.final_bytes).extend_from_slice(last);
+        process.terminate();
+        term.closed().await.unwrap();
+        let page = output.next().await.unwrap().unwrap();
+        assert_eq!(page.text, expected);
+        assert_eq!(
+            page.next_cursor,
+            initial.next_cursor + expected.len() as u64
+        );
+        assert!(page.appearance.is_none());
+        let end = output.next().await.unwrap().unwrap();
+        assert!(end.text.is_empty());
+        assert!(matches!(end.terminal.phase, Phase::Exited { .. }));
+        assert!(output.next().await.is_none());
+        {
+            let mut state = lock(&term.inner);
+            state.sync_parser();
+            assert_eq!(state.parser.screen().contents(), expected);
+            assert_eq!(state.parser.screen().cursor_position(), (0, columns));
+            assert_eq!(state.filter.retained(), 0);
+        }
+        let attachment = term.attach().unwrap();
+        let snapshot = term.read(&attachment.id, 1, 0, false).await.unwrap();
+        let mut restored = vt100::Parser::new(24, 80, 0);
+        restored.process(snapshot.text.as_bytes());
+        assert_eq!(restored.screen().contents(), expected);
+        assert_eq!(restored.screen().cursor_position(), (0, columns));
+        scope.retire().await.unwrap();
+    }
+}
+
 #[tokio::test]
 async fn phase_distinguishes_a_retained_exit_from_a_missing_or_retired_terminal() {
     let (scope, term, _) = fixture();

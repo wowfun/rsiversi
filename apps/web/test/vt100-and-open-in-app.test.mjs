@@ -201,6 +201,16 @@ test("VT100 reports the cursor at the query, across chunks, with no private or s
   }
 });
 
+test("PTY substitutes and literal replacement characters each occupy one cell", () => {
+  const screen = new Vt100Screen(12, 3);
+  const input = new TextEncoder().encode("ok◊◊a�");
+  for (const byte of input) screen.writeBytes(Uint8Array.of(byte));
+  assert.equal(screen.readRowText(0), "ok◊◊a�");
+  assert.equal(screen.cursorCol, 6);
+  screen.writeText("\r\nok🚀!");
+  assert.equal(screen.cursorCol, 5);
+});
+
 test("unwritten cells stay blank across cursor movement, alternate screens and reflow", () => {
   const screen = new Vt100Screen(10, 3);
   const doc = createMockDocument();

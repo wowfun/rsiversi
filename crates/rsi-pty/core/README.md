@@ -26,10 +26,22 @@ A resumed stream at a nonzero cursor reports the grid even when the last
 metadata page was lost. Interactive echoes never wait for a timer. A subscription receiving
 a partial bulk page (at least 2 KiB) can collect more data for up to one
 millisecond before publishing the page. A full page, reset or exit releases
-the batch immediately. The UTF-8 filter borrows ordinary text directly and
-discards application strings except for candidates for the [OSC
-allowlist](../README.md). Only the latest terminal appearance is retained.
-A changed appearance wakes waiting readers even without printable bytes.
+the batch immediately.
+
+The filter borrows ordinary UTF-8 directly. A read can end in up to three
+bytes of an incomplete scalar. The next read supplies just its continuation,
+and the first unrelated byte starts a new character or control. Each
+malformed subsequence in ordinary text, including a truncated scalar at
+clean EOF, displays as a single lozenge ◊ (U+25CA). It takes one cell in
+both the browser and the retained screen. Valid text passes through
+unchanged. A literal U+FFFD therefore reaches live readers, though
+`vt100` 0.16.2 omits that character from reconstructed screens. Unfinished
+controls stay suppressed, including an incomplete scalar inside an OSC payload.
+The filter discards application strings except for candidates for the
+[OSC allowlist](../README.md). Only the latest terminal appearance is retained.
+The filter validates a different title before saving it. Repeating the saved
+title is a no-op. A changed appearance wakes waiting readers even without
+printable bytes.
 Each reader gets the complete appearance on change, reset or stream restart.
 An ordinary output page neither clones nor encodes it. Server-side `vt100`
 screen emulation catches up lazily from a bounded 2 MiB unparsed queue.

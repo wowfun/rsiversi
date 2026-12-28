@@ -1,5 +1,7 @@
 //! Terminal control sequences are withheld until complete and capped before parsing.
 const CAP: usize = 8192;
+// vt100 treats U+FFFD as an unhandled character and would lose a cell on reattach.
+const SUBSTITUTE: &str = "◊";
 #[derive(Debug, Clone, Copy, Default)]
 enum State {
     #[default]
@@ -16,7 +18,8 @@ pub struct Filter {
     state: State,
     pending: String,
     oversized: bool,
-    utf8: Vec<u8>,
+    utf8: [u8; 4],
+    buffered: usize,
     pub(super) appearance: Option<rsi_pty_protocol::Appearance>,
     pub(super) changed: bool,
 }
@@ -27,11 +30,11 @@ fn ordinary(raw: &[u8]) -> usize {
         .unwrap_or(raw.len())
 }
 impl Filter {
-    pub fn feed<'a>(&mut self, bytes: &'a [u8]) -> std::borrow::Cow<'a, str> {
+    pub fn feed<'a>(&mut self, mut bytes: &'a [u8]) -> std::borrow::Cow<'a, str> {
         use std::borrow::Cow;
         rsi_counters::observe!(Encoding);
         self.changed = false;
-        if self.utf8.is_empty()
+        if self.buffered == 0
             && matches!(self.state, State::Ground)
             && let Ok(text) = std::str::from_utf8(bytes)
         {
@@ -45,33 +48,61 @@ impl Filter {
             return Cow::Owned(out);
         }
         let mut out = String::new();
-        let mut prefix = std::mem::take(&mut self.utf8);
-        let input = if prefix.is_empty() {
-            bytes
-        } else {
-            prefix.extend_from_slice(bytes);
-            &prefix
-        };
-        let mut chunks = input.utf8_chunks().peekable();
+        if !matches!(self.state, State::String { .. }) {
+            out.reserve(self.buffered + bytes.len());
+        }
+        // Only the incomplete scalar crosses reads. A byte that cannot
+        // continue it may start a new character or control sequence.
+        while self.buffered > 0
+            && let Some((&next, rest)) = bytes.split_first()
+        {
+            self.utf8[self.buffered] = next;
+            let scalar = self.utf8;
+            match std::str::from_utf8(&scalar[..=self.buffered]) {
+                Ok(text) => {
+                    self.buffered = 0;
+                    self.text(text, &mut out);
+                }
+                Err(error) if error.error_len().is_none() => self.buffered += 1,
+                Err(_) => {
+                    self.buffered = 0;
+                    self.invalid(&mut out);
+                    break;
+                }
+            }
+            bytes = rest;
+        }
+        let mut chunks = bytes.utf8_chunks().peekable();
         while let Some(chunk) = chunks.next() {
             self.text(chunk.valid(), &mut out);
             let invalid = chunk.invalid();
             if invalid.is_empty() {
                 continue;
             }
-            // An incomplete scalar at a read boundary belongs to the next input.
             if chunks.peek().is_none()
                 && std::str::from_utf8(invalid).is_err_and(|error| error.error_len().is_none())
             {
-                self.utf8.extend_from_slice(invalid);
-            } else if matches!(self.state, State::String { .. }) {
-                self.oversized = true;
-                self.pending.clear();
+                self.utf8[..invalid.len()].copy_from_slice(invalid);
+                self.buffered = invalid.len();
             } else {
-                self.text("�", &mut out);
+                self.invalid(&mut out);
             }
         }
         Cow::Owned(out)
+    }
+    pub(super) fn finish_input(&mut self) -> &'static str {
+        let truncated = self.buffered != 0 && matches!(self.state, State::Ground);
+        self.buffered = 0;
+        self.pending = String::new();
+        if truncated { SUBSTITUTE } else { "" }
+    }
+    fn invalid(&mut self, out: &mut String) {
+        if matches!(self.state, State::String { .. }) {
+            self.oversized = true;
+            self.pending.clear();
+        } else {
+            self.text(SUBSTITUTE, out);
+        }
     }
     fn text(&mut self, mut text: &str, out: &mut String) {
         while !text.is_empty() {
@@ -220,7 +251,7 @@ impl Filter {
     }
     #[cfg(test)]
     pub fn retained(&self) -> usize {
-        self.pending.len() + self.utf8.len()
+        self.pending.len() + self.buffered
     }
 }
 
@@ -234,11 +265,26 @@ mod tests {
         assert_eq!(filter.feed(plain.as_bytes()).as_ptr(), plain.as_ptr());
         assert_eq!(filter.feed(b"ab\xe2\x82"), "ab");
         assert_eq!(filter.retained(), 2);
-        assert_eq!(filter.feed(b"\xac\xfe\xfeX"), "€��X");
+        assert_eq!(filter.feed(b"\xac\xfe\xfeX"), "€◊◊X");
+        assert_eq!(filter.feed("�".as_bytes()), "�");
         assert!(filter.feed(b"\x1b]long payload").is_empty());
         assert_eq!(filter.retained(), 0);
         assert_eq!(filter.feed(b"\x18Z"), "Z");
     }
+    #[test]
+    fn invalid_continuations_leave_the_next_control_or_character_intact() {
+        let bytes = b"\xf0\x9f\x1b]2;bad\xed\xa0\x80\x07ok\xf4\x90\x80\x80\xc2\x9d2;title\xc2\x9c!";
+        for size in 1..=bytes.len() {
+            let mut filter = Filter::default();
+            let mut displayed = String::new();
+            for chunk in bytes.chunks(size) {
+                displayed.push_str(&filter.feed(chunk));
+            }
+            assert_eq!(displayed, "◊ok◊◊◊◊!", "chunk size {size}");
+            assert_eq!(filter.appearance.unwrap().title.as_deref(), Some("title"));
+        }
+    }
+
     #[test]
     fn huge_unterminated_controls_are_bounded_before_both_consumers() {
         for introducer in ["\x1b]0;", "\x1bP", "\u{9d}0;"] {

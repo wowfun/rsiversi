@@ -37,6 +37,29 @@ fn palette_and_title_updates_are_atomic_at_every_utf8_and_terminator_boundary() 
 }
 
 #[test]
+fn only_a_different_valid_title_or_an_explicit_empty_value_updates_followers() {
+    let mut filter = filter::Filter::default();
+    assert!(filter.feed(b"\x1b]2;title\x07").is_empty());
+    assert!(filter.changed);
+    for ignored in [
+        "\x1b]0;title\x07",
+        "\x1b]2\x07",
+        "\x1b]0\x07",
+        &format!("\x1b]2;{}\x07", "x".repeat(121)),
+    ] {
+        assert!(filter.feed(ignored.as_bytes()).is_empty());
+        assert!(!filter.changed);
+        assert_eq!(
+            filter.appearance.as_ref().unwrap().title.as_deref(),
+            Some("title")
+        );
+    }
+    assert!(filter.feed(b"\x1b]0;\x07").is_empty());
+    assert!(filter.changed);
+    assert_eq!(filter.appearance.unwrap().title, None);
+}
+
+#[test]
 fn clipboard_hyperlink_color_query_invalid_utf8_and_unterminated_commands_never_change_state() {
     let mut filter = filter::Filter::default();
     for bytes in [

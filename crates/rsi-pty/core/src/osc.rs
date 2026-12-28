@@ -67,9 +67,12 @@ fn special(appearance: &mut Appearance, index: usize) -> &mut Option<[u8; 3]> {
 pub(super) fn apply(state: &mut Appearance, command: &str) -> Option<bool> {
     let (code, data) = command.split_once(';').unwrap_or((command, ""));
     match code {
-        "0" | "2" if command.contains(';') && Appearance::valid_title(data) => {
+        "0" | "2" if command.len() > code.len() => {
             if state.title.as_deref().unwrap_or_default() == data {
                 return Some(false);
+            }
+            if !Appearance::valid_title(data) {
+                return None;
             }
             state.title = (!data.is_empty()).then(|| data.into());
             Some(true)

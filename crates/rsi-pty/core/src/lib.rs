@@ -574,32 +574,31 @@ impl Drop for ReaderGuard {
 }
 impl Term {
     async fn drain(&self) {
-        loop {
-            match self.process.read().await {
-                Ok(chunk) if chunk.eof => break,
-                Ok(chunk) => {
-                    if self.feed(&chunk.bytes).is_err() {
-                        self.process.terminate();
-                        lock(&self.inner).status.phase = Phase::Failed;
-                        break;
-                    }
-                }
-                Err(_) => {
-                    self.process.terminate();
-                    lock(&self.inner).status.phase = Phase::Failed;
-                    break;
-                }
+        let eof = loop {
+            let Ok(chunk) = self.process.read().await else {
+                break false;
+            };
+            if !chunk.bytes.is_empty() && self.feed(&chunk.bytes).is_err() {
+                break false;
             }
+            if chunk.eof {
+                break true;
+            }
+        };
+        if !eof {
+            self.process.terminate();
+            lock(&self.inner).status.phase = Phase::Failed;
         }
         let outcome = self.process.wait().await;
         let mut state = lock(&self.inner);
         if matches!(state.status.phase, Phase::Running) {
-            state.status.phase = match outcome {
-                Ok(outcome) => Phase::Exited {
+            let tail = state.filter.finish_input();
+            state.status.phase = match (outcome, state.push_output(tail)) {
+                (Ok(outcome), Ok(())) => Phase::Exited {
                     exit_code: outcome.exit_code,
                     signal: outcome.signal,
                 },
-                Err(_) => Phase::Failed,
+                _ => Phase::Failed,
             };
         }
     }
