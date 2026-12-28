@@ -509,6 +509,14 @@ impl Context {
     }
 }
 
+struct Reconfiguration(Arc<Fiber>);
+
+impl Drop for Reconfiguration {
+    fn drop(&mut self) {
+        self.0.reconfiguring.store(false, Ordering::Release);
+    }
+}
+
 impl FiberHandle {
     /// Returns the stable Runtime-local Fiber identity.
     pub fn id(&self) -> FiberId {
@@ -588,20 +596,19 @@ impl FiberHandle {
                 .deadline_after(self.runtime.inner.limits.deadlines.transition);
             let maximum_diagnostic_bytes =
                 self.runtime.inner.limits.payloads.maximum_diagnostic_bytes;
-            let runtime = self.runtime.clone();
-            let fiber = Arc::clone(&self.fiber);
-            let (configuration, factory, desired_revision) = {
+            let (claim, factory, desired_revision) = {
+                let fiber = &self.fiber;
                 let data = fiber.data.lock().expect("fiber state poisoned");
                 if fiber.disposal_started() {
                     return Err(MetaError::FiberDisposed { fiber: fiber.id });
                 }
                 rsi_counters::observe!(Locking);
-                let configuration =
-                    Arc::clone(&fiber.configuration)
-                        .try_lock_owned()
-                        .map_err(|_| MetaError::Busy {
-                            operation: "plugin reconfiguration",
-                        })?;
+                if fiber.reconfiguring.swap(true, Ordering::Acquire) {
+                    return Err(MetaError::Busy {
+                        operation: "plugin reconfiguration",
+                    });
+                }
+                let claim = Reconfiguration(Arc::clone(fiber));
                 let revision = data
                     .desired
                     .as_ref()
@@ -612,7 +619,7 @@ impl FiberHandle {
                         resource: "desired configuration revisions",
                     })?;
                 (
-                    configuration,
+                    claim,
                     data.factory
                         .as_ref()
                         .expect("registered Fiber retains its factory")
@@ -620,9 +627,10 @@ impl FiberHandle {
                     revision,
                 )
             };
-            let preparation = runtime.begin_preparation()?;
+            let preparation = self.runtime.begin_preparation()?;
+            let runtime = self.runtime.clone();
             let operation = self.runtime.execution().spawn(async move {
-                let _configuration = configuration;
+                let fiber = &claim.0;
                 let preparing_runtime = runtime.clone();
                 let (desired, attempt) = runtime
                     .execution()
@@ -661,7 +669,7 @@ impl FiberHandle {
                             .expect("registered Fiber retains its prepared attempt");
                         Runtime::replace_dependent_requirements(
                             &mut state,
-                            &fiber,
+                            fiber,
                             &previous,
                             data.attempt
                                 .as_ref()

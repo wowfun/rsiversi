@@ -915,8 +915,12 @@ async fn rejected_reconfigure_keeps_the_existing_generation_active() {
         .unwrap();
     assert_eq!(response.into_parts().0, b"still active");
 
-    assert!(fiber.dispose().await.is_clean());
+    let retry = fiber.reconfigure(Value::from("retry")).await.unwrap();
+    assert!(matches!(retry.state, FiberState::Active));
+    assert_ne!(retry.generation, before.generation);
     assert_eq!(cleanups.load(Ordering::Acquire), 1);
+    assert!(fiber.dispose().await.is_clean());
+    assert_eq!(cleanups.load(Ordering::Acquire), 2);
     assert!(runtime.shutdown().await.is_complete());
 }
 

@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, MutexGuard, Weak};
-use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc, watch};
+use tokio::sync::{Notify, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 mod activation_driver;
@@ -183,7 +183,7 @@ struct Fiber {
     runtime: Weak<RuntimeInner>,
     parent: Option<Owner>,
     base_context: ContextScope,
-    configuration: Arc<AsyncMutex<()>>,
+    reconfiguring: AtomicBool,
     disposal: SharedRun<DisposalResult>,
     data: Mutex<FiberData>,
     watch: watch::Sender<FiberSnapshot>,
@@ -645,7 +645,6 @@ impl Runtime {
             .map(|requirement| base_context.local_slot(requirement.contract))
             .collect::<Vec<_>>();
 
-        let configuration = Arc::new(AsyncMutex::new(()));
         let (fiber, ticket, spawn) = {
             let mut state = self.inner.state.lock().expect("runtime state poisoned");
             self.ensure_admitting()?;
@@ -665,7 +664,7 @@ impl Runtime {
                 runtime,
                 parent: parent.owner,
                 base_context,
-                configuration,
+                reconfiguring: AtomicBool::new(false),
                 disposal: SharedRun::default(),
                 data: Mutex::new(FiberData {
                     position: Some(position),

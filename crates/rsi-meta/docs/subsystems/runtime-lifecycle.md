@@ -118,6 +118,10 @@ The generation setup authority remains live through that teardown. No
 plugin-owned prepared value is destroyed while a Runtime registry or Fiber-data
 lock is held.
 
+Each Fiber admits one reconfiguration at a time. The owned task holds that
+claim through preparation and convergence, including after its caller times
+out. Concurrent attempts return `Busy` immediately. There is no wait queue.
+
 Reconfiguration validates, reserves, and prepares the replacement desired value
 before it changes the Fiber's installed revision or retires an Active
 generation. While staging, the old desired value and active attempt coexist with
