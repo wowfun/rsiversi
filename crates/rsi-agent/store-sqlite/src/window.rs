@@ -41,7 +41,10 @@ impl WindowRequest {
         source: SegmentSource,
     ) -> ControlFlow<()> {
         // A window has at most 256 lengths, each stored as a u32.
-        let total = facts.iter().map(|meta| u64::from(meta.0)).sum::<u64>();
+        let total = facts
+            .iter()
+            .map(|meta| u64::from(meta.0.get()))
+            .sum::<u64>();
         let remaining = self.available_bytes - window.encoded_bytes;
         let slice = facts.iter().enumerate().map(|(i, &meta)| FactPosition {
             seq: first + i as u64,

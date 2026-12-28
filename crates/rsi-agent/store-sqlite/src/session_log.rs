@@ -77,31 +77,16 @@ pub(super) fn model_effect_bit(stage: rsi_agent_session_protocol::LanguageAttemp
 /// Compact per-Fact index entry: `(logical_bytes, turn_ord_or_max, acceptance_control_seq)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct FactEntryMeta(
-    #[serde(deserialize_with = "decode_fact_length")] pub u32,
+    pub rsi_agent_session_protocol::SessionFactLength,
     pub u32,
     pub u64,
 );
-
-fn decode_fact_length<'de, D: serde::Deserializer<'de>>(
-    decoder: D,
-) -> std::result::Result<u32, D::Error> {
-    let length = u32::deserialize(decoder)?;
-    if rsi_counters::observe!(
-        Budgets,
-        !(1..=MAXIMUM_SESSION_FACT_BYTES).contains(&(length as usize))
-    ) {
-        return Err(serde::de::Error::custom(
-            "indexed length exceeds the session Fact byte bound",
-        ));
-    }
-    Ok(length)
-}
 
 impl FactEntryMeta {
     pub const NO_TURN: u32 = u32::MAX;
 
     pub const fn logical_bytes(self) -> usize {
-        self.0 as usize
+        self.0.get() as usize
     }
 
     pub const fn turn_ord(self) -> Option<usize> {
@@ -524,7 +509,7 @@ fn validate_record_extents(
     let mut minimum = 0_u64;
     let mut claim_slack = 0_u64;
     for &fact in facts {
-        let len = u64::from(fact.0);
+        let len = u64::from(fact.0.get());
         if fact.acceptance_control_seq().is_some() {
             // References replace the claimed content and include two bounded IDs.
             let shortest = br#"{"k":"f","s":1,"ms":1,"d":{}}"#.len() as u64 + 1;
@@ -2944,7 +2929,7 @@ fn decode_logical_fact(
             "indexed Fact differs from its stored projection".into(),
         ));
     }
-    SessionFact::from_durable_parts(record.seq, record.ms, body, length)
+    SessionFact::from_durable_parts(record.seq, record.ms, body, meta.0)
         .map_err(|error| StoreError::Corrupt(error.to_string()))
 }
 
@@ -4123,7 +4108,13 @@ mod frame_tests {
 
     #[test]
     fn a_batch_seals_at_the_tail_limit_or_the_first_isolated_record() {
-        let row = |len| RawLogRecord::fact(1, FactEntryMeta(0, 0, 0), vec![0; len]);
+        let row = |len| {
+            RawLogRecord::fact(
+                1,
+                FactEntryMeta(1_u32.try_into().unwrap(), 0, 0),
+                vec![0; len],
+            )
+        };
         let rows = [row(3), row(5)];
         assert_eq!(tail_prefix(SESSION_LOG_SEAL_BYTES - 9, &rows), (2, 8));
         assert_eq!(tail_prefix(SESSION_LOG_SEAL_BYTES - 8, &rows), (1, 3));
@@ -4269,7 +4260,8 @@ mod frame_tests {
                 Err(StoreError::Corrupt(_))
             ));
         }
-        meta.facts.push(FactEntryMeta(4, 0, 0));
+        meta.facts
+            .push(FactEntryMeta(4_u32.try_into().unwrap(), 0, 0));
         assert!(matches!(
             check_tail_records(&raw, &meta),
             Err(StoreError::Corrupt(_))

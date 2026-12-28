@@ -47,7 +47,7 @@ pub(super) struct Encoded {
 }
 
 impl Encoded {
-    pub(super) fn indexed(kind: &'static str, len: usize, maximum: usize) -> Result<Self> {
+    pub(super) fn check_length(kind: &'static str, len: usize, maximum: usize) -> Result<()> {
         if rsi_counters::observe!(Budgets, len == 0 || len > maximum) {
             return Err(SessionError::TooLarge {
                 kind,
@@ -55,7 +55,7 @@ impl Encoded {
                 actual: len,
             });
         }
-        Ok(Self { len, body: None })
+        Ok(())
     }
 
     pub(super) fn new(

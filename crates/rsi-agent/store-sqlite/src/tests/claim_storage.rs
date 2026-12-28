@@ -98,7 +98,10 @@ async fn history_projects_canonical_intervals_without_granting_execution_proofs(
         .unwrap(),
         1
     );
-    mutate_index(&db, &bad_fact, |index| index.tail.facts[0].0 += 1);
+    mutate_index(&db, &bad_fact, |index| {
+        let length = &mut index.tail.facts[0].0;
+        *length = (length.get() + 1).try_into().unwrap();
+    });
     drop(db);
 
     let store = SqliteStore::open(root.path()).unwrap();
@@ -142,7 +145,7 @@ async fn skipping_inline_context_still_checks_the_exact_indexed_length() {
             .chain(&mut index.tail.facts)
             .nth(3)
             .unwrap();
-        skipped.0 += 1;
+        skipped.0 = (skipped.0.get() + 1).try_into().unwrap();
     });
     drop(db);
 
@@ -609,12 +612,22 @@ async fn normalized_claim_rejects_broken_references_and_false_byte_projections()
                 c1["wake_required"] = serde_json::json!(false);
                 controls[0].replace_json(serde_json::to_string(&c1).unwrap());
             }
-            7 => facts[2].logical_bytes = 0,
             8 => facts[2].logical_bytes += 1,
             _ => {} // Damage the segment metadata after rebuilding the frames.
         }
         rewrite_raw_records(root.path(), &db, id, true, facts, controls);
-        if case == 9 {
+        if case == 7 {
+            // A zero length is only representable in the untrusted wire index.
+            super::log_tamper::mutate_index_blob(&db, id, |tail, index| {
+                assert!(tail.is_empty());
+                let mut raw = serde_json::to_value(index).unwrap();
+                raw["segments"][2]["facts"][0][0] = 0.into();
+                let mut blob = Vec::new();
+                session_log::append_log_index(&mut blob, &serde_json::to_vec(&raw).unwrap())
+                    .unwrap();
+                blob
+            });
+        } else if case == 9 {
             mutate_index(&db, id, |idx| {
                 for seg in &mut idx.segments {
                     if seg.first_control_seq == 1 {

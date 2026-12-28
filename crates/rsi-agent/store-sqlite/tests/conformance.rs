@@ -1125,7 +1125,7 @@ async fn turn_indexes_support_exact_outcome_and_open_turn_queries() {
 }
 
 #[tokio::test]
-async fn oversized_fact_rows_are_rejected_by_sql_length_before_json_decode() {
+async fn oversized_indexed_facts_and_headers_are_rejected_before_body_decode() {
     let root = tempfile::tempdir().unwrap();
     let store = SqliteStore::open(root.path()).unwrap();
     let session = SessionId::new("session-oversized-row").unwrap();
@@ -1134,12 +1134,13 @@ async fn oversized_fact_rows_are_rejected_by_sql_length_before_json_decode() {
             session_id: session.clone(),
             expected_seq: 0,
             header: Some(header(session.as_str())),
-            facts: (vec![fact(1)]).into_iter().map(Into::into).collect(),
+            facts: vec![fact(1).into()],
         })
         .await
         .unwrap();
 
     let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
+    let oversized = MAXIMUM_SESSION_FACT_BYTES + 1;
     log_tamper::mutate_index_json(&connection, session.as_str(), |idx| {
         if let Some(tail_facts) = idx
             .get_mut("tail")
@@ -1147,13 +1148,19 @@ async fn oversized_fact_rows_are_rejected_by_sql_length_before_json_decode() {
             .and_then(serde_json::Value::as_array_mut)
             && !tail_facts.is_empty()
         {
-            tail_facts[0][0] = serde_json::json!(MAXIMUM_SESSION_FACT_BYTES + 1);
+            tail_facts[0][0] = oversized.into();
         } else {
-            idx["segments"][0]["facts"][0][0] = serde_json::json!(MAXIMUM_SESSION_FACT_BYTES + 1);
+            idx["segments"][0]["facts"][0][0] = oversized.into();
         }
     });
     drop(connection);
 
+    let expected = rsi_agent_session_protocol::SessionError::TooLarge {
+        kind: "session Fact",
+        maximum: MAXIMUM_SESSION_FACT_BYTES,
+        actual: oversized,
+    }
+    .to_string();
     for error in [
         store
             .read_facts(
@@ -1176,7 +1183,8 @@ async fn oversized_fact_rows_are_rejected_by_sql_length_before_json_decode() {
             .unwrap_err(),
     ] {
         assert!(
-            matches!(error, StoreError::Corrupt(message) if message.contains("exceeds") && message.contains("session Fact"))
+            matches!(&error, StoreError::Corrupt(message) if message.contains(&expected)),
+            "{error}"
         );
     }
 

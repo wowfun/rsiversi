@@ -1625,7 +1625,11 @@ fn spill_test_segment(db: &Connection, id: &SessionId, index: &mut SessionIndex,
         byte_len: 1,
         raw_len: 1,
         first_fact_seq: index.base_fact_seq + 1,
-        facts: vec![FactEntryMeta(1, FactEntryMeta::NO_TURN, 0)],
+        facts: vec![FactEntryMeta(
+            1_u32.try_into().unwrap(),
+            FactEntryMeta::NO_TURN,
+            0,
+        )],
         first_control_seq: index.base_control_seq + 1,
         controls: vec![ControlEntryMeta(0, 1); count],
     });

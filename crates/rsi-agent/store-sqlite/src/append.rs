@@ -1312,7 +1312,7 @@ fn index_fact(
 ) -> Result<FactEntryMeta> {
     use rsi_agent_session_protocol::{LanguageAttemptStage, ModelEventPurpose};
 
-    let bytes = u32::try_from(fact.encoded_len()).expect("bounded Fact logical byte count");
+    let bytes = fact.indexed_length();
     let attempt = fact.body().language_attempt();
     if let Some(LanguageAttemptStage::Prepared(_, purpose, _)) = attempt.map(|a| a.stage) {
         match purpose {

@@ -31,6 +31,17 @@ pub(super) fn mutate_index(
     session_id: &SessionId,
     f: impl FnOnce(&mut SessionIndex),
 ) {
+    mutate_index_blob(connection, session_id, |tail, mut index| {
+        f(&mut index);
+        catalog_blob(tail, &index)
+    });
+}
+
+pub(super) fn mutate_index_blob(
+    connection: &Connection,
+    session_id: &SessionId,
+    edit: impl FnOnce(&[u8], SessionIndex) -> Vec<u8>,
+) {
     let blob: Vec<u8> = connection
         .query_row(
             "SELECT log_blob FROM sessions WHERE session_id = ?1",
@@ -39,9 +50,8 @@ pub(super) fn mutate_index(
         )
         .unwrap();
     let (tail, index_bytes) = crate::catalog_records::decode_log_blob(&blob).unwrap();
-    let mut index = Arc::unwrap_or_clone(decode_session_index(index_bytes).unwrap());
-    f(&mut index);
-    let new_blob = catalog_blob(tail.unwrap_or_default(), &index);
+    let index = Arc::unwrap_or_clone(decode_session_index(index_bytes).unwrap());
+    let new_blob = edit(tail.unwrap_or_default(), index);
     connection
         .execute(
             "UPDATE sessions SET log_blob = ?1 WHERE session_id = ?2",
@@ -70,7 +80,7 @@ pub(super) fn load_raw_records(
         let raw = decompress_frame(&log_data[start..end], seg.raw_len as usize).unwrap();
         read_rows(
             &raw,
-            seg.facts.iter().map(|f| (f.0, f.1, f.2)),
+            seg.facts.iter().map(|f| (f.0.get(), f.1, f.2)),
             &mut facts,
             &mut controls,
         );
@@ -79,7 +89,7 @@ pub(super) fn load_raw_records(
         let raw = decompress_frame(tail, state.index.tail.raw_len as usize).unwrap();
         read_rows(
             &raw,
-            state.index.tail.facts.iter().map(|f| (f.0, f.1, f.2)),
+            state.index.tail.facts.iter().map(|f| (f.0.get(), f.1, f.2)),
             &mut facts,
             &mut controls,
         );
@@ -112,7 +122,11 @@ pub(super) fn rewrite_raw_records(
     let after_last_fact_seq = facts.last().map_or(1, |f| f.seq.saturating_add(1));
     let mut segments = Vec::with_capacity(facts.len() + controls.len());
     for fact in facts {
-        let meta = FactEntryMeta(fact.logical_bytes, fact.turn_ord, fact.acceptance);
+        let meta = FactEntryMeta(
+            fact.logical_bytes.try_into().unwrap(),
+            fact.turn_ord,
+            fact.acceptance,
+        );
         let raw = raw_line(fact.seq, None, &fact.json);
         let compressed = compress_frame(&raw).unwrap();
         let byte_offset = out_bytes.len() as u64;

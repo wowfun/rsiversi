@@ -1363,7 +1363,10 @@ impl AgentControlRecord {
             MAXIMUM_SESSION_FACT_BYTES
         };
         let encoded = match indexed {
-            Some(len) => Encoded::indexed("Agent control record", len, maximum)?,
+            Some(len) => {
+                Encoded::check_length("Agent control record", len, maximum)?;
+                Encoded { len, body: None }
+            }
             None => Encoded::new(
                 &body,
                 seq,
@@ -3390,6 +3393,27 @@ pub enum ToolOrigin {
     },
 }
 
+/// Byte length of a compact Session Fact admitted at the writer or durable index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "u32")]
+pub struct SessionFactLength(u32);
+
+impl SessionFactLength {
+    /// Exact compact byte count.
+    pub const fn get(self) -> u32 {
+        self.0
+    }
+}
+
+impl TryFrom<u32> for SessionFactLength {
+    type Error = SessionError;
+
+    fn try_from(length: u32) -> Result<Self> {
+        Encoded::check_length("session Fact", length as usize, MAXIMUM_SESSION_FACT_BYTES)?;
+        Ok(Self(length))
+    }
+}
+
 /// One sequenced append-only session Fact.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
@@ -3452,6 +3476,16 @@ impl SessionFact {
         self.encoded.body.as_deref()
     }
 
+    /// Returns the admitted length for the durable index.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "both constructors bound the encoded length"
+    )]
+    pub const fn indexed_length(&self) -> SessionFactLength {
+        const { assert!(MAXIMUM_SESSION_FACT_BYTES <= u32::MAX as usize) };
+        SessionFactLength(self.encoded.len as u32)
+    }
+
     /// Reconstructs one already-validated durable Fact whose compact JSON byte
     /// length was verified against its committed Store index without
     /// re-measuring compact JSON on read.
@@ -3459,7 +3493,7 @@ impl SessionFact {
         seq: u64,
         timestamp_ms: u64,
         body: SessionFactBody,
-        encoded_len: usize,
+        encoded_len: SessionFactLength,
     ) -> Result<Self> {
         if seq == 0 || timestamp_ms == 0 {
             return Err(SessionError::Invalid(
@@ -3470,7 +3504,10 @@ impl SessionFact {
             seq,
             timestamp_ms,
             body,
-            encoded: Encoded::indexed("session Fact", encoded_len, MAXIMUM_SESSION_FACT_BYTES)?,
+            encoded: Encoded {
+                len: encoded_len.get() as usize,
+                body: None,
+            },
         })
     }
 

@@ -445,7 +445,7 @@ mod tests {
                 original.seq(),
                 original.timestamp_ms(),
                 original.body().clone(),
-                original.encoded_len(),
+                original.indexed_length(),
             )
             .unwrap();
             assert_eq!(original, replay);

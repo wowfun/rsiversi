@@ -255,8 +255,8 @@ mod tests {
             record.body.len()
         );
         assert!(record.expected_claim_bytes(1).is_err());
-        let replay =
-            SessionFact::from_durable_parts(9, u64::MAX, fact.into_body(), length).unwrap();
+        let size = fact.indexed_length();
+        let replay = SessionFact::from_durable_parts(9, u64::MAX, fact.into_body(), size).unwrap();
         assert_eq!(fact_line(&replay, None).unwrap(), expected);
     }
 

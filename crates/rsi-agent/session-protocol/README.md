@@ -161,6 +161,11 @@ measurement. Direct size arithmetic and string traversal count as measurement
 alone. Only a finite application ceiling adds a budget check. Reading a retained
 length performs none of these operations. A byte length alone establishes no schema, nesting or publication authority.
 
+`SessionFactLength` carries the nonzero compact Fact byte count admitted by
+the writer or durable index reader. The Store verifies the length against
+the frame or expanded claim before reconstruction. Rebuilding a typed Fact
+reuses the admitted length.
+
 Domain control records have a 2 MiB complete encoded bound, including command
 inputs, invocation arguments, removals and the control envelope. SQLite Domain
 reads use that same protocol bound. A Domain commit admits at most 1,024 distinct

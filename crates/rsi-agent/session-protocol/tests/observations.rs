@@ -59,8 +59,30 @@ fn length_passes_and_domain_admission_count_attempted_operations_only() {
     assert_eq!(counts[Counting as usize], 1);
     assert_eq!(counts[Budgets as usize], 2);
 
+    indexed_facts_reuse_the_admitted_length();
     model_prefix_reuses_complete_run_lengths();
     one_hundred_thousand_character_reply_keeps_usage_without_a_second_length_scan();
+}
+
+fn indexed_facts_reuse_the_admitted_length() {
+    use rsi_agent_session_protocol::{ImportedReply, SessionFact, SessionFactBody};
+    let original = SessionFact::new(
+        1,
+        2,
+        SessionFactBody::ImportedExchange {
+            title: None,
+            asked_at_ms: 1,
+            question: "Hi".to_owned(),
+            reply: ImportedReply::Missing {},
+        },
+    )
+    .unwrap();
+    let length = original.indexed_length();
+    rsi_counters::snapshot(true);
+    let restored = SessionFact::from_durable_parts(1, 2, original.body().clone(), length).unwrap();
+    assert_eq!(restored, original);
+    let counts = rsi_counters::snapshot(true);
+    assert_eq!(counts[rsi_counters::Category::Budgets as usize], 0);
 }
 
 fn one_hundred_thousand_character_reply_keeps_usage_without_a_second_length_scan() {

@@ -74,6 +74,9 @@ answer per indexed Turn within the selected Fact budget. Tools, imports
 and older paged Turns can grow the result as needed.
 The durable index and frame readers check coordinate coverage and record
 lengths before delivering either a projection or a canonical window.
+The Fact index decodes each length directly into the [protocol's bounded
+value](../session-protocol/README.md). The wire representation stays an
+unsigned integer.
 Ordered Fact and control pages scan compact envelopes through the last
 requested coordinate in each frame. Claim references still resolve their
 acceptance even when it follows the claim. The frame's size, checksum and
