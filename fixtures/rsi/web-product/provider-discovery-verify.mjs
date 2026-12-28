@@ -64,6 +64,11 @@ try {
   const replaceCredential = editor.locator('[data-action="replace-credential"]');
   if (await replaceCredential.isVisible()) await replaceCredential.click();
   const secret = editor.locator('#rsi-prov-secret');
+  assert.deepEqual(await secret.evaluate(input => {
+    const style = getComputedStyle(input);
+    const stroke = parseFloat(style.getPropertyValue('--rsi-hairline-width'));
+    return [style.paddingInlineStart,style.paddingInlineEnd].map(size => parseFloat(size) - stroke);
+  }),[10,10], 'Keep the text inset inside the touch field outline');
   await secret.fill('fixture-transient');
   await discover.click();
 

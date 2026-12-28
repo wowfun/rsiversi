@@ -125,6 +125,7 @@
   --rsi-text-foreground: light-dark(#fff, #0f1115);
   --rsi-text-muted: light-dark(#61666b, #cfd3d6);
   --rsi-text-tertiary: light-dark(#64686f, #b1b6bc);
+  --rsi-text-hint: light-dark(#64686f, #adb2b8);
   --rsi-text-caption: light-dark(#adb2b8, #81858c);
   --rsi-bg-skeleton: light-dark(rgba(0, 0, 0, 0.04), rgba(255, 255, 255, 0.08));
   --rsi-button-primary-hover: light-dark(#43454a, #ebeef2);
@@ -318,7 +319,7 @@ html[data-input-modality="keyboard"] :is(
   display: none !important;
 }
 
-::placeholder { color: light-dark(#64686f, #adb2b8); opacity: 1; }
+::placeholder { color: var(--rsi-text-hint); opacity: 1; }
 .rsi-composer-input::after,
 .rsi-child-composer textarea::placeholder {
   color: light-dark(rgb(100, 108, 119), rgb(162, 167, 174));
@@ -7492,7 +7493,7 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
   margin: 0;
   font-size: 14px;
   line-height: 22px;
-  color: var(--rsi-text-tertiary);
+  color: var(--rsi-text-hint);
 }
 
 .rsi-models-refresh-btn {
@@ -9192,6 +9193,7 @@ select.rsi-models-input {
     margin-block: -10px;
   }
 
+  input.rsi-models-input,
   .rsi-models-editor .rsi-models-btn-secondary.is-sm,
   .rsi-models-add-model-btn {
     padding-inline: calc(10px + var(--rsi-coarse-hairline, 0.5px));
@@ -9796,7 +9798,7 @@ select.rsi-models-input {
   .rsi-remote ul > li { padding-inline: 12px; }
   .rsi-remote-owner { grid-template-columns: 23px minmax(0, 1fr); }
 }
-.rsi-preset-intro, .rsi-preset-roster { --rsi-text-tertiary: light-dark(#64686f, #adb2b8); }
+.rsi-preset-intro, .rsi-preset-roster { --rsi-text-tertiary: var(--rsi-text-hint); }
 .rsi-preset-intro { margin: 4px 0 24px; color: var(--rsi-text-tertiary); font-size: 14px; line-height: 22px; }
 .rsi-preset-roster { min-width: 0; max-width: 720px; padding: 0; margin: 0; border: 0; }
 .rsi-preset-roster h4 { margin: 0 0 10px; line-height: normal; color: var(--rsi-text-tertiary); font-size: 12px; font-weight: 500; }
@@ -12934,7 +12936,7 @@ button.rsi-history-notice { cursor: pointer; }
   flex-direction: column;
   gap: 6px;
   padding: 8px 0 12px;
-  --rsi-text-tertiary: light-dark(#64686f, #adb2b8);
+  --rsi-text-tertiary: var(--rsi-text-hint);
 }
 .rsi-web-provider-field .rsi-plugin-hint { max-inline-size: 80ch; }
 .rsi-web-provider-field .rsi-select {

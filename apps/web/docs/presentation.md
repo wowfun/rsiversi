@@ -51,7 +51,9 @@ in both the workbench and the isolated file viewer.
 Settings uses a 54 pixel title area, 40 pixel desktop navigation rows
 and a separate selection fill. The plugin directory groups settings
 and contributions with one heading per group and clear current state. Disabled action buttons appear muted.
-Placeholder text uses #64686f or #adb2b8 at full opacity. Composer hints
+Placeholder text uses #64686f or #adb2b8 at full opacity. Use the same
+hint color for the Models introduction and auxiliary guidance, the Agent
+preset introduction and roster, and Web search provider guidance. Composer hints
 use #646c77 or #a2a7ae against the composer surface. At the default text
 size, keep both built-in shortcuts visible on a 320px phone. Name the `/`
 commands and the `@` file and Session picker. A Session contribution can
@@ -2632,7 +2634,8 @@ Model identifiers appear in the route selector and the deployment editor.
 Long identifiers fit within the settings panel at desktop and phone widths.
 Visible field labels also name the provider controls for assistive technology.
 On touch screens the provider editor offers 44-pixel targets. Extend the hit
-area vertically while preserving the visible button width, including the
+area vertically while keeping 10px between the text and the inside edge
+of the input border. Preserve the visible button width, including the
 outline of Cancel and Add model. Model rows start
 folded (showing the model ID followed by its optional display name, and
 supporting drag-and-drop reordering while folded) and expand on demand for
