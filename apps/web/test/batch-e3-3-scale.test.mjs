@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createStore } from "../src/kernel/store.ts";
 import { createVirtualList } from "../src/primitives/virtual-list.ts";
+import { formatHoverRelativeTime } from "../src/plugins/session-preview.ts";
 import { createWorkspaceBrowser } from "../src/plugins/workspace-browser.ts";
 import { createHistorySearch } from "../src/plugins/history-search.ts";
 import { mountWorkbenchApp } from "../src/plugins/workbench-view.ts";
@@ -700,6 +701,34 @@ test("row effects stop when a registration hides its own directory or retires du
     assert.equal(browser.root.querySelectorAll('[data-slot="sidebar.session.row.trailing"]').length, 0, mode);
     browser.dispose();
   }
+});
+
+test("Session rows and previews agree on elapsed time across a wall-clock minute", context => {
+  const {doc} = createFakeEnv();
+  const now = 90 * 60_000 + 30_000;
+  context.mock.timers.enable({apis:["Date"], now});
+  setLocale("en");
+  const times = [180_001, 179_999, 3_599_999, 3_600_000, -1];
+  const sessions = times.map((elapsed, i) => ({
+    sessionId:String(i), title:String(i), workspaceId:"one", cwd:"/one", lastActivityMs:now - elapsed,
+  }));
+  const store = createStore({sessions, activeWorkspaceId:"one", activeSessionId:null,
+    workspaces:[{id:"one",name:"one",path:"/one",location:{kind:"local"}}]});
+  const controller = {store, attention:new AttentionStore(), hasRetainedWorkspaceDraft:() => false};
+  const browser = createWorkspaceBrowser(doc, controller, () => {}, () => {}, () => true, new SlotRegistry());
+  context.after(() => { browser.dispose(); setLocale("en"); });
+  browser.render();
+  const label = ({sessionId}) => browser.root.querySelector(`[data-session-id="${sessionId}"]`).getAttribute("data-tail-time");
+  assert.deepEqual(sessions.map(label), ["3min","2min","59min","1h","now"]);
+  for (const item of sessions) {
+    const age = label(item);
+    assert.equal(formatHoverRelativeTime(item.lastActivityMs), age === "now" ? age : age + " ago");
+  }
+  context.mock.timers.tick(1);
+  setLocale("zh-CN");
+  browser.render();
+  assert.deepEqual(sessions.map(label), ["3分钟","3分钟","1小时","1小时","刚刚"]);
+  assert.equal(formatHoverRelativeTime(sessions[1].lastActivityMs), "3分钟前");
 });
 
 test("workspace groups keep pending actions, focus and row identity across selection and reordering", async () => {

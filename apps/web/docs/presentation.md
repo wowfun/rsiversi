@@ -1440,8 +1440,11 @@ leave, and arm inline rename only after a primary press on that title since the
 window last lost focus. Double-click selects the title in a text field. Enter
 submits against the title that was displayed. IME preedit never submits and
 Escape or leaving the field cancels the edit. Rename in the menu opens the
-dialog, including Reload for conflicting changes. Session rows swap the
-resting compact relative timestamp and pin mark to
+dialog, including Reload for conflicting changes. Measure compact activity
+times and the longer card labels from elapsed time when rendering. Two
+events in the same wall-clock minute can have different ages. Events under
+one minute old, including those ahead of the local clock, show “now”.
+Session rows swap the resting compact relative timestamp and pin mark to
 `...` menu and quick pin/archive buttons on hover or keyboard focus. On
 touch screens the menu stays visible beside the title and offers those actions.
 The rows publish

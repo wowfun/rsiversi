@@ -716,35 +716,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     return label;
   }
 
-  let relTimeEpoch = -1;
-  let relTimeLocale = "";
-  let relTimeCheckUntil = 0;
-  const relTimeBuckets = new Map<number, string>();
   const cachedTitles = new WeakMap<SessionSummaryItem, { loc: string; text: string; rowKey: string }>();
-
-  function cachedRelativeTime(ms: number): string {
-    const loc = cachedRowLocale || localeStore.getSnapshot();
-    const approxNow = performance.now();
-    if (approxNow >= relTimeCheckUntil || loc !== relTimeLocale) {
-      relTimeCheckUntil = approxNow + 1000;
-      const nowEpoch = Math.floor(Date.now() / 15_000);
-      if (nowEpoch !== relTimeEpoch || loc !== relTimeLocale) {
-        relTimeEpoch = nowEpoch;
-        relTimeLocale = loc;
-        relTimeBuckets.clear();
-      }
-    }
-    const ageMs = relTimeEpoch * 15_000 - ms;
-    if (ageMs < 120_000) return formatCompactRelativeTime(ms);
-    const minuteKey = Math.floor(ms / 60_000);
-    let formatted = relTimeBuckets.get(minuteKey);
-    if (formatted === undefined) {
-      if (relTimeBuckets.size >= 512) relTimeBuckets.clear();
-      formatted = formatCompactRelativeTime(ms);
-      relTimeBuckets.set(minuteKey, formatted);
-    }
-    return formatted;
-  }
 
   function syncTail(binding: SessionRow, nextStatus?: string) {
     const {item, row} = binding;
@@ -764,7 +736,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       if (nextStatus !== undefined) row.setAttribute("data-tail-status", nextStatus);
       else row.removeAttribute("data-tail-status");
     }
-    const nextTime = item.lastActivityMs !== undefined ? cachedRelativeTime(item.lastActivityMs) : undefined;
+    const nextTime = item.lastActivityMs !== undefined ? formatCompactRelativeTime(item.lastActivityMs) : undefined;
     if (binding.tailTime !== nextTime) {
       binding.tailTime = nextTime;
       if (nextTime !== undefined) row.setAttribute("data-tail-time", nextTime);
