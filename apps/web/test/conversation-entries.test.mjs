@@ -3,7 +3,7 @@ import test from "node:test";
 import {
   appendEntry, flatEntries, prependEntries, sharedEntryCount, transcript,
 } from "../src/models/conversation-entries.ts";
-import { assembleConversationTurns } from "../src/features/conversation/process-folding.ts";
+import { assembleConversationTurns, focusedStep, projectFoldedChatItems } from "../src/features/conversation/process-folding.ts";
 
 function row(seq) {
   return {id:String(seq), factSeq:seq, role:seq % 2 ? "assistant" : "user",
@@ -95,6 +95,13 @@ test("successive subagent completion turns keep their own marks across append an
   assert.equal(incremental[2].finalAssistantEntry?.id, "a3");
   assert.equal(incremental[2].triggerEntry?.id, "s3-trig");
   assert.deepEqual(incremental.map(turn => turn.ordinal), [1,2,3]);
+  assert.deepEqual(incremental.map(turn => turn.stepCount), [0,1,0]);
+  const policy = {viewMode:"standard",collapseTiming:"completion",foldedReplies:"all"};
+  const projected = projectFoldedChatItems(incremental, policy, new Map());
+  assert.deepEqual(projected.map(i => i.key), [
+    "u1","a1","trigger:s2-trig","fold:turn:t2","a2","trigger:s3-trig","a3",
+  ]);
+  assert.equal(focusedStep(incremental[2], incremental[2].finalAssistantEntry), "step:a3");
   assert.deepEqual(incremental, full);
   const items = [...extended];
   for (const split of [3,4,5,6]) {

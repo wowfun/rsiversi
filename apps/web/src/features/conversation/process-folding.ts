@@ -207,6 +207,8 @@ export function assembleConversationTurns(
     let edits:Edits | undefined;
     let hasNotice = false;
     let preview = "";
+    const firstUser = current.userEntries[0];
+    let triggerEntry: ConversationEntry | undefined;
     let stepCount = 0;
     let isStreaming = false;
     let hasError = false;
@@ -238,7 +240,8 @@ export function assembleConversationTurns(
         }
         stepCount += 1;
       } else if (item.role === "system") {
-        if (item.notice?.kind === "context" || item.notice?.kind === "system_prompt") stepCount += 1;
+        if (!firstUser && !triggerEntry && turnTrigger(item)) triggerEntry = item;
+        else if (item.notice?.kind === "context" || item.notice?.kind === "system_prompt") stepCount += 1;
       } else if (item.role === "user") {
         interleaved = true;
       } else if (item.text || item.historicalSurface) {
@@ -256,10 +259,6 @@ export function assembleConversationTurns(
         else subcallsByEffect.delete(parent);
       }
     }
-    const firstUser = current.userEntries[0];
-    const triggerEntry = !firstUser
-      ? current.body.find(turnTrigger)
-      : undefined;
     const anchorEntryId = firstUser?.id ?? triggerEntry?.id ?? finalAssistantEntry?.id ?? current.body[0]!.id;
     const turnKey = current.turnId ? `turn:${current.turnId}` : `turn:#${turnNumber}:${anchorEntryId}`;
     let ctxEnd = 0;
@@ -359,7 +358,7 @@ export function focusedStep(turn:AssembledTurn, reply:ConversationEntry) {
   let first = turn.body[index]!;
   for (let i = index - 1; i >= 0; i--) {
     const earlier = turn.body[i]!;
-    if (earlier.subcall && turn.subcallsByEffect?.has(earlier.subcall.parent_effect_id)) continue;
+    if (earlier === turn.triggerEntry || (earlier.subcall && turn.subcallsByEffect?.has(earlier.subcall.parent_effect_id))) continue;
     if (!isWork(earlier) || showsReply(earlier)) break;
     first = earlier;
   }

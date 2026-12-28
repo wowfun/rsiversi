@@ -16,7 +16,7 @@ import { agentBreadcrumb } from "./session-activity.ts";
 import { createUsageControls } from "./usage-controls.ts";
 import { assembleConversationTurns, projectFoldedChatItems, type TurnTail } from "./process-folding.ts";
 import { workDisclosures } from "./work-disclosure.ts";
-import { renderNotice, renderTurnTrigger, turnTrigger } from "./recorded-notice.ts";
+import { renderNotice, renderTurnTrigger } from "./recorded-notice.ts";
 import { createToolDisclosure } from "./tool-output.ts";
 import { copyButton } from "../../primitives/copy-button.ts";
 import { syncStopPermission } from "./running-status.ts";
@@ -336,9 +336,11 @@ function mountHistory(
   type ChatRow = {entry?:ConversationEntry; row:HTMLElement; usage?:TurnTail};
   let rows = new Map<string, ChatRow>();
 
-  function rowFor(entry: ConversationEntry, reasoning: boolean, inherited: boolean) {
+  type MessageKind = "entry" | "turn-trigger" | "inherited";
+  function rowFor(entry: ConversationEntry, kind: MessageKind, reasoning: boolean) {
     const row = doc.createElement("li");
-    if (turnTrigger(entry)) row.append(renderTurnTrigger(doc, entry, inherited ? undefined : view));
+    const inherited = kind === "inherited";
+    if (kind === "turn-trigger") row.append(renderTurnTrigger(doc, entry, view));
     else if (entry.notice) renderNotice(row, entry, inherited ? undefined : view);
     else if (entry.role === "tool") {
       const tool = createToolDisclosure(doc, entry, {copy});
@@ -420,15 +422,14 @@ function mountHistory(
       else scroll.insertBefore(row, before);
       next.set(key, record);
     }
-    function message(entry:ConversationEntry, reasoning = false, inherited = false, tail?:TurnTail) {
-      if (entry.notice?.kind === "system_prompt" || (entry.notice?.kind === "context" && !turnTrigger(entry))) return;
-      const key = reasoning && entry.reasoning ? "reason:" + entry.id : entry.id;
+    function message(entry:ConversationEntry, kind:MessageKind, reasoning = false, tail?:TurnTail) {
+      const key = kind === "turn-trigger" ? "trigger:" + entry.id : reasoning && entry.reasoning ? "reason:" + entry.id : entry.id;
       const old = rows.get(key);
-      insert(key, old?.entry === entry ? old : {entry, row:rowFor(entry, reasoning, inherited)}, tail);
+      insert(key, old?.entry === entry ? old : {entry, row:rowFor(entry, kind, reasoning)}, tail);
     }
-    for (const entry of inheritedEntries) message(entry, false, true);
+    for (const entry of inheritedEntries) message(entry, "inherited");
     for (const item of projection) {
-      if (item.kind === "entry") message(item.entry, item.showReasoning, false, item.tail);
+      if (item.kind === "entry") message(item.entry, item.kind, item.showReasoning, item.tail);
       else if (item.kind === "turn-tail" && item.tail.tokens) {
         let record = rows.get(item.key);
         if (!record) {
@@ -437,7 +438,7 @@ function mountHistory(
         }
         insert(item.key, record, item.tail);
       }
-      else if (item.kind === "turn-trigger") message(item.entry);
+      else if (item.kind === "turn-trigger") message(item.entry, item.kind);
       else if (item.kind === "turn-fold" || item.kind === "step-fold" || item.kind === "tool-fold") {
         let record = rows.get(item.key);
         const fold = disclosure(item, record?.row.firstElementChild as HTMLElement | undefined);

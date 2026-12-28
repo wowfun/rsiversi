@@ -414,7 +414,9 @@ with leading icons (`Context injection · <localized source>` and `System prompt
 trailing angle brackets or button hover frames). Opening a disclosure reads
 only its recorded input, prompt or compaction summary. Closing it releases the
 body. Waking deliveries use the recorded source family, child outcome and
-available timestamp. Unknown sources stay generic. Message text never
+available timestamp. The visible trigger stays outside the work count. A
+trigger and its reply alone have no work disclosure. Other context records
+in the same Turn remain inside that Turn’s process. Unknown sources stay generic. Message text never
 determines the source, success or failure. Retry rows show their recorded
 attempt and delay. The active tail shows elapsed work, a live retry countdown
 or compaction, and pauses while an interaction is waiting. Settled and hidden
@@ -2568,7 +2570,9 @@ conversation. Show timing and token counts only when supplied by the Host.
 In Detailed mode the final reply of a complete side Turn opens the same token
 breakdown as the main transcript. Use the side conversation's own loaded
 history, excluding inherited records, and close its breakdown when the row
-or pane retires. The breakdown stays focusable when the side pane fills the
+or pane retires. Opening a local process step exposes its context and system
+prompt controls. Only opening a control reads that record from the side
+Session. Inherited rows never read from the side Session. The breakdown stays focusable when the side pane fills the
 window. Keep the token count visible in the shorter side action row. Longer
 labels or larger targets wrap onto a second line as needed. Touch targets
 on task notifications include the card's border.

@@ -2789,6 +2789,10 @@ const mockMux = {
       ]}};
     }
     if (path.endsWith("/session/history/11/read")) {
+      if (req.target === "side-process" && req.input.before === 8 && req.input.limit === 1) {
+        return {target:req.target,body:{facts:[{seq:7,timestamp_ms:91,type:"step_prepared",
+          prompt:{sections:[{producer:"example",text:"Side prompt <strong>plain</strong>"}]}}]}};
+      }
       if (req.input.before === 13 && req.input.limit === 1) {
         return {target:req.target,body:{facts:[{seq:12,timestamp_ms:40,type:"tool_intent",effect_id:"program",
           arguments:{code:"const result: number = 42; result",nested:Array.from({length:5000},(_,n)=>({n}))}}]}};
@@ -2830,6 +2834,15 @@ const mockMux = {
         const location = target === "remote-review" ? {kind:"ssh",target:"build"} : {kind:"local"};
         return {target, coordinates:req.input.include_coordinates ? {location,path:"/repo/a"} : undefined,
           body:{is_root:true,durable_control_seq:0, durable_seq:0, running:false, entries:[]}};
+      }
+      if (target === "side-process") {
+        return {target,coordinates:req.input.include_coordinates ? {location:{kind:"local"},path:"/repo/a"} : undefined,
+          body:{is_root:true,durable_control_seq:5,durable_seq:8,running:false,entries:[
+            {fact_seq:5,role:"system",turn_id:"work",text:"",notice:{kind:"context",source:"completion"}},
+            {fact_seq:6,role:"system",turn_id:"work",text:"",notice:{kind:"context",source:"job"}},
+            {fact_seq:7,role:"system",turn_id:"work",text:"",notice:{kind:"system_prompt"}},
+            {fact_seq:8,role:"assistant",turn_id:"work",text:"Checked the side task."},
+          ]}};
       }
       if (target === "usage-fixture") {
         return {target,coordinates:req.input.include_coordinates ? {location:{kind:"local"},path:"/repo/a"} : undefined,
@@ -3237,6 +3250,7 @@ Object.assign(window.__E2E__, {
     await checkSideRootQuestion(context,serverOrigin,locale);
     await checkReopenChildSplit(context, serverOrigin, locale);
     await checkSideMeterVisibility(context, serverOrigin);
+    await checkSideProcess(context, serverOrigin, locale);
     await checkPausedSideChat(context, serverOrigin);
     await checkActivityDetails(context, serverOrigin, locale);
     await checkAccountSection(context, serverOrigin, locale);
@@ -23149,6 +23163,40 @@ async function checkSidebarWidth(browser,origin,locale,userAgent) {
     await start.locator("[data-guide=terminal]").click();
     await page.locator('[data-terminal-tab][aria-selected=true]').waitFor({timeout:2000});
     assert(await reads()>1);
+  } finally { await page.close(); }
+}
+
+async function checkSideProcess(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:1440,height:900});
+    await openWorkbench(page, origin);
+    await page.evaluate(() => window.__E2E__.app.dock.openChatTab({id:"side-process",title:"Work"}));
+    const pane = page.locator('[data-sidebar-chat="side-process"]');
+    await pane.getByText("Checked the side task.", {exact:true}).waitFor();
+    const reads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c => c.path.endsWith("/session/history/11/read"))
+      .map(c => [c.req.target, c.req.input.before, c.req.input.limit]));
+    const trigger = pane.locator(".rsi-turn-trigger-head");
+    await pane.locator('[data-action="toggle-turn-fold"]').press("Enter");
+    await pane.locator('[data-action="toggle-step-fold"]').press("Enter");
+    assert.equal(await trigger.count(),1,"only the waking message is a trigger");
+    const contextInput = pane.locator('[data-notice="context"]');
+    const prompt = pane.locator('[data-notice="system_prompt"]');
+    assert(await prompt.isVisible(),"an expanded side step exposes the system prompt");
+    assert(await contextInput.isVisible(),"the remaining input stays in its step");
+    assert.deepEqual(await reads(),[]);
+    await prompt.press("Enter");
+    const source = pane.locator(".rsi-notice-source pre");
+    await source.waitFor();
+    assert.equal(await source.textContent(),"Side prompt <strong>plain</strong>");
+    await prompt.press("Enter");
+    assert.equal(await source.count(),0);
+    await contextInput.press("Enter");
+    await source.waitFor();
+    assert.match(await source.innerText(),/Build completed.*<script>/);
+    assert.deepEqual(await reads(),[["side-process",8,1],["side-process",7,1]]);
+    assert(await contextInput.evaluate(el=>el===document.activeElement));
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"side-process-"+locale+".png")});
   } finally { await page.close(); }
 }
 
