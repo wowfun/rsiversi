@@ -1508,6 +1508,35 @@ async function checkSidebarBrowser(browser, origin, locale) {
     assert.deepEqual(await columns.allTextContents(),["two.example",locale === "en" ? "Browser" : "浏览器"]);
     assert.deepEqual(await writes(),[]);
     assert.equal(requests.length,loaded);
+    await page.route("**/features/sidebar-browser/sidebar-browser.js*", route => route.abort("failed"));
+    await page.reload();
+    await page.waitForFunction(() => !!window.__E2E__?.app);
+    await open();
+    await page.locator(".rsi-dock-body-browser").getByRole("status").filter({hasText:/reload|重新加载/}).waitFor();
+    assert.deepEqual(await writes(),[]);
+    assert.equal(requests.length,loaded);
+    await page.unroute("**/features/sidebar-browser/sidebar-browser.js*");
+    let release;
+    const pending = new Promise(resolve => { release = resolve; });
+    await page.route("**/features/sidebar-browser/sidebar-browser.js*", async route => {
+      await pending;
+      await route.continue();
+    });
+    await page.reload();
+    await page.waitForFunction(() => !!window.__E2E__?.app);
+    const prompt = page.locator("[data-composer-input]");
+    try {
+      await open();
+      await prompt.focus();
+      await page.keyboard.type("Draft");
+    } finally {
+      release();
+    }
+    await address.waitFor();
+    assert(await prompt.evaluate(field => field === document.activeElement));
+    assert.equal(await address.inputValue(),"");
+    assert.deepEqual(await writes(),[]);
+    assert.equal(requests.length,loaded);
     assert.deepEqual(failures,[]);
     await toggle();
   } finally {

@@ -827,6 +827,11 @@ retract a Host publication that already completed.
 The right-dock Browser validates [saved addresses](persistence.md) when
 enabled. Each saved page waits for **Restore** or **Reload** before framing
 its target. Opening a new tab always starts with an empty address.
+The inspector tab host owns its browser and any address or focus request
+during loading. Finishing the load cannot take focus from a newer
+selection or send it to a hidden tab. Closing, replacing, or unmounting
+the tab cancels delivery to that pane. If the view cannot
+load, the tab shows localized reload guidance.
 A Web tab keeps its bounded address history in memory. Completed navigations
 reuse the frame. Replacing a pending request or changing the sandbox creates
 a new frame so events from the old page cannot settle the new load. A URL

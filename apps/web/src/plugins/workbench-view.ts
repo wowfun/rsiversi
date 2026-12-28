@@ -76,7 +76,6 @@ import {
   loadBrowserCheckpoints,
   saveBrowserCheckpoints,
 } from "../features/sidebar-browser/navigation.ts";
-import type { SidebarBrowserPaneHandle } from "../features/sidebar-browser/sidebar-browser.ts";
 import { createHistorySearch } from "./history-search.ts";
 import { createAttachmentRow, installFileDrop } from "./attachment-row.ts";
 import { createQuotaNotice } from "./quota-notice.ts";
@@ -242,7 +241,6 @@ export function mountWorkbenchApp(
   let codingTools = controller.preferences.store.getSnapshot().coding_tools !== false;
   let preferencesReady = Boolean(controller.preferences.store.getSnapshot().version);
   let cardsEnabled = controller.preferences.store.getSnapshot().action_cards_enabled !== false;
-  const mountedBrowsers = new Map<string, { host: HTMLElement; handle: SidebarBrowserPaneHandle }>();
   const fileTransfers = createFileTransferManager(doc.defaultView!);
 
   const shortcuts = new ShortcutRegistry({ runtime: bridge.isDesktop ? "desktop" : "web" });
@@ -4505,6 +4503,9 @@ export function mountWorkbenchApp(
     reveal?: () => void;
     readonly statusButton?: HTMLButtonElement;
     openFile?: (line?: number) => void;
+    focusAddress?: () => void;
+    loadUrl?: (url:string) => void;
+    reload?: () => void;
     syncPreviewTheme?: () => void;
     syncFiles?: () => void;
     dispose: () => void; sync?: () => void; fit?: () => { cols: number; rows: number } | undefined; focusFiles?: (path?:string) => void;
@@ -4512,10 +4513,6 @@ export function mountWorkbenchApp(
   const tabHosts = createTabHostPool(createInspectorHost);
   const primaryHost = () => tabHosts.get(dock.store.getSnapshot().rightTab);
 
-  function releaseBrowsers() {
-    for (const entry of mountedBrowsers.values()) entry.handle.dispose();
-    mountedBrowsers.clear();
-  }
   let dockTabs: ReturnType<typeof buildDockHeader> | undefined;
   function releaseDockViews() {
     inspectorDrag.cancel();
@@ -4578,8 +4575,14 @@ export function mountWorkbenchApp(
     })) ?? [];
   }
 
+  function openBrowser(options?: { replaceGuide?: boolean }) {
+    const id = dock.openBrowserTab(options);
+    const {rightTab} = dock.store.getSnapshot();
+    if (rightTab.kind === "browser" && rightTab.id === id) return tabHosts.get(rightTab)?.controls;
+  }
+
   function addBrowserTab(options?: { replaceGuide?: boolean }) {
-    mountedBrowsers.get(dock.openBrowserTab(options))?.handle.focusAddress();
+    openBrowser(options)?.focusAddress?.();
   }
 
   function closeInspectorTab(tab: RightDockTab) {
@@ -4612,7 +4615,6 @@ export function mountWorkbenchApp(
   function toggleWebBrowserFeature() {
     browserFeatureEnabled = !browserFeatureEnabled;
     writeWebSidebarBrowserEnabled(browserFeatureEnabled);
-    if (!browserFeatureEnabled) releaseBrowsers();
     dock.resetBrowserTabs(browserFeatureEnabled ? loadBrowserCheckpoints(browserOrigin) : []);
     if (primaryHost()?.controls?.tab === "guide") renderRightDock();
   }
@@ -4625,7 +4627,7 @@ export function mountWorkbenchApp(
     if (!link || link.hasAttribute("download") || (link.protocol !== "https:" && link.protocol !== "http:") ||
         controller.preferences.store.getSnapshot().link_opening === "new-tab") return;
     event.preventDefault();
-    mountedBrowsers.get(dock.openBrowserTab())?.handle.loadUrl(link.href);
+    openBrowser()?.loadUrl?.(link.href);
   });
 
   function dragDockTab(tab: RightDockTab, event: PointerEvent) {
@@ -5137,7 +5139,6 @@ export function mountWorkbenchApp(
     renderDrawerScrim();
     releaseRightDock();
     if (rightAside.hidden) {
-      if (bridge.isDesktop && !dockState.rightOpen) releaseBrowsers();
       rightAside.replaceChildren();
       return;
     }
@@ -5333,67 +5334,47 @@ export function mountWorkbenchApp(
     closeBtn: HTMLButtonElement) {
     const content = doc.createElement("div");
     if (dockState.rightTab.kind === "browser") {
-      const tabId = dockState.rightTab.id;
-      const meta = dockState.browserTabs.find(b => b.id === tabId);
+      const tab = dockState.rightTab;
+      const restoreCheckpoint = dockState.browserTabs.find(item => item.id === tab.id)?.target;
+      const workspace = state.activeWorkspaceId;
       content.classList.add("rsi-dock-body-browser");
-      let mounted = mountedBrowsers.get(tabId);
-      if (!mounted) {
-        const host = doc.createElement("div");
-        host.className = "rsi-browser-host";
-        let resolvedHandle: SidebarBrowserPaneHandle | undefined;
-        let browserDisposed = false;
-        let pendingFocus = false;
-        let pendingUrl: string | undefined;
-        const activeWorkspaceId = state.activeWorkspaceId;
-        const restoreCheckpoint = meta?.target;
-        const handle: SidebarBrowserPaneHandle = {
-          focusAddress() {
-            if (resolvedHandle) resolvedHandle.focusAddress();
-            else pendingFocus = true;
+      let focusFrom: Element | null = null;
+      let url: string | undefined;
+      const pending: PaneControls = {
+        tab:"browser",
+        focusAddress() { focusFrom = doc.activeElement; },
+        loadUrl(target) { url = target; },
+        dispose() {},
+      };
+      entryHost.controls = pending;
+      void import("../features/sidebar-browser/sidebar-browser.ts").then(({mountSidebarBrowserPane}) => {
+        if (entryHost.controls !== pending) return;
+        const pane = mountSidebarBrowserPane({
+          container:content, tabId:tab.id, restoreCheckpoint, applicationOrigin:browserOrigin,
+          desktop:controller.desktopBridge, shortcuts, workspace,
+          onOpenTab(target) {
+            if (workspace && workspace === controller.store.getSnapshot().activeWorkspaceId) {
+              openBrowser()?.loadUrl?.(target);
+            }
           },
-          loadUrl(rawInput: string) {
-            if (resolvedHandle) resolvedHandle.loadUrl(rawInput);
-            else pendingUrl = rawInput;
+          onRelease() {
+            tabHosts.release(tab);
+            syncInspectorPanes(dock.store.getSnapshot());
           },
-          reload() { resolvedHandle?.reload(); },
-          dispose() {
-            browserDisposed = true;
-            resolvedHandle?.dispose();
-          },
-        };
-        void import("../features/sidebar-browser/sidebar-browser.ts").then(({ mountSidebarBrowserPane }) => {
-          if (browserDisposed || workbenchDisposed) return;
-          resolvedHandle = mountSidebarBrowserPane({
-            container: host,
-            tabId,
-            restoreCheckpoint,
-            applicationOrigin: browserOrigin,
-            desktop: controller.desktopBridge,
-            shortcuts,
-            workspace: activeWorkspaceId,
-            onOpenTab: url => {
-              if (activeWorkspaceId && activeWorkspaceId === controller.store.getSnapshot().activeWorkspaceId) {
-                mountedBrowsers.get(dock.openBrowserTab())?.handle.loadUrl(url);
-              }
-            },
-            onRelease: () => {
-              tabHosts.release(dockState.rightTab);
-              syncInspectorPanes(dock.store.getSnapshot());
-            },
-            onNavigate: target => dock.navigateBrowserTab(tabId, target),
-          });
-          if (pendingUrl !== undefined) resolvedHandle.loadUrl(pendingUrl);
-          if (pendingFocus) resolvedHandle.focusAddress();
+          onNavigate:target => dock.navigateBrowserTab(tab.id, target),
         });
-        mounted = { host, handle };
-        mountedBrowsers.set(tabId, mounted);
-      }
-      content.append(mounted.host);
-      entryHost.controls = {tab:"browser",dispose() {
-        if (mountedBrowsers.get(tabId) !== mounted) return;
-        mounted!.handle.dispose();
-        mountedBrowsers.delete(tabId);
-      }};
+        entryHost.controls = {tab:"browser", ...pane};
+        if (url !== undefined) pane.loadUrl(url);
+        if (focusFrom && !entryHost.element.hidden &&
+            (doc.activeElement === focusFrom || doc.activeElement === doc.body)) pane.focusAddress();
+      }, () => {
+        if (entryHost.controls !== pending) return;
+        entryHost.controls = undefined;
+        const notice = doc.createElement("p");
+        notice.setAttribute("role","status");
+        notice.textContent = t("nav.panelLoadFailed", {name:t("dock.browser")});
+        content.append(notice);
+      });
       return content;
     }
 
@@ -5864,7 +5845,6 @@ export function mountWorkbenchApp(
       }
     }
     const workspaceChanged = bridge.isDesktop && next.activeWorkspaceId !== prevModel.activeWorkspaceId;
-    if (workspaceChanged) releaseBrowsers();
     if (sessionChanged || workspaceChanged) {
       renderRightDock();
     } else if (reviewChanged) {
@@ -6050,7 +6030,7 @@ export function mountWorkbenchApp(
       if (shortcuts.platform !== "macos") {
         const activeBrowser = () => {
           const {rightOpen, rightTab} = dock.store.getSnapshot();
-          if (rightOpen && panelArea.hidden && rightTab.kind === "browser") return mountedBrowsers.get(rightTab.id)?.handle;
+          if (rightOpen && panelArea.hidden && rightTab.kind === "browser") return tabHosts.get(rightTab)?.controls;
         };
         shortcuts.register({
           id:"close-page", label:() => t("shortcuts.close-page"), combo:"Mod+KeyW", allowInInput:true,
@@ -6069,8 +6049,8 @@ export function mountWorkbenchApp(
         ] as const) {
           shortcuts.register({
             id, combo, label:() => t("shortcuts." + id), allowInInput:true,
-            available:() => Boolean(activeBrowser()),
-            handler:() => activeBrowser()?.[method](),
+            available:() => Boolean(activeBrowser()?.[method]),
+            handler:() => activeBrowser()?.[method]?.(),
           });
         }
       }
@@ -6541,7 +6521,6 @@ export function mountWorkbenchApp(
       releaseRightDock();
       rightAside.removeEventListener("focusin", onRightbarFocusIn);
       rightAside.removeEventListener("focusout", onRightbarFocusOut);
-      releaseBrowsers();
       fileTransfers.cancel();
       unsubInspectorSlots();
       sessionSurfacesView.dispose();
