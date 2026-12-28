@@ -1710,7 +1710,10 @@ opens its home directory. When none is available the dialog explains which
 access to request from the Host operator. A unified header
 breadcrumb bar displays clickable physical ancestors (collapsing the Host home
 prefix to a localized Home crumb when inside home) and a trailing edit-path zone
-with a pencil icon. Clicking the edit zone switches the bar into an inline path
+with a pencil icon. Overflow anchors the trail at the current folder even when
+the window narrows. Ancestors remain scrollable in root-to-leaf keyboard order.
+Long folder names wrap on narrow screens so touch users can tell siblings
+apart. Clicking the edit zone switches the bar into an inline path
 editor seeded with the current path; typing prefix-filters the active column
 (dot-led prefixes also surface matching hidden folders), typing across separators
 debounces live two-pane navigation, Enter commits navigation back to breadcrumbs,

@@ -33,7 +33,7 @@ try {
   assert.equal(await pathField.inputValue(), missing);
   await pathField.fill(browseRoot);
   await pathField.press('Enter');
-  const child = picker.getByRole('button', {name:'子目录',exact:true});
+  const child = picker.locator('.rsi-directory-list').getByRole('button', {name:'子目录',exact:true});
   await child.waitFor();
   const names = picker.locator('.rsi-directory-list').last().locator('button:visible');
   assert.deepEqual(await names.allTextContents(), ['Alpha','子目录',longName]);
@@ -53,6 +53,7 @@ try {
   await picker.getByRole('button', {name:'Leaf',exact:true}).waitFor();
   assert.equal(await picker.locator('.rsi-directory-list:visible').count(),2);
   assert.equal(await child.getAttribute('aria-current'),'true');
+  assert.equal(await picker.locator('.rsi-directory-trail [aria-current=location]').textContent(),'子目录');
   await picker.screenshot({path:join(report,'columns.png')});
   await picker.locator('.rsi-directory-trail').getByRole('button',{name:'picker',exact:true}).click();
   await child.waitFor();
@@ -75,7 +76,7 @@ try {
   assert(await create.getByRole('alert').isHidden());
   await name.press('Enter');
   await create.waitFor({state:'detached'});
-  await picker.getByRole('button',{name:'New directory',exact:true}).waitFor();
+  await picker.locator('.rsi-directory-list').getByRole('button',{name:'New directory',exact:true}).waitFor();
   assert.deepEqual(await readdir(join(browseRoot,'New directory')),[]);
   await picker.locator('.rsi-directory-trail').getByRole('button',{name:'picker',exact:true}).click();
   await page.screenshot({path:join(report,'browse.png')});
@@ -84,13 +85,20 @@ try {
   await wide.scrollIntoViewIfNeeded();
   assert(await wide.evaluate(button => {
     const list = button.closest('.rsi-directory-list');
-    return list.scrollWidth <= list.clientWidth && button.scrollHeight <= button.clientHeight;
+    const label = button.querySelector('.rsi-dir-row-name');
+    return list.scrollWidth <= list.clientWidth && button.scrollHeight <= button.clientHeight &&
+      label.scrollWidth <= label.clientWidth && label.clientHeight > parseFloat(getComputedStyle(label).lineHeight);
   }));
   assert(await picker.locator('[aria-current=location]').evaluate(el => {
     const box = el.getBoundingClientRect();
     return box.left >= 0 && box.right <= innerWidth;
   }), 'the last breadcrumb stays visible after narrowing');
   await picker.screenshot({path:join(report,'browse-narrow.png')});
+  const crumbs = picker.locator('.rsi-directory-trail').getByRole('button');
+  await crumbs.first().focus();
+  for (let i = 1, n = await crumbs.count(); i < n; i++) await page.keyboard.press('Tab');
+  assert(await crumbs.last().evaluate(el => el === document.activeElement &&
+    el.getBoundingClientRect().right <= innerWidth));
   await wide.press('Enter');
   await page.setViewportSize({width:1440,height:900});
   await page.keyboard.press('Escape');

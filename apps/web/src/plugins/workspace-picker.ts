@@ -662,6 +662,9 @@ export function openWorkspacePicker(
         trail.className = "rsi-directory-trail";
         trail.setAttribute("role", "navigation");
         trail.setAttribute("aria-label", t("workspace.path"));
+        const links = doc.createElement("span");
+        links.className = "rsi-dir-crumbs";
+        trail.append(links);
         const crumbs = crumbSource
           ? displayCrumbs(crumbSource, homePath, t("workspace.home"))
           : manualTypedPath
@@ -696,7 +699,7 @@ export function openWorkspacePicker(
             navigate(crumb.path);
           };
           seat.append(btn);
-          trail.append(seat);
+          links.append(seat);
         });
         const zone = doc.createElement("button");
         zone.type = "button";
@@ -724,7 +727,6 @@ export function openWorkspacePicker(
         };
         editZoneBtn = zone;
         crumbBar.append(trail, zone);
-        trail.scrollLeft = trail.scrollWidth;
       } else {
         editZoneBtn = undefined;
         if (!pathInput || pathInput.parentElement !== crumbBar) {
