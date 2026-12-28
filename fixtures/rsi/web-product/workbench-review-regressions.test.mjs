@@ -313,7 +313,12 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
     ]),[true,true,true]);
     await source.press("Control+f");
     const find = left.locator('[role="search"] input');
+    const disabled = left.locator(".source-find button:disabled");
+    assert.equal(await disabled.count(),2);
+    await find.fill("absent");
+    assert.equal(await disabled.count(),2);
     await find.fill("let");
+    assert.equal(await disabled.count(),0);
     assert.equal(await left.locator("output").textContent(),"1 / 10000+");
     assert(await find.evaluate(()=>CSS.highlights.get("source-match").priority > CSS.highlights.get("rsi-tok-cmt").priority));
     await find.press("Shift+Enter");
@@ -324,6 +329,11 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
     assert.equal(await find.evaluate(()=>[...CSS.highlights.get("source-match")][0].toString()),"var\nconst");
     await find.fill("[");
     assert.equal(await find.getAttribute("aria-invalid"),"true");
+    await find.press("Enter");
+    await find.press("Shift+Enter");
+    assert.equal(await find.getAttribute("aria-invalid"),"true");
+    assert.equal(await left.locator("output").textContent(),locale === "en" ? "Invalid pattern" : "无效的正则表达式");
+    assert.equal(await disabled.count(),2);
     await find.press("Escape");
     assert.equal(await source.evaluate(el=>document.activeElement===el),true);
 

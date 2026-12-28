@@ -248,7 +248,9 @@ Sandboxed HTML (`Preview | Static Safe | Source` inside `/preview-local.html`), 
 `Unified | Split` Diff with non-copied line numbers (also available in the Review
 pane). Code and diff use nine syntax categories with GitHub light and dark
 palettes. Find offers case, whole-word and regular-expression matches and
-reports 10,000+ for larger sets. Both axes of a split diff scroll together.
+reports 10,000+ for larger sets. In a source file, keep Previous and Next
+disabled until a match exists. Enter and Shift+Enter preserve an invalid
+pattern's explanation. Both axes of a split diff scroll together.
 Show changed spans within a line. A Split toggle switches between unified
 and side-by-side views and retains focus. Wrap is independent of layout.
 Both controls announce their state. File-page controls flank the file

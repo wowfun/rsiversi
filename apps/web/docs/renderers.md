@@ -965,9 +965,13 @@ and enforce the complete client composition contract:
     wrapped rows stay anchored as their syntax becomes visible. Direct jumps
     scan skipped chunks only for multiline delimiter state. Visible code
     emits ranges directly without building a separate token list. Find
-    handles case-sensitive, whole-word and regex options. It stores 10,001
-    offset pairs in a Uint32Array, steps beyond the prefix on demand and
-    labels larger sets 10,000+. Standalone .diff and .patch files keep
+    handles case-sensitive, whole-word and regex options. A Uint32Array holds
+    at most 10,001 UTF-16 offset pairs, never more pairs than the file has
+    code units. Scan up to that prefix and label larger sets 10,000+.
+    Keep the first match available for wraparound. Beyond the prefix,
+    reuse the remaining slots for recently scanned matches so Previous
+    and Next can revisit them without a scan per step.
+    Standalone .diff and .patch files keep
     preambles and inter-file headers. They share the Review parser,
     paged line layout, inner-line comparison, and synchronized columns.
     Code fences, source chunks and review panes own their highlight ranges.

@@ -15,53 +15,52 @@ const LIMIT = 10000;
 
 /** Non-overlapping UTF-16 ranges. The extra pair distinguishes exactly 10,000 from more. */
 export function createSourceSearch(text) {
-  const pairs = new Uint32Array(2 * (LIMIT + 1));
-  let regex, count, current;
-  function advance(from) {
-    regex.lastIndex = from;
+  const pairs = new Uint32Array(2 * Math.min(text.length, LIMIT + 1));
+  let regex, current, scanned, count = 0;
+  // Keep match zero for wraparound. The other slots follow the most recent scan.
+  const slot = index => index === 0 ? 0 : 2 + 2 * ((index - 1) % LIMIT);
+  function scanThrough(index) {
+    regex.lastIndex = scanned ? pairs[slot(scanned - 1) + 1] : 0;
     let match;
-    while ((match = regex.exec(text))) {
-      if (match[0].length) return {start:match.index,end:regex.lastIndex};
-      regex.lastIndex += text.codePointAt(match.index) > 0xffff ? 2 : 1;
+    while (scanned <= index && (match = regex.exec(text))) {
+      if (!match[0].length) {
+        regex.lastIndex += text.codePointAt(match.index) > 0xffff ? 2 : 1;
+        continue;
+      }
+      const offset = slot(scanned++);
+      pairs[offset] = match.index;
+      pairs[offset + 1] = regex.lastIndex;
     }
   }
-  function cached(index) {
-    return {start:pairs[index * 2],end:pairs[index * 2 + 1],index};
+  function select(index) {
+    current = index;
+    const offset = slot(index);
+    return {start:pairs[offset],end:pairs[offset + 1],index};
   }
   function search(query, options = {}) {
-    current = undefined;
-    count = 0;
+    count = scanned = 0;
     if (!query) return;
     let pattern = options.re ? query : query.replace(/[.*+?^$()|[\]\\{}]/g, "\\$&");
     if (options.word) pattern = "(?<![\\p{L}\\p{N}_])(?:" + pattern + ")(?![\\p{L}\\p{N}_])";
     regex = new RegExp(pattern, options.case ? "gmu" : "gimu");
-    let from = 0;
-    while (count <= LIMIT) {
-      const match = advance(from);
-      if (!match) break;
-      pairs[count * 2] = match.start;
-      pairs[count * 2 + 1] = from = match.end;
-      count++;
-    }
-    if (count) return current = cached(0);
+    scanThrough(LIMIT);
+    count = scanned;
+    if (count) return select(0);
   }
   function move(backward = false) {
-    if (!current) return;
-    const index = current.index + (backward ? -1 : 1);
-    if (index >= 0 && index < count) return current = cached(index);
-    if (!backward) {
-      const next = count > LIMIT && advance(current.end);
-      return current = next ? {...next,index} : cached(0);
+    if (!count) return;
+    let index = current + (backward ? -1 : 1);
+    if (index < 0) {
+      if (count > LIMIT) scanThrough(Infinity);
+      index = scanned - 1;
+    } else if (index === scanned) {
+      if (count > LIMIT) scanThrough(index);
+      if (index === scanned) index = 0;
+    } else if (index && index < scanned - LIMIT) {
+      scanned = 1;
+      scanThrough(index);
     }
-    let previous = cached(count-1);
-    if (count > LIMIT) {
-      for (;;) {
-        const match = advance(previous.end);
-        if (!match || (index >= 0 && match.start >= current.start)) break;
-        previous = {...match,index:previous.index + 1};
-      }
-    }
-    return current = previous;
+    return select(index);
   }
   return {
     search, move,
@@ -232,16 +231,19 @@ export function mountSource(stage, text, lang, strings, createHighlights, {wrapp
     function find(direction) {
       clear();
       let match;
-      try {
-        match = direction === undefined ? search.search(input.value,options) : search.move(direction);
-        input.removeAttribute("aria-invalid");
-      } catch {
-        input.setAttribute("aria-invalid","true");
-        status.textContent = strings.invalidRegex;
-        return;
-      }
-      status.textContent = match ? (match.index + 1) + " / " + search.countLabel : input.value ? strings.noMatches : "";
+      if (direction === undefined) {
+        try {
+          match = search.search(input.value,options);
+          input.removeAttribute("aria-invalid");
+          if (!match) status.textContent = input.value ? strings.noMatches : "";
+        } catch {
+          input.setAttribute("aria-invalid","true");
+          status.textContent = strings.invalidRegex;
+        }
+        previous.disabled = next.disabled = !match;
+      } else match = search.move(direction);
       if (!match) return;
+      status.textContent = (match.index + 1) + " / " + search.countLabel;
       const start = position(match.start);
       const end = match.end <= start.base + start.row.firstChild.length ? start : position(match.end);
       const range = doc.createRange();
@@ -302,8 +304,9 @@ export function mountSource(stage, text, lang, strings, createHighlights, {wrapp
       button.setAttribute("aria-pressed","false");
     }
     form.append(status);
-    action("↑",strings.previous,()=>find(true));
-    action("↓",strings.next,()=>find(false));
+    const previous = action("↑",strings.previous,()=>find(true));
+    const next = action("↓",strings.next,()=>find(false));
+    previous.disabled = next.disabled = true;
     action("×",strings.close,close);
     stage.before(form);
     input.focus();

@@ -29,7 +29,7 @@
   @media (pointer: coarse) {
     .preview-bar button { min-width: 44px; min-height: 44px; }
   }
-  .preview-bar button:disabled { opacity: 0.45; cursor: default; }
+  :is(.preview-bar, .source-find) button:disabled { opacity: 0.45; cursor: default; }
   .preview-stage { flex: 1 1 auto; min-height: 0; overflow: auto; position: relative; }
 
   /* Code & Diff */

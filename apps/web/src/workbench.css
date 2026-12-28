@@ -2321,7 +2321,7 @@ html[data-input-modality="keyboard"] .rsi-file-nav-header input[type="search"]:f
 @media (pointer: coarse) {
   .rsi-inline-preview .preview-bar button { min-width: 44px; min-height: 44px; }
 }
-.rsi-inline-preview .preview-bar button:disabled { opacity: 0.45; cursor: default; }
+.rsi-inline-preview :is(.preview-bar, .source-find) button:disabled { opacity: 0.45; cursor: default; }
 .rsi-inline-preview .preview-bar .meta-pill { color: var(--muted); font-variant-numeric: tabular-nums; }
 .rsi-inline-preview .preview-stage { flex: 1 1 auto; min-height: 0; overflow: auto; position: relative; }
 .rsi-inline-preview .code-wrap { padding: 8px 0; font: 13px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }

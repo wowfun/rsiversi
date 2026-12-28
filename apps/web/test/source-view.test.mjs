@@ -52,3 +52,28 @@ test("10,000+ find caches a prefix and steps across it without losing matches",(
   for (let i=9999;i<10005;i++) assert.equal(find.move().start,i*5);
   assert.equal(find.move().index,0);
 });
+
+test("long literal and regex walks keep exact non-overlapping UTF-16 offsets across both cache edges",()=>{
+  const text = "🔎x x xxβ ".repeat(7309);
+  const find = createSourceSearch(text);
+  for (const [query, re, pattern] of [["x", false, /x/giu], ["(?=🔎)|x+", true, /x+/giu]]) {
+    const matches = [...text.matchAll(pattern)];
+    const check = (match, index) => {
+      const hit = matches[index];
+      assert.deepEqual(match, {index,start:hit.index,end:hit.index+hit[0].length});
+    };
+    check(find.search(query,{re}),0);
+    assert.equal(find.countLabel,"10000+");
+    const last = matches.length - 1;
+    check(find.move(true),last);
+    check(find.move(),0);
+    check(find.move(true),last);
+    for (let index=last-1; index>=0; index--) check(find.move(true),index);
+    for (let index=1; index<=last; index++) check(find.move(),index);
+    check(find.move(),0);
+    check(find.move(),1);
+    assert.equal(find.countLabel,"10000+");
+  }
+  assert.equal(find.search("missing"),undefined);
+  assert.equal(find.move(true),undefined);
+});
