@@ -521,9 +521,15 @@ private Desktop session.
 
 `--automation-fixture ABSOLUTE_PRIVATE_SEED` enables the standing-rule
 owner in the isolated Linux daemon. Prepare a fresh private copy of the seed
-for each run using the opt-in core test `automation::prepare_visual_fixture`
-and a 1280-pixel-wide checker PNG. Build the Local grant helper with
-`cargo build --locked -p rsi-cli --example desktop-automation-grant`
+for each run using the Linux full test
+`cargo test --locked -p rsi --features full --test session_service deploy_check::prepare_visual_fixture -- --ignored --exact`.
+Set `RSI_TEST_AUTOMATION_VISUAL_ROOT` to a fresh absolute directory path,
+`RSI_TEST_AUTOMATION_VISUAL_PNG` to a 1280-pixel-wide checker PNG and
+`RSI_TEST_BROWSER_NODE`, `RSI_TEST_BROWSER_CHROMIUM` and
+`RSI_TEST_BROWSER_USER_RUNTIME` to the Node executable, Chromium directory
+and user runtime directory for the [private browser](../../../crates/rsi/browser/README.md).
+Build the Local grant helper with
+`cargo build --locked -p rsi-cli --features full --example desktop-automation-grant`
 and pass its absolute path as `--automation-grant-probe`.
 
 The authenticated caller initially sees no attempts. The helper grants the
@@ -537,7 +543,8 @@ API results. The conversation and restart pictures show the workbench.
 They give no evidence of a deployment panel.
 
 The ignored CLI PTY test
-`tui::automation::model_free_home_reads_automation_and_current_readiness` uses
+`tui::deploy_check::model_free_home_reads_automation_and_current_readiness`
+in `rsi-cli`'s `service_host_cli` target uses
 `RSI_TEST_AUTOMATION_BINARY`, `RSI_TEST_AUTOMATION_SEED` and
 `RSI_TUI_PTY_REPORT` to check the paired native binary from model-free Home.
 It uses isolated Host paths and real UDS API negotiation. ANSI, terminal cells
