@@ -52,6 +52,7 @@ export async function verifyManagedMcp(browser,paired,locale,origin,report,shots
       locale === 'en' ? 'No matching plugins found' : '未找到匹配的插件');
     await filter.press('Escape');
     const detail = await openConnectors(page);
+    await rail.locator('[data-mine-group=experimental] .rsi-mine-more-btn').press('Enter');
     await rail.locator('[data-settings-page=timeline]').press('Tab');
     assert(await rail.locator('[data-settings-page=translation]').evaluate(el => el === document.activeElement));
     await rail.locator('[data-settings-page=titles]').press('Tab');

@@ -2048,6 +2048,17 @@ const mockMux = {
           : resolve({target:req.target, body:accepted});
       });
     }
+    if (path.endsWith("/enhancements/catalog/1/read")) return {
+      host_epoch: "fixture", edition: "full", compiled_capabilities: [], selected_profile: null,
+      profile_writable: false, package_authority: "owner", package_unavailable_reason: null, restart_required: false,
+      items: [{
+        id:"node-runtime", category:"runtime", package:null,
+        availability:{compiled:true,platform_supported:true,requires_node_runtime:true,missing_runtime_config:true},
+        configuration:{status:"blocked",editable_leaf_mode:"single_leaf",target:null,proposed_enabled:null,
+          blocking_reasons:["profile.read_only"],next_action:"copy_profile",guidance_steps:["copy_writable_profile"]},
+        runtime:{desired_enabled:false,observed_state:"disabled",restart_required:false,session_pinned_note:false},
+      }],
+    };
     if (path.endsWith("/profile-leaves/catalog/4/read")) {
       const page = {root:wsA, host_epoch:"catalog-epoch", profiles:[], leaves:[], next:null};
       if (!req.profile) {
@@ -10856,6 +10867,24 @@ async function checkClientServices(context, origin, locale) {
     assert.equal(await page.locator("dialog.rsi-modal[open]").count(),0);
     await page.evaluate(() => window.__E2E__.contexts[1].pluginNavigation.openList());
     assert.equal(await page.locator('[data-plugin-settings="shell"]:visible').count(),0);
+    await page.setViewportSize({width:1280,height:840});
+    const experimental = page.locator('[data-mine-group="experimental"]');
+    const timeline = experimental.locator('[data-settings-page="timeline"]');
+    const more = experimental.locator('.rsi-mine-more-btn');
+    assert(await timeline.isHidden());
+    const filter = page.locator('.rsi-mine-rail input[type=search]');
+    await filter.fill('shell');
+    await page.evaluate(() => window.__E2E__.contexts[1].pluginNavigation.openItem("timeline"));
+    const timelineDetail = page.locator('[data-plugin-settings="timeline"]');
+    await timelineDetail.locator("h2:focus").waitFor();
+    assert.equal(await filter.inputValue(),"");
+    assert.equal(await more.getAttribute("aria-expanded"),"false");
+    assert.match(await more.innerText(),/2/);
+    assert(await timeline.isVisible());
+    assert.equal(await timeline.getAttribute("aria-current"),"page");
+    await timelineDetail.locator(".rsi-plugin-back").press("Enter");
+    assert(await timeline.evaluate(el => el === document.activeElement));
+    assert.equal(await more.getAttribute("aria-expanded"),"true");
     assert.equal(await page.evaluate(() => window.__E2E__.controller.store.getSnapshot().activeSessionId),"sess_a");
   } finally { await page.close(); }
 }
@@ -11030,6 +11059,7 @@ async function checkAuxiliaryModels(context, origin, locale) {
     await page.keyboard.press("Escape");
     await page.locator('[data-action="open-plugins"]').click();
     const installed=page.locator("#rsi-plugins-installed");
+    await installed.locator('[data-mine-group="experimental"] .rsi-mine-more-btn').click();
     for (const [key,task,initial] of [["titles","session_title","auxiliary"],["auto-review","auto_review","primary"],
       ["timeline","timeline_report","auxiliary"],["translation","translation","auxiliary"]]) {
       await installed.locator('[data-settings-page="'+key+'"]').click();
@@ -19700,7 +19730,8 @@ async function checkPlugins(page, locale, compact) {
     await main.getByRole('status').filter({hasText: locale === 'en' ? 'No matching plugins found' : '未找到匹配的插件'}).waitFor();
     await filter.press('Escape');
     assert.equal(await filter.inputValue(), '');
-    assert.equal(await settings.filter({visible:true}).count(), 10);
+    assert.deepEqual(await settings.filter({visible:false}).evaluateAll(rows => rows.map(row => row.dataset.settingsPage)),
+      ["timeline","translation"]);
     await page.evaluate(() => {
       const {slots} = window.__E2E__.app;
       const plugin = slots.forGeneration("build@1", "build");
@@ -19943,7 +19974,24 @@ async function checkPlugins(page, locale, compact) {
     assert.equal(await profileReads(), reads);
     if (compact) await installed.click();
     const profileTab = page.locator('[data-plugin-tab="profile"]');
-    await profileTab.click();
+    const experimentalMore = main.locator('[data-mine-group="experimental"] .rsi-mine-more-btn');
+    assert(await profileTab.isHidden());
+    assert.match(await experimentalMore.innerText(), /3/);
+    if (compact) {
+      assert((await experimentalMore.boundingBox()).height >= 44);
+      await experimentalMore.tap();
+    } else await experimentalMore.press("Enter");
+    assert.equal(await settings.filter({visible:true}).count(), 10);
+    assert.equal(await profileReads(), reads);
+    await experimentalMore.press('Enter');
+    await filter.fill('enhancements');
+    await filter.press('Enter');
+    await main.locator('[data-action="open-profile-node-runtime"]').click();
+    await main.locator("#rsi-plugins-profile h2:focus").waitFor();
+    if (!compact) {
+      assert(await profileTab.isVisible());
+      assert.match(await experimentalMore.innerText(), /2/);
+    }
     assert.equal(await profileTab.getAttribute('aria-current'), 'page');
     assert.equal(await workspace.getAttribute('aria-current'), null);
     const workspaceReads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c => c.path.includes('/workspace-plugins/list/')).length);
@@ -19971,7 +20019,9 @@ async function checkPlugins(page, locale, compact) {
       if (panel.firstElementChild !== original) throw new Error('Hidden Workspace tab rebuilt its inventory');
     });
     assert.deepEqual(await tryRetired(), [], 'hidden inventory actions must retire with their snapshot');
-    if (compact) await installed.click();
+    await main.locator("#rsi-plugins-profile .rsi-plugin-back").press("Enter");
+    assert.equal(await filter.inputValue(), "");
+    assert(await profileTab.evaluate(el=>el === document.activeElement));
     const connectors = page.locator('[data-plugin-tab="connectors"]');
     await connectors.click();
     assert.equal(await connectors.getAttribute('aria-current'), 'page');

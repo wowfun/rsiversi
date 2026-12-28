@@ -389,6 +389,7 @@ try {
   await historyPlugin.first().scrollIntoViewIfNeeded({timeout:5000});
   const historyInstance = await historyPlugin.first().innerText();
   await page.screenshot({path:join(report,'live-host-plugins.png'),fullPage:true});
+  await page.locator('[data-mine-group=experimental] .rsi-mine-more-btn').click();
   await page.locator('[data-plugin-tab="profile"]').click();
   const profilePanel = page.locator('#rsi-plugins-profile');
   const profileSelect = profilePanel.getByRole('combobox');

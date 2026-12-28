@@ -117,6 +117,10 @@ async function exercise(locale) {
     .evaluateAll(rows => rows.map(row => row.dataset.settingsPage));
   assert.deepEqual(await groupPages('builtin'),['subagent','search','loop','shell','titles']);
   assert.deepEqual(await groupPages('experimental'),['diagnostics','auto-review','mcp','timeline','translation']);
+  const experimental = shortcuts.locator('[data-mine-group=experimental]');
+  const experimentalMore = experimental.locator('.rsi-mine-more-btn');
+  assert(await experimental.locator('[data-settings-page=timeline]').isHidden());
+  assert.match(await experimentalMore.innerText(),/3/);
   const search = shortcuts.getByRole('searchbox');
   await page.setViewportSize(phone);
   const connector = await shortcuts.locator('[data-mine-group=connectors]').isHidden()
@@ -149,6 +153,7 @@ async function exercise(locale) {
   assert.equal(await shortcuts.evaluate(width),railWidth,'a hidden enhancement must not shrink the list');
   for (const key of ['auto-review','timeline','translation']) {
     await search.fill(key);
+    assert(await experimentalMore.isHidden());
     await search.press('Enter');
     await detail.locator('h2:focus').waitFor();
     assert.equal(await detail.getAttribute('data-plugin-settings'),key);
@@ -157,6 +162,8 @@ async function exercise(locale) {
   }
   await search.press('Escape');
   await page.setViewportSize(desktop);
+  await experimentalMore.press('Enter');
+  assert.equal(await experimentalMore.getAttribute('aria-expanded'),'true');
   await shortcuts.locator('[data-aux-row="custom-indexes"]').click();
   const indexes = page.getByRole('switch',{name:/Custom plugin indexes|插件索引/});
   if (await indexes.getAttribute('aria-checked') === 'false') await indexes.press('Space');
@@ -599,7 +606,7 @@ async function exercise(locale) {
   await servers.locator('.rsi-plugin-back').click();
   phase = locale + ' folding the current official connector';
   const linear = shortcuts.locator('[data-aux-row=connector-linear]');
-  const showMore = shortcuts.locator('.rsi-mine-more-btn');
+  const showMore = shortcuts.locator('[data-mine-group=connectors] .rsi-mine-more-btn');
   assert(!await linear.isVisible());
   await search.fill('linear');
   await search.press('Enter');
@@ -614,6 +621,7 @@ async function exercise(locale) {
   }
   await servers.locator('.rsi-plugin-back').press('Enter');
   assert(await linear.evaluate(node => node === document.activeElement));
+  assert.equal(await experimentalMore.getAttribute('aria-expanded'),'true');
   assert.equal(await shortcuts.locator('[aria-current=page]').count(),0);
   await open('diagnostics');
   await input('diagnostics').check();

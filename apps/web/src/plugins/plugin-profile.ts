@@ -2,6 +2,8 @@ import { showConfirmation } from "../features/composer/confirmation.ts";
 import { localeStore, profileApplication, t } from "../kernel/i18n.ts";
 import type { MuxClient } from "../kernel/mux-client.ts";
 import { readProfilePage, setProfileLeaf, type ProfileCatalogPage } from "../models/plugin-catalog.ts";
+import { icon } from "../primitives/icon.ts";
+import { pluginControls } from "./plugin-controls.ts";
 
 function requiresOsRuntimeDisclosure(leaf: string, plugin: string): boolean {
   return (
@@ -12,10 +14,15 @@ function requiresOsRuntimeDisclosure(leaf: string, plugin: string): boolean {
   );
 }
 
-export function mountPluginProfile(panel: HTMLElement, mux: MuxClient) {
+export function mountPluginProfile(panel: HTMLElement, mux: MuxClient, back: () => void) {
   const doc = panel.ownerDocument;
   const lifetime = new AbortController();
   let selection = new AbortController();
+  const {button, element} = pluginControls(doc);
+  const backButton = button("", back, "rsi-btn-ghost rsi-plugin-back");
+  const backLabel = element("span");
+  backButton.append(icon(doc, "chevron-right"), backLabel);
+  const heading = element("h2");
   const label = doc.createElement("label");
   label.className = "rsi-field";
   const caption = doc.createElement("span");
@@ -85,7 +92,7 @@ export function mountPluginProfile(panel: HTMLElement, mux: MuxClient) {
   leaves.append(rows, empty, pages.message, pages.button);
   const footer = doc.createElement("footer");
   footer.append(status, save);
-  panel.append(label, profiles.message, profiles.button, leaves, footer);
+  panel.append(backButton, heading, label, profiles.message, profiles.button, leaves, footer);
   let feedback: (() => string) | undefined;
   function showStatus() {
     status.textContent = feedback?.() ?? (save.hidden && rows.hasChildNodes() ? t("plugins.readOnly") : "");
@@ -217,6 +224,8 @@ export function mountPluginProfile(panel: HTMLElement, mux: MuxClient) {
     }
   };
   function labels() {
+    backLabel.textContent = t("pluginSettings.back");
+    heading.textContent = t("plugins.profile");
     caption.textContent = t("settings.profile");
     leaves.setAttribute("aria-label", t("plugins.profile"));
     save.textContent = t("settings.save");

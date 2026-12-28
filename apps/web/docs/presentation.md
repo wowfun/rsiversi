@@ -3148,9 +3148,14 @@ so tapping the arrow opens the same detail as tapping the label. Keep the
 server switch a separate target. A rail button identifies the current detail
 with `aria-current="page"`, including a custom server opened from the server
 overview. Only tabs use `aria-selected`. The collapsed Connectors list keeps
-six official services visible, including the selected one. Back reveals its
-origin when needed to restore focus. Custom server switches remain available
-outside the disclosure. While filtering, collapsed entries in an enabled group
+six official services visible, including the selected one. Custom server
+switches remain available outside the disclosure. Experimental has a
+separate disclosure for Host profile, Timeline reports and Translation.
+Its selected item stays visible alongside the main entries and the count
+reflects the remaining choices. The two disclosures retain their state
+across tab visits. A direct link reveals its target and focuses the detail,
+including Host profile opened from Enhancements. Back reveals its origin
+when needed to restore focus. While filtering, collapsed entries in an enabled group
 participate and disabled groups contribute no matches. Tab follows the displayed
 order. A keyboard-focused settings entry shows its summary below the name.
 Back restores focus to the originating row, or to search if the row was

@@ -290,7 +290,10 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   const experimentalHead = element("div", "", "rsi-mine-group-header");
   const experimentalTitle = element("h2");
   experimentalHead.append(experimentalTitle);
-  experimentalGroup.append(experimentalHead);
+  const experimentalMain = element("div", "", "rsi-mine-entries");
+  const experimentalExtras = element("div", "", "rsi-mine-entries");
+  experimentalExtras.id = "rsi-more-experiments";
+  experimentalGroup.append(experimentalHead, experimentalMain, experimentalExtras);
 
   const empty = element("p", "", "rsi-muted-note");
   empty.setAttribute("role", "status");
@@ -366,8 +369,9 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     key: AuxiliaryRow,
     onClick: (btn: HTMLButtonElement) => void,
     tabKey?: SubPluginView,
+    parent = experimentalMain,
   ) {
-    const {button:btn, label} = addEntry(experimentalGroup, experimentalArtwork(key));
+    const {button:btn, label} = addEntry(parent, experimentalArtwork(key));
     btn.dataset.auxRow = key;
     if (tabKey) btn.dataset.pluginTab = tabKey;
     btn.addEventListener("click", () => onClick(btn), {signal});
@@ -376,15 +380,15 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
 
   const builtinEntries = BUILTIN_PAGES.map(page => createSettingsRow(page, builtinGroup));
 
-  const diagnosticsEntry = createSettingsRow("diagnostics", experimentalGroup);
+  const diagnosticsEntry = createSettingsRow("diagnostics", experimentalMain);
   const enhancementsAux = createAuxExperimentalRow("enhancements", btn => openSubView("enhancements", btn), "enhancements");
   const indexesAux = createAuxExperimentalRow("custom-indexes", btn => openFeature(btn,false));
-  const reviewEntry = createSettingsRow("auto-review", experimentalGroup);
+  const reviewEntry = createSettingsRow("auto-review", experimentalMain);
   const workspaceAux = createAuxExperimentalRow("workspace", btn => openSubView("workspace", btn), "workspace");
-  const connectorsEntry = createSettingsRow("mcp", experimentalGroup);
-  const profileAux = createAuxExperimentalRow("profile", btn => openSubView("profile", btn), "profile");
-  const timelineEntry = createSettingsRow("timeline", experimentalGroup);
-  const translationEntry = createSettingsRow("translation", experimentalGroup);
+  const connectorsEntry = createSettingsRow("mcp", experimentalMain);
+  const profileAux = createAuxExperimentalRow("profile", btn => openSubView("profile", btn, true), "profile", experimentalExtras);
+  const timelineEntry = createSettingsRow("timeline", experimentalExtras);
+  const translationEntry = createSettingsRow("translation", experimentalExtras);
   const entries = [...builtinEntries, diagnosticsEntry, reviewEntry, connectorsEntry, timelineEntry, translationEntry];
 
   const featureTitle = element("h2");
@@ -499,25 +503,18 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     "tencentDocs",
     "linear",
   ] as const;
-  const CONNECTOR_VISIBLE_CAP = 6;
   let currentEntry: HTMLButtonElement | undefined;
-  let connectorsExpanded = false;
   const officialList = element("div", "", "rsi-mine-entries");
   officialList.id = "rsi-official-connectors";
   const connectorEntries = CONNECTOR_CATALOG.map(id => {
-    const {row, button:btn, label} = addEntry(officialList, connectorArtwork(doc, id));
+    const {button:btn, label} = addEntry(officialList, connectorArtwork(doc, id));
     btn.dataset.auxRow = "connector-" + id;
     btn.addEventListener("click", () => {
       openSubView("connectors",btn);
       connectors?.official(id,connectorArtwork(doc,id));
     }, {signal});
-    return {id, row, button: btn, label};
+    return {id, button: btn, label};
   });
-  const connectorsMoreBtn = doc.createElement("button");
-  connectorsMoreBtn.type = "button";
-  connectorsMoreBtn.className = "rsi-mine-more-btn";
-  connectorsMoreBtn.setAttribute("aria-controls", officialList.id);
-  connectorsMoreBtn.addEventListener("click", () => expandConnectors(!connectorsExpanded), {signal});
   const customList = element("div","","rsi-mine-entries");
   customList.addEventListener("click", event => {
     if (!(event.target instanceof Element)) return;
@@ -531,28 +528,50 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
       connectors?.show(id);
     }
   }, {signal});
-  connectorsGroup.append(officialList, connectorsMoreBtn, customList);
+  connectorsGroup.append(officialList, customList);
 
-  function expandConnectors(expanded: boolean) {
-    connectorsExpanded = expanded;
-    connectorsMoreBtn.setAttribute("aria-expanded", String(expanded));
-    connectorsMoreBtn.textContent = connectorsExpanded
-      ? t("plugins.mineCollapse")
-      : t("plugins.mineExpandMore", {count: connectorEntries.length - CONNECTOR_VISIBLE_CAP});
-    filterOfficialConnectors(filter.value.trim().toLowerCase());
-  }
-
-  function filterOfficialConnectors(query: string) {
-    setHidden(connectorsMoreBtn, !!query);
-    const selected = connectorEntries.findIndex(entry => entry.button === currentEntry);
-    const limit = selected >= CONNECTOR_VISIBLE_CAP ? CONNECTOR_VISIBLE_CAP - 1 : CONNECTOR_VISIBLE_CAP;
-    let visible = false;
-    for (const [i, entry] of connectorEntries.entries()) {
-      const show = query ? matchesEntry(entry.button, query) : connectorsExpanded || i < limit || i === selected;
-      setHidden(entry.row, !show);
-      visible ||= show;
+  function disclosure(list: HTMLElement, rows: {button:HTMLButtonElement}[], initialCount: number) {
+    let expanded = false;
+    const more = element("button", "", "rsi-mine-more-btn");
+    more.type = "button";
+    more.setAttribute("aria-controls", list.id);
+    list.after(more);
+    function update(query: string) {
+      const selected = rows.findIndex(entry => entry.button === currentEntry);
+      // A selected service takes the final slot. Optional rows have no initial slots.
+      const pinned = selected >= initialCount;
+      const limit = pinned ? Math.max(0, initialCount - 1) : initialCount;
+      const count = rows.length - limit - Number(pinned);
+      setHidden(more, !!query || !count);
+      if (!more.hidden) {
+        const label = expanded ? t("plugins.mineCollapse") : t("plugins.mineExpandMore", {count});
+        if (more.textContent !== label) more.textContent = label;
+      }
+      let visible = false;
+      for (const [i, entry] of rows.entries()) {
+        const show = query ? matchesEntry(entry.button, query) : expanded || i < limit || i === selected;
+        setHidden(entry.button.parentElement!, !show);
+        visible ||= show;
+      }
+      return visible;
     }
-    return visible;
+    function expand(next: boolean) {
+      expanded = next;
+      more.setAttribute("aria-expanded", String(expanded));
+      update("");
+    }
+    more.setAttribute("aria-expanded", "false");
+    more.addEventListener("click", () => expand(!expanded), {signal});
+    return {
+      update,
+      select(previous?: HTMLButtonElement) {
+        if (!expanded && !filter.value.trim() &&
+            (list.contains(previous ?? null) || list.contains(currentEntry ?? null))) update("");
+      },
+      reveal(entry: HTMLButtonElement) {
+        if (list.contains(entry) && entry.closest("[hidden]") && !filter.value.trim()) expand(true);
+      },
+    };
   }
 
   // Host inventory collapsible block (kept accessible at bottom of rail/detail when needed)
@@ -574,8 +593,14 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     if (status.open && !installedPage) void loadInventory(0);
   }, {signal});
 
-  const groups = [installedGroup, builtinGroup, connectorsGroup, experimentalGroup];
-  groupsScroll.append(...groups, empty);
+  const groups = [
+    {group:installedGroup, list:contributed},
+    {group:builtinGroup, list:builtinGroup},
+    {group:connectorsGroup, list:customList, more:disclosure(officialList, connectorEntries, 6)},
+    {group:experimentalGroup, list:experimentalMain,
+      more:disclosure(experimentalExtras, [profileAux, timelineEntry, translationEntry], 0)},
+  ];
+  groupsScroll.append(...groups.map(row => row.group), empty);
 
   // Resizable separator (228..320px)
   const resizer = element("div", "", "rsi-mine-resizer");
@@ -662,10 +687,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
       currentEntry = activeBtn;
       if (currentEntry !== addMcpServerBtn) currentEntry?.setAttribute("aria-current", "page");
       currentEntry?.closest(".rsi-mine-entry-row")?.classList.add("is-selected");
-      if (!connectorsExpanded && !filter.value.trim() &&
-          (officialList.contains(previous ?? null) || officialList.contains(currentEntry ?? null))) {
-        filterOfficialConnectors("");
-      }
+      for (const {more} of groups) more?.select(previous);
     }
     if (installedPanel) {
       if (activeBtn || activeSubView) installedPanel.dataset.mobileDetail = "true";
@@ -697,7 +719,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
 
   function backToList(entry: HTMLButtonElement) {
     showOverview();
-    if (officialList.contains(entry) && !filter.value.trim() && entry.closest("[hidden]")) expandConnectors(true);
+    for (const {more} of groups) more?.reveal(entry);
     if (!entry.isConnected) summary.focus();
     else (entry.closest("[hidden]") ? filter : entry).focus();
   }
@@ -757,10 +779,14 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
         showWorkspace(panel);
         void controller.refreshWorkspacePlugins();
       } else if (view === "profile") {
-        stopProfile = mountPluginProfile(panel, controller.mux);
+        panel.className = "rsi-plugin-detail";
+        stopProfile = mountPluginProfile(panel, controller.mux, () => backToList(profileAux.button));
       } else if (view === "enhancements") {
         enhancements = mountPluginEnhancements(panel, controller.mux, {
-          openProfile: () => openSubView("profile", profileAux.button),
+          openProfile: () => {
+            clearUnmatchedFilter(profileAux.button);
+            openSubView("profile", profileAux.button, true);
+          },
           openDiscover: () => void openDiscover(),
         });
       }
@@ -770,7 +796,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     }
     syncRailSelection(trigger);
     if (focusHeading || (doc.defaultView?.innerWidth ?? 1024) < 768) {
-      panel.querySelector<HTMLElement>("h2")?.focus();
+      focusPluginDetail(panel);
     }
   }
 
@@ -870,16 +896,21 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     return `${pluginSection ?? ""} ${settingsPage ?? pluginEntry ?? auxRow} ${entry.textContent}`.toLowerCase().includes(query);
   }
 
+  function clearUnmatchedFilter(entry: HTMLButtonElement) {
+    if (!filter.value || !entry.closest("[hidden]")) return;
+    filter.value = "";
+    filterSettings();
+  }
+
   function filterSettings() {
     const query = filter.value.trim().toLowerCase();
     let found = false;
-    for (const group of groups) {
+    for (const {group, list, more} of groups) {
       if (group === connectorsGroup && !connectorsEnabled) {
         setHidden(group, true);
         continue;
       }
-      let visible = group === connectorsGroup && filterOfficialConnectors(query);
-      const list = group === connectorsGroup ? customList : group;
+      let visible = more?.update(query) ?? false;
       for (const entry of list.querySelectorAll<HTMLButtonElement>(".rsi-mine-entry-btn")) {
         const match = !query || matchesEntry(entry, query);
         setHidden(entry.parentElement!, !match);
@@ -1212,7 +1243,6 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
       item.label.textContent = t("plugins.connector." + item.id);
       item.button.setAttribute("aria-label", item.label.textContent);
     }
-    expandConnectors(connectorsExpanded);
     addConnector.textContent = t("mcp.addServer");
     if (activeSubView === "features") showFeature();
     indexesAux.label.textContent = t("plugins.customIndexes");
@@ -1289,13 +1319,11 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
         return;
       }
       selectTopTab("installed");
-      const entry = target.kind === "section" ? entryFor(target.sectionId, target.entryId) :
-        target.kind === "item" ? entries.find(row => row.page === target.id)?.button : undefined;
+      const item = target.kind === "item" ? entries.find(row => row.page === target.id) : undefined;
+      const entry = target.kind === "section" ? entryFor(target.sectionId, target.entryId) : item?.button;
       if (!entry) return showOverview();
-      if (entry.closest("[hidden]") && filter.value) {
-        filter.value = "";
-        filterSettings();
-      }
+      clearUnmatchedFilter(entry);
+      if (item) return openSettings(item.page, entry, true);
       if (entry.closest("[hidden]")) return showOverview();
       entry.click();
     },

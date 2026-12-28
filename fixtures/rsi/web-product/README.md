@@ -141,7 +141,12 @@ itself negotiates the service connection.
   on a phone before scrolling. Tap the Session titles chevron on a phone,
   check the detail and return to its row. Opening Enhancements on a phone
   must preserve the width of the Installed list and its other detail pages.
-  With Connectors enabled, Tab moves from
+  Check the separate Experimental disclosure, including its count,
+  search, focus on return and current item after collapsing. A direct
+  navigation request can reach Timeline reports with the group collapsed.
+  The browser regression reaches Host profile from a filtered Enhancements
+  view, then returns to the profile row with the keyboard.
+  With Connectors enabled and Experimental expanded, Tab moves from
   Session titles to Add MCP server and from Timeline reports to Translation.
   Set a shared model and effort in Models. Exercise all four task overrides,
   return each to inheritance, and confirm title generation and the shared
