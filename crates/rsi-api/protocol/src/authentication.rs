@@ -44,7 +44,7 @@ pub struct RegisteredDevice {
 /// verified credential to the deployment's shared owner for domain operations.
 #[derive(Clone, Debug)]
 pub struct AuthenticatedDevice {
-    /// Identity used for admission and domain draft ownership.
+    /// Identity used for domain operations and draft ownership.
     pub id: DeviceId,
     /// Cancels read/stream access after revocation or authentication-provider retirement.
     pub revoked: CancellationToken,
@@ -70,7 +70,7 @@ impl AuthenticatedDevice {
         }
     }
 
-    /// Verified identity for credential-specific permissions.
+    /// Verified identity for per-device admission and credential-specific permissions.
     #[must_use]
     pub fn credential_id(&self) -> &DeviceId {
         self.credential.as_ref().unwrap_or(&self.id)

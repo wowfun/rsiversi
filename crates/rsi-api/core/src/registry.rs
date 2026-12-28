@@ -294,7 +294,7 @@ impl ApiDispatch for ApiRegistry {
         }
         let device_quota = match &origin {
             CallOrigin::Device(device) => {
-                let quota = self.state.device_quota(&device.id);
+                let quota = self.state.device_quota(device.credential_id());
                 if !quota.try_acquire(lane, DEVICE_CALLS[lane]) {
                     self.state.calls.release(lane);
                     return Err(ApiError::Capacity);

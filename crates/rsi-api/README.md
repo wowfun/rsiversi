@@ -61,8 +61,11 @@ uses a separate status read to resume observation without replaying the mutation
 
 Global admission has independent limits of 16 controls, 32 data calls and 64
 subscriptions. Each authenticated device can occupy four control, eight data and
-sixteen subscription slots. Releasing a subscription makes its slot available to
-any authorized caller. All callers obey the global limits. Only live admissions consume device slots. The registry reuses idle device
+sixteen subscription slots. The verified device credential owns those slots
+across cookie and bearer requests. A browser's shared domain owner controls
+data identity. Other devices using that owner retain their own admission slots.
+Releasing a subscription returns its device and global slots. Only live
+admissions consume device slots. The registry reuses idle device
 counters and prunes them on new identities once the table has 64 entries.
 Outstanding admissions retain their counters across pruning. The registry
 holds at most 2,048 operation registrations,

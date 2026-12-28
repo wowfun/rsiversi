@@ -496,10 +496,16 @@ async fn device_finite_quotas_and_shared_subscription_slots_preserve_independent
             DeviceId::parse("a".repeat(32)).unwrap(),
             tokio_util::sync::CancellationToken::new(),
         ));
+        let owner = DeviceId::parse("c".repeat(32)).unwrap();
+        let browser = |caller| {
+            registry.admit_with_browser_owner(&operation.call(), caller, Some(owner.clone()))
+        };
         let mut admitted = Vec::new();
         for _ in 0..device {
-            admitted.push(registry.admit(&operation.call(), origin.clone()).unwrap());
+            admitted.push(browser(origin.clone()).unwrap());
         }
+        assert!(matches!(browser(origin.clone()), Err(ApiError::Capacity)));
+        // Using the credential as a bearer must not provide another allowance.
         assert!(matches!(
             registry.admit(&operation.call(), origin),
             Err(ApiError::Capacity)
@@ -508,7 +514,8 @@ async fn device_finite_quotas_and_shared_subscription_slots_preserve_independent
             DeviceId::parse("b".repeat(32)).unwrap(),
             tokio_util::sync::CancellationToken::new(),
         ));
-        admitted.push(registry.admit(&operation.call(), other).unwrap());
+        // A second credential shares the domain owner and has its own slots.
+        admitted.push(browser(other).unwrap());
         for _ in admitted.len()..global {
             admitted.push(
                 registry
