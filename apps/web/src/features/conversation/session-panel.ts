@@ -262,24 +262,16 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   const folderRow = doc.createElement("span");
   folderRow.className = "rsi-session-folder";
   folder.setAttribute("aria-expanded", "false");
-  const folderPath = doc.createElement("span");
-  folderPath.className = "rsi-session-folder-path";
-  const name = doc.createElement("span");
-  name.className = "rsi-session-folder-name";
-  const origin = doc.createElement("span");
-  origin.className = "rsi-session-folder-parent";
-  const locationLabel = doc.createElement("bdi");
-  locationLabel.dir = "ltr";
-  origin.append(locationLabel);
-  folderPath.append(name, origin);
   const folderIcon = icon(doc, "folder");
-  folderRow.append(folderPath, icon(doc, "chevron-down"));
+  const folderChevron = icon(doc, "chevron-down");
   folder.append(folderRow);
   identity.append(folder);
   folder.addEventListener("click", toggleDetails);
   const extras = doc.createElement("div");
   extras.className = "rsi-session-folders";
   let renderedExtras: readonly string[] | undefined;
+  const paths = doc.createElement("ul");
+  paths.className = "rsi-session-paths";
   const details = doc.createElement("div");
   details.className = "rsi-session-details";
   details.hidden = true;
@@ -320,6 +312,8 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     mcp = undefined;
     folder.setAttribute("aria-expanded", "false");
     details.hidden = true;
+    extras.hidden = false;
+    paths.replaceChildren();
     details.replaceChildren();
     info.replaceChildren();
     usage.replaceChildren();
@@ -332,6 +326,8 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     details.hidden = false;
     options.onDetailsOpen?.();
     folder.setAttribute("aria-expanded", "true");
+    extras.hidden = true;
+    showPaths();
     renderDetails();
     renderFoldControls();
     void refreshTools();
@@ -471,6 +467,40 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     renderActivities();
   }
 
+  function folderLabel(path: string, target?: string) {
+    const label = directoryLabel(path);
+    const row = doc.createElement("span");
+    row.className = "rsi-session-folder-path";
+    const name = doc.createElement("bdi");
+    name.className = "rsi-session-folder-name";
+    name.textContent = label.name;
+    const origin = doc.createElement("span");
+    origin.className = "rsi-session-folder-parent";
+    origin.dir = target ? "ltr" : "rtl";
+    const parent = doc.createElement("bdi");
+    parent.dir = "ltr";
+    parent.textContent = target ?? label.parent;
+    origin.hidden = !parent.textContent;
+    origin.append(parent);
+    row.append(name, origin);
+    return row;
+  }
+
+  function showPaths() {
+    const {cwd, location, workspace} = lastData;
+    paths.replaceChildren();
+    if (!cwd || !location) return;
+    paths.setAttribute("aria-label", t("workspace.folders"));
+    const addPath = (path: string) => {
+      const text = doc.createElement("li");
+      text.dir = "ltr";
+      text.textContent = path;
+      paths.append(text);
+    };
+    addPath(cwd);
+    workspace?.extraPaths.forEach(addPath);
+  }
+
   function renderEnvironment() {
     const {cwd, location} = lastData;
     const workspace = cwd && location ? lastData.workspace : undefined;
@@ -482,13 +512,11 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
         const child = doc.createElement("div");
         child.className = "rsi-session-folder child" + (index === extraPaths.length - 1 ? " last" : "");
         child.title = path;
-        const text = doc.createElement("bdi");
-        text.className = "rsi-session-folder-name";
-        text.textContent = directoryLabel(path).name;
-        child.append(icon(doc, "folder"), text);
+        child.append(icon(doc, "folder"), folderLabel(path));
         extras.append(child);
       });
     }
+    if (!details.hidden) showPaths();
     heading.title.textContent = t("sessionPanel.environment");
     if (workspace) {
       const label = displayWorkspaceName(workspace);
@@ -504,22 +532,15 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       projectRow.remove();
     }
     if (cwd && location) {
-      if (!folderIcon.parentNode) folderRow.insertBefore(folderIcon, folderPath);
-      const label = directoryLabel(cwd);
-      name.textContent = label.name;
-      const parentText = location.kind === "ssh"
-        ? t("sessionPanel.targetSsh", {target:workspace?.sshName ?? location.target}) : label.parent;
-      origin.hidden = !parentText;
-      origin.dir = location.kind === "ssh" ? "ltr" : "rtl";
-      locationLabel.textContent = parentText;
+      const ssh = location.kind === "ssh"
+        ? t("sessionPanel.targetSsh", {target:workspace?.sshName ?? location.target}) : undefined;
+      folderRow.replaceChildren(folderIcon, folderLabel(cwd, ssh), folderChevron);
       folder.title = t("sessionPanel.workingFolder") + " · " + cwd;
       folder.setAttribute("aria-label", (workspace ? projectName.textContent + " · " : "") + t("sessionPanel.details", {folder:cwd}) +
-        (location.kind === "ssh" ? " · " + parentText : ""));
+        (ssh ? " · " + ssh : ""));
     } else {
-      folderIcon.remove();
-      origin.hidden = true;
-      locationLabel.textContent = "";
-      name.textContent = folder.title = t("sessionPanel.itemDetails");
+      folder.title = t("sessionPanel.itemDetails");
+      folderRow.replaceChildren(folder.title, folderChevron);
       folder.removeAttribute("aria-label");
     }
   }
@@ -642,7 +663,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       foldGroup.append(btn);
     }
     foldSection.append(foldTitle, foldGroup);
-    details.replaceChildren(info, foldSection);
+    details.replaceChildren(paths, info, foldSection);
     selectFold(lastData.foldMode);
   }
 

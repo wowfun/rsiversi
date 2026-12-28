@@ -14334,7 +14334,19 @@ button.rsi-history-notice { cursor: pointer; }
   line-height: 20px;
   text-align: start;
 }
-.rsi-session-folders:empty { display: none; }
+.rsi-session-folders:empty, .rsi-session-paths:empty { display: none; }
+.rsi-session-paths {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0 0 0 16px;
+  list-style: disc;
+  font-size: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
 .rsi-session-folder.child {
   position: relative;
   padding-left: 34px;

@@ -3708,9 +3708,12 @@ back to the original directory. The folder and workspace labels use the
 last nonempty path segment with either separator. A local folder directly
 under a filesystem or drive root keeps the root separator in the parent
 label. The root itself stays intact. A clipped parent keeps the end nearest
-the folder visible. The folder name has priority over its parent. The
-tooltip and accessible name retain the full path.
-An SSH folder shows its target alongside the name.
+the folder visible. The folder name has priority over its parent. Additional
+folders also show their parent so siblings with the same name can be told
+apart. The working folder's tooltip and accessible name retain the full path.
+An SSH working folder shows its target alongside the name. Opening Session
+details replaces the compact child rows with selectable paths for the
+working folder and all additional folders. Long paths wrap within the panel.
 It waits for the execution target before
 offering the folder, including for search results outside recent conversations
 or registered workspaces. Each panel reserves its scrollbar gutter and scrolls within the

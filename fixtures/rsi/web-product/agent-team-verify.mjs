@@ -107,6 +107,7 @@ try {
     assert.equal(await rows.last().getAttribute('data-status'),'completed');
     const show = panel.locator('[data-action=session-details]');
     await show.click();
+    assert.deepEqual(await panel.locator('.rsi-session-paths li').allTextContents(), [workspace.coordinates.path]);
     await show.click();
     assert.equal(await rows.count(),11);
     await section.getByRole('button',{name:'Show fewer'}).click();

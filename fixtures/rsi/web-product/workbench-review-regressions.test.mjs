@@ -14207,6 +14207,7 @@ async function checkRemoteEnvironment(context, origin, locale) {
     }, {pending:false,name:'packages',target:'ssh',description:'SSH build'});
     assert.match(await folder.getAttribute('aria-label'), /[/]repo[/]a[/]packages.*SSH build/);
     assert.equal(await panel.locator("[data-action=edit-workspace]").count(),0);
+    assert.equal(await panel.locator(".rsi-session-paths li").textContent(), "/repo/a/packages");
     assert.equal(await page.evaluate(() => window.__E2E__.controller.localSessionWorkspace), undefined);
     const changed = await folder.evaluate(button => {
       const {store} = window.__E2E__.controller;
@@ -22761,7 +22762,9 @@ async function checkTeamBoard(context, origin, locale) {
         entries:[{producer:"rsi.team.view",content:{kind:"value",value}}],
       }});
     });
-    assert.equal(await panel.locator(".rsi-session-folder.child.last").textContent(),"screenshots");
+    const children = panel.locator(".rsi-session-folder.child");
+    assert.equal(await children.locator(".rsi-session-folder-name").last().textContent(), "screenshots");
+    assert.equal(await panel.locator(".rsi-session-folder.child.last .rsi-session-folder-parent").textContent(),"/tmp");
     const edit=panel.getByRole("button",{name:locale==="en"?"Edit workspace…":"编辑工作区…"});
     assert.match(await edit.getAttribute("aria-label"), /Repo A/);
     await page.evaluate(() => {
@@ -22866,6 +22869,34 @@ async function checkTeamBoard(context, origin, locale) {
     await row.click();
     await rows.first().getByText("Read proposal 2/3").waitFor();
     assert.equal(await countReads(),narrowReads);
+    const trigger = panel.locator("[data-action=session-details]");
+    const paths = panel.locator(".rsi-session-paths li");
+    const changeFolders = values => page.evaluate(extraPaths => {
+      const {controller} = window.__E2E__;
+      controller.store.setState(s => ({...s, workspaces:s.workspaces.map(ws => ws.id === s.activeWorkspaceId
+        ? {...ws, extraPaths} : ws)}));
+    }, values);
+    const duplicateNames = ["/site/docs", "/design/docs"];
+    await changeFolders(duplicateNames);
+    assert.deepEqual(await children.locator(".rsi-session-folder-name").allTextContents(), ["docs","docs"]);
+    assert.deepEqual(await children.locator(".rsi-session-folder-parent").allTextContents(), ["/site","/design"]);
+    if (await page.evaluate(() => matchMedia("(pointer: coarse)").matches)) await trigger.tap();
+    else await trigger.press("Enter");
+    assert.deepEqual(await paths.allTextContents(), ["/repo/a", ...duplicateNames]);
+    assert(!await children.first().isVisible());
+    const longPath = "C:\\work\\" + "表".repeat(88) + "\\docs";
+    await changeFolders([longPath]);
+    assert.deepEqual(await paths.allTextContents(), ["/repo/a", longPath]);
+    assert(await paths.last().evaluate(path => {
+      const row = path.parentElement;
+      return row.scrollWidth <= row.clientWidth && getComputedStyle(path).userSelect !== "none";
+    }), "Full paths remain readable and selectable inside the panel");
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({
+      path:join(process.env.RSI_WEB_REPORT, "folder-details-" + locale + ".png"),
+    });
+    await trigger.press("Space");
+    assert.equal(await paths.count(), 0);
+    assert.equal(await children.count(),1);
   } finally {
     await page.close();
   }
