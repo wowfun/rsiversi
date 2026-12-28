@@ -516,6 +516,18 @@ test("syntax carry crosses chunks for block comments, multiline strings and mark
 });
 
 
+test("markup highlights structural tokens and leaves ordinary prose alone", () => {
+  const prose = "A sentence with class and function, 123.";
+  assert.deepEqual(lineTokens(prose, "md"), []);
+  assert.deepEqual(lineTokens("# Title", "md"), [{kind:"kw",start:0,end:7}]);
+  assert.deepEqual(lineTokens("~~~ts", "md"), [{kind:"cmt",start:0,end:5}]);
+  const state = {};
+  const line = '<a title="<!--">' + prose + '</a>';
+  assert.deepEqual(lineTokens(line, "html", state).map(({kind,start,end}) => [kind,line.slice(start,end)]),
+    [["tag","<a"],["str",'"<!--"'],["tag","</a"]]);
+  assert.equal(state.end, undefined);
+});
+
 test("inner replacements retain complete astral code points at both boundaries", () => {
   assert.deepEqual(innerChange("a🍁b", "a🍂b"), {start:1,end:3});
   assert.deepEqual(innerChange("x𐌀__", "y𐬀__"), {start:0,end:3});

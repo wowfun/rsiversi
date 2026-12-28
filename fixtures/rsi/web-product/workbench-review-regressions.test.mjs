@@ -499,8 +499,10 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
     if(process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"document-code-"+locale+".png")});
     assert(await left.evaluate(pane=>{
       window.showTestDocument(0,"note.md","# Ready\nDetails",2);
-      return !!pane.querySelector('.code-line.is-target[data-line="2"]');
-    }));
+      return !!pane.querySelector('.code-line.is-target[data-line="2"]') &&
+        Array.from(CSS.highlights.get("rsi-tok-kw") ?? []).some(range => pane.contains(range.startContainer) &&
+          range.startContainer.parentElement.dataset.line === "1");
+    }),"Markdown Source colors the heading above the target line");
     assert.match(await source.evaluate(el => getComputedStyle(el).fontFamily),/monospace/);
     assert.equal(await source.evaluate(el => getComputedStyle(el).fontSize),"16px");
     const modes = left.locator(".preview-bar button[aria-pressed]");
@@ -948,7 +950,14 @@ async function checkLocalFrameIsolation(context, origin, locale) {
     await staticTitle.waitFor();
     await page.evaluate(() => window.reply());
     await controls.nth(2).click();
-    await outer.locator(".linked-source").waitFor();
+    const linked = outer.locator(".linked-source");
+    const colored = kind => outer.locator("pre").evaluate((pre,kind) =>
+      Array.from(CSS.highlights.get("rsi-tok-" + kind) ?? []).some(range => pre.contains(range.startContainer)), kind);
+    await linked.selectOption("local.css");
+    assert(await colored("num"), "The linked stylesheet uses CSS colors");
+    await linked.selectOption("local.js");
+    assert(await colored("str"), "The linked script uses JavaScript colors");
+    await linked.selectOption("");
     assert.equal(await outer.locator("iframe").count(),0);
     await controls.nth(1).click();
     const title = inner.getByRole("heading",{name:"Executed"});
@@ -1013,6 +1022,7 @@ async function checkLocalFrameIsolation(context, origin, locale) {
     await outer.waitForFunction(() => document.documentElement.style.colorScheme === "light");
     assert.equal(await controls.last().getAttribute("aria-pressed"),"true");
     assert.equal(await outer.locator("body").evaluate(()=>window.addedFrames),0);
+    assert(await colored("tag"), "HTML source colors tags without mounting a child document");
     await controls.first().click();
     await inner.getByRole("heading",{name:"Contents"}).waitFor();
     const child = outer.locator('iframe.html-sandbox-host[aria-busy="false"]');

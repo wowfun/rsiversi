@@ -200,7 +200,8 @@ export function createLocalPreviewRenderer(hostElement, options = {}) {
         if (file) file.hidden = mode !== "source";
         if (mode === "source") {
           const source = assets?.get(file?.value);
-          sourceView = mountSource(stage,source?.data ?? text,source?.kind === "script" ? "js" : "text",
+          const language = !source ? "html" : source.kind === "script" ? "js" : "css";
+          sourceView = mountSource(stage,source?.data ?? text,language,
             strings,createCodeHighlights,{bar,wrapped:true,line});
           return;
         }
@@ -375,7 +376,7 @@ export function createLocalPreviewRenderer(hostElement, options = {}) {
         if (source) {
           renderGeneration++;
           clearArticle();
-          sourceView = mountSource(stage,text,"text",strings,createCodeHighlights,{
+          sourceView = mountSource(stage,text,"md",strings,createCodeHighlights,{
             bar,wrapped:true,line,restore,copyButton:options.sourceCopy?.(text),
           });
         } else {

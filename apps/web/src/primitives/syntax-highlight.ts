@@ -97,21 +97,10 @@ export function tokenizeLine(line: string, lang: string, carry: ChunkCarryState,
     if (kind) emit?.(kind,0,len);
     return;
   }
-  const hashComment = hashLanguages.has(lang);
-  const dashComment = dashLanguages.has(lang);
-  const semicolonComment = semicolonLanguages.has(lang);
-  const slashComment = !hashComment && !dashComment && !semicolonComment &&
-    lang !== "html" && lang !== "md" && lang !== "latex";
-
   if (lang === "md") {
-    if (/^\s*#{1,6}\s/.test(line)) {
-      emit?.("kw",0,len);
-      return;
-    }
-    if (/^\s*```/.test(line)) {
-      emit?.("cmt",0,len);
-      return;
-    }
+    if (/^\s*#{1,6}\s/.test(line)) emit?.("kw",0,len);
+    else if (/^\s*(?:```|~~~)/.test(line)) emit?.("cmt",0,len);
+    return;
   }
 
   function block(start: number, from: number, delimiter: string) {
@@ -124,6 +113,33 @@ export function tokenizeLine(line: string, lang: string, carry: ChunkCarryState,
   }
 
   let i = carry.end ? block(0, 0, carry.end) : 0;
+  if (lang === "html") {
+    while ((i = line.indexOf("<",i)) >= 0) {
+      if (line.startsWith("<!--",i)) {
+        i = block(i,i + 4,"-->");
+        continue;
+      }
+      const start = i++;
+      if (line[i] === "/") i++;
+      if (!isIdentStart(line.charCodeAt(i))) continue;
+      while ((CHAR_FLAGS[line.charCodeAt(i)] ?? 0) & 1) i++;
+      emit?.("tag",start,i);
+      while (i < len && line[i] !== ">") {
+        const quote = line[i++];
+        if (quote !== '"' && quote !== "'") continue;
+        const close = line.indexOf(quote,i);
+        const end = close < 0 ? len : close + 1;
+        emit?.("str",i - 1,end);
+        i = end;
+      }
+    }
+    return;
+  }
+
+  const hashComment = hashLanguages.has(lang);
+  const dashComment = dashLanguages.has(lang);
+  const semicolonComment = semicolonLanguages.has(lang);
+  const slashComment = !hashComment && !dashComment && !semicolonComment && lang !== "latex";
   while (i < len) {
     const ch = line.charCodeAt(i);
     // Line comments
@@ -139,25 +155,6 @@ export function tokenizeLine(line: string, lang: string, carry: ChunkCarryState,
         (semicolonComment && ch === 59) || (lang === "latex" && ch === 37)) {
       emit?.("cmt",i,len);
       break;
-    }
-    if (ch === 60 && lang === "html" && line.startsWith("<!--", i)) {
-      i = block(i, i + 4, "-->");
-      continue;
-    }
-    // HTML / XML tags
-    if (emit && lang === "html" && ch === 60) {
-      let j = i + 1;
-      if (line.charCodeAt(j) === 47) j++;
-      if (isIdentStart(line.charCodeAt(j))) {
-        while (j < len) {
-          const cj = line.charCodeAt(j);
-          if (cj >= 128 || ((CHAR_FLAGS[cj] ?? 0) & 1) === 0) break;
-          j++;
-        }
-        emit("tag",i,j);
-        i = j;
-        continue;
-      }
     }
     // Strings ("..." '...' `...`)
     if (ch === 34 || ch === 39 || ch === 96) {
@@ -232,6 +229,7 @@ export function tokenizeLine(line: string, lang: string, carry: ChunkCarryState,
 }
 
 export function scanCarry(text:string, lang:string, carry:ChunkCarryState) {
+  if (lang === "md" || lang === "diff") return;
   // An unpainted chunk cannot change state without a closing or opening delimiter.
   if (carry.end ? !text.includes(carry.end) : !/\/\*|<!--|`|'''|"""/.test(text)) return;
   for (let from = 0; from < text.length;) {
