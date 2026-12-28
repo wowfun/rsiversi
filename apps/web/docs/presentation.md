@@ -2750,8 +2750,12 @@ the editable composer and display a read-only banner. The parent keeps its
 selection and composer. Changing the main conversation leaves open side
 conversations attached to their own targets. Closing a pane releases its reads. The pane retains no messages in browser storage.
 The open Session panel shows background jobs from the attached Session.
-Opening Tasks moves this section into the inspector for more space. Closing
-Tasks returns it to a visible panel. Live jobs appear first. Finished jobs share a disclosure that starts
+Opening Tasks moves this section into the inspector for more space.
+If the panel stays visible beside Tasks, closing Tasks returns the expanded
+row to it with the same output subscription. When Tasks was the only
+visible view, closing it releases the stream. A panel revealed by the
+wider layout starts with the row collapsed.
+Live jobs appear first. Finished jobs share a disclosure that starts
 folded while work is running. An empty roster occupies no space. A visible
 job shows the description or command and elapsed time up to now or
 settlement. Hover or focus shows the command in a separate monospace block,

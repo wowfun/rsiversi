@@ -25083,7 +25083,7 @@ async function checkResume(context, origin, locale) {
 async function checkPanelJobs(context, origin, locale) {
   const page = await context.newPage();
   try {
-    await page.setViewportSize({width:2460,height:920});
+    await page.setViewportSize({width:2560,height:920});
     await openWorkbench(page, origin);
     const panel = page.locator('[data-session-panel]');
     await panel.waitFor();
@@ -25180,6 +25180,7 @@ async function checkPanelJobs(context, origin, locale) {
     if (process.env.RSI_WEB_REPORT) await page.locator("#rsi-inspector .rsi-dock-header").screenshot({
       path:join(process.env.RSI_WEB_REPORT,"task-label-"+locale+".png")});
     assert.equal(await region.count(),1);
+    assert(await panel.isVisible(), "the panel must remain docked beside Tasks for a direct handoff");
     assert(await retained.evaluate(el => el.isConnected));
     assert(await same());
     await page.locator('#rsi-inspector [data-action=close-inspector]').click();
@@ -25187,6 +25188,8 @@ async function checkPanelJobs(context, origin, locale) {
     assert(await retained.evaluate(el => el.isConnected));
     assert(await same());
     await page.locator('[data-action=open-session-jobs]').click();
+    await page.setViewportSize({width:2460,height:920});
+    assert(await same());
     await page.setViewportSize({width:1860,height:920});
     await panel.waitFor({state:'hidden'});
     assert(await same());
