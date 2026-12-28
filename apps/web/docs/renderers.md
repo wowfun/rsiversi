@@ -881,8 +881,10 @@ and enforce the complete client composition contract:
     TSV, XLSX, PDF, DOCX and PPTX previews directly inside the in-document
     `.rsi-file-viewer` host. HTML and legacy XLS use an opaque
     `sandbox="allow-scripts"` iframe, overlapping the read with loading
-    `/preview-local.html`. That document carries the HTML and XLS controls
-    only. Image gestures and Markdown styles belong to the inline viewer.
+    `/preview-local.html`. The frame exposes render, reset, theme and line
+    reveal operations. Bundle only labels and controls used on each side.
+    File menu actions, saved scroll position, image gestures and Markdown
+    styles belong to the inline viewer.
     The Files tab owns navigation. Each document tab owns its viewer and
     lazily reveals a resizable navigator. Session Files reads carry the
     target's location and byte-exact path. Use the authenticated Session

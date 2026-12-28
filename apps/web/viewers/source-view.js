@@ -68,18 +68,6 @@ export function createSourceSearch(text) {
   };
 }
 
-
-export const sourceFindLabels = {
-  en: {
-    find:"Find in file", search:"Find", unwrap:"Turn off wrapping", previous:"Previous match", next:"Next match", close:"Close search", noMatches:"No matches",
-    case:"Match case", word:"Whole word", re:"Regular expression", invalidRegex:"Invalid pattern",
-  },
-  "zh-CN": {
-    find:"在文件中查找", search:"查找", unwrap:"关闭自动换行", previous:"上一个匹配项", next:"下一个匹配项", close:"关闭查找", noMatches:"无匹配项",
-    case:"区分大小写", word:"全字匹配", re:"正则表达式", invalidRegex:"无效的正则表达式",
-  },
-};
-
 export function mountSource(stage, text, lang, strings, createHighlights, {bar, wrapped = false, line, restore} = {}) {
   const doc = stage.ownerDocument;
   const win = doc.defaultView || window;

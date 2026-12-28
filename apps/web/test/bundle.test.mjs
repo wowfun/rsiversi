@@ -49,6 +49,7 @@ test("the HTML and XLS frame excludes inline document controls", async () => {
   assert.match(frame, /<style>[^<]*\.source-find/);
   assert.doesNotMatch(frame, /@import\b|<link\b/);
   assert.doesNotMatch(frame, /img-stage|is-panning|md-frontmatter|md-chunk|md-tail-sentinel|ooxml-page|pdf-page/);
+  assert.doesNotMatch(frame, /sourcePosition|textActions|wrap-source|rotateLeft|pageNotice|frontmatter/);
 });
 
 test("development workbench keeps shared preview styles in the shell", async () => {
@@ -139,7 +140,7 @@ test("release workbench loads one JavaScript shell and stylesheet with source ma
   assert.ok(files.get(models).includes("provider-credentials/"), "Provider key changes load with Models");
   assert.ok(!shell.sources.some(path => /plugins\/(?:workspace-files|document-preview|review-lines)\.ts$/.test(path)));
   const inlinePreview = chunkAssets.find(path => path.startsWith("assets/chunks/local-preview-"));
-  assert.doesNotMatch(files.get(inlinePreview).toString(), /html-sandbox-host|preview-parser/);
+  assert.doesNotMatch(files.get(inlinePreview).toString(), /html-sandbox-host|preview-parser|staticSafe|scripted:/);
   const viewer = maps.get(inlinePreview);
   assert.ok(!viewer.sources.some(path => /dompurify\/|preview-frame\.js$/.test(path)));
   const parser = chunkAssets.find(path => path.startsWith("assets/chunks/markdown-grammar-"));

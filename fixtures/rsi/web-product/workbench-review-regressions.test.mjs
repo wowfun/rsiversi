@@ -828,7 +828,7 @@ async function checkLocalFrameIsolation(context, origin, locale) {
         name:"report.html",mime:"text/html",bytes:new TextEncoder().encode(html),locale,linked:port2,
       },"*",[port2]);
     },locale);
-    const outer = page.frameLocator("iframe");
+    const [outer] = page.mainFrame().childFrames();
     const inner = outer.frameLocator("iframe.html-sandbox-host");
     const staticTitle = inner.getByRole("heading",{name:"Quarterly"});
     await staticTitle.waitFor();
@@ -903,11 +903,15 @@ async function checkLocalFrameIsolation(context, origin, locale) {
     });
     await page.evaluate(locale=>{
       document.querySelector("iframe").contentWindow.postMessage({
-        name:"source.html",mime:"text/html",locale,line:2,
+        name:"source.html",mime:"text/html",locale,line:2,theme:"dark",
         bytes:new TextEncoder().encode("<h1>Contents</h1>\n<p>Linked line</p>"),
       },"*");
     },locale);
     await outer.locator('.code-line.is-target[data-line="2"]').waitFor();
+    const root = outer.locator("html");
+    assert.deepEqual(await root.evaluate(el => [el.lang,el.style.colorScheme]),[locale,"dark"]);
+    await page.evaluate(() => document.querySelector("iframe").contentWindow.postMessage({type:"theme",theme:"light"},"*"));
+    await outer.waitForFunction(() => document.documentElement.style.colorScheme === "light");
     assert.equal(await controls.last().getAttribute("aria-pressed"),"true");
     assert.equal(await outer.locator("body").evaluate(()=>window.addedFrames),0);
     await controls.first().click();

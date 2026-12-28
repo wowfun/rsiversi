@@ -1,6 +1,6 @@
 import {fitWidthZoom,orientedSize,paintPage,quarterTurn} from "./pdf-raster.js";
 import {MAX_SHEET_CELLS} from "./workbook-layout.js";
-import {mountSource,sourceFindLabels} from "./source-view.js";
+import {mountSource} from "./source-view.js";
 import {createCodeHighlights, languageFromPath as langFromName} from "../src/primitives/syntax-highlight.ts";
 
 const labels = {
@@ -10,27 +10,40 @@ const labels = {
     encoding: "Save the file as UTF-8 or BOM-marked UTF-16 and try again.",
     large: "The document exceeds the preview size limit.",
     invalid: "The file could not be read in this preview format.",
-    timeout: "The document took too long to open.",
     empty: "This worksheet has no visible cells.",
     formulaWarn: "Formula results may be missing or out of date.",
-    fit: "Fit",
-    actualSize: "Actual size",
     zoomIn: "Zoom in",
     zoomOut: "Zoom out",
-    rotateLeft: "Rotate left",
-    rotateRight: "Rotate right",
-    prevPage: "Previous page",
-    pageNotice: "Pages that could not be read",
-    pageError: "Page unavailable",
-    nextPage: "Next page",
-    rendered: "Rendered",
     source: "Source",
-    staticSafe: "Static safe",
-    preview: "Preview",
-    scripted: "Run local scripts in an isolated preview",
-    wrap: "Wrap lines",
-    ...sourceFindLabels.en,
-    frontmatter: "Frontmatter",
+    find: "Find in file",
+    search: "Find",
+    previous: "Previous match",
+    next: "Next match",
+    close: "Close search",
+    noMatches: "No matches",
+    case: "Match case",
+    word: "Whole word",
+    re: "Regular expression",
+    invalidRegex: "Invalid pattern",
+    ...(__RSI_PREVIEW_FRAME__ ? {
+      timeout: "The document took too long to open.",
+      staticSafe: "Static safe",
+      preview: "Preview",
+      scripted: "Run local scripts in an isolated preview",
+    } : {
+      fit: "Fit",
+      actualSize: "Actual size",
+      rotateLeft: "Rotate left",
+      rotateRight: "Rotate right",
+      prevPage: "Previous page",
+      pageNotice: "Pages that could not be read",
+      pageError: "Page unavailable",
+      nextPage: "Next page",
+      rendered: "Rendered",
+      frontmatter: "Frontmatter",
+      wrap: "Wrap lines",
+      unwrap: "Turn off wrapping",
+    }),
   },
   "zh-CN": {
     sheet: "工作表",
@@ -38,27 +51,40 @@ const labels = {
     encoding: "请将文件另存为 UTF-8 或带 BOM 的 UTF-16 后重试。",
     large: "文档超过预览大小限制。",
     invalid: "无法将此文件按此预览格式读取。",
-    timeout: "打开文档超时。",
     empty: "此工作表没有可见单元格。",
     formulaWarn: "公式结果可能缺失或已过期。",
-    fit: "适应宽度",
-    actualSize: "原始尺寸",
     zoomIn: "放大",
     zoomOut: "缩小",
-    rotateLeft: "向左旋转",
-    rotateRight: "向右旋转",
-    prevPage: "上一页",
-    pageNotice: "无法读取的页面",
-    pageError: "页面不可用",
-    nextPage: "下一页",
-    rendered: "渲染视图",
     source: "源码",
-    staticSafe: "安全静态",
-    preview: "预览",
-    scripted: "在独立预览中运行本地脚本",
-    wrap: "自动换行",
-    ...sourceFindLabels["zh-CN"],
-    frontmatter: "前置元数据",
+    find: "在文件中查找",
+    search: "查找",
+    previous: "上一个匹配项",
+    next: "下一个匹配项",
+    close: "关闭查找",
+    noMatches: "无匹配项",
+    case: "区分大小写",
+    word: "全字匹配",
+    re: "正则表达式",
+    invalidRegex: "无效的正则表达式",
+    ...(__RSI_PREVIEW_FRAME__ ? {
+      timeout: "打开文档超时。",
+      staticSafe: "安全静态",
+      preview: "预览",
+      scripted: "在独立预览中运行本地脚本",
+    } : {
+      fit: "适应宽度",
+      actualSize: "原始尺寸",
+      rotateLeft: "向左旋转",
+      rotateRight: "向右旋转",
+      prevPage: "上一页",
+      pageNotice: "无法读取的页面",
+      pageError: "页面不可用",
+      nextPage: "下一页",
+      rendered: "渲染视图",
+      frontmatter: "前置元数据",
+      wrap: "自动换行",
+      unwrap: "关闭自动换行",
+    }),
   },
 };
 
@@ -67,8 +93,8 @@ let nextSheetId = 0;
 export function createLocalPreviewRenderer(hostElement, packedHtml) {
   const doc = hostElement.ownerDocument;
   const win = doc.defaultView || window;
-  const isDocumentBody = hostElement === doc.body;
-  let sourceView, revealLine;
+  const appearance = __RSI_PREVIEW_FRAME__ ? doc.documentElement : hostElement;
+  let sourceView, onRevealLine;
   let activeCleanups = [];
 
   function node(tag, className, text) {
@@ -105,13 +131,13 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
 
   let renderGeneration = 0;
 
-  function resetPreviewState() {
+  function reset() {
     renderGeneration++;
     if (sourceView) {
       sourceView.dispose();
       sourceView = undefined;
     }
-    revealLine = undefined;
+    onRevealLine = undefined;
     if (activeCleanups.length) {
       const cleanups = activeCleanups;
       activeCleanups = [];
@@ -132,7 +158,7 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
 
   // Keep each renderer inside its build branch so the other bundle can omit it.
   let showDocument;
-  if (typeof __RSI_PREVIEW_FRAME__ !== "undefined" && __RSI_PREVIEW_FRAME__) {
+  if (__RSI_PREVIEW_FRAME__) {
     /* ---------- Sandboxed HTML Preview ---------- */
     function mountHtml(text, strings, name, linked, line) {
       const shell = node("div","preview-shell");
@@ -202,7 +228,7 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
           button.title = strings.scripted;
           button.setAttribute("aria-description",strings.scripted);
         }
-        if (value === "source") revealLine = line => {
+        if (value === "source") onRevealLine = line => {
           if (mode === "source" && !file?.value) return sourceView.scrollToLine(line);
           if (file) file.value = "";
           if (mode === "source") render(line);
@@ -300,7 +326,7 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
       shell.append(stage);
       hostElement.replaceChildren(shell);
       sourceView = mountSource(stage,text,lang,strings,createCodeHighlights,{bar,line,wrapped,restore});
-      revealLine = sourceView.scrollToLine;
+      onRevealLine = sourceView.scrollToLine;
     }
 
     function load(module, strings, show) {
@@ -385,7 +411,7 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
       }
       const rBtn = makeButton(strings.rendered, () => { if (source) select(false); }, !source);
       const sBtn = makeButton(strings.source, () => { if (!source) select(true); }, source);
-      revealLine = line => source ? sourceView.scrollToLine(line) : select(true,line);
+      onRevealLine = line => source ? sourceView.scrollToLine(line) : select(true,line);
       bar.append(rBtn, sBtn);
       shell.append(bar, stage);
       hostElement.replaceChildren(shell);
@@ -475,7 +501,7 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
       stage.addEventListener("pointercancel",endPan);
       const observer = new ResizeObserver(refresh);
       img.onload = () => observer.observe(stage);
-      img.onerror = () => { resetPreviewState(); mountErrorNotice(null,strings); };
+      img.onerror = () => { reset(); mountErrorNotice(null,strings); };
       activeCleanups.push(() => {
         observer.disconnect();
         img.onload = img.onerror = null;
@@ -1195,28 +1221,24 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
 
   function setTheme(theme) {
     const next = theme === "light" || theme === "dark" ? theme : "";
-    if (isDocumentBody) {
-      if (next && doc.documentElement.style.colorScheme !== next) {
-        doc.documentElement.style.colorScheme = next;
-      }
-    } else if (hostElement.style.colorScheme !== next) {
-      hostElement.style.colorScheme = next;
-    }
+    if (appearance.style.colorScheme !== next) appearance.style.colorScheme = next;
   }
 
   function render(payload) {
     const { theme, bytes, name, locale } = payload ?? {};
-    if (theme === "light" || theme === "dark") setTheme(theme);
+    if (theme !== undefined) setTheme(theme);
     if (!(bytes instanceof Uint8Array)) return;
-    resetPreviewState();
+    reset();
     const resolvedLang = locale === "zh-CN" ? "zh-CN" : "en";
-    if (isDocumentBody) doc.documentElement.lang = resolvedLang;
-    else hostElement.lang = resolvedLang;
+    appearance.lang = resolvedLang;
     const strings = labels[resolvedLang];
     const ext = /\.([a-z0-9]+)$/i.exec(name || "")?.[1]?.toLowerCase() || "";
     return showDocument(payload,strings,ext);
   }
 
+  function revealLine(line) { onRevealLine?.(line); }
+
+  if (__RSI_PREVIEW_FRAME__) return { render, reset, setTheme, revealLine };
   return {
     render,
     get findSource() { return sourceView?.openFind; },
@@ -1238,9 +1260,9 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
         wrapped:pre.classList.contains("is-wrapped"), focused:pre === doc.activeElement,
       };
     },
-    reset: resetPreviewState,
+    reset,
     setTheme,
-    revealLine(line) { revealLine?.(line); },
-    dispose: resetPreviewState,
+    revealLine,
+    dispose: reset,
   };
 }
