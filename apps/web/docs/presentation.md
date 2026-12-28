@@ -132,7 +132,9 @@ touch target of 44 by 44 pixels. Escape returns focus to the originating tab.
 Closable tabs support close buttons and middle-click actions.
 Switching the primary tab retains the header and any unchanged secondary
 pane, including its input, scroll position, active viewer and directory
-watch. Selecting the secondary destination as primary ends the split.
+watch. Reopening a visible side chat from the Session panel keeps both
+panes and their drafts in place. Explicit placement still moves a tab.
+Selecting the secondary destination as primary ends the split.
 Adding or removing an unrelated tab keeps the current panes, input, focus
 and scroll positions. A new registration of the selected plugin
 releases its old renderer even when the function is reused. The secondary

@@ -2662,6 +2662,7 @@ Object.assign(window.__E2E__, {
     await checkWorkspacePicker(context, serverOrigin, locale);
     await checkActivityFold(context, serverOrigin, locale);
     await checkChildFollowUp(context, serverOrigin, locale);
+    await checkReopenChildSplit(context, serverOrigin, locale);
     await checkSideMeterVisibility(context, serverOrigin);
     await checkActivityDetails(context, serverOrigin, locale);
     await checkAccountSection(context, serverOrigin, locale);
@@ -21637,6 +21638,38 @@ async function checkSideMeterVisibility(context, origin) {
     await history.waitFor();
     await page.setViewportSize({width:1440,height:720});
     assert.equal(await settledTop(),320,"a reader away from the end keeps their position");
+  } finally { await page.close(); }
+}
+
+async function checkReopenChildSplit(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:2220,height:900});
+    await openWorkbench(page,origin);
+    await page.evaluate(() => { window.__E2E__.childPaneProbe = window.__E2E__.continuations = true; });
+    const toggle = page.locator('[data-action="toggle-session-panel"]');
+    if (await toggle.getAttribute("aria-expanded")==="true") await toggle.click();
+    const open = async index => {
+      if (!await page.locator('[data-session-panel]').isVisible()) await toggle.click();
+      await page.locator('[data-panel-section=activity] .rsi-open-subagent').nth(index).click();
+    };
+    await open(0);
+    const first = page.locator('[data-sidebar-chat="sess_child_1"] textarea');
+    const second = page.locator('[data-sidebar-chat="second"] textarea');
+    await first.fill("Check the notes");
+    await page.locator('#rsi-inspector [data-dock-action="split"]').first().click();
+    await open(1);
+    await second.fill("Check the bundle");
+    const drafts = await Promise.all([first.elementHandle(),second.elementHandle()]);
+    for (const target of [0,1]) {
+      await open(target);
+      const panes = await Promise.all(drafts.map(node => node.evaluate(input =>
+        [input.closest('[role=tabpanel]')?.id,input.checkVisibility(),input.value])));
+      assert.deepEqual(panes,[
+        ["rsi-inspector-content",true,"Check the notes"],
+        ["rsi-inspector-secondary",true,"Check the bundle"],
+      ]);
+    }
   } finally { await page.close(); }
 }
 

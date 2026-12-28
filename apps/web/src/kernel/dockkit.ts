@@ -586,10 +586,13 @@ export function createDockStore(initialViewportWidth = 1440, windowMenu = false)
     },
     openChatTab:(chat:ChatDockTab,options?:OpenTabOptions) => {
       change(s => {
+        const tab = {kind:"chat" as const, id:chat.id};
+        const split = options?.split ?? (!!s.secondaryTab && !rightDockTabEquals(s.rightTab, tab));
+        const next = place(s, tab, {...options,split});
         const idx = s.chatTabs.findIndex(item => item.id === chat.id);
-        const chatTabs = idx >= 0 ? s.chatTabs.with(idx,chat) : [...s.chatTabs,chat];
-        const next = place(s,{kind:"chat",id:chat.id},{...options,split:options?.split ?? !!s.secondaryTab});
-        return {...next,chatTabs};
+        const prior = s.chatTabs[idx];
+        if (prior && prior.title === chat.title && prior.parentId === chat.parentId && prior.readOnly === chat.readOnly) return next;
+        return {...next,chatTabs:prior ? s.chatTabs.with(idx,chat) : [...s.chatTabs,chat]};
       });
     },
     closeChatTabs:(predicate?:(chat:ChatDockTab) => boolean) => change(s => removeTabs(s,tab =>

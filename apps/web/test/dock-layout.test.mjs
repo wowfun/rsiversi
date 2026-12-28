@@ -93,6 +93,32 @@ test("closing tabs to the right leaves the selected prefix and live PTYs",() => 
   assert.deepEqual(state().chatTabs,[]);
 });
 
+test("revealing either visible chat preserves its split and skips redundant updates", t => {
+  const saved = storage(t);
+  const dock = createDockStore();
+  const state = dock.store.getSnapshot;
+  dock.selectSession("root");
+  const first = {id:"a",title:"Review"};
+  const second = {id:"b",title:"Check"};
+  dock.openChatTab(first);
+  dock.toggleSplit();
+  dock.openChatTab(second);
+  const before = state();
+  assert.deepEqual([before.rightTab.id,before.secondaryTab.id],["a","b"]);
+  const writes = saved.writes.length;
+  dock.openChatTab({...first});
+  dock.openChatTab({...second});
+  assert.deepEqual([state().rightTab.id,state().secondaryTab.id],["a","b"]);
+  assert.equal(state(),before);
+  assert.equal(saved.writes.length,writes);
+  dock.openChatTab({...first,title:"Updated"});
+  assert.equal(state().chatTabs[0].title,"Updated");
+  assert.equal(state().secondaryTab,before.secondaryTab);
+  dock.openChatTab(second, {split:false});
+  assert.equal(state().rightTab,before.secondaryTab);
+  assert.equal(state().secondaryTab,null);
+});
+
 test("line jumps and chat labels keep geometry undo without serializing a layout",t => {
   storage(t);
   const dock = createDockStore();
