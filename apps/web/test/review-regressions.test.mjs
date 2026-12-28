@@ -6,6 +6,7 @@ import { SlotRegistry } from "../src/kernel/slots.ts";
 import { createStore } from "../src/kernel/store.ts";
 import { SetupController } from "../src/models/setup-store.ts";
 import { createModelsSettingsController } from "../src/plugins/models-settings.ts";
+import { lazySection } from "../src/plugins/settings-view.ts";
 import { openEditWorkspace } from "../src/plugins/workspace-dialogs.ts";
 import { createSearchableModelPicker } from "../src/features/composer/model-selection.ts";
 
@@ -217,6 +218,60 @@ function createTestDom() {
   doc.activeElement = doc.body;
   return { doc, root: doc.body };
 }
+
+test("Settings shares editor imports across visits and only mounts live placements", async () => {
+  const {doc} = createTestDom();
+  const pending = Promise.withResolvers();
+  const visits = [];
+  let loads = 0;
+  const open = lazySection(() => {
+    loads++;
+    return pending.promise;
+  }, (module, host) => {
+    assert.equal(module, "editor");
+    visits.push(host);
+    return () => visits.push("released");
+  });
+  const first = doc.createElement("div"), second = doc.createElement("div"), third = doc.createElement("div");
+  const active = {isActionValid:() => true};
+  let live = true;
+  const leave = open(first, {isActionValid:() => live});
+  assert.equal(first.ariaBusy, "true");
+  live = false;
+  leave();
+  const close = open(second, active);
+  assert.equal(loads, 1);
+  pending.resolve("editor");
+  await new Promise(setImmediate);
+  assert.deepEqual(visits,[second]);
+  assert.equal(second.ariaBusy, null);
+  close();
+  const closeThird = open(third, active);
+  await Promise.resolve();
+  assert.equal(loads, 1);
+  assert.deepEqual(visits, [second, "released", third]);
+  closeThird();
+  assert.equal(visits.at(-1), "released");
+});
+
+test("Settings can retry a failed import on the next visit", async () => {
+  const {doc} = createTestDom();
+  let loads = 0;
+  const open = lazySection(async () => {
+    if (++loads === 1) throw Error("failed");
+    return "ready";
+  }, (module, host) => { host.textContent = module; });
+  const first = doc.createElement("div"), second = doc.createElement("div");
+  const current = {isActionValid:() => true};
+  open(first, current);
+  await new Promise(setImmediate);
+  assert.equal(first.ariaBusy, null);
+  assert.ok(first.textContent);
+  open(second, current);
+  await new Promise(setImmediate);
+  assert.equal(second.textContent, "ready");
+  assert.equal(loads, 2);
+});
 
 test("finding #27: refused provider save re-enables Models editor and resets Applying label", async () => {
   setLocale("en");

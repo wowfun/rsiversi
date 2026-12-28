@@ -2180,6 +2180,9 @@ export function createModelsSettingsController(
     panel.append(section);
 
     return (leaving: boolean) => {
+      livePanel = null;
+      liveEditor = null;
+      liveAddModeSync = null;
       lifetime.abort();
       for (const ac of rowAborts) ac.abort();
       unsubscribeCards?.();

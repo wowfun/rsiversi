@@ -2664,8 +2664,9 @@ Deleting a provider opens a native modal confirmation dialog with Cancel focused
 by default; an open confirmation expires when the provider revision changes.
 The password field owns the unsubmitted key for one visible editor.
 Refreshing that editor keeps the field. Changing or cancelling the editor,
-losing edit access, leaving Models or closing Settings clears it. Other
-draft fields survive a visit to another section. Detached controls cannot
+losing edit access, leaving Models or closing Settings clears it. Leaving
+Models releases its panel and controls. Other draft fields survive a visit
+to another section. Detached controls cannot
 edit the draft, start a discovery or submit changes. Leaving a section
 does not cancel a save the user has already submitted.
 Fetch available models in the Models section header reads a single listing for
@@ -2752,9 +2753,12 @@ register at orders 0 and 10. The owner-only preset editor uses 20 and
 Remote connections uses 30. Other sections participate in the same order.
 The dialog, tab selection and focus are available as soon as the launcher
 reports expanded. Escape during a section load dismisses the dialog and
-cancels placement. Only the selected section loads its editor. While a
-built-in editor loads, its host announces progress. If loading fails, the
-section explains how to recover and the other tabs remain available.
+cancels placement. Only the selected section loads its editor. Each built-in
+registration shares its pending import and reuses the loaded module on later
+visits. Each visit mounts fresh controls under the current registration and
+reads its own settings. While the editor loads, its host announces progress.
+A failed import leaves the other tabs available and can be retried by reopening
+the section.
 A section owns its visible panel and receives a close action for that mount.
 Background updates and changes to other sections preserve its form and focus.
 Finishing a provider save refreshes the model editor only while Models is
@@ -2767,6 +2771,8 @@ Opening Settings puts keyboard focus on the selected tab, including
 when opened directly in Models. Closing releases the panel and restores focus
 to the opener. Arrow keys, Home and End navigate the tab list. Selecting a
 section keeps the tab buttons mounted and moves keyboard focus with selection.
+Focus reveals the tab in the rail. Programmatic navigation also reveals a
+new selection when focus remains elsewhere.
 On phones the settings navigation lays out cells horizontally with their section
 icons and full single-line labels (`min-width: 108px`, `4px` gap), scrolling
 horizontally so the next cell peeks past the viewport edge and reveals the

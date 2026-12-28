@@ -13,6 +13,7 @@ export function lazySection<T>(
   load: () => Promise<T>,
   mount: (module: T, host: HTMLElement, ctx: SlotRenderContext) => void | (() => void),
 ): SlotRenderer {
+  let imported: Promise<T> | undefined;
   return (host, ctx) => {
     let release: void | (() => void);
     const status = host.ownerDocument.createElement("p");
@@ -20,12 +21,14 @@ export function lazySection<T>(
     status.textContent = t("workspace.loading");
     host.ariaBusy = "true";
     host.append(status);
-    void load().then(module => {
+    const loading = imported ??= load();
+    void loading.then(module => {
       if (!ctx.isActionValid()) return;
       status.remove();
       host.ariaBusy = null;
       release = mount(module, host, ctx);
     }).catch(() => {
+      if (imported === loading) imported = undefined;
       if (!ctx.isActionValid()) return;
       status.textContent = t("pluginSettings.failed");
       host.replaceChildren(status);
@@ -106,15 +109,9 @@ export function createSettingsDialogController(
     slot:"settings.action", id:"open-settings-file", order:0,
     render:host => documentAction(host, localLauncher),
   });
-  const removeModels = builtins.register({
-    slot:"settings.section", id:"models", titleKey:"settings.tab.models", order:10, icon:"models",
-    render:lazySection(() => {
-      if (!readModels) {
-        readModels = true;
-        void controller.setup.refreshProviderSettings();
-      }
-      return import("./models-settings.ts");
-    }, ({createModelsSettingsController}, host) => {
+  const placeModels = lazySection(
+    () => import("./models-settings.ts"),
+    ({createModelsSettingsController}, host) => {
       models ??= createModelsSettingsController(doc, controller, slots, handles, {
         rerender: () => { if (updateModels) rerender(); },
         focusSelectedTab,
@@ -141,7 +138,17 @@ export function createSettingsDialogController(
         selection.dispose();
         tail?.dispose();
       };
-    }),
+    },
+  );
+  const removeModels = builtins.register({
+    slot:"settings.section", id:"models", titleKey:"settings.tab.models", order:10, icon:"models",
+    render(host, ctx) {
+      if (!readModels) {
+        readModels = true;
+        void controller.setup.refreshProviderSettings();
+      }
+      return placeModels(host, ctx);
+    },
   });
 
   const close = () => {
@@ -386,10 +393,13 @@ export function createSettingsDialogController(
       panelEl.setAttribute("aria-labelledby", selected.id);
       navSelected = activeTab;
       view.syncMarks();
-      selected.scrollIntoView({
-        block: "nearest",
-        inline: index === tabsBarEl.childElementCount - 1 ? "end" : "nearest",
-      });
+      // Focus already revealed a clicked or keyboard-selected tab.
+      if (dialogEl.open && selected !== doc.activeElement) {
+        selected.scrollIntoView({
+          block: "nearest",
+          inline: index === tabsBarEl.childElementCount - 1 ? "end" : "nearest",
+        });
+      }
     }
 
     if (mountedSection !== activeTab) {
