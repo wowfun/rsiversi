@@ -665,8 +665,12 @@ loopback read of the corresponding fixture. The blank mounts a small text
 sample for the diff and inline cases, sends the HTML bytes once to an
 opaque frame or decodes the PNG Blob. Only the actual viewers parse
 documents. Each sub-mode keeps its own five untrimmed paired samples.
-The clock stops in the browser when the target has layout. The floor
-excludes artificial delays, additional reads and product-specific setup.
+The clock stops in the browser when the target has layout. The native
+frame observes the parent’s file message from document creation. The
+renderer can accept a file before its own HTML finishes parsing. Receipt
+alone cannot stop the clock. The selected HTML child must have finished
+loading and have visible width. The floor excludes artificial delays,
+additional reads and product-specific setup.
 A separate instrumented pass observes the workspace directory tree and
 file-read interaction (Lifecycle 6).
 
