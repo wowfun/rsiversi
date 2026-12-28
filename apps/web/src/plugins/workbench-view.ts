@@ -412,7 +412,7 @@ export function mountWorkbenchApp(
   errorBanner.hidden = true;
 
   const transcript = doc.createElement("section");
-  const clocks = transcriptClocks(transcript);
+  const clocks = transcriptClocks(shell);
   transcript.id = "rsi-conversation-transcript";
   transcript.className = "rsi-transcript";
   transcript.setAttribute("aria-live", "polite");
@@ -697,7 +697,7 @@ export function mountWorkbenchApp(
         quotePreview.addQuote(text);
         if (dock.store.getSnapshot().isCompactViewport) dock.toggleRight();
         promptInput.focus();
-      }, attachmentThumbnail, bindArchiveComposer,
+      }, attachmentThumbnail, bindArchiveComposer, clocks.append,
     );
   }
   const sideChat = {
@@ -3797,7 +3797,7 @@ export function mountWorkbenchApp(
     const renderTurnFoldEl = workDisclosures(doc, manualDisclosures, () => {
       foldRevision += 1;
       renderTranscript("fold");
-    }, id => ownHistory ? controller.turnResult(id) : undefined, ownHistory ? controller : undefined, ownHistory ? entry => {
+    }, id => ownHistory ? controller.turnResult(id) : undefined, clocks.append, ownHistory ? controller : undefined, ownHistory ? entry => {
       controller.store.setState(s => ({...s,viewMode:"trajectory"}));
       revealRecord({entry,inherited:false}, true);
     } : undefined);

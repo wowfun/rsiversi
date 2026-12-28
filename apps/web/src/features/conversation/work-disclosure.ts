@@ -1,6 +1,7 @@
 import { t } from "../../kernel/i18n.ts";
 import type { ConversationEntry } from "../../models/session-store.ts";
 import type { TurnUsagePart } from "../../models/usage.ts";
+import type { AppendClock } from "../../plugins/message-clock.ts";
 import { icon } from "../../primitives/icon.ts";
 import { activityIcon, inspectButton } from "./tool-activity.ts";
 import { renderTurnTrigger, type NoticeReader } from "./recorded-notice.ts";
@@ -13,12 +14,13 @@ export function workDisclosures(
   choices: Map<string, boolean | number>,
   refresh: () => void,
   resultFor: (id: string) => Readonly<TurnUsagePart> | undefined,
+  appendClock: AppendClock,
   reader: NoticeReader | undefined,
   inspect?: (entry: ConversationEntry) => void,
 ) {
   return function render(item: Disclosure, existing?: HTMLElement, joined = false): HTMLElement {
     if (item.kind === "turn-trigger") {
-      const card = renderTurnTrigger(doc, item.entry, reader, existing);
+      const card = renderTurnTrigger(doc, item.entry, appendClock, reader, existing);
       const previous = card.querySelector<HTMLElement>(":scope > .rsi-turn-fold");
       if (item.work) {
         const work = render(item.work, previous ?? undefined, true);

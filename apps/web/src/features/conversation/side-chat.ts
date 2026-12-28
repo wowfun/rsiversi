@@ -9,7 +9,7 @@ import { icon } from "../../primitives/icon.ts";
 import { createAttachmentRow } from "../../plugins/attachment-row.ts";
 import { createInteractionCards, questionTakesComposer } from "../../plugins/interaction-cards.ts";
 import { renderSafeMarkdown } from "../../plugins/markdown.ts";
-import { formatTimestampClock } from "../../plugins/message-clock.ts";
+import type { AppendClock } from "../../plugins/message-clock.ts";
 import { messageFeedbackActions } from "../../plugins/message-feedback.ts";
 import { createUserText } from "../secret-mask/user-message.ts";
 import { agentBreadcrumb } from "./session-activity.ts";
@@ -254,7 +254,7 @@ function mountComposer(doc: Document, controller: WorkbenchController, view: Ses
 function mountHistory(
   host: HTMLElement, controller: WorkbenchController, view: SessionViewController, slots: SlotRegistry,
   owner: SlotAuthorityHandle | undefined, quote: (text: string) => void, thumbnail: Thumbnail,
-  dock: ReturnType<typeof createDockStore>, bindArchive: ArchiveComposer, trail?: HTMLElement,
+  dock: ReturnType<typeof createDockStore>, bindArchive: ArchiveComposer, appendClock: AppendClock, trail?: HTMLElement,
 ) {
   const doc = host.ownerDocument;
   const copy = (text: string) => controller.desktopBridge?.copyText(text) ?? navigator.clipboard.writeText(text);
@@ -373,19 +373,13 @@ function mountHistory(
         button.onclick = () => { if (button.isConnected) quote(entry.text); };
         actions.append(button);
       }
-      const stamp = formatTimestampClock(entry.timestampMs);
-      if (stamp) {
-        const time = doc.createElement("time");
-        time.dateTime = stamp.dateTime;
-        time.textContent = stamp.label;
-        actions.append(time);
-      }
+      appendClock(actions, entry.timestampMs);
       row.append(actions);
     }
     return row;
   }
 
-  const disclosure = workDisclosures(doc, disclosures, renderHistory, id => view.usage.result(id), view);
+  const disclosure = workDisclosures(doc, disclosures, renderHistory, id => view.usage.result(id), appendClock, view);
 
   function renderHistory() {
     const {entries, inheritedEntries, activeSessionRunning} = view.store.getSnapshot();
@@ -554,7 +548,7 @@ function mountHistory(
 export function createSideChat(
   controller: WorkbenchController, slots: SlotRegistry, dock: ReturnType<typeof createDockStore>,
   owner: SlotAuthorityHandle | undefined, quote: (text: string) => void, thumbnail: Thumbnail,
-  bindArchive: ArchiveComposer,
+  bindArchive: ArchiveComposer, appendClock: AppendClock,
 ) {
   const records = new Map<string, {
     view: SessionViewController;
@@ -609,7 +603,7 @@ export function createSideChat(
         close(id);
         open(root, sibling, sibling.taskName || sibling.sessionId, tree);
       }) : undefined;
-    const history = mountHistory(host, controller, view, slots, owner, quote, thumbnail, dock, bindArchive, trail);
+    const history = mountHistory(host, controller, view, slots, owner, quote, thumbnail, dock, bindArchive, appendClock, trail);
     const siblings = root && tree?.size === 1 ? tree.get(root) : undefined;
     if (trail && siblings) {
       record.syncTabs = ids => {

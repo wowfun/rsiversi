@@ -3102,7 +3102,7 @@ html[data-input-modality="keyboard"] .rsi-file-nav-header input[type="search"]:f
 .rsi-turn-trigger-icon { display: inline-flex; align-items: center; min-height: 18px; flex: none; color: inherit; }
 .rsi-turn-trigger-icon .rsi-icon { width: 14px; height: 14px; }
 .rsi-turn-trigger-title { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 14px; }
-.rsi-turn-trigger-time { flex: none; margin-inline-start: auto; color: inherit; font-size: 12px; font-variant-numeric: tabular-nums; }
+.rsi-turn-trigger-head > time { flex: none; margin-inline-start: auto; color: inherit; font-size: 12px; font-variant-numeric: tabular-nums; }
 .rsi-turn-trigger-chevron { flex: none; width: 12px; height: 12px; color: inherit; transition: transform 120ms ease; }
 .rsi-turn-trigger-head[aria-expanded="true"] .rsi-turn-trigger-chevron { transform: rotate(180deg); }
 small.rsi-turn-trigger-head { cursor: default; }

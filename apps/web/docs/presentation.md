@@ -363,7 +363,9 @@ main and side conversations. Settled replies show their time after the
 message actions. Messages without a source time omit the clock.
 In the device's time zone, today's messages
 show hours and minutes, older dates include the month and day, and dates from
-another year include the year. Open transcripts refresh at local midnight.
+another year include the year. A single local midnight refresh updates
+mounted clocks in main and side conversations, including message triggers.
+A date change keeps expanded inputs, focus and the current history intact.
 
 A command-specific result can appear above the composer after acceptance.
 Dismissing it returns focus to the input. Starting another submission,

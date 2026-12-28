@@ -2794,7 +2794,7 @@ const mockMux = {
     }
     if (path.endsWith("/session/history/11/read")) {
       if (req.target === "side-process" && req.input.before === 6 && req.input.limit === 1) {
-        return {target:req.target,body:{facts:[{seq:5,timestamp_ms:85,type:"input_message_claimed",
+        return {target:req.target,body:{facts:[{seq:5,timestamp_ms:new Date(2026,11,31,23,50).getTime(),type:"input_message_claimed",
           source:{type:"completion"},content:[{type:"text",text:"Release review completed."}]}]}};
       }
       if (req.target === "side-process" && req.input.before === 8 && req.input.limit === 1) {
@@ -2844,13 +2844,14 @@ const mockMux = {
           body:{is_root:true,durable_control_seq:0, durable_seq:0, running:false, entries:[]}};
       }
       if (target === "side-process") {
+        const start = new Date(2026,11,31,23,50).getTime();
         return {target,coordinates:req.input.include_coordinates ? {location:{kind:"local"},path:"/repo/a"} : undefined,
           body:{is_root:true,durable_control_seq:5,durable_seq:8,running:false,
-            turn_usage:{work:{admitted_ms:85,end:{status:"completed",at_ms:2170},started:1,settled:1}},entries:[
-            {fact_seq:5,timestamp_ms:85,role:"system",turn_id:"work",text:"",notice:{kind:"context",source:"completion"}},
+            turn_usage:{work:{admitted_ms:start,end:{status:"completed",at_ms:start+2085},started:1,settled:1}},entries:[
+            {fact_seq:5,timestamp_ms:start,role:"system",turn_id:"work",text:"",notice:{kind:"context",source:"completion"}},
             {fact_seq:6,role:"system",turn_id:"work",text:"",notice:{kind:"context",source:"job"}},
             {fact_seq:7,role:"system",turn_id:"work",text:"",notice:{kind:"system_prompt"}},
-            {fact_seq:8,role:"assistant",turn_id:"work",text:"Checked the side task."},
+            {fact_seq:8,timestamp_ms:start+2085,role:"assistant",turn_id:"work",text:"Checked the side task."},
           ]}};
       }
       if (target === "usage-fixture") {
@@ -23238,6 +23239,7 @@ async function checkSidebarWidth(browser,origin,locale,userAgent) {
 async function checkSideProcess(context, origin, locale) {
   const page = await context.newPage();
   try {
+    await page.clock.install({time: await page.evaluate(() => new Date(2026, 11, 31, 23, 59).getTime())});
     await page.setViewportSize({width:1440,height:900});
     await openWorkbench(page, origin);
     await page.evaluate(() => window.__E2E__.app.dock.openChatTab({id:"side-process",title:"Work"}));
@@ -23284,6 +23286,13 @@ async function checkSideProcess(context, origin, locale) {
     assert.equal(await source.textContent(),"Release review completed.");
     assert.equal(await contextInput.count(),0);
     await work.press("Enter");
+    const clocks = pane.locator(".rsi-turn-trigger-head time, .rsi-entry-actions time");
+    assert.deepEqual(await clocks.allTextContents(),["23:50","23:50"]);
+    await page.clock.fastForward(61000);
+    const lastYear = locale === "en" ? "2026-12-31 23:50" : "2026年12月31日 23:50";
+    assert.deepEqual(await clocks.allTextContents(),[lastYear,lastYear]);
+    assert(await work.evaluate(el=>el===document.activeElement));
+    assert.equal(await source.textContent(),"Release review completed.");
     assert.deepEqual((await reads()).slice(2),[["side-process",6,1]]);
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"side-process-"+locale+".png")});
     await page.setViewportSize({width:320,height:800});

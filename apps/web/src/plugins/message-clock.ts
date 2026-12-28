@@ -10,14 +10,9 @@ function formatClock(date: Date, today: Date): string {
   return `${t(sameYear ? "message.monthDay" : "message.yearMonthDay", { y, m, d })} ${clock}`;
 }
 
-export function formatTimestampClock(timestampMs?: number): { dateTime: string; label: string } | undefined {
-  if (timestampMs === undefined) return undefined;
-  const date = new Date(timestampMs);
-  if (Number.isNaN(date.getTime())) return undefined;
-  return { dateTime: date.toISOString(), label: formatClock(date, new Date()) };
-}
+export type AppendClock = ReturnType<typeof transcriptClocks>["append"];
 
-export function transcriptClocks(transcript: HTMLElement) {
+export function transcriptClocks(shell: HTMLElement) {
   let today: Date;
   let timer: ReturnType<typeof setTimeout> | undefined;
   function schedule() {
@@ -26,10 +21,13 @@ export function transcriptClocks(transcript: HTMLElement) {
     midnight.setHours(24, 0, 0, 0);
     timer = setTimeout(() => {
       timer = undefined;
-      const clocks = transcript.querySelectorAll<HTMLTimeElement>(".rsi-entry-actions time");
+      const clocks = shell.querySelectorAll<HTMLTimeElement>(".rsi-entry-actions > time, .rsi-turn-trigger-head > time");
       if (!clocks.length) return;
       schedule();
-      for (const clock of clocks) clock.textContent = formatClock(new Date(clock.dateTime), today);
+      for (const clock of clocks) {
+        const label = formatClock(new Date(clock.dateTime), today);
+        if (clock.textContent !== label) clock.textContent = label;
+      }
     }, midnight.getTime() - today.getTime());
   }
   return {

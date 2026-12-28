@@ -2,7 +2,7 @@ import { t } from "../../kernel/i18n.ts";
 import { decodeSettledAttempt } from "../../models/model-live.ts";
 import type { ContextSource, ConversationEntry, ConversationNotice, SessionViewController, WorkbenchModelState } from "../../models/session-store.ts";
 import { renderSafeMarkdown } from "../../plugins/markdown.ts";
-import { formatTimestampClock } from "../../plugins/message-clock.ts";
+import type { AppendClock } from "../../plugins/message-clock.ts";
 import { icon, type WorkbenchIcon } from "../../primitives/icon.ts";
 
 export type NoticeReader = Pick<SessionViewController, "recordedFact"> & {
@@ -170,7 +170,7 @@ export function renderNotice(container:HTMLElement, entry:ConversationEntry, vie
   container.append(node);
 }
 
-export function renderTurnTrigger(doc:Document,entry:ConversationEntry,view?:NoticeReader,existing?:HTMLElement) {
+export function renderTurnTrigger(doc:Document,entry:ConversationEntry,appendClock:AppendClock,view?:NoticeReader,existing?:HTMLElement) {
   const [glyph,key] = turnTrigger(entry)!;
   const label = t(key);
   if (existing?.querySelector(".rsi-turn-trigger-title")?.textContent === label) return existing;
@@ -187,14 +187,7 @@ export function renderTurnTrigger(doc:Document,entry:ConversationEntry,view?:Not
   title.className = "rsi-turn-trigger-title";
   title.textContent = label;
   header.append(leading,title);
-  const stamp = formatTimestampClock(entry.timestampMs);
-  if (stamp) {
-    const time = doc.createElement("time");
-    time.className = "rsi-turn-trigger-time";
-    time.dateTime = stamp.dateTime;
-    time.textContent = stamp.label;
-    header.append(time);
-  }
+  appendClock(header, entry.timestampMs);
   if (header.hasAttribute("aria-expanded")) {
     const chevron = icon(doc,"chevron-down");
     chevron.classList.add("rsi-turn-trigger-chevron");
