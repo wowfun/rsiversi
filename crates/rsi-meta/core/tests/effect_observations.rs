@@ -53,14 +53,22 @@ impl PluginFactory for Plugin {
             }),
         )?;
         let setup = locks();
-        context.on_emit::<Tick, _>(Arc::new(Tick), LocalEventOptions::default())?;
+        let tick = context.on_emit::<Tick, _>(Arc::new(Tick), LocalEventOptions::default())?;
         let listener = locks();
+        assert!(tick.dispose().await.is_clean());
+        let withdrawal = rsi_counters::snapshot(true);
+        assert_eq!(
+            withdrawal[rsi_counters::Category::Verification as usize],
+            1,
+            "remove from the exact owner once"
+        );
         let registrar = context.registration_context()?;
         locks();
         let (position, lease) = registrar.register("setup entry", || Ok(()), Ok)?;
         let loading = locks();
         assert!(position.is_admitting());
         assert!(lease.dispose().await.is_clean());
+        assert_eq!(locks(), 2, "one removal guard and one setup detach");
         assert!(!position.is_admitting());
         self.observed
             .set((context.clone(), setup, listener, loading))

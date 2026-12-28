@@ -1300,3 +1300,83 @@ async fn contained_emit_contains_hostile_panic_payload_destructor_and_marks_runt
     let _ = owner.dispose().await;
     let _ = runtime.shutdown().await;
 }
+
+#[derive(Debug, Default)]
+struct SetupListener {
+    calls: Arc<AtomicUsize>,
+    setup: Mutex<Option<(rsi_meta::Context, rsi_meta::RegistrationLease)>>,
+}
+
+#[async_trait]
+impl PluginFactory for SetupListener {
+    fn prepare(&self, _: &Value) -> Result<PreparedActivation> {
+        Ok(PreparedActivation::unchanged())
+    }
+
+    async fn activate(&self, plan: ActivationPlan) -> Result<()> {
+        let context = plan.context();
+        context.on_parallel::<ParallelWork, _>(
+            Arc::new(CountParallel(Arc::clone(&self.calls))),
+            LocalEventOptions {
+                once: true,
+                prepend: false,
+            },
+        )?;
+        let ((), lease) = context.registration_context()?.register(
+            "setup registration",
+            || Err("setup undo failed".into()),
+            |_| Ok(()),
+        )?;
+        *self.setup.lock().unwrap() = Some((context.clone(), lease));
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn withdrawal_precedes_setup_cleanup_and_retains_concurrent_undo_failure() {
+    let runtime = Runtime::default();
+    let plugin = Arc::new(SetupListener::default());
+    let owner = runtime
+        .root()
+        .apply(resolved(plugin.clone()), Value::Null)
+        .await
+        .unwrap();
+    let (context, lease) = plugin.setup.lock().unwrap().take().unwrap();
+    let dispatch = runtime
+        .root()
+        .dispatch_local::<ParallelWork>(Arc::new(tokio::sync::Barrier::new(1)))
+        .unwrap();
+    let (entered, withdrawn) = tokio::sync::oneshot::channel();
+    let (resume, paused) = tokio::sync::oneshot::channel();
+    context
+        .defer(
+            "pause after withdrawal",
+            Box::new(move || {
+                Box::pin(async move {
+                    entered.send(()).unwrap();
+                    paused.await.unwrap();
+                    Ok(())
+                })
+            }),
+        )
+        .unwrap();
+    let retiring = tokio::spawn(async move { owner.dispose().await });
+    withdrawn.await.unwrap();
+    assert_eq!(runtime.resource_snapshot().listeners.current, 0);
+    dispatch.await.unwrap();
+    let report = lease.dispose().await;
+    resume.send(()).unwrap();
+    let owner_report = retiring.await.unwrap();
+    assert!(runtime.shutdown().await.is_complete());
+    assert_eq!(runtime.resource_snapshot().effects.current, 0);
+    assert_eq!(report.failures().len(), 1);
+    assert_eq!(
+        (
+            plugin.calls.load(Ordering::Acquire),
+            owner_report.failures().len()
+        ),
+        (0, 1),
+        "withdrawn once listener cannot run and the owner retains exactly one failure"
+    );
+    assert_eq!(owner_report.failures()[0].error, "setup undo failed");
+}

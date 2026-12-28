@@ -56,21 +56,20 @@ impl RegistrationOwnership {
     /// Only the registration that started removal may invoke a once listener.
     /// Cleanup continues under the effect owner without a separate waiter.
     pub(crate) fn retire(&self) -> bool {
-        if !self.removal.start() {
-            return false;
-        }
         match &self.effect {
-            RegistrationEffect::Setup(effect) => {
-                let Some(_retention) = effect.detach() else {
-                    return false;
-                };
-                self.removal.claim_detached_report();
-                true
+            RegistrationEffect::Setup(effect) => self.removal.start(Some(effect)) == Some(true),
+            RegistrationEffect::Dynamic(effect) => self
+                .removal
+                .start(None)
+                .is_some_and(|removed| effect.start_disposal() && removed),
+            RegistrationEffect::RegistryDynamic(effect) => {
+                self.removal.start(None).is_some_and(|removed| {
+                    effect
+                        .upgrade()
+                        .is_some_and(|effect| effect.start_disposal())
+                        && removed
+                })
             }
-            RegistrationEffect::Dynamic(effect) => effect.start_disposal(),
-            RegistrationEffect::RegistryDynamic(effect) => effect
-                .upgrade()
-                .is_some_and(|effect| effect.start_disposal()),
         }
     }
 
@@ -90,35 +89,20 @@ impl RegistrationOwnership {
         }
     }
 
-    pub(crate) async fn dispose(&self) -> (CleanupReport, bool) {
+    pub(crate) async fn dispose(&self) -> CleanupReport {
         match &self.effect {
             RegistrationEffect::Setup(effect) => {
-                let retention = effect.detach();
-                if retention.is_some() {
-                    self.removal.claim_detached_report();
-                }
-                self.removal.start();
-                let result = self.removal.join().await;
-                drop(retention);
-                (self.removal.report(&result), result.unwrap_or(false))
+                self.removal.start(Some(effect));
             }
-            RegistrationEffect::Dynamic(effect) => {
-                let report = effect.dispose().await;
-                let removed = self.removal.join().await.unwrap_or(false);
-                (report, removed)
-            }
+            RegistrationEffect::Dynamic(effect) => return effect.dispose().await,
             RegistrationEffect::RegistryDynamic(effect) => {
-                let report = if let Some(effect) = effect.upgrade() {
-                    effect.dispose().await
-                } else {
-                    self.removal.start();
-                    let result = self.removal.join().await;
-                    self.removal.report(&result)
-                };
-                let removed = self.removal.join().await.unwrap_or(false);
-                (report, removed)
+                self.removal.start(None);
+                if let Some(effect) = effect.upgrade() {
+                    return effect.dispose().await;
+                }
             }
         }
+        self.removal.report().await
     }
 }
 

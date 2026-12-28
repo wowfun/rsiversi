@@ -132,7 +132,7 @@ impl LocalEventHandle {
 
     /// Removes this exact listener once and joins its effect cleanup.
     pub async fn dispose(&self) -> CleanupReport {
-        self.ownership.dispose().await.0
+        self.ownership.dispose().await
     }
 }
 
@@ -325,20 +325,20 @@ impl Runtime {
             let Some(location) = state.local_listener_events.get(&id).copied() else {
                 return false;
             };
-            let Some(fiber) = state.fibers.get(&owner.fiber).cloned() else {
+            let state = &mut *state;
+            let Ok(fiber) = owner.registered(&state.fibers) else {
                 return false;
             };
-            let mut data = fiber.data.lock().expect("fiber state poisoned");
-            if data.generation != owner.generation {
+            let Ok(mut data) = owner.generation_on(fiber) else {
                 return false;
-            }
+            };
             let Some(active) = data.active.as_mut() else {
                 return false;
             };
-            if active.generation != owner.generation || !active.local_listener_ids.contains_key(&id)
-            {
+            let Some(_reservation) = active.local_listener_ids.remove(&id) else {
                 return false;
-            }
+            };
+            drop(data);
             let listeners = state
                 .local_listeners
                 .get_mut(&location.slot)
@@ -350,7 +350,6 @@ impl Runtime {
             if empty {
                 state.local_listeners.remove(&location.slot);
             }
-            active.local_listener_ids.remove(&id);
             state.local_listener_events.remove(&id);
             state.advance_revision();
             removed

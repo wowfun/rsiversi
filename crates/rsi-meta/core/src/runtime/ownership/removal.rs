@@ -1,10 +1,12 @@
-use super::super::{Cleanup, EventListenerId, MetaError, Owner, Result, Runtime, RuntimeInner};
+use super::super::{
+    Cleanup, CleanupReport, EventListenerId, OwnedEffect, Owner, Result, Runtime, RuntimeInner,
+    SharedRun, drop_catching_unwind,
+};
 use futures_util::FutureExt as _;
 use rsi_counters::Mutex;
 use std::fmt;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
-use tokio::sync::Notify;
 
 type LocalUndo = Box<dyn FnOnce() -> std::result::Result<(), String> + Send>;
 pub(in crate::runtime) enum RemovalAction {
@@ -12,32 +14,17 @@ pub(in crate::runtime) enum RemovalAction {
     Local(LocalUndo),
 }
 
-type RemovalResult = std::result::Result<bool, String>;
-
-mod report;
-mod start;
-
-#[derive(Default)]
-struct RemovalState {
-    action: Option<RemovalAction>,
-    detached_report: bool,
-    report_retained: bool,
-    result: Option<RemovalResult>,
-}
+type RemovalResult = std::result::Result<(), String>;
 
 pub(crate) struct RegistrationRemoval {
     runtime: Weak<RuntimeInner>,
     owner: Owner,
-    admitting: AtomicBool,
+    run: SharedRun<RemovalResult>,
     cleanup_label: String,
     maximum_diagnostic_entries: usize,
     maximum_diagnostic_bytes: usize,
-    // This one-shot state intentionally recovers poison: a panic while publishing
-    // removal must still converge to a terminal result and wake every joiner.
-    // Global Runtime and Fiber registry mutexes instead fail on poison because
-    // their cross-registry invariants cannot be reconstructed locally.
-    state: Mutex<RemovalState>,
-    complete: Notify,
+    // Recover a failed publication so its exact undo still runs on unwind.
+    action: Mutex<Option<RemovalAction>>,
 }
 
 impl RegistrationRemoval {
@@ -50,20 +37,16 @@ impl RegistrationRemoval {
         Arc::new(Self {
             runtime: Arc::downgrade(&runtime.inner),
             owner,
-            admitting: AtomicBool::new(true),
+            run: SharedRun::default(),
             cleanup_label,
             maximum_diagnostic_entries: runtime.inner.limits.payloads.maximum_diagnostic_entries,
             maximum_diagnostic_bytes: runtime.inner.limits.payloads.maximum_diagnostic_bytes,
-            state: Mutex::new(RemovalState {
-                action: Some(action),
-                ..RemovalState::default()
-            }),
-            complete: Notify::new(),
+            action: Mutex::new(Some(action)),
         })
     }
 
     pub(in crate::runtime) fn is_admitting(&self) -> bool {
-        self.admitting.load(Ordering::Acquire)
+        !self.run.started.load(Ordering::Acquire)
     }
 
     pub(super) fn owner(&self) -> Owner {
@@ -74,48 +57,110 @@ impl RegistrationRemoval {
         &self,
         operation: impl FnOnce() -> Result<T>,
     ) -> Result<T> {
-        let state = self
-            .state
+        let action = self
+            .action
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.action.is_none() {
-            return Err(MetaError::StaleContext {
-                fiber: self.owner.fiber,
-                generation: self.owner.generation,
-            });
+        if action.is_none() {
+            return Err(self.owner.stale());
         }
         let result = operation();
-        drop(state);
+        drop(action);
         result
+    }
+
+    // None means another caller owns removal. Only a winner that actually
+    // withdrew the listener can deliver a once event.
+    pub(super) fn start(&self, setup: Option<&OwnedEffect>) -> Option<bool> {
+        if !self.is_admitting() {
+            return None;
+        }
+        let action = {
+            let mut slot = self
+                .action
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let action = slot.take()?;
+            self.run.started.store(true, Ordering::Release);
+            action
+        };
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match action {
+            RemovalAction::Listener(id) => Ok(self.runtime.upgrade().is_some_and(|inner| {
+                Runtime { inner }.remove_local_listener_entry(self.owner, id)
+            })),
+            RemovalAction::Local(undo) => undo().map(|()| true),
+        }))
+        .map_err(|payload| {
+            if drop_catching_unwind(payload) {
+                "Local registration removal and panic payload destruction panicked".to_owned()
+            } else {
+                "Local registration removal panicked".to_owned()
+            }
+        })
+        .and_then(std::convert::identity)
+        .map_err(|error| {
+            crate::runtime::diagnostics::bound_owned(error, self.maximum_diagnostic_bytes)
+        });
+        let removed = match &result {
+            Ok(removed) => setup.is_none_or(|effect| effect.detach().is_some()) && *removed,
+            Err(error) => {
+                if let Some(inner) = self.runtime.upgrade() {
+                    let runtime = Runtime { inner };
+                    if let Some(effect) = setup {
+                        self.detach_failed_setup(&runtime, effect, error);
+                    }
+                    runtime.mark_terminal_owned("Local registration removal failed");
+                }
+                false
+            }
+        };
+        self.run.finish(result.map(|_| ()));
+        Some(removed)
+    }
+
+    pub(super) async fn report(&self) -> CleanupReport {
+        let mut report = CleanupReport::default();
+        if let Err(error) = self.run.join().await {
+            report.push_bounded(
+                self.cleanup_label.clone(),
+                error,
+                self.maximum_diagnostic_entries,
+                self.maximum_diagnostic_bytes,
+            );
+        }
+        report
+    }
+
+    fn detach_failed_setup(&self, runtime: &Runtime, effect: &OwnedEffect, error: &str) {
+        let Ok(fiber) = runtime.owner_fiber(self.owner) else {
+            return;
+        };
+        // Once retirement owns the effect table, its driver collects the
+        // same failure. Leave the entry attached for that driver.
+        let Ok(mut data) = self.owner.live_on(&fiber) else {
+            return;
+        };
+        let Some(_retention) = effect.detach() else {
+            return;
+        };
+        let active = data.active.as_mut().expect("live Fiber has a generation");
+        active.retired_owned_report.push_bounded(
+            self.cleanup_label.clone(),
+            error,
+            self.maximum_diagnostic_entries,
+            self.maximum_diagnostic_bytes,
+        );
     }
 
     pub(in crate::runtime) fn cleanup(self: &Arc<Self>) -> Cleanup {
         let removal = Arc::clone(self);
         Box::new(move || {
             async move {
-                removal.start();
-                removal.join().await.map(|_| ())
+                removal.start(None);
+                removal.run.join().await
             }
             .boxed()
         })
-    }
-
-    pub(super) async fn join(&self) -> RemovalResult {
-        loop {
-            let notified = self.complete.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if let Some(result) = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .result
-                .clone()
-            {
-                return result;
-            }
-            notified.as_mut().await;
-        }
     }
 }
 

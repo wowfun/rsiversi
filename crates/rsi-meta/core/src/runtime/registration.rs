@@ -50,8 +50,7 @@ pub struct RegistrationLease {
 impl RegistrationLease {
     /// Closes this contribution and joins the same cleanup as generation retirement.
     pub async fn dispose(&self) -> CleanupReport {
-        self.ownership.removal.start();
-        self.ownership.dispose().await.0
+        self.ownership.dispose().await
     }
 }
 impl Drop for RegistrationLease {

@@ -31,7 +31,11 @@ no claim state. Claiming, dropping a registration lease or rolling back
 a failed publication starts cleanup directly. The effect owner drives
 that cleanup even when no caller waits for its report. The publication
 guard also owns the exact removal action. Its winner takes the action,
-closes admission and releases the guard before running any undo.
+closes admission and releases the guard before running any undo. A once
+claim succeeds only if that action withdrew the listener. This includes
+the interval between generation withdrawal and its later effect cleanup.
+All disposers share the result. A failed setup undo belongs to its exact
+generation even when explicit disposal happens during that interval.
 
 The registry orders listeners by their owning composition position, then by
 registration order within that exact position. The prepend lane precedes append
