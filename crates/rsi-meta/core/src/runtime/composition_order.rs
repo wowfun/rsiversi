@@ -1,4 +1,4 @@
-use super::{Context, FiberData, FiberId, MetaError, Owner, Result, Runtime, RuntimeState};
+use super::{Context, Fiber, FiberData, FiberId, MetaError, Owner, Result, Runtime};
 use rsi_counters::Mutex;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -373,7 +373,7 @@ impl Context {
             .state
             .lock()
             .expect("runtime state poisoned");
-        let (_, data) = self.live_parent(&state)?;
+        let (_, data) = self.live_parent(&state.fibers)?;
         let position = data.as_deref().map(parent_position);
         drop(data);
         operation(position)
@@ -381,12 +381,12 @@ impl Context {
 
     pub(super) fn live_parent<'a>(
         &self,
-        state: &'a RuntimeState,
+        fibers: &'a BTreeMap<FiberId, Arc<Fiber>>,
     ) -> Result<(usize, Option<MutexGuard<'a, FiberData>>)> {
         let Some(owner) = self.owner else {
             return Ok((0, None));
         };
-        let (depth, data) = owner.live_in(&state.fibers)?;
+        let (depth, data) = owner.live_in(fibers)?;
         Ok((depth, Some(data)))
     }
 }

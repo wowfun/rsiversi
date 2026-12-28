@@ -104,8 +104,8 @@ pub(super) struct DesiredConfig {
 pub(super) struct PreparedAttempt {
     pub(super) id: u64,
     pub(super) desired_revision: u64,
-    pub(super) requirements: Arc<[Requirement]>,
-    pub(super) local_requirements: Arc<[LocalRequirement]>,
+    pub(super) requirements: Box<[Requirement]>,
+    pub(super) local_requirements: Box<[LocalRequirement]>,
     pub(super) config: Arc<RetainedConfig>,
     pub(super) state: Option<PreparedState>,
     pub(super) consumed: bool,

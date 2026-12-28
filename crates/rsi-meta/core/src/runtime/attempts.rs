@@ -171,7 +171,7 @@ impl Runtime {
     ) -> Reconcile {
         let mut pending = PendingReportBuilder::new(&self.inner.limits.payloads);
         let mut bindings = BTreeMap::new();
-        for requirement in attempt.requirements.iter() {
+        for requirement in &attempt.requirements {
             let slot = fiber.base_context.service_slot(&requirement.key);
             let Some(entry) = state
                 .providers
@@ -206,7 +206,7 @@ impl Runtime {
             bindings.insert(slot.key, Arc::clone(binding));
         }
         let mut local_bindings = BTreeMap::new();
-        for requirement in attempt.local_requirements.iter() {
+        for requirement in &attempt.local_requirements {
             let slot = fiber.base_context.local_slot(requirement.contract);
             let Some(entry) = state
                 .local_providers

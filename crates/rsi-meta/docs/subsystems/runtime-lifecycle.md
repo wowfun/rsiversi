@@ -67,11 +67,13 @@ attempt shares the desired allocation and its existing reservation. An explicit
 replacement, including JSON null, is independently validated and charged even
 when it compares equal to the input. Preparation has no generation Context and
 cannot read the services whose requirements it is deciding. It selects exact
-requirements and at most one opaque `Send + 'static` state value. Configuration and requirements are immutable
-after preparation. An unapplied `PreparedPlugin` remains external admitted
-ownership: it retains its pessimistic Fiber and attempt reservations until it
-is consumed or dropped, so shutdown cannot report zero resources while a proof
-is still live. The state has one owner and can be taken successfully at most
+requirements and at most one opaque `Send + 'static` state value. Configuration
+and requirements are immutable after preparation. Each attempt owns its
+requirements. On initial registration, the Runtime indexes dependents directly
+from those requirements in the same registry revision as the new Fiber.
+An unapplied `PreparedPlugin` retains its pessimistic Fiber and attempt
+reservations until consumed or dropped. Shutdown cannot report zero resources
+while that proof is still live. The state has one owner and can be taken successfully at most
 once; a wrong-type take preserves it. Its declared byte charge remains owned by
 the attempt until that attempt retires, including after activation takes the
 value, because core cannot observe whether the plugin moved it into

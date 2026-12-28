@@ -77,6 +77,55 @@ async fn local_and_portable_requirements_share_one_capacity_limit() {
     }
 }
 
+#[tokio::test]
+async fn pending_attempt_tracks_both_requirement_kinds_until_disposal() {
+    use rsi_meta::PendingReason::{MissingLocal, MissingService};
+
+    let runtime = Runtime::default();
+    let prepared = runtime
+        .prepare(resolved(Arc::new(MixedConsumer)), Value::Null)
+        .unwrap();
+    let consumer = runtime.root().apply_prepared(prepared).await.unwrap();
+    let missing = || match consumer.snapshot().state {
+        FiberState::Pending(report) => report.reasons,
+        other => panic!("unexpected consumer state {other:?}"),
+    };
+    assert!(matches!(
+        missing().as_slice(),
+        [MissingService { .. }, MissingLocal { .. }]
+    ));
+
+    let provider = runtime
+        .root()
+        .apply(
+            resolved(Arc::new(Provider {
+                service: Arc::new(Counter(1)),
+            })),
+            Value::Null,
+        )
+        .await
+        .unwrap();
+    let mut changes = consumer.subscribe();
+    let updated = changes.wait_for(|snapshot| {
+        matches!(&snapshot.state, FiberState::Pending(report) if report.total_reasons == 1)
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(2), updated)
+        .await
+        .expect("the Local supply wakes the pending consumer")
+        .unwrap();
+    assert!(matches!(missing().as_slice(), [MissingService { .. }]));
+    assert_eq!(runtime.resource_snapshot().dependency_edges.current, 2);
+
+    assert!(provider.dispose().await.is_clean());
+    assert!(matches!(
+        missing().as_slice(),
+        [MissingService { .. }, MissingLocal { .. }]
+    ));
+    assert!(consumer.dispose().await.is_clean());
+    assert_eq!(runtime.resource_snapshot().dependency_edges.current, 0);
+    assert!(runtime.shutdown().await.is_complete());
+}
+
 #[derive(Debug)]
 struct Consumer {
     observed: Arc<Mutex<Option<Arc<Counter>>>>,

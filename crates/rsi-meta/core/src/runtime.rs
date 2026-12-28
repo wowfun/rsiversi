@@ -635,19 +635,17 @@ impl Runtime {
             return Err(MetaError::PreparedForDifferentRuntime);
         }
         let base_context = parent.scope.clone();
-        let required_slots = attempt
-            .required_services()
-            .map(|service| base_context.service_slot(service))
-            .collect::<Vec<_>>();
-        let required_local_slots = attempt
-            .required_local_services()
-            .map(|requirement| base_context.local_slot(requirement.contract))
-            .collect::<Vec<_>>();
 
         let (fiber, ticket, spawn) = {
             let mut state = self.inner.state.lock().expect("runtime state poisoned");
             self.ensure_admitting()?;
-            let (depth, mut owner) = parent.live_parent(&state)?;
+            let RuntimeState {
+                fibers,
+                dependents,
+                local_dependents,
+                ..
+            } = &mut *state;
+            let (depth, mut owner) = parent.live_parent(fibers)?;
             let (id, position) = parent.claim_child(depth, owner.as_deref())?;
             let initial = FiberSnapshot {
                 id,
@@ -657,6 +655,18 @@ impl Runtime {
                 state: FiberState::Pending(PendingReport::default()),
             };
             let (watch, _) = watch::channel(initial);
+            for key in attempt.required_services() {
+                dependents
+                    .entry(base_context.service_slot(key))
+                    .or_default()
+                    .insert(id);
+            }
+            for requirement in attempt.required_local_services() {
+                local_dependents
+                    .entry(base_context.local_slot(requirement.contract))
+                    .or_default()
+                    .insert(id);
+            }
             let fiber = Arc::new(Fiber {
                 id,
                 depth: depth + 1,
@@ -691,13 +701,7 @@ impl Runtime {
                     .push(Arc::clone(&fiber));
             }
             drop(owner);
-            for slot in required_slots {
-                state.dependents.entry(slot).or_default().insert(id);
-            }
-            for slot in required_local_slots {
-                state.local_dependents.entry(slot).or_default().insert(id);
-            }
-            state.fibers.insert(id, Arc::clone(&fiber));
+            fibers.insert(id, Arc::clone(&fiber));
             let ticket = state.reconciliations.barrier(id);
             state.advance_revision();
             (fiber, ticket, state.claim_scheduler())
