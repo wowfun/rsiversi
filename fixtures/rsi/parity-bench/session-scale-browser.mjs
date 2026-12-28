@@ -75,10 +75,8 @@ export async function hydrateNativeDirectory(page) {
   await toggle.focus();
   await page.locator('.rsi-session-scroll > [data-action="page-sessions"]').waitFor({state:'attached'});
   await page.waitForFunction(() => {
-    if (document.querySelector('[data-action="toggle-session-grouping"]')?.dataset.groupMode !== 'workspace') {
-      throw new Error('Directory preparation must stay grouped');
-    }
     const root = document.querySelector('.rsi-session-scroll');
+    if (root?.dataset.groupMode !== 'workspace') throw new Error('Directory preparation must stay grouped');
     if (root.querySelector(':scope > [role="status"]')) throw new Error('Directory page read failed');
     if (root.querySelectorAll('[data-row-key^="session:"]').length > 5) throw new Error('Directory preparation exposed extra rows');
     const more = root.querySelector(':scope > [data-action="page-sessions"]');

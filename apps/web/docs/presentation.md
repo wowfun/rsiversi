@@ -1388,13 +1388,21 @@ error and offer Refresh from the first page. A successful refresh restores
 the older-sessions action when another page exists. A keyboard request
 moves focus to the first newly available row. Refresh focuses the first
 displayed conversation in the current grouping. Long errors wrap inside the sidebar.
-In flat view the heading reads Sessions. The 36px Workspace section header
-exposes an inline search button, a `View options` (`200px` menu) trigger
+In flat view the heading reads Sessions. The Workspace section header exposes
+an inline search button, a `View options` trigger
 grouping `Group by` (`workspace`, `workspace-tree` with `--rsi-workspace-indent`
 nearest same-machine ancestor groups, or `flat`), `Order by` (`manual` or `updated`), and
 `Filter sessions` (`default` hide archived, `show` archived inline in caption
 ink, or `only` archived with an action to view active sessions, persisted lazily
-in `rsi.workspace.view`), and `Add workspace`. Clicking search expands in place
+in `rsi.workspace.view`), and `Add workspace`. Each radio selects its named
+value. Selecting the current value keeps it. Build the menu on demand.
+Keep the action cluster inside the directory gutter. Highlight its open menu trigger.
+Arrow keys move between actions and Home and End reach either end. Escape
+or selecting an item returns focus to View options. Keep the menu within
+the viewport with vertical scrolling when needed. While scrolling the
+choices, keep the menu background and underlying directory in place.
+On touch screens each option provides a full 44 pixel target.
+Clicking search expands in place
 over 180ms into a 32px `R12` search field (`0.5px` border) while collapsing the
 heading and trailing actions, rendering 48px two-line result rows combining
 instant local matches with debounced Host search and a pulsing

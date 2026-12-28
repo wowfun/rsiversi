@@ -718,7 +718,9 @@ sub-modes (`list_3000_first_screen`, `list_3000_scroll_bottom`,
 titled sessions with deterministic recency order and hydrates all 3,000 session
 summaries in client memory in grouped workspace view before timing. Native
 preparation follows the directory's public page control, waits for each busy
-state to clear and fails on a reported read error. Each directory and search
+state to clear and fails on a reported read error. Grouping checks read
+the rendered directory. Between samples choose Workspace in View options
+to restore grouped order. Each directory and search
 launch opens the newest seeded Session. The native runner selects its row.
 The reference launcher adapter seeds only the client selection preference
 for the launch origin. Starting without a selection creates an extra blank

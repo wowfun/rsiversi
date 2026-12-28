@@ -43,11 +43,11 @@ test('directory preparation waits for public pages in grouped mode and rejects a
   const browser = await chromium.launch(launchBrowserOptions());
   t.after(() => browser.close());
   const page = await browser.newPage();
-  await page.setContent('<button data-action="session-view-options"></button><button data-action="toggle-session-grouping" data-group-mode="workspace"></button><div class="rsi-session-scroll"></div>');
+  await page.setContent('<button data-action="session-view-options"></button><div class="rsi-session-scroll" data-group-mode="workspace"></div>');
   await page.evaluate(() => {
     const root = document.querySelector('.rsi-session-scroll');
     const toggle = document.querySelector('[data-action="session-view-options"]');
-    toggle.onclick = () => toggle.dataset.groupMode = 'flat';
+    toggle.onclick = () => root.dataset.groupMode = 'flat';
     window.requests = [];
     const appendPage = page => {
       const more = document.createElement('button');
@@ -69,6 +69,8 @@ test('directory preparation waits for public pages in grouped mode and rejects a
   await page.evaluate(() => document.querySelector('.rsi-session-scroll').innerHTML =
     '<p role="status">Unavailable</p><button data-action="page-sessions">Retry</button>');
   await assert.rejects(hydrateNativeDirectory(page), /page read failed/);
+  await page.locator('[data-action="session-view-options"]').click();
+  await assert.rejects(hydrateNativeDirectory(page), /must stay grouped/);
 });
 
 test('flat-list order covers every identity and title across overlapping viewports', async t => {

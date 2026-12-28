@@ -888,7 +888,7 @@ test("workspace-browser persists rsi.workspace.view lazily only when non-default
   doc.body.appendChild(browser.root);
   browser.render();
 
-  assert.equal(browser.getGroupBy(), "workspace");
+  assert.equal(browser.getViewOptions().groupBy, "workspace");
   assert.deepEqual(browser.getViewOptions(), {
     groupBy: "workspace",
     orderBy: "updated",
@@ -925,7 +925,7 @@ test("workspace-browser persists rsi.workspace.view lazily only when non-default
 
   // Remounting reads persisted rsi.workspace.view directly without extra writes.
   const browser2 = createWorkspaceBrowser(doc, controller, () => {}, () => {}, () => true, new SlotRegistry());
-  assert.equal(browser2.getGroupBy(), "flat");
+  assert.equal(browser2.getViewOptions().groupBy, "flat");
   assert.equal(localStorage._writes, 1);
 
   // Switching back to default ("workspace", "updated", "default") removes the key.

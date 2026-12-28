@@ -1857,7 +1857,7 @@ test("3,000-session sidebar: deterministic ordering, virtualized <= 48 DOM rows,
   browser.render();
 
   browser.setViewOptions({ groupBy: "flat" });
-  assert.equal(browser.getGroupBy(), "flat");
+  assert.equal(browser.getViewOptions().groupBy, "flat");
 
   const mountedRows = browser.root.querySelectorAll("[data-row-key]");
   assert.ok(mountedRows.length > 0 && mountedRows.length <= 48, `expected <= 48 mounted DOM rows for 3,000 sessions, got ${mountedRows.length}`);

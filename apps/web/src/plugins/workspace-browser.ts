@@ -64,11 +64,7 @@ export function findSidebarControl(root: HTMLElement, control: HTMLElement | nul
 export function createWorkspaceBrowser(doc: Document, controller: WorkbenchController, navigate: () => void,
   archive: (target: ConversationLabel) => void, conversationVisible: () => boolean, slots: SlotRegistry,
   handles: InstalledWorkbenchComposition["handles"], rename: (sessionId: string) => void,
-  workspaceActionsCallback?: WorkspaceRowMenuCallbacks | ((workspaceId: string, name: string) => void),
-  onViewOptionsChange?: () => void) {
-  const workspaceMenuCallbacks: WorkspaceRowMenuCallbacks = typeof workspaceActionsCallback === "function"
-    ? { archiveWorkspace: workspaceActionsCallback }
-    : (workspaceActionsCallback ?? {});
+  workspaceMenuCallbacks: WorkspaceRowMenuCallbacks = {}) {
   let wsContextMenu: ReturnType<typeof createContextMenu> | undefined;
   const root = doc.createElement("nav");
   root.className = "rsi-session-scroll";
@@ -459,10 +455,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       const reset = button("reset-archived-filter", "");
       reset.className = "rsi-btn";
       reset.style.marginTop = "8px";
-      reset.onclick = () => {
-        setViewOptions({ archivedFilter: "default" });
-        onViewOptionsChange?.();
-      };
+      reset.onclick = () => setViewOptions({ archivedFilter: "default" });
       box.append(note, reset);
       archivedEmptyBox = box;
     }
@@ -1545,9 +1538,8 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     labels,
     render,
     updateSelection,
-    getViewOptions: (): WorkspaceViewOptions => ({ ...viewOptions }),
+    getViewOptions: (): Readonly<WorkspaceViewOptions> => viewOptions,
     setViewOptions,
-    getGroupBy: () => viewOptions.groupBy,
     dispose() {
       archivedFetch?.abort();
       archivedFetch = undefined;

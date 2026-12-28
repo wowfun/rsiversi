@@ -3598,7 +3598,8 @@ html[data-input-modality="keyboard"] .rsi-child-composer-card:has(textarea:focus
   box-shadow: var(--rsi-elevation-prominent);
   font-size: 13px;
 }
-.rsi-panel-choices-scroll {
+.rsi-panel-choices-scroll,
+.rsi-directory-options-scroll {
   display: flex;
   flex-direction: column;
   align-items: stretch;
@@ -4156,7 +4157,7 @@ html[data-input-modality="keyboard"] .rsi-child-composer-card:has(textarea:focus
   align-items: center;
   gap: 4px;
   height: 36px;
-  margin: 2px -4px 0 0;
+  margin-top: 2px;
   padding: 0 1px 0 11px;
 }
 .rsi-section-label {
@@ -4189,6 +4190,10 @@ html[data-input-modality="keyboard"] .rsi-child-composer-card:has(textarea:focus
   background: transparent;
   border: 0;
 }
+@media (hover: hover) {
+  .rsi-workspace-actions button:hover:enabled { background-color: var(--rsi-hover-bg); }
+}
+.rsi-workspace-actions > button[aria-expanded="true"] { background-color: var(--rsi-hover-bg); }
 .rsi-workspace-actions .rsi-icon { width: 16px; height: 16px; }
 .rsi-workspace-group + .rsi-workspace-group {
   margin-top: 4px;
@@ -10342,21 +10347,20 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 .rsi-feedback footer { display: flex; justify-content: flex-end; gap: 8px; }
 .rsi-feedback button[type="submit"] { background: var(--rsi-accent-ink); color: var(--rsi-accent-fg); }
 .rsi-feedback [role="status"]:empty { display: none; }
-.rsi-directory-options[hidden] { display: none; }
-.rsi-directory-options {
+.rsi-directory-options:popover-open {
   isolation: isolate;
   position: fixed;
-  z-index: 1100;
-  inset: auto;
-  margin: 0;
+  inset: 12px;
+  margin: auto;
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  min-width: 200px;
+  min-width: min(200px, 100vw - 24px);
   width: max-content;
-  max-width: min(360px, calc(100vw - 24px));
-  padding: 4px;
-  background: var(--rsi-surface);
+  max-width: min(360px, 100vw - 24px);
+  max-height: calc(100dvh - 24px);
+  padding: 0;
+  overflow: visible;
   color: var(--rsi-text);
   --rsi-elevation-stroke-color: light-dark(var(--rsi-border-l1), var(--rsi-border-l3));
   box-shadow: var(--rsi-elevation-prominent);
@@ -10364,6 +10368,29 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   border-radius: var(--rsi-radius-lg);
   font-size: 13px;
 }
+@supports (position-area: bottom) {
+  .rsi-directory-options:popover-open {
+    inset: auto;
+    position-area: bottom span-left;
+    margin: 4px 0 12px 12px;
+    justify-self: safe end;
+    align-self: safe start;
+    position-try-fallbacks: --directory-below, flip-block, --directory-below flip-block, --directory-window;
+  }
+}
+@position-try --directory-below {
+  position-area: bottom span-all;
+  justify-self: safe start;
+  margin-inline: 12px;
+}
+@position-try --directory-window {
+  position-area: span-all;
+  justify-self: safe start;
+  align-self: safe center;
+  margin: 12px;
+}
+.rsi-directory-options-scroll { overscroll-behavior: contain; }
+.rsi-directory-options-scroll > * { flex: none; }
 .rsi-directory-options-heading {
   padding: 3px 8px;
   font-size: 11px;
@@ -10372,14 +10399,13 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   color: var(--rsi-text-tertiary);
   user-select: none;
 }
-.rsi-directory-options hr,
-.rsi-directory-options-sep {
+.rsi-directory-options hr {
   height: 0.5px;
   margin: 3px 8px;
   border: 0;
   background: var(--rsi-border-l2);
 }
-.rsi-directory-options button,
+.rsi-directory-options [role="group"] button,
 .rsi-history-results .rsi-btn {
   display: flex;
   align-items: center;
@@ -10400,48 +10426,20 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   text-overflow: ellipsis;
   cursor: pointer;
 }
-.rsi-pane-left .rsi-directory-options button,
-.rsi-directory-options button {
-  display: flex;
-  gap: 6px;
-  width: auto;
-  height: 30px;
-  padding: 4px 8px;
+@media (pointer: coarse) {
+  .rsi-directory-options [role="group"] button { min-height: 44px; }
 }
-.rsi-directory-option-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+.rsi-directory-options .rsi-icon {
   width: 14px;
   height: 14px;
   flex: none;
-  color: light-dark(rgb(53, 54, 56), rgb(235, 238, 242));
 }
-.rsi-directory-option-icon .rsi-icon {
-  width: 14px;
-  height: 14px;
-}
+.rsi-directory-options .rsi-icon:first-child { color: light-dark(rgb(53, 54, 56), rgb(235, 238, 242)); }
 .rsi-directory-option-label {
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-.rsi-directory-options .rsi-option-check {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  margin-inline-start: auto;
-}
-.rsi-directory-options .rsi-option-check .rsi-icon {
-  width: 14px;
-  height: 14px;
-  flex: none;
-  color: var(--rsi-text);
-}
-.rsi-directory-options button:not([aria-checked="true"]) .rsi-option-check {
-  display: none;
 }
 @media (hover: hover) {
   .rsi-directory-options button:hover,

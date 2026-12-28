@@ -10,7 +10,7 @@ const results = [];
 const archiveChord = process.platform === 'linux' ? 'Control+Shift+Comma' : 'Control+Alt+a';
 async function showFlatSessions(page, id) {
   await page.locator('[data-action="session-view-options"]').click();
-  await page.locator('[data-action="toggle-session-grouping"]').click();
+  await page.locator('[data-action="group-flat"]').click();
   await page.locator('.rsi-session-scroll[data-group-mode="flat"]').waitFor();
   const selected = page.locator('.rsi-session-flat-row [aria-current="page"]');
   assert.equal(await selected.getAttribute('data-session-id'), id);

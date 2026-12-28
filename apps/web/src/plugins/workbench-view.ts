@@ -55,7 +55,7 @@ import {
 import { createModelMenu, createSearchableModelPicker, mountModelLabel } from "../features/composer/model-selection.ts";
 import { showConfirmation } from "../features/composer/confirmation.ts";
 import { createPermissionPresets } from "../features/composer/permission-presets.ts";
-import { createWorkspaceBrowser, findSidebarControl } from "./workspace-browser.ts";
+import { createWorkspaceBrowser, findSidebarControl, type WorkspaceViewOptions } from "./workspace-browser.ts";
 import { sidebarPanels, mountPluginPanel, type PluginPanel } from "./sidebar-panels.ts";
 import { createActionCards } from "./action-cards.ts";
 import { slotList } from "./slot-list.ts";
@@ -86,6 +86,7 @@ import { createUserPathRuns } from "../features/conversation/path-presence.ts";
 import { createUserText } from "../features/secret-mask/user-message.ts";
 import { createLocalLauncher } from "../features/open-in-app/open-in-app.ts";
 import { createContextMenu } from "../primitives/context-menu.ts";
+import { moveMenuFocus } from "../primitives/menu-navigation.ts";
 import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
 import { bindInputModality } from "../primitives/input-modality.ts";
 import { bindFloatGrip, createPanelDrag, createSplitDivider, createWidthDivider } from "../primitives/inspector-divider.ts";
@@ -1559,8 +1560,7 @@ export function mountWorkbenchApp(
         const errorKey = await localLauncher.launch(ws.path);
         if (errorKey) controller.store.setState(s => ({ ...s, lastError: t(errorKey) }));
       },
-    },
-    () => toolbar?.localize());
+    });
   const REORDER_MIME = "application/x-rsi-session-reorder";
   workspaceBrowser.root.addEventListener("dragstart",event=>{
     const row = event.target instanceof HTMLElement && event.target.closest<HTMLButtonElement>(".rsi-session-item[draggable=true]");
@@ -1599,7 +1599,7 @@ export function mountWorkbenchApp(
   });
   workspaceBrowser.root.addEventListener("keydown", event => {
     if (!event.altKey || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
-    if (workspaceBrowser.getGroupBy() !== "workspace") return;
+    if (workspaceBrowser.getViewOptions().groupBy !== "workspace") return;
     const row = event.target instanceof HTMLElement ? event.target.closest<HTMLButtonElement>(".rsi-session-item[data-session-id]") : null;
     if (!row?.dataset.sessionId) return;
     const { sessions } = controller.store.getSnapshot();
@@ -1973,178 +1973,99 @@ export function mountWorkbenchApp(
     options.append(icon(doc, "sliders"));
     const menu = doc.createElement("div");
     menu.className = "rsi-directory-options";
+    // The sidebar hands wheel input between its shortcuts and directory only.
+    menu.addEventListener("wheel", event => event.stopPropagation(), {passive:true});
     menu.setAttribute("role", "menu");
-    menu.hidden = true;
-    const material = doc.createElement("div");
-    material.className = "rsi-menu-material";
-    material.setAttribute("aria-hidden", "true");
+    menu.popover = "auto";
+    options.popoverTargetElement = menu;
+    element.append(heading, searchBtn, options, workspaceAdd.group, menu);
 
-    let detachDismiss: (() => void) | undefined;
-    function parkClosedMenu() {
-      menu.replaceChildren(groupFlat.btn);
-      if (menu.parentNode !== element) element.append(menu);
+    function updateHeading() {
+      heading.textContent = t(workspaceBrowser.getViewOptions().groupBy === "flat" ? "nav.sessionList" : "nav.workspaceList");
     }
-    function closeMenu(restoreFocus = false) {
-      if (menu.hidden) return;
-      menu.hidden = true;
-      options.setAttribute("aria-expanded", "false");
-      detachDismiss?.();
-      detachDismiss = undefined;
-      parkClosedMenu();
-      if (restoreFocus) options.focus();
+    function closeMenu() {
+      if (menu.matches(":popover-open")) menu.hidePopover();
     }
-    function positionMenu() {
-      const rect = options.getBoundingClientRect();
-      const barRect = element.getBoundingClientRect();
-      const visualBottom = rect.height > 32 ? rect.top + (rect.height + 28) / 2 : rect.bottom;
-      const visualTop = rect.height > 32 ? rect.top + (rect.height - 28) / 2 : rect.top;
-      const anchorRight = Math.min(window.innerWidth - 12, Math.round(barRect.right - (window.innerWidth < 768 ? 37 : 36)));
-      const h = menu.offsetHeight || 352;
-      const w = menu.offsetWidth || 200;
-      const top = visualBottom + 4 + h <= window.innerHeight - 12
-        ? visualBottom + 4
-        : Math.max(12, visualTop - h - 4);
-      menu.style.right = "auto";
-      menu.style.left = Math.max(12, Math.min(anchorRight - w, window.innerWidth - w - 12)) + "px";
-      menu.style.top = Math.round(top) + "px";
-    }
-    function openMenu() {
-      menu.replaceChildren(...menuItems);
-      if (menu.parentNode !== doc.body) doc.body.append(menu);
-      syncOptions();
-      menu.hidden = false;
-      options.setAttribute("aria-expanded", "true");
-      positionMenu();
-      const onPointerDown = (event: PointerEvent) => {
-        const target = event.target as Node | null;
-        if (target && (menu.contains(target) || options.contains(target))) return;
-        closeMenu();
-      };
-      const onKeyDown = (event: KeyboardEvent) => {
-        if (event.key === "Escape") {
-          event.preventDefault();
-          event.stopPropagation();
-          closeMenu(true);
-          return;
-        }
-        if (event.key !== "ArrowDown" && event.key !== "ArrowUp" && event.key !== "Home" && event.key !== "End") return;
-        const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]:not(:disabled)'));
-        if (!items.length) return;
-        const idx = items.indexOf(doc.activeElement as HTMLButtonElement);
-        const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1
-          : idx < 0 ? 0 : (idx + (event.key === "ArrowDown" ? 1 : items.length - 1)) % items.length;
-        event.preventDefault();
-        items[next]?.focus();
-      };
-      doc.addEventListener("pointerdown", onPointerDown, true);
-      doc.addEventListener("keydown", onKeyDown, true);
-      detachDismiss = () => {
-        doc.removeEventListener("pointerdown", onPointerDown, true);
-        doc.removeEventListener("keydown", onKeyDown, true);
-      };
-    }
-    options.onclick = () => {
-      if (menu.hidden) openMenu();
-      else closeMenu();
-    };
-
-    const groupHeading = doc.createElement("div");
-    groupHeading.className = "rsi-directory-options-heading";
-    const orderHeading = doc.createElement("div");
-    orderHeading.className = "rsi-directory-options-heading";
-    const filterHeading = doc.createElement("div");
-    filterHeading.className = "rsi-directory-options-heading";
-
-    function makeRadio(glyph: WorkbenchIcon, onSelect: () => void, action?: string) {
-      const btn = doc.createElement("button");
-      btn.type = "button";
-      btn.setAttribute("role", "menuitemradio");
-      if (action) btn.dataset.action = action;
-      const lead = doc.createElement("span");
-      lead.className = "rsi-directory-option-icon";
-      lead.setAttribute("aria-hidden", "true");
-      lead.append(icon(doc, glyph));
-      const text = doc.createElement("span");
-      text.className = "rsi-directory-option-label";
-      const check = doc.createElement("span");
-      check.className = "rsi-option-check";
-      check.setAttribute("aria-hidden", "true");
-      check.append(icon(doc, "check"));
-      btn.append(lead, text, check);
-      btn.onclick = () => {
-        closeMenu();
-        onSelect();
-        syncOptions();
-      };
-      return { btn, text };
-    }
-
-    const groupWorkspace = makeRadio("folder", () => workspaceBrowser.setViewOptions({ groupBy: "workspace" }), "group-workspace");
-    const groupTree = makeRadio("workspace-tree", () => workspaceBrowser.setViewOptions({ groupBy: "workspace-tree" }), "group-workspace-tree");
-    const groupFlat = makeRadio("flat-list", () => {
-      const current = workspaceBrowser.getGroupBy();
-      workspaceBrowser.setViewOptions({ groupBy: current === "flat" ? "workspace" : "flat" });
-    }, "toggle-session-grouping");
-
-    const orderManual = makeRadio("chevrons-up-down", () => workspaceBrowser.setViewOptions({ orderBy: "manual" }), "order-manual");
-    const orderUpdated = makeRadio("clock", () => workspaceBrowser.setViewOptions({ orderBy: "updated" }), "order-updated");
-
-    const filterHide = makeRadio("archive-off", () => workspaceBrowser.setViewOptions({ archivedFilter: "default" }), "filter-hide-archived");
-    const filterShow = makeRadio("queue", () => workspaceBrowser.setViewOptions({ archivedFilter: "show" }), "filter-show-archived");
-    const filterOnly = makeRadio("archive-check", () => workspaceBrowser.setViewOptions({ archivedFilter: "only" }), "filter-only-archived");
-
-    function syncOptions() {
-      const { groupBy, orderBy, archivedFilter } = workspaceBrowser.getViewOptions();
-      heading.textContent = t(groupBy === "flat" ? "nav.sessionList" : "nav.workspaceList");
-      groupFlat.btn.dataset.groupMode = groupBy;
-      groupWorkspace.btn.setAttribute("aria-checked", String(groupBy === "workspace"));
-      groupTree.btn.setAttribute("aria-checked", String(groupBy === "workspace-tree"));
-      groupFlat.btn.setAttribute("aria-checked", String(groupBy === "flat"));
-      orderManual.btn.setAttribute("aria-checked", String(orderBy === "manual"));
-      orderUpdated.btn.setAttribute("aria-checked", String(orderBy === "updated"));
-      filterHide.btn.setAttribute("aria-checked", String(archivedFilter === "default"));
-      filterShow.btn.setAttribute("aria-checked", String(archivedFilter === "show"));
-      filterOnly.btn.setAttribute("aria-checked", String(archivedFilter === "only"));
-    }
-
-    const menuItems = [
-      material,
-      groupHeading,
-      groupWorkspace.btn,
-      groupTree.btn,
-      groupFlat.btn,
-      Object.assign(doc.createElement("div"), { className: "rsi-directory-options-sep", role: "separator" }),
-      orderHeading,
-      orderManual.btn,
-      orderUpdated.btn,
-      Object.assign(doc.createElement("div"), { className: "rsi-directory-options-sep", role: "separator" }),
-      filterHeading,
-      filterHide.btn,
-      filterShow.btn,
-      filterOnly.btn,
-    ];
-
-    element.append(heading, searchBtn, options, workspaceAdd.group);
-    parkClosedMenu();
     function localize() {
+      closeMenu();
+      updateHeading();
       options.title = t("nav.viewOptions");
       options.setAttribute("aria-label", options.title);
       menu.setAttribute("aria-label", options.title);
-      groupHeading.textContent = t("nav.groupBy.label");
-      groupWorkspace.text.textContent = t("nav.groupBy.workspace");
-      groupTree.text.textContent = t("nav.groupBy.workspaceTree");
-      groupFlat.text.textContent = t("nav.groupBy.flat");
-      orderHeading.textContent = t("nav.orderBy.label");
-      orderManual.text.textContent = t("nav.orderBy.manual");
-      orderUpdated.text.textContent = t("nav.orderBy.updated");
-      filterHeading.textContent = t("nav.filterBy.label");
-      filterHide.text.textContent = t("nav.filter.hideArchived");
-      filterShow.text.textContent = t("nav.filter.showArchived");
-      filterOnly.text.textContent = t("nav.filter.onlyArchived");
-      syncOptions();
     }
+    menu.onkeydown = event => {
+      if (event.key === "Tab") closeMenu();
+      else moveMenuFocus(event);
+    };
+    menu.onbeforetoggle = event => {
+      const open = event.newState === "open";
+      options.setAttribute("aria-expanded", String(open));
+      if (!open) {
+        if (menu.contains(doc.activeElement)) options.focus({preventScroll:true});
+        menu.replaceChildren();
+        return;
+      }
+      const state = workspaceBrowser.getViewOptions();
+      const material = doc.createElement("div");
+      material.className = "rsi-menu-material";
+      material.setAttribute("aria-hidden", "true");
+      const choices = doc.createElement("div");
+      choices.className = "rsi-directory-options-scroll";
+
+      function group<K extends keyof WorkspaceViewOptions>(
+        key: K, label: string,
+        rows: [value: WorkspaceViewOptions[K], action: string, caption: string, glyph: WorkbenchIcon][],
+      ) {
+        const section = doc.createElement("div");
+        section.setAttribute("role", "group");
+        section.setAttribute("aria-label", t(label));
+        const heading = doc.createElement("div");
+        heading.className = "rsi-directory-options-heading";
+        heading.setAttribute("aria-hidden", "true");
+        heading.textContent = t(label);
+        section.append(heading);
+        for (const [value, action, caption, glyph] of rows) {
+          const selected = state[key] === value;
+          const row = doc.createElement("button");
+          row.type = "button";
+          row.dataset.action = action;
+          row.setAttribute("role", "menuitemradio");
+          row.setAttribute("aria-checked", String(selected));
+          row.autofocus = selected && key === "groupBy";
+          const text = doc.createElement("span");
+          text.className = "rsi-directory-option-label";
+          text.textContent = t(caption);
+          row.append(icon(doc, glyph), text);
+          if (selected) row.append(icon(doc, "check"));
+          row.onclick = () => {
+            menu.hidePopover();
+            if (selected) return;
+            workspaceBrowser.setViewOptions({ [key]: value });
+            if (key === "groupBy") updateHeading();
+          };
+          section.append(row);
+        }
+        if (choices.childElementCount) choices.append(doc.createElement("hr"));
+        choices.append(section);
+      }
+      group("groupBy", "nav.groupBy.label", [
+        ["workspace", "group-workspace", "nav.groupBy.workspace", "folder"],
+        ["workspace-tree", "group-workspace-tree", "nav.groupBy.workspaceTree", "workspace-tree"],
+        ["flat", "group-flat", "nav.groupBy.flat", "flat-list"],
+      ]);
+      group("orderBy", "nav.orderBy.label", [
+        ["manual", "order-manual", "nav.orderBy.manual", "chevrons-up-down"],
+        ["updated", "order-updated", "nav.orderBy.updated", "clock"],
+      ]);
+      group("archivedFilter", "nav.filterBy.label", [
+        ["default", "filter-hide-archived", "nav.filter.hideArchived", "archive-off"],
+        ["show", "filter-show-archived", "nav.filter.showArchived", "queue"],
+        ["only", "filter-only-archived", "nav.filter.onlyArchived", "archive-check"],
+      ]);
+      menu.replaceChildren(material, choices);
+    };
     localize();
-    return {element, heading, localize, closeMenu, dispose() { closeMenu(); menu.remove(); }};
+    return {element, heading, localize, closeMenu};
   }
 
   let toolbar: ReturnType<typeof directoryToolbar> | undefined;
@@ -2166,7 +2087,7 @@ export function mountWorkbenchApp(
     workspaceAdd.show(true);
     if (directoryScroll) list.scrollTop = directoryScroll;
     return () => {
-      directoryScroll = workspaceBrowser.getGroupBy() === "flat" ? 0 : list.scrollTop;
+      directoryScroll = workspaceBrowser.getViewOptions().groupBy === "flat" ? 0 : list.scrollTop;
       workspaceBrowser.hide();
       workspaceAdd.show(false);
     };
@@ -6615,7 +6536,7 @@ export function mountWorkbenchApp(
       durableRows.dispose();
       historySearch?.dispose();
       showDirectory(false);
-      toolbar?.dispose();
+      toolbar?.closeMenu();
       workspaceBrowser.dispose();
       readingWidth.dispose();
       interactions.dispose();

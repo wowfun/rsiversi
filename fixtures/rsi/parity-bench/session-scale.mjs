@@ -282,11 +282,13 @@ max_output_reserve_tokens = 16384
     await waitForWorkbench(page);
 
     const oldestKey = `session:conv-${pad5(1)}`;
-    const toggleBtn = page.locator('[data-action="toggle-session-grouping"]');
+    const directory = page.locator('.rsi-session-scroll');
+    const flat = page.locator('[data-action="group-flat"]');
+    const grouped = page.locator('[data-action="group-workspace"]');
     const viewBtn = page.locator('[data-action="session-view-options"]');
     const viewOptions = async () => {
       await viewBtn.click();
-      await toggleBtn.waitFor({state: 'visible'});
+      await flat.waitFor({state: 'visible'});
     };
 
     const firstScreenSamples = [];
@@ -302,18 +304,18 @@ max_output_reserve_tokens = 16384
       await viewOptions();
       await collector.sample(page, service);
       await armFlatListTimer(page, 'native', newestKey, oldestKey);
-      await toggleBtn.click();
+      await flat.click();
       await page.evaluate(() => window.__flatListSample);
       ceremony = await collector.sample(page, service);
     } else {
       const ensureWorkspaceMode = async () => {
-        const mode = await toggleBtn.getAttribute('data-group-mode');
+        const mode = await directory.getAttribute('data-group-mode');
         if (mode === 'flat') {
           await viewOptions();
-          await toggleBtn.click();
+          await grouped.click();
           await page.waitForFunction(
             () =>
-              document.querySelector('[data-action="toggle-session-grouping"]')?.dataset.groupMode === 'workspace' &&
+              document.querySelector('.rsi-session-scroll')?.dataset.groupMode === 'workspace' &&
               document.querySelectorAll('[data-row-key^="session:"]').length < 50,
           );
         }
@@ -328,7 +330,7 @@ max_output_reserve_tokens = 16384
         await ensureWorkspaceMode();
         await viewOptions();
         await armFlatListTimer(page, 'native', newestKey);
-        await toggleBtn.click();
+        await flat.click();
         const {ms} = await page.evaluate(() => window.__flatListSample);
         const mounted = await page.locator('.rsi-session-flat-row').count();
         const noPendingPage = (await page.locator('[data-action="page-sessions"]').count()) === 0;
@@ -341,7 +343,7 @@ max_output_reserve_tokens = 16384
         await ensureWorkspaceMode();
         await viewOptions();
         await armFlatListTimer(page, 'native', newestKey, oldestKey);
-        await toggleBtn.click();
+        await flat.click();
         const stepRes = await page.evaluate(() => window.__flatListSample);
         scrollBottomOk &&= stepRes.ok && stepRes.mounted > 0 && stepRes.mounted <= 48;
         if (r >= WARMUP) scrollBottomSamples.push(stepRes.ms);
@@ -353,10 +355,10 @@ max_output_reserve_tokens = 16384
       firstScreenOk &&= ordered;
       scrollBottomOk &&= ordered;
 
-      // Verify rsi.navigation.groupBy === "flat" persists across reload (after timing so reload does not drop hydrated list).
+      // Reload after timing to keep the hydrated list available for all samples.
       await page.reload();
       await waitForWorkbench(page);
-      const persistedMode = await page.locator('[data-action="toggle-session-grouping"]').getAttribute('data-group-mode');
+      const persistedMode = await directory.getAttribute('data-group-mode');
       firstScreenOk &&= persistedMode === 'flat';
       await page.locator(`[data-row-key="${newestKey}"]`).waitFor({ state: 'visible' });
     }

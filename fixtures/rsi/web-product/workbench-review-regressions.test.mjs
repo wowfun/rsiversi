@@ -2692,6 +2692,24 @@ Object.assign(window.__E2E__, {
         '[data-action=search-history]', '[data-action=session-view-options]',
         '[data-action=add-workspace]', '[data-action=footer-menu]',
       ].join(',')), 6);
+      const directoryView = nav.locator('[data-action=session-view-options]');
+      await directoryView.tap();
+      const directoryMenu = touchPage.locator('.rsi-directory-options:visible');
+      await touchTargets(directoryMenu.getByRole('menuitemradio'), 8);
+      await directoryMenu.locator('[data-action=group-workspace]').tap();
+      await touchPage.setViewportSize({width:320, height:370});
+      await directoryView.tap();
+      await directoryMenu.locator('.rsi-directory-options-scroll').hover();
+      await touchPage.mouse.wheel(0,120);
+      await touchPage.waitForFunction(() => document.querySelector('.rsi-directory-options-scroll')?.scrollTop > 0);
+      await touchPage.keyboard.press('End');
+      const lastOption = directoryMenu.locator('[data-action=filter-only-archived]');
+      assert(await lastOption.evaluate(el => el === document.activeElement));
+      await touchTargets(lastOption, 1);
+      await touchPage.keyboard.press('Escape');
+      await directoryMenu.waitFor({state:'hidden'});
+      assert(await directoryView.evaluate(el => el === document.activeElement));
+      await touchPage.setViewportSize({width:390, height:844});
       await nav.locator('[data-action=search-history]').tap();
       const history = nav.locator('search.rsi-history-search');
       await touchTargets(history.locator('[role=searchbox], [data-action=close-search], select'), 3);
@@ -6490,7 +6508,7 @@ async function checkPreviewLifetime(page) {
   assert.equal(await page.evaluate(() => window.__details.isActionValid()),false);
   await nav.click();
   await page.locator('[data-action="session-view-options"]').click();
-  await page.locator('[data-action="toggle-session-grouping"]').click();
+  await page.locator('[data-action="group-flat"]').click();
   await page.evaluate(() => {
     const {controller, wsA} = window.__E2E__;
     controller.store.setState(s => ({...s, sessions:Array.from({length:3000}, (_, i) => ({
@@ -7406,6 +7424,14 @@ async function checkWorkspaceActions(context, origin, locale) {
     await openWorkbench(page, origin);
     const title = locale === 'en' ? 'Add shared folder' : '添加共享目录';
     const header = page.locator('.rsi-workspace-actions');
+    const options = header.locator('[data-action=session-view-options]');
+    assert(await header.evaluate(el => el.getBoundingClientRect().right <=
+      document.querySelector('.rsi-session-scroll').getBoundingClientRect().right));
+    const background = () => options.evaluate(button => getComputedStyle(button).backgroundColor);
+    const closed = await background();
+    await options.press('Enter');
+    assert.notEqual(await background(), closed);
+    await page.keyboard.press('Escape');
     for (const scheme of ['dark', 'light']) {
       await emulateTheme(page, scheme);
       const colors = await header.getByRole('heading').evaluate(el => [
@@ -7614,6 +7640,22 @@ async function checkHistoryArchive(context, origin, locale) {
   try {
     await page.setViewportSize({width:1280, height:920});
     await openWorkbench(page, origin);
+    const view = page.locator('[data-action="session-view-options"]');
+    const flat = page.locator('[data-action="group-flat"]');
+    const directory = page.locator('.rsi-session-scroll');
+    await view.waitFor();
+    assert.equal(await flat.count(), 0);
+    await view.press("Enter");
+    await flat.click();
+    assert.equal(await directory.getAttribute("data-group-mode"), "flat");
+    assert(await view.evaluate(el => el === document.activeElement));
+    await view.press("Enter");
+    assert(await flat.evaluate(el => el === document.activeElement && el.getAttribute("aria-checked") === "true"));
+    await flat.press("Enter");
+    assert.equal(await directory.getAttribute("data-group-mode"), "flat");
+    await view.click();
+    await page.locator('[data-action="group-workspace"]').click();
+    assert.equal(await directory.getAttribute("data-group-mode"), "workspace");
     await page.evaluate(() => {
       const { controller } = window.__E2E__;
       let archived = true;
@@ -13830,7 +13872,7 @@ async function checkDirectoryOwner(browser, origin, locale, userAgent) {
     assert(await focused(page.locator('#rsi-navigation [data-action="toggle-navigation"]')));
     await page.evaluate(() => window.__E2E__.app.slots.discardGeneration("row@1"));
     await page.locator('[data-action="session-view-options"]').click();
-    await page.locator('[data-action="toggle-session-grouping"]').click();
+    await page.locator('[data-action="group-flat"]').click();
     await page.evaluate(() => {
       const {controller,wsA} = window.__E2E__;
       controller.store.setState(s => ({...s, activeSessionId:null,
