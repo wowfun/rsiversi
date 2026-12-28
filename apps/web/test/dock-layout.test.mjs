@@ -170,6 +170,95 @@ test("line jumps and chat labels keep geometry undo without serializing a layout
   assert.equal(state().chatTabs[0].title,"Updated title");
 });
 
+test("restore keeps the remaining split selection without reopening a transient primary", t => {
+  const saved = storage(t);
+  const dock = createDockStore();
+  dock.selectSession("root");
+  dock.openBrowserTab();
+  dock.openInSplit(files);
+  dock.selectRightTab(review,{mode:"background-lazy"});
+  const read = () => {
+    const restored = createDockStore();
+    restored.selectSession("root");
+    return restored.store.getSnapshot();
+  };
+  const writes = saved.writes.length;
+  const state = read();
+  assert.equal(state.rightOpen,true);
+  assert.deepEqual(state.rightTab,files);
+  assert.equal(state.secondaryTab,null);
+  assert.deepEqual(state.openTabs,[files,review]);
+  assert.deepEqual(state.browserTabs,[]);
+  assert.equal(saved.writes.length,writes);
+  dock.toggleRight();
+  assert.equal(read().rightOpen,false);
+});
+
+test("floating-only checkpoints keep their rectangles behind a collapsed Start tab", t => {
+  storage(t);
+  const dock = createDockStore();
+  dock.selectSession("root");
+  dock.openBrowserTab();
+  dock.openInSplit(files);
+  dock.floatTab(files);
+  const floating = dock.store.getSnapshot().floating;
+  const check = () => {
+    const restored = createDockStore();
+    restored.selectSession("root");
+    const state = restored.store.getSnapshot();
+    assert.equal(state.rightOpen,false);
+    assert.deepEqual(state.rightTab,guide);
+    assert.equal(state.secondaryTab,null);
+    assert.deepEqual(state.openTabs,[files,guide]);
+    assert.deepEqual(state.floating,floating);
+  };
+  check();
+  dock.selectRightTab(guide,{mode:"background-lazy"});
+  dock.floatTab(guide);
+  assert.equal(dock.store.getSnapshot().floating.length,2);
+  check();
+});
+
+test("floating and split Start return to one place when their pane changes", t => {
+  const saved = storage(t);
+  const key = "rsi.sidebar-right.v1";
+  for (const restored of [false,true]) for (const action of ["float","close","replaceFloat","replaceSplit"]) {
+    saved.values.delete(key);
+    let dock = createDockStore();
+    dock.selectSession("root");
+    dock.selectRightTab(files);
+    dock.openInSplit(guide);
+    if (action !== "replaceSplit") dock.floatTab(guide);
+    if (restored) {
+      dock = createDockStore();
+      dock.selectSession("root");
+    }
+    if (action === "float") dock.floatTab(files);
+    else if (action === "close") dock.closeTab(files);
+    else dock.openBrowserTab({replaceGuide:true});
+    const state = dock.store.getSnapshot();
+    const replacing = action.startsWith("replace");
+    assert.equal(state.rightOpen,replacing);
+    assert.equal(state.secondaryTab,null);
+    assert.deepEqual(state.floating.map(frame => frame.tab),action === "float" ? [files] : []);
+    assert.deepEqual(state.openTabs,action === "close" ? [guide] : [files,replacing ? state.rightTab : guide]);
+    assert.equal(state.rightTab,state.openTabs.at(-1));
+    if (replacing) assert.equal(state.rightTab.kind,"browser");
+  }
+});
+
+test("duplicate Session rows cannot select a layout or discard a neighboring Session", t => {
+  const saved = storage(t);
+  const row = ["root",true,false,["files"],0,-1,0.5,[]];
+  saved.values.set("rsi.sidebar-right.v1",JSON.stringify([row,["peer",...row.slice(1)],row,row]));
+  const dock = createDockStore();
+  dock.selectSession("root");
+  assert.deepEqual(dock.store.getSnapshot().openTabs,[guide]);
+  dock.selectSession("peer");
+  assert.deepEqual(dock.store.getSnapshot().openTabs,[files]);
+  assert.equal(saved.writes.length,0);
+});
+
 test("inspector checkpoints contain only bounded, non-authorizing layout keys",t => {
   const saved = storage(t);
   const dock = createDockStore();
@@ -209,6 +298,12 @@ test("inspector checkpoints contain only bounded, non-authorizing layout keys",t
     ["root",true,false,["plugin:evil"],0,-1,0.5,[]],
     ["root",true,false,["plan-17","plan-17"],0,-1,0.5,[]],
     ["root",true,false,["files"],0,-1,0.5,[[0,10,10,400,300]]],
+    ["root",true,false,["files","review"],0,0,0.5,[]],
+    ["root",true,false,["files","review"],0,1,0.5,[[1,10,10,400,300]]],
+    ["root",false,false,["files","review"],0,-1,0.5,[[1,10,10,400,300],[1,20,20,400,300]]],
+    ["root",false,false,["files"],-2,-1,0.5,[]],
+    ["root",false,false,["files"],0,1,0.5,[]],
+    ["root",true,false,["files"],-1,-1,0.5,[]],
     ["root",true,false,["files"],0,-1,0.5,[["9".repeat(5000)]]],
   ]) {
     saved.values.set("rsi.sidebar-right.v1",JSON.stringify([entry]));

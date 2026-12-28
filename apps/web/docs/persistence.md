@@ -164,6 +164,14 @@ reading a checkpoint and adapting the layout to the viewport cause no
 writes. Returning to the default removes that Session. Ignore unavailable
 storage and malformed or oversized checkpoints.
 
+If more than one saved layout claims the same Session, ignore those
+entries. A saved tab has one identity and at most one placement as a
+selected or floating pane. If only the secondary selection survives, restore it in
+the primary pane and keep the panel's saved visibility. If neither
+selection survives, keep the panel collapsed. When every remaining tab
+floats, use Start as the docked fallback, returning Start to the strip
+if it was floating. Preserve the other floating rectangles.
+
 The only durable target keys are built-in view names and history document
 kinds with their Fact sequence. On activation resolve every target against
 the current authenticated Session through its usual Host read. Never use

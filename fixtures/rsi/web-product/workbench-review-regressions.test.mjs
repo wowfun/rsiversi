@@ -11182,6 +11182,19 @@ async function checkInspectorLayoutReload(context, origin) {
     await search.waitFor();
     assert.equal(await search.inputValue(),"");
     assert.equal(await page.evaluate(() => window.__E2E__.app.dock.store.getSnapshot().guidePinned),true);
+    await page.evaluate(() => {
+      const dock = window.__E2E__.app.dock;
+      dock.openBrowserTab();
+      dock.openInSplit({kind:"builtin",tab:"files"});
+    });
+    await page.locator("#rsi-inspector-secondary input[type=search]").waitFor();
+    await page.reload();
+    await search.waitFor();
+    const restored = await page.evaluate(() => {
+      const {rightTab,secondaryTab,browserTabs} = window.__E2E__.app.dock.store.getSnapshot();
+      return {rightTab,secondaryTab,browserTabs};
+    });
+    assert.deepEqual(restored,{rightTab:{kind:"builtin",tab:"files"},secondaryTab:null,browserTabs:[]});
     await page.setViewportSize({width:390,height:844});
     await page.reload();
     await page.waitForFunction(() => !!window.__E2E__?.app);

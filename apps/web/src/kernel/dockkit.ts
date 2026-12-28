@@ -232,6 +232,7 @@ function place(s: DockLayoutState, tab: RightDockTab, options: OpenTabOptions = 
   const replace = foreground && !s.guidePinned && !isGuideTab(tab) && !options.split &&
     (options.replaceGuide || isGuideTab(s.rightTab));
   const guide = replace ? openTabs.findIndex(isGuideTab) : -1;
+  const retired = guide >= 0 ? openTabs[guide] : undefined;
   if (guide >= 0) openTabs = existing >= 0 ? openTabs.toSpliced(guide,1) : openTabs.with(guide,tab);
   else if (existing < 0) openTabs = [...openTabs, tab];
   if (!foreground) {
@@ -239,10 +240,9 @@ function place(s: DockLayoutState, tab: RightDockTab, options: OpenTabOptions = 
     return openTabs === s.openTabs && eagerTab === s.eagerTab ? s : {...s, openTabs, eagerTab};
   }
 
-  const floating = s.floating.some(item => item.tab === tab)
-    ? s.floating.filter(item => item.tab !== tab) : s.floating;
+  const floating = s.floating.length ? without(s.floating,item => item.tab === tab || item.tab === retired) : s.floating;
   let rightTab = tab;
-  let secondaryTab = s.secondaryTab === tab ? null : s.secondaryTab;
+  let secondaryTab = s.secondaryTab === tab || s.secondaryTab === retired ? null : s.secondaryTab;
   if (options.split && !s.isCompactViewport && s.rightOpen) {
     const primary = tab === s.rightTab ? dockedTabs(s).find(other => other !== tab) : s.rightTab;
     if (primary) {
@@ -273,6 +273,14 @@ function withoutIds<T extends {id:string}>(items: readonly T[], ids?: Set<string
   return ids ? without(items, item => ids.has(item.id)) : items;
 }
 
+function settlePrimary(openTabs:readonly RightDockTab[], floating:readonly FloatingTab[], rightTab:RightDockTab | null | undefined) {
+  if (rightTab) return {openTabs, floating, rightTab};
+  const guide = floating.findIndex(item => isGuideTab(item.tab));
+  return guide < 0
+    ? {openTabs:[...openTabs,DEFAULT_RIGHT_DOCK_TAB],floating,rightTab:DEFAULT_RIGHT_DOCK_TAB}
+    : {openTabs,floating:floating.toSpliced(guide,1),rightTab:floating[guide]!.tab};
+}
+
 function removeTabs(s: DockLayoutState, remove: (tab: RightDockTab, index:number) => boolean): DockLayoutState {
   const removed: Partial<Record<"document" | "chat" | "browser", Set<string>>> = {};
   const floats = s.floating.length ? new Set(s.floating.map(item => item.tab)) : undefined;
@@ -292,14 +300,12 @@ function removeTabs(s: DockLayoutState, remove: (tab: RightDockTab, index:number
   const secondary = s.secondaryTab && remaining.includes(s.secondaryTab) ? s.secondaryTab : null;
   const candidates = secondary || floats ? remaining.filter(tab => tab !== secondary && !floats?.has(tab)) : remaining;
   const rightTab = candidates.includes(s.rightTab) ? s.rightTab :
-    candidates[Math.min(s.openTabs.indexOf(s.rightTab), candidates.length - 1)] ?? secondary ?? DEFAULT_RIGHT_DOCK_TAB;
-  const empty = !remaining.includes(rightTab);
-  const close = (empty && s.rightTab.kind !== "plugin") || (s.rightAutoOpenedByPlugin && s.rightTab !== rightTab);
-  return {...s, rightTab, documents, browserTabs, chatTabs, floating, eagerTab:undefined,
+    candidates[Math.min(s.openTabs.indexOf(s.rightTab), candidates.length - 1)] ?? secondary;
+  const close = (!rightTab && s.rightTab.kind !== "plugin") || (s.rightAutoOpenedByPlugin && s.rightTab !== rightTab);
+  return {...s, ...settlePrimary(remaining,floating,rightTab), documents, browserTabs, chatTabs, eagerTab:undefined,
     rightAutoOpenedByPlugin:!close && s.rightAutoOpenedByPlugin,
     rightOpen:!close && s.rightOpen, fullscreen:!close && s.fullscreen,
     guidePinned:s.guidePinned && remaining.some(isGuideTab),
-    openTabs:empty ? [rightTab, ...remaining] : remaining,
     secondaryTab:secondary === rightTab ? null : secondary};
 }
 
@@ -315,7 +321,9 @@ type Saved = [id:string, open:boolean, pinned:boolean, keys:string[], primary:nu
 
 function checkpoint(id:string, s:SessionLayout):Saved | undefined {
   const keys:string[] = [];
-  const tabs:RightDockTab[] = [];
+  let primary = -1;
+  let secondary = -1;
+  const positions = s.floating.length ? new Map<RightDockTab,number>() : undefined;
   let plans:Map<string,number> | undefined;
   for (const doc of s.documents) {
     if (doc.type === "plan") (plans ??= new Map()).set(doc.id,doc.seq);
@@ -327,25 +335,30 @@ function checkpoint(id:string, s:SessionLayout):Saved | undefined {
       if (seq === undefined) continue;
       keys.push("plan-" + seq);
     } else continue;
-    tabs.push(tab);
+    const index = keys.length - 1;
+    if (tab === s.rightTab) primary = index;
+    else if (tab === s.secondaryTab) secondary = index;
+    else positions?.set(tab,index);
   }
   const floats:Saved[7] = [];
   for (const {tab,rect} of s.floating) {
-    const index = tabs.indexOf(tab);
-    if (index >= 0) floats.push([index,rect.x,rect.y,rect.width,rect.height]);
+    const index = positions?.get(tab);
+    if (index !== undefined) floats.push([index,rect.x,rect.y,rect.width,rect.height]);
   }
-  const primary = tabs.indexOf(s.rightTab);
-  const open = s.rightOpen && primary >= 0;
+  const open = s.rightOpen && (primary >= 0 || secondary >= 0);
   if (!keys.length || (keys.length === 1 && keys[0] === "guide" && !s.guidePinned && !floats.length)) return;
-  return [id,open,s.guidePinned,keys,primary,s.secondaryTab ? tabs.indexOf(s.secondaryTab) : -1,s.splitRatio,floats];
+  return [id,open,s.guidePinned,keys,primary,secondary,s.splitRatio,floats];
 }
 
 function restore(saved: Saved, width: number, height: number): SessionLayout | undefined {
   const [,rightOpen,guidePinned,keys,primary,secondary,splitRatio,rectangles] = saved;
-  if (!Array.isArray(keys) || !keys.length || new Set(keys).size !== keys.length ||
-      typeof rightOpen !== "boolean" || typeof guidePinned !== "boolean" ||
-      !Number.isInteger(primary) || !Number.isInteger(secondary) || !Number.isFinite(splitRatio) ||
-      !Array.isArray(rectangles)) return;
+  if (!Array.isArray(keys) || !keys.length || !Array.isArray(rectangles) ||
+      typeof rightOpen !== "boolean" || typeof guidePinned !== "boolean" || !Number.isFinite(splitRatio)) return;
+  const slot = (index:number) => Number.isInteger(index) && index >= -1 && index < keys.length;
+  if (!slot(primary) || !slot(secondary) || (primary >= 0 && primary === secondary)) return;
+  if (rightOpen && primary < 0 && secondary < 0) return;
+  const docked = new Set(keys);
+  if (docked.size !== keys.length) return;
   const documents: InspectorDocument[] = [];
   const openTabs: RightDockTab[] = [];
   for (const key of keys) {
@@ -362,16 +375,14 @@ function restore(saved: Saved, width: number, height: number): SessionLayout | u
     if (!Array.isArray(rect) || rect.length !== 5 || !rect.every(Number.isSafeInteger)) return;
     const [index,x,y,w,h] = rect;
     const tab = openTabs[index];
-    if (!tab || w <= 0 || h <= 0 || floating.some(item => item.tab === tab)) return;
+    if (!tab || w <= 0 || h <= 0 || index === primary || index === secondary) return;
+    if (!docked.delete(keys[index]!)) return;
     floating.push({tab,rect:clampFloatRect({x,y,width:w,height:h},width,height)});
   }
-  const available = openTabs.filter(tab => !floating.some(item => item.tab === tab));
-  const rightTab = primary < 0 ? available[0] : openTabs[primary];
-  const secondaryTab = openTabs[secondary] ?? null;
-  if (!rightTab || !available.includes(rightTab) || secondaryTab === rightTab ||
-      (secondaryTab && !available.includes(secondaryTab))) return;
-  return {rightOpen,guidePinned:guidePinned && keys.includes("guide"),rightTab,secondaryTab,
-    splitRatio:clampSplitRatio(splitRatio),openTabs,documents,floating,chatTabs:[]};
+  const rightTab = openTabs[primary] ?? openTabs[secondary] ?? openTabs.find((_, i) => docked.has(keys[i]!));
+  const secondaryTab = primary < 0 ? null : openTabs[secondary] ?? null;
+  return {...settlePrimary(openTabs,floating,rightTab),rightOpen,guidePinned:guidePinned && keys.includes("guide"),secondaryTab,
+    splitRatio:clampSplitRatio(splitRatio),documents,chatTabs:[]};
 }
 
 function readLayouts() {
@@ -381,10 +392,17 @@ function readLayouts() {
     if (!raw || raw.length > (MAX_LAYOUT_BYTES+1)*MAX_LAYOUTS+1) return entries;
     const layouts:unknown = JSON.parse(raw);
     if (!Array.isArray(layouts) || layouts.length > MAX_LAYOUTS) return entries;
+    const seen = new Set<string>();
     for (const entry of layouts) {
       if (!Array.isArray(entry) || entry.length !== 8 || typeof entry[0] !== "string") continue;
+      const id = entry[0];
+      if (seen.has(id)) {
+        entries.delete(id);
+        continue;
+      }
+      seen.add(id);
       const encoded = JSON.stringify(entry);
-      if (encoded.length <= MAX_LAYOUT_BYTES && !/[^ -~]/.test(encoded)) entries.set(entry[0],encoded);
+      if (encoded.length <= MAX_LAYOUT_BYTES && !/[^ -~]/.test(encoded)) entries.set(id,encoded);
     }
   } catch { /* Storage is optional. */ }
   return entries;
@@ -471,15 +489,14 @@ export function createDockStore(initialViewportWidth = 1440, windowMenu = false)
     change(s => {
       const target = s.openTabs[indexOf(s.openTabs,tab)];
       if (!target || s.isCompactViewport || s.floating.some(item => item.tab === target)) return s;
-      const next = dockedTabs(s).find(other => other !== target && other !== s.secondaryTab);
-      const rightTab = target !== s.rightTab ? s.rightTab : next ?? s.secondaryTab ?? DEFAULT_RIGHT_DOCK_TAB;
-      if (rightTab === target || (isGuideTab(rightTab) && isGuideTab(target))) return s;
-      const openTabs = s.openTabs.includes(rightTab) ? s.openTabs : [...s.openTabs,rightTab];
+      const rightTab = target !== s.rightTab ? s.rightTab
+        : dockedTabs(s).find(other => other !== target && other !== s.secondaryTab) ?? s.secondaryTab;
+      if (!rightTab && isGuideTab(target)) return s;
       const offset = s.floating.length * 24;
       const initial = rect ?? {x:width - 620 - offset,y:56 + offset,width:580,height:640};
-      return {...s, openTabs, rightTab, fullscreen:false, rightOpen:s.rightOpen && openTabs === s.openTabs,
-        secondaryTab:target === s.secondaryTab || rightTab === s.secondaryTab ? null : s.secondaryTab,
-        floating:[...s.floating,{tab:target,rect:clampFloatRect(initial,width,height)}]};
+      const floating = [...s.floating,{tab:target,rect:clampFloatRect(initial,width,height)}];
+      return {...s, ...settlePrimary(s.openTabs,floating,rightTab), fullscreen:false, rightOpen:s.rightOpen && !!rightTab,
+        secondaryTab:target === s.secondaryTab || rightTab === s.secondaryTab ? null : s.secondaryTab};
     },true);
   }
 
