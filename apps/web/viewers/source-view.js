@@ -168,12 +168,12 @@ export function mountSource(stage, text, lang, strings, createHighlights, {bar, 
     clearTimeout(fade);
     marker?.classList.remove("is-target");
     marker = undefined;
-    if (selection) {
+    if (selection && highlights) {
       const color = highlights.get("source-match");
       color?.delete(selection);
       if (!color?.size) highlights.delete("source-match");
-      selection = undefined;
     }
+    selection = undefined;
     sync();
   }
   function row(number) {
@@ -272,6 +272,7 @@ export function mountSource(stage, text, lang, strings, createHighlights, {bar, 
       const range = doc.createRange();
       range.setStart(start.row.firstChild, match.start - start.base);
       range.setEnd(end.row.firstChild, match.end - end.base);
+      selection = range;
       revealMatch(range);
       if (highlights) {
         let color = highlights.get("source-match");
@@ -281,7 +282,6 @@ export function mountSource(stage, text, lang, strings, createHighlights, {bar, 
           highlights.set("source-match", color);
         }
         color.add(range);
-        selection = range;
       } else {
         marker = start.row;
         marker.classList.add("is-target");
@@ -343,6 +343,11 @@ export function mountSource(stage, text, lang, strings, createHighlights, {bar, 
   scope?.addEventListener("keydown",onKey);
   return {
     pre, text, scrollToLine, openFind,
+    toggleWrap() {
+      const wrapped = pre.classList.toggle("is-wrapped");
+      if (selection) revealMatch(selection);
+      return wrapped;
+    },
     dispose() {
       scope?.removeEventListener("keydown",onKey);
       trigger?.remove();

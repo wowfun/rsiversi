@@ -435,15 +435,24 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
     await reveal(8);
     assert.equal(await source.evaluate(pre=>pre.scrollHeight),layout.total);
     await source.press("Control+f");
+    const matchVisible = () => source.evaluate(pre => {
+      const hit = [...CSS.highlights.get("source-match")][0];
+      const bounds = hit.getBoundingClientRect();
+      const stage = pre.parentElement;
+      const view = stage.getBoundingClientRect();
+      return hit.startContainer.parentElement.dataset.line === "412" &&
+        bounds.top >= view.top - 1 && bounds.bottom <= view.top + stage.clientHeight + 1 &&
+        bounds.left >= view.left - 1 && bounds.right <= view.left + stage.clientWidth + 1;
+    });
     for (const word of ["first match", "last match"]) {
       await find.fill(word);
-      assert(await source.evaluate(pre => {
-        const hit = [...CSS.highlights.get("source-match")][0];
-        const bounds = hit.getBoundingClientRect();
-        const view = pre.parentElement.getBoundingClientRect();
-        return hit.startContainer.parentElement.dataset.line === "412" &&
-          bounds.top >= view.top && bounds.bottom <= view.bottom;
-      }), "Find must reveal the matched text even when a wrapped line is taller than the pane");
+      assert(await matchVisible(), "Find must reveal the matched text even when a wrapped line is taller than the pane");
+    }
+    const wrap = left.locator(".preview-bar button").first();
+    for (const state of ["false", "true"]) {
+      await wrap.click();
+      assert.equal(await wrap.getAttribute("aria-pressed"),state);
+      assert(await matchVisible(), "Wrap must keep the active match in view");
     }
     if (process.env.RSI_WEB_REPORT) await left.screenshot({path:join(process.env.RSI_WEB_REPORT,"wrapped-source-"+locale+".png")});
     await checkSourceContrast(source);

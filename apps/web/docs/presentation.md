@@ -348,8 +348,9 @@ focused source or its toolbar. Enter and Shift+Enter move between matches,
 and Escape returns focus to the source. Find reveals the matched text
 in the source pane, including matches deep in a wrapped line. A visible
 match stays in place. If the match cannot fit, show its start.
-Keep the options together and
-the match count next to its navigation controls. In a narrow pane wrap
+Changing Wrap keeps the active result visible without restarting Find.
+Keep the options together and the match count next to its navigation
+controls. In a narrow pane wrap
 the control groups before they crowd the query. A line link opens
 Source directly and temporarily marks the corresponding one-based line. Activating the same link again reveals
 that line even in a retained, inactive file tab. Switching tabs directly

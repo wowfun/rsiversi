@@ -317,7 +317,7 @@ export function createLocalPreviewRenderer(hostElement, options = {}) {
       const bar = lang === "text" ? null : node("div", "preview-bar");
       if (bar) {
         const wrapBtn = makeButton(strings.wrap, () => {
-          wrapBtn.setAttribute("aria-pressed", String(sourceView.pre.classList.toggle("is-wrapped")));
+          wrapBtn.setAttribute("aria-pressed", String(sourceView.toggleWrap()));
         }, wrapped);
         bar.append(node("span", "meta-pill", lang.toUpperCase()), node("span", "spacer"), wrapBtn);
         shell.append(bar);
@@ -1246,7 +1246,7 @@ export function createLocalPreviewRenderer(hostElement, options = {}) {
       return [
         {id:"find-source", icon:"search", label:strings.find, onSelect() { sourceView?.openFind(); }},
         {id:"wrap-source", label:sourceView.pre.classList.contains("is-wrapped") ? strings.unwrap : strings.wrap,
-          onSelect() { sourceView?.pre.classList.toggle("is-wrapped"); }},
+          onSelect() { sourceView?.toggleWrap(); }},
       ];
     },
     restoreScroll({top,left}) {
