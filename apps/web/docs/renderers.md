@@ -1001,8 +1001,13 @@ and enforce the complete client composition contract:
   - `apps/web/src/features/sidebar-browser/` implements the platform-conditioned
     right-dock `Browser` controller (`parseBrowserAddress`, `BrowserNavigation`
     `empty | loading | known | unknown` state machine, temporary per-tab
-    sandbox toggle, and explicit post-restart Restore checkpoints). The
-    active local document and plugin frame can forward physical key chords
+    sandbox toggle, and explicit post-restart Restore checkpoints).
+    Only Web iframe tabs mount the sandbox switch, warning and unknown-address
+    indicators. The requested iframe's first load ends its busy state without
+    replacing an address edit. A later navigation inside that frame marks the
+    address unknown and disables history and external opening. Desktop tabs
+    instead use the native guest's reported address and history.
+    The active local document and plugin frame can forward physical key chords
     only from the mounted frame window. The parent applies the same
     [command allowlist](../../../crates/rsi/desktop-bridge/README.md) as a native guest.
 - **Zero-dependency VT100 terminal screen renderer (`apps/web/src/features/terminal/vt100.ts`)**:

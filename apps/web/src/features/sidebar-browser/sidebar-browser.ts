@@ -90,29 +90,15 @@ export function mountSidebarBrowserPane(
   addressInput.setAttribute("aria-label", t("browser.addressPlaceholder"));
   if (restoreTarget) addressInput.value = restoreTarget.url;
 
-  const changedBadge = doc.createElement("span");
-  changedBadge.className = "rsi-browser-changed";
-  changedBadge.textContent = t("browser.addressChanged");
-  changedBadge.hidden = true;
-
   const go = doc.createElement("button");
   go.type = "submit";
   go.className = "rsi-btn-ghost rsi-browser-tool";
   go.dataset.browserAction = "go";
   go.textContent = t("browser.go");
-  addressBox.append(addressInput, changedBadge, go);
+  addressBox.append(addressInput, go);
 
   const externalBtn = makeToolBtn(t("browser.openExternal"), "open-external", "external");
-  const sandboxBtn = makeToolBtn(t("browser.sandboxDisable"), "shield", "sandbox");
-  sandboxBtn.setAttribute("aria-pressed", "false");
-
-  toolbar.append(backBtn, forwardBtn, reloadBtn, addressBox, externalBtn, sandboxBtn);
-
-  const sandboxWarning = doc.createElement("div");
-  sandboxWarning.className = "rsi-browser-warning";
-  sandboxWarning.setAttribute("role", "status");
-  sandboxWarning.textContent = t("browser.sandboxWarning");
-  sandboxWarning.hidden = true;
+  toolbar.append(backBtn, forwardBtn, reloadBtn, addressBox, externalBtn);
 
   const failureBanner = doc.createElement("div");
   failureBanner.className = "rsi-browser-error";
@@ -132,15 +118,11 @@ export function mountSidebarBrowserPane(
 
   content.append(viewport, overlay);
 
-  const guidanceBar = doc.createElement("div");
-  guidanceBar.className = "rsi-browser-guidance";
-  guidanceBar.hidden = true;
-
-  root.append(toolbar, sandboxWarning, failureBanner, content, guidanceBar);
+  root.append(toolbar, failureBanner, content);
   container.replaceChildren(root);
 
   const native = options.desktop && nativeBrowser(options.desktop, options.workspace ?? null, viewport, options.shortcuts, state => {
-    const parsed = state.url && parseBrowserAddress(state.url, applicationOrigin);
+    const parsed = state.url && state.url !== page?.url && parseBrowserAddress(state.url, applicationOrigin);
     if (parsed && parsed.ok && parsed.target.url !== page?.url) {
       page = parsed.target;
       if (doc.activeElement !== addressInput) addressInput.value = page.url;
@@ -155,7 +137,41 @@ export function mountSidebarBrowserPane(
     loadFailed = true;
     syncUi();
   }, options.onOpenTab, options.onRelease);
-  if (native) sandboxBtn.remove();
+  let iframeUi: { changedBadge: HTMLSpanElement; guidanceBar: HTMLDivElement } | undefined;
+  if (!native) {
+    const changedBadge = doc.createElement("span");
+    changedBadge.className = "rsi-browser-changed";
+    changedBadge.textContent = t("browser.addressChanged");
+    changedBadge.hidden = true;
+    addressInput.after(changedBadge);
+
+    const guidanceBar = doc.createElement("div");
+    guidanceBar.className = "rsi-browser-guidance";
+    guidanceBar.hidden = true;
+    root.append(guidanceBar);
+    iframeUi = { changedBadge, guidanceBar };
+
+    const warning = doc.createElement("div");
+    warning.className = "rsi-browser-warning";
+    warning.setAttribute("role", "status");
+    warning.textContent = t("browser.sandboxWarning");
+    warning.hidden = true;
+    toolbar.after(warning);
+
+    const button = makeToolBtn(t("browser.sandboxDisable"), "shield", "sandbox");
+    button.setAttribute("aria-pressed", "false");
+    button.addEventListener("click", () => {
+      sandboxed = !sandboxed;
+      const label = t(sandboxed ? "browser.sandboxDisable" : "browser.sandboxEnable");
+      button.setAttribute("aria-pressed", String(!sandboxed));
+      button.title = label;
+      button.setAttribute("aria-label", label);
+      button.classList.toggle("is-sandbox-off", !sandboxed);
+      warning.hidden = sandboxed;
+      if (nav.current) executeRequest(nav.reload());
+    });
+    toolbar.append(button);
+  }
 
   if (restoreTarget) {
     const card = doc.createElement("section");
@@ -198,7 +214,8 @@ export function mountSidebarBrowserPane(
     frame.addEventListener("load", () => {
       if (frame !== currentFrame) return;
       nav.frameLoaded();
-      syncUi();
+      if (nav.status === "known") content.setAttribute("aria-busy", "false");
+      else syncUi();
     });
     frame.addEventListener("error", () => {
       if (frame !== currentFrame) return;
@@ -224,21 +241,6 @@ export function mountSidebarBrowserPane(
     const nextExternalDisabled = unknown || nextReloadDisabled;
     if (externalBtn.disabled !== nextExternalDisabled) externalBtn.disabled = nextExternalDisabled;
 
-    if (addressInput.classList.contains("is-unknown") !== unknown) {
-      addressInput.classList.toggle("is-unknown", unknown);
-    }
-    if (changedBadge.hidden !== !unknown) changedBadge.hidden = !unknown;
-
-    const nextPressed = String(!sandboxed);
-    if (sandboxBtn.getAttribute("aria-pressed") !== nextPressed) {
-      sandboxBtn.setAttribute("aria-pressed", nextPressed);
-      const sandboxLabel = t(sandboxed ? "browser.sandboxDisable" : "browser.sandboxEnable");
-      sandboxBtn.title = sandboxLabel;
-      sandboxBtn.setAttribute("aria-label", sandboxLabel);
-      sandboxBtn.classList.toggle("is-sandbox-off", !sandboxed);
-    }
-    if (sandboxWarning.hidden !== sandboxed) sandboxWarning.hidden = sandboxed;
-
     const nextFailure = addressFailure
       ? t(`browser.error.${addressFailure}`)
       : loadFailed
@@ -251,7 +253,13 @@ export function mountSidebarBrowserPane(
     const nextBusy = String((busy || status === "loading") && !loadFailed);
     if (content.getAttribute("aria-busy") !== nextBusy) content.setAttribute("aria-busy", nextBusy);
 
-    const showGuidance = !native && Boolean(target) && (unknown || loadFailed || !isLoopbackUrl(target!.url));
+    if (!iframeUi) return;
+    const {changedBadge, guidanceBar} = iframeUi;
+    if (changedBadge.hidden === unknown) {
+      changedBadge.hidden = !unknown;
+      addressInput.classList.toggle("is-unknown", unknown);
+    }
+    const showGuidance = !!target && (unknown || loadFailed || !isLoopbackUrl(target.url));
     if (guidanceBar.hidden !== !showGuidance) guidanceBar.hidden = !showGuidance;
     if (showGuidance) {
       const nextGuidance = unknown ? t("browser.addressUnknownHint") : t("browser.embedHint");
@@ -319,12 +327,6 @@ export function mountSidebarBrowserPane(
     if (native && target) return native.external(target.url);
     if (target) doc.defaultView?.open(target.url, "_blank", "noopener,noreferrer");
   });
-  sandboxBtn.addEventListener("click", () => {
-    sandboxed = !sandboxed;
-    if (nav.current) executeRequest(nav.reload());
-    else syncUi();
-  });
-
   syncUi();
 
   return {

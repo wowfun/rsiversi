@@ -568,6 +568,38 @@ async function checkGuestChords(context,origin) {
       return frames.map(x=>x===null ? x : x/devicePixelRatio);
     });
     assert.deepEqual(layouts,[10,null,30,10,null,10]);
+
+    const state = await page.evaluate(async () => {
+      const {mountSidebarBrowserPane} = await import("/document/assets/features/sidebar-browser/sidebar-browser.js");
+      const container = document.createElement("section");
+      document.body.append(container);
+      const opened = Promise.withResolvers();
+      const addresses = [];
+      const guest = mountSidebarBrowserPane({
+        container, tabId:"test", workspace:"workspace",
+        desktop:{async invoke({tab,action}) { if (action.kind === "open") opened.resolve(tab); }},
+        onNavigate:target=>addresses.push(target.url),
+      });
+      guest.loadUrl("https://one.example");
+      const tab = await opened.promise;
+      const read = selector => container.querySelector(selector);
+      const busy = () => read(".rsi-browser-content").getAttribute("aria-busy");
+      const start = busy();
+      dispatchEvent(new CustomEvent("rsi-browser", {detail:{
+        tab, url:"https://two.example/", back:true, forward:false, busy:false, failed:false,
+      }}));
+      const result = {
+        addresses, start, finish:busy(), shown:read("input").value,
+        back:!read('[data-browser-action="back"]').disabled,
+        iframeControls:!!read('[data-browser-action="sandbox"],.rsi-browser-warning,.rsi-browser-guidance,.rsi-browser-changed'),
+      };
+      guest.dispose();
+      return result;
+    });
+    assert.deepEqual(state,{
+      addresses:["https://one.example/","https://two.example/"], start:"true", finish:"false",
+      shown:"https://two.example/", back:true, iframeControls:false,
+    });
   } finally {await page.close();}
 }
 
@@ -1233,7 +1265,13 @@ async function checkSidebarBrowser(browser, origin, locale) {
     }
     await page.locator(".rsi-browser-guidance").waitFor();
     assert.ok(await page.locator(".rsi-browser-guidance").textContent());
-    for (const name of ["back","forward","reload","sandbox","sandbox"]) await action(name).click();
+    for (const name of ["back","forward","reload"]) await action(name).click();
+    for (const off of [true,false]) {
+      await action("sandbox").click();
+      assert.equal(await action("sandbox").getAttribute("aria-pressed"),String(off));
+      assert.equal(await page.locator(".rsi-browser-warning").isVisible(),off);
+      assert.equal(await page.locator(".rsi-browser-frame").evaluate(el=>el.hasAttribute("sandbox")),!off);
+    }
     assert.equal(await address.inputValue(),"https://blocked.example/");
     await page.setViewportSize({width:390,height:844});
     const targets = await page.locator(".rsi-browser-toolbar").evaluate(toolbar => {
@@ -1312,6 +1350,9 @@ async function checkSidebarBrowser(browser, origin, locale) {
     await action("restore").click();
     await page.frameLocator("#rsi-inspector-content .rsi-browser-frame").getByText("Local fixture").waitFor();
     assert.deepEqual(requests.slice(before),["three.example"]);
+    await page.locator('#rsi-inspector-content .rsi-browser-content[aria-busy="false"]').waitFor();
+    assert(await page.locator("#rsi-inspector-content .rsi-browser-changed").isHidden());
+    assert(await action("external").isEnabled());
     await page.locator("#rsi-inspector-content .rsi-browser-frame").dispatchEvent("load");
     await page.locator("#rsi-inspector-content .rsi-browser-changed").waitFor();
     assert(await action("external").isDisabled());
