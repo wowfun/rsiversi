@@ -216,7 +216,7 @@ impl rsi_ai_protocol::LanguageModels for Router {
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut models = Vec::with_capacity(limit);
+        let mut models = Vec::new();
         let mut display_names = BTreeMap::new();
         let mut has_more = false;
         let start = after.map_or(Unbounded, |cursor| Included(cursor.deployment()));
@@ -232,7 +232,11 @@ impl rsi_ai_protocol::LanguageModels for Router {
             let model_after = after
                 .filter(|cursor| cursor.deployment() == deployment)
                 .map(ModelRef::model);
-            for (model, _) in adapter.models().iter_after(model_after) {
+            let profiles = adapter.models();
+            if model_after.is_none() {
+                models.reserve((limit - models.len()).min(profiles.iter().len()));
+            }
+            for (model, _) in profiles.iter_after(model_after) {
                 if models.len() == limit {
                     has_more = true;
                     break;

@@ -87,22 +87,7 @@ async fn install_router(runtime: &Runtime) -> (rsi_meta::FiberHandle, rsi_meta::
 #[tokio::test]
 async fn model_enumeration_pages_across_deployments_and_obeys_registration_gates() {
     let runtime = Runtime::default();
-    let credentials = runtime
-        .root()
-        .apply(
-            linked("rsi.credentials", Arc::new(MemoryCredentialsFactory)),
-            Value::Null,
-        )
-        .await
-        .unwrap();
-    let router = runtime
-        .root()
-        .apply(
-            linked("rsi.ai.language", Arc::new(LanguageRouterFactory)),
-            Value::Null,
-        )
-        .await
-        .unwrap();
+    let (credentials, router) = install_router(&runtime).await;
     let calls = runtime
         .root()
         .lookup_local::<rsi_ai_protocol::LanguageModelsContract>()
@@ -140,14 +125,9 @@ async fn model_enumeration_pages_across_deployments_and_obeys_registration_gates
         );
         gates.push(gate);
     }
-    assert!(
-        calls
-            .list_models(None, 256)
-            .await
-            .unwrap()
-            .models
-            .is_empty()
-    );
+    let unpublished = calls.list_models(None, 256).await.unwrap();
+    assert_eq!(unpublished.models.capacity(), 0);
+    assert!(!unpublished.has_more);
     gates[0].commit();
     gates[1].commit();
     let first = calls.list_models(None, 256).await.unwrap();
@@ -173,14 +153,9 @@ async fn model_enumeration_pages_across_deployments_and_obeys_registration_gates
     assert!(calls.list_models(None, 0).await.is_err());
     assert!(calls.list_models(None, 257).await.is_err());
     drop(leases);
-    assert!(
-        calls
-            .list_models(None, 256)
-            .await
-            .unwrap()
-            .models
-            .is_empty()
-    );
+    let withdrawn = calls.list_models(None, 256).await.unwrap();
+    assert_eq!(withdrawn.models.capacity(), 0);
+    assert!(!withdrawn.has_more);
     drop(calls);
     drop(registrar);
     assert!(router.dispose().await.is_clean());
@@ -220,9 +195,14 @@ async fn assert_model_cursor_seeks(
             "seek skips preceding deployments"
         );
     }
-    let after = ModelRef::new("z-models", "model-255").unwrap();
-    let empty = calls.list_models(Some(&after), 64).await.unwrap();
-    assert!(empty.models.is_empty() && !empty.has_more);
+    let after = ModelRef::new("z-models", "model-254").unwrap();
+    let tail = calls.list_models(Some(&after), 256).await.unwrap();
+    assert_eq!(tail.models.len(), 1);
+    assert!(tail.models.capacity() < 256);
+    assert!(!tail.has_more);
+    let empty = calls.list_models(tail.models.last(), 64).await.unwrap();
+    assert_eq!(empty.models.capacity(), 0);
+    assert!(!empty.has_more);
 }
 
 #[derive(Clone)]
