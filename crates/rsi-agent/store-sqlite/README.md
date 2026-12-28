@@ -1225,7 +1225,9 @@ zero-length database; an existing nonempty database without the exact schema is
 rejected instead of being republished as an empty Store.
 
 New Session catalog databases use 512 B pages to limit space reserved by sparse
-tables and indexes. The writer establishes WAL and incremental vacuum before
+tables and indexes. The writer applies its normal synchronous policy before
+switching the empty database to WAL. That first journal transition and live
+writes use the same policy. The writer establishes incremental vacuum before
 installing the schema. Only the empty catalog can be rebuilt during that setup.
 Opening a compatible database preserves its page size and vacuum mode.
 

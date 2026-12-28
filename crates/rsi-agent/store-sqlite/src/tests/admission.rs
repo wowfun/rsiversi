@@ -262,6 +262,29 @@ async fn active_tail_does_not_mask_changed_bytes_at_the_same_head() {
     );
 }
 
+#[test]
+fn writer_uses_its_sync_policy_for_the_first_journal_transition() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+
+    let root = private_tempdir();
+    let mut db = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
+    db.pragma_update(None, "synchronous", "FULL").unwrap();
+    // Stop at the journal switch to observe the policy in effect for that write.
+    db.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+        AuthAction::Pragma {
+            pragma_name: "journal_mode",
+            pragma_value: Some(_),
+        } => Authorization::Deny,
+        _ => Authorization::Allow,
+    }))
+    .unwrap();
+    assert!(configure_writer(&db).is_err());
+    let sync: i64 = db
+        .pragma_query_value(None, "synchronous", |row| row.get(0))
+        .unwrap();
+    assert_eq!(sync, 1);
+}
+
 #[tokio::test]
 async fn writer_batches_one_mib_of_pages_and_retires_the_wal_on_close() {
     let root = private_tempdir();
