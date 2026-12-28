@@ -1787,6 +1787,7 @@ test("only a definitive off-page absence closes its conversation and keeps its u
   await controller.refreshRecentSessions();
   await controller.refreshRecentSessions();
   assert.equal(state().activeSessionId,"A");
+  assert.equal(state().lastError,null);
   assert.deepEqual(closed,[]);
   unavailable = "A";
   const superseded = controller.refreshRecentSessions();
@@ -1795,11 +1796,13 @@ test("only a definitive off-page absence closes its conversation and keeps its u
   late.resolve();
   await superseded;
   assert.equal(state().activeSessionId,"B");
+  assert.equal(state().lastError,null);
   await controller.selectSession("A");
   await controller.refreshRecentSessions();
   assert.equal(state().activeSessionId,null);
   assert.equal(state().draft.text,"");
   assert.equal(state().activeSummary,undefined);
+  assert.equal(state().lastError,"This conversation is unavailable. Choose a workspace to start a new one.");
   assert.deepEqual(closed,[]);
   unavailable = "side";
   await controller.refreshRecentSessions();

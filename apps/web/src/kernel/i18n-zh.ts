@@ -1080,6 +1080,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "nav.markUnread": "标为未读",
     "nav.markUnknown": "无法确认已读状态。请先检查会话，再重试。",
     "nav.attentionUnavailable": "暂时无法读取会话状态。",
+    "nav.conversationUnavailable": "此会话当前不可用。请选择工作区开始新会话。",
     "nav.sessionActions": "“{name}”的会话操作",
     "nav.pin": "置顶会话",
     "nav.unpin": "取消置顶",

@@ -618,8 +618,10 @@ Removing it from results preserves the draft for an authorized return.
 For open conversations outside that page, only an explicit null in the
 authorized exact lookup confirms that the target was removed or became
 inaccessible. Close that conversation and its panels, keeping unsent
-drafts in memory for an explicit authorized return. A failed lookup or
-disconnect alone leaves the selection intact.
+drafts in memory for an explicit authorized return. Explain that the
+conversation is unavailable and point to the workspace chooser for a
+new conversation. A failed lookup or disconnect alone leaves the
+selection intact.
 
 The keyboard Stop gesture uses the same Session cancellation and queue
 pause as the visible Stop button. The Host requires its owner for this

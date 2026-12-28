@@ -2857,7 +2857,7 @@ export class WorkbenchController {
         rows.set(entry.session, navigationRow(entry, published));
       }
       this.store.setState(s => ({...s, sessions:[...rows.values()], recentNext:next, recentError:null, canArchive:can_archive === true,
-        lastError: unavailable ? t("history.unavailable") : s.lastError,
+        lastError: unavailable ? t("nav.conversationUnavailable") : s.lastError,
         activeSummary:s.activeSessionId ? rows.get(s.activeSessionId) ??
           offPage?.get(s.activeSessionId) ?? s.activeSummary : undefined}));
       for (const view of this.#sideViews) {

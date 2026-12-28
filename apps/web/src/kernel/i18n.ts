@@ -1085,6 +1085,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "nav.markUnread": "Mark as unread",
     "nav.markUnknown": "Couldn’t confirm the read status. Check this session before trying again.",
     "nav.attentionUnavailable": "Session status unavailable.",
+    "nav.conversationUnavailable": "This conversation is unavailable. Choose a workspace to start a new one.",
     "nav.sessionActions": "Actions for {name}",
     "nav.pin": "Pin session",
     "nav.unpin": "Unpin session",
