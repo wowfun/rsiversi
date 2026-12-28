@@ -4540,7 +4540,6 @@ export function mountWorkbenchApp(
 
   interface PaneControls {
     tab: "guide" | "files" | "tasks" | "terminal" | "document" | "chat" | "plugin" | "browser" | "review";
-    reveal?: () => void;
     setVisible?: (shown: boolean) => void;
     readonly statusButton?: HTMLButtonElement;
     openFile?: (line?: number) => void;
@@ -5228,7 +5227,7 @@ export function mountWorkbenchApp(
     controls?:PaneControls;
     floating?:HTMLElement;
     custom?:boolean;
-    reveal():void;
+    setVisible(shown:boolean):void;
     dispose():void;
   }
 
@@ -5239,7 +5238,7 @@ export function mountWorkbenchApp(
     element.dataset.dockHost = tabId;
     const host:InspectorHost = {
       element,
-      reveal() { host.controls?.reveal?.(); },
+      setVisible(shown) { host.controls?.setVisible?.(shown); },
       get transient() {
         return !!host.custom || tab.kind === "plugin" || (tab.kind === "builtin" &&
           (tab.tab === "guide" || tab.tab === "tasks" || tab.tab === "review"));
@@ -5271,6 +5270,7 @@ export function mountWorkbenchApp(
       host.content = pane;
       if (before) {
         positionHost(tab,host,layout);
+        host.setVisible(!element.hidden);
         if (!layer && !element.hidden) activateInspectorTab(tab,false);
       }
       if (restore) doc.getElementById(layout.secondaryTab === tab ? "rsi-inspector-secondary-selected" : "rsi-inspector-selected")?.focus();
@@ -5358,7 +5358,6 @@ export function mountWorkbenchApp(
       content.removeAttribute("aria-label");
       element.removeAttribute("style");
     }
-    host.controls?.setVisible?.(!element.hidden);
     const status = host.controls?.statusButton;
     if (status) {
       const header = primary ? dockTabs?.header : secondary ? secondaryHeader?.header : host.floating;
@@ -5369,10 +5368,14 @@ export function mountWorkbenchApp(
 
   function syncInspectorPanes(layout:DockLayoutState) {
     if (rightbar?.covered) return;
+    // Read outgoing scroll positions before header changes invalidate layout.
+    const mounted = dockTabs;
     if (!dockTabs) {
       dockTabs = buildDockHeader(layout);
       rightAside.prepend(dockTabs.header);
-    } else dockTabs.update(layout);
+    }
+    tabHosts.sync(layout);
+    mounted?.update(layout);
     dockTabs.header.hidden = !layout.rightOpen;
     if (layout.rightOpen && layout.secondaryTab) {
       if (!secondaryHeader) {
@@ -5387,7 +5390,6 @@ export function mountWorkbenchApp(
       splitSize.divider.remove();
       rightAside.style.gridTemplateColumns = "";
     }
-    tabHosts.sync(layout);
     for (const [tab,host] of tabHosts.entries()) positionHost(tab,host,layout);
   }
 
@@ -5450,7 +5452,7 @@ export function mountWorkbenchApp(
       else void ensureSideChat().then(chat => {
         if (!chat || !content.isConnected || entryHost.content !== content) return;
         mount(chat);
-        entryHost.controls?.setVisible?.(!entryHost.element.hidden);
+        entryHost.setVisible(!entryHost.element.hidden);
       });
       return content;
     }

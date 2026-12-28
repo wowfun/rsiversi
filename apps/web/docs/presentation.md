@@ -149,8 +149,11 @@ touch target of 44 by 44 pixels. Escape returns focus to the originating tab.
 Closable tabs support close buttons and middle-click actions.
 Switching the primary tab retains the header and any unchanged secondary
 pane, including its input, scroll position, active viewer and directory
-watch. Reopening a visible side chat from the Session panel keeps both
-panes and their drafts in place. Explicit placement still moves a tab.
+watch. The host reports visibility on mount and when it changes. Notify a
+retained pane before hiding its contents and after revealing them, so the
+pane can use the visible layout on both transitions. Reopening a visible
+side chat from the Session panel keeps both panes and their drafts in place.
+Explicit placement still moves a tab.
 An eager side conversation prepares its initial history even in the
 background. A retained hidden conversation keeps its Session observation
 and draft, but pauses transcript updates and local countdowns. Showing

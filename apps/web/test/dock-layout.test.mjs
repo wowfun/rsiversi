@@ -347,9 +347,9 @@ test("foreground, eager and lazy opens retain the same host while limiting hidde
   const state = dock.store.getSnapshot;
   let mounted = 0;
   const released = [];
-  const revealed = [];
+  const visibility = [];
   const pool = createTabHostPool(tab => ({
-    reveal() { assert.equal(this.element.hidden,false); revealed.push(tab); },
+    setVisible(shown) { visibility.push([tab,shown,this.element.hidden]); },
     element:{hidden:false,remove(){}},id:++mounted,transient:false,
     dispose() { released.push(tab); },
   }));
@@ -358,7 +358,7 @@ test("foreground, eager and lazy opens retain the same host while limiting hidde
   const first = pool.get(state().rightTab);
   dock.selectRightTab(review,{mode:"background-lazy"});
   assert.equal(mounted,1);
-  assert.deepEqual(revealed,[]);
+  assert.deepEqual(visibility,[[files,true,false]]);
   dock.openDocument({type:"plan",seq:10,id:"plan"},{mode:"background-eager"});
   assert.equal(mounted,2);
   assert.equal(first.element.hidden,false);
@@ -366,7 +366,10 @@ test("foreground, eager and lazy opens retain the same host while limiting hidde
   dock.selectRightTab(plan);
   dock.selectRightTab(plan);
   dock.selectRightTab(files);
-  assert.deepEqual(revealed,[plan,files]);
+  assert.deepEqual(visibility,[
+    [files,true,false],[plan,false,true],
+    [files,false,false],[plan,true,false],[plan,false,false],[files,true,false],
+  ]);
   dock.openInSplit(review);
   assert.equal(mounted,3);
   dock.floatTab(files);

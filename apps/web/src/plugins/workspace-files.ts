@@ -39,7 +39,7 @@ function parentDirOf(relPath: string): string {
   return idx >= 0 ? relPath.slice(0, idx) : "";
 }
 
-type SourcePosition = {top:number; left:number; wrapped:boolean; focused:boolean};
+type SourcePosition = {top:number; left:number; wrapped:boolean; focused:boolean; deferred?:boolean};
 
 interface InlinePreviewRenderer {
   readonly sourceText?: string;
@@ -47,6 +47,7 @@ interface InlinePreviewRenderer {
   readonly textActions?: ContextAction[];
   render(payload: Record<string, unknown>): Blob | undefined;
   sourcePosition(): SourcePosition | undefined;
+  restoreScroll(position: SourcePosition): void;
   reset(): void;
   revealLine(line: number): void;
   dispose(): void;
@@ -189,7 +190,7 @@ export function mountWorkspaceFiles(
   function resetActivePreview() {
     previewStatus.hidden = true;
     if (inlineView && !inlineView.host.hidden) {
-      inlineView.suspended = inlineView.renderer.sourcePosition();
+      inlineView.suspended ??= inlineView.renderer.sourcePosition();
       inlineView.host.hidden = true;
       delete inlineView.host.dataset.previewName;
       inlineView.renderer.reset();
@@ -461,7 +462,9 @@ export function mountWorkspaceFiles(
       const inline = inlineView!;
       const {host, renderer} = inline;
       const restore = inline.suspended ?? renderer.sourcePosition();
-      inline.suspended = undefined;
+      // Only a new read that completes hidden needs an explicit scroll on reveal.
+      if (inline.suspended && content.closest("[hidden]")) inline.suspended.deferred = true;
+      else inline.suspended = undefined;
       host.title = name;
       host.hidden = false;
       const image = renderer.render({...entry,name,line,locale,renderPatch,layoutSession,restore});
@@ -1166,7 +1169,18 @@ export function mountWorkspaceFiles(
         frame.contentWindow?.postMessage({type:"theme",...frameTheme()},"*");
       }
     },
-    reveal:refreshUnwatched,
+    setVisible(shown:boolean) {
+      if (!shown) {
+        if (inlineView && !inlineView.host.hidden) inlineView.suspended = inlineView.renderer.sourcePosition();
+        if (inlineView?.suspended) inlineView.suspended.focused = false;
+        return;
+      }
+      if (inlineView?.suspended && !inlineView.host.hidden) {
+        if (inlineView.suspended.deferred) inlineView.renderer.restoreScroll(inlineView.suspended);
+        inlineView.suspended = undefined;
+      }
+      refreshUnwatched();
+    },
     findSource(target: Element) {
       const find = inlineView?.renderer.findSource;
       if (!find || !preview.contains(target) || tree.contains(target)) return false;

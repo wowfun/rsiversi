@@ -895,9 +895,12 @@ and enforce the complete client composition contract:
     share the pending read and the displayed, watched preview for the
     same byte path. A watcher invalidation reloads a visible file at once.
     An ordinary tab switch preserves the loaded viewer and its reading
-    position. Refreshing a visible HTML or XLS file reuses the trusted
-    renderer shell. A hidden invalidation or presentation takeover
-    releases the read, watch and renderer frame together. Reactivation
+    position. Capture a source reader's offsets before hiding its pane.
+    A watch replacement preserves them even if it starts or finishes in the
+    background. A hidden reader never reclaims keyboard focus.
+    Refreshing a visible HTML or XLS file reuses the trusted renderer shell.
+    A hidden invalidation or presentation takeover releases the read,
+    watch and renderer frame together. Reactivation
     starts a fresh read and waits for the new frame's readiness notice.
     Unwatched results cannot satisfy a later open.
     Each open has one 15 s deadline for the watch, file read and
