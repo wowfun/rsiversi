@@ -151,6 +151,8 @@ local diagnostics own paths and dependency details. No GitHub writeback occurs.
 Verification uses isolated signatures, deterministic Agent providers and a
 nonserializable loopback fixture capability. Native Chromium, shutdown/SIGKILL,
 Web/Desktop presentation and real provider checks are separate, explicit tests.
+The opt-in signed-deployment integration test reads `RSI_TEST_DEEPSEEK_KEY`
+in the test process and omits it from the fixture server and clock commands.
 
 The listener accepts only bounded HTTP/1.1 POST requests on `/github/SOURCE`.
 Malformed requests receive 400, oversized requests 413, and unavailable durable

@@ -669,9 +669,8 @@ impl Drop for NativeFixture {
 async fn signed_deployment_reaches_native_browser_and_live_deepseek_goal() {
     use std::io::BufRead;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let key =
-        SecretValue::new(std::env::var("RSI_TEST_DEEPSEEK_KEY").expect("explicit live credential"))
-            .unwrap();
+    const LIVE_KEY: &str = "RSI_TEST_DEEPSEEK_KEY";
+    let key = SecretValue::new(std::env::var(LIVE_KEY).expect("explicit live credential")).unwrap();
     let fixture = fixture("https://api.deepseek.com");
     let profile = std::fs::read_to_string(&fixture.profile)
         .unwrap()
@@ -690,6 +689,7 @@ async fn signed_deployment_reaches_native_browser_and_live_deepseek_goal() {
     let node = std::env::var("RSI_TEST_BROWSER_NODE").unwrap();
     let mut preview = NativeFixture(
         std::process::Command::new(&node)
+            .env_remove(LIVE_KEY)
             .arg(assets.join("server.mjs"))
             .stdout(std::process::Stdio::piped())
             .spawn()
@@ -810,6 +810,7 @@ async fn signed_deployment_reaches_native_browser_and_live_deepseek_goal() {
         .unwrap();
     let address = owner.listen("127.0.0.1:0".parse().unwrap()).await.unwrap();
     let timestamp = std::process::Command::new("date")
+        .env_remove(LIVE_KEY)
         .args(["-u", "+%Y-%m-%dT%H:%M:%SZ"])
         .output()
         .unwrap();
