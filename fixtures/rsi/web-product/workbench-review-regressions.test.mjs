@@ -8068,15 +8068,35 @@ async function checkConnectorTabs(context, origin, locale) {
       const env = window.__E2E__;
       env.interruptMcp = true;
       env.accountReads = 0;
+      env.refreshed = [];
       const mux = env.controller.mux;
       const call = mux.call.bind(mux);
+      function connectorFixture(current) {
+        const oauth = current.servers.find(server=>server.id === 'sample');
+        oauth.transport.oauth = {};
+        oauth.transport.credential = {owner:'rsi.mcp', slot:'fixture'};
+        if (!current.servers.some(item=>item.id==='command')) current.servers.push({
+          id:'command',enabled:false,tools:[],
+          transport:{kind:'stdio',program:'fixture-command',arguments:[],environment:{},cwd:'/repo'},
+        });
+        return current;
+      }
       mux.call = async (path, req, signal) => {
-        if (path.includes('/mcp-configuration/read/')) {
-          const current = await call(path,req,signal);
-          const oauth = current.servers.find(server=>server.id === 'sample');
-          oauth.transport.oauth = {};
-          oauth.transport.credential = {owner:'rsi.mcp', slot:'fixture'};
-          return current;
+        if (path.includes('/mcp-configuration/read/')) return connectorFixture(await call(path,req,signal));
+        if (!env.interruptMcp && path.includes('/mcp-configuration/save/')) {
+          const saved = await call(path,req,signal);
+          connectorFixture(saved.saved);
+          saved.convergence = {state:'pending_reload'};
+          saved.saved.status.settings_pending = true;
+          return saved;
+        }
+        if (path.includes('/mcp-configuration/refresh/')) {
+          env.refreshed.push(req.server);
+          const local = req.server === 'command';
+          return {server:req.server,error:null,status:{settings_pending:false,servers:[{
+            id:req.server,transport:local ? 'stdio' : 'http',enabled:true,ready:true,
+            credential:local ? null : {owner:'rsi.mcp',slot:'managed-test'},tools:[{name:'listed'}],
+          }]}};
         }
         if (path.includes('/mcp-configuration/credential-status/')) {
           const count = ++env.accountReads;
@@ -8124,7 +8144,20 @@ async function checkConnectorTabs(context, origin, locale) {
     assert.deepEqual(await page.evaluate(()=>window.__E2E__.rpcLog.filter(c=>c.path.includes('/mcp-configuration/'))
       .map(c=>c.path.split('/').at(-3))),['read','scan','save','read','save','read']);
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT, 'connector-recovery-'+locale+'.png')});
+    await page.evaluate(() => {window.__E2E__.interruptMcp = false;});
+    await token.fill('fixture-next');
+    await servers.locator('button[type=submit]').click();
+    const retryServer = servers.getByRole('button',{name:locale === 'en' ? 'Refresh inactive' : '刷新 inactive'});
+    await retryServer.waitFor();
     await token.fill('discard');
+    const calls = () => page.evaluate(() => window.__E2E__.rpcLog.filter(call =>
+      /\/mcp-configuration\/(save|read)\//.test(call.path)).length);
+    const beforeRetry = await calls();
+    await retryServer.press('Enter');
+    await servers.locator('input[name=tool][value=listed]').waitFor();
+    assert.equal(await calls(),beforeRetry);
+    assert.deepEqual(await page.evaluate(() => window.__E2E__.refreshed),['inactive']);
+    assert.equal(await token.inputValue(),'discard');
     const reset = await token.elementHandle();
     await page.locator('[data-plugin-tab=discover]').click();
     assert(await reset.evaluate(node=>!node.value));
@@ -8143,6 +8176,23 @@ async function checkConnectorTabs(context, origin, locale) {
     await page.evaluate(()=>window.__E2E__.finishSignIn());
     await page.waitForFunction(()=>window.__E2E__.rpcLog.some(call=>call.path.includes('/mcp-configuration/oauth-cancel/')));
     assert.equal(await oauth.locator('a').count(),0);
+    await page.locator('[data-server="command"] .rsi-mine-entry-btn').click();
+    await servers.locator('input[name=enabled]').check();
+    await servers.locator('button[type=submit]').click();
+    const confirm = servers.locator('.rsi-mcp-dialog');
+    await confirm.getByRole('button',{name:locale === 'en' ? 'Trust and run' : '信任并运行'}).click();
+    const retryCommand = servers.getByRole('button',{name:locale === 'en' ? 'Refresh command' : '刷新 command'});
+    await retryCommand.press('Enter');
+    await confirm.getByText('fixture-command',{exact:true}).waitFor();
+    assert.match(await confirm.locator('p').innerText(),locale === 'en' ? /may have changed/ : /可能已更改/);
+    await page.keyboard.press('Escape');
+    await confirm.waitFor({state:'detached'});
+    assert(await retryCommand.evaluate(el => el === document.activeElement));
+    assert.deepEqual(await page.evaluate(() => window.__E2E__.refreshed),['inactive']);
+    await retryCommand.press('Enter');
+    await confirm.getByRole('button',{name:locale === 'en' ? 'Run saved command' : '运行已保存的命令'}).click();
+    await retryCommand.waitFor({state:'hidden'});
+    assert.deepEqual(await page.evaluate(() => window.__E2E__.refreshed),['inactive','command']);
   } finally {
     await page.close();
   }

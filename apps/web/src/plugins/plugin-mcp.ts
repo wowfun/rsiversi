@@ -3,7 +3,7 @@ import { pluginControls } from "./plugin-controls.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";
 import { t } from "../kernel/i18n.ts";
 import type { MuxClient } from "../kernel/mux-client.ts";
-import { mcp, readServers, refreshConnector, saveServers, type Change, type Probe, type Server,
+import { mcp, readServers, refreshServers, saveServers, type Change, type Probe, type Server,
   type Servers, type Status, type StdioServer } from "../models/mcp-servers.ts";
 import { connectorDetail, oauthEditor } from "./plugin-connectors.ts";
 import { mountAccount, settingsError } from "./plugin-configuration.ts";
@@ -33,7 +33,11 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
   const description = element("p","","rsi-muted-note rsi-plugin-hero-desc");
   heading.append(title);
   header.append(heading,description);
-  const retry = button(t("browser.reload"), () => void reload());
+  let refreshTarget: Server | null | undefined;
+  const retry = button(t("browser.reload"), () => {
+    if (refreshTarget === undefined) void reload();
+    else void refresh(refreshTarget);
+  });
   retry.hidden = true;
   const back = button(t("pluginSettings.back"), () => rail.back(), "rsi-btn-ghost rsi-plugin-back");
   back.prepend(icon(doc,"chevron-right"));
@@ -43,6 +47,7 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
   let busy = false;
   let official = false;
   let acceptEnabled:((enabled:boolean)=>void)|undefined;
+  let acceptRefresh:((updated?:Status)=>void)|undefined;
   let dismissAccount:(()=>void)|undefined;
   let detail = new AbortController();
 
@@ -54,6 +59,8 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
     if (signal.aborted) return;
     const text = settingsError(error);
     message(text);
+    refreshTarget = undefined;
+    retry.textContent = t("browser.reload");
     retry.hidden = false;
     if (panel.closest("[hidden]")) rail.error(text);
   }
@@ -64,6 +71,8 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
   }
   function reset(label:string, explanation:string) {
     acceptEnabled = undefined;
+    acceptRefresh = undefined;
+    refreshTarget = undefined;
     detail.abort();
     detail = new AbortController();
     dismiss();
@@ -99,6 +108,48 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
     } catch (error) {failed(error);}
     finally {busy = false; retry.disabled = false;}
   }
+  function offerRefresh(server:Server|null) {
+    refreshTarget = server;
+    retry.textContent = server ? t("mcp.refreshServer",{name:server.id}) : t("mcp.refreshAll");
+    retry.hidden = false;
+  }
+  function canRefreshHttp(current:Servers) {
+    return current.status.settings_pending || current.status.servers.some(row => row.transport === "http" && row.enabled);
+  }
+  async function refreshStatus(server:Server|null, scope:AbortSignal) {
+    const current = snapshot;
+    const result = await refreshServers(mux, server, scope);
+    if (scope.aborted || !result || !current || snapshot !== current) return false;
+    current.status = result.status;
+    acceptRefresh?.(result.observed);
+    return true;
+  }
+  async function refresh(server:Server|null) {
+    if (busy || !snapshot || signal.aborted) return;
+    const scope = detail.signal;
+    busy = true;
+    retry.ariaDisabled = "true";
+    try {
+      if (server?.transport.kind === "stdio" &&
+          !await confirmStdio(panel,server as StdioServer,scope,"refresh")) return;
+      message(t("mcp.checking"));
+      const ready = await refreshStatus(server,scope);
+      if (scope.aborted) return;
+      if (!ready || snapshot.status.settings_pending) {
+        message(t(ready ? "mcp.pending" : "mcp.failure"));
+        return;
+      }
+      message(t("mcp.refreshed"));
+      if (active === undefined && !official && canRefreshHttp(snapshot)) {
+        offerRefresh(null);
+      } else {
+        if (doc.activeElement === retry) title.focus({preventScroll:true});
+        retry.hidden = true;
+      }
+    } catch (error) {
+      if (!scope.aborted) message(settingsError(error));
+    } finally {busy = false; retry.ariaDisabled = null;}
+  }
   async function save(change:Change, toggle?:HTMLButtonElement) {
     if (!snapshot || busy || signal.aborted) return;
     busy = true;
@@ -122,7 +173,10 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
         if (!official && (active === undefined || change.action === "upsert" && active === change.server.id)) show(active);
       }
       message(retained ? t("mcp."+state)+" "+t("mcp.retained") : t("mcp."+state));
-      if (state === "failed" || state === "pending_reload") retry.hidden = false;
+      if (state === "failed" || state === "pending_reload" || saved.status.settings_pending) {
+        const enabled = change.action === "upsert" && saved.servers.find(row=>row.id===change.server.id && row.enabled);
+        offerRefresh(enabled || null);
+      } else if (active !== undefined) retry.hidden = true;
     } finally {busy = false;}
   }
 
@@ -137,13 +191,24 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
     }));
     body.append(actions);
     if (current.status.settings_pending) message(t("mcp.pending"));
+    if (canRefreshHttp(current)) offerRefresh(null);
+    const badges = new Map<string, HTMLElement>();
     for (const server of current.servers) {
-      const actual = current.status.servers.find(item=>item.id===server.id);
-      const label = !server.enabled ? "mcp.disabled" : actual?.ready ? "mcp.ready" : "mcp.notReady";
       const item = button(server.id, () => show(server.id),"rsi-btn-ghost rsi-mcp-server");
-      item.append(element("span",t(label),"rsi-pill"));
+      const badge = element("span",server.enabled ? "" : t("mcp.disabled"),"rsi-pill");
+      if (server.enabled) badges.set(server.id,badge);
+      item.append(badge);
       body.append(item);
     }
+    acceptRefresh = () => {
+      const ready = new Set<string>();
+      for (const row of current.status.servers) if (row.ready) ready.add(row.id);
+      for (const [id,badge] of badges) {
+        const label = t(ready.has(id) ? "mcp.ready" : "mcp.notReady");
+        if (badge.textContent !== label) badge.textContent = label;
+      }
+    };
+    acceptRefresh();
   }
 
   async function toggle(id:string, control:HTMLButtonElement) {
@@ -193,6 +258,7 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
     }
     const observed = current.status.servers.find(row=>row.id===server?.id);
     choices(observed);
+    acceptRefresh = updated => { if (updated && updated.id === server?.id) choices(updated); };
     inputs.append(tools);
     footer.append(button(t("common.cancel"),()=>show()),submit);
     let updateAccount: ((enabled:boolean) => void) | undefined;
@@ -221,14 +287,7 @@ export function mountMcpSettings(panel:HTMLElement, mux:MuxClient, slots:SlotReg
       const transport = server.transport;
       dismissAccount = mountAccount(body,slots,"mcp:"+server.id,t("mcp.oauth"),(host,signal)=>{
         const saved = {...server, transport, enabled:savedEnabled};
-        updateAccount = oauthEditor(host,mux,signal,saved,async()=>{
-          const current = snapshot;
-          const refreshed = await refreshConnector(mux, saved, signal);
-          if (signal.aborted || !refreshed || !current || snapshot !== current) return false;
-          current.status = refreshed.status;
-          choices(refreshed.observed);
-          return true;
-        });
+        updateAccount = oauthEditor(host,mux,signal,saved,()=>refreshStatus(saved,signal));
         signal.addEventListener("abort", () => { updateAccount = undefined; }, {once:true});
       });
     }

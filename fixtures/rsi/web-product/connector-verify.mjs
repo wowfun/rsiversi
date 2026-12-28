@@ -227,6 +227,17 @@ try {
   assert(!JSON.stringify(current).includes('fixture-credential'));
   assert.deepEqual(current.servers[0].tools,[]);
   assert.equal(current.servers[0].transport.oauth.scope,'read');
+  phase = 'explicit HTTP list refresh';
+  const list = await openConnectors(page);
+  const refreshAll = list.getByRole('button',{name:'Refresh all HTTP servers'});
+  const before = toolRequests;
+  await refreshAll.press('Enter');
+  await list.getByText('Tools refreshed.',{exact:true}).waitFor();
+  assert(toolRequests > before);
+  assert(await refreshAll.evaluate(button => document.activeElement === button));
+  assert.deepEqual((await serverSettings(page)).version,current.version);
+  await edit.click();
+  await row.locator('summary').click();
 
   phase = 'grant revocation';
   const interrupted = await begin(row);

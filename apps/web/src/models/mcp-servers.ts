@@ -27,7 +27,14 @@ export interface StdioServer extends BaseServer {
   };
 }
 export type Server = HttpServer | StdioServer;
-export interface Status { id:string; enabled:boolean; ready:boolean; credential?:Credential|null; tools:{name:string}[] }
+export interface Status {
+  id:string;
+  transport:"http" | "stdio" | "ssh_stdio";
+  enabled:boolean;
+  ready:boolean;
+  credential?:Credential|null;
+  tools:{name:string}[];
+}
 export interface Servers {
   version: SettingsVersionWire;
   can_manage_stdio: boolean;
@@ -76,13 +83,21 @@ export async function connectorCredential(mux:MuxClient, operation:"credential-s
   return reply;
 }
 
-export async function refreshConnector(mux:MuxClient, server:HttpServer, signal:AbortSignal) {
-  const reply = await mcp<{server:string; error:string|null; status:Servers["status"]}>(
-    mux, "refresh", {server:server.id}, signal,
+/** A null target applies pending settings and refreshes HTTP endpoints only. */
+export async function refreshServers(mux:MuxClient, server:Server|null, signal:AbortSignal) {
+  const id = server?.id ?? null;
+  const reply = await mcp<{server:string|null; error:string|null; status:Servers["status"]}>(
+    mux, "refresh", {server:id}, signal,
   );
-  if (reply.server !== server.id || reply.error !== null) return;
-  const observed = reply.status.servers.find(item => item.id === server.id);
-  if (!observed?.ready || !sameCredential(server.transport.credential, observed.credential)) return;
+  if (reply?.server !== id || reply.error !== null ||
+      typeof reply.status?.settings_pending !== "boolean" || !Array.isArray(reply.status.servers)) return;
+  if (!server) return {status:reply.status};
+  const observed = reply.status.servers.find(item => item.id === id);
+  const transport = server.transport;
+  const http = transport.kind === "streamable_http";
+  if (observed?.ready !== true || observed.transport !== (http ? "http" : "stdio")) return;
+  const expected = http ? transport.credential : null;
+  if ((expected || observed.credential) && !sameCredential(expected, observed.credential)) return;
   return {status:reply.status, observed};
 }
 

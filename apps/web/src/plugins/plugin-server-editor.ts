@@ -2,12 +2,15 @@ import { t } from "../kernel/i18n.ts";
 import { pluginControls } from "./plugin-controls.ts";
 import type { Environment, HttpServer, Server, StdioServer } from "../models/mcp-servers.ts";
 
-export function confirmStdio(panel: HTMLElement, server: StdioServer, signal: AbortSignal) {
+export function confirmStdio(panel: HTMLElement, server: StdioServer, signal: AbortSignal, operation:"save"|"refresh" = "save") {
   const {element, button} = pluginControls(panel.ownerDocument);
   const dialog = element("dialog", "", "rsi-dialog rsi-mcp-dialog");
   const title = element("h2", t("mcp.launch", {name:server.id}));
   title.id = "rsi-mcp-launch-title";
   dialog.setAttribute("aria-labelledby", title.id);
+  const warning = element("p", t(operation === "refresh" ? "mcp.refreshRisk" : "mcp.risk"));
+  warning.id = "rsi-mcp-launch-risk";
+  dialog.setAttribute("aria-describedby", warning.id);
   const {program, arguments:argv, cwd, environment} = server.transport;
   const facts = element("dl");
   function fact(label:string, value:string) {
@@ -19,8 +22,9 @@ export function confirmStdio(panel: HTMLElement, server: StdioServer, signal: Ab
   if (Object.keys(environment).length) fact("mcp.environment", Object.keys(environment).join(", "));
   const actions = element("footer");
   const cancel = button(t("common.cancel"), () => dialog.close());
-  actions.append(cancel, button(t("mcp.trust"), () => dialog.close("allow"), "rsi-btn-primary"));
-  dialog.append(title, element("p",t("mcp.risk")), facts, actions);
+  actions.append(cancel, button(t(operation === "refresh" ? "mcp.refreshRun" : "mcp.trust"),
+    () => dialog.close("allow"), "rsi-btn-primary"));
+  dialog.append(title, warning, facts, actions);
   panel.append(dialog);
   const abort = () => dialog.close();
   signal.addEventListener("abort", abort, {once:true});

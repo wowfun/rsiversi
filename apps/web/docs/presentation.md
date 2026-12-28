@@ -3289,8 +3289,8 @@ Enabling a server from the list changes only its accepted enable setting.
 Keep the list switch focused and retain unsaved editor fields, including an
 unfinished new server. A replaced server row cannot reopen its editor or
 toggle the server, even when its replacement has the same ID.
-A confirmation shows the actual executable, cwd and
-argv before a launch, including when the editor is closed on a phone.
+Before enabling a local process or changing its launch settings, a confirmation
+shows the proposed executable, cwd and argv, even with the phone editor closed.
 Cancel restores the previous switch state and returns focus without saving.
 The owner can [scan known configurations](runtime.md#mcp-server-files), inspect
 candidates by source and import selected rows together. Review keeps conflicts,
@@ -3319,9 +3319,16 @@ its saved credential. The matching [refresh response](../../../crates/rsi/config
 updates the available tools in place, preserving draft fields, checked tools,
 the open account and focus. It requires no reread of the server definitions.
 The action follows the saved enable switch, including changes made from the
-list while the editor is open. The list action refreshes all enabled servers
-and applies pending changes, including removals. Signing in never initiates
-discovery by itself.
+list while the editor is open. The server overview offers a separate,
+explicit refresh of all enabled HTTP servers, including fixed ones.
+This applies pending settings and removals without starting local or SSH
+processes. If activating a saved server is pending or fails, the editor
+offers a retry named for that server. Refresh uses the current committed
+configuration. Test connection checks the exact saved version. For a local
+process retry the operator must explicitly accept running the current saved
+command. Explain that the displayed details are from the last read and can
+change before the Host starts it. The Plugins header only rereads saved
+definitions. Signing in never initiates discovery by itself.
 Removing a saved credential is a separate confirmed action. A delayed
 account response leaves keyboard focus wherever the user moved it.
 Workspace shows the selected workspace's
