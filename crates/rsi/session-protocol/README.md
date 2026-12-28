@@ -440,7 +440,9 @@ coalesced replacements derived at one draft revision or durable Fact/control
 cut. Each snapshot binds its Session, Header fingerprint and captured generation.
 The subscription retains that Header binding: a preset change ends it, requiring
 reattach and a new subscription. Same-preset draft revisions and publication may
-continue; neither durable watermark may regress. Individual producer failures
+continue. Neither durable watermark may regress. A rebuild, rejection or
+its clearance is observable even when both watermarks hold steady. Such a
+change leaves the command revision intact. Individual producer failures
 remain entries and do not affect core history.
 
 Projection snapshots use a separate 64 MiB canonical-byte retention pool per

@@ -419,8 +419,13 @@ Export captures its Header and publication state together.
 A durable projection refresh carries forward both the last delivered
 positions and any newer committed watch positions. The subscription marks
 the hint seen before capturing the new complete snapshot, so a later
-commit remains pending. Initial captures and unpositioned wakes continue
-to request a fresh Store cut.
+commit remains pending. On a hint already covered by the durable cut, the
+subscription checks only the resident generation status. Unchanged status
+skips both the Store and the projection callbacks. A rebuild or rejection
+change publishes a fresh complete snapshot at the same or a newer cut.
+Idle subscribers keep the cursor, Header identity and transient diagnostic,
+without retaining the snapshot. Initial captures and unpositioned wakes
+request a fresh Store cut.
 A matching publication keeps the existing Header. A conflicting publication
 expires the draft. Preset preparation and command callbacks release the lock
 while they run and reacquire the current state before applying their results.

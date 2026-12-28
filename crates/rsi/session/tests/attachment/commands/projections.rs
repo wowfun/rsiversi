@@ -157,6 +157,57 @@ async fn draft_projection_reconnect_coalesces_changes_and_follows_actual_publica
 }
 
 #[tokio::test]
+async fn generation_changes_are_visible_without_a_durable_write() {
+    use rsi_agent_turn_protocol::TurnExecution;
+
+    let fixture = Fixture::new().await;
+    let handle = fixture.create("generation-projection").await;
+    submit_text(handle.clone(), "wake", "start").await.unwrap();
+    let executor = fixture.kernel.register("watch".into()).unwrap();
+    let claim = fixture
+        .kernel
+        .claim("watch", CancellationToken::new())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut stream = handle.observe_projections().await.unwrap();
+    let initial = stream.next().await.unwrap().unwrap();
+    let cursor = initial.snapshot().cursor();
+    assert!(!initial.snapshot().generation_rebuilding());
+    assert_eq!(initial.snapshot().generation_rejection(), None);
+    for (rebuilding, rejection) in [
+        (true, None),
+        (false, Some("candidate rejected")),
+        (false, Some("revised reason")),
+    ] {
+        if let Some(reason) = rejection {
+            fixture.kernel.reject_composition(&claim, reason).unwrap();
+        }
+        fixture
+            .kernel
+            .set_composition_rebuilding(&claim, rebuilding)
+            .unwrap();
+        let next = tokio::time::timeout(Duration::from_secs(1), stream.next())
+            .await
+            .expect("a generation change must wake an idle subscription")
+            .unwrap()
+            .unwrap();
+        assert_eq!(next.snapshot().cursor(), cursor);
+        assert_eq!(next.snapshot().generation_rebuilding(), rebuilding);
+        assert_eq!(next.snapshot().generation_rejection(), rejection);
+        assert_eq!(next.snapshot().entries(), initial.snapshot().entries());
+    }
+    drop(stream);
+    fixture
+        .kernel
+        .finish_turn(&claim, &rsi_agent_session_protocol::TurnOutcome::Completed)
+        .await
+        .unwrap();
+    drop(executor);
+    fixture.stop().await;
+}
+
+#[tokio::test]
 async fn positioned_resident_projection_refresh_reads_only_the_complete_domain_page() {
     use rsi_agent_turn_protocol::TurnExecution;
     let fixture = Fixture::new().await;

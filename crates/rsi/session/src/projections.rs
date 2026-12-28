@@ -7,6 +7,14 @@ use rsi_agent_session_protocol::{CommandRevision, ProjectionCursor};
 use rsi_session_protocol::{ProjectionSnapshot, ProjectionStream};
 use std::{sync::Arc, time::Duration};
 
+fn generation_progress(value: &ProjectionSnapshot) -> (bool, Option<String>) {
+    let snapshot = value.snapshot();
+    (
+        snapshot.generation_rebuilding(),
+        snapshot.generation_rejection().map(str::to_owned),
+    )
+}
+
 impl LocalSessionHandle {
     pub(super) fn projection_changed(&self) {
         self.projection_changes.send_replace(());
@@ -76,41 +84,48 @@ impl LocalSessionHandle {
         let initial = self.capture_projection(None).await?;
         let header = initial.snapshot().header_sha256().to_owned();
         let mut cursor = initial.snapshot().cursor();
+        let mut progress = generation_progress(&initial);
         let handle = self.clone();
         Ok(Box::pin(async_stream::try_stream! {
             yield initial;
             loop {
-                let observed = tokio::select! {
+                let mut observed = tokio::select! {
                     biased;
                     () = handle.projection_stopped.cancelled() => break,
                     changed = draft_changes.changed() => {
                         if changed.is_err() { break; }
                         None
                     }
-                    changed = durable_changes.next() => {
-                        let Some(mut head) = changed else { break };
-                        if let (Some(minimum), ProjectionCursor::Durable { fact_seq, control_seq }) =
-                            (&mut head, cursor)
-                        {
-                            if minimum.fact_seq <= fact_seq && minimum.control_seq <= control_seq {
-                                continue;
-                            }
-                            minimum.fact_seq = minimum.fact_seq.max(fact_seq);
-                            minimum.control_seq = minimum.control_seq.max(control_seq);
-                        }
-                        head
-                    }
+                    changed = durable_changes.next() => match changed {
+                        Some(head) => head,
+                        None => break,
+                    },
                 };
+                if let (Some(minimum), ProjectionCursor::Durable { fact_seq, control_seq }) =
+                    (&mut observed, cursor)
+                {
+                    if minimum.fact_seq <= fact_seq && minimum.control_seq <= control_seq {
+                        let current = handle.turns.generation_status(handle.session_id()).await
+                            .map_err(map_turn_error)?
+                            .map(|status| (status.rebuilding, status.rejection))
+                            .unwrap_or_default();
+                        if current == progress { continue; }
+                    }
+                    minimum.fact_seq = minimum.fact_seq.max(fact_seq);
+                    minimum.control_seq = minimum.control_seq.max(control_seq);
+                }
                 // Mark before capture: a mutation during the callback remains unseen.
-                draft_changes.borrow_and_update();
+                draft_changes.mark_unchanged();
                 let next = handle.capture_projection(observed).await?;
                 if rsi_counters::observe!(Verification, next.snapshot().header_sha256() != header) { break; }
                 let next_cursor = next.snapshot().cursor();
                 if !next_cursor.can_follow(cursor) {
                     Err(SessionError::Backend("Session projection cursor regressed".into()))?;
                 }
-                if next_cursor != cursor {
+                let next_progress = generation_progress(&next);
+                if next_cursor != cursor || next_progress != progress {
                     cursor = next_cursor;
+                    progress = next_progress;
                     yield next;
                 }
             }
