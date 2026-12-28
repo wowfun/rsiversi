@@ -449,6 +449,10 @@ session paths in the [paired visual and operation checks](../parity-bench/README
     (inherited, disabled and custom with exact codes and a regeneration notice), renaming and
     deleting models with override cleanup, and Host restart persistence across
     an isolated local provider.
+    A retry error reveals the draft after Advanced settings was collapsed.
+    Renaming a model without opening Advanced settings preserves the saved
+    retry policy. The browser fixture checks the same controls and draft
+    through repeated expansion.
     It checks deployment name bounds, suggested key isolation and a change
     of provider family that retains the edited deployment and focus on a
     deployment name containing a quotation mark.

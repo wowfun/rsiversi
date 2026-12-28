@@ -1298,8 +1298,8 @@ export function createModelsSettingsController(
       modelsFold.body.append(emptyModelsNote, modelListEl, addModelBtn);
       editorEl.append(modelsFold.section);
 
-      // Default conversation model checkbox
-      const defaultCb = createStyledCheckbox(
+      // First-run setup implicitly selects the first conversation model.
+      const defaultCb = config.firstRunSetup ? undefined : createStyledCheckbox(
         doc,
         {
           label: t("settings.models.setDefaultOnSave"),
@@ -1321,8 +1321,10 @@ export function createModelsSettingsController(
         rowsAbort = new AbortController();
         modelListEl.replaceChildren();
         emptyModelsNote.hidden = d.rows.length > 0;
-        defaultCb.input.checked = d.setAsDefault;
-        defaultCb.input.disabled = busy || d.rows.length === 0;
+        if (defaultCb) {
+          defaultCb.input.checked = d.setAsDefault;
+          defaultCb.input.disabled = busy || d.rows.length === 0;
+        }
 
         const allowEmptyModels = d.provider === "openai" && Boolean(d.baseDefinition?.config.image);
         d.rows.forEach((row, idx) => {
@@ -1422,7 +1424,12 @@ export function createModelsSettingsController(
       };
       renderModelRows();
 
-      // Advanced settings FoldSection (collapsed by default)
+      let retryMounted = false;
+      const showRetry = () => {
+        if (retryMounted) return;
+        advFold.body.append(mountRetryPolicyEditor(doc, d, busy, lifetime.signal));
+        retryMounted = true;
+      };
       const advFold = createFoldSection(
         doc,
         {
@@ -1431,6 +1438,7 @@ export function createModelsSettingsController(
           collapsible: true,
           onToggle: open => {
             d.advancedOpen = open;
+            if (open) showRetry();
           },
         },
         lifetime.signal,
@@ -1467,13 +1475,10 @@ export function createModelsSettingsController(
         }
       }
 
-      advFold.body.append(mountRetryPolicyEditor(doc, d, busy, lifetime.signal));
+      if (d.advancedOpen) showRetry();
       editorEl.append(advFold.section);
 
-      // Default conversation model checkbox (omitted on first-run setup where first model is implicitly default)
-      if (!config.firstRunSetup) {
-        editorEl.append(defaultCb.label);
-      }
+      if (defaultCb) editorEl.append(defaultCb.label);
 
       // Sticky EditorFooter
       const footer = doc.createElement("div");

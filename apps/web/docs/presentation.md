@@ -2743,7 +2743,10 @@ level, focus stays on the affected level or its nearest neighbor. Removing
 the last level focuses Add. Protocol changes update the visible mappings.
 Replaced controls cannot edit the draft.
 
-The optional retry editor inside Advanced settings distinguishes inheritance,
+Mount the retry editor on the first expansion of Advanced settings. Closing
+and reopening it preserves the inputs. A policy remains effective when the
+editor is never opened. A retry validation error reveals the invalid draft.
+The optional retry editor distinguishes inheritance,
 no automatic retries and a bounded custom policy, placing delay and jitter
 fields inside a nested Backoff disclosure. It explains the cost of regeneration
 after dispatch, groups failure kinds as checkboxes with the retry limit,

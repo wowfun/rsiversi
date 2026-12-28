@@ -16,6 +16,7 @@ async function openAdvanced(page, locale = 'en') {
   if (await toggle.getAttribute('aria-expanded') !== 'true') {
     await toggle.click();
   }
+  return toggle;
 }
 
 async function openRow(page, idx) {
@@ -396,7 +397,7 @@ try {
   // ordered reasoning levels with blank Off (protocol disable null) vs literal "off",
   // and custom deployment retry policy with regeneration notice.
   await openCustomAdd(second);
-  await openAdvanced(second, 'en');
+  const advanced = await openAdvanced(second, 'en');
   await second.locator('#rsi-prov-family').selectOption('openai-compatible');
   assert.equal(await second.locator('#rsi-prov-path').inputValue(), '/v1/chat/completions');
   await second.locator('#rsi-prov-family').selectOption('openai');
@@ -438,6 +439,11 @@ try {
 
   // Configure custom deployment retry policy and verify regeneration notice.
   await second.locator('#rsi-retry-mode').selectOption('custom');
+  await second.locator('#rsi-retry-max').fill('17');
+  await advanced.click();
+  await second.locator('[data-action="save-provider"]').click();
+  await second.locator('#rsi-retry-max').waitFor();
+  assert.equal(await second.locator('#rsi-retry-max').inputValue(), '17');
   await second.locator('#rsi-retry-max').fill('4');
   await second.locator('.rsi-models-retry-fold > summary').click();
   await second.locator('#rsi-retry-initial-delay').fill('250');
@@ -487,6 +493,9 @@ try {
   assert(await second.locator('[data-retry-code="gateway_busy"]').isChecked());
   assert(await second.locator('[data-retry-code="overloaded"]').isChecked());
   assert.equal(await second.locator('[data-retry-code]').count(), 2);
+  await second.locator('[data-section="provider-editor"] [data-action="cancel-provider"]').click();
+  await second.locator('[data-action="edit-provider-custom-responses"]').click();
+  assert.equal(await second.locator('#rsi-retry-mode').count(), 0);
   await openRow(second, 0);
   assert.equal(await second.locator('[data-model-options-row="0"] [data-reasoning-api-value="off"]').inputValue(), '');
   assert.equal(await second.locator('[data-model-options-row="0"] [data-reasoning-api-value="high"]').inputValue(), 'deep_high');
@@ -495,6 +504,7 @@ try {
   await second.locator('#rsi-model-id-1').fill('route-model-b-renamed');
   await save();
   const renamedConfig = await configOf('custom-responses');
+  assert.deepEqual(renamedConfig.retry_policy, customResponses.retry_policy);
   assert(!Object.hasOwn(renamedConfig.language_models, 'route-model-b'));
   assert(Object.hasOwn(renamedConfig.language_models, 'route-model-b-renamed'));
   assert.equal(renamedConfig.image_input['route-model-b-renamed'], true);

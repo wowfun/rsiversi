@@ -10450,13 +10450,21 @@ async function checkProviderProtocols(context, origin, locale) {
       }
     }
     await page.setViewportSize({width:390,height:844});
-    await custom.locator(".rsi-models-fold-toggle", {hasText:locale === "en" ? "Advanced settings" : "高级设置"}).click();
+    const advanced = custom.locator(".rsi-models-fold-toggle", {hasText:locale === "en" ? "Advanced settings" : "高级设置"});
+    assert.equal(await custom.locator("#rsi-retry-mode").count(),0);
+    await advanced.click();
     await custom.locator("#rsi-retry-mode").selectOption("custom");
     const code = custom.locator("#rsi-retry-code");
     const warning = custom.locator("#rsi-retry-code-error");
     const add = custom.locator('[data-action="add-retry-code"]');
     const chosen = custom.locator('[data-retry-code="gateway_busy"]');
     await code.fill("gateway busy");
+    const input = await code.elementHandle();
+    await advanced.click();
+    assert(await code.isHidden());
+    await advanced.click();
+    assert(await input.evaluate(el => el.isConnected));
+    assert.equal(await code.inputValue(),"gateway busy");
     await code.press("Enter");
     assert.equal(await warning.getAttribute("role"),"alert");
     assert.equal(await code.getAttribute("aria-invalid"), "true");
