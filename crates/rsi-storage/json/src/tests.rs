@@ -70,7 +70,7 @@ fn document_size_is_checked_at_the_buffered_file_boundary() {
         let mut exact = BoundedWriter::new(Output::default(), expected.len());
         io::encode_document(&document, &mut exact).unwrap();
         let output = exact.into_inner();
-        assert!(output.bytes == expected);
+        assert_eq!(output.bytes, expected);
         if text == "short" {
             assert_eq!(output.writes, 1);
         }
