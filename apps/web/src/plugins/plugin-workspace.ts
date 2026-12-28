@@ -7,7 +7,7 @@ import type { Server } from "../models/mcp-servers.ts";
 import { mountMcpSettings } from "./plugin-mcp.ts";
 import { mountPackageMarket } from "./plugin-market.ts";
 import { pluginControls } from "./plugin-configuration.ts";
-import { BUILTIN_PAGES, mountPluginSettings, pageArtwork, type PluginPage } from "./plugin-settings.ts";
+import { mountPluginSettings, pageArtwork, type PluginPage } from "./plugin-settings.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
 import { createSlotRefresh, type RegisteredSlotContribution, type SlotRegistry } from "../kernel/slots.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
@@ -19,6 +19,8 @@ import { HOST_PLUGIN_PAGE_SIZE, type HostPluginPage } from "../models/setup-stor
 const NS = "http://www.w3.org/2000/svg";
 const MINE_WIDTH_MIN = 228;
 const MINE_WIDTH_MAX = 320;
+const BUILTIN_PAGES = ["subagent", "search", "loop", "shell", "titles"] as const;
+type AuxiliaryRow = "enhancements" | "custom-indexes" | "workspace" | "profile";
 
 function createEmptyIllustration(doc: Document): SVGSVGElement {
   const svg = doc.createElementNS(NS, "svg");
@@ -276,7 +278,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   contributed.setAttribute("aria-labelledby", extensions.id);
   installedGroup.append(installedGroupHead, contributed);
 
-  // 2) Built-in group (Shell, Agent loop, Subagent, Web search and fetch)
+  // 2) Built-in group
   const builtinGroup = element("div", "", "rsi-mine-group");
   builtinGroup.dataset.mineGroup = "builtin";
   const builtinHead = element("div", "", "rsi-mine-group-header");
@@ -326,7 +328,8 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     return {row, button:entry, label};
   }
 
-  function experimentalArtwork(kind: string): SVGSVGElement {
+  function experimentalArtwork(kind: AuxiliaryRow | "mcp" | "diagnostics"): SVGSVGElement {
+    if (kind === "enhancements") return icon(doc, "role-sparkle");
     const svg = doc.createElementNS(NS, "svg");
     svg.setAttribute("viewBox", "0 0 22 22");
     svg.setAttribute("fill", "none");
@@ -354,12 +357,9 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
       add("circle", { cx: "8.6", cy: "13.8", r: "1.3", fill: "#fff" });
       add("circle", { cx: "13.6", cy: "10.2", r: "1.3", fill: "#fff" });
       add("path", { d: "M8.6 9.5V12.7M8.6 11.2C11.2 11.2 13.6 11.2 13.6 10.2", stroke: "#fff", "stroke-width": "1.3", "stroke-linecap": "round" });
-    } else if (kind === "profile") {
+    } else {
       add("path", { d: "M11 4.2L16.4 6.4V10.8C16.4 14.2 14.1 16.9 11 17.8C7.9 16.9 5.6 14.2 5.6 10.8V6.4L11 4.2Z", fill: "#658EFF" });
       add("path", { d: "M8.7 11.1L10.3 12.7L13.5 9.4", stroke: "#fff", "stroke-width": "1.5", "stroke-linecap": "round", "stroke-linejoin": "round" });
-    } else {
-      add("path", { d: "M5.5 9.2H8.1L11.8 6.2V15.8L8.1 12.8H5.5C4.9 12.8 4.5 12.4 4.5 11.8V10.2C4.5 9.6 4.9 9.2 5.5 9.2Z", fill: "#539CFA" });
-      add("path", { d: "M14.2 8.6C15.1 9.5 15.1 12.5 14.2 13.4M16.3 6.8C18 8.6 18 13.4 16.3 15.2", stroke: "#539CFA", "stroke-width": "1.6", "stroke-linecap": "round" });
     }
     return svg;
   }
@@ -383,7 +383,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   }
 
   function createAuxExperimentalRow(
-    key: string,
+    key: AuxiliaryRow,
     onClick: (btn: HTMLButtonElement) => void,
     tabKey?: SubPluginView,
   ) {
@@ -402,10 +402,13 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   const diagnosticsEntry = createSettingsRow("diagnostics", experimentalGroup);
   const enhancementsAux = createAuxExperimentalRow("enhancements", btn => openSubView("enhancements", btn), "enhancements");
   const indexesAux = createAuxExperimentalRow("custom-indexes", btn => openFeature(btn,false));
-  const profileAux = createAuxExperimentalRow("profile", btn => openSubView("profile", btn), "profile");
+  const reviewEntry = createSettingsRow("auto-review", experimentalGroup);
   const workspaceAux = createAuxExperimentalRow("workspace", btn => openSubView("workspace", btn), "workspace");
   const connectorsEntry = createSettingsRow("mcp", experimentalGroup);
-  const entries = [...builtinEntries, diagnosticsEntry, connectorsEntry];
+  const profileAux = createAuxExperimentalRow("profile", btn => openSubView("profile", btn), "profile");
+  const timelineEntry = createSettingsRow("timeline", experimentalGroup);
+  const translationEntry = createSettingsRow("translation", experimentalGroup);
+  const entries = [...builtinEntries, diagnosticsEntry, reviewEntry, connectorsEntry, timelineEntry, translationEntry];
 
   const featureTitle = element("h2");
   featureTitle.tabIndex = -1;

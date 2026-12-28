@@ -52,7 +52,9 @@ export async function verifyManagedMcp(browser,paired,locale,origin,report,shots
       locale === 'en' ? 'No matching plugins found' : '未找到匹配的插件');
     await filter.press('Escape');
     const detail = await openConnectors(page);
-    await rail.locator('[data-settings-page=translation]').press('Tab');
+    await rail.locator('[data-settings-page=timeline]').press('Tab');
+    assert(await rail.locator('[data-settings-page=translation]').evaluate(el => el === document.activeElement));
+    await rail.locator('[data-settings-page=titles]').press('Tab');
     assert(await rail.locator('[data-action=add-mcp-server]').evaluate(el => el === document.activeElement));
     assert((await serverSettings(page)).can_manage_stdio);
     await detail.getByRole('button',{name:/^(Import servers|导入服务器)/}).click();

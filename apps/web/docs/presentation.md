@@ -2843,11 +2843,13 @@ collapsing to a single column with a mobile back bar below 768px): a sticky left
 navigation rail resizable between 228px and 320px via an 8px `role="separator"`
 handle, containing a 32px `R12` search box and 34px `R12` entry rows (`22×22px`
 artwork icon, title and an update dot or enabled switch only when supported) grouped into
-`data-mine-group="installed"`, `"builtin"` (including the four auxiliary
-tasks), `"connectors"` (with a `+` `Add MCP server` header
-action and configured server entries), and `"experimental"` (official
-enhancements, diagnostics, workspace plugins, and host profile). Filtering inside
-the left rail matches names, summaries, package IDs, and English setting keys locally without
+`data-mine-group="installed"`, `"builtin"` (Subagent, Web search and fetch,
+Agent loop, Shell and Session titles), `"connectors"` (with a `+` `Add MCP
+server` header action and configured server entries), and `"experimental"`.
+Experimental includes the Auto review, Timeline reports and Translation
+model selectors. Keep the Connectors shortcut visible in the initial phone
+view of a clean profile. Use the sparkle icon for official enhancements.
+Filtering inside the left rail matches names, summaries, package IDs, and English setting keys locally without
 fetching Host data. The padded search label focuses the field. On touch devices
 the search label and the Add MCP server action each provide at least 44 × 44
 CSS pixels of hit area. While filtering, collapsed entries in an enabled group

@@ -133,6 +133,10 @@ itself negotiates the service connection.
   disclosure, tab and page boundaries while retaining ordinary fields.
   It covers all ten Installed shortcuts, including stale drafts, live
   scope reads, explicit HTTP MCP refresh and in-memory diagnostics.
+  Check that Session titles stays in Built-in, the three experimental
+  task selectors remain searchable by keyboard and Connectors is visible
+  on a phone before scrolling. With Connectors enabled, Tab moves from
+  Session titles to Add MCP server and from Timeline reports to Translation.
   Set a shared model and effort in Models. Exercise all four task overrides,
   return each to inheritance, and confirm title generation and the shared
   choice survive the other edits in both languages.

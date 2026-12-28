@@ -1,5 +1,5 @@
 import type { WorkbenchController } from "../models/session-store.ts";
-import { isTaskPage, mountAuxiliaryModels } from "./auxiliary-models.ts";
+import { isTaskPage, mountAuxiliaryModels, type TaskPage } from "./auxiliary-models.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 import { t } from "../kernel/i18n.ts";
@@ -20,15 +20,14 @@ import {
   type RetrievalProviderInfo,
 } from "./plugin-configuration.ts";
 
-export const BUILTIN_PAGES = ["subagent", "search", "loop", "shell", "titles", "auto-review", "timeline", "translation"] as const;
-export type PluginPage = typeof BUILTIN_PAGES[number] | "mcp" | "diagnostics";
-
 const settings = {
   shell: { namespace: "rsi.shell", fields: [["timeout_ms", 1, 570000], ["output_bytes", 1, 262144]] },
   loop: { namespace: "rsi.agent-loop", fields: [["max_parallel_tool_calls", 1]] },
   subagent: { namespace: "rsi.subagent", fields: [["max_depth", 0, 8], ["max_live", 1, 4095]] },
   search: { namespace: "rsi.retrieval", fields: [] },
 } satisfies Record<string, { namespace: string; fields: [string, number, number?][] }>;
+
+export type PluginPage = keyof typeof settings | TaskPage | "mcp" | "diagnostics";
 
 export const pageArtwork: Record<PluginPage, WorkbenchIcon> = {
   subagent: "plugin-artwork-subagent",

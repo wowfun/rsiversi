@@ -94,6 +94,28 @@ async function exercise(locale) {
   await page.locator('[data-action=open-plugins]').click();
   await shortcuts.waitFor();
   assert.equal(await shortcuts.locator('[data-settings-page]').count(),10);
+  phase = locale + ' Installed group order and task filtering';
+  const groupPages = group => shortcuts.locator('[data-mine-group="' + group + '"] [data-settings-page]')
+    .evaluateAll(rows => rows.map(row => row.dataset.settingsPage));
+  assert.deepEqual(await groupPages('builtin'),['subagent','search','loop','shell','titles']);
+  assert.deepEqual(await groupPages('experimental'),['diagnostics','auto-review','mcp','timeline','translation']);
+  const search = shortcuts.getByRole('searchbox');
+  await page.setViewportSize(phone);
+  const connector = await shortcuts.locator('[data-mine-group=connectors]').isHidden()
+    ? '[data-settings-page=mcp]' : '[data-action=add-mcp-server]';
+  assert(await shortcuts.locator(connector).evaluate(row => {
+    const box = row.getBoundingClientRect();
+    return box.bottom <= innerHeight && row.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+  }), 'Connectors should be visible on first opening Plugins');
+  for (const key of ['auto-review','timeline','translation']) {
+    await search.fill(key);
+    await search.press('Enter');
+    await detail.locator('h2:focus').waitFor();
+    assert.equal(await detail.getAttribute('data-plugin-settings'),key);
+    await back();
+  }
+  await search.press('Escape');
+  await page.setViewportSize(desktop);
   await shortcuts.locator('[data-aux-row="custom-indexes"]').click();
   const indexes = page.getByRole('switch',{name:/Custom plugin indexes|插件索引/});
   if (await indexes.getAttribute('aria-checked') === 'false') await indexes.press('Space');
@@ -449,7 +471,6 @@ async function exercise(locale) {
   phase = locale + ' Installed filter and Add MCP server';
   await servers.locator('.rsi-plugin-back').tap();
   assert(await inventory.evaluate(el => el.checkVisibility({opacityProperty:true})));
-  const search = shortcuts.getByRole('searchbox');
   const label = shortcuts.locator('label:has(input[type=search])');
   for (const target of [label,quickAdd]) {
     const {width,height} = await target.boundingBox();
