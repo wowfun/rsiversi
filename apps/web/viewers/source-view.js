@@ -143,9 +143,9 @@ export function mountSource(stage, text, lang, strings, createHighlights, {bar, 
       paint.scan(pageText(next-1),lang,carry);
       carries.push(carry.end);
     }
+    const lineClass = "code-line";
     while (number < end) {
       const row = doc.createElement("span");
-      row.className = "code-line";
       row.dataset.line = String(number++);
       const newline = content.indexOf("\n",start);
       const stop = newline < 0 ? content.length : newline + 1;
@@ -153,7 +153,7 @@ export function mountSource(stage, text, lang, strings, createHighlights, {bar, 
       const node = doc.createTextNode(part);
       row.append(node);
       rows.append(row);
-      if (paint) paint.paint(node,part,0,lang,carry);
+      row.className = paint?.paint(node,part,0,lang,carry,lineClass) ?? lineClass;
       start = stop;
     }
     chunk.replaceChildren(rows);

@@ -248,14 +248,15 @@ async function checkSourceContrast(host) {
   const themes = await host.evaluate(el=>{
     const sample = document.createElement("div");
     const line = document.createElement("span");
-    line.className = "code-line is-target";
+    const names = ["kw","str","cmt","num","typ","tag","fn"].map(k=>"rsi-tok-"+k);
+    line.classList.add("code-line","is-target",...names);
     const diff = document.createElement("span");
     diff.className = "rsi-diff-line rsi-diff-colored";
     const code = document.createElement("code");
     sample.append(line,diff,code);
     el.append(sample);
     const token = (owner,name) => getComputedStyle(owner,"::highlight("+name+")");
-    const palette = owner => ["kw","str","cmt","num","typ","tag","fn"].map(k=>token(owner,"rsi-tok-"+k).color);
+    const palette = owner => names.map(name=>token(owner,name).color);
     const colors = ["light","dark"].map(theme=>{
       sample.style.colorScheme = theme;
       return {
@@ -317,6 +318,14 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
     const source = left.locator("pre");
     const target = left.locator('.code-line.is-target[data-line="10001"]');
     await target.waitFor();
+    assert(await target.evaluate(comment=>{
+      const code = document.querySelector("#source-1 .code-line");
+      const colored = (row,kind) => {
+        const token = "::highlight(rsi-tok-" + kind + ")";
+        return getComputedStyle(row,token).color !== getComputedStyle(row.parentElement,token).color;
+      };
+      return colored(comment,"cmt") && !colored(comment,"kw") && colored(code,"kw") && !colored(code,"cmt");
+    }), "Each source line uses only the syntax colors it needs");
     const gutter = await target.evaluate(line=>{
       const prefix = getComputedStyle(line,"::before");
       const inset = line.getBoundingClientRect().left - line.parentElement.getBoundingClientRect().left;

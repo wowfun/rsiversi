@@ -4906,12 +4906,12 @@ button[data-ref-chip]:hover { text-decoration: underline; }
   overflow-wrap: anywhere;
 }
 .rsi-math-display { display: block; padding: 8px; overflow-x: auto; }
-.code-line::highlight(rsi-tok-add), .rsi-diff-colored::highlight(rsi-tok-add), code::highlight(rsi-tok-add),
+.rsi-tok-add::highlight(rsi-tok-add), .rsi-diff-colored::highlight(rsi-tok-add), code::highlight(rsi-tok-add),
 rsi-code-block pre::highlight(rsi-md-add), rsi-code-block code::highlight(rsi-md-add) {
   color: light-dark(#126c3d, #65df99);
   background-color: light-dark(#108a3e12, #55b87919);
 }
-.code-line::highlight(rsi-tok-del), .rsi-diff-colored::highlight(rsi-tok-del), code::highlight(rsi-tok-del),
+.rsi-tok-del::highlight(rsi-tok-del), .rsi-diff-colored::highlight(rsi-tok-del), code::highlight(rsi-tok-del),
 rsi-code-block pre::highlight(rsi-md-del), rsi-code-block code::highlight(rsi-md-del) {
   color: light-dark(#a62c3f, #ff99a4);
   background-color: light-dark(#c30b2410, #d84c6321);

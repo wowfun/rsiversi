@@ -387,13 +387,18 @@ export function innerChange(text: string, other: string) {
 export function createCodeHighlights() {
   if (!canHighlight()) return;
   const marks: Marks = new Map();
-  function paint(source: Text, text: string, offset: number, lang: string, carry: ChunkCarryState) {
+  function paint(source: Text, text: string, offset: number, lang: string, carry: ChunkCarryState, lineClass?: string) {
     if (text.length > maxLineLength) {
       const newline = text.endsWith("\r\n") ? 2 : text.endsWith("\n") ? 1 : 0;
       if (text.length - newline > maxLineLength) return scanCarry(text,lang,carry);
     }
-    tokenizeLine(text, lang, carry, (kind, from, to) =>
-      mark(marks, "rsi-tok-" + kind, tokenRange(source, offset, from, to)));
+    tokenizeLine(text, lang, carry, (kind, from, to) => {
+      const name = "rsi-tok-" + kind;
+      // Source lines need styles only for their own tokens. Set the class once per line.
+      if (lineClass && !lineClass.includes(name)) lineClass += " " + name;
+      mark(marks, name, tokenRange(source, offset, from, to));
+    });
+    return lineClass;
   }
   function compare(source: Text, text: string, offset: number, other: string, side: "old" | "new") {
     const range = innerChange(text,other);
