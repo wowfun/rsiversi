@@ -174,9 +174,11 @@ export type ValidationFailure = {
   backoff?: boolean;
 };
 
-export const DEEPSEEK_LEVELS = ["off", "low", "high", "max"] as const;
-const GEMINI_LEVELS: readonly string[] = ["minimal", "low", "medium", "high", "xhigh"];
-export const CONFIGURABLE_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+const FIXED_LEVELS: Partial<Record<ProviderKind, readonly string[]>> = {
+  deepseek: ["off", "low", "high", "max"],
+  gemini: ["minimal", "low", "medium", "high", "xhigh"],
+};
+const CONFIGURABLE_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 export const RETRY_KINDS = [
   "rate_limited",
   "server",
@@ -295,7 +297,7 @@ function readModelReasoning(
   if (supported.length === 0) {
     return { mode: "none", levels: [], defaultLevel: null };
   }
-  const configurable = provider !== "deepseek";
+  const configurable = !FIXED_LEVELS[provider];
   const levels: ReasoningLevelDraft[] = supported.map(level => {
     const hasWire = configurable && wireMap !== undefined && Object.hasOwn(wireMap, level);
     const rawWire = hasWire ? wireMap[level] : undefined;
@@ -530,8 +532,7 @@ export function buildValidatedProviderDefinition(
 
   const baseCfg = d.baseDefinition?.provider === d.provider ? d.baseDefinition.config : undefined;
   const baseModels = (baseCfg?.language_models ?? {}) as Record<string, Partial<LanguageModelLimitsWire>>;
-  const fixedLevels: readonly string[] | undefined = d.provider === "deepseek" ? DEEPSEEK_LEVELS
-    : d.provider === "gemini" ? GEMINI_LEVELS : undefined;
+  const fixedLevels = FIXED_LEVELS[d.provider];
 
   for (let idx = 0; idx < d.rows.length; idx++) {
     const row = d.rows[idx]!;
@@ -804,14 +805,40 @@ export function createSwitchControl(
   return btn;
 }
 
-export function createHelpButton(doc: Document, ariaLabel: string, helpText: string): HTMLButtonElement {
+export function appendModelHelp(row: HTMLElement, id: string, ariaLabel: string, text: string) {
+  const doc = row.ownerDocument;
   const btn = doc.createElement("button");
   btn.type = "button";
   btn.className = "rsi-models-help-btn";
   btn.setAttribute("aria-label", ariaLabel);
-  btn.title = helpText;
+  btn.setAttribute("aria-describedby", id);
   btn.textContent = "?";
-  return btn;
+  const tip = doc.createElement("span");
+  tip.id = id;
+  tip.popover = "auto";
+  tip.className = "rsi-models-help";
+  tip.setAttribute("role", "tooltip");
+  tip.textContent = text;
+  btn.popoverTargetElement = tip;
+  let pinned = false;
+  const show = () => {
+    if (tip.isConnected && !tip.matches(":popover-open")) tip.showPopover({source: btn});
+  };
+  const hide = () => {
+    if (tip.matches(":popover-open")) tip.hidePopover();
+  };
+  tip.onbeforetoggle = event => { if (event.newState === "closed") pinned = false; };
+  btn.onfocus = () => { if (btn.matches(":focus-visible")) show(); };
+  btn.onblur = hide;
+  btn.onpointerenter = event => { if (event.pointerType === "mouse") show(); };
+  btn.onpointerleave = () => { if (!pinned && !btn.matches(":focus-visible")) hide(); };
+  btn.onclick = event => {
+    // The first activation keeps a preview open. Later activation uses the native toggle.
+    if (!pinned && tip.matches(":popover-open")) event.preventDefault();
+    pinned = true;
+  };
+  row.append(btn, tip);
+  return tip;
 }
 
 let foldCounter = 0;
@@ -1244,10 +1271,10 @@ export function mountModelRow(
 
         const labelSpan = doc.createElement("span");
         labelSpan.className = "rsi-models-model-field-label rsi-models-reasoning-label";
-        labelSpan.append(
-          t("settings.models.reasoning"),
-          createHelpButton(doc, t("settings.models.reasoningHelp"), t("settings.models.reasoningHelpText")),
-        );
+        labelSpan.textContent = t("settings.models.reasoning");
+        const fixedLevels = FIXED_LEVELS[d.provider];
+        appendModelHelp(labelSpan, `rsi-model-reasoning-help-${idx}`, t("settings.models.reasoningHelp"),
+          t(fixedLevels ? "settings.models.reasoningFixedHelp" : "settings.models.reasoningHelpText"));
 
         const rightControls = doc.createElement("span");
         rightControls.className = "rsi-models-reasoning-controls";
@@ -1316,7 +1343,7 @@ export function mountModelRow(
           note.textContent = t("settings.models.reasoningNone");
           reasoningGroup.append(note);
         } else if (row.reasoning.mode === "custom") {
-          const offered: readonly string[] = d.provider === "deepseek" ? DEEPSEEK_LEVELS : d.provider === "gemini" ? GEMINI_LEVELS : CONFIGURABLE_LEVELS;
+          const offered = fixedLevels ?? CONFIGURABLE_LEVELS;
           const used = new Set(row.reasoning.levels.map(item => item.level));
 
           if (row.reasoning.levels.length > 0) {

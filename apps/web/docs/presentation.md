@@ -2860,6 +2860,15 @@ Every provider editor names the key slot it will use inside Advanced settings
 empty name selects `default`. Status, key storage, staged key removal, model
 discovery and the saved provider all use that same name. Typing changes the
 displayed status immediately. Leaving the field checks an unknown name once.
+The API key and reasoning level labels have separate help buttons. Keep
+their 44px touch areas clear of the inputs and switches around them. Hover
+or keyboard focus previews the explanation. Activating the button keeps
+it open for reading. Tap again, click outside, press Escape or tab away
+to dismiss it without closing Settings or changing the draft. The text
+describes the button to assistive technology and fits the viewport.
+Authentication help follows the edited slot and explains the priority of a
+saved key over a configured environment variable. Reasoning help distinguishes
+fixed protocol mappings from editable API values.
 At first setup with the default API endpoint, offer Fetch available models
 when the current slot has a key or the user enters a nonblank value. Changing the slot
 updates the action immediately and when its check finishes. Neither event

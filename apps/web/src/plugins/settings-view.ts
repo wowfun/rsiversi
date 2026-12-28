@@ -489,6 +489,7 @@ export function createSettingsDialogController(
     },
     handleKeyDown(ev: KeyboardEvent) {
       if (ev.key === "Escape") {
+        if (view?.dialogEl.querySelector(":popover-open")) return;
         if (models?.hasOpenSubModal()) {
           ev.preventDefault();
           models.closeTopSubModal();

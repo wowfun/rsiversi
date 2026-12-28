@@ -9950,12 +9950,42 @@ async function checkProviderSlots(context, origin, locale) {
     if (await page.locator('[data-action="replace-credential"]').isVisible()) {
       await page.locator('[data-action="replace-credential"]').click();
     }
+    const authHelp = card.getByRole("button", {name:/Authentication details|认证说明/});
+    const explanation = card.getByRole("tooltip");
     await page.locator("#rsi-prov-secret").fill("fixture-only");
+    await authHelp.press("Enter");
+    assert(await explanation.isVisible(), "keyboard activation opens authentication help");
+    assert.match(await explanation.innerText(), /default/);
+    assert.equal(await explanation.getAttribute("id"), await authHelp.getAttribute("aria-describedby"));
+    await page.keyboard.press("Escape");
+    assert(await authHelp.evaluate(node => node === document.activeElement));
+    assert(await explanation.isHidden());
+    await authHelp.hover();
+    assert(await explanation.isVisible());
+    await authHelp.click();
+    await page.mouse.move(0,0);
+    assert(await explanation.isVisible(), "click keeps the explanation open for reading");
+    await page.keyboard.press("Tab");
+    assert(await explanation.isHidden());
+    assert(await card.locator('[data-action="replace-credential"]:focus').count());
+    await page.keyboard.press("Shift+Tab");
+    assert(await explanation.isVisible(), "keyboard focus previews guidance");
+    await page.keyboard.press("Tab");
+    assert(await explanation.isHidden());
     await page.locator('[data-action="add-model-row"]').click();
     const kept=await before.evaluate(el=>el.isConnected);
     console.info("saved card retained",kept);
     assert.ok(kept);
     assert.ok(await page.locator("#rsi-model-id-1:focus").count());
+    const reasoningHelp = card.getByRole("button", {name:/About reasoning levels|推理等级说明/});
+    await reasoningHelp.click();
+    assert.match(await explanation.innerText(), /fixed|固定/);
+    assert(await explanation.evaluate(node => {
+      const box = node.getBoundingClientRect();
+      return box.left >= 0 && box.right <= innerWidth && box.top >= 0 && box.bottom <= innerHeight;
+    }), "reasoning help stays within the phone viewport");
+    await reasoningHelp.click();
+    assert(await explanation.isHidden());
     const extra=card.locator("#provider-extra");
     await extra.scrollIntoViewIfNeeded();
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"extra-"+locale+".png")});
@@ -11216,6 +11246,11 @@ async function checkProviderProtocols(context, origin, locale) {
       await family.selectOption(kind);
       assert.equal(await endpoint.inputValue(), "https://gateway.invalid");
       assert.equal(await custom.locator("#rsi-prov-path").count(),kind==="openai-compatible" ? 1 : 0);
+      const details = custom.getByRole("button", {name:/About reasoning levels|推理等级说明/});
+      await details.press("Enter");
+      assert.match(await custom.getByRole("tooltip").innerText(), kind==="gemini" ? /fixed|固定/ : /“off”/);
+      await page.keyboard.press("Escape");
+      assert(await details.evaluate(node => node === document.activeElement));
       if (kind==="gemini" && process.env.RSI_WEB_REPORT) {
         await mkdir(process.env.RSI_WEB_REPORT,{recursive:true});
         await page.screenshot({path:join(process.env.RSI_WEB_REPORT,`model-protocols-${locale}.png`)});

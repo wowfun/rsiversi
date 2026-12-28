@@ -28,7 +28,7 @@ import {
   blankModelRow,
   buildValidatedProviderDefinition,
   createFoldSection,
-  createHelpButton,
+  appendModelHelp,
   createStyledCheckbox,
   discoveredModelRow,
   editProviderDraft,
@@ -855,19 +855,18 @@ export function createModelsSettingsController(
       // Help button & status hint host for API key field
       const keyFieldWrap = doc.createElement("div");
       keyFieldWrap.className = "rsi-models-field";
+      const keyHeading = doc.createElement("div");
+      keyHeading.className = "rsi-models-field-label";
       const keyLabelEl = doc.createElement("label");
-      keyLabelEl.className = "rsi-models-field-label";
-      const keyHelpBtn = createHelpButton(
-        doc,
-        t("settings.models.authHelp"),
-        t("settings.models.keyHelp", { slot: d.slot }),
-      );
-      keyLabelEl.append(t("settings.models.apiKey"), keyHelpBtn);
+      keyLabelEl.textContent = t("settings.models.apiKey");
+      keyHeading.append(keyLabelEl);
+      const keyHelpText = () => t("settings.models.keyHelp", {slot: d.slot});
+      const keyHelp = appendModelHelp(keyHeading, "rsi-prov-key-help", t("settings.models.authHelp"), keyHelpText());
 
       const keyControlHost = doc.createElement("div");
       const keyHintEl = doc.createElement("p");
       keyHintEl.id = "rsi-prov-key-hint";
-      keyFieldWrap.append(keyLabelEl, keyControlHost, keyHintEl);
+      keyFieldWrap.append(keyHeading, keyControlHost, keyHintEl);
 
       let keyEvents: AbortController | undefined;
       let keyModeRendered: "display" | "locked" | "input" | null = null;
@@ -880,7 +879,6 @@ export function createModelsSettingsController(
         const available = status?.availability;
         const readOnlyKey = status?.editable === false;
         const stored = hasStoredFileOrKeyringKey(status);
-        keyHelpBtn.title = t("settings.models.keyHelp", { slot: d.slot });
 
         // Status hint below field
         const defaultEnvHint = d.slot === "default" ? DEFAULT_KEY[d.provider] : "";
@@ -1182,6 +1180,7 @@ export function createModelsSettingsController(
         const nextSlot = slotInput.value.trim() || "default";
         if (nextSlot !== d.slot) {
           d.slot = nextSlot;
+          keyHelp.textContent = keyHelpText();
           d.pendingKeyRemoval = false;
           if (!secretInput.value) d.keyEditMode = "readOnly";
           forgetKeyLookup(d);

@@ -63,6 +63,16 @@ try {
   await slot.press('Tab');
   await editor.locator('#rsi-prov-key-hint').filter({hasText:'empty'}).waitFor();
   assert(await discover.isHidden());
+  const help = editor.getByRole('button',{name:'Authentication details'});
+  await help.scrollIntoViewIfNeeded();
+  const box = await help.boundingBox();
+  assert(box.width >= 44 && box.height >= 44);
+  await page.touchscreen.tap(box.x + box.width/2, box.y + box.height - 2);
+  const tip = editor.getByRole('tooltip');
+  assert(await tip.isVisible(), 'the entire authentication help target is clear of the key field');
+  assert.match(await tip.innerText(), /“empty”/);
+  await help.tap();
+  assert(await tip.isHidden());
   await slot.fill('named');
   await slot.press('Tab');
   await editor.locator('[data-action="replace-credential"]').waitFor();

@@ -382,7 +382,7 @@ test("model rows and retry editor mount inner controls lazily and report validat
     }
   }
   const fakeDoc = {
-    createElement: tag => new FakeEl(tag),
+    createElement: tag => Object.assign(new FakeEl(tag), {ownerDocument:fakeDoc}),
     createElementNS: (_ns, tag) => new FakeEl(tag),
     createTextNode: text => ({ textContent: text }),
   };
@@ -398,11 +398,14 @@ test("model rows and retry editor mount inner controls lazily and report validat
   });
   assert.equal(entry.querySelector(".rsi-models-advanced"), null, "folded model row must mount zero advanced controls");
   assert.equal(entry.querySelector("#rsi-model-img-0"), null);
+  assert.equal(entry.querySelector(".rsi-models-help"), null);
 
   // Expanding mounts capacity, input-types, and reasoning switch lazily.
   entry.querySelector('[data-action="toggle-model-row-0"]').dispatch("click");
   assert.ok(entry.querySelector(".rsi-models-advanced"), "expanding model row mounts advanced controls on demand");
   assert.ok(entry.querySelector("#rsi-model-img-0"));
+  assert.equal(entry.querySelector(".rsi-models-help-btn").getAttribute("aria-describedby"),
+    entry.querySelector(".rsi-models-help").id);
 
   // Collapsing releases mounted advanced controls.
   entry.querySelector('[data-action="toggle-model-row-0"]').dispatch("click");
@@ -581,7 +584,7 @@ test("model display names round-trip, validate, render on folded/expanded rows, 
     }
   }
   const rowDoc = {
-    createElement: tag => new MiniEl(tag),
+    createElement: tag => Object.assign(new MiniEl(tag), {ownerDocument:rowDoc}),
     createElementNS: (_ns, tag) => new MiniEl(tag),
     createTextNode: text => ({ textContent: text }),
   };

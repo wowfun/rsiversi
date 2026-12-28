@@ -8011,6 +8011,29 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
   border-color: var(--rsi-text-tertiary);
 }
 
+.rsi-models-help {
+  box-sizing: border-box;
+  width: min(320px, calc(100vw - 24px));
+  max-height: min(45dvh, 240px);
+  padding: 10px 12px;
+  border: 1px solid var(--rsi-border);
+  border-radius: var(--rsi-radius-md);
+  background: var(--rsi-surface-layer-2);
+  color: var(--rsi-text);
+  box-shadow: var(--rsi-elevation-prominent);
+  font-size: 13px;
+  line-height: 1.5;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+  @supports (position-area: bottom) {
+    inset: auto;
+    margin: 0 12px;
+    position-area: top span-all;
+    justify-self: anchor-center;
+    position-try-fallbacks: flip-block;
+  }
+}
+
 @media (hover: hover) {
   .rsi-models-help-btn:hover {
     color: var(--rsi-text);
@@ -9363,7 +9386,18 @@ select.rsi-models-input {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    margin: -14px -10px;
+    margin: -14px -6px;
+  }
+
+  .rsi-models-field-label .rsi-models-help-btn {
+    margin-block: -8px 0;
+    padding-top: 8px;
+  }
+
+  .rsi-models-setup-card .rsi-models-editor-header { padding-inline-end: 44px; }
+  .rsi-models-setup-card .rsi-models-field-label .rsi-models-help-btn {
+    margin: -26px 0 0 auto;
+    padding: 0;
   }
 
   .rsi-models-help-btn::before {
