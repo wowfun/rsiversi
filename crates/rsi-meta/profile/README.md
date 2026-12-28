@@ -357,6 +357,9 @@ diagnostics. Plugin-supplied error text is intended for the local operator.
 Observed child state is a Profile-owned lifecycle category: `Failed` deliberately
 does not carry the Runtime/plugin failure string, while `Pending` retains only
 Meta's already-bounded dependency report.
+Repeated status reads share the last published instance list while the Runtime
+has no new changes. A synchronous read after invalidation refreshes the
+observed children. The child watches remain authoritative for subscribers.
 The controller installs child watch receivers synchronously and refreshes the
 current snapshots before awaiting them, so a transition between graph capture
 and task polling cannot be lost. Subscriptions stay installed across child

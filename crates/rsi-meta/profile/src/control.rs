@@ -193,7 +193,7 @@ pub struct ProfileStatus {
     watcher: WatcherHealth,
     source_digest: String,
     target: Arc<[ProfileTargetStatus]>,
-    observed: Vec<ProfileInstanceStatus>,
+    observed: Arc<[ProfileInstanceStatus]>,
     diagnostic: Option<String>,
     last_attempt: Option<ProfileAttempt>,
 }
@@ -828,6 +828,7 @@ struct Controller {
 
 #[derive(Debug)]
 struct ControllerState {
+    changes: rsi_meta::RuntimeChanges,
     revision: u64,
     health: ProfileHealth,
     watcher: WatcherHealth,
@@ -856,7 +857,7 @@ impl Controller {
             watcher: WatcherHealth::Inactive,
             source_digest: initial.candidate.source_digest().to_owned(),
             target: initial.status.clone(),
-            observed: Vec::new(),
+            observed: Arc::default(),
             diagnostic: None,
             last_attempt: None,
         };
@@ -906,6 +907,7 @@ impl Controller {
             ));
         }
         *state = Some(ControllerState {
+            changes: context.runtime().subscribe(),
             revision: 1,
             health: ProfileHealth::Converging,
             watcher,
@@ -953,7 +955,7 @@ impl Controller {
     }
 
     fn status(&self) -> ProfileStatus {
-        self.refresh_observed()
+        self.refresh_observed(false)
             .unwrap_or_else(|| self.status_tx.borrow().clone())
     }
 
@@ -1202,7 +1204,11 @@ impl Controller {
         }
         Ok((
             revision,
-            status_from_state(state, self.limits.maximum_diagnostic_bytes).health,
+            if matches!(state.changes.has_changed(), Ok(true)) {
+                status_from_state(state, self.limits.maximum_diagnostic_bytes).health
+            } else {
+                state.health
+            },
             state.context.clone(),
             previous,
         ))
@@ -1576,16 +1582,21 @@ impl Controller {
         false
     }
 
-    fn refresh_observed(&self) -> Option<ProfileStatus> {
+    fn refresh_observed(&self, from_watcher: bool) -> Option<ProfileStatus> {
         let mut state = self.state.lock().expect("Profile state poisoned");
         let state = state.as_mut()?;
-        if state.health == ProfileHealth::Converging {
+        // A child watch may wake before the corresponding Runtime invalidation.
+        if state.health == ProfileHealth::Converging
+            || (!from_watcher && !matches!(state.changes.has_changed(), Ok(true)))
+        {
             return None;
         }
         Some(self.publish_locked_state(state))
     }
 
     fn publish_locked_state(&self, state: &mut ControllerState) -> ProfileStatus {
+        // A change during collection must remain visible to the next reader.
+        state.changes.revision();
         let status = status_from_state(state, self.limits.maximum_diagnostic_bytes);
         state.health = status.health;
         state.diagnostic.clone_from(&status.diagnostic);
@@ -1596,6 +1607,7 @@ impl Controller {
         self.status_tx.send_if_modified(|previous| {
             status.revision = previous.revision;
             if *previous == status {
+                status.observed = Arc::clone(&previous.observed);
                 return false;
             }
             status.revision = previous
@@ -1746,7 +1758,7 @@ impl Controller {
 
     async fn refresh_loop(self: &Arc<Self>, mut stop: watch::Receiver<bool>) {
         loop {
-            let handles = self
+            let receivers = self
                 .state
                 .lock()
                 .expect("Profile state poisoned")
@@ -1755,15 +1767,11 @@ impl Controller {
                     state
                         .active
                         .iter()
-                        .map(|entry| entry.handle.clone())
+                        .map(|entry| entry.handle.subscribe())
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
-            let receivers = handles
-                .into_iter()
-                .map(|handle| handle.subscribe())
-                .collect::<Vec<_>>();
-            let _ = self.refresh_observed();
+            let _ = self.refresh_observed(true);
             let mut subscriptions = receivers
                 .into_iter()
                 .map(next_child_change)
@@ -1781,7 +1789,7 @@ impl Controller {
                             while let Some(Some(change)) = subscriptions.next().now_or_never() {
                                 ready.push(change);
                             }
-                            let _ = self.refresh_observed();
+                            let _ = self.refresh_observed(true);
                             for (receiver, open) in ready {
                                 if open { subscriptions.push(next_child_change(receiver)); }
                             }
@@ -2282,7 +2290,7 @@ fn stopped_status() -> ProfileStatus {
         watcher: WatcherHealth::Inactive,
         source_digest: String::new(),
         target: Arc::from([]),
-        observed: Vec::new(),
+        observed: Arc::default(),
         diagnostic: None,
         last_attempt: None,
     }

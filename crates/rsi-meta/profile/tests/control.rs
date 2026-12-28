@@ -1168,8 +1168,12 @@ async fn control_is_a_typed_local_service_and_healthy_equal_tree_is_unchanged() 
     write_profile(&temp.path().join("profile.toml"), "ok");
     let (runtime, handle, control, starts) = start(temp.path(), UpdateMode::Replayable).await;
     assert_eq!(starts.load(Ordering::SeqCst), 1);
-    assert_eq!(control.status().revision(), 1);
-    assert_eq!(control.status().health(), ProfileHealth::Converged);
+    let first = control.status();
+    let second = control.status();
+    assert_eq!(first.revision(), 1);
+    assert_eq!(second.health(), ProfileHealth::Converged);
+    assert_eq!(first.observed().len(), 1);
+    assert!(std::ptr::eq(first.observed(), second.observed()));
     assert!(
         runtime
             .root()
@@ -1189,7 +1193,8 @@ async fn control_is_a_typed_local_service_and_healthy_equal_tree_is_unchanged() 
 
     let _ = handle.dispose().await;
     assert_eq!(control.status().health(), ProfileHealth::Stopped);
-    let _ = runtime.shutdown().await;
+    assert!(runtime.shutdown().await.is_clean());
+    assert_eq!(runtime.resource_snapshot().fibers.current, 0);
 }
 
 #[tokio::test]
