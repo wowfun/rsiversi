@@ -301,9 +301,6 @@ impl JobControl for PanickingCallbackControl {
     }
 }
 
-#[derive(Clone, Debug)]
-struct TestRequest(Arc<TestControl>);
-
 #[derive(Debug, Default)]
 struct TestProducer {
     starts: AtomicUsize,
@@ -312,17 +309,11 @@ struct TestProducer {
 #[async_trait::async_trait]
 
 impl JobProducer for TestProducer {
-    async fn start(&self, request: &JobRequest) -> Result<Arc<dyn JobControl>> {
+    async fn start(&self, request: JobRequest) -> Result<Arc<dyn JobControl>> {
         self.starts.fetch_add(1, Ordering::AcqRel);
-        if let Some(request) = request.downcast_ref::<TestRequest>() {
-            return Ok(request.0.clone());
-        }
-        request
-            .downcast_ref::<Arc<dyn JobControl>>()
-            .cloned()
-            .ok_or_else(|| {
-                JobsError::InvalidInput("test producer received the wrong request type".into())
-            })
+        request.downcast::<Arc<dyn JobControl>>().ok_or_else(|| {
+            JobsError::InvalidInput("test producer received the wrong request type".into())
+        })
     }
 }
 
@@ -332,7 +323,7 @@ struct FailingProducer;
 #[async_trait::async_trait]
 
 impl JobProducer for FailingProducer {
-    async fn start(&self, _request: &JobRequest) -> Result<Arc<dyn JobControl>> {
+    async fn start(&self, _request: JobRequest) -> Result<Arc<dyn JobControl>> {
         Err(JobsError::Execution("start rejected".into()))
     }
 }
@@ -372,7 +363,7 @@ fn submission(producer: &str, name: &str, control: Arc<TestControl>) -> JobSubmi
         name: name.into(),
         producer: producer.into(),
         origin: None,
-        request: JobRequest::new(TestRequest(control)),
+        request: JobRequest::new(control as Arc<dyn JobControl>),
         reporting: rsi_jobs::JobReporting::Required,
     }
 }
@@ -1508,7 +1499,7 @@ struct BlockingStartProducer {
 #[async_trait::async_trait]
 
 impl JobProducer for BlockingStartProducer {
-    async fn start(&self, _request: &JobRequest) -> Result<Arc<dyn JobControl>> {
+    async fn start(&self, _request: JobRequest) -> Result<Arc<dyn JobControl>> {
         self.control.start_task.get_or_init(tokio::task::id);
         self.entered.notify_one();
         let (lock, changed) = &*self.release;
@@ -1665,7 +1656,7 @@ struct BlockingDropProducer {
 }
 #[async_trait::async_trait]
 impl JobProducer for BlockingDropProducer {
-    async fn start(&self, _: &JobRequest) -> Result<Arc<dyn JobControl>> {
+    async fn start(&self, _: JobRequest) -> Result<Arc<dyn JobControl>> {
         Err(JobsError::Execution("unused fixture".into()))
     }
 }
@@ -1727,7 +1718,7 @@ struct DelayedStart {
 }
 #[async_trait]
 impl JobProducer for DelayedStart {
-    async fn start(&self, _: &JobRequest) -> Result<Arc<dyn JobControl>> {
+    async fn start(&self, _: JobRequest) -> Result<Arc<dyn JobControl>> {
         self.entered.notify_one();
         self.release.notified().await;
         Ok(self.control.clone())
@@ -1856,7 +1847,7 @@ struct UncertainStart {
 }
 #[async_trait]
 impl JobProducer for UncertainStart {
-    async fn start(&self, _: &JobRequest) -> Result<Arc<dyn JobControl>> {
+    async fn start(&self, _: JobRequest) -> Result<Arc<dyn JobControl>> {
         self.entered.notify_one();
         self.release.notified().await;
         if self.unpublished {

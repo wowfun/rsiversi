@@ -22,10 +22,7 @@ use rsi_tools_protocol::{ToolExecution, ToolProcess};
 pub use runtime::ProgramRpc;
 use serde::Deserialize;
 use serde_json::Value;
-use std::{
-    ffi::OsString,
-    sync::{Arc, Mutex},
-};
+use std::{ffi::OsString, sync::Arc};
 use tokio_util::sync::CancellationToken;
 pub use tool::ProgramToolsFactory;
 
@@ -112,27 +109,16 @@ impl ProgramRuntime {
         let definitions = runtime::contain_sync(|| rpc.definitions()).map_err(|_| {
             ProgramError::Failed("program RPC definitions panicked before admission".into())
         })?;
-        let (outcome, result) = tokio::sync::watch::channel(None);
-        let request = Arc::new(runtime::Request {
+        let (control, completion) = runtime::Control::channel(execution.cancellation.child_token());
+        let request = runtime::Request {
             scope: execution
                 .extension::<rsi_agent_turn_protocol::ProgramScope>()
                 .map(|scope| (scope, process.enforcement().clone())),
-            spec: Mutex::new(Some(DuplexProcessSpec {
-                process,
-                stdout_buffer_bytes: runtime::MAXIMUM_FRAME,
-                stderr_max_bytes: 64 * 1024,
-                termination_grace_ms: 500,
-            })),
             script,
             maximum_subcalls: timeout_ms * 1024 / 60_000,
             definitions,
             rpc,
-            cancelled_at_settlement: std::sync::atomic::AtomicBool::new(false),
-            start: CancellationToken::new(),
-            cancel: execution.cancellation.child_token(),
-            outcome: result,
-            completion: Mutex::new(Some(outcome)),
-        });
+        };
         let id = self
             .jobs
             .submit(
@@ -143,7 +129,17 @@ impl ProgramRuntime {
                     origin: execution
                         .extension::<rsi_jobs::JobOrigin>()
                         .map(|origin| origin.as_str().to_owned()),
-                    request: JobRequest::new(request.clone()),
+                    request: JobRequest::new(runtime::Launch {
+                        request,
+                        control: control.clone(),
+                        spec: DuplexProcessSpec {
+                            process,
+                            stdout_buffer_bytes: runtime::MAXIMUM_FRAME,
+                            stderr_max_bytes: 64 * 1024,
+                            termination_grace_ms: 500,
+                        },
+                        completion,
+                    }),
                     reporting: rsi_jobs::JobReporting::Required,
                 },
             )
@@ -151,7 +147,7 @@ impl ProgramRuntime {
             .map_err(ProgramError::from)?;
         Ok(AdmittedProgram {
             id,
-            request,
+            control,
             started: false,
         })
     }
@@ -160,7 +156,7 @@ impl ProgramRuntime {
 #[derive(Debug)]
 pub struct AdmittedProgram {
     id: String,
-    request: Arc<runtime::Request>,
+    control: Arc<runtime::Control>,
     started: bool,
 }
 impl AdmittedProgram {
@@ -176,16 +172,16 @@ impl AdmittedProgram {
         if self.started {
             return Err("program already started".into());
         }
-        if self.request.cancel.is_cancelled() {
+        if self.control.cancel.is_cancelled() {
             return Err("program was cancelled before start".into());
         }
         self.started = true;
-        self.request.start.cancel();
+        self.control.start.cancel();
         Ok(())
     }
     /// Requests cancellation; `result` joins the engine and its RPC owners.
     pub fn cancel(&self) {
-        self.request.cancel.cancel();
+        self.control.cancel.cancel();
     }
     pub(crate) async fn cancel_with(&self, reason: &str) -> Result<Value, ProgramError> {
         self.cancel();
@@ -200,12 +196,12 @@ impl AdmittedProgram {
     /// # Errors
     /// Reports script, protocol, cancellation or process-settlement failure.
     pub async fn result(&self) -> Result<Value, ProgramError> {
-        runtime::wait_result(self.request.outcome.clone()).await
+        runtime::wait_result(self.control.outcome.clone()).await
     }
 }
 impl Drop for AdmittedProgram {
     fn drop(&mut self) {
-        self.request.cancel.cancel();
+        self.control.cancel.cancel();
     }
 }
 /// Local runtime service, independent of any model-visible Tool catalog.

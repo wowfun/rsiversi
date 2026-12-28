@@ -37,7 +37,8 @@ Bash receives `--noprofile --norc -c <command>`. PowerShell receives
 `-NoLogo -NoProfile -NonInteractive -Command <command>` with an explicit UTF-8 output
 preamble. The exact Sandbox plan is used for every process. A Local lease seals
 that explicit invocation and environment before approval; a target lease resolves
-the selected shell's selector on the target. A prepared plan is single-use.
+the selected shell's selector on the target. The single-use plan moves into
+the producer through the [Jobs request](../../rsi-jobs/core/README.md).
 Execution never substitutes its program or environment after approval.
 
 The approval card discloses the optional one-line `description`, the resolved

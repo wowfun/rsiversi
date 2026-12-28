@@ -13,7 +13,7 @@ use serde_json::Value;
 use std::{
     fmt,
     sync::{
-        Arc, Mutex,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -43,21 +43,23 @@ pub trait ProgramRpc: fmt::Debug + Send + Sync + 'static {
 type CompletionSender = watch::Sender<Option<Result<Value, ProgramError>>>;
 
 #[derive(Debug)]
+pub(crate) struct Launch {
+    pub request: Request,
+    pub control: Arc<Control>,
+    pub spec: DuplexProcessSpec<rsi_tools_protocol::ToolProcess>,
+    pub completion: CompletionSender,
+}
+
+#[derive(Debug)]
 pub(crate) struct Request {
     pub scope: Option<(
         Arc<rsi_agent_turn_protocol::ProgramScope>,
         rsi_sandbox::EnforcementStamp,
     )>,
-    pub spec: Mutex<Option<DuplexProcessSpec<rsi_tools_protocol::ToolProcess>>>,
     pub script: String,
     pub maximum_subcalls: u64,
     pub definitions: Value,
     pub rpc: Arc<dyn ProgramRpc>,
-    pub start: CancellationToken,
-    pub cancel: CancellationToken,
-    pub cancelled_at_settlement: AtomicBool,
-    pub outcome: watch::Receiver<Option<Result<Value, ProgramError>>>,
-    pub completion: Mutex<Option<CompletionSender>>,
 }
 #[derive(Debug)]
 pub(crate) struct Producer {
@@ -66,27 +68,19 @@ pub(crate) struct Producer {
 }
 #[async_trait::async_trait]
 impl JobProducer for Producer {
-    async fn start(&self, request: &JobRequest) -> rsi_jobs::Result<Arc<dyn JobControl>> {
-        let request = request
-            .downcast_ref::<Arc<Request>>()
-            .ok_or_else(|| JobsError::InvalidInput("wrong program producer request".into()))?
-            .clone();
-        let control = Arc::new(Control {
-            request: request.clone(),
-            stderr: Mutex::new(None),
-        });
-        let completion = request
-            .completion
-            .lock()
-            .map_err(|_| JobsError::InvalidInput("program completion lock poisoned".into()))?
-            .take()
-            .ok_or_else(|| JobsError::InvalidInput("program was already admitted".into()))?;
+    async fn start(&self, request: JobRequest) -> rsi_jobs::Result<Arc<dyn JobControl>> {
+        let Launch {
+            request,
+            control,
+            spec,
+            completion,
+        } = request
+            .downcast::<Launch>()
+            .ok_or_else(|| JobsError::InvalidInput("wrong program producer request".into()))?;
         let owner = ExecutionGuard::new(
             Execution {
-                rpc_cancel: request.cancel.child_token(),
-                request,
+                rpc_cancel: control.cancel.child_token(),
                 control: control.clone(),
-                provider: self.process.clone(),
                 spawning: None,
                 process: None,
                 calls: FuturesUnordered::new(),
@@ -95,23 +89,41 @@ impl JobProducer for Producer {
             },
             self.tasks.clone(),
         );
-        self.tasks.spawn(owner.run());
+        let provider = self.process.clone();
+        let launch = contain(async move {
+            rsi_tools_protocol::ToolProcess::spawn_duplex(spec, provider.as_ref())
+                .await
+                .map_err(ProgramError::from)
+        });
+        self.tasks.spawn(owner.run(request, launch.boxed()));
         Ok(control)
     }
 }
 #[derive(Debug)]
-struct Control {
-    request: Arc<Request>,
-    stderr: Mutex<Option<rsi_process::ProcessRead>>,
+pub(crate) struct Control {
+    pub start: CancellationToken,
+    pub cancel: CancellationToken,
+    pub outcome: watch::Receiver<Option<Result<Value, ProgramError>>>,
+    cancelled_at_settlement: AtomicBool,
+    stderr: OnceLock<rsi_process::ProcessRead>,
+}
+impl Control {
+    pub fn channel(cancel: CancellationToken) -> (Arc<Self>, CompletionSender) {
+        let (completion, outcome) = watch::channel(None);
+        let control = Arc::new(Self {
+            start: CancellationToken::new(),
+            cancel,
+            outcome,
+            cancelled_at_settlement: AtomicBool::new(false),
+            stderr: OnceLock::new(),
+        });
+        (control, completion)
+    }
 }
 #[async_trait]
 impl JobControl for Control {
     fn read(&self, stream: JobStream, offset: u64) -> rsi_jobs::Result<JobOutputRead> {
-        let output = self
-            .stderr
-            .lock()
-            .map_err(|_| JobsError::InvalidInput("program output lock poisoned".into()))?;
-        let Some(output) = output.as_ref().filter(|_| stream == JobStream::Stderr) else {
+        let Some(output) = self.stderr.get().filter(|_| stream == JobStream::Stderr) else {
             return Ok(JobOutputRead {
                 full_output: None,
                 bytes: vec![],
@@ -132,10 +144,10 @@ impl JobControl for Control {
         })
     }
     fn cancel(&self) {
-        self.request.cancel.cancel();
+        self.cancel.cancel();
     }
     async fn wait(&self) -> rsi_jobs::Result<JobTerminal> {
-        let mut outcome = self.request.outcome.clone();
+        let mut outcome = self.outcome.clone();
         let settled = outcome.wait_for(Option::is_some).await;
         let result = settled
             .as_ref()
@@ -145,7 +157,7 @@ impl JobControl for Control {
         Ok(JobTerminal {
             status: if matches!(result, Err(ProgramError::OutcomeUnknown)) {
                 JobStatus::OutcomeUnknown
-            } else if self.request.cancelled_at_settlement.load(Ordering::Acquire) {
+            } else if self.cancelled_at_settlement.load(Ordering::Acquire) {
                 JobStatus::Cancelled
             } else if result.is_ok() {
                 JobStatus::Completed
@@ -229,9 +241,7 @@ impl Drop for Completion {
 // Resource slots live outside the caught/abortable driver. A dropped driver
 // transfers them, including a move-only pending spawn, without replaying work.
 struct Execution {
-    request: Arc<Request>,
     control: Arc<Control>,
-    provider: Arc<dyn DuplexProcess>,
     spawning: Option<Spawn>,
     process: Option<ManagedDuplexProcess>,
     rpc_cancel: CancellationToken,
@@ -240,37 +250,20 @@ struct Execution {
     completion: Completion,
 }
 impl Execution {
-    async fn drive(&mut self) -> Result<Value, ProgramError> {
+    async fn drive(&mut self, request: Request, launch: Spawn) -> Result<Value, ProgramError> {
         tokio::select! {
             biased;
-            () = self.request.cancel.cancelled() => return Err("program cancelled before start".into()),
-            () = self.request.start.cancelled() => {}
+            () = self.control.cancel.cancelled() => return Err("program cancelled before start".into()),
+            () = self.control.start.cancelled() => {}
         }
-        let spec = self
-            .request
-            .spec
-            .lock()
-            .map_err(|_| "program plan lock poisoned")?
-            .take()
-            .ok_or("program plan was already consumed")?;
-        let provider = self.provider.clone();
-        self.spawning = Some(
-            async move {
-                contain(async move {
-                    rsi_tools_protocol::ToolProcess::spawn_duplex(spec, provider.as_ref())
-                        .await
-                        .map_err(ProgramError::from)
-                })
-                .await
-            }
-            .boxed(),
-        );
+        self.spawning = Some(launch);
         self.obtain_process().await?;
         let process = self.process.as_ref().ok_or(ProgramError::OutcomeUnknown)?;
         run_exchange(
             process.stdin(),
             process.stdout(),
-            &self.request,
+            &request,
+            &self.control.cancel,
             &mut self.calls,
             &self.rpc_cancel,
         )
@@ -312,11 +305,7 @@ impl Execution {
             }
             match contain_sync(|| process.stderr().read_from(0)) {
                 Ok(Ok(read)) => {
-                    *self
-                        .control
-                        .stderr
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(read);
+                    let _ = self.control.stderr.set(read);
                 }
                 // A panic violates the Process boundary even though ordinary stderr
                 // read errors only lose diagnostics; script success is still provisional.
@@ -324,9 +313,9 @@ impl Execution {
                 Ok(Err(_)) => {}
             }
         }
-        self.request
+        self.control
             .cancelled_at_settlement
-            .store(self.request.cancel.is_cancelled(), Ordering::Release);
+            .store(self.control.cancel.is_cancelled(), Ordering::Release);
         self.completion.publish(
             self.result
                 .take()
@@ -356,9 +345,9 @@ impl ExecutionGuard {
             runtime: tokio::runtime::Handle::current(),
         }
     }
-    async fn run(mut self) {
+    async fn run(mut self, request: Request, launch: Spawn) {
         let state = self.state.as_mut().expect("owned execution");
-        state.result = Some(contain(state.drive()).await);
+        state.result = Some(contain(state.drive(request, launch)).await);
         state.settle().await;
         self.state.take();
     }
@@ -367,7 +356,7 @@ impl Drop for ExecutionGuard {
     fn drop(&mut self) {
         if let Some(mut state) = self.state.take() {
             state.result = Some(Err(ProgramError::OutcomeUnknown));
-            state.request.cancel.cancel();
+            state.control.cancel.cancel();
             state.rpc_cancel.cancel();
             // Acquiring the new tracker token precedes releasing this task's
             // token. The continuation is deliberately not another restart guard.
@@ -411,6 +400,7 @@ async fn run_exchange(
     input: Arc<dyn DuplexInput>,
     output: Arc<dyn DuplexOutput>,
     request: &Request,
+    cancel: &CancellationToken,
     calls: &mut Calls,
     rpc_cancel: &CancellationToken,
 ) -> Result<Value, ProgramError> {
@@ -436,7 +426,7 @@ async fn run_exchange(
         bytes = encode_frame(&start)?;
     }
     drop(start);
-    write_encoded(input.as_ref(), bytes, &request.cancel).await?;
+    write_encoded(input.as_ref(), bytes, cancel).await?;
     let mut last_id = 0;
     let mut remaining = request.maximum_subcalls;
     let reading = read_frame(output.as_ref());
@@ -444,14 +434,14 @@ async fn run_exchange(
     loop {
         tokio::select! {
             biased;
-            () = request.cancel.cancelled() => return Err("program cancelled".into()),
+            () = cancel.cancelled() => return Err("program cancelled".into()),
             Some((id, value)) = calls.next(), if !calls.is_empty() => {
                 let reply = match value {
                     Ok(value) => HostFrame::Reply { id, value },
                     Err(ProgramError::OutcomeUnknown) => return Err(ProgramError::OutcomeUnknown),
                     Err(error) => HostFrame::Rejected { id, error: error.to_string() },
                 };
-                write_frame(input.as_ref(), &reply, &request.cancel).await?;
+                write_frame(input.as_ref(), &reply, cancel).await?;
             }
             frame = &mut reading => {
                 match frame? {
@@ -510,11 +500,12 @@ async fn exchange(
     input: Arc<dyn DuplexInput>,
     output: Arc<dyn DuplexOutput>,
     request: &Request,
+    cancel: &CancellationToken,
 ) -> Result<Value, ProgramError> {
-    let cancel = request.cancel.child_token();
+    let rpc_cancel = cancel.child_token();
     let mut calls = Calls::new();
-    let result = run_exchange(input, output, request, &mut calls, &cancel).await;
-    cancel.cancel();
+    let result = run_exchange(input, output, request, cancel, &mut calls, &rpc_cancel).await;
+    rpc_cancel.cancel();
     drain_calls(&mut calls, result).await
 }
 async fn read_frame(output: &dyn DuplexOutput) -> Result<Frame, ProgramError> {

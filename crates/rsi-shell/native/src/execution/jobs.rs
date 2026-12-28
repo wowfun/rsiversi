@@ -7,16 +7,13 @@ use rsi_jobs::{
 use rsi_process::{ManagedProcess, Process, ProcessSpec};
 use rsi_tools_protocol::ToolProcess;
 use std::sync::{
-    Arc, Mutex,
+    Arc,
     atomic::{AtomicBool, Ordering},
 };
 
 pub(super) const HARD_LIMIT: &str = "Shell hard execution limit reached";
 
-#[derive(Debug)]
-pub(super) struct ShellJobRequest {
-    pub(super) spec: Mutex<Option<ProcessSpec<ToolProcess>>>,
-}
+pub(super) struct ShellJobRequest(pub(super) ProcessSpec<ToolProcess>);
 
 #[derive(Debug)]
 pub(super) struct ShellProducer {
@@ -26,18 +23,10 @@ pub(super) struct ShellProducer {
 #[async_trait::async_trait]
 
 impl JobProducer for ShellProducer {
-    async fn start(&self, request: &JobRequest) -> rsi_jobs::Result<Arc<dyn JobControl>> {
-        let request = request.downcast_ref::<ShellJobRequest>().ok_or_else(|| {
+    async fn start(&self, request: JobRequest) -> rsi_jobs::Result<Arc<dyn JobControl>> {
+        let ShellJobRequest(spec) = request.downcast::<ShellJobRequest>().ok_or_else(|| {
             JobsError::InvalidInput("shell producer received the wrong request type".into())
         })?;
-        let spec = request
-            .spec
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-            .ok_or_else(|| {
-                JobsError::InvalidInput("shell prepared request was already consumed".into())
-            })?;
         let limit = spec
             .process
             .limits()

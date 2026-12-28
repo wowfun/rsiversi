@@ -319,6 +319,13 @@ struct ProducerEntry {
     producer: Arc<dyn JobProducer>,
 }
 
+struct Publication {
+    name: String,
+    producer: String,
+    origin: Option<String>,
+    reporting: rsi_jobs::JobReporting,
+}
+
 #[derive(Debug)]
 enum Retention {
     Automatic,
@@ -1530,7 +1537,7 @@ impl Service {
     fn publish(
         &self,
         scope: &JobScopeAuthority,
-        submission: JobSubmission,
+        submission: Publication,
         control: &Arc<dyn JobControl>,
         reservation: Reservation,
     ) -> Result<(String, Option<Arc<dyn rsi_jobs::JobCompletion>>)> {
@@ -1603,7 +1610,7 @@ impl Service {
             rsi_jobs::JobReporting::Notify { foreground, .. } => foreground.clone(),
             _ => None,
         };
-        let started = AssertUnwindSafe(async { producer.start(&submission.request).await })
+        let started = AssertUnwindSafe(async { producer.start(submission.request).await })
             .catch_unwind()
             .await
             .unwrap_or_else(|_| Err(JobsError::Execution("job producer panicked".into())));
@@ -1618,7 +1625,17 @@ impl Service {
                 return;
             }
         };
-        let publication = self.publish(&scope, submission, &control, reservation);
+        let publication = self.publish(
+            &scope,
+            Publication {
+                name: submission.name,
+                producer: submission.producer,
+                origin: submission.origin,
+                reporting: submission.reporting,
+            },
+            &control,
+            reservation,
+        );
         drop(producer);
         let (id, reporting) = match publication {
             Ok(job) => job,

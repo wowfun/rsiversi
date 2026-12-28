@@ -57,8 +57,9 @@ the producer's output reader owns its interpretation and expiry. The reference
 does not extend Job lifetime or make Jobs restart-recoverable.
 
 This package owns runtime-independent process-local Jobs contracts. A producer
-generation accepts a bounded type-erased request and returns a live control
-object. Jobs performs scope, producer, and capacity preflight before calling the
+generation consumes a move-only, type-erased request and returns a live control
+object. Only that producer can take the typed payload. A failed start cannot
+replay it. Jobs performs scope, producer, and capacity preflight before calling the
 producer and assigns a job identifier only after the control object is owned by
 the registry. A racing scope revocation or producer retirement cancels admitted
 work instead of publishing it under stale authority.

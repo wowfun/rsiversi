@@ -365,7 +365,9 @@ impl ProgramRpc for Echo {
 #[ignore = "requires explicit RSI_TEST_NODE native integration"]
 async fn real_node_frames_large_results_and_keeps_curated_output() {
     let fixture = Fixture::new().await;
-    let mut program = fixture.prepare("const v = await tools.echo({text:'汉'.repeat(24000)}); ({bytes: Buffer.byteLength(v.text), pid: process.pid, inherited: process.env.NODE_OPTIONS ?? null});", Arc::new(Echo)).await;
+    let handler = Arc::new(Echo);
+    let retained = Arc::downgrade(&handler);
+    let mut program = fixture.prepare("const v = await tools.echo({text:'汉'.repeat(24000)}); ({bytes: Buffer.byteLength(v.text), pid: process.pid, inherited: process.env.NODE_OPTIONS ?? null});", handler).await;
     program.start().unwrap();
     let value = tokio::time::timeout(Duration::from_secs(5), program.result())
         .await
@@ -373,6 +375,10 @@ async fn real_node_frames_large_results_and_keeps_curated_output() {
         .unwrap();
     assert_eq!(value["bytes"], 72000);
     assert_eq!(value["inherited"], Value::Null);
+    assert!(
+        retained.upgrade().is_none(),
+        "settled job retained the RPC handler"
+    );
     let pid = value["pid"].as_u64().unwrap();
     assert!(
         !std::path::Path::new(&format!("/proc/{pid}")).exists(),

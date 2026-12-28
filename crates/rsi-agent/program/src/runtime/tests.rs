@@ -1,7 +1,10 @@
 use super::*;
 use rsi_process::DuplexRead;
 use serde_json::json;
-use std::{collections::VecDeque, sync::atomic::AtomicUsize};
+use std::{
+    collections::VecDeque,
+    sync::{Mutex, atomic::AtomicUsize},
+};
 
 #[tokio::test]
 async fn containment_survives_panic_payload_destructors() {
@@ -126,16 +129,10 @@ impl ProgramRpc for Rpc {
 fn request(rpc: Arc<dyn ProgramRpc>) -> Request {
     Request {
         scope: None,
-        spec: Mutex::new(None),
         script: "42".into(),
         maximum_subcalls: 1024,
         definitions: json!([]),
         rpc,
-        start: CancellationToken::new(),
-        cancel: CancellationToken::new(),
-        cancelled_at_settlement: AtomicBool::new(false),
-        outcome: watch::channel(None).1,
-        completion: Mutex::new(None),
     }
 }
 
@@ -145,7 +142,9 @@ async fn multibyte_script_error_frames_stay_within_the_diagnostic_byte_bound() {
     for message in ["x".repeat(16384), "界".repeat(4096)] {
         let port = frames([json!({"type":"error","message":message})], false);
         let ProgramError::Failed(diagnostic) =
-            exchange(port.clone(), port, &request).await.unwrap_err()
+            exchange(port.clone(), port, &request, &CancellationToken::new())
+                .await
+                .unwrap_err()
         else {
             panic!("script error");
         };
@@ -155,13 +154,8 @@ async fn multibyte_script_error_frames_stay_within_the_diagnostic_byte_bound() {
     }
 }
 
-#[derive(Debug)]
-struct UnusedProvider;
-#[async_trait]
-impl DuplexProcess for UnusedProvider {
-    async fn spawn(&self, _: DuplexProcessSpec) -> rsi_process::Result<ManagedDuplexProcess> {
-        panic!("retained spawn must not be replaced with another invocation");
-    }
+fn unused_spawn() -> Spawn {
+    async { panic!("retained spawn must not be replaced with another invocation") }.boxed()
 }
 
 #[derive(Debug, Default)]
@@ -240,22 +234,14 @@ fn owned_execution(
     ExecutionGuard,
     watch::Receiver<Option<Result<Value, ProgramError>>>,
 ) {
-    let mut req = request(Arc::new(Rpc::default()));
-    let (sender, receiver) = watch::channel(None);
-    req.outcome = receiver.clone();
-    let request = Arc::new(req);
-    let control = Arc::new(Control {
-        request: request.clone(),
-        stderr: Mutex::new(None),
-    });
+    let (control, sender) = Control::channel(CancellationToken::new());
+    let receiver = control.outcome.clone();
     let execution = Execution {
-        request: request.clone(),
+        rpc_cancel: control.cancel.child_token(),
         control,
-        provider: Arc::new(UnusedProvider),
         spawning: None,
         process: None,
         calls: Calls::new(),
-        rpc_cancel: request.cancel.child_token(),
         result: None,
         completion: Completion(Some(sender)),
     };
@@ -371,10 +357,28 @@ async fn abort_during_settlement_keeps_provisional_success_unknown_until_actual_
 }
 
 #[tokio::test]
+async fn cancellation_at_the_start_latch_drops_the_unpolled_launch() {
+    let tasks = tokio_util::task::TaskTracker::new();
+    let (owner, receiver) = owned_execution(&tasks);
+    let control = owner.state.as_ref().unwrap().control.clone();
+    control.cancel.cancel();
+    control.start.cancel();
+    let rpc = Arc::new(Rpc::default());
+    let retained = Arc::downgrade(&rpc);
+    owner.run(request(rpc), unused_spawn()).await;
+    assert!(retained.upgrade().is_none());
+    assert_eq!(control.wait().await.unwrap().status, JobStatus::Cancelled);
+    assert_eq!(
+        wait_result(receiver).await,
+        Err("program cancelled before start".into())
+    );
+}
+
+#[tokio::test]
 async fn abort_before_first_poll_preserves_completion_for_all_observers() {
     let tasks = tokio_util::task::TaskTracker::new();
     let (owner, receiver) = owned_execution(&tasks);
-    let task = tasks.spawn(owner.run());
+    let task = tasks.spawn(owner.run(request(Arc::new(Rpc::default())), unused_spawn()));
     tasks.close();
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
@@ -489,7 +493,7 @@ async fn abort_retains_the_pending_spawn_and_rpc_until_actual_settlement() {
                 .boxed(),
             );
         }
-        let task = tasks.spawn(owner.run());
+        let task = tasks.spawn(owner.run(request(Arc::new(Rpc::default())), unused_spawn()));
         tasks.close();
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
@@ -539,7 +543,13 @@ async fn rpc_ids_increase_even_after_the_first_reply_is_written() {
     let call = json!({"type":"call","id":1,"method":"echo","arguments":null});
     let port = frames([call.clone(), call], false);
     let rpc = Arc::new(Rpc::default());
-    let result = exchange(port.clone(), port.clone(), &request(rpc.clone())).await;
+    let result = exchange(
+        port.clone(),
+        port.clone(),
+        &request(rpc.clone()),
+        &CancellationToken::new(),
+    )
+    .await;
     assert!(result.unwrap_err().to_string().contains("RPC admission"));
     assert_eq!(rpc.settled.load(Ordering::SeqCst), 1);
     let bytes = port.written.lock().unwrap();
@@ -605,7 +615,7 @@ async fn fragmented_duplex_preserves_reply_and_exact_result_bound() {
             ],
             false,
         );
-        let result = exchange(port.clone(), port.clone(), &req).await;
+        let result = exchange(port.clone(), port.clone(), &req, &CancellationToken::new()).await;
         if extra == 0 {
             assert_eq!(result.unwrap(), value);
         } else {
@@ -643,7 +653,9 @@ async fn one_minute_allowance_rejects_the_next_call_before_dispatch() {
         (1..=1025).map(|id| json!({"type":"call","id":id,"method":"echo","arguments":null})),
         true,
     );
-    let result = exchange(port.clone(), port, &req).await.unwrap_err();
+    let result = exchange(port.clone(), port, &req, &CancellationToken::new())
+        .await
+        .unwrap_err();
     assert!(result.to_string().contains("allowance exhausted"));
     assert_eq!(rpc.settled.load(Ordering::SeqCst), 1024);
 }
@@ -660,7 +672,9 @@ async fn excessive_rpc_admission_cancels_and_joins_all_ten_handlers() {
             .map(|id| json!({"type":"call","id":id,"method":"echo","arguments":null})),
         true,
     );
-    let result = exchange(port.clone(), port, &req).await.unwrap_err();
+    let result = exchange(port.clone(), port, &req, &CancellationToken::new())
+        .await
+        .unwrap_err();
     assert!(result.to_string().contains("excessive"));
     assert_eq!(
         rpc.entered.load(Ordering::SeqCst),
@@ -682,10 +696,11 @@ async fn cancellation_joins_admitted_rpc_before_returning() {
         [json!({"type":"call","id":1,"method":"echo","arguments":null})],
         true,
     );
-    let exchange = exchange(port.clone(), port, &req);
+    let cancel = CancellationToken::new();
+    let exchange = exchange(port.clone(), port, &req, &cancel);
     tokio::pin!(exchange);
     tokio::select! { result = &mut exchange => panic!("unexpected settlement {result:?}"), () = rpc.notified.notified() => {} }
-    req.cancel.cancel();
+    cancel.cancel();
     assert!(
         exchange
             .await
@@ -709,11 +724,12 @@ async fn uncertain_rpc_never_replies_to_script_and_survives_cancellation_drain()
             [json!({"type":"call","id":1,"method":"effect","arguments":null})],
             true,
         );
-        let exchange = exchange(port.clone(), port.clone(), &req);
+        let cancel = CancellationToken::new();
+        let exchange = exchange(port.clone(), port.clone(), &req, &cancel);
         tokio::pin!(exchange);
         if cancelled {
             tokio::select! { result = &mut exchange => panic!("unexpected settlement {result:?}"), () = rpc.notified.notified() => {} }
-            req.cancel.cancel();
+            cancel.cancel();
         }
         assert_eq!(exchange.await.unwrap_err(), ProgramError::OutcomeUnknown);
         assert_eq!(rpc.settled.load(Ordering::SeqCst), 1);

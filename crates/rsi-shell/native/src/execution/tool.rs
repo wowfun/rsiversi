@@ -19,10 +19,7 @@ use rsi_tools_protocol::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{sync::Arc, time::Duration};
 
 pub(super) fn registration(
     services: Arc<ShellServices>,
@@ -241,9 +238,7 @@ impl ToolExecutor for ShellTool {
                 origin: execution
                     .extension::<rsi_jobs::JobOrigin>()
                     .map(|origin| origin.as_str().to_owned()),
-                request: JobRequest::new(ShellJobRequest {
-                    spec: Mutex::new(Some(spec)),
-                }),
+                request: JobRequest::new(ShellJobRequest(spec)),
                 reporting: background.map_or(rsi_jobs::JobReporting::Required, |owner| {
                     rsi_jobs::JobReporting::Notify {
                         foreground: if attached {

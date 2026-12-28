@@ -91,18 +91,18 @@ struct TestProducer;
 #[async_trait::async_trait]
 
 impl JobProducer for TestProducer {
-    async fn start(&self, request: &JobRequest) -> rsi_jobs::Result<Arc<dyn JobControl>> {
+    async fn start(&self, request: JobRequest) -> rsi_jobs::Result<Arc<dyn JobControl>> {
         let request = request
-            .downcast_ref::<TestRequest>()
+            .downcast::<TestRequest>()
             .ok_or_else(|| rsi_jobs::JobsError::InvalidInput("unexpected test request".into()))?;
-        let settlement = match request {
+        let settlement = match &request {
             TestRequest::Unknown => TestSettlement::Unknown,
             TestRequest::Complete | TestRequest::Output { .. } => TestSettlement::Immediate,
             TestRequest::Block => TestSettlement::Cancellation,
             TestRequest::IgnoreCancellation(release) => TestSettlement::Release(release.clone()),
         };
         let (stdout, stderr) = match request {
-            TestRequest::Output { stdout, stderr } => (Arc::clone(stdout), Arc::clone(stderr)),
+            TestRequest::Output { stdout, stderr } => (stdout, stderr),
             _ => (Arc::from(&b"output"[..]), Arc::from(&b"warning"[..])),
         };
         Ok(Arc::new(TestControl {

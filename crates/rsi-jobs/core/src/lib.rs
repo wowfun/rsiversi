@@ -224,28 +224,27 @@ impl fmt::Debug for JobScopeAuthority {
     }
 }
 
-/// Type-erased trusted request passed only to its named producer.
-#[derive(Clone)]
+/// Move-only trusted request passed to one named producer.
 pub struct JobRequest {
     type_name: &'static str,
-    value: Arc<dyn Any + Send + Sync>,
+    value: Box<dyn Any + Send>,
 }
 
 impl JobRequest {
     /// Wraps one process-local typed request.
     pub fn new<T>(value: T) -> Self
     where
-        T: fmt::Debug + Send + Sync + 'static,
+        T: Send + 'static,
     {
         Self {
             type_name: std::any::type_name::<T>(),
-            value: Arc::new(value),
+            value: Box::new(value),
         }
     }
 
-    /// Borrows the request when its concrete type matches.
-    pub fn downcast_ref<T: 'static>(&self) -> Option<&T> {
-        self.value.downcast_ref()
+    /// Takes the request when its concrete type matches.
+    pub fn downcast<T: 'static>(self) -> Option<T> {
+        self.value.downcast::<T>().ok().map(|value| *value)
     }
 }
 
@@ -512,7 +511,7 @@ impl JobOrigin {
 }
 
 /// One admitted producer request.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct JobSubmission {
     /// Human-facing bounded name.
     pub name: String,
@@ -596,7 +595,7 @@ pub trait JobControl: fmt::Debug + Send + Sync + 'static {
 #[async_trait]
 pub trait JobProducer: fmt::Debug + Send + Sync + 'static {
     /// Validates and starts one request, returning ownership control on success.
-    async fn start(&self, request: &JobRequest) -> Result<Arc<dyn JobControl>>;
+    async fn start(&self, request: JobRequest) -> Result<Arc<dyn JobControl>>;
 }
 
 /// One exact-name producer registration.
@@ -820,7 +819,15 @@ fn validate_identifier(kind: &str, value: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{JobStatus, JobTerminal};
+    use super::{JobRequest, JobStatus, JobTerminal};
+
+    #[test]
+    fn producer_takes_an_exclusive_payload_without_sharing_it() {
+        let request = JobRequest::new(std::cell::Cell::new(42));
+        let value = request.downcast::<std::cell::Cell<i32>>().unwrap();
+        assert_eq!(value.into_inner(), 42);
+        assert!(JobRequest::new(42).downcast::<String>().is_none());
+    }
 
     #[test]
     fn completed_terminal_rejects_process_failure_evidence() {

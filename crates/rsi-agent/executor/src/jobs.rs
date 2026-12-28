@@ -106,7 +106,7 @@ mod tests {
     struct Completed;
     #[async_trait::async_trait]
     impl JobProducer for Completed {
-        async fn start(&self, _: &JobRequest) -> rsi_jobs::Result<Arc<dyn JobControl>> {
+        async fn start(&self, _: JobRequest) -> rsi_jobs::Result<Arc<dyn JobControl>> {
             Ok(Arc::new(Self))
         }
     }

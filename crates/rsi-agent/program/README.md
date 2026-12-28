@@ -16,8 +16,15 @@ denies the coordinator. The executor uses one sealed claim to prepare the
 Local execution uses the approved executable and complete child environment.
 SSH uses the target's configured selector and environment.
 
-[Process](../../rsi-process/README.md) owns launch and reaping. Node starts
-with `--max-old-space-size=512`. This limits V8 old space, without imposing a
+[Process](../../rsi-process/README.md) owns launch and reaping. The
+[Jobs request](../../rsi-jobs/core/README.md) transfers the reviewed plan
+and completion sender to one execution. Its spawn future stays unpolled until
+the caller opens the start latch. Cancellation before that point launches
+no worker. After settlement the shared control retains the result and bounded
+stderr tail. The script, tool definitions, RPC handler and scope belong only
+to the execution and its admitted calls.
+
+Node starts with `--max-old-space-size=512`. This limits V8 old space, without imposing a
 whole-process memory limit. The VM supplies a scoped REPL for a single Agent. Top-level bindings with
 JSON values survive successful invocations while the Agent is resident.
 The final expression is the canonical Tool result value. Non-JSON locals
