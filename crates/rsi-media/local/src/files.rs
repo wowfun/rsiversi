@@ -183,10 +183,7 @@ impl FileRead for LocalAttachmentReader {
                         super::read_error(&error, reference.id())
                     }
                 })?;
-            if file.metadata().map_err(super::native::io_error)?.len() != reference.bytes() {
-                return Err(MediaError::Corrupt("file attachment length changed".into()));
-            }
-            verify_bytes(file, &reference, &cancelled)
+            verify_file(file, &reference, || cancelled.load(Ordering::Relaxed))
         })
         .await
         .map_err(|error| super::join_error(&error))?
@@ -204,12 +201,32 @@ fn relative(reference: &FileRef) -> PathBuf {
         .join(reference.name())
 }
 
-fn verify_bytes(mut source: impl Read, reference: &FileRef, cancelled: &AtomicBool) -> Result<()> {
+pub(super) fn verify_file(
+    file: std::fs::File,
+    reference: &FileRef,
+    cancelled: impl Fn() -> bool,
+) -> Result<()> {
+    let metadata = file.metadata().map_err(super::native::io_error)?;
+    if !metadata.is_file() || metadata.len() != reference.bytes() {
+        return Err(MediaError::Corrupt(
+            "file attachment type or length changed".into(),
+        ));
+    }
+    verify_bytes(file, reference, cancelled)
+}
+
+fn verify_bytes(
+    mut source: impl Read,
+    reference: &FileRef,
+    cancelled: impl Fn() -> bool,
+) -> Result<()> {
     let mut digest = Sha256::new();
     let mut length = 0_u64;
-    let mut buffer = vec![0_u8; 64 * 1024];
+    let size = usize::try_from((reference.bytes() + 1).min(64 * 1024))
+        .expect("bounded verification buffer");
+    let mut buffer = vec![0_u8; size];
     loop {
-        if cancelled.load(Ordering::Relaxed) {
+        if cancelled() {
             return Err(MediaError::Io("file verification cancelled".into()));
         }
         // One extra byte detects growth without following an unbounded producer.
@@ -251,6 +268,29 @@ mod tests {
         .unwrap()
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_empty_file_reference_cannot_name_a_pipe() {
+        let temp = tempfile::tempdir().unwrap();
+        let reader = LocalAttachmentReader::open(temp.path().to_owned())
+            .await
+            .unwrap();
+        let empty = reference(b"");
+        let path = reader.local_path(&empty).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(matches!(
+            reader.verify(&empty).await,
+            Err(MediaError::Corrupt(_))
+        ));
+    }
+
     #[test]
     fn verification_bounds_reads_and_observes_cancellation_between_chunks() {
         struct Source<'a> {
@@ -277,14 +317,21 @@ mod tests {
             largest: 0,
             stop: None,
         };
-        verify_bytes(&mut source, &reference(&data), &stop).unwrap();
+        verify_bytes(&mut source, &reference(&data), || {
+            stop.load(Ordering::Relaxed)
+        })
+        .unwrap();
         assert_eq!(source.largest, 64 * 1024);
         let mut source = Source {
             remaining: data.len(),
             largest: 0,
             stop: Some(&stop),
         };
-        assert!(verify_bytes(&mut source, &reference(&data), &stop).is_err());
+        assert!(
+            verify_bytes(&mut source, &reference(&data), || stop
+                .load(Ordering::Relaxed))
+            .is_err()
+        );
         assert_eq!(source.remaining, data.len() - 64 * 1024);
         stop.store(false, Ordering::Relaxed);
         let mut growing = Source {
@@ -292,7 +339,11 @@ mod tests {
             largest: 0,
             stop: None,
         };
-        assert!(verify_bytes(&mut growing, &reference(&[7; 10]), &stop).is_err());
+        assert!(
+            verify_bytes(&mut growing, &reference(&[7; 10]), || stop
+                .load(Ordering::Relaxed))
+            .is_err()
+        );
         assert_eq!(growing.remaining, 100_000 - 11);
     }
 }

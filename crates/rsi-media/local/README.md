@@ -19,9 +19,10 @@ below its explicit root. Publishers commit immutable exact bytes before handing
 out a `FileRef`; the reader neither publishes nor repairs objects. This layout
 also permits a publisher to hard-link filename aliases to a shared digest object.
 Verification opens relative to a retained directory without following links,
-checks the exact length and streams SHA-256 with a 64 KiB buffer on one blocking
-worker. Concurrent reads wait for a bounded worker slot; dropping a waiting
-verification signals its running worker to stop between chunks. Path resolution
+requires a regular file of the exact length and streams SHA-256 using a
+buffer of at most 64 KiB on one blocking worker. Concurrent reads wait for
+a bounded worker slot. Dropping a verification signals the worker to stop
+between chunks. Path resolution
 performs no I/O. It does not promise access from another execution environment.
 This read-only namespace does not require the private-writer DACL or exclusive
 namespace pin used by the image publisher below, and never changes permissions.
@@ -46,7 +47,13 @@ quota marker. Opening a writer and staging or cancelling an upload do not touch
 it. The writer acquires both lock files and publishes new digests and aliases
 through the retained directories. Publication loads usage on demand and
 invalidates the other writers' cached usage before making a new digest visible.
-Filename aliases share the existing digest's charge.
+Filename aliases share the existing digest's charge. Reusing an exact name or
+creating an alias checks the selected file's bytes against the requested digest.
+A corrupt target is never replaced. On Unix the first publication flushes the
+ancestors of the retained `files` directory. All successful publications,
+including retries, synchronize the digest directory, its shard and `files`.
+Losing the receipt after linking reports `OutcomeUnknown` and leaves the link
+available for a verified retry.
 
 Factory preparation preserves malformed configuration as `MetaError::InvalidInput`
 and reports unavailable native capability as `MetaError::Activation`, the Meta

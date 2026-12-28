@@ -11,7 +11,6 @@ use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedAc
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    ffi::OsString,
     fs::File,
     io::{Read as _, Seek as _, SeekFrom, Write as _},
     path::{Path, PathBuf},
@@ -73,7 +72,6 @@ struct AttachmentStore {
 struct Quota {
     lock: File,
     usage: StoreUsage,
-    synced_shards: [u64; 4],
 }
 
 /// Ordinary Meta plugin providing [`FilePublishContract`].
@@ -514,6 +512,15 @@ impl Drop for FileUnlockGuard<'_> {
 
 impl AttachmentStore {
     fn publish(&self, staging_name: &Path, file_ref: &FileRef) -> Result<()> {
+        self.publish_with_sync(staging_name, file_ref, native::Directory::sync_all)
+    }
+
+    fn publish_with_sync(
+        &self,
+        staging_name: &Path,
+        file_ref: &FileRef,
+        mut sync: impl FnMut(&native::Directory) -> std::io::Result<()>,
+    ) -> Result<()> {
         let digest_hex = file_ref.id().as_str();
         let leaf_name = file_ref.name();
         let written = file_ref.bytes();
@@ -521,50 +528,42 @@ impl AttachmentStore {
             .quota
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Quota {
-            lock,
-            usage,
-            synced_shards,
-        } = match &mut *state {
-            Some(quota) => quota,
-            None => state.insert(Quota {
+        let Quota { lock, usage } = if let Some(quota) = &mut *state {
+            quota
+        } else {
+            #[cfg(unix)]
+            self.files_dir
+                .sync_parent_entries()
+                .map_err(super::native::io_error)?;
+            state.insert(Quota {
                 lock: self
                     .staging_dir
                     .open_lock_file(Path::new(PUBLISH_LOCK_NAME))
                     .map_err(super::native::io_error)?,
                 usage: StoreUsage::default(),
-                synced_shards: [0; 4],
-            }),
+            })
         };
         lock.lock().map_err(super::native::io_error)?;
         let _unlock = FileUnlockGuard(lock);
-        let shard = &digest_hex[..2];
-        match native::open_relative_directory_no_follow(
+        let mut receipt = |directory: &native::Directory, shard: &native::Directory| {
+            sync(directory)
+                .and_then(|()| sync(shard))
+                .and_then(|()| sync(&self.files_dir))
+                .map_err(|_| super::publication_unknown())
+        };
+        let shard = Path::new(&digest_hex[..2]);
+        let existing = optional(native::open_relative_directory_no_follow(
             &self.files_dir,
-            &Path::new(shard).join(digest_hex),
-        ) {
-            Ok(directory) => {
-                let (canonical, exact, count) =
-                    inspect_digest_directory(&directory, leaf_name, written)?;
-                if exact {
-                    return Ok(());
-                }
-                if let Some(existing) = canonical {
-                    if count >= MAXIMUM_ALIASES_PER_OBJECT {
-                        return Err(MediaError::AdmissionFull(
-                            "attachment filename alias limit exceeded for digest".into(),
-                        ));
-                    }
-                    directory
-                        .link_child(&directory, Path::new(&existing), Path::new(leaf_name))
-                        .map_err(super::native::io_error)?;
-                    return directory
-                        .sync_all()
-                        .map_err(|_| super::publication_unknown());
-                }
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(super::native::io_error(error)),
+            shard,
+        ))?;
+        if let Some(parent) = &existing
+            && let Some(directory) = optional(native::open_relative_directory_no_follow(
+                parent,
+                Path::new(digest_hex),
+            ))?
+            && reuse_digest(&directory, file_ref)?
+        {
+            return receipt(&directory, parent);
         }
         let generation = read_publish_generation(lock).map_err(super::native::io_error)?;
         if generation == 0 || generation != usage.generation {
@@ -581,21 +580,9 @@ impl AttachmentStore {
                 "attachment file store byte quota exceeded".into(),
             ));
         }
-        let shard_index =
-            u8::from_str_radix(shard, 16).expect("validated hex digest shard") as usize;
-        let shard_word = shard_index >> 6;
-        let shard_bit = 1u64 << (shard_index & 63);
-        let need_files_dir_sync = (synced_shards[shard_word] & shard_bit) == 0;
-        let shard_dir = if need_files_dir_sync {
-            super::native::create_directory(&self.files_dir, shard.as_ref())?
-        } else {
-            match native::open_relative_directory_no_follow(&self.files_dir, Path::new(shard)) {
-                Ok(dir) => dir,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    super::native::create_directory(&self.files_dir, shard.as_ref())?
-                }
-                Err(e) => return Err(super::native::io_error(e)),
-            }
+        let shard_dir = match existing {
+            Some(directory) => directory,
+            None => super::native::create_directory(&self.files_dir, shard.as_os_str())?,
         };
         let digest_dir = super::native::create_directory(&shard_dir, digest_hex.as_ref())?;
         // A peer must rescan even if this worker exits after linking but before sync.
@@ -604,12 +591,7 @@ impl AttachmentStore {
         digest_dir
             .link_child(&self.staging_dir, staging_name, Path::new(leaf_name))
             .map_err(super::native::io_error)?;
-        let mut synced = digest_dir.sync_all().and_then(|()| shard_dir.sync_all());
-        if need_files_dir_sync {
-            synced = synced.and_then(|()| self.files_dir.sync_all());
-        }
-        synced.map_err(|_| super::publication_unknown())?;
-        synced_shards[shard_word] |= shard_bit;
+        receipt(&digest_dir, &shard_dir)?;
         usage.generation = next;
         usage.objects += 1;
         usage.total_bytes = total_bytes;
@@ -617,40 +599,50 @@ impl AttachmentStore {
     }
 }
 
-fn inspect_digest_directory(
-    digest_dir: &native::Directory,
-    target_leaf: &str,
-    expected_bytes: u64,
-) -> Result<(Option<OsString>, bool, usize)> {
-    let mut canonical: Option<OsString> = None;
-    let mut exact_exists = false;
-    let mut count = 0_usize;
-    for entry in digest_dir.entries().map_err(super::native::io_error)? {
+fn optional<T>(result: std::io::Result<T>) -> Result<Option<T>> {
+    match result {
+        Ok(entry) => Ok(Some(entry)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(super::native::io_error(error)),
+    }
+}
+
+fn reuse_digest(directory: &native::Directory, reference: &FileRef) -> Result<bool> {
+    let target = Path::new(reference.name());
+    if let Some(file) = optional(native::open_relative_file_no_follow(directory, target))? {
+        super::files::verify_file(file, reference, || false)?;
+        return Ok(true);
+    }
+
+    // Count only when adding a name. Only the chosen inode supplies bytes.
+    let mut source = None;
+    let mut count = 0;
+    for entry in directory.entries().map_err(super::native::io_error)? {
         let entry = entry.map_err(super::native::io_error)?;
-        if !entry
+        if entry
             .file_type()
             .map_err(super::native::io_error)?
             .is_file()
         {
-            continue;
-        }
-        count += 1;
-        let name = entry.file_name();
-        let file = native::open_relative_file_no_follow(digest_dir, Path::new(&name))
-            .map_err(super::native::io_error)?;
-        if file.metadata().map_err(super::native::io_error)?.len() != expected_bytes {
-            return Err(MediaError::Corrupt(
-                "existing verbatim file alias differs in length".into(),
-            ));
-        }
-        if name.to_str() == Some(target_leaf) {
-            exact_exists = true;
-        }
-        if canonical.is_none() {
-            canonical = Some(name);
+            count += 1;
+            if count >= MAXIMUM_ALIASES_PER_OBJECT {
+                return Err(MediaError::AdmissionFull(
+                    "attachment filename alias limit exceeded for digest".into(),
+                ));
+            }
+            source.get_or_insert_with(|| entry.file_name());
         }
     }
-    Ok((canonical, exact_exists, count))
+    let Some(name) = source else {
+        return Ok(false);
+    };
+    let file = native::open_relative_file_no_follow(directory, Path::new(&name))
+        .map_err(super::native::io_error)?;
+    super::files::verify_file(file, reference, || false)?;
+    directory
+        .link_child(directory, Path::new(&name), target)
+        .map_err(super::native::io_error)?;
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -902,6 +894,110 @@ mod tests {
         let published = sink.finish().await.unwrap();
         let reader = LocalAttachmentReader::open(root).await.unwrap();
         reader.verify(&published).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_existing_name_or_alias_must_match_the_digest_before_reuse() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("attachments");
+        let writer = LocalAttachmentWriter::open(root.clone()).await.unwrap();
+        let reader = LocalAttachmentReader::open(root).await.unwrap();
+        let options = |name: &str| FilePublishOptions { name: name.into() };
+        let original = writer
+            .publish_bytes(options("one.txt"), b"one")
+            .await
+            .unwrap();
+        let path = reader.local_path(&original).unwrap();
+        std::fs::write(&path, b"two").unwrap();
+        for name in ["one.txt", "new.txt"] {
+            assert!(
+                matches!(
+                    writer.publish_bytes(options(name), b"one").await,
+                    Err(MediaError::Corrupt(_))
+                ),
+                "{name}"
+            );
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), b"two");
+        assert!(!path.with_file_name("new.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn exact_retries_still_work_at_the_alias_limit() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("attachments");
+        let writer = LocalAttachmentWriter::open(root.clone()).await.unwrap();
+        let reader = LocalAttachmentReader::open(root).await.unwrap();
+        let original = writer
+            .publish_bytes(
+                FilePublishOptions {
+                    name: "one.txt".into(),
+                },
+                b"one",
+            )
+            .await
+            .unwrap();
+        let path = reader.local_path(&original).unwrap();
+        for n in 1..MAXIMUM_ALIASES_PER_OBJECT {
+            std::fs::hard_link(&path, path.with_file_name(n.to_string())).unwrap();
+        }
+        let retry = writer
+            .publish_bytes(
+                FilePublishOptions {
+                    name: "one.txt".into(),
+                },
+                b"one",
+            )
+            .await
+            .unwrap();
+        assert_eq!(retry, original);
+        assert!(matches!(
+            writer
+                .publish_bytes(
+                    FilePublishOptions {
+                        name: "overflow.txt".into()
+                    },
+                    b"one"
+                )
+                .await,
+            Err(MediaError::AdmissionFull(_))
+        ));
+        assert!(!path.with_file_name("overflow.txt").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn retry_after_an_unknown_link_rechecks_the_publication_chain() {
+        use std::os::unix::fs::MetadataExt as _;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("attachments");
+        let writer = LocalAttachmentWriter::open(root.clone()).await.unwrap();
+        let staged = Path::new(".upload.retry.tmp");
+        std::fs::write(root.join(".staging").join(staged), b"test").unwrap();
+        let id = hex::encode(Sha256::digest(b"test"));
+        let reference = FileRef::new(MediaId::new(&id).unwrap(), "proof.txt", 4).unwrap();
+        let files = root.join("files");
+        let shard = files.join(&id[..2]);
+        let digest = shard.join(&id);
+        assert!(matches!(
+            writer.store.publish_with_sync(staged, &reference, |_| {
+                Err(std::io::Error::other("injected directory sync failure"))
+            }),
+            Err(MediaError::Api(rsi_api_protocol::ApiError::OutcomeUnknown))
+        ));
+        assert_eq!(std::fs::read(digest.join("proof.txt")).unwrap(), b"test");
+        let mut synced = Vec::new();
+        writer
+            .store
+            .publish_with_sync(staged, &reference, |dir| {
+                synced.push(dir.dir_metadata()?.ino());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            synced,
+            [digest, shard, files].map(|path| std::fs::metadata(path).unwrap().ino())
+        );
     }
 
     #[tokio::test]
