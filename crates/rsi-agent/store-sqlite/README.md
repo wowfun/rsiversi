@@ -1077,10 +1077,12 @@ therefore do not hold the foreground reader or writer.
 Multi-statement reads, including fork selection,
 use a deferred transaction so watermarks and rows come from one WAL snapshot.
 For a Step fork, the validated Conversation-intent index and Fact Turn
-ordinal identify the producing request. Resolving this boundary never opens
-its inline evidence or decompresses a Fact segment. The ordered control anchors
-resolve its paired control position without an extra checkpoint or a scan of
-control payloads. Only the invoking Turn may be open at the resulting cut.
+ordinal identify the producing request. Its position must follow the
+acceptance and precede any terminal of the invoking Turn. Resolving this
+boundary never opens its inline evidence or decompresses a Fact segment.
+The ordered control anchors resolve its paired control position without an
+extra checkpoint or a scan of control payloads. Only the invoking Turn may
+be open at the resulting cut.
 Every earlier Turn must end before the invoking acceptance. On a Last
 selection the excluded Turns must also end before the selected suffix.
 This proves Step balance using Turn metadata alone. A recent Step can use

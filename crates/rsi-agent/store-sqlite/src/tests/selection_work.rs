@@ -206,6 +206,31 @@ async fn cold_validation_rejects_reordered_turns_even_with_matching_fact_ordinal
 }
 
 #[tokio::test]
+async fn a_step_index_cannot_relabel_a_turn_boundary_as_a_conversation_intent() {
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let (id, _) = completed_history(&store, 2).await;
+    drop(store);
+    let db = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
+    super::log_tamper::mutate_index(&db, &id, |index| {
+        index.conversation_intents.extend([3, 4]);
+    });
+    drop(db);
+    let store = SqliteStore::open(root.path()).unwrap();
+    for model_intent_seq in [3, 4] {
+        let point = rsi_agent_session_protocol::ForkPoint::BeforeStep {
+            turn_id: TurnId::new("turn-3").unwrap(),
+            model_intent_seq,
+        };
+        let result = store
+            .resolve_fork_boundary(&id, &point, ForkTurnSelection::All)
+            .await;
+        assert!(matches!(result, Err(StoreError::Corrupt(_))), "{result:?}");
+    }
+    assert_eq!(store.inner.fact_materializations.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
 async fn interleaved_fork_windows_match_the_memory_store_at_each_cut() {
     use rsi_agent_session_protocol::ForkPoint;
     use rsi_agent_testkit::{MemoryStore, append_history_fixture};

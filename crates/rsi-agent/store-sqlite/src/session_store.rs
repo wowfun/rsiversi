@@ -488,6 +488,11 @@ fn step_interval(
     // therefore give the complete suffix without counting terminal Facts.
     let local = ordinal - index.first_turn_ord as usize;
     let invoking = &index.turns[local];
+    if intent <= invoking.accepted_seq || invoking.terminal_seq.is_some_and(|end| intent >= end) {
+        return Err(StoreError::Corrupt(
+            "Conversation intent lies outside the invoking Turn's events".into(),
+        ));
+    }
     let count = local.min(limit);
     let (first, overlap) = if count == 0 {
         (invoking.accepted_seq, false)
