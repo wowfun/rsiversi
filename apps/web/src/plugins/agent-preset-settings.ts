@@ -3,11 +3,7 @@ import { systemPresetGuide, t } from "../kernel/i18n.ts";
 import { MuxCallError } from "../kernel/mux-client.ts";
 import type { ReadableStore } from "../kernel/store.ts";
 import { isPreviewPreset, requiresCodingTools, type AgentPresetRow, type SettingsVersionWire, type SetupController } from "../models/setup-store.ts";
-
-let presetEditorModulePromise: Promise<typeof import("./agent-preset-editor.ts")> | undefined;
-function loadPresetEditorModule() {
-  return (presetEditorModulePromise ??= import("./agent-preset-editor.ts"));
-}
+import { openPresetGuide, presetDialog } from "./agent-preset-reader.ts";
 
 function saveError(error: unknown) {
   if (error instanceof MuxCallError) {
@@ -228,9 +224,8 @@ export function mountPresetSettingsSection(
         help.setAttribute("aria-haspopup", "dialog");
         help.onclick = () => {
           if (!host.contains(help)) return;
-          void loadPresetEditorModule().then(({ openPresetGuide }) => {
-            if (host.contains(help)) openPresetGuide(host, name, guide, page);
-          });
+          help.focus();
+          openPresetGuide(host, name, guide, page);
         };
         footer.append(help);
       }
@@ -246,13 +241,13 @@ export function mountPresetSettingsSection(
       view.focus();
       view.ariaBusy = "true";
       const [editor, source] = await Promise.allSettled([
-        loadPresetEditorModule(), setup.readPresetDocument(row.id, pending.signal),
+        import("./agent-preset-editor.ts"), setup.readPresetDocument(row.id, pending.signal),
       ]);
       view.removeAttribute("aria-busy");
       if (!host.contains(view) || doc.activeElement !== view) return;
-      if (editor.status === "rejected") return message(t("preset.readError"));
+      if (editor.status === "rejected") return message(t("nav.panelLoadFailed", {name}));
       if (source.status === "rejected") return message(editor.value.editFailure(source.reason));
-      editor.value.openPresetEditor(host, setup, source.value, name, async (action, target) => {
+      editor.value.openPresetEditor(presetDialog(host, name), setup, source.value, async (action, target) => {
         if (selection) {
           await selection;
           if (!pending.signal.aborted) void load(action === "copy" ? target : undefined);

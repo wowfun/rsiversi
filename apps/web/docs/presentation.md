@@ -733,8 +733,10 @@ and expose clipped text on hover or keyboard focus within the card.
 Touch shows all lines. The checked
 state and default badge identify the current choice. A working built-in card
 with a [shipped guide](../../../crates/rsi/core/README.md) also offers mode
-details and usage guidance. The local reader renders the shipped Markdown
-and an Example task card on the usage tab.
+details and usage guidance. The local reader opens with the preset list's
+own controls. Each tab renders its shipped Markdown on first use. Usage
+also shows an Example task card. The source editor loads only on a source
+request and offers reload guidance if it cannot open.
 Switching tabs uses the arrow keys or Home and End. Escape returns to the
 initiating control. Neither opening nor reading help loads source, writes a
 default or contacts the model. User, configured and broken cards keep the

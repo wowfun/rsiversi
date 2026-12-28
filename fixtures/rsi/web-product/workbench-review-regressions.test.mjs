@@ -2772,6 +2772,7 @@ Object.assign(window.__E2E__, {
     await checkImportSelection(context, serverOrigin);
     await checkSessionPreset(context, serverOrigin, locale);
     await checkDefaultPresetSync(context, serverOrigin);
+    await checkPresetGuideLoading(context, serverOrigin, locale);
     await checkQueuedPreset(context, serverOrigin, locale);
     await checkWorkspaceMarks(context, serverOrigin, locale);
     await checkWorkspaceRefresh(context, serverOrigin, locale);
@@ -14955,6 +14956,50 @@ async function checkQueuedPreset(context, origin, locale) {
     assert.equal(await editor.evaluate(field => field.value),"Keep my draft");
     assert.deepEqual(errors,[]);
   } finally { await page.close(); }
+}
+
+async function checkPresetGuideLoading(context, origin, locale) {
+  const page = await context.newPage({viewport:{width:390,height:844}});
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  try {
+    let requested = false;
+    await page.route("**/plugins/agent-preset-editor.js*", route => {
+      requested = true;
+      return route.abort("failed");
+    });
+    await openWorkbench(page, origin);
+    await openSidebarSettings(page);
+    await page.locator('[data-settings-tab="agent-presets"]').click();
+    const trigger = page.locator("#rsi-preset-details-standard");
+    const guide = page.locator(".rsi-preset-guide[open]");
+    const reads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c =>
+      c.path.endsWith("/agent-presets/document/2/read")).length);
+    await trigger.press("Enter");
+    assert(await guide.isVisible(), "the built-in guide must open independently of the source editor");
+    assert(!requested);
+    assert.equal(await guide.locator('[role="tabpanel"][hidden] > *').count(), 0);
+    await guide.locator('[role="tabpanel"]:visible strong').waitFor();
+    const details = await guide.getByRole("tabpanel").elementHandle();
+    await page.keyboard.press("End");
+    await guide.getByRole("tabpanel").locator("blockquote").waitFor();
+    await page.keyboard.press("Home");
+    assert(await details.isVisible());
+    await page.keyboard.press("Escape");
+    await guide.waitFor({state:"detached"});
+    assert(await trigger.evaluate(el => el === document.activeElement));
+    assert.equal(await reads(), 0);
+    const view = page.locator("#rsi-preset-view-standard");
+    await view.press("Enter");
+    await page.locator('.rsi-settings-panel [role="status"]').filter({hasText:
+      locale === "en" ? /reload/ : /重新加载/}).waitFor();
+    assert(requested);
+    assert(await view.evaluate(el => el === document.activeElement));
+    assert.equal(await reads(), 1);
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
 }
 
 async function checkDefaultPresetSync(context, origin) {

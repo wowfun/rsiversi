@@ -1,9 +1,7 @@
-import { icon } from "../primitives/icon.ts";
-import { t, type systemPresetGuide } from "../kernel/i18n.ts";
-import { tabList } from "../primitives/tab-list.ts";
+import { t } from "../kernel/i18n.ts";
+import type { presetDialog } from "./agent-preset-reader.ts";
 import { MuxCallError } from "../kernel/mux-client.ts";
 import type { AgentPresetDraft, PresetWrite, SetupController } from "../models/setup-store.ts";
-import { renderSafeMarkdown } from "./markdown.ts";
 
 type PresetSource = Awaited<ReturnType<SetupController["readPresetDocument"]>>;
 
@@ -24,105 +22,13 @@ export function editFailure(error: unknown) {
   return error instanceof Error ? error.message : t("preset.readError");
 }
 
-function presetDialog(host: HTMLElement, name: string) {
-  const doc = host.ownerDocument;
-  const dialog = doc.createElement("dialog");
-  dialog.className = "rsi-preset-document";
-  const header = doc.createElement("header");
-  const title = doc.createElement("h2");
-  title.id = "rsi-preset-heading";
-  title.textContent = name;
-  dialog.setAttribute("aria-labelledby", title.id);
-  const close = doc.createElement("button");
-  close.type = "button";
-  close.className = "rsi-btn rsi-btn-ghost";
-  close.append(icon(doc, "close"));
-  close.setAttribute("aria-label", t("settings.close"));
-  close.title = t("settings.close");
-  close.onclick = () => dialog.close();
-  header.append(title, close);
-  dialog.append(header);
-  const opener = doc.activeElement?.id;
-  dialog.addEventListener("close", () => {
-    dialog.remove();
-    // Conflict recovery can replace the original card while its reader is open.
-    if (opener && doc.activeElement === doc.body) doc.getElementById(opener)?.focus();
-  });
-  dialog.addEventListener("keydown", event => {
-    if (event.key !== "Tab" || event.altKey || event.ctrlKey || event.metaKey) return;
-    const targets = dialog.querySelectorAll<HTMLElement>(
-      ':is(button:enabled, input:enabled, textarea:enabled, [tabindex="0"]):not([tabindex="-1"], [hidden], [hidden] *, [inert] *)',
-    );
-    const last = targets[targets.length - 1]!;
-    if (event.target === (event.shiftKey ? close : last)) {
-      event.preventDefault();
-      (event.shiftKey ? last : close).focus();
-    }
-  });
-  host.append(dialog);
-  return { doc, dialog, title, close };
-}
-
-export function openPresetGuide(
-  host: HTMLElement, name: string, guide: NonNullable<ReturnType<typeof systemPresetGuide>>,
-  initial: "details" | "usage",
-) {
-  const { doc, dialog } = presetDialog(host, name);
-  dialog.classList.add("rsi-preset-guide");
-  const tabs = tabList(doc);
-  tabs.className = "rsi-preset-modes";
-  tabs.setAttribute("aria-label", name);
-  dialog.append(tabs);
-  const pages = (["details", "usage"] as const).map(key => {
-    const tab = doc.createElement("button");
-    tab.type = "button";
-    tab.className = "rsi-btn";
-    tab.id = "rsi-guide-" + key;
-    tab.setAttribute("role", "tab");
-    tab.textContent = t("preset." + key);
-    tab.autofocus = key === initial;
-    const panel = doc.createElement("section");
-    panel.className = "rsi-preset-body";
-    panel.id = tab.id + "-panel";
-    panel.tabIndex = 0;
-    panel.setAttribute("role", "tabpanel");
-    tab.setAttribute("aria-controls", panel.id);
-    panel.setAttribute("aria-labelledby", tab.id);
-    const content = doc.createElement("div");
-    renderSafeMarkdown(content, guide[key]);
-    panel.append(content);
-    if (key === "usage") {
-      const card = doc.createElement("article");
-      const heading = doc.createElement("h3");
-      heading.textContent = t("preset.exampleTask");
-      const example = doc.createElement("blockquote");
-      renderSafeMarkdown(example, guide.example);
-      card.append(heading, example);
-      panel.append(card);
-    }
-    tabs.append(tab);
-    dialog.append(panel);
-    tab.onclick = () => select(key);
-    return {key, tab, panel};
-  });
-  function select(active: string) {
-    for (const {key, tab, panel} of pages) {
-      tab.setAttribute("aria-selected", String(key === active));
-      tab.tabIndex = key === active ? 0 : -1;
-      panel.hidden = key !== active;
-    }
-  }
-  select(initial);
-  dialog.showModal();
-}
-
 export function openPresetEditor(
-  host: HTMLElement, setup: SetupController, initial: PresetSource, name: string,
+  { doc, dialog, title, close, name }: ReturnType<typeof presetDialog>,
+  setup: SetupController, initial: PresetSource,
   onChange: (action: PresetWrite["action"] | "refresh", target: string) => void,
   systemPreset = false,
 ) {
   const { id } = initial;
-  const { doc, dialog, title, close } = presetDialog(host, systemPreset ? t("preset.view") + " · " + name : name + " · TOML");
   const request = new AbortController();
   const modes = doc.createElement("div");
   modes.className = "rsi-preset-modes";
@@ -274,6 +180,7 @@ export function openPresetEditor(
     message();
     dialog.classList.toggle("is-source", !source.revision);
     if (source.revision) return edit(source, source.revision);
+    title.textContent = systemPreset ? t("preset.view") + " · " + name : name + " · TOML";
     const text = doc.createElement("pre");
     text.tabIndex = 0;
     text.setAttribute("role", "region");
