@@ -1207,14 +1207,17 @@ impl Controller {
                 state.watch_plan.clone(),
             )
         };
-        let contexts = previous
+        let positions = previous
             .bindings
             .positions
             .iter()
+            .cloned()
+            .map(Some)
+            .collect();
+        let contexts = context
+            .bind_child_positions(positions)?
             .zip(&previous.bindings.effective)
-            .map(|(position, bindings)| {
-                bindings::apply(context.with_child_position(position)?, bindings)
-            })
+            .map(|((_, context), effective)| bindings::apply(context, effective))
             .collect::<Result<Vec<_>>>()?;
         let bound = BoundTarget {
             parent: context.clone(),
@@ -1975,11 +1978,17 @@ fn bind_resolved_target(
 ) -> Result<BoundTarget> {
     let namespace = Namespace::select(base, previous)?;
     let mut snapshot = BindingSnapshot::new(Some(namespace.clone()), target.leaves.len());
-    let mut contexts = Vec::with_capacity(target.leaves.len());
+    let positions = target
+        .leaves
+        .iter()
+        .map(|leaf| previous.position(leaf.candidate.id()).cloned())
+        .collect();
+    let siblings = base.bind_child_positions(positions)?;
+    let mut contexts = Vec::with_capacity(siblings.len());
     let mut path: Vec<EffectiveBindings> = Vec::new();
     let mut previous_groups: &[String] = &[];
     let empty = EffectiveBindings::default();
-    for leaf in &target.leaves {
+    for (leaf, (position, context)) in target.leaves.iter().zip(siblings) {
         let groups = leaf.candidate.groups();
         let shared = common_depth(previous_groups, groups);
         path.truncate(shared);
@@ -1998,10 +2007,6 @@ fn bind_resolved_target(
         }
         previous_groups = groups;
         let id = leaf.candidate.id();
-        let (position, context) = match previous.position(id) {
-            Some(position) => (position.clone(), base.with_child_position(position)?),
-            None => base.reserve_child_context()?,
-        };
         let context = bindings::apply(context, &effective)?;
         snapshot.push(id, position, effective);
         contexts.push(context);

@@ -31,8 +31,10 @@ only the compiled copy of that entry and leaves the frozen source intact.
 Compilation checks literal configuration before encoding it for source identity.
 Enabled siblings share their ordered ancestor IDs and declarations. Resolution
 checks a group's nominal isolation keys on first entering its enabled subtree.
-The binding pass keeps the current ancestor path, releasing each group as
-it leaves that subtree. One index maps each instance to its position and
+The binding pass selects existing sibling positions and reserves any new
+positions in one [parent admission](../docs/subsystems/events-and-contributions.md).
+It then applies isolation along the current ancestor path, releasing each
+group as it leaves that subtree. One index maps each instance to its position and
 effective bindings in the ordered target. Comparison, restart checks and
 convergence use that same index. Positions still occupied after failed
 compensation remain reusable without adding those members to the accepted

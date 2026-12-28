@@ -35,9 +35,13 @@ indexed by listener identity.
 
 `Context::child_position` reserves an opaque stable identity for one direct
 child. `with_child_position` derives a Context selecting that identity for apply.
-`reserve_child_context` binds a new position and returns it with its derived
-Context in one admission. Root operations need only the order registry.
-A nested operation reads the live parent once. [Child admission](runtime-lifecycle.md#context-and-ownership)
+`bind_child_positions` takes a sibling sequence in one admission. An existing
+position must belong to this exact parent and Runtime. An empty slot gets a
+new position in input order. The caller receives each position together
+with its derived Context. A refused batch retains no new positions. A
+selection alone neither occupies a position nor changes its rank. Root
+operations need only the order registry. A nested operation reads the live
+parent once. [Child admission](runtime-lifecycle.md#context-and-ownership)
 claims the position for the inserting Fiber. At most one live Fiber may
 occupy a position. Rebuilding after disposal may reuse it. Positions belong to
 one Runtime and exact parent generation; another parent or stale generation

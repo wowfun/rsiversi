@@ -99,7 +99,18 @@ async fn apply_child(runtime: &Runtime) -> (u64, u64) {
     let root_locks = rsi_counters::snapshot(true)[rsi_counters::Category::Locking as usize];
     let owner = apply.await.unwrap();
 
-    let (_, selected) = parent.0.get().unwrap().reserve_child_context().unwrap();
+    let context = parent.0.get().unwrap();
+    let old = context.child_position().unwrap();
+    rsi_counters::snapshot(true);
+    let mut siblings = context
+        .bind_child_positions(vec![Some(old.clone()), None, None])
+        .unwrap();
+    let (first, selected) = siblings.next().unwrap();
+    let next = siblings.next().unwrap();
+    let last = siblings.next().unwrap();
+    let binding_locks = rsi_counters::snapshot(true)[rsi_counters::Category::Locking as usize];
+    assert_eq!(first, old);
+    assert_ne!(next.0, last.0);
     let prepare = || {
         runtime
             .prepare(resolver::resolved(Arc::new(Empty::default())), Value::Null)
@@ -120,5 +131,9 @@ async fn apply_child(runtime: &Runtime) -> (u64, u64) {
     let resources = runtime.resource_snapshot();
     assert_eq!(resources.preparations.current, 0);
     assert_eq!(resources.fibers.current, 0);
+    assert_eq!(
+        binding_locks, 3,
+        "one registry, one parent and one order guard"
+    );
     (root_locks, child_locks)
 }

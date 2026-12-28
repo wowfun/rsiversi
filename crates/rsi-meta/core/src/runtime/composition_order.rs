@@ -67,19 +67,37 @@ impl CompositionOrder {
         parent: Option<ChildPosition>,
         occupant: Option<FiberId>,
     ) -> Result<ChildPosition> {
-        let mut state = self.state.lock().expect("composition order poisoned");
-        if state.positions.len() >= self.maximum {
+        let mut state = self.reserve(1)?;
+        Ok(self.insert(&mut state, owner, parent, occupant))
+    }
+
+    fn reserve(&self, count: usize) -> Result<MutexGuard<'_, OrderState>> {
+        let state = self.state.lock().expect("composition order poisoned");
+        if count > self.maximum - state.positions.len() {
             return Err(MetaError::CapacityExhausted {
                 resource: "composition positions",
             });
         }
-        let id = state
+        let count = u64::try_from(count).expect("position count fits its identity space");
+        state
             .next
-            .checked_add(1)
+            .checked_add(count)
             .ok_or(MetaError::CapacityExhausted {
                 resource: "composition position identities",
             })?;
-        state.next = id;
+        Ok(state)
+    }
+
+    // The caller reserved the entire group under this guard.
+    fn insert(
+        self: &Arc<Self>,
+        state: &mut OrderState,
+        owner: Option<Owner>,
+        parent: Option<ChildPosition>,
+        occupant: Option<FiberId>,
+    ) -> ChildPosition {
+        state.next += 1;
+        let id = state.next;
         state.positions.insert(
             id,
             Entry {
@@ -89,12 +107,12 @@ impl CompositionOrder {
             },
         );
         state.scopes.entry(owner).or_default().insert(id);
-        Ok(ChildPosition(Arc::new(Position {
+        ChildPosition(Arc::new(Position {
             order: self.clone(),
             id,
             parent,
             owner,
-        })))
+        }))
     }
 
     fn reorder(&self, owner: Option<Owner>, positions: &[ChildPosition]) -> Result<()> {
@@ -268,11 +286,38 @@ impl Context {
         Ok(self.select_position(position))
     }
 
-    /// Reserves and selects a new position under this parent in one admission.
-    pub fn reserve_child_context(&self) -> Result<(ChildPosition, Self)> {
-        let position = self.child_position()?;
-        let context = self.select_position(&position);
-        Ok((position, context))
+    /// Selects existing positions and fills gaps in sibling order under one
+    /// parent admission. Applying each child still requires that live generation.
+    pub fn bind_child_positions(
+        &self,
+        mut positions: Vec<Option<ChildPosition>>,
+    ) -> Result<impl ExactSizeIterator<Item = (ChildPosition, Self)> + '_> {
+        let _admission = self.runtime.begin_admission()?;
+        let order = &self.runtime.inner.composition_order;
+        if positions.len() > order.maximum {
+            return Err(MetaError::CapacityExhausted {
+                resource: "composition positions",
+            });
+        }
+        self.with_live_position(|parent| {
+            let mut missing = positions.len();
+            for selected in positions.iter().flatten() {
+                selected.validate(order, self.owner)?;
+                missing -= 1;
+            }
+            if missing != 0 {
+                let mut state = order.reserve(missing)?;
+                for slot in positions.iter_mut().filter(|slot| slot.is_none()) {
+                    *slot = Some(order.insert(&mut state, self.owner, parent.clone(), None));
+                }
+            }
+            Ok(())
+        })?;
+        Ok(positions.into_iter().map(|slot| {
+            let position = slot.expect("all sibling positions bound");
+            let context = self.select_position(&position);
+            (position, context)
+        }))
     }
 
     fn select_position(&self, position: &ChildPosition) -> Self {
