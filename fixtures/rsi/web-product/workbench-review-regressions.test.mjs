@@ -22078,8 +22078,20 @@ async function checkTrajectoryRequests(context, origin, locale) {
     const {x,y,width} = await timeline.boundingBox();
     await page.mouse.move(x+width/4,y+12);
     await page.mouse.down();
+    await timeline.dispatchEvent("pointerup", {pointerId:98, clientX:x+width*.9, clientY:y+12});
+    assert(await reset.isHidden(), "a second pointer cannot finish the brush");
+    await timeline.dispatchEvent("lostpointercapture", {pointerId:98});
     await page.mouse.move(x+width/2,y+12,{steps:3});
     await page.mouse.up();
+    await reset.waitFor();
+    await timeline.press("Escape");
+    assert(await reset.isHidden(), "Escape resets a brushed range");
+    assert(await timeline.evaluate(element => [
+      new KeyboardEvent("keydown", {key:"=",ctrlKey:true,cancelable:true}),
+      new KeyboardEvent("keydown", {key:"-",metaKey:true,cancelable:true}),
+      new WheelEvent("wheel", {ctrlKey:true,deltaY:-80,cancelable:true})
+    ].every(event => element.dispatchEvent(event))), "browser zoom stays available");
+    await timeline.press("+");
     await reset.click();
     await reset.waitFor({state:"hidden"});
     assert(await timeline.evaluate(c=>document.activeElement === c));
@@ -22188,6 +22200,8 @@ async function checkTrajectoryInspection(context, origin, locale) {
     const inspect = call.locator(".rsi-record-inspector > button");
     const action = name => page.locator('[data-trajectory='+name+']');
     const timeline = page.locator('.rsi-timeline canvas');
+    await timeline.press('ArrowRight');
+    assert.equal(await timeline.getAttribute('aria-valuenow'), '2', "advance from the announced first record");
     await timeline.press('Home');
     await table.locator('[data-entry-id=u0]').waitFor();
     await timeline.press('End');
@@ -22195,17 +22209,30 @@ async function checkTrajectoryInspection(context, origin, locale) {
     assert.equal(await timeline.getAttribute('aria-valuenow'), '244');
     await action("duration").click();
     assert.match(await call.locator(".rsi-record-time").innerText(), /127/);
+    assert.equal(await timeline.getAttribute("aria-valuenow"), "244", "same selection after changing scale");
+    for (const [include, total] of [[true, "245"], [false, "244"]]) {
+      await page.evaluate(include => window.__E2E__.controller.store.setState(state => ({
+        ...state, inheritedEntries:include ? [{id:"answer", role:"assistant", text:"Earlier answer"}] : [],
+      })), include);
+      assert.equal(await timeline.getAttribute("aria-valuemax"), total, "timeline follows a parent-only page change");
+      assert.equal(await timeline.getAttribute("aria-valuenow"), total, "a matching ID in parent history cannot take over selection");
+    }
     await action("subcalls").click();
     assert.equal(await table.locator('[data-entry-id=nested]').count(),0,"hidden subcall");
+    assert.equal(await timeline.getAttribute("aria-valuenow"), "243", "still on the answer after hiding a call");
     await action("subcalls").click();
+    assert.equal(await timeline.getAttribute("aria-valuenow"), "244");
     await action("calls").click();
     await call.locator(".rsi-tool-result[open]").waitFor();
     await action("calls").click();
     await action("turns").click();
     assert.equal(await call.count(),0,"hidden grouped call");
     const search = page.locator('.rsi-trajectory-toolbar input');
+    await timeline.press("=");
     await search.fill("run_code");
     await call.waitFor();
+    assert.equal(await timeline.getAttribute("aria-valuemax"), "1");
+    assert(await page.locator(".rsi-timeline button").isHidden(), "one result fills the timeline");
     assert.equal(await readCount(),0,"no evidence prefetch");
     await inspect.click();
     const source = call.locator(".rsi-record-program pre");

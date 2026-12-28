@@ -90,7 +90,7 @@ function timeline(doc: Document, reveal:(source:Source, focus:boolean)=>void) {
   element.append(legend,canvas,reset);
   let start = 0;
   let span = 1;
-  let drag: {from:number; to:number; origin:number; pan:boolean} | undefined;
+  let drag: {pointerId:number; from:number; to:number; origin:number; pan:boolean} | undefined;
   let records:readonly Entry[] = [];
   let inherited = 0;
   let offsets: Float64Array | undefined;
@@ -200,13 +200,17 @@ function timeline(doc: Document, reveal:(source:Source, focus:boolean)=>void) {
     return [t("trajectory.record", {number:i + 1}), entry.role === "tool" ? entry.toolName : roleLabel(entry),
       stamp !== undefined ? sharedClockFormat.format(stamp) : ""].filter(Boolean).join(" · ");
   }
+  function announce() {
+    const index = Math.max(0, selected);
+    canvas.setAttribute("aria-valuenow", String(index + 1));
+    canvas.setAttribute("aria-valuetext", label(index));
+  }
   function select(i:number, focus=false) {
     if (!records.length) return;
     selected = Math.max(0,Math.min(records.length-1, i));
     const x = offset(selected);
     if (x < start || x >= start + span) start = Math.max(0,Math.min(1-span,x-span/2));
-    canvas.setAttribute("aria-valuenow",String(selected+1));
-    canvas.setAttribute("aria-valuetext",label(selected));
+    announce();
     paint();
     reveal({entry:records[selected]!,inherited:selected<inherited}, focus);
   }
@@ -223,16 +227,19 @@ function timeline(doc: Document, reveal:(source:Source, focus:boolean)=>void) {
   const point = (e:MouseEvent) => Math.max(0,Math.min(1,e.offsetX / width));
   reset.onclick = () => { viewport(0,1); canvas.focus(); };
   canvas.addEventListener("wheel",e => {
+    if (e.ctrlKey || e.metaKey) return;
     e.preventDefault();
     zoom(Math.exp(e.deltaY * .0015),point(e));
   }, {passive:false});
   canvas.onpointerdown = e => {
-    if (e.button || !records.length) return;
+    if (e.button || drag || !records.length) return;
     canvas.setPointerCapture(e.pointerId);
-    drag = {from:point(e),to:point(e),origin:start,pan:e.shiftKey};
+    const from = point(e);
+    drag = {pointerId:e.pointerId, from, to:from, origin:start, pan:e.shiftKey};
   };
   canvas.onpointermove = e => {
     if (drag) {
+      if (drag.pointerId !== e.pointerId) return;
       drag.to = point(e);
       if (drag.pan) viewport(drag.origin + (drag.from - drag.to) * span,span);
       else schedulePaint();
@@ -241,9 +248,13 @@ function timeline(doc: Document, reveal:(source:Source, focus:boolean)=>void) {
     const i = at(start + point(e) * span);
     if (i !== hovered && records.length) canvas.title = label(hovered = i);
   };
-  canvas.onlostpointercapture = () => { drag = undefined; schedulePaint(); };
+  canvas.onpointercancel = canvas.onlostpointercapture = e => {
+    if (drag?.pointerId !== e.pointerId) return;
+    drag = undefined;
+    schedulePaint();
+  };
   canvas.onpointerup = e => {
-    if (!drag) return;
+    if (drag?.pointerId !== e.pointerId) return;
     const {pan,from} = drag;
     drag = undefined;
     const to = point(e);
@@ -251,13 +262,18 @@ function timeline(doc: Document, reveal:(source:Source, focus:boolean)=>void) {
     else if (!pan) viewport(start + Math.min(from,to)*span, Math.abs(to-from)*span);
   };
   canvas.onkeydown = e => {
+    if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
     switch (e.key) {
+      case "Escape":
+        if (span === 1) return;
+        viewport(0,1);
+        break;
       case "+": case "=": zoom(.5); break;
       case "-": zoom(2); break;
       case "0": viewport(0,1); break;
       case "Home": select(0); break;
       case "End": select(records.length-1); break;
-      case "ArrowUp": case "ArrowRight": select(selected + 1); break;
+      case "ArrowUp": case "ArrowRight": select(Math.max(0,selected) + 1); break;
       case "ArrowDown": case "ArrowLeft": select(selected - 1); break;
       case "Enter": case " ": select(selected, true); break;
       default: return;
@@ -267,12 +283,25 @@ function timeline(doc: Document, reveal:(source:Source, focus:boolean)=>void) {
   return {
     element,
     update(parent:readonly Entry[], local:readonly Entry[], parentRows:Map<Entry,Row>, localRows:Map<Entry,Row>, duration:boolean) {
+      const current = records[selected];
+      if (current) {
+        const inParent = selected < inherited;
+        const lane = inParent ? parent : local;
+        const index = inParent ? selected : selected - inherited;
+        const next = lane[index]?.id === current.id ? index : lane.findIndex(entry => entry.id === current.id);
+        selected = next < 0 || inParent ? next : parent.length + next;
+      }
       records = parent.length ? parent.concat(local) : local;
       inherited = parent.length;
-      selected = hovered = -1;
+      hovered = -1;
       canvas.removeAttribute("title");
       offsets = undefined;
-      element.hidden = !records.length;
+      if (element.hidden !== !records.length) element.hidden = !records.length;
+      if (records.length < 2) {
+        start = 0;
+        span = 1;
+        reset.hidden = true;
+      }
       if (!records.length) return;
       if (duration) {
         offsets = new Float64Array(records.length + 1);
@@ -285,8 +314,7 @@ function timeline(doc: Document, reveal:(source:Source, focus:boolean)=>void) {
         for (let i = 1; i <= records.length; i++) offsets[i] = offsets[i]! / total;
       }
       canvas.setAttribute("aria-valuemax",String(records.length));
-      canvas.setAttribute("aria-valuenow","1");
-      canvas.setAttribute("aria-valuetext",label(0));
+      announce();
       schedulePaint();
     },
     setActive(visible:boolean) {
@@ -298,6 +326,7 @@ function timeline(doc: Document, reveal:(source:Source, focus:boolean)=>void) {
         return;
       }
       width = 0;
+      drag = undefined;
       if (paintRaf && typeof doc.defaultView?.cancelAnimationFrame === "function") {
         doc.defaultView.cancelAnimationFrame(paintRaf);
         paintRaf = 0;
@@ -467,8 +496,6 @@ export function createTrajectoryView(
       if ((inherited ? parent : local) !== shown) changed = true;
       if (inherited) parent = shown;
       else local = shown;
-      const anyVisible = Boolean(parent.length || local.length);
-      if (track.element.hidden !== !anyVisible) track.element.hidden = !anyVisible;
       return shown;
     },
     sync(hasParent:boolean) {

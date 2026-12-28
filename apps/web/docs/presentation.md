@@ -1079,8 +1079,16 @@ trigger as Chat. Keep the same credential masks as Chat. Inspect in Trajectory
 selects the same message, opens it and moves keyboard focus to its row.
 The timeline separates input, model and tool activity. A click or the arrow
 keys select a recorded row. Drag to select a range, drag with Shift to pan,
-and use the wheel or keyboard plus and minus to zoom. The 0 key resets the
-range. Equal widths show order. Duration scales the
+and use the wheel or keyboard plus and minus to zoom. A brush or pan
+belongs to its initiating pointer. Cancelling capture discards the brush.
+Use 0 or Escape to reset a zoomed range. Browser zoom shortcuts remain
+available. The first arrow moves from the announced record. Changing the
+time scale, hiding subcalls or appending history keeps the selected record
+and announces its current index while that record remains visible in the
+same history. Changes to inherited records update the timeline even when
+the local history is unchanged. Filtering to one record shows it at full
+width.
+Equal widths show order. Duration scales the
 intervals between observed Fact timestamps. A missing timestamp or a
 backward clock provides no elapsed time. The Turn total, when available,
 uses admission and normal completion. Never attribute a gap between

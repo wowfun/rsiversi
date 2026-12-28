@@ -578,7 +578,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "trajectory.nextPage": "Load more",
     "trajectory.resize": "Resize record details",
     "trajectory.resizeHelp": "Drag or use the Up and Down arrows. Double-click or press Enter to restore automatic height.",
-    "trajectory.timelineHelp": "Drag to zoom, Shift-drag to pan. Use + or − to zoom and 0 to reset.",
+    "trajectory.timelineHelp": "Drag to zoom, Shift-drag to pan. Use + or − to zoom. Press 0 or Escape to reset.",
     "trajectory.reset": "Reset timeline zoom",
     "trajectory.loading": "Loading record…",
     "trajectory.failed": "Couldn’t load this record.",

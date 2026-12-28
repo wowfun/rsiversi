@@ -3990,21 +3990,20 @@ export function mountWorkbenchApp(
           }
         }
         if (mode === "trajectory") {
-          if (!historyChanged && modelRequests === state.modelRequests &&
-              (liveSource === live || (live && !query && trajectory!.updateLive(live)))) {
-            liveSource = live;
-            if (layoutOpts?.anchor) virtualList.restoreMountedAnchor(layoutOpts.anchor);
-            return historyItems.length;
+          const retained = !historyChanged && modelRequests === state.modelRequests &&
+            (liveSource === live || (live && !query && trajectory!.updateLive(live)));
+          if (!retained) {
+            previousFoldRev = foldRevision;
+            activeQuery = query;
+            modelRequests = state.modelRequests;
+            previous = entries;
+            root.classList.remove("rsi-compact-work");
+            historyItems = trajectory!.project(flatEntries(entries),!ownHistory,running,query,live);
           }
-          previousFoldRev = foldRevision;
-          activeQuery = query;
-          modelRequests = state.modelRequests;
           liveSource = live;
-          previous = entries;
-          root.classList.remove("rsi-compact-work");
-          historyItems = trajectory!.project(flatEntries(entries),!ownHistory,running,query,live);
           if (ownHistory) trajectory!.sync(!!inheritedHistory);
-          virtualList.update(historyItems,mode,layoutOpts);
+          if (!retained) virtualList.update(historyItems,mode,layoutOpts);
+          else if (layoutOpts?.anchor) virtualList.restoreMountedAnchor(layoutOpts.anchor);
           return historyItems.length;
         }
         if (historyChanged) {
