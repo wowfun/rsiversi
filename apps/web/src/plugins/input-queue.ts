@@ -2,7 +2,7 @@ import { t } from "../kernel/i18n.ts";
 import { MuxCallError, randomHex, sha256Hex, type MuxClient } from "../kernel/mux-client.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";
 import { blockLabel, type InputQueue, type QueueBlock, type QueueSlot } from "../models/input-queue.ts";
-import { SESSION_API } from "../models/session-store.ts";
+import { SESSION_API, type WorkbenchModelState } from "../models/session-store.ts";
 import { icon } from "../primitives/icon.ts";
 
 const encoder = new TextEncoder();
@@ -189,7 +189,7 @@ export function createInputQueue(doc: Document, mux: MuxClient, slots: SlotRegis
       type Intent = {operation_id:string; expected_control_seq:number};
       let retry: Intent | undefined;
       button.onclick = async () => {
-        if (queue.pausedAt === undefined || button.disabled) return;
+        if (queue.pausedAt === undefined || button.disabled || button.hidden) return;
         const input = retry ?? {operation_id:randomHex(), expected_control_seq:queue.pausedAt};
         button.disabled = true;
         try {
@@ -271,7 +271,7 @@ export function createInputQueue(doc: Document, mux: MuxClient, slots: SlotRegis
       }
     }
 
-    function render(snapshot: InputQueue) {
+    function render(snapshot: InputQueue, archived: boolean) {
       queue = snapshot;
       const focused = doc.activeElement;
       const slot = (focused as HTMLElement | null)?.dataset?.queueSlot ??
@@ -295,6 +295,10 @@ export function createInputQueue(doc: Document, mux: MuxClient, slots: SlotRegis
         resume.textContent = t("queue.resume");
         resume.disabled = false;
       }
+      if (resume) {
+        if (archived && resume === focused) focusPrompt();
+        resume.hidden = archived;
+      }
       renderRows();
       if (slot && !list.contains(doc.activeElement)) {
         if (editor && focused instanceof HTMLElement && focused.isConnected) focused.focus();
@@ -316,9 +320,9 @@ export function createInputQueue(doc: Document, mux: MuxClient, slots: SlotRegis
     view?.dispose();
     view = undefined;
   }
-  function render(target: string | null, queue: InputQueue) {
+  function render({activeSessionId:target, queue, activeSummary}: WorkbenchModelState) {
     if (target !== view?.target || !queue.items.length) dispose();
-    if (target && queue.items.length) (view ??= mount(target)).render(queue);
+    if (target && queue.items.length) (view ??= mount(target)).render(queue, !!activeSummary?.archived);
   }
   return {render, dispose};
 }

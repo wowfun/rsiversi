@@ -1696,6 +1696,52 @@ test("archiving confirms active work for its original target and archived search
   assert.equal(controller.store.getSnapshot().activeSessionId, "B");
 });
 
+test("only a changed directory missing the active Session checks its exact archive state", async () => {
+  const selected = {session:"A",metadata:{title:"Selected",archived:false,pinned:false},path:"/repo",location:{kind:"local"}};
+  const late = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  let entries = [selected], revision = "1", archived = false;
+  const requests = [];
+  const controller = new WorkbenchController({
+    onStatusChange:() => () => {},
+    async call(path, request) {
+      if (path.includes("/query/")) return {entries, next:null, metadata_revision:revision, can_archive:true};
+      assert.match(path,/summaries\/6\/read$/);
+      requests.push(request.sessions);
+      if (revision === "4") {
+        started.resolve();
+        await late.promise;
+      }
+      return {entries:[{...selected,metadata:{...selected.metadata, archived}}]};
+    },
+  });
+  const refresh = () => controller.refreshRecentSessions();
+  const state = () => controller.store.getSnapshot();
+  controller.store.setState(s => ({...s,activeSessionId:"A"}));
+  await refresh();
+  entries = [];
+  await refresh();
+  assert.deepEqual(requests,[]);
+  revision = "2";
+  await refresh();
+  assert.equal(state().activeSummary.archived,false);
+  archived = true;
+  revision = "3";
+  await refresh();
+  await refresh();
+  assert.equal(state().activeSummary.archived,true);
+  assert.deepEqual(state().sessions,[]);
+  assert.deepEqual(requests,[["A"],["A"]]);
+  revision = "4";
+  const oldPage = refresh();
+  await started.promise;
+  const activeSummary = {sessionId:"B",title:"Next"};
+  controller.store.setState(s => ({...s,activeSessionId:"B",activeSummary}));
+  late.resolve();
+  await oldPage;
+  assert.equal(state().activeSummary,activeSummary);
+});
+
 test("a failed stop reads the archived identity before closing the selected session", async () => {
   const writes = [];
   const controller = new WorkbenchController({

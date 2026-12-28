@@ -5463,6 +5463,19 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary:disabled {
   box-shadow: var(--rsi-elevation-soft);
 }
 
+.rsi-composer-archive {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-inline: 8px;
+  font-size: 13px;
+  color: var(--rsi-text-muted);
+}
+.rsi-composer-archive button { flex: none; }
+@media (pointer: coarse) {
+  .rsi-composer-archive button { min-height: 44px; }
+}
+
 .rsi-composer .rsi-draft-review {
   min-height: 44px;
   white-space: normal;

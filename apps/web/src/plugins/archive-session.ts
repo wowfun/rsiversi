@@ -59,8 +59,8 @@ export function createArchiveAction(root: HTMLElement, controller: WorkbenchCont
     {handles, scope}: InstalledWorkbenchComposition) {
   const doc = root.ownerDocument;
   let pending = false;
-  let notice: (() => void) | undefined;
-  function dismissNotice() { notice?.(); }
+  let notice: ((session?: string) => void) | undefined;
+  function dismissNotice(session?: string) { notice?.(session); }
   scope.onDispose(dismissNotice);
   function recoverFocus() {
     if (doc.activeElement === doc.body) root.querySelector<HTMLElement>('[data-composer-input]')?.focus();
@@ -75,8 +75,8 @@ export function createArchiveAction(root: HTMLElement, controller: WorkbenchCont
     bar.className = "rsi-archive-notice";
     let release: (() => void) | undefined;
     let restoring = false;
-    function dismiss() {
-      if (notice !== dismiss) return;
+    function dismiss(session?: string) {
+      if (notice !== dismiss || (session && (!("sessionId" in result) || session !== result.sessionId))) return;
       notice = undefined;
       release?.();
       bar.remove();

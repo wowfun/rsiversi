@@ -106,6 +106,8 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "workspace.back": "返回",
     "rename.title": "重命名会话",
     "fork.title": "分叉会话",
+    "archive.send": "取消归档后即可发送消息。",
+    "archive.askOwner": "请联系主机所有者取消归档，然后再发送消息。",
     "archive.title": "归档会话",
     "archive.workspace": "归档工作区全部会话",
     "archive.workspaceRunning": "「{name}」中的全部会话",

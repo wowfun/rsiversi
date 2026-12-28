@@ -522,6 +522,18 @@ The first archive request names a Session. If work is running,
 the operator can review what would stop and confirm that same Session. Archiving
 the selected conversation returns to its workspace. Archived conversations are
 available in history search, where an authorized operator can restore them.
+Opening one keeps the transcript, forks and drafts available. While the
+selected Session is known to be archived, the composer explains why sending
+and resuming a paused queue are unavailable. The Host owner can unarchive
+it in place. This replaces Undo for the same Session. Queue edits and
+withdrawals remain available. Restoring neither
+submits a draft nor resumes the queue.
+
+The recent directory supplies archive state for its visible Sessions. If
+a metadata revision changes and the first active page omits the selected
+conversation, check that identity through Navigation's authorized summaries.
+An off-page conversation may still be active. Only the current selection can
+receive that result. The Host decides whether work can run at execution.
 
 Submitting a message search discovers sources and reads the first page in one
 request. Loading more matches uses the result cursor. Continuing an incomplete

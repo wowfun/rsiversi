@@ -2603,6 +2603,13 @@ export class WorkbenchController {
         this.mux, "", after, read.signal, false, pageLimit,
       );
       if (read.signal.aborted) return;
+      // An archive from another client removes the selection from the active
+      // page. It may also just be beyond the cursor, so ask about that ID.
+      const active = this.store.getSnapshot().activeSessionId;
+      const offPage = !after && active && this.#directoryRevision !== metadata_revision &&
+        !this.#localDrafts.has(active) && !entries.some(row => row.session === active)
+        ? await readNavigationEntry(this.mux, active, read.signal).catch(() => null) : null;
+      if (read.signal.aborted) return;
       if (this.#pendingDirectoryRevision && isNewerDirectoryRevision(this.#pendingDirectoryRevision, metadata_revision)) {
         return this.refreshRecentSessions();
       }
@@ -2621,7 +2628,8 @@ export class WorkbenchController {
         rows.set(entry.session, navigationRow(entry, published));
       }
       this.store.setState(s => ({...s, sessions:[...rows.values()], recentNext:next, recentError:null, canArchive:can_archive === true,
-        activeSummary:s.activeSessionId ? rows.get(s.activeSessionId) ?? s.activeSummary : undefined}));
+        activeSummary:s.activeSessionId ? rows.get(s.activeSessionId) ??
+          (offPage?.session === s.activeSessionId ? navigationRow(offPage, published) : s.activeSummary) : undefined}));
       this.#ensureNavigationObserver();
     } catch (error) {
       if (!read.signal.aborted) {

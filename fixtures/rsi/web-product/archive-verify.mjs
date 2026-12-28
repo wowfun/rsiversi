@@ -149,6 +149,91 @@ async function checkScheduleArchive(page, session, directory, locale) {
   assert.equal(await undo.count(), 0);
   await notice.getByRole('button').click();
   await notice.waitFor({state:'detached'});
+
+  await revealSidebar();
+  await action('session-view-options').click();
+  await action('filter-show-archived').click();
+  await row.click();
+  await page.locator('.rsi-entry-assistant').first().waitFor();
+  await action('fork-turn').first().waitFor();
+  const restore = action('unarchive-active');
+  await restore.waitFor();
+  const input = page.locator('[data-composer-input]');
+  const draft = 'Keep this draft until restored';
+  await input.fill(draft);
+  const send = action('send-prompt');
+  assert(await send.isDisabled());
+  await input.press('Enter');
+  assert.equal(await input.evaluate(field => field.value), draft);
+  assert(await restore.evaluate(el => {
+    const box = el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(box.x + box.width/2, box.y + box.height/2));
+  }));
+  if (touch) assert(await restore.evaluate(el => el.offsetHeight >= 44 && el.offsetWidth >= 44));
+  await page.screenshot({path:join(directory,'archived-conversation.png')});
+  await restore.press('Enter');
+  await restore.waitFor({state:'detached'});
+  await checkHeld(false);
+  assert.equal(await input.evaluate(field => field.value), draft);
+  assert(await send.isEnabled());
+}
+
+async function checkPausedPeer(browser, service, owner, session, directory) {
+  const context = await browser.newContext({locale:'en',ignoreHTTPSErrors:true});
+  try {
+    const peer = await context.newPage();
+    await connectWithDeviceReceipt(peer, service.origin, service.register('paused archive reader'));
+    const selector = `.rsi-session-scroll [data-session-id="${session}"]`;
+    const row = peer.locator(selector);
+    await owner.locator(selector).click();
+    await row.click();
+    const input = peer.locator('[data-composer-input]');
+    const send = peer.locator('[data-action=send-prompt]');
+    await input.fill('Please hold this turn');
+    await send.click();
+    await peer.locator('[data-action=stop-turn]').waitFor();
+    await peer.getByText('Waiting for cancellation.', {exact:true}).last().waitFor();
+    const queued = 'Resume after unarchiving';
+    await input.fill(queued);
+    await send.click();
+    const item = peer.locator('[data-queue-slot]:not([aria-disabled])').filter({hasText:queued});
+    await item.waitFor();
+    await owner.locator('[data-action=stop-turn]').click();
+    const resume = peer.locator('[data-action="queue.resume"]');
+    await resume.waitFor();
+    const draft = 'Draft on another device';
+    await input.fill(draft);
+    const requests = service.provider.requests.length;
+    async function change(action) {
+      const {status,body} = await rsiApi(owner,protocols.navigation,'navigation','archive',1,'mutation',{session,action});
+      assert.equal(status,200);
+      assert.equal(body.metadata.archived,action === 'archive');
+    }
+    await change('archive');
+    const notice = peer.locator('.rsi-composer-archive');
+    await notice.getByText(/Host owner/).waitFor();
+    assert.equal(await notice.getByRole('button').count(),0);
+    assert(await send.isDisabled());
+    assert(await resume.isHidden());
+    assert.equal(await row.count(),0);
+    await item.click();
+    await peer.locator('[data-action="queue.withdraw"]:enabled').waitFor();
+    await peer.keyboard.press('Escape');
+    await peer.screenshot({path:join(directory,'archived-peer.png')});
+    await change('restore');
+    await resume.waitFor();
+    assert.equal(await notice.count(),0);
+    assert.equal(await input.evaluate(field => field.value), draft);
+    assert(await send.isEnabled());
+    assert.equal(service.provider.requests.length,requests);
+    await resume.click();
+    await peer.getByText('Reviewed: '+queued,{exact:false}).first().waitFor();
+    await peer.locator('[data-action=stop-turn]').waitFor({state:'hidden'});
+    assert.equal(service.provider.requests.length,requests+1);
+    assert.equal(service.provider.requests.at(-1).prompt,queued);
+  } finally {
+    await context.close();
+  }
 }
 
 const browser = await launchWorkbenchBrowser();
@@ -306,8 +391,9 @@ try {
       await undo.click();
       await undo.waitFor({state:'detached'});
       assert(await query(false));
+      if (width !== 390) await checkPausedPeer(browser, service, page, session, directory);
       await checkScheduleArchive(page, session, directory, locale);
-      results.push({locale, width, height, session, menuRename:true, pinnedInGroup:true,unpinnedInFlatList:true, cancelledWhileActive:true, stoppedAndArchived:true, restored:true, idleArchiveUndone:true, scheduleHeldAndRestored:true});
+      results.push({locale, width, height, session, menuRename:true, pinnedInGroup:true,unpinnedInFlatList:true, cancelledWhileActive:true, stoppedAndArchived:true, restored:true, idleArchiveUndone:true, scheduleHeldAndRestored:true, retainedArchivedDraft:true, pausedPeer:width !== 390});
     } finally {
       await context.close();
       await service.close();

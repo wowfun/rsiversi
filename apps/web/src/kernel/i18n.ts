@@ -112,6 +112,8 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "workspace.back": "Back",
     "rename.title": "Rename session",
     "fork.title": "Fork session",
+    "archive.send": "Unarchive to send messages.",
+    "archive.askOwner": "Ask the Host owner to unarchive this session before sending.",
     "archive.title": "Archive session",
     "archive.workspace": "Archive workspace conversations",
     "archive.workspaceRunning": "All conversations in {name}",

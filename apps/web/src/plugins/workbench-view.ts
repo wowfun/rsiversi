@@ -916,7 +916,7 @@ export function mountWorkbenchApp(
     const prevLen = lastDraftLen;
     lastDraftLen = text.length;
     if (
-      lastNonBlankDraft &&
+      lastNonBlankDraft && !state.activeSummary?.archived &&
       text.length >= prevLen &&
       text.length > 0 &&
       !sendBtn.disabled &&
@@ -1035,6 +1035,7 @@ export function mountWorkbenchApp(
     const claim = suggestions.getCommandClaim();
     syncHint(state, Boolean(files.length || claim));
     const disabled = state.draft.selectingPermission || !attachmentsReady
+      || (!!state.activeSummary?.archived && !claim && state.draft.text.trim() !== "/feedback")
       || submittingCommand !== undefined && submittingCommand === claim
       || !referencesReady(refs)
       || (!files.length && !refs.length && !hasQuotes && !claim && !/\S/.test(state.draft.text));
@@ -3038,7 +3039,33 @@ export function mountWorkbenchApp(
     sessionPanel.setFoldMode(controller.preferences.displayStore.getSnapshot().transcript_view);
     syncStatistics();
   });
+  let archivedNotice: HTMLDivElement | undefined;
+  function renderArchive(state: WorkbenchModelState) {
+    if (archivedNotice?.contains(doc.activeElement)) promptInput.focus({preventScroll:true});
+    archivedNotice?.remove();
+    archivedNotice = undefined;
+    const target = state.activeSummary;
+    if (!target?.archived) return;
+    dismissNotice(target.sessionId);
+    const notice = archivedNotice = doc.createElement("div");
+    notice.className = "rsi-composer-archive";
+    const label = doc.createElement("span");
+    label.setAttribute("role", "status");
+    label.textContent = t(state.canArchive ? "archive.send" : "archive.askOwner");
+    notice.append(label);
+    if (state.canArchive) {
+      const restore = doc.createElement("button");
+      restore.className = "rsi-btn";
+      restore.type = "button";
+      restore.dataset.action = "unarchive-active";
+      restore.textContent = t("nav.unarchive");
+      restore.onclick = () => { if (notice.isConnected) void archive(target); };
+      notice.append(restore);
+    }
+    composerCard.prepend(notice);
+  }
   const renderComposerLabels = () => {
+    renderArchive(controller.store.getSnapshot());
     renderHint();
     promptInput.ariaLabel = t("composer.input");
     addButton.title = t("composer.actions");
@@ -5616,7 +5643,7 @@ export function mountWorkbenchApp(
   });
   let observedModel = controller.store.getSnapshot();
   let indexedHunks = observedModel.reviewHunks;
-  inputQueue.render(observedModel.activeSessionId, observedModel.queue);
+  inputQueue.render(observedModel);
   let prevSetup = controller.setup.store.getSnapshot();
   if (!bridge.isDesktop) onboarding.syncModels(prevSetup);
   let prevDock = dock.store.getSnapshot();
@@ -5680,7 +5707,12 @@ export function mountWorkbenchApp(
       syncUploadControls();
       attachments.update(sessionChanged);
     }
-    if (sessionChanged || next.queue !== prevModel.queue) inputQueue.render(next.activeSessionId, next.queue);
+    const archiveChanged = !!next.activeSummary?.archived !== !!prevModel.activeSummary?.archived;
+    if (sessionChanged || next.queue !== prevModel.queue || archiveChanged) inputQueue.render(next);
+    if (archiveChanged || (next.activeSummary?.archived && (sessionChanged || next.canArchive !== prevModel.canArchive))) {
+      renderArchive(next);
+      updateComposer(next);
+    }
     if (!sessionChanged && (next.draft !== prevModel.draft || Boolean(next.queue.items.length) !== Boolean(prevModel.queue.items.length) ||
         next.activeSessionRunning !== prevModel.activeSessionRunning)) preset.sync();
     if (!sessionChanged && !next.activeSessionId && (next.draft !== prevModel.draft ||
@@ -6005,7 +6037,7 @@ export function mountWorkbenchApp(
     updatePlanMode();
     goalBar.localize();
     updateTodos();
-    inputQueue.render(observedModel.activeSessionId, observedModel.queue);
+    inputQueue.render(observedModel);
     teamMode.render();
     renderModelOptions();
     renderErrorBanner();
