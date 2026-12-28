@@ -78,6 +78,35 @@ async fn open(fixture: Arc<TestDomain>) -> TestRegistry {
 }
 
 #[tokio::test]
+async fn first_successful_registration_persists_the_endpoint_even_after_final_revocation() {
+    let domain = TestDomain::new().await;
+    let reject = &domain.backend.state.reject_write;
+    reject.store(true, Ordering::SeqCst);
+    let registry = open(domain.clone()).await;
+    assert!(registry.register("unpublished").await.is_err());
+    assert!(registry.list(None).unwrap().is_empty());
+    assert!(domain.backend.values("rsi.api.devices").is_empty());
+
+    reject.store(false, Ordering::SeqCst);
+    let device = registry.register("first").await.unwrap();
+    assert_eq!(
+        domain.backend.values("rsi.api.devices")[""]["devices"][0]["record"]["label"],
+        "first"
+    );
+    assert!(registry.revoke(&device.record.id).await.unwrap());
+    registry.close().await;
+    let wrong_owner = DeviceRegistry::open(
+        Execution::native(tokio::runtime::Handle::current()),
+        domain.facility.as_ref(),
+        "memory",
+        EndpointId::from_bytes([2; 16]),
+    )
+    .await;
+    assert!(matches!(wrong_owner, Err(ApiError::Invalid(_))));
+    assert!(open(domain).await.list(None).unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn stored_verifiers_survive_restart_without_plaintext_and_revoke_live_leases() {
     let domain = TestDomain::new().await;
     let registry = open(domain.clone()).await;
@@ -148,13 +177,14 @@ async fn dropped_revoke_waiter_does_not_cancel_publication_or_release_commit_own
     assert!(queued.as_mut().now_or_never().is_none());
     assert_eq!(
         domain.backend.state.writes.load(Ordering::SeqCst),
-        2,
-        "queued registration cannot publish while the accepted revoke is paused"
+        1,
+        "only the first registration was published while revocation is paused"
     );
     drop(queued);
     domain.backend.state.release.notify_one();
     lease.revoked.cancelled().await;
     registry.close().await;
+    assert_eq!(domain.backend.state.writes.load(Ordering::SeqCst), 2);
     assert!(open(domain).await.list(None).unwrap().is_empty());
 }
 

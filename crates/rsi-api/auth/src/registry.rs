@@ -138,13 +138,10 @@ impl DeviceRegistry {
             }
             durable
         } else {
-            global
-                .set(Durable {
-                    endpoint,
-                    devices: Vec::new(),
-                })
-                .await
-                .map_err(storage_error)?
+            Arc::new(Durable {
+                endpoint,
+                devices: Vec::new(),
+            })
         };
         let mut leases = BTreeMap::new();
         for device in &durable.devices {

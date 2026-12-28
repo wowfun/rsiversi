@@ -8,7 +8,10 @@ embedding constructor accepts the Domain facility and backend route, so callers
 do not duplicate the private persistence declaration. One bounded global retains
 the deployment identity and up to 64 device token verifiers; labels are at most
 128 UTF-8 bytes. Loaded records reject unknown fields, duplicate identities or
-hashes, invalid labels, and a mismatched deployment identity.
+hashes, invalid labels, and a mismatched deployment identity. A missing global
+starts empty in memory with the owner's EndpointId. The first successful
+registration persists the identity with the device. Revoking the last device
+keeps that stored identity, and reopening always checks it.
 
 `persistence-contract.json` binds this owner to its immutable schema-2 payload
 corpus. It covers empty, managed, retired and ordinary device records using
