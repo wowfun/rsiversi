@@ -4548,6 +4548,7 @@ export function mountWorkbenchApp(
     reload?: () => void;
     syncPreviewTheme?: () => void;
     syncFiles?: () => void;
+    findSource?: (target: Element) => boolean;
     dispose: () => void; sync?: () => void; fit?: () => { cols: number; rows: number } | undefined; focusFiles?: (path?:string) => void;
   }
   const tabHosts = createTabHostPool(createInspectorHost);
@@ -6435,6 +6436,14 @@ export function mountWorkbenchApp(
         return;
       }
       if (shortcuts.handleKeyDown(ev)) return;
+      if (target && (ev.ctrlKey || ev.metaKey) && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === "f") {
+        for (const [,host] of tabHosts.entries()) {
+          if (host.controls?.findSource?.(target)) {
+            ev.preventDefault();
+            return;
+          }
+        }
+      }
       if (target === promptInput && ev.key === "Enter" && !ev.shiftKey && !ev.altKey && !ev.ctrlKey &&
           !ev.metaKey && controller.preferences.store.getSnapshot().web.submit_key === "enter") {
         ev.preventDefault();

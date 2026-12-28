@@ -402,6 +402,9 @@ session paths in the [paired visual and operation checks](../parity-bench/README
   - `job-roster-verify.mjs` submits a background shell job through the composer and opens its output from the session header. A paired device observes completion and reads retained output after the fixture releases the process. With `--stop`, a locally launched owner keeps the expanded output when resizing to a phone, closes Tasks, reopens it from the active count and stops the job. The touch targets remain at least 44 pixels in each dimension. Both paths check the finished outcome and the disappearance of the active count.
   - Review regression coverage includes a long code line alongside ordinary
     syntax and closing the pane with a document highlight owned elsewhere.
+    Find checks include a saved Desktop binding, focus from the active
+    toolbar, two independent readers, HTML Source in the isolated frame,
+    and touch access to plain text search and wrapping at handset widths.
     The paged comparison checks line numbers on both sides, long
     replacements, short fragments, the mounted element count, and direct
     access to the last page without revisiting earlier source lines. The

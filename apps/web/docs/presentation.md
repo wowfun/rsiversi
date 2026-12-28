@@ -296,12 +296,15 @@ the controls wrap. Icon buttons keep a localized name and tooltip. File
 controls and preview mode buttons keep 44 pixel touch targets. The
 document and terminal viewports extend to the edges of the inspector
 on the same background as the conversation. File browsing and the
-terminal grid keep their own content inset. The plain text preview
-keeps line numbers and wrapping without repeating the file type. Code, text
-and Markdown or HTML source share in-document find. Primary+F opens it,
-Enter and Shift+Enter move between literal matches, and Escape returns focus
-to the source. A line link opens Source directly and temporarily marks
-the corresponding one-based line. Activating the same link again reveals
+terminal grid keep their own content inset. Plain text keeps line targets
+without a numbered gutter or file type bar. Its File actions menu offers
+Find in file and toggles line wrapping. Code and Markdown or HTML source
+offer Find directly in the preview bar. Primary+F opens Find from the
+focused source or its toolbar. Enter and Shift+Enter move between matches,
+and Escape returns focus to the source. Keep the options together and
+the match count next to its navigation controls. In a narrow pane wrap
+the control groups before they crowd the query. A line link opens
+Source directly and temporarily marks the corresponding one-based line. Activating the same link again reveals
 that line even in a retained, inactive file tab. Switching tabs directly
 keeps the reader's position. Choosing the active preview mode preserves
 selection and find state. Without a line link Markdown opens rendered and

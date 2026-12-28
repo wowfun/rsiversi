@@ -2317,7 +2317,7 @@ html[data-input-modality="keyboard"] .rsi-file-nav-header input[type="search"]:f
 }
 .rsi-inline-preview .preview-bar button { min-height: 28px; border-color: transparent; }
 .rsi-inline-preview .preview-bar button:where(:enabled:hover) { background: var(--bar); }
-.rsi-inline-preview .preview-bar button[aria-pressed="true"] { background: var(--active); color: var(--bg); border-color: var(--active); }
+.rsi-inline-preview .preview-bar button:is([aria-pressed="true"],[aria-expanded="true"]) { background: var(--active); color: var(--bg); border-color: var(--active); }
 @media (pointer: coarse) {
   .rsi-inline-preview .preview-bar button { min-width: 44px; min-height: 44px; }
 }
@@ -2334,7 +2334,8 @@ html[data-input-modality="keyboard"] .rsi-file-nav-header input[type="search"]:f
   display: flex; align-items: center; gap: 4px; padding: 4px 8px;
   border-bottom: 1px solid var(--line); flex-wrap: wrap;
 }
-.rsi-inline-preview .source-find input { min-width: 72px; flex: 1; }
+.rsi-inline-preview .source-find input { min-width: 72px; flex: 1 1 8rem; }
+.rsi-inline-preview .source-find > span { display: flex; gap: 4px; align-items: center; margin-inline-start: auto; }
 .rsi-inline-preview .source-find button, .rsi-inline-preview .source-find input {
   border-radius: 6px; border: 1px solid var(--line); background: var(--bg);
   color: inherit; font: inherit; padding-inline: 6px; min-height: 30px;

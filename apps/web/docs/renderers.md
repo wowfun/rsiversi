@@ -977,8 +977,13 @@ and enforce the complete client composition contract:
     line rule](presentation.md) also applies to visible source, Markdown
     and review rows. Delimiter state agrees across jumps and ordinary
     scrolling. Visible code emits ranges directly without building a
-    separate token list. Find
-    handles case-sensitive, whole-word and regex options. A Uint32Array holds
+    separate token list. Only the source pane containing the key event
+    handles Find. Leave the navigator, editable shortcut bindings and
+    composition alone. File menu commands target the active source at
+    invocation so an intervening watch update cannot direct them to
+    discarded text. Each isolated HTML document owns its own Find key.
+    Source controls disappear when the reader changes mode.
+    Find handles case-sensitive, whole-word and regex options. A Uint32Array holds
     at most 10,001 UTF-16 offset pairs, never more pairs than the file has
     code units. Scan up to that prefix and label larger sets 10,000+.
     Keep the first match available for wraparound. Beyond the prefix,

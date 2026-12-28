@@ -40,6 +40,8 @@ function parentDirOf(relPath: string): string {
 type SourcePosition = {top:number; left:number; wrapped:boolean; focused:boolean};
 
 interface InlinePreviewRenderer {
+  readonly findSource?: () => void;
+  readonly textActions?: ContextAction[];
   render(payload: Record<string, unknown>): Blob | undefined;
   sourcePosition(): SourcePosition | undefined;
   reset(): void;
@@ -391,7 +393,10 @@ export function mountWorkspaceFiles(
       path: selected.path,
       kind: "file",
     };
-    contextMenu.open(previewActionsBtn, buildActionsForEntry(entry));
+    const items = buildActionsForEntry(entry);
+    const actions = inlineView?.renderer.textActions;
+    if (actions) items.unshift(...actions);
+    contextMenu.open(previewActionsBtn, items);
   }, listeners);
 
   toggle.addEventListener("click", () => {
@@ -1141,6 +1146,12 @@ export function mountWorkspaceFiles(
       if (frame && !frame.hidden) frame.contentWindow?.postMessage({type:"theme",theme},"*");
     },
     reveal:refreshUnwatched,
+    findSource(target: Element) {
+      const find = inlineView?.renderer.findSource;
+      if (!find || !preview.contains(target) || tree.contains(target)) return false;
+      find();
+      return true;
+    },
     openFile(line?: number) {
       if (selected) selected.line = line;
       return open();

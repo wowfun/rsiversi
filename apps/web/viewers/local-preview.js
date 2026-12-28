@@ -181,7 +181,7 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
         if (mode === "source") {
           const source = assets?.get(file?.value);
           sourceView = mountSource(stage,source?.data ?? text,source?.kind === "script" ? "js" : "text",
-            strings,createCodeHighlights,{wrapped:true,line});
+            strings,createCodeHighlights,{bar,wrapped:true,line});
           return;
         }
         const scripted = mode === "preview";
@@ -294,8 +294,8 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
       const lang = langFromName(name);
       const shell = node("div", "preview-shell");
       const stage = node("div", lang === "text" ? "preview-stage code-wrap is-plain-text" : "preview-stage code-wrap");
-      if (lang !== "text") {
-        const bar = node("div", "preview-bar");
+      const bar = lang === "text" ? null : node("div", "preview-bar");
+      if (bar) {
         const wrapBtn = makeButton(strings.wrap, () => {
           wrapBtn.setAttribute("aria-pressed", String(sourceView.pre.classList.toggle("is-wrapped")));
         }, wrapped);
@@ -304,7 +304,7 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
       }
       shell.append(stage);
       hostElement.replaceChildren(shell);
-      sourceView = mountSource(stage,text,lang,strings,createCodeHighlights,{line,wrapped,restore});
+      sourceView = mountSource(stage,text,lang,strings,createCodeHighlights,{bar,line,wrapped,restore});
       revealLine = sourceView.scrollToLine;
     }
 
@@ -353,7 +353,7 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
         if (source) {
           renderGeneration++;
           clearArticle();
-          sourceView = mountSource(stage,text,"text",strings,createCodeHighlights,{wrapped:true,line,restore});
+          sourceView = mountSource(stage,text,"text",strings,createCodeHighlights,{bar,wrapped:true,line,restore});
         } else {
           sourceView?.dispose();
           sourceView = undefined;
@@ -1224,6 +1224,16 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
 
   return {
     render,
+    get findSource() { return sourceView?.openFind; },
+    get textActions() {
+      if (!sourceView?.pre.parentElement.classList.contains("is-plain-text")) return;
+      const strings = labels[hostElement.lang];
+      return [
+        {id:"find-source", icon:"search", label:strings.find, onSelect() { sourceView?.openFind(); }},
+        {id:"wrap-source", label:sourceView.pre.classList.contains("is-wrapped") ? strings.unwrap : strings.wrap,
+          onSelect() { sourceView?.pre.classList.toggle("is-wrapped"); }},
+      ];
+    },
     sourcePosition() {
       if (!sourceView) return;
       const {pre} = sourceView;

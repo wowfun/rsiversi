@@ -316,8 +316,17 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
       [...CSS.highlights.get("rsi-tok-cmt")].some(range=>range.startContainer.parentElement.dataset.line==="10001"),
       [...CSS.highlights.get("rsi-tok-kw")].some(range=>range.startContainer.parentElement.closest("#source-1")),
     ]),[true,true,true]);
-    await source.press("Control+f");
+    const trigger = left.getByRole("button",{name:locale === "en" ? "Find in file" : "在文件中查找"});
+    assert(await trigger.isVisible(), "code Find has a visible action");
+    await trigger.click();
     const find = left.locator('[role="search"] input');
+    assert.equal(await trigger.getAttribute("aria-expanded"),"true");
+    assert(await find.evaluate(el=>el === document.activeElement));
+    assert.equal(await right.locator(".source-find").count(),0);
+    await trigger.click();
+    assert.equal(await trigger.getAttribute("aria-expanded"),"false");
+    assert.equal(await find.count(),0);
+    await source.press("Control+f");
     const disabled = left.locator(".source-find button:disabled");
     assert.equal(await disabled.count(),2);
     await find.fill("absent");
@@ -435,7 +444,8 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
       window.showTestDocument(0,"note.md","# Ready\nDetails",2);
       return !!pane.querySelector('.code-line.is-target[data-line="2"]');
     }));
-    const modes = left.locator(".preview-bar button");
+    const modes = left.locator(".preview-bar button[aria-pressed]");
+    assert.equal(await modes.count(),2);
     assert.equal(await modes.last().getAttribute("aria-pressed"),"true");
     await source.press("Control+f");
     await find.fill("Ready");
@@ -443,6 +453,7 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
     assert.equal(await find.inputValue(),"Ready");
     await modes.first().click();
     await left.getByRole("heading",{name:"Ready"}).waitFor();
+    assert.equal(await trigger.count(),0,"rendered Markdown has no stale source action");
     await left.evaluate(pane=>{
       pane.querySelector(".preview-bar button:last-child").click();
       pane.querySelector(".preview-bar button:first-child").click();
@@ -828,7 +839,8 @@ async function checkLocalFrameIsolation(context, origin, locale) {
       assert.equal(await inner.locator("article a").last().textContent(),"Local section");
     };
     await assertStatic();
-    const controls = outer.locator(".preview-bar button");
+    const controls = outer.locator(".preview-bar button[aria-pressed]");
+    assert.equal(await controls.count(),3);
     await controls.nth(1).click();
     await page.waitForFunction(() => Boolean(window.reply));
     assert.equal(await outer.locator("iframe").count(),0);
@@ -862,6 +874,14 @@ async function checkLocalFrameIsolation(context, origin, locale) {
     await outer.locator(".preview-bar button").nth(2).click();
     await outer.locator("pre").waitFor();
     assert.equal(await outer.locator("iframe").count(),0);
+    const find = outer.getByRole("button",{name:locale==="en" ? "Find in file" : "在文件中查找"});
+    await find.click();
+    const input = outer.locator(".source-find input");
+    await input.fill("Quarterly");
+    await input.press("Escape");
+    await outer.locator("pre").press("Control+f");
+    assert(await input.evaluate(el => el === document.activeElement));
+    await input.press("Escape");
     await outer.locator(".preview-bar button").first().click();
     await staticTitle.waitFor();
     await assertStatic();
@@ -1043,6 +1063,31 @@ async function checkImageViewer(context, origin, locale) {
   } finally { await page.close(); }
 }
 
+async function checkSourceShortcut(browser, origin, locale) {
+  const page = await browser.newPage({locale});
+  try {
+    await page.goto(origin + "/preview-local.html");
+    await page.evaluate(async () => {
+      const root = await navigator.storage.getDirectory();
+      const file = await root.getFileHandle("rsi-shortcuts.json",{create:true});
+      const output = await file.createWritable();
+      await output.write(JSON.stringify({"search-history":"Control+KeyF"}));
+      await output.close();
+    });
+    await page.addInitScript(() => { window.__DesktopTest = true; });
+    await openWorkbench(page, origin);
+    await page.locator('[data-action="search-history"][aria-keyshortcuts="Control+F"]').first().waitFor();
+    await page.evaluate(() => window.__E2E__.app.dock.selectRightTab({kind:"builtin",tab:"files"}));
+    const files = page.locator("#rsi-file-navigator");
+    await files.locator(".rsi-file-dir-summary").click();
+    await files.getByRole("button",{name:"notes.txt",exact:true}).click();
+    const source = page.locator(".rsi-file-preview pre");
+    await source.press("Control+f");
+    await page.locator("search.rsi-history-search").waitFor();
+    assert.equal(await page.locator(".source-find").count(),0,"the saved command owns this shortcut");
+  } finally { await page.close(); }
+}
+
 async function checkPreviewRace(browser, origin, locale) {
   const page = await browser.newPage({locale,hasTouch:true,viewport:{width:390,height:844}});
   try {
@@ -1070,6 +1115,33 @@ async function checkPreviewRace(browser, origin, locale) {
     const toggle = page.locator('.rsi-file-preview > header [aria-controls^="rsi-file-navigator-"]');
     const focused = el => document.activeElement === el;
     assert(await toggle.evaluate(focused), "the opened file focuses its navigator toggle");
+    await page.keyboard.press("Control+f");
+    const search = frame.locator(".source-find input");
+    assert(await search.isVisible(), "Find starts at the active file toolbar");
+    await search.fill("Draft");
+    await page.keyboard.press("Control+f");
+    assert.equal(await search.evaluate(field => field.selectionEnd - field.selectionStart), 5);
+    await search.press("Escape");
+    assert(await frame.locator("pre").evaluate(focused));
+    const action = page.locator('[data-file-action-trigger="preview"]:visible');
+    await action.tap();
+    await page.locator('[data-menu-action="find-source"]').tap();
+    assert(await search.evaluate(focused));
+    await search.fill("Draft");
+    for (const width of [390,320]) {
+      await page.setViewportSize({width,height:844});
+      const form = frame.locator(".source-find");
+      const extent = await form.evaluate(el => [el.querySelector("input").clientWidth,el.clientWidth,el.scrollWidth]);
+      if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"source-"+width+"-"+locale+".png")});
+      assert(extent[0] >= 120 && extent[1] === extent[2], "source search field and controls fit " + JSON.stringify(extent));
+      await touchTargets(form.locator("button"),6);
+    }
+    await search.press("Escape");
+    for (const active of [true,false]) {
+      await action.tap();
+      await page.locator('[data-menu-action="wrap-source"]').tap();
+      assert.equal(await frame.locator("pre").evaluate(el => el.classList.contains("is-wrapped")),active);
+    }
     const header = page.locator('.rsi-file-preview > header:visible');
     const heading = header.locator('strong');
     assert.equal(await heading.textContent(),"docs/notes.txt");
@@ -1209,6 +1281,12 @@ async function checkPreviewRace(browser, origin, locale) {
     await untilRevision("late edit");
     assert.equal(await pre.evaluate(node=>node.parentElement.scrollTop),offset);
     assert(await close.evaluate(focused), "a late revision does not steal focus");
+    await action.tap();
+    await refresh("while menu open");
+    await untilRevision("while menu open");
+    await page.locator('[data-menu-action="find-source"]').tap();
+    assert(await search.isVisible(),"a menu action addresses the current revision");
+    await search.press("Escape");
     const back = await page.evaluate(() => {
       const {store} = window.__E2E__.app.dock;
       const updates = [];
@@ -1221,6 +1299,26 @@ async function checkPreviewRace(browser, origin, locale) {
       return {updates,focus:document.activeElement.title};
     });
     assert.deepEqual(back,{updates:[["files",0]],focus:"notes.txt"});
+    await page.setViewportSize({width:1440,height:900});
+    await page.waitForFunction(()=>!window.__E2E__.app.dock.store.getSnapshot().isCompactViewport);
+    await page.evaluate(() => {
+      const env = window.__E2E__;
+      env.nextPreview = () => ({version:"first",body:"const answer = 42;"});
+      for (const path of ["612e7473","622e7473"]) {
+        const name = path.startsWith("61") ? "a.ts" : "b.ts";
+        env.app.dock.openDocument({type:"file",id:"file-"+path,path,name,textPath:name},{split:name === "b.ts"});
+      }
+    });
+    const primary = page.locator("#rsi-inspector-content");
+    const secondary = page.locator("#rsi-inspector-secondary");
+    await primary.locator("pre").waitFor();
+    await secondary.locator("pre").press("Control+f");
+    await secondary.locator(".source-find input").fill("answer");
+    assert.equal(await primary.locator(".source-find").count(),0);
+    await primary.locator("pre").press("Control+f");
+    assert(await primary.locator(".source-find input").evaluate(focused));
+    assert.equal(await secondary.locator(".source-find input").inputValue(),"answer");
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"split-find-"+locale+".png")});
     console.info("changing file", JSON.stringify({initial:3,afterInvalidation:4,noticeCleared:true,inactive,resumed:6,back}));
   } finally { await page.close(); }
 }
@@ -2827,6 +2925,7 @@ Object.assign(window.__E2E__, {
       await owner.close();
     }
     await checkSidebarWidth(browser,serverOrigin, locale, webWinUa);
+    await checkSourceShortcut(browser,serverOrigin,locale);
     await checkPreviewRace(browser,serverOrigin,locale);
     await checkLinkedPreview(browser,serverOrigin,locale);
     for (const stall of ['watch','frame','renderer','changed','module','sheet']) await checkPreviewDeadline(browser,serverOrigin,locale,stall);

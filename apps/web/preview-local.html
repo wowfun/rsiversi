@@ -25,7 +25,7 @@
   }
   .preview-bar button { min-height: 28px; border-color: transparent; }
   .preview-bar button:where(:enabled:hover) { background: var(--bar); }
-  .preview-bar button[aria-pressed="true"] { background: var(--active); color: var(--bg); border-color: var(--active); }
+  .preview-bar button:is([aria-pressed="true"],[aria-expanded="true"]) { background: var(--active); color: var(--bg); border-color: var(--active); }
   @media (pointer: coarse) {
     .preview-bar button { min-width: 44px; min-height: 44px; }
   }
@@ -47,7 +47,8 @@
     border-bottom: 1px solid var(--line);
     flex-wrap: wrap;
   }
-  .source-find input { min-width: 72px; flex: 1; }
+  .source-find input { min-width: 72px; flex: 1 1 8rem; }
+  .source-find > span { display: flex; gap: 4px; align-items: center; margin-inline-start: auto; }
   .source-find button, .source-find input {
     border-radius: 6px;
     border: 1px solid var(--line);

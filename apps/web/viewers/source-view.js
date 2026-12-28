@@ -71,16 +71,16 @@ export function createSourceSearch(text) {
 
 export const sourceFindLabels = {
   en: {
-    find:"Find in file", previous:"Previous match", next:"Next match", close:"Close search", noMatches:"No matches",
+    find:"Find in file", search:"Find", unwrap:"Turn off wrapping", previous:"Previous match", next:"Next match", close:"Close search", noMatches:"No matches",
     case:"Match case", word:"Whole word", re:"Regular expression", invalidRegex:"Invalid pattern",
   },
   "zh-CN": {
-    find:"在文件中查找", previous:"上一个匹配项", next:"下一个匹配项", close:"关闭查找", noMatches:"无匹配项",
+    find:"在文件中查找", search:"查找", unwrap:"关闭自动换行", previous:"上一个匹配项", next:"下一个匹配项", close:"关闭查找", noMatches:"无匹配项",
     case:"区分大小写", word:"全字匹配", re:"正则表达式", invalidRegex:"无效的正则表达式",
   },
 };
 
-export function mountSource(stage, text, lang, strings, createHighlights, {wrapped = false, line, restore} = {}) {
+export function mountSource(stage, text, lang, strings, createHighlights, {bar, wrapped = false, line, restore} = {}) {
   const doc = stage.ownerDocument;
   const win = doc.defaultView || window;
   const highlights = win.CSS?.highlights;
@@ -210,6 +210,23 @@ export function mountSource(stage, text, lang, strings, createHighlights, {wrapp
   if (restore?.focused && doc.activeElement === doc.body) pre.focus({preventScroll:true});
 
   let form;
+  const trigger = bar && doc.createElement("button");
+  if (trigger) {
+    trigger.type = "button";
+    trigger.textContent = strings.search;
+    trigger.title = strings.find;
+    trigger.setAttribute("aria-label",strings.find);
+    trigger.setAttribute("aria-expanded","false");
+    trigger.onclick = () => form ? close() : openFind();
+    bar.append(trigger);
+  }
+  function close() {
+    clear();
+    form.remove();
+    form = undefined;
+    trigger?.setAttribute("aria-expanded","false");
+    pre.focus({preventScroll:true});
+  }
   function openFind() {
     if (form) {
       const search = form.querySelector("input");
@@ -267,12 +284,6 @@ export function mountSource(stage, text, lang, strings, createHighlights, {wrapp
       const view = stage.getBoundingClientRect();
       if (bounds.left < view.left || bounds.right > view.right) stage.scrollLeft += bounds.left - view.left - 60;
     }
-    function close() {
-      clear();
-      form.remove();
-      form = undefined;
-      pre.focus({preventScroll:true});
-    }
     input.oninput = event => { if (!event.isComposing) find(); };
     form.onsubmit = e => e.preventDefault();
     form.onkeydown = event => {
@@ -283,19 +294,22 @@ export function mountSource(stage, text, lang, strings, createHighlights, {wrapp
       event.preventDefault();
       event.stopPropagation();
     };
-    form.append(input);
-    function action(glyph,title,run) {
+    const modes = doc.createElement("span");
+    const results = doc.createElement("span");
+    results.append(status);
+    form.append(input,modes,results);
+    function action(group,glyph,title,run) {
       const button = doc.createElement("button");
       button.type = "button";
       button.textContent = glyph;
       button.title = title;
       button.setAttribute("aria-label",title);
       button.onclick = run;
-      form.append(button);
+      group.append(button);
       return button;
     }
     for (const [key,glyph] of [["case","Aa"],["word","ab"],["re",".*"]]) {
-      const button = action(glyph,strings[key],() => {
+      const button = action(modes,glyph,strings[key],() => {
         options[key] = !options[key];
         button.setAttribute("aria-pressed",String(options[key]));
         find();
@@ -303,27 +317,28 @@ export function mountSource(stage, text, lang, strings, createHighlights, {wrapp
       });
       button.setAttribute("aria-pressed","false");
     }
-    form.append(status);
-    const previous = action("↑",strings.previous,()=>find(true));
-    const next = action("↓",strings.next,()=>find(false));
+    const previous = action(results,"↑",strings.previous,()=>find(true));
+    const next = action(results,"↓",strings.next,()=>find(false));
     previous.disabled = next.disabled = true;
-    action("×",strings.close,close);
+    action(results,"×",strings.close,close);
     stage.before(form);
+    trigger?.setAttribute("aria-expanded","true");
     input.focus();
   }
+  // The workbench routes Find after applying saved shortcuts. Standalone readers own their keys.
+  const scope = stage.closest(".rsi-file-preview") ? null : win === win.top ? stage.parentElement : doc;
   function onKey(event) {
-    const scope = stage.parentElement || stage;
-    if (win === win.top && !scope.contains(doc.activeElement)) return;
-    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && !event.isComposing && event.key.toLowerCase() === "f") {
+    if (!event.defaultPrevented && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && !event.isComposing && event.key.toLowerCase() === "f") {
       event.preventDefault();
       openFind();
     }
   }
-  win.addEventListener("keydown",onKey);
+  scope?.addEventListener("keydown",onKey);
   return {
-    pre, scrollToLine,
+    pre, scrollToLine, openFind,
     dispose() {
-      win.removeEventListener("keydown",onKey);
+      scope?.removeEventListener("keydown",onKey);
+      trigger?.remove();
       observer.disconnect();
       observer.takeRecords(); // Firefox keeps already queued intersections after disconnect.
       doc.removeEventListener("selectionchange",sync);
