@@ -8937,7 +8937,7 @@ async function checkMaskedSessionTitle(context, origin, locale) {
         if (!path.includes("/history/search-stream/")) return subscribe(path, body, handlers);
         window.__E2E__.releaseMessages = () => {
           delete window.__E2E__.releaseMessages;
-          const previews = ["History x details " + "前".repeat(35) + "History – details", title];
+          const previews = ["History x details " + "前".repeat(35) + "History – details", title, "History details workspace"];
           const matches = previews.map(preview => ({
             scope:{conversation:{kind:"native",id:"sess_a"}},hit:{preview},label:"/repo/a",
             highlights:Array.from(preview.matchAll(/History|details/g),
@@ -9053,6 +9053,16 @@ async function checkMaskedSessionTitle(context, origin, locale) {
     });
     const other = search.locator('[data-history=messages] details');
     await other.locator("summary").click();
+    assert.ok(await other.locator("p").last().evaluate(el => {
+      const word = new Range();
+      word.setStart(el.lastChild, 1);
+      word.setEnd(el.lastChild, el.lastChild.length);
+      const before = word.getBoundingClientRect();
+      // Leave room for half of “workspace” on line one. The whole word fits on line two.
+      el.style.width = Math.ceil(before.right - before.width / 2 - el.getBoundingClientRect().left) + "px";
+      const after = word.getBoundingClientRect();
+      return word.getClientRects().length === 1 && after.top > before.top && after.bottom <= el.getBoundingClientRect().bottom + 1;
+    }));
     const toggle = other.locator(".rsi-mask-toggle");
     for (const expected of ["true","false"]) {
       await toggle.locator("svg").click({timeout:3000});

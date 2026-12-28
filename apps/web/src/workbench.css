@@ -10824,9 +10824,9 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   font-size: 12px;
   line-height: 17px;
   color: var(--rsi-text-muted);
-  word-break: break-all;
   margin: 0;
 }
+.rsi-history-results [data-history="messages"] p mark { word-break: break-all; }
 .rsi-history-results [data-history="messages"] p:not(:has(button)) {
   display: -webkit-box;
   -webkit-line-clamp: 2;

@@ -1847,6 +1847,8 @@ Navigation when available. Use that label while rendering the first excerpt
 without a follow-up request. Fall back to a loaded label or the authorized
 identity. Discard streamed labels with their result rows. External matches
 never trigger a native lookup. Ordinary previews occupy at most two lines.
+Keep surrounding words together where they fit. Let highlighted terms break
+within a word so a narrow column can still show the start of the match.
 Mask controls remain reachable even when the excerpt is longer.
 The sidebar offers the next page and further indexing
 when the Host reports partial coverage.
