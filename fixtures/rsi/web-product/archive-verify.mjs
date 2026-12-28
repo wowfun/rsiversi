@@ -148,11 +148,16 @@ try {
       assert(await query(true));
       await input.focus();
       if (width === 390) await navigation.click();
+      await page.locator('[data-action="session-view-options"]').click();
+      await page.locator('[data-action="filter-show-archived"]').click();
+      const directoryRow = page.locator(`.rsi-session-scroll [data-session-id="${session}"]`);
+      await directoryRow.filter({hasText:title}).waitFor();
       await page.locator('[data-action="search-history"]').click();
       const search = page.locator('search.rsi-history-search');
       const scope = search.getByRole('combobox');
       const searchbox = search.getByRole('searchbox');
       const result = search.locator(`[data-session-id="${session}"]`);
+      assert.equal(await scope.inputValue(), 'show');
       await scope.selectOption('only');
       await result.filter({hasText:title}).waitFor();
       await searchbox.fill('hold this turn');

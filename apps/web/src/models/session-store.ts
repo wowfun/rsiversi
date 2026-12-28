@@ -28,6 +28,7 @@ import {
   archiveWorkspaceSessions,
   changeArchive,
   changePin,
+  navigationRow,
   observeNavigation,
   readConversations,
   readNavigationEntry,
@@ -2602,18 +2603,7 @@ export class WorkbenchController {
       const published = this.#observedFactSeq ? this.store.getSnapshot().activeSessionId : null;
       for (const entry of entries) {
         if (this.#localDrafts.delete(entry.session)) rows.delete(entry.session);
-        const parsedActivity = entry.last_activity_ms ? Number(entry.last_activity_ms) : 0;
-        rows.set(entry.session, {
-          sessionId: entry.session,
-          schedule: entry.schedule,
-          title: entry.metadata.title,
-          draftKind: entry.blank && entry.session !== published ? "shared" : undefined,
-          cwd: entry.working_directory ?? entry.path,
-          workspaceCoordinates: {location:entry.location, path:entry.path},
-          workspaceId: entry.workspace ?? undefined,
-          lastActivityMs: Number.isFinite(parsedActivity) && parsedActivity > 0 ? parsedActivity : undefined,
-          pinned: entry.metadata.pinned,
-        });
+        rows.set(entry.session, navigationRow(entry, published));
       }
       this.store.setState(s => ({...s, sessions:[...rows.values()], recentNext:next, recentError:null, canArchive:can_archive === true,
         activeSummary:s.activeSessionId ? rows.get(s.activeSessionId) ?? s.activeSummary : undefined}));

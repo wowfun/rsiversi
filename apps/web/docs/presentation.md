@@ -1388,6 +1388,17 @@ error and offer Refresh from the first page. A successful refresh restores
 the older-sessions action when another page exists. A keyboard request
 moves focus to the first newly available row. Refresh focuses the first
 displayed conversation in the current grouping. Long errors wrap inside the sidebar.
+
+For **Show archived** and **Archived only**, read the first archive
+page when the directory is visible. Offer **Load older archived sessions**
+while the Host returns an archive cursor, even after a page with no matches.
+Only **Show archived** also offers ordinary paging. Both sources use the
+same row fields, including activity for sorting, pin and schedule marks.
+An archive read failure keeps loaded rows and offers **Refresh archived
+sessions** from the first page. Show **No archived sessions yet** only
+after a successful final page with no visible matches. A filter or
+metadata revision change retires the archive cursor and pending read.
+
 In flat view the heading reads Sessions. The Workspace section header exposes
 an inline search button, a `View options` trigger
 grouping `Group by` (`workspace`, `workspace-tree` with `--rsi-workspace-indent`

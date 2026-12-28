@@ -983,6 +983,97 @@ test("archive filter changes while searching defer directory reads until visible
   }
 });
 
+test("directory pages sparse archives separately and refreshes them after a failed continuation", async () => {
+  const {doc} = createFakeEnv();
+  const previous = globalThis.CSS;
+  globalThis.CSS = {escape:String};
+  const reads = [];
+  const activePage = {active:1};
+  const controller = {
+    attention:new AttentionStore(),
+    store:createStore({
+      workspaces:[{id:"ws",name:"Workspace",path:"/ws",location:{kind:"local"}}],
+      sessions:[{sessionId:"current",title:"Active",workspaceId:"ws",cwd:"/ws",lastActivityMs:5}],
+      recentNext:activePage, activeWorkspaceId:"ws", activeWorkspace:{path:"/ws",location:{kind:"local"}},
+    }),
+    hasRetainedWorkspaceDraft: () => false,
+    directoryRevision:"one",
+    searchConversations(query, after, signal, archived) {
+      const {promise,resolve,reject} = Promise.withResolvers();
+      reads.push({query, after, signal, archived, resolve, reject});
+      return promise;
+    },
+  };
+  const browser = createWorkspaceBrowser(doc, controller, () => {}, () => {}, () => true, new SlotRegistry());
+  const {root} = browser;
+  doc.body.append(root);
+  const archivePage = () => root.querySelector('[data-action="page-archives"]');
+  const active = () => root.querySelector('[data-action="page-sessions"]');
+  const empty = () => root.querySelector('[data-action="reset-archived-filter"]');
+  const rows = () => root.querySelectorAll(".rsi-session-item").map(row => row.dataset.sessionId);
+  const complete = async (read, sessions, next = null) => {
+    read.resolve({metadata_revision:controller.directoryRevision,next,entries:sessions.map(session => ({
+      session,workspace:"ws",path:"/ws",metadata:{archived:true,title:session},last_activity_ms:"10",
+    }))});
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  try {
+    browser.render();
+    browser.setViewOptions({archivedFilter:"only"});
+    assert.equal(active(),null);
+    assert.equal(root.getAttribute("aria-busy"),"true");
+    assert.equal(empty(),null);
+    await complete(reads[0],[],{from:"sparse"});
+    assert.equal(root.getAttribute("aria-busy"),null);
+    assert.equal(empty(),null);
+    assert.ok(archivePage());
+    archivePage().focus();
+    const next = archivePage().onclick();
+    assert.deepEqual(reads[1].after,{from:"sparse"});
+    assert.equal(archivePage().getAttribute("aria-busy"),"true");
+    await archivePage().onclick();
+    assert.equal(reads.length,2);
+    await complete(reads[1],["older"],{from:"more"});
+    await next;
+    assert.deepEqual(rows(),["older"]);
+    assert.equal(doc.activeElement.dataset.sessionId,"older");
+    const failed = archivePage().onclick();
+    reads[2].reject(new Error("Expired cursor"));
+    await failed;
+    assert.deepEqual(rows(),["older"]);
+    assert.ok(root.querySelector('[role="status"]'));
+    assert.equal(archivePage().textContent,t("nav.refreshArchived"));
+    const refresh = archivePage().onclick();
+    assert.equal(reads[3].after,null);
+    await complete(reads[3],["fresh"],{from:"obsolete"});
+    await refresh;
+    assert.deepEqual(rows(),["fresh"]);
+    assert.equal(root.querySelector('[role="status"]'),null);
+    const old = archivePage().onclick();
+    browser.setViewOptions({archivedFilter:"show"});
+    assert(reads[4].signal.aborted);
+    assert.equal(reads[5].after,null);
+    await complete(reads[5],["archive"],{from:"current"});
+    await complete(reads[4],["obsolete"]);
+    await old;
+    assert.deepEqual(rows(),["archive","current"]);
+    assert.ok(active() && archivePage());
+    controller.directoryRevision = "two";
+    browser.render();
+    assert.equal(reads[6].after,null);
+    await complete(reads[6],[]);
+    assert.equal(archivePage(),null);
+    assert.deepEqual(rows(),["current"]);
+    browser.setViewOptions({archivedFilter:"only"});
+    await complete(reads[7],[]);
+    assert.ok(empty());
+    assert(reads.every(({query, archived}) => query === "" && archived === true));
+  } finally {
+    browser.dispose();
+    globalThis.CSS = previous;
+  }
+});
+
 function historyDirectory(archivedFilter = "default") {
   return {
     getViewOptions: () => ({ archivedFilter }),

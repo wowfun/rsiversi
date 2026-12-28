@@ -6,7 +6,7 @@ import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 import { sessionMenu, type OpenInCommands } from "./session-menu.ts";
 import { formatCompactRelativeTime, sessionPreview } from "./session-preview.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
-import { conversationTitle, validSessionTitle, searchRow, workspaceLabels, workspaceParents, type WorkspaceLabel } from "../models/navigation.ts";
+import { conversationTitle, validSessionTitle, navigationRow, workspaceLabels, workspaceParents, type WorkspaceLabel } from "../models/navigation.ts";
 import {
   sameWorkspace,
   sortSessionsForFlatList,
@@ -71,50 +71,71 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   // An absent group follows the current workspace and pins. Zero folds the group.
   const rowsShown = new Map<string, number>();
   let viewOptions: WorkspaceViewOptions = readWorkspaceViewOptions(doc);
-  let archivedExtras: SessionSummaryItem[] = [];
-  let archivedFetch: AbortController | undefined;
-  let archivedRevision: string | null | undefined;
+  interface ArchivePage {
+    revision: string | null | undefined;
+    rows: Map<string, SessionSummaryItem>;
+    next: object | null;
+    request?: AbortController;
+    failed?: boolean;
+  }
+  let archives: ArchivePage | undefined;
   let archivedEmptyBox: HTMLElement | undefined;
   let lastSelected: string | null = null;
   let revealedSession: string | undefined;
-  let revealPage: ((offset: number) => HTMLElement | null | undefined) | undefined;
+  let revealPage: ((session?: string) => HTMLElement | null | undefined) | undefined;
   let flatVirtual: VirtualListController<SessionSummaryItem, "flat"> | null = null;
   let flatContainer: HTMLDivElement | null = null;
   let catalog: WorkspaceItem[] | undefined;
   let defaultName: string;
   let names: Map<string, WorkspaceLabel>;
 
-  function ensureArchivedLoaded() {
-    if (archivedFetch && archivedRevision === controller.directoryRevision) return;
-    archivedFetch?.abort();
-    archivedExtras = [];
-    archivedRevision = controller.directoryRevision;
-    const req = archivedFetch = new AbortController();
-    void controller.searchConversations("", null, req.signal, true).then(reply => {
-      if (req.signal.aborted) return;
-      archivedRevision = reply.metadata_revision;
-      archivedExtras = reply.entries.map(searchRow);
-      if (watchers) render();
-    }).catch(() => {});
+  function clearArchives() {
+    if (archives?.request) {
+      archives.request.abort();
+      root.removeAttribute("aria-busy");
+    }
+    archives = undefined;
+  }
+
+  async function readArchives(page: ArchivePage) {
+    const after = page.next;
+    const read = page.request = new AbortController();
+    if (!after) root.setAttribute("aria-busy", "true");
+    let first: string | undefined;
+    try {
+      const reply = await controller.searchConversations("", after, read.signal, true);
+      if (read.signal.aborted) return;
+      if (!after) page.rows.clear();
+      for (const entry of reply.entries) {
+        if (!first && !page.rows.has(entry.session)) first = entry.session;
+        page.rows.set(entry.session, navigationRow(entry));
+      }
+      page.revision = reply.metadata_revision;
+      page.next = reply.next;
+      page.failed = false;
+    } catch {
+      if (read.signal.aborted) return;
+      page.next = null;
+      page.failed = true;
+    }
+    page.request = undefined;
+    if (!after) root.removeAttribute("aria-busy");
+    if (watchers) render();
+    return first;
   }
 
   function mergeSessionsForFilter(sessions: readonly SessionSummaryItem[]): readonly SessionSummaryItem[] {
-    const filterMode = viewOptions.archivedFilter;
-    if (filterMode === "default") return sessions;
-    ensureArchivedLoaded();
-    const seen = new Set<string>();
-    const combined: SessionSummaryItem[] = [];
-    for (const item of sessions) {
-      seen.add(item.sessionId);
-      if (filterMode === "only" && !item.archived) continue;
-      combined.push(item);
+    if (viewOptions.archivedFilter === "default") return sessions;
+    if (!archives || archives.revision !== controller.directoryRevision) {
+      clearArchives();
+      archives = {revision: controller.directoryRevision, rows: new Map(), next: null};
+      void readArchives(archives);
     }
-    for (const extra of archivedExtras) {
-      if (!seen.has(extra.sessionId)) {
-        seen.add(extra.sessionId);
-        combined.push(extra);
-      }
-    }
+    const {rows} = archives;
+    if (viewOptions.archivedFilter === "only") return [...rows.values()];
+    if (!rows.size) return sessions;
+    const combined = sessions.filter(item => !rows.has(item.sessionId));
+    for (const archived of rows.values()) combined.push(archived);
     return combined;
   }
 
@@ -428,7 +449,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   }
 
   function fillFlatList(): void {
-    if (viewOptions.groupBy !== "flat" || !root.isConnected) return;
+    if (viewOptions.groupBy !== "flat" || viewOptions.archivedFilter === "only" || !root.isConnected) return;
     const {recentNext, recentError} = controller.store.getSnapshot();
     if (recentNext && !recentError && root.scrollHeight - root.scrollTop - root.clientHeight <= flatRowPitch * 10) {
       void controller.refreshRecentSessions("next", 256);
@@ -436,9 +457,6 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   }
 
   root.addEventListener("scroll", fillFlatList, {passive:true});
-
-  let pageAction: HTMLButtonElement | undefined;
-  let pageError: HTMLParagraphElement | undefined;
 
   function renderArchivedEmpty(showEmpty: boolean) {
     if (!showEmpty) {
@@ -465,40 +483,77 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     if (!archivedEmptyBox.parentNode) root.append(archivedEmptyBox);
   }
 
-  function renderPaging(hasNext: boolean, error: string | null) {
-    if (!error) pageError?.remove();
-    if (!hasNext && !error) {
-      pageAction?.remove();
-      return;
-    }
-    if (!pageAction) {
-      const more = button("page-sessions", "");
-      more.className = "rsi-btn-ghost rsi-full";
-      more.onclick = async () => {
-        if (more.getAttribute("aria-busy") === "true") return;
-        const {recentError, sessions} = controller.store.getSnapshot();
-        more.setAttribute("aria-busy", "true");
-        await controller.refreshRecentSessions(recentError ? "first" : "next", viewOptions.groupBy === "flat" ? 256 : undefined);
-        more.removeAttribute("aria-busy");
-        const view = controller.store.getSnapshot();
-        if (view.recentError || !root.isConnected || (doc.activeElement !== more && doc.activeElement !== doc.body)) return;
-        const target = revealPage?.(recentError ? 0 : sessions.length)
-          ?? (more.isConnected ? more : root.parentElement?.querySelector<HTMLElement>('[data-action="search-history"]'));
-        target?.focus();
-      };
-      pageAction = more;
-    }
-    const label = t(error ? "tasks.refresh" : "nav.loadOlder");
-    if (pageAction.textContent !== label) pageAction.textContent = label;
-    if (!pageAction.parentNode) root.append(pageAction);
-    if (error) {
-      if (!pageError) {
-        pageError = doc.createElement("p");
-        pageError.setAttribute("role", "status");
+  function pager(archived: boolean) {
+    let action: HTMLButtonElement | undefined;
+    let status: HTMLParagraphElement | undefined;
+    return (hasNext: boolean, error: string | null) => {
+      if (!error) status?.remove();
+      if (!hasNext && !error) {
+        action?.remove();
+        return;
       }
-      if (!pageError.parentNode) root.insertBefore(pageError, pageAction);
-      if (pageError.textContent !== error) pageError.textContent = error;
-    }
+      if (!action) {
+        const more = button(archived ? "page-archives" : "page-sessions", "");
+        more.className = "rsi-btn-ghost rsi-full";
+        more.onclick = async () => {
+          if (!more.isConnected || more.getAttribute("aria-busy") === "true") return;
+          let first: string | undefined;
+          let refresh = false;
+          more.setAttribute("aria-busy", "true");
+          if (archived) {
+            const page = archives;
+            if (!page) return;
+            first = await readArchives(page);
+            if (page !== archives || page.failed) return;
+          } else {
+            const {recentError, sessions} = controller.store.getSnapshot();
+            refresh = !!recentError;
+            await controller.refreshRecentSessions(refresh ? "first" : "next", viewOptions.groupBy === "flat" ? 256 : undefined);
+            more.removeAttribute("aria-busy");
+            const view = controller.store.getSnapshot();
+            if (view.recentError || viewOptions.archivedFilter === "only") return;
+            if (!refresh) {
+              for (let i = sessions.length; i < view.sessions.length; i++) {
+                const row = view.sessions[i]!;
+                if (!row.archived && (!row.draftKind || row.sessionId === view.activeSessionId)) {
+                  first = row.sessionId;
+                  break;
+                }
+              }
+            }
+          }
+          if (!root.isConnected || (doc.activeElement !== more && doc.activeElement !== doc.body)) return;
+          const target = (refresh || first ? revealPage?.(first) : null)
+            ?? (more.isConnected ? more : root.parentElement?.querySelector<HTMLElement>('[data-action="search-history"]'));
+          target?.focus();
+        };
+        action = more;
+      }
+      if (archived) {
+        if (archives?.request) action.setAttribute("aria-busy","true");
+        else action.removeAttribute("aria-busy");
+      }
+      const label = archived ? t(error ? "nav.refreshArchived" : "nav.loadArchived")
+        : t(error ? "tasks.refresh" : "nav.loadOlder");
+      if (action.textContent !== label) action.textContent = label;
+      if (!action.parentNode) root.append(action);
+      if (error) {
+        if (!status) {
+          status = doc.createElement("p");
+          status.setAttribute("role", "status");
+        }
+        if (!status.parentNode) root.insertBefore(status, action);
+        if (status.textContent !== error) status.textContent = error;
+      }
+    };
+  }
+  const activePager = pager(false);
+  const archivedPager = pager(true);
+  function renderPaging(count: number, next: object | null, error: string | null) {
+    const onlyArchives = viewOptions.archivedFilter === "only";
+    renderArchivedEmpty(onlyArchives && !count && !archives?.request && !archives?.next && !archives?.failed);
+    activePager(!onlyArchives && !!next, onlyArchives ? null : error);
+    archivedPager(!!archives?.next, archives?.failed ? t("nav.archivesUnavailable") : null);
   }
 
   function button(action: string, label: string) {
@@ -1364,13 +1419,11 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       }
       flatVirtual.update(sorted, "flat", anchor ? {anchor} : undefined);
       anchor = null;
-      revealPage = offset => {
-        const item = offset === 0 ? sorted[0]
-          : sessions.slice(offset).find(row => !row.archived && (!row.draftKind || row.sessionId === activeSessionId));
-        return item && flatVirtual?.scrollToKey(item.sessionId)?.querySelector<HTMLElement>(".rsi-session-item");
+      revealPage = session => {
+        const id = session ?? sorted[0]?.sessionId;
+        return id ? flatVirtual?.scrollToKey(id)?.querySelector<HTMLElement>(".rsi-session-item") : undefined;
       };
-      renderArchivedEmpty(archivedFilter === "only" && sorted.length === 0);
-      renderPaging(!!recentNext && archivedFilter !== "only", recentError);
+      renderPaging(sorted.length, recentNext, recentError);
       // A store update can render synchronously before the current directory read releases its slot.
       if (recentNext && !recentError && archivedFilter !== "only") queueMicrotask(fillFlatList);
       return;
@@ -1485,12 +1538,8 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
         if (branch && nested) branches.push([branch, nested]);
       }
     }
-    revealPage = offset => {
-      if (!offset) return root.querySelector<HTMLElement>(".rsi-session-item");
-      const session = sessions.slice(offset).find(row =>
-        !row.archived && (!row.draftKind || row.sessionId === activeSessionId),
-      )?.sessionId;
-      if (!session) return;
+    revealPage = session => {
+      if (!session) return root.querySelector<HTMLElement>(".rsi-session-item");
       revealedSession = session;
       const selector = `[data-session-id="${CSS.escape(session)}"]`;
       const visible = root.querySelector<HTMLElement>(selector);
@@ -1508,8 +1557,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
         return root.querySelector<HTMLElement>(selector);
       }
     };
-    renderArchivedEmpty(archivedFilter === "only" && totalVisibleSessions === 0);
-    renderPaging(!!recentNext && archivedFilter !== "only", recentError);
+    renderPaging(totalVisibleSessions, recentNext, recentError);
   }
 
   function setViewOptions(patch: Partial<WorkspaceViewOptions>) {
@@ -1521,13 +1569,9 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     ) {
       return;
     }
+    if (next.archivedFilter !== viewOptions.archivedFilter) clearArchives();
     viewOptions = next;
     saveWorkspaceViewOptions(doc, viewOptions);
-    if (viewOptions.archivedFilter === "default") {
-      archivedFetch?.abort();
-      archivedFetch = undefined;
-      archivedExtras = [];
-    }
     if (watchers) render();
   }
 
@@ -1541,8 +1585,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     getViewOptions: (): Readonly<WorkspaceViewOptions> => viewOptions,
     setViewOptions,
     dispose() {
-      archivedFetch?.abort();
-      archivedFetch = undefined;
+      clearArchives();
       hide();
       wsContextMenu?.dispose();
       clearSections();

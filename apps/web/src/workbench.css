@@ -4420,7 +4420,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   .rsi-pane-left .rsi-brand-bar button,
   .rsi-pane-left .rsi-sidebar-footer :is(.rsi-btn-ghost[data-action], [data-slot="sidebar.settings"] button, .rsi-footer-menu button),
   .rsi-workspace-actions button,
-  .rsi-session-scroll [data-action="page-sessions"] {
+  .rsi-session-scroll :is([data-action="page-sessions"], [data-action="page-archives"]) {
     min-width: 44px;
     min-height: 44px;
   }

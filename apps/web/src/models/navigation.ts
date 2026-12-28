@@ -22,10 +22,14 @@ type Pin = { status: "available"; entry: Entry } | { status: "missing" };
 export { NAVIGATION_API };
 const api = `/api/v2/${NAVIGATION_API}/navigation/`;
 
-export function searchRow(entry: Entry) {
+export function navigationRow(entry: Entry, published?: string | null) {
+  const activity = Number(entry.last_activity_ms);
   return {
     sessionId: entry.session, title: entry.metadata.title, archived: entry.metadata.archived,
-    draftKind: entry.blank ? "shared" as const : undefined,
+    draftKind: entry.blank && entry.session !== published ? "shared" as const : undefined,
+    schedule: entry.schedule,
+    pinned: entry.metadata.pinned,
+    lastActivityMs: Number.isFinite(activity) && activity > 0 ? activity : undefined,
     cwd: entry.working_directory ?? entry.path,
     workspaceId: entry.workspace ?? undefined,
     workspaceCoordinates: {path:entry.path, location:entry.location},

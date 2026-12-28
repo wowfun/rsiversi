@@ -3,7 +3,7 @@ import { t } from "../kernel/i18n.ts";
 import { HISTORY_API } from "../kernel/wire-contracts.ts";
 import type { ConversationLabel, SessionSummaryItem, WorkbenchController } from "../models/session-store.ts";
 import { createUserText } from "../features/secret-mask/user-message.ts";
-import { conversationTitle, matchesTitle, searchRow, workspaceLabels } from "../models/navigation.ts";
+import { conversationTitle, matchesTitle, navigationRow, workspaceLabels } from "../models/navigation.ts";
 import { icon } from "../primitives/icon.ts";
 
 interface Coverage {
@@ -388,7 +388,7 @@ export function createHistorySearch(
             for (let i = 0; i < found.length; ++i) positions.set(found[i]!.sessionId, i);
           }
           for (const hit of matches.entries) {
-            const item = searchRow(hit);
+            const item = navigationRow(hit);
             const position = positions.get(hit.session) ?? found.length;
             positions.set(hit.session, position);
             found[position] = item;
