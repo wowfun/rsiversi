@@ -536,17 +536,17 @@ fn discover_renderer_files(config: &mut Config, asset: &StoredAsset) -> AssetRes
 }
 fn asset_metadata(file: &File) -> AssetResult<(usize, std::fs::Metadata)> {
     let metadata = file.metadata().map_err(io_error)?;
-    if !metadata.is_file()
-        || rsi_counters::observe!(Budgets, metadata.len() > MAXIMUM_API_BYTES as u64)
-    {
+    let size = asset_size(metadata.is_file(), metadata.len())?;
+    Ok((size, metadata))
+}
+
+fn asset_size(regular: bool, size: u64) -> AssetResult<usize> {
+    if !regular || rsi_counters::observe!(Budgets, size > MAXIMUM_API_BYTES as u64) {
         return Err(AssetError::Invalid(
             "Web asset must be a regular file within 64 MiB".into(),
         ));
     }
-    Ok((
-        usize::try_from(metadata.len()).expect("bounded asset length"),
-        metadata,
-    ))
+    Ok(usize::try_from(size).expect("bounded asset length"))
 }
 
 #[cfg(unix)]

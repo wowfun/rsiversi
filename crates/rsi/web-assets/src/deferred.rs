@@ -64,6 +64,22 @@ fn named_map_digest(name: &str) -> Option<[u8; 32]> {
     hex::FromHex::from_hex(stem.strip_prefix("sha256-")?).ok()
 }
 
+fn map_size(directory: &AssetDirectory, name: &str) -> AssetResult<usize> {
+    // statat's no-follow flag only protects the last component.
+    #[cfg(unix)]
+    if !name.contains('/') {
+        use rustix::fs::{AtFlags, FileType, statat};
+        let stat = statat(directory, name, AtFlags::SYMLINK_NOFOLLOW)
+            .map_err(|error| io_error(error.into()))?;
+        return super::asset_size(
+            FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile,
+            stat.st_size.cast_unsigned(),
+        );
+    }
+    let file = open_file(directory, name).map_err(io_error)?;
+    Ok(asset_metadata(&file)?.0)
+}
+
 impl super::DirectoryReader<'_> {
     pub(super) fn open(
         &mut self,
@@ -74,16 +90,17 @@ impl super::DirectoryReader<'_> {
     ) -> AssetResult<AssetFile> {
         use super::StampedFile;
 
-        let file = open_file(directory, name).map_err(io_error)?;
-        let (size, metadata) = asset_metadata(&file)?;
         let source = || Source::Directory {
             directory: Arc::clone(directory),
             name: name.to_owned(),
         };
         // A filename supplies an expectation, never a verified stamp for a hard link.
         if defer && let Some(digest) = named_map_digest(name) {
+            let size = map_size(directory, name)?;
             return Ok(AssetFile::deferred(source(), size, digest, self.pool));
         }
+        let file = open_file(directory, name).map_err(io_error)?;
+        let (size, metadata) = asset_metadata(&file)?;
         let Some(stamp) = super::alias_stamp(&metadata) else {
             return AssetFile::admit(file, size, defer.then(source), self.pool, stop);
         };
@@ -303,4 +320,37 @@ fn overlapping_readers_index_only_aliases_and_keep_sharing_after_a_failed_read()
     assert_eq!(pool.by_stamp.lock().unwrap().len(), 2);
     drop((file, same, second));
     assert_eq!(pool.used(), 0);
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[tokio::test]
+async fn digest_named_map_opens_only_on_delivery() {
+    use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+    let root = tempfile::tempdir().unwrap();
+    let name = format!("sha256-{:x}.map", Sha256::digest(b"{}"));
+    let path = root.path().join(&name);
+    std::fs::write(&path, b"{}").unwrap();
+    let watch = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC).unwrap();
+    inotify::add_watch(&watch, &path, WatchFlags::OPEN).unwrap();
+    let directory = Arc::new(super::open_directory(root.path()).unwrap());
+    let pool = SharedAssetPool::with_budget(rsi_api_protocol::ByteBudget::new(2).unwrap());
+    let file = pool.reader().open(&directory, &name, true, None).unwrap();
+    let mut buffer = [0_u8; 128];
+    assert_eq!(
+        rustix::io::read(&watch, &mut buffer[..]),
+        Err(rustix::io::Errno::AGAIN)
+    );
+    assert_eq!(file.bytes().await.unwrap().as_bytes(), b"{}");
+    assert!(rustix::io::read(&watch, &mut buffer[..]).unwrap() > 0);
+
+    std::os::unix::fs::symlink(root.path(), root.path().join("linked")).unwrap();
+    assert!(
+        pool.reader()
+            .open(&directory, &format!("linked/{name}"), true, None)
+            .is_err()
+    );
+    std::fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink("ordinary.map", &path).unwrap();
+    std::fs::write(root.path().join("ordinary.map"), b"{}").unwrap();
+    assert!(pool.reader().open(&directory, &name, true, None).is_err());
 }

@@ -83,8 +83,11 @@ plain-text notices, lazy code-split chunks, PDF and spreadsheet workers,
 math and optional import scripts defer byte retention until first use.
 Directory admission checks the file type and size of each entry. For a
 [content-addressed source map](../../../apps/web/docs/runtime.md) the basename
-supplies the expected digest. That claim cannot enter the shared file-stamp
-cache. Only admission that can reuse verified contents constructs a file
+supplies the expected digest. On Unix a retained parent and one map name
+are enough to check type and size without opening the map. The provider
+opens that map on first delivery, using the same retained parent. A path
+with intermediate directories still requires no-follow resolution.
+A filename's digest cannot enter the shared file-stamp cache. Only admission that can reuse verified contents constructs a file
 stamp. A mismatched map fails on first request without exposing its bytes.
 All other directory assets, including maps without a complete digest in the
 name, are hashed at admission. Archives validate every entry against the header.
