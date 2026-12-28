@@ -72,15 +72,15 @@ try {
   await cards.getByRole('button', {name:/Handoff notes/}).focus();
   await page.screenshot({path:join(report,'reopened-deliveries.png')});
   await cards.getByRole('button', {name:/Handoff notes/}).press('Enter');
-  const viewer = page.locator('.rsi-file-viewer');
+  const viewer = page.locator('.rsi-dock-host:not([hidden]) .rsi-file-viewer');
   const inline = viewer.locator('.rsi-inline-preview');
   await inline.getByText('Edited after shutdown.', {exact:true}).waitFor();
   await writeFile(notes, 'Updated while open.');
   await inline.getByText('Updated while open.', {exact:true}).waitFor();
   await cards.getByRole('button', {name:/Review diagram/}).click();
-  const image = inline.locator('img').first();
+  const image = inline.locator('img');
   await image.waitFor();
-  await waitUntil(() => image.evaluate(el => el.complete && el.naturalWidth === 8), 'current workspace SVG');
+  await waitUntil(() => image.evaluate(el => el.alt === 'chart.svg' && el.complete && el.naturalWidth === 8), 'current workspace SVG');
   await page.screenshot({path:join(report,'workspace-image.png')});
   if (!live && process.platform !== 'win32') {
     const raw = cards.getByRole('button', {name:/plot.svg.*Byte-path diagram/});
