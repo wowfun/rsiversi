@@ -1163,7 +1163,7 @@ async function checkPreviewDeadline(browser, origin, locale, stall) {
   await page.clock.install();
   await openWorkbench(page, origin);
   await page.waitForFunction(() => window.__E2E__?.controller.store.getSnapshot().activeSessionId);
-  const useHtmlFrame = stall === 'frame' || stall === 'changed';
+  const useHtmlFrame = stall === 'frame' || stall === 'changed' || stall === 'renderer';
   const entryName = useHtmlFrame ? 'notes.html' : 'notes.txt';
   const entryPath = 'docs/' + entryName;
   if (useHtmlFrame) await page.evaluate(() => { window.__E2E__.htmlPreviewEntry = true; });
@@ -1179,8 +1179,16 @@ async function checkPreviewDeadline(browser, origin, locale, stall) {
   await page.getByRole('button', {name:entryName, exact:true}).click();
   assert.deepEqual(await watches(), ['', 'docs', entryPath]);
   if (stall !== 'watch') {
-    await blocked.promise;
+    const route = await blocked.promise;
     assert.equal(await reads(), 1);
+    if (stall === 'renderer') {
+      await route.fulfill({status:503,contentType:"text/html",body:"<p>Renderer offline</p>"});
+      const frame = page.frameLocator('.rsi-file-preview iframe');
+      await frame.getByText("Renderer offline").waitFor({state:"attached"});
+      await page.evaluate(() => window.dispatchEvent(new MessageEvent("message", {
+        data:"rsi.preview.ready", origin:"null", source:window,
+      })));
+    }
   }
   await page.clock.fastForward(15_000);
   const status = page.locator('.rsi-file-viewer [role="status"]');
@@ -1200,7 +1208,7 @@ async function checkPreviewDeadline(browser, origin, locale, stall) {
     assert(await status.isVisible());
   } else {
     assert.equal(await page.locator('.rsi-file-viewer iframe').count(), 0);
-    await (await blocked.promise).abort();
+    if (stall !== 'renderer') await (await blocked.promise).abort();
     if (stall === 'changed') await page.evaluate(p => {
       const mock = window.__E2E__;
       mock.fileBody = 'Replaced after the timeout';
@@ -1224,7 +1232,7 @@ async function checkPreviewDeadline(browser, origin, locale, stall) {
     const body = page.locator('.rsi-file-preview .rsi-inline-preview pre');
     await body.waitFor();
   }
-  const cached = stall === 'frame' || stall === 'module';
+  const cached = stall === 'frame' || stall === 'module' || stall === 'renderer';
   assert.equal(await reads(), cached ? 1 : 2, 'retry should reuse only a still watched read');
   assert.deepEqual(await watches(), ['', 'docs', entryPath]);
   assert(await status.isHidden());
@@ -2663,7 +2671,7 @@ Object.assign(window.__E2E__, {
     await checkSidebarWidth(browser,serverOrigin, locale, webWinUa);
     await checkPreviewRace(browser,serverOrigin,locale);
     await checkLinkedPreview(browser,serverOrigin,locale);
-    for (const stall of ['watch','frame','changed','module']) await checkPreviewDeadline(browser,serverOrigin,locale,stall);
+    for (const stall of ['watch','frame','renderer','changed','module']) await checkPreviewDeadline(browser,serverOrigin,locale,stall);
     await checkFilePrompts(browser,serverOrigin,locale);
     await checkMenuHover(context,serverOrigin);
     await checkSidebarBrowser(browser,serverOrigin,locale);

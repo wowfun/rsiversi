@@ -45,9 +45,9 @@ if (window !== window.top) {
       renderer.reset();
       return;
     }
-    if (data.theme === "light" || data.theme === "dark") renderer.setTheme(data.theme);
-    if (data.type === "theme") return;
+    if (data.type === "theme") return renderer.setTheme(data.theme);
     if (data.type === "line") return renderer.revealLine(data.line);
     renderer.render(data);
   });
+  parent.postMessage("rsi.preview.ready", location.origin);
 }

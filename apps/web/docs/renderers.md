@@ -984,6 +984,11 @@ and enforce the complete client composition contract:
     Touch uses native scrolling.
   - Child frames have no native bridge authority. The parent verifies
     the source window and allows only UI navigation chords.
+    The opaque local HTML and XLS renderer announces readiness after
+    installing its message listener. The pane accepts that notice only
+    from the pending frame window with an opaque origin. The browser's
+    load event alone can signal an error page. Withhold file bytes until
+    startup succeeds. A missing notice uses the preview deadline and retry.
     HTML defaults to Static Safe. Inside the opaque preview frame a fresh
     child iframe uses an empty sandbox, a no-script CSP and DOMPurify.
     Only the opaque frame entry point loads the HTML sanitizer. Inline

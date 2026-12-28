@@ -109,7 +109,7 @@ export function mountWorkspaceFiles(
   let reader: {abort():void; displayed:boolean} | undefined;
   let previewWatch: ReturnType<typeof files.observeEntry> | undefined;
   let retained: Preview | undefined;
-  type Frame = {frame: HTMLIFrameElement; pending?: Promise<void>};
+  type Frame = {frame: HTMLIFrameElement; pending?: Promise<void>; receive?: (event: MessageEvent) => void};
   let viewerFrame: Frame | undefined;
   let inlineView: {host: HTMLDivElement; renderer: InlinePreviewRenderer; suspended?:SourcePosition} | undefined;
 
@@ -144,10 +144,17 @@ export function mountWorkspaceFiles(
     frame.setAttribute("sandbox", "allow-scripts");
     frame.hidden = true;
     const view: Frame = {frame};
-    view.pending = new Promise(resolve => frame.addEventListener("load", () => {
-      view.pending = undefined;
-      resolve();
-    }, {once:true}));
+    // Browsers fire load even if the renderer returned an error document.
+    view.pending = new Promise(resolve => {
+      function ready(event: MessageEvent) {
+        if (event.data !== "rsi.preview.ready" || event.origin !== "null" || event.source !== frame.contentWindow) return;
+        doc.defaultView!.removeEventListener("message", ready);
+        view.pending = view.receive = undefined;
+        resolve();
+      }
+      view.receive = ready;
+      doc.defaultView!.addEventListener("message", ready);
+    });
     frame.src = "/preview-local.html";
     viewer.append(frame);
     viewerFrame = view;
@@ -171,6 +178,7 @@ export function mountWorkspaceFiles(
   }
 
   function teardownFrame() {
+    if (viewerFrame?.receive) doc.defaultView!.removeEventListener("message", viewerFrame.receive);
     viewerFrame?.frame.remove();
     viewerFrame = undefined;
   }
