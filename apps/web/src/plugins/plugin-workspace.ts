@@ -14,7 +14,7 @@ import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 import { slotList } from "./slot-list.ts";
 import { icon } from "../primitives/icon.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
-import { HOST_PLUGIN_PAGE_SIZE, type HostPluginPage } from "../models/setup-store.ts";
+import { HOST_PLUGIN_PAGE_SIZE, readHostPlugins, type HostPluginPage } from "../models/plugin-catalog.ts";
 
 const NS = "http://www.w3.org/2000/svg";
 const MINE_WIDTH_MIN = 228;
@@ -746,9 +746,9 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
         showWorkspace(panel);
         void controller.refreshWorkspacePlugins();
       } else if (view === "profile") {
-        stopProfile = mountPluginProfile(panel, controller.setup);
+        stopProfile = mountPluginProfile(panel, controller.mux);
       } else if (view === "enhancements") {
-        enhancements = mountPluginEnhancements(panel, controller.setup, {
+        enhancements = mountPluginEnhancements(panel, controller.mux, {
           openProfile: () => openSubView("profile", profileAux.button),
           openDiscover: () => void openDiscover(),
         });
@@ -984,7 +984,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     showMessage("plugin.state.loading");
     let page: HostPluginPage;
     try {
-      page = await controller.setup.readHostPlugins(offset, signal);
+      page = await readHostPlugins(controller.mux, offset, signal);
     } catch {
       if (signal.aborted) return;
       showMessage(installedPage ? "plugins.stale" : "plugins.readFailed");

@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { setLocale } from "../src/kernel/i18n.ts";
 import { MuxCallError } from "../src/kernel/mux-client.ts";
-import { CONFIG_API, SetupController } from "../src/models/setup-store.ts";
+import { CONFIG_API } from "../src/kernel/wire-contracts.ts";
+import { previewProfileLeaf } from "../src/models/plugin-catalog.ts";
 import { mountPluginEnhancements } from "../src/plugins/plugin-enhancements.ts";
 
 class FakeElement {
@@ -267,7 +268,7 @@ test("Official Enhancements UI separates 4 dimensions, fixes copy command, conso
 
   let openedProfile = 0;
   let openedDiscover = 0;
-  const view = mountPluginEnhancements(panel, new SetupController(mux), {
+  const view = mountPluginEnhancements(panel, mux, {
     openProfile: () => { openedProfile += 1; },
     openDiscover: () => { openedDiscover += 1; },
   });
@@ -340,7 +341,7 @@ test("Package store unavailable renders coherent notice without claiming Not ins
     },
   };
 
-  const view = mountPluginEnhancements(panel, new SetupController(mux), { openProfile() {}, openDiscover() {} });
+  const view = mountPluginEnhancements(panel, mux, { openProfile() {}, openDiscover() {} });
   await flush();
   const unavailableBanner = panel.find(el => el.dataset.fence === "package-store-unavailable");
   assert.ok(unavailableBanner && !unavailableBanner.hidden);
@@ -386,7 +387,7 @@ test("Preview during a delayed manual Refresh never permanently disables Refresh
     },
   };
 
-  const view = mountPluginEnhancements(panel, new SetupController(mux), { openProfile() {}, openDiscover() {} });
+  const view = mountPluginEnhancements(panel, mux, { openProfile() {}, openDiscover() {} });
   await flush();
 
   const cardBefore = panel.find(el => el.dataset.enhancementId === "deploy-check");
@@ -461,7 +462,7 @@ test("In-flight commit disables competing previews, and refresh with changed epo
     },
   };
 
-  const view = mountPluginEnhancements(panel, new SetupController(mux), { openProfile() {}, openDiscover() {} });
+  const view = mountPluginEnhancements(panel, mux, { openProfile() {}, openDiscover() {} });
   await flush();
 
   // Open SSH preview, then change Host epoch and refresh -> stale SSH review MUST be invalidated!
@@ -535,7 +536,7 @@ test("Uncertain write (lost reply or missing receipt) blocks retry across failed
     },
   };
 
-  const view = mountPluginEnhancements(panel, new SetupController(mux), { openProfile() {}, openDiscover() {} });
+  const view = mountPluginEnhancements(panel, mux, { openProfile() {}, openDiscover() {} });
   await flush();
 
   // 1. Missing echoed preview -> treated as unknown, reconciliation locks Preview button!
@@ -574,7 +575,7 @@ test("Uncertain write (lost reply or missing receipt) blocks retry across failed
   view.dispose();
 });
 
-test("SetupController.previewProfileLeaf rejects mismatched target, enabled, epoch, or digest (#21)", async () => {
+test("previewProfileLeaf rejects mismatched target, enabled, epoch, or digest (#21)", async () => {
   setLocale("en");
   const target = { root: "a".repeat(64), profile: "custom", leaf: "deploy-check" };
   const badCases = [
@@ -584,9 +585,9 @@ test("SetupController.previewProfileLeaf rejects mismatched target, enabled, epo
     { ...validPreview(target, true), digest: "not-hex" },
   ];
   for (const bad of badCases) {
-    const setup = new SetupController({ async call() { return bad; } });
+    const mux = { async call() { return bad; } };
     await assert.rejects(
-      () => setup.previewProfileLeaf(target, true, new AbortController().signal, "1".repeat(32)),
+      () => previewProfileLeaf(mux, target, true, new AbortController().signal, "1".repeat(32)),
       /did not match/,
     );
   }

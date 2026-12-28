@@ -17,7 +17,10 @@ The release document loads one minified JavaScript shell (`assets/workbench.js`)
 lazy ESM route/viewer chunks (`assets/chunks/*`), and one stylesheet (`assets/workbench.css`).
 The Models editor loads its provider defaults, catalog names and capacity
 helpers on first use. The startup shell reads available conversation models
-from the Host. The package market and plugin detail views load with Plugins.
+from the Host. Plugins loads the package market, plugin details and the
+Host inventory, profile and enhancement operations together. These calls
+use the mounted workspace's Mux and cancellation signals. Their preview
+and commit checks stay with the plugin catalog.
 Settings editors, Plugins and Automation tasks share an in-flight import
 for each view. Once the code is available, opening the view mounts fresh
 controls immediately. A failed import leaves the next visit free to try

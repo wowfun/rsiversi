@@ -1,6 +1,7 @@
 import { showConfirmation } from "../features/composer/confirmation.ts";
 import { localeStore, profileApplication, t } from "../kernel/i18n.ts";
-import type { ProfileCatalogPage, SetupController } from "../models/setup-store.ts";
+import type { MuxClient } from "../kernel/mux-client.ts";
+import { readProfilePage, setProfileLeaf, type ProfileCatalogPage } from "../models/plugin-catalog.ts";
 
 function requiresOsRuntimeDisclosure(leaf: string, plugin: string): boolean {
   return (
@@ -11,7 +12,7 @@ function requiresOsRuntimeDisclosure(leaf: string, plugin: string): boolean {
   );
 }
 
-export function mountPluginProfile(panel: HTMLElement, setup: SetupController) {
+export function mountPluginProfile(panel: HTMLElement, mux: MuxClient) {
   const doc = panel.ownerDocument;
   const lifetime = new AbortController();
   let selection = new AbortController();
@@ -97,7 +98,7 @@ export function mountPluginProfile(panel: HTMLElement, setup: SetupController) {
   function readLeaves(after: string | null) {
     const profile = select.value;
     const signal = selection.signal;
-    void pages.read(signal, () => setup.readProfilePage(profile, after, signal), page => {
+    void pages.read(signal, () => readProfilePage(mux, profile, after, signal), page => {
       for (const {target, plugin, allowed, enabled} of page.leaves) {
         const row = doc.createElement("label");
         row.className = "rsi-plugin-toggle";
@@ -145,7 +146,7 @@ export function mountPluginProfile(panel: HTMLElement, setup: SetupController) {
 
   function readProfiles(after: string | null) {
     const signal = lifetime.signal;
-    void profiles.read(signal, () => setup.readProfilePage(null, after, signal), page => {
+    void profiles.read(signal, () => readProfilePage(mux, null, after, signal), page => {
       for (const name of page.profiles) {
         const option = doc.createElement("option");
         option.textContent = name;
@@ -191,7 +192,7 @@ export function mountPluginProfile(panel: HTMLElement, setup: SetupController) {
       let synced = true;
       let application = "";
       for (const [target, { enabled }] of changed) {
-        const outcome = await setup.setProfileLeaf(target, enabled, signal);
+        const outcome = await setProfileLeaf(mux, target, enabled, signal);
         if (signal.aborted) return;
         if (outcome.state !== "saved") {
           tell(() => t(outcome.state === "failed" ? "plugins.saveRejected" : "plugins.saveUnconfirmed"));

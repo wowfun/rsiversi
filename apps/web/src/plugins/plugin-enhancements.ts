@@ -1,14 +1,16 @@
 import { showConfirmation } from "../features/composer/confirmation.ts";
 import { pluginControls } from "./plugin-controls.ts";
 import { localeStore, profileApplication, t } from "../kernel/i18n.ts";
-import { MuxCallError } from "../kernel/mux-client.ts";
-import type {
-  EnhancementCatalogWire,
-  EnhancementItemWire,
-  LeafPreview,
-  ProfileTarget,
-  SetupController,
-} from "../models/setup-store.ts";
+import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
+import {
+  commitProfileLeaf,
+  previewProfileLeaf,
+  readEnhancementsCatalog,
+  type EnhancementCatalogWire,
+  type EnhancementItemWire,
+  type LeafPreview,
+  type ProfileTarget,
+} from "../models/plugin-catalog.ts";
 
 export interface EnhancementNavCallbacks {
   openProfile(): void;
@@ -116,7 +118,7 @@ function requiresOsRuntimeDisclosure(id: string, plugin: string): boolean {
 
 export function mountPluginEnhancements(
   panel: HTMLElement,
-  setup: SetupController,
+  mux: MuxClient,
   nav: EnhancementNavCallbacks,
 ) {
   const doc = panel.ownerDocument;
@@ -444,7 +446,8 @@ export function mountPluginEnhancements(
     setCardStatus(item.id, "info", () => t("plugin.state.loading"));
     updateCardInPlace(item.id);
     try {
-      const preview = await setup.previewProfileLeaf(
+      const preview = await previewProfileLeaf(
+        mux,
         target,
         proposed_enabled,
         call.signal,
@@ -521,7 +524,7 @@ export function mountPluginEnhancements(
     setStatus("info", () => t("pluginSettings.saving"));
 
     try {
-      const outcome = await setup.commitProfileLeaf(preview, lifetime.signal);
+      const outcome = await commitProfileLeaf(mux, preview, lifetime.signal);
       if (lifetime.signal.aborted) return;
       // Only settle state owned by this exact operation (#19).
       if (activeReview === op) activeReview = null;
@@ -831,7 +834,7 @@ export function mountPluginEnhancements(
       setStatus("info", () => t("plugin.state.loading"));
     }
     try {
-      const next = await setup.readEnhancementsCatalog(call.signal);
+      const next = await readEnhancementsCatalog(mux, call.signal);
       if (lifetime.signal.aborted || call.signal.aborted || reqId !== catalogReqId) return;
       reconcileActiveReview(next);
       catalog = next;
