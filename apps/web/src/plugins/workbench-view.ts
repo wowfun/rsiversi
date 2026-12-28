@@ -1530,6 +1530,7 @@ export function mountWorkbenchApp(
     () => Boolean(panelArea.hidden), slots, composition.handles,
     id => { void import("./rename-session.ts").then(m => m.openRenameSession(shell, controller, id, isCompositionKey)); },
     {
+      fileTransfers,
       openIn: async path => {
         await localLauncher.load();
         return openInCommands(path);
@@ -1540,62 +1541,6 @@ export function mountWorkbenchApp(
       canRevealWorkspace: async ws => ws.location.kind === "local" && !!(await resolveFolderReveal()),
       revealWorkspace: ws => revealFolder(ws.path),
     });
-  const REORDER_MIME = "application/x-rsi-session-reorder";
-  workspaceBrowser.root.addEventListener("dragstart",event=>{
-    const row = event.target instanceof HTMLElement && event.target.closest<HTMLButtonElement>(".rsi-session-item[draggable=true]");
-    if (!row) return;
-    const {activeSessionId,sessions} = controller.store.getSnapshot();
-    const item = sessions.find(session=>session.sessionId === row.dataset.sessionId);
-    if (!event.dataTransfer || !item || item.draftKind) {
-      event.preventDefault();
-      return;
-    }
-    if (item.sessionId !== activeSessionId) {
-      fileTransfers.beginDrag(row,event.dataTransfer,{sourceSessionId:item.sessionId,label:item.title ? conversationTitle(item.title) : item.sessionId});
-    }
-    if (item.workspaceId && !item.archived) {
-      event.dataTransfer.setData(REORDER_MIME,JSON.stringify({workspaceId:item.workspaceId,sessionId:item.sessionId}));
-    } else if (item.sessionId === activeSessionId) event.preventDefault();
-  });
-  workspaceBrowser.root.addEventListener("dragover", event => {
-    if (!event.dataTransfer?.types?.includes(REORDER_MIME)) return;
-    const target = event.target instanceof HTMLElement && event.target.closest<HTMLButtonElement>(".rsi-session-item[data-session-id]");
-    if (!target) return;
-    event.preventDefault();
-  });
-  workspaceBrowser.root.addEventListener("drop", event => {
-    const raw = event.dataTransfer?.getData(REORDER_MIME);
-    if (!raw) return;
-    const target = event.target instanceof HTMLElement ? event.target.closest<HTMLButtonElement>(".rsi-session-item[data-session-id]") : null;
-    if (!target?.dataset.sessionId) return;
-    let payload: { workspaceId?: string; sessionId?: string };
-    try { payload = JSON.parse(raw); } catch { return; }
-    if (!payload.workspaceId || !payload.sessionId || payload.sessionId === target.dataset.sessionId) return;
-    const dest = controller.store.getSnapshot().sessions.find(s => s.sessionId === target.dataset.sessionId);
-    if (!dest || dest.workspaceId !== payload.workspaceId || dest.draftKind || dest.archived) return;
-    event.preventDefault();
-    void controller.reorderSessionInWorkspace(payload.workspaceId, payload.sessionId, dest.sessionId);
-  });
-  workspaceBrowser.root.addEventListener("keydown", event => {
-    if (!event.altKey || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
-    if (workspaceBrowser.getViewOptions().groupBy !== "workspace") return;
-    const row = event.target instanceof HTMLElement ? event.target.closest<HTMLButtonElement>(".rsi-session-item[data-session-id]") : null;
-    if (!row?.dataset.sessionId) return;
-    const { sessions } = controller.store.getSnapshot();
-    const current = sessions.find(s => s.sessionId === row.dataset.sessionId);
-    if (!current?.workspaceId || current.draftKind || current.archived) return;
-    const peers = sessions.filter(s => s.workspaceId === current.workspaceId && !s.draftKind && !s.archived);
-    const idx = peers.findIndex(s => s.sessionId === current.sessionId);
-    if (idx < 0) return;
-    if (event.key === "ArrowUp" && idx > 0) {
-      event.preventDefault();
-      void controller.reorderSessionInWorkspace(current.workspaceId, current.sessionId, peers[idx - 1]!.sessionId);
-    } else if (event.key === "ArrowDown" && idx + 1 < peers.length) {
-      event.preventDefault();
-      const before = idx + 2 < peers.length ? peers[idx + 2]!.sessionId : null;
-      void controller.reorderSessionInWorkspace(current.workspaceId, current.sessionId, before);
-    }
-  });
   let workbenchDisposed = false;
   function openRootDirectory(mode: "recent" | "blank" | "create") {
     if (workbenchDisposed) return;
@@ -1985,7 +1930,7 @@ export function mountWorkbenchApp(
           if (selected) row.append(icon(doc, "check"));
           row.onclick = () => {
             menu.hidePopover();
-            if (selected) return;
+            if (selected && value !== "manual") return;
             workspaceBrowser.setViewOptions({ [key]: value });
             if (key === "groupBy") updateHeading();
           };

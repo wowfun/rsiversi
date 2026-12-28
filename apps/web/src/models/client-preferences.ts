@@ -94,7 +94,7 @@ export function saveWorkspaceViewOptions(doc: Document | undefined, opts: Worksp
       opts.orderBy === defaultWorkspaceView.orderBy &&
       opts.archivedFilter === defaultWorkspaceView.archivedFilter
     ) {
-      if (storage.getItem(workspaceViewKey) !== null) storage.removeItem(workspaceViewKey);
+      storage.removeItem(workspaceViewKey);
     } else {
       storage.setItem(workspaceViewKey, JSON.stringify(opts));
     }

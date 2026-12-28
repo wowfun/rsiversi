@@ -4407,7 +4407,8 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   --rsi-workspace-indent: clamp(0px, 100% - 168px, 12px);
   padding-inline-start: var(--rsi-workspace-indent);
 }
-.rsi-workspace-row[data-drop-at]::after {
+.rsi-session-list li[data-drop-at] { position: relative; }
+:is(.rsi-workspace-row, .rsi-session-list li, .rsi-session-flat-row)[data-drop-at]::after {
   position: absolute;
   inset-inline: 8px;
   inset-block-start: 0;
@@ -4415,7 +4416,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   content: "";
   background: var(--rsi-accent);
 }
-.rsi-workspace-row[data-drop-at="after"]::after { inset-block-start: auto; inset-block-end: 0; }
+:is(.rsi-workspace-row, .rsi-session-list li, .rsi-session-flat-row)[data-drop-at="after"]::after { inset-block-start: auto; inset-block-end: 0; }
 .rsi-workspace-group .rsi-session-item {
   height: 32px;
   border-inline: 0;

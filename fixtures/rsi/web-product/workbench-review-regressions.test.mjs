@@ -7545,6 +7545,10 @@ async function checkSessionMenu(page, row) {
   await page.keyboard.press("ArrowDown");
   assert(await focused(menu.locator('[data-menu-action="mark-unread"]')));
   await page.keyboard.press("ArrowDown");
+  for (const id of ['move-up','move-down']) {
+    assert(await focused(menu.locator('[data-menu-action="'+id+'"]')));
+    await page.keyboard.press("ArrowDown");
+  }
   assert(await focused(menu.locator('[data-menu-action="fork"]')));
   await page.keyboard.press("ArrowDown");
   assert(await focused(menu.locator('[data-menu-action="copy-id"]')));
@@ -8504,6 +8508,7 @@ async function checkWorkspaceActions(context, origin, locale) {
     assert.equal(await tryAdding('/collapsed'), false);
     await page.setViewportSize({width:390,height:844});
     await page.locator('[data-action="toggle-navigation"]:visible').click();
+    await page.locator('#rsi-navigation').evaluate(el=>Promise.all(el.getAnimations().map(animation=>animation.finished)));
     await action.focus();
     await snapshot('drawer');
     assert(await action.evaluate(el => {
@@ -8519,6 +8524,7 @@ async function checkWorkspaceActions(context, origin, locale) {
       r.path.includes('/session/create/') ? 'create' : r.req));
     assert.deepEqual(requests, [{location:{kind:'local'},path:'/shared'},'create',
       {location:{kind:'local'},path:'/denied'},{location:{kind:'local'},path:'/shared'}]);
+    await checkSessionOrder(page,true);
   } finally {
     await page.close();
   }
@@ -17561,6 +17567,87 @@ async function checkDraftPreviews(context, origin) {
   } finally { await page.close(); }
 }
 
+async function checkSessionOrder(page, touch) {
+  const ws = await page.evaluate(async ()=>{
+    const {controller, wsA} = window.__E2E__;
+    const mux = controller.mux;
+    const call = mux.call.bind(mux);
+    controller.selectWorkspace(wsA,"blank");
+    const mock = window.__manual = {reads:0, moves:[]};
+    const ids = ['pinned','first','second','offpage','last'];
+    mux.call = async (path,req,signal) => {
+      const metadata_revision = String(mock.moves.length);
+      if (path.endsWith('/navigation/query/6/read')) return {
+        metadata_revision, can_archive:true, next:{token:'rest'},
+        entries:['pinned','first','second','last'].map((session,index)=>({
+          session,workspace:wsA,path:'/repo/a',location:{kind:'local'},last_activity_ms:String(100-index),
+          metadata:{title:session,archived:false,pinned:session==='pinned'},
+        })),
+      };
+      if (path.endsWith('/navigation/order_seed/4/read')) {
+        mock.reads++;
+        return {metadata_revision,host_epoch:mux.hostEpoch,scope:req,membership:{
+          kind:'available',groups:[{workspace:wsA}],
+          members:ids.map((session,account_position)=>({
+            session,group:0,account_position,pinned:session==='pinned',archived:false,
+          })),
+        }};
+      }
+      if (path.endsWith('/navigation/reorder-session/1/mutation')) {
+        mock.moves.push(req);
+        ids.splice(ids.indexOf(req.session),1);
+        ids.splice(req.before===null ? ids.length : ids.indexOf(req.before),0,req.session);
+        await controller.refreshRecentSessions('first',4);
+        return 'applied';
+      }
+      return call(path,req,signal);
+    };
+    await controller.refreshRecentSessions('first',4);
+    return wsA;
+  });
+  const row = id=>page.locator('.rsi-session-item[data-session-id="'+id+'"]');
+  const group = page.locator('[data-action=toggle-workspace][data-workspace-id="'+ws+'"]');
+  if (await group.getAttribute('aria-expanded')==='false') await group.click();
+  const state = ()=>page.evaluate(()=>window.__manual);
+  const expectOrder = async ids=>page.waitForFunction(ids=>Array.from(document.querySelectorAll(
+    '.rsi-session-item[data-session-id]')).map(el=>el.dataset.sessionId).join(',')===ids,ids);
+  await expectOrder('pinned,first,second,last');
+  assert.deepEqual(await state(),{reads:0,moves:[]});
+  if (touch) {
+    await row('first').locator('..').locator('[data-factory="contextMenu.button"]').tap();
+    const move = page.locator('[data-menu-action=move-down]');
+    assert.equal(await page.locator('[data-menu-action=move-up]').count(),0,'Cannot cross the pin boundary');
+    const size=await move.boundingBox();
+    assert(size.height>=44 && size.width>=44);
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({
+      path:join(process.env.RSI_WEB_REPORT,"move-session-"+await page.evaluate(()=>navigator.language)+".png"),
+    });
+    await move.tap();
+  } else {
+    await row('first').press('Alt+ArrowDown');
+  }
+  await expectOrder('pinned,second,first,last');
+  if (!touch) assert(await row('first').evaluate(el=>el===document.activeElement));
+  const first={workspace:ws,session:'first',before:'offpage'};
+  assert.deepEqual(await state(),{reads:2,moves:[first]});
+  if (!touch) {
+    await row('last').dragTo(row('pinned'));
+    assert.deepEqual(await state(),{reads:2,moves:[first]});
+    await row('last').dragTo(row('second'),{targetPosition:{x:45,y:5}});
+    await expectOrder('pinned,last,second,first');
+    const above={workspace:ws,session:'last',before:'second'};
+    await row('last').dragTo(row('second'),{targetPosition:{x:45,y:5}});
+    assert.deepEqual(await state(),{reads:3,moves:[first,above]},'A no-op drop sends nothing');
+    await row('last').dragTo(row('second'),{targetPosition:{x:45,y:27}});
+    await expectOrder('pinned,second,last,first');
+    assert.deepEqual(await state(),{reads:4,moves:[first,above,{workspace:ws,session:'last',before:'first'}]});
+  }
+  await page.locator('[data-action=session-view-options]').click();
+  assert.equal(await page.locator('[data-action=order-manual]').getAttribute('aria-checked'),'true');
+  await page.locator('[data-action=order-updated]').click();
+  await expectOrder('pinned,first,second,last');
+}
+
 async function checkSessionDrop(context,origin,locale) {
   const page = await context.newPage();
   try {
@@ -17592,6 +17679,7 @@ async function checkSessionDrop(context,origin,locale) {
     assert.equal(await page.locator("[data-session-ref-id]").count(),0);
     assert.equal(await input.evaluate(field => field.value),"Keep editing");
     if (process.env.RSI_WEB_REPORT) await card.screenshot({path:join(process.env.RSI_WEB_REPORT,"drop-clean-"+locale+".png")});
+    await checkSessionOrder(page,false);
   } finally {
     await page.close();
   }

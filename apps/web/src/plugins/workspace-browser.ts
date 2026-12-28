@@ -4,10 +4,14 @@ import {
 } from "../kernel/slots.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 import { stateDot, setDotState } from "../primitives/state-dot.ts";
+import type { FileTransferManager } from "../features/files/file-drag.ts";
 import { sessionMenu, type OpenInCommands } from "./session-menu.ts";
 import { formatCompactRelativeTime, rowPreview } from "./session-preview.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
-import { conversationTitle, validSessionTitle, navigationRow, workspaceLabels, workspaceParents, type WorkspaceLabel } from "../models/navigation.ts";
+import {
+  conversationTitle, validSessionTitle, navigationRow, workspaceLabels, workspaceParents, type WorkspaceLabel,
+  orderFlatWorkspaceSessions, readWorkspaceSessionOrder, sessionMove, sortWorkspaceRows, type WorkspaceSessionOrder,
+} from "../models/navigation.ts";
 import {
   sameWorkspace,
   sortSessionsForFlatList,
@@ -24,13 +28,14 @@ import {
   type WorkspaceOrderBy,
   type WorkspaceViewOptions,
 } from "../models/client-preferences.ts";
-import { createContextMenu, isMenuKey, type ContextAction } from "../primitives/context-menu.ts";
+import { createContextMenu, isMenuKey, type ContextAction, type ContextCommand } from "../primitives/context-menu.ts";
 import { icon } from "../primitives/icon.ts";
 import { createVirtualList, type VirtualListAnchor, type VirtualListController } from "../primitives/virtual-list.ts";
 
 export type { WorkspaceArchivedFilter, WorkspaceGroupBy, WorkspaceOrderBy, WorkspaceViewOptions };
 
 export interface WorkspaceRowMenuCallbacks {
+  fileTransfers?: FileTransferManager;
   openIn?: OpenInCommands;
   editWorkspace?(workspace: WorkspaceItem): void;
   deleteWorkspace?(workspace: WorkspaceItem, displayTitle: string): void;
@@ -90,6 +95,63 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   let defaultName: string;
   let names: Map<string, WorkspaceLabel>;
 
+  interface OrderPage {
+    directory: WorkbenchController["directorySnapshot"];
+    read?: AbortController;
+    order?: WorkspaceSessionOrder | null;
+  }
+  let orderPage: OrderPage | undefined;
+  let orderNotice: HTMLElement | undefined;
+  let moving = false;
+
+  function clearOrder() {
+    if (!orderPage) return;
+    orderPage.read?.abort();
+    orderPage = undefined;
+    cachedFlatOrder = undefined;
+    cachedFlatSorted = undefined;
+  }
+
+  async function loadOrder() {
+    const directory = controller.directorySnapshot;
+    if (!directory?.revision) return;
+    const read = new AbortController();
+    const page: OrderPage = orderPage = {directory, read};
+    try {
+      page.order = await readWorkspaceSessionOrder(controller.mux, directory.revision, read.signal);
+    } catch {
+      // A later publication or selecting Manual again can retry a failed read.
+    }
+    if (read.signal.aborted || controller.directorySnapshot !== directory) return;
+    page.read = undefined;
+    if (watchers && (viewOptions.orderBy === "manual" || !page.order)) render();
+    return page.order;
+  }
+
+  function currentOrder(sessions: readonly SessionSummaryItem[]) {
+    // Equal metadata revisions can still differ in visibility or first-Turn state.
+    if (orderPage && orderPage.directory !== controller.directorySnapshot) clearOrder();
+    if (viewOptions.orderBy !== "manual" || viewOptions.archivedFilter === "only") return;
+    if (!orderPage && controller.store.getSnapshot().connected &&
+        sessions.some(row => row.workspaceId && !row.draftKind && !row.archived)) void loadOrder();
+    return orderPage?.order ?? undefined;
+  }
+
+  function showOrderNotice() {
+    if (!orderPage || orderPage.read || orderPage.order) {
+      orderNotice?.remove();
+      return;
+    }
+    if (!orderNotice) {
+      orderNotice = doc.createElement("p");
+      orderNotice.className = "rsi-muted-note";
+      orderNotice.setAttribute("role","status");
+    }
+    const text = t(orderPage.order === null ? "nav.orderTooLarge" : "nav.orderUnavailable");
+    if (orderNotice.textContent !== text) orderNotice.textContent = text;
+    if (!orderNotice.parentNode) root.insertBefore(orderNotice, root.firstChild);
+  }
+
   function clearArchives() {
     if (archives?.request) {
       archives.request.abort();
@@ -142,21 +204,21 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   let cachedFlatRows: readonly SessionSummaryItem[] | undefined;
   let cachedFlatActive: string | null = null;
   let cachedFlatFilter: WorkspaceArchivedFilter | undefined;
-  let cachedFlatOrder: WorkspaceOrderBy | undefined;
+  let cachedFlatOrder: WorkspaceSessionOrder | undefined;
   let cachedFlatSorted: readonly SessionSummaryItem[] | undefined;
 
-  function sortFlatForView(rows: readonly SessionSummaryItem[], activeSessionId: string | null): readonly SessionSummaryItem[] {
+  function sortFlatForView(rows: readonly SessionSummaryItem[], activeSessionId: string | null, order?: WorkspaceSessionOrder): readonly SessionSummaryItem[] {
     if (
       cachedFlatSorted &&
       cachedFlatRows === rows &&
       cachedFlatActive === activeSessionId &&
       cachedFlatFilter === viewOptions.archivedFilter &&
-      cachedFlatOrder === viewOptions.orderBy
+      cachedFlatOrder === order
     ) {
       return cachedFlatSorted;
     }
     let result: readonly SessionSummaryItem[];
-    if (viewOptions.archivedFilter === "default" && viewOptions.orderBy === "updated") {
+    if (viewOptions.archivedFilter === "default" && !order) {
       const base = sortSessionsForFlatList(rows, activeSessionId);
       result = Object.isFrozen(base) ? base : Object.freeze(base.slice());
     } else {
@@ -167,19 +229,18 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
         return true;
       };
       const filtered = rows.filter(visible);
-      if (viewOptions.orderBy !== "manual") {
-        const rank = (item: SessionSummaryItem) =>
-          item.draftKind && item.sessionId === activeSessionId ? 0 : item.pinned && !item.archived ? 1 : 2;
-        filtered.sort((a, b) =>
-          rank(a) - rank(b) || (b.lastActivityMs ?? 0) - (a.lastActivityMs ?? 0) ||
-          (a.sessionId < b.sessionId ? -1 : a.sessionId > b.sessionId ? 1 : 0));
-      }
+      const rank = (item: SessionSummaryItem) =>
+        item.draftKind && item.sessionId === activeSessionId ? 0 : item.pinned && !item.archived ? 1 : 2;
+      filtered.sort((a, b) =>
+        rank(a) - rank(b) || (b.lastActivityMs ?? 0) - (a.lastActivityMs ?? 0) ||
+        (a.sessionId < b.sessionId ? -1 : a.sessionId > b.sessionId ? 1 : 0));
+      if (order) orderFlatWorkspaceSessions(filtered, order);
       result = Object.freeze(filtered);
     }
     cachedFlatRows = rows;
     cachedFlatActive = activeSessionId;
     cachedFlatFilter = viewOptions.archivedFilter;
-    cachedFlatOrder = viewOptions.orderBy;
+    cachedFlatOrder = order;
     cachedFlatSorted = result;
     return result;
   }
@@ -345,7 +406,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   const write = (text: string) => controller.desktopBridge?.copyText(text) ?? navigator.clipboard.writeText(text);
   const preview = rowPreview(root, slots, row =>
     row.dataset.workspaceId ? sections.get(row.dataset.workspaceId)?.record : bindingFor(row).item, attention, write);
-  const menu = sessionMenu(root, slots, handles, bindingFor, rename, controller, write, workspaceMenuCallbacks.openIn);
+  const menu = sessionMenu(root, slots, handles, bindingFor, rename, controller, write, sessionMoves, workspaceMenuCallbacks.openIn);
   const hasEffects = () => extensions.size || preview.active || menu.active;
   let watchers: (() => void)[] | undefined;
   let anchor: VirtualListAnchor | null = null;
@@ -372,6 +433,8 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
 
   function suspend() {
     disarmRename();
+    endSessionDrag();
+    if (orderPage?.read) clearOrder();
     doc.defaultView?.removeEventListener?.("blur", disarmRename);
     editing?.close();
     if (!watchers) return;
@@ -553,6 +616,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   const archivedPager = pager(true);
   function renderPaging(count: number, next: object | null, error: string | null) {
     const onlyArchives = viewOptions.archivedFilter === "only";
+    showOrderNotice();
     renderArchivedEmpty(onlyArchives && !count && !archives?.request && !archives?.next && !archives?.failed);
     activePager(!onlyArchives && !!next, onlyArchives ? null : error);
     archivedPager(!!archives?.next, archives?.failed ? t("nav.archivesUnavailable") : null);
@@ -828,6 +892,10 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       row.classList.toggle("is-archived", isArchived);
     }
     const isDraggable = !isArchived && !item.draftKind;
+    if (binding.draggable !== isDraggable || previous?.workspaceId !== item.workspaceId) {
+      if (isDraggable && item.workspaceId) row.setAttribute("aria-keyshortcuts", "Alt+ArrowUp Alt+ArrowDown");
+      else if (reused) row.removeAttribute("aria-keyshortcuts");
+    }
     if (binding.draggable !== isDraggable) {
       binding.draggable = isDraggable;
       row.draggable = isDraggable;
@@ -934,6 +1002,117 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     }
     return child.nextSibling;
   }
+
+  const movable = (item: SessionSummaryItem) =>
+    !item.archived && !item.draftKind && !!item.workspaceId && !moving &&
+    (!orderPage || orderPage.order?.has(item.sessionId)) && controller.store.getSnapshot().connected;
+  const peers = (a: SessionSummaryItem, b: SessionSummaryItem) =>
+    a.workspaceId === b.workspaceId && !!a.pinned === !!b.pinned &&
+    !b.archived && !b.draftKind && a.sessionId !== b.sessionId;
+
+  async function moveSession(item: SessionSummaryItem, target: SessionSummaryItem, after: boolean) {
+    if (!movable(item) || !peers(item, target)) return;
+    const previous = viewOptions;
+    moving = true;
+    try {
+      const order = orderPage?.order ?? await loadOrder();
+      if (!order || !watchers || previous !== viewOptions) return;
+      const before = sessionMove(order, item, target, after);
+      revealedSession = item.sessionId;
+      if (before !== undefined && !await controller.reorderSessionInWorkspace(item.workspaceId!, item.sessionId, before)) {
+        throw Error(t("nav.orderChanged"));
+      }
+      if (viewOptions === previous && watchers) setViewOptions({orderBy:"manual"});
+    } catch (error) {
+      controller.store.setState(s => ({...s, lastError:error instanceof Error ? error.message : t("nav.orderUnknown")}));
+    } finally {
+      moving = false;
+    }
+  }
+
+  function sessionMoves(item: SessionSummaryItem): ContextCommand[] {
+    if (!movable(item)) return [];
+    const rows = viewOptions.groupBy === "flat" ? cachedFlatSorted : sections.get(item.workspaceId!)?.rows;
+    const index = rows?.findIndex(row => row.sessionId === item.sessionId) ?? -1;
+    if (!rows || index < 0) return [];
+    const commands: ContextCommand[] = [];
+    for (const step of [-1, 1]) {
+      for (let i=index+step; i>=0 && i<rows.length; i+=step) {
+        const target = rows[i]!;
+        if (!peers(item, target)) continue;
+        commands.push({
+          id: step < 0 ? "move-up" : "move-down",
+          label: t(step < 0 ? "nav.moveUp" : "nav.moveDown"),
+          onSelect: () => moveSession(item, target, step > 0),
+        });
+        break;
+      }
+    }
+    return commands;
+  }
+
+  const eventRow = (event: Event) => event.target instanceof HTMLElement
+    ? event.target.closest<HTMLButtonElement>(".rsi-session-item[data-session-id]") : null;
+  let movingRow: SessionSummaryItem | undefined;
+  let marker: HTMLElement | undefined;
+  function endSessionDrag() {
+    if (marker) delete marker.dataset.dropAt;
+    marker = movingRow = undefined;
+  }
+  root.addEventListener("dragstart", event => {
+    const row = eventRow(event);
+    const data = event.dataTransfer;
+    if (!row || !data) return;
+    const item = bindingFor(row).item;
+    if (item.draftKind || item.archived) return event.preventDefault();
+    const copy = item.sessionId !== controller.store.getSnapshot().activeSessionId;
+    if (copy) workspaceMenuCallbacks.fileTransfers?.beginDrag(row, data, {
+      sourceSessionId:item.sessionId, label:item.title ? conversationTitle(item.title) : item.sessionId,
+    });
+    if (movable(item)) {
+      movingRow = item;
+      data.effectAllowed = copy ? "copyMove" : "move";
+      if (!copy) data.setData("application/x-rsi-session-reorder", "move");
+      row.addEventListener("dragend", endSessionDrag, {once:true});
+    } else if (!copy) event.preventDefault();
+  });
+  root.addEventListener("dragover", event => {
+    if (!movingRow || !event.dataTransfer) return;
+    const row = eventRow(event);
+    if (marker && marker !== row?.parentElement) delete marker.dataset.dropAt;
+    if (!row || !peers(movingRow, bindingFor(row).item)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    marker = row.parentElement!;
+    const bounds = row.getBoundingClientRect();
+    const side = event.clientY < bounds.y + bounds.height / 2 ? "before" : "after";
+    if (marker.dataset.dropAt !== side) marker.dataset.dropAt = side;
+  });
+  root.addEventListener("dragleave", event => {
+    if (marker && (!(event.relatedTarget instanceof Node) || !marker.contains(event.relatedTarget))) {
+      delete marker.dataset.dropAt;
+    }
+  });
+  root.addEventListener("drop", event => {
+    const source = movingRow;
+    const row = eventRow(event);
+    const half = marker && marker === row?.parentElement ? marker.dataset.dropAt : null;
+    endSessionDrag();
+    if (!source || !row || !half) return;
+    event.preventDefault();
+    void moveSession(source, bindingFor(row).item, half === "after");
+  });
+  root.addEventListener("keydown", event => {
+    if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing ||
+        (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
+    const row = eventRow(event);
+    if (!row) return;
+    const action = event.key === "ArrowUp" ? "move-up" : "move-down";
+    const command = sessionMoves(bindingFor(row).item).find(command => command.id === action);
+    if (!command) return;
+    event.preventDefault();
+    void command.onSelect();
+  });
 
   let dragged: string | undefined;
   let parentOf = new Map<string, string>();
@@ -1272,7 +1451,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       releaseRows();
     }
 
-    return {section, draw, release, get record() { return group.record; }, update(next: Group, nested: boolean) {
+    return {section, draw, release, get rows() { return group.rows; }, get record() { return group.record; }, update(next: Group, nested: boolean) {
       if (group?.record !== next.record) preview.retire(select);
       group = next;
       if (nested && !branch) {
@@ -1303,8 +1482,9 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   function drawDirectory() {
     const {workspaces, sessions: rawSessions, activeWorkspaceId, activeWorkspace, activeSessionId, activeSummary,
       recentNext, recentError} = controller.store.getSnapshot();
-    const {groupBy, orderBy, archivedFilter} = viewOptions;
+    const {groupBy, archivedFilter} = viewOptions;
     const sessions = mergeSessionsForFilter(rawSessions);
+    const order = currentOrder(rawSessions);
     root.setAttribute("aria-label", t(groupBy === "flat" ? "nav.sessionList" : "nav.workspaceList"));
     root.dataset.groupMode = groupBy;
 
@@ -1326,7 +1506,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
           draftKind: activeSummary?.draftKind,
         }, ...sessions];
       }
-      const sorted = sortFlatForView(rows, activeSessionId);
+      const sorted = sortFlatForView(rows, activeSessionId, order);
       lastSelected = activeSessionId;
       if (!flatContainer || !flatVirtual || !flatContainer.isConnected) {
         clearFlatVirtual();
@@ -1402,7 +1582,6 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
         if (lastSelected !== item.sessionId) rowsShown.set(key, Math.max(pageSize, rowsShown.get(key) ?? 0));
         return;
       }
-      const index = group.rows.length;
       group.rows.push(item);
       totalVisibleSessions++;
       if (item.pinned && !item.archived) group.hasPin = true;
@@ -1410,8 +1589,6 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
         currentListed = true;
         if (lastSelected !== item.sessionId) rowsShown.set(key, Math.max(pageSize, rowsShown.get(key) ?? 0));
       }
-      if (index >= attentionLimit && (item.pinned || item.sessionId === activeSessionId ||
-          item.sessionId === revealedSession)) group.required.push(index);
     }
     for (const item of sessions) append(item);
     if (archivedFilter !== "only" && activeSessionId && !currentListed && !activeSummary?.archived) append({
@@ -1419,19 +1596,14 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       workspaceId:activeWorkspaceId ?? undefined, cwd:activeWorkspace?.path ?? "",
       title:activeSummary?.title ?? null, draftKind:activeSummary?.draftKind,
     });
-    if (orderBy === "updated") {
-      for (const group of groups.values()) {
-        if (group.rows.length > 1 && group.rows.some(r => r.lastActivityMs !== undefined)) {
-          group.rows.sort((a, b) =>
-            ((b.pinned && !b.archived ? 1 : 0) - (a.pinned && !a.archived ? 1 : 0)) ||
-            (b.lastActivityMs ?? 0) - (a.lastActivityMs ?? 0));
-          group.required.length = 0;
-          for (let index = attentionLimit; index < group.rows.length; index++) {
-            const item = group.rows[index]!;
-            if (item.pinned || item.sessionId === activeSessionId || item.sessionId === revealedSession) {
-              group.required.push(index);
-            }
-          }
+    for (const group of groups.values()) {
+      if (group.rows.length > 1 && (order || group.rows.some(r => r.lastActivityMs !== undefined))) {
+        sortWorkspaceRows(group.rows, order);
+      }
+      for (let index = attentionLimit; index < group.rows.length; index++) {
+        const item = group.rows[index]!;
+        if (item.pinned || item.sessionId === activeSessionId || item.sessionId === revealedSession) {
+          group.required.push(index);
         }
       }
     }
@@ -1461,6 +1633,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     while (branches.length) {
       const [parent, siblings] = branches.pop()!;
       let cursor = parent.firstChild;
+      if (cursor && cursor === orderNotice) cursor = cursor.nextSibling;
       for (const key of siblings) {
         let view = sections.get(key);
         if (!view) {
@@ -1496,6 +1669,10 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   }
 
   function setViewOptions(patch: Partial<WorkspaceViewOptions>) {
+    if (patch.orderBy === "manual" && orderPage && !orderPage.read && orderPage.order === undefined) {
+      clearOrder();
+      if (viewOptions.orderBy === "manual" && watchers) render();
+    }
     const next: WorkspaceViewOptions = { ...viewOptions, ...patch };
     if (
       next.groupBy === viewOptions.groupBy &&
@@ -1505,6 +1682,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       return;
     }
     if (next.archivedFilter !== viewOptions.archivedFilter) clearArchives();
+    if (next.orderBy !== "manual" || next.archivedFilter === "only") clearOrder();
     viewOptions = next;
     saveWorkspaceViewOptions(doc, viewOptions);
     if (watchers) render();
@@ -1520,6 +1698,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     getViewOptions: (): Readonly<WorkspaceViewOptions> => viewOptions,
     setViewOptions,
     dispose() {
+      clearOrder();
       clearArchives();
       hide();
       wsContextMenu?.dispose();

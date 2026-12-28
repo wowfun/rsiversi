@@ -4,7 +4,7 @@ import { formatTables } from "../features/secret-mask/format-tables.ts";
 import { t } from "../kernel/i18n.ts";
 import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
 import { NAVIGATION_API } from "../kernel/wire-contracts.ts";
-import type { WorkspaceItem, WorkspaceLocation } from "./session-store.ts";
+import type { SessionSummaryItem, WorkspaceItem, WorkspaceLocation } from "./session-store.ts";
 
 interface Entry {
   session: string;
@@ -120,6 +120,93 @@ export async function archiveWorkspaceSessions(
   }
 }
 
+interface SessionPosition {
+  workspace: string;
+  pinned: boolean;
+  rank: number;
+}
+export type WorkspaceSessionOrder = ReadonlyMap<string, SessionPosition>;
+
+export async function readWorkspaceSessionOrder(mux: MuxClient, revision: string, signal: AbortSignal) {
+  const seed = await mux.call<{
+    host_epoch: string;
+    metadata_revision: string;
+    scope: {kind: string};
+    membership: {kind: "too_large"} | {
+      kind: "available";
+      groups: {workspace: string | null}[];
+      members: {session: string; group: number; account_position: number; pinned: boolean; archived: boolean; blank?: boolean}[];
+    };
+  }>(api + "order_seed/4/read", {kind:"all"}, signal);
+  if (seed.host_epoch !== mux.hostEpoch || seed.metadata_revision !== revision || seed.scope.kind !== "all") {
+    throw Error(t("nav.orderChanged"));
+  }
+  const membership = seed.membership;
+  if (membership.kind === "too_large") return null;
+  const positions = new Map<string, SessionPosition>();
+  for (const row of membership.members) {
+    const workspace = membership.groups[row.group]!.workspace;
+    if (workspace && !row.archived && !row.blank) {
+      positions.set(row.session, {workspace, pinned:row.pinned, rank:row.account_position});
+    }
+  }
+  return positions;
+}
+
+function position(order: WorkspaceSessionOrder, row: SessionSummaryItem) {
+  if (row.draftKind || row.archived) return;
+  const member = order.get(row.sessionId);
+  if (member && member.workspace === row.workspaceId && member.pinned === !!row.pinned) return member;
+}
+
+export function sortWorkspaceRows(rows: SessionSummaryItem[], order?: WorkspaceSessionOrder) {
+  rows.sort((a,b) => Number(!!b.pinned && !b.archived) - Number(!!a.pinned && !a.archived) ||
+    (order && ((position(order,a)?.rank ?? Infinity) - (position(order,b)?.rank ?? Infinity))) ||
+    (b.lastActivityMs ?? 0) - (a.lastActivityMs ?? 0));
+}
+
+/** Fill only this workspace's own slots in a flat list with interleaved workspaces. */
+export function orderFlatWorkspaceSessions(rows: SessionSummaryItem[], order: WorkspaceSessionOrder) {
+  const slots = new Map<string, number[]>();
+  for (let i = 0; i < rows.length; i++) {
+    const member = position(order, rows[i]!);
+    if (!member) continue;
+    const key = member.pinned ? "+" + member.workspace : member.workspace;
+    const indices = slots.get(key);
+    if (indices) indices.push(i);
+    else slots.set(key, [i]);
+  }
+  for (const indices of slots.values()) {
+    if (indices.length < 2) continue;
+    const sorted = indices.map(i => rows[i]!).sort((a,b) =>
+      order.get(a.sessionId)!.rank - order.get(b.sessionId)!.rank);
+    indices.forEach((index, i) => { rows[index] = sorted[i]!; });
+  }
+}
+
+/** Inserting after a visible row may need an anchor beyond the loaded title pages. */
+export function sessionMove(order: WorkspaceSessionOrder, source: SessionSummaryItem, target: SessionSummaryItem, after: boolean) {
+  const from = position(order, source);
+  const to = position(order, target);
+  if (!from || !to || from.workspace !== to.workspace || from.pinned !== to.pinned) {
+    throw Error(t("nav.orderChanged"));
+  }
+  function next(member: SessionPosition) {
+    let before: string | null = null;
+    let rank = Infinity;
+    for (const [id, candidate] of order) {
+      if (candidate.workspace !== member.workspace || candidate.pinned !== member.pinned) continue;
+      if (candidate.rank > member.rank && candidate.rank < rank) {
+        before = id;
+        rank = candidate.rank;
+      }
+    }
+    return before;
+  }
+  const before = after ? next(to) : target.sessionId;
+  return before === source.sessionId || before === next(from) ? undefined : before;
+}
+
 export async function reorderWorkspaceSession(
   mux: MuxClient,
   workspace: string,
@@ -133,7 +220,7 @@ export async function reorderWorkspaceSession(
   if (outcome === "applied" || outcome === "unknown_workspace" || outcome === "invalid_member") {
     return outcome;
   }
-  throw new MuxCallError("outcome_unknown", t("nav.pinUnknown"));
+  throw new MuxCallError("outcome_unknown", t("nav.orderUnknown"));
 }
 
 export interface NavigationPage {

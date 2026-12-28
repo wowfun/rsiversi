@@ -19,6 +19,7 @@ import {
 } from "../src/features/conversation/process-folding.ts";
 import { AttentionStore } from "../src/models/attention-store.ts";
 import { WorkbenchController } from "../src/models/session-store.ts";
+import { orderFlatWorkspaceSessions, sessionMove } from "../src/models/navigation.ts";
 
 class FakeClassList {
   #el;
@@ -1007,6 +1008,97 @@ test("archive filter changes while searching defer directory reads until visible
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(archived(),null);
     assert.deepEqual(revisions,["unread","restored"]);
+  } finally {
+    browser.dispose();
+  }
+});
+
+test("flat manual order keeps other workspaces, pins and archive positions intact", () => {
+  const order = new Map([
+    ["a",{workspace:"one",rank:4,pinned:false}],
+    ["b",{workspace:"two",rank:0,pinned:false}],
+    ["c",{workspace:"one",rank:0,pinned:false}],
+    ["d",{workspace:"one",rank:1,pinned:true}],
+    ["offpage",{workspace:"one",rank:2,pinned:false}],
+  ]);
+  const [a,b,c,d] = [...order].map(([sessionId,{workspace,pinned}]) => ({sessionId,workspaceId:workspace,pinned}));
+  const rows = [d,a,b,{sessionId:"archived",archived:true,workspaceId:"one"},c];
+  orderFlatWorkspaceSessions(rows,order);
+  assert.deepEqual(rows.map(r=>r.sessionId),["d","c","b","archived","a"]);
+  assert.equal(sessionMove(order,a,c,true),"offpage");
+  assert.equal(sessionMove(order,c,a,true),null);
+  assert.equal(sessionMove(order,a,{sessionId:"offpage",workspaceId:"one"},true),undefined);
+  for (const target of [b,d,{...c,archived:true}]) assert.throws(()=>sessionMove(order,a,target,false));
+});
+
+test("manual view reuses one authorized order until the directory changes, even at the same revision", async () => {
+  const {doc} = createFakeEnv();
+  const reads = [];
+  const controller = {
+    attention:new AttentionStore(),
+    store:createStore({
+      workspaces:[{id:"ws",name:"Workspace",path:"/ws",location:{kind:"local"}}],
+      sessions:["a","b"].map((sessionId,i)=>({sessionId,title:sessionId,workspaceId:"ws",cwd:"/ws",lastActivityMs:10-i})),
+      activeWorkspaceId:"ws", activeSessionId:null, connected:true,
+    }),
+    directorySnapshot:{revision:"7"},
+    hasRetainedWorkspaceDraft:()=>false,
+    mux:{hostEpoch:"host", call(path,req,signal) {
+      const read = Promise.withResolvers();
+      reads.push({...read,path,req,signal});
+      return read.promise;
+    }},
+  };
+  const browser=createWorkspaceBrowser(doc,controller,()=>{},()=>{},()=>true,new SlotRegistry());
+  doc.body.append(browser.root);
+  const ids=()=>browser.root.querySelectorAll(".rsi-session-item").map(row=>row.dataset.sessionId);
+  const reply=async (read,ids,host_epoch="host")=>{
+    read.resolve({
+      scope:{kind:"all"},host_epoch,metadata_revision:"7",
+      membership:ids ? {
+        kind:"available",groups:[{workspace:"ws"}],
+        members:ids.map((session,account_position)=>({session,group:0,pinned:false,archived:false,account_position})),
+      }:{kind:"too_large"},
+    });
+    await new Promise(resolve=>setImmediate(resolve));
+  };
+  try {
+    browser.render();
+    assert.deepEqual(ids(),["a","b"]);
+    assert.equal(reads.length,0);
+    browser.setViewOptions({orderBy:"manual"});
+    browser.render();
+    assert.equal(reads.length,1);
+    assert.match(reads[0].path,/\/navigation\/order_seed\/4\/read$/);
+    assert.deepEqual(reads[0].req,{kind:"all"});
+    controller.directorySnapshot={revision:"7"};
+    browser.render();
+    assert(reads[0].signal.aborted);
+    await reply(reads[1],["b","a"]);
+    await reply(reads[0],["a","b"]);
+    assert.deepEqual(ids(),["b","a"]);
+    browser.setViewOptions({groupBy:"workspace-tree"});
+    assert.equal(reads.length,2);
+    controller.directorySnapshot={revision:"7"};
+    browser.render();
+    await reply(reads[2],null);
+    assert.deepEqual(ids(),["a","b"]);
+    const status=()=>browser.root.querySelector('[role="status"]')?.textContent;
+    assert.equal(status(),t("nav.orderTooLarge"));
+    browser.render();
+    assert.equal(reads.length,3);
+    controller.directorySnapshot={revision:"7"};
+    browser.render();
+    await reply(reads[3],["b","a"],"other");
+    assert.deepEqual(ids(),["a","b"]);
+    assert.equal(status(),t("nav.orderUnavailable"));
+    browser.setViewOptions({orderBy:"manual"});
+    assert.equal(status(),undefined);
+    browser.setViewOptions({orderBy:"updated"});
+    assert.equal(reads.length,5);
+    assert(reads[4].signal.aborted);
+    await reply(reads[4],["b","a"]);
+    assert.deepEqual(ids(),["a","b"]);
   } finally {
     browser.dispose();
   }

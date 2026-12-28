@@ -139,7 +139,10 @@ Device layout and Files search choices live in browser-local
   `"only"`), written lazily only when at least one option differs from
   `{ groupBy: "workspace", orderBy: "updated", archivedFilter: "default" }`
   (`+0 B` Host disk, zero writes on boot or in the default view), and removed
-  via `removeItem` when restored to defaults.
+  via `removeItem` when restored to defaults. The [shared conversation
+  order](../../../crates/rsi/navigation/README.md) stays on the Host.
+  The browser saves only the view choice and discards the in-memory
+  positions when returning to Last updated.
 - `rsi.web.sidebarBrowserEnabled` stores only explicit Web opt-out (`0`).
   Returning to the default removes that key. Only enabled profiles
   read `rsi.sidebarBrowser.tabs.v1`, an ordered list of up to 24 address

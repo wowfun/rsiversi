@@ -14,6 +14,7 @@ interface MenuRow {
   archive?: HTMLButtonElement;
 }
 const icons: Record<string, WorkbenchIcon> = {
+  "move-up":"chevron-up", "move-down":"chevron-down",
   pin:"pin", unpin:"pin-fill", rename:"edit", "mark-read":"mail-open", "mark-unread":"mail",
   fork:"fork", "copy-id":"copy", "open-in":"open-external", archive:"archive", unarchive:"archive-off",
 };
@@ -23,7 +24,7 @@ export type OpenInCommands = (path: string) => Promise<ContextCommand[]>;
 
 export function sessionMenu(root: HTMLElement, slots: SlotRegistry, handles: InstalledWorkbenchComposition["handles"],
   binding: (row: HTMLButtonElement) => MenuRow, rename: (sessionId: string) => void, controller: WorkbenchController,
-  write: CopyText, openIn?: OpenInCommands) {
+  write: CopyText, moves: (item: SessionSummaryItem) => ContextCommand[], openIn?: OpenInCommands) {
   const {attention} = controller;
   const doc = root.ownerDocument;
   let menu: ReturnType<typeof createContextMenu> | undefined;
@@ -42,6 +43,7 @@ export function sessionMenu(root: HTMLElement, slots: SlotRegistry, handles: Ins
     });
     const workspace = item.workspaceId && controller.store.getSnapshot().workspaces.find(ws => ws.id === item.workspaceId);
     if (workspace && !item.archived) {
+      actions.push(...moves(item));
       actions.push({id:"fork", label:t("fork.title"), onSelect:() => { void controller.forkLatestTurn(item); }});
     }
     actions.push({id:"copy-id", label:t("nav.copySessionId"), onSelect:async () => {

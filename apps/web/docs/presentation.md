@@ -1663,10 +1663,21 @@ workspaces), **Archive all sessions** (`navigation/archive-workspace/1`,
 disabled when no active unarchived conversations exist or archiving is not
 permitted), and—after a separator—destructive **Delete workspace**
 (`workspace/delete/7`, confirming before removing the registration while keeping
-folder files and moving its conversations to Ungrouped). In workspace grouping,
-saved conversations within the same workspace can be reordered manually via
-`navigation/reorder-session/1`
-(drag-and-drop or keyboard move actions). The live `navigation/observe/2`
+folder files and moving its conversations to Ungrouped).
+
+Move a saved conversation within its workspace by dragging above or below
+another row, pressing Alt+Up or Alt+Down, or choosing a move in its context
+menu. Only active conversations in the same pinned or unpinned group are
+eligible. A successful move selects **Manual** and commits the new position
+with `navigation/reorder-session/1` if it changed. **Last updated** leaves
+the shared order intact. In a flat view each workspace retains its own slots.
+Manual uses the [complete authorized order](../../../crates/rsi/navigation-api/README.md)
+for positions and off-page anchors. A new directory publication invalidates
+the order, including after reconnect or a visibility change. The listing
+uses its existing authorized title pages. When the complete order is too
+large it explains why it is showing the latest activity instead.
+
+The live `navigation/observe/2`
 page updates the sidebar across windows and devices. A shared blank appears
 after its first Turn even when automatic titles are off. A recycled row's labels,
 attention badge, selection and actions follow the displayed conversation.
