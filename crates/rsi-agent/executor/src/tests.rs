@@ -37,6 +37,7 @@ fn model_attempt_refusals_keep_the_prefix_and_distinguish_stream_from_capacity()
             driver::record_event(&mut builder, 13, Ok(event)).unwrap(),
             capacity
         );
+        assert_eq!(builder.assembled_bytes(), 0);
         let log = builder.finish(true).unwrap();
         let LanguageEvent::Failed { error, .. } = log.terminal() else {
             panic!("missing failure")

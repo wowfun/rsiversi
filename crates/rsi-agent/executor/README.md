@@ -227,7 +227,8 @@ stream before durable settlement or retry backoff.
 
 Live observers receive a complete accepted prefix on a non-delta, on reaching
 32 KiB of pending delta text or when 50 ms have elapsed since the preceding
-publication. One deadline covers the pending batch even when input stalls.
+publication. The change in admitted bytes since that publication measures
+pending text. One deadline covers the batch even when input stalls.
 This coalesces notifications only. The settlement retains all accepted events
 and their timing. The executor reads the finish reason and projects only
 requested Tool calls from the settlement. Both compaction paths rely on the [context cursor](../context/README.md)

@@ -34,8 +34,9 @@ async fn live_model_batches_keep_their_deadline_and_cancel_with_the_accepted_pre
             content: ContentStart::Text,
         },
         delta("a".into()),
-        delta("b".into()),
-        delta("x".repeat(32 * 1024)),
+        delta("bc".into()),
+        delta("x".repeat(32 * 1024 - 3)),
+        delta("界".into()),
     ];
     assert_eq!(next().await.as_ref().prefix.event_count(), 0);
     send.send(input[0].clone()).unwrap();
@@ -46,8 +47,10 @@ async fn live_model_batches_keep_their_deadline_and_cancel_with_the_accepted_pre
     let timed = timeout(Duration::from_millis(15), next()).await.unwrap();
     assert_eq!(timed.as_ref().prefix.event_count(), 3);
     send.send(input[3].clone()).unwrap();
+    assert!(timeout(Duration::from_millis(5), next()).await.is_err());
+    send.send(input[4].clone()).unwrap();
     let full = timeout(Duration::from_millis(5), next()).await.unwrap();
-    assert_eq!(full.as_ref().prefix.event_count(), 4);
+    assert_eq!(full.as_ref().prefix.event_count(), 5);
     assert_eq!(timed.as_ref().prefix.event_count(), 3);
     assert!(!signal.is_cancelled());
     turns.cancel(id, &turn.turn_id, None).await.unwrap();

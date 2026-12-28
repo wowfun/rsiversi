@@ -2849,12 +2849,12 @@ async fn read_model_attempt(
 
     loop {
         let mut deadline = std::pin::pin!(tokio::time::sleep(Duration::from_millis(50)));
-        let mut bytes = 0;
+        let published = evidence.assembled_bytes();
         let capacity = loop {
             let mut received = tokio::select! { biased;
                 () = &mut cancelled => Err(model_cancelled()),
                 () = &mut stopped => Err(model_cancelled()),
-                () = &mut deadline, if bytes > 0 => break false,
+                () = &mut deadline, if evidence.assembled_bytes() != published => break false,
                 next = stream.next() => next.unwrap_or_else(||
                     Err(model_stream_error("Language stream ended without a terminal event"))),
             };
@@ -2867,18 +2867,12 @@ async fn read_model_attempt(
                     .origin
                     .capture_tool_replay(state.snapshot, state.profile, replay);
             }
-            let delta = if let Ok(LanguageEvent::ContentDelta { delta, .. }) = &received {
-                bytes += delta.parts().1.len();
-                true
-            } else {
-                false
-            };
+            let delta = matches!(received, Ok(LanguageEvent::ContentDelta { .. }));
             let capacity = record_event(&mut evidence, live.elapsed_ms(), received)
                 .map_err(DriveFailure::Fatal)?;
             // An always-ready provider can keep the runtime from driving its timer.
             if !delta
-                || capacity
-                || bytes >= 32 * 1024
+                || evidence.assembled_bytes() - published >= 32 * 1024
                 || evidence.terminal().is_some()
                 || tokio::time::Instant::now() >= deadline.deadline()
             {

@@ -888,6 +888,74 @@ struct PrefixRecord {
     record: ModelStreamRecord,
 }
 
+impl PrefixRecord {
+    fn into_durable(
+        self: Arc<Self>,
+        rest: &mut std::vec::IntoIter<Arc<Self>>,
+    ) -> ModelStreamRecord {
+        use ModelStreamRecord::{Reasoning, Text, ToolArgs};
+
+        let Some((kind, index, t0, _, first)) = self.record.delta_parts() else {
+            return Arc::unwrap_or_clone(self).record;
+        };
+        // Size the durable run from chunk headers before consuming its fragment arrays.
+        let mut len = first.len();
+        let mut more = 0;
+        for next in rest.as_slice() {
+            let Some((k, i, _, _, parts)) = next.record.delta_parts() else {
+                break;
+            };
+            if (k, i) != (kind, index) {
+                break;
+            }
+            len += parts.len();
+            more += 1;
+        }
+        if more == 0 {
+            return Arc::unwrap_or_clone(self).record;
+        }
+
+        let mut dt = Vec::new();
+        let mut text = Vec::new();
+        let mut previous = t0;
+        for chunk in std::iter::once(self).chain(rest.take(more)) {
+            let source = Arc::try_unwrap(chunk);
+            let part = source.as_ref().unwrap_or_else(|shared| shared);
+            let (_, _, start, gaps, fragments) = part.record.delta_parts().expect("grouped run");
+            if !text.is_empty() {
+                dt.push(start - previous);
+            }
+            previous = part.end_ms;
+            if let Ok(PrefixRecord {
+                record:
+                    Text { s, dt: times, .. }
+                    | Reasoning { s, dt: times, .. }
+                    | ToolArgs { s, dt: times, .. },
+                ..
+            }) = source
+            {
+                if text.is_empty() {
+                    dt = times;
+                    text = s;
+                    dt.reserve_exact(len - text.len());
+                    text.reserve_exact(len - text.len());
+                } else {
+                    dt.extend(times);
+                    text.extend(s);
+                }
+            } else {
+                if text.is_empty() {
+                    dt.reserve_exact(len - 1);
+                    text.reserve_exact(len);
+                }
+                dt.extend_from_slice(gaps);
+                text.extend_from_slice(fragments);
+            }
+        }
+        ModelStreamRecord::run(kind, index, t0, dt, text)
+    }
+}
+
 #[derive(Default)]
 struct LivePages {
     pages: Vec<Vec<ModelLiveRecord>>,
@@ -1248,6 +1316,12 @@ impl ModelAttemptBuilder {
         STREAM_ENVELOPE_BASE_BYTES + self.records_json_bytes
     }
 
+    /// The [validator's admitted byte position](LanguageStreamValidator::assembled_bytes).
+    #[must_use]
+    pub const fn assembled_bytes(&self) -> usize {
+        self.validator.assembled_bytes()
+    }
+
     /// Appends exactly one original event and its clock offset.
     pub fn push(&mut self, elapsed_ms: u64, event: LanguageEvent) -> Result<()> {
         if let LanguageEvent::ContentDelta { index, delta } = event {
@@ -1393,57 +1467,14 @@ impl ModelAttemptBuilder {
         retain_context: bool,
         scheduled_retry: Option<ScheduledModelRetry>,
     ) -> Result<ModelAttemptLog> {
-        use ModelStreamRecord::{Reasoning, Text, ToolArgs};
         self.seal_open();
         let live_prefix_bytes = self.encoded_len();
         let mut coalesced = Vec::new();
         let mut starts = Vec::new();
-        let mut last_elapsed = 0;
-        for sealed in self.sealed {
-            let PrefixRecord {
-                start_event,
-                end_ms,
-                mut record,
-                ..
-            } = Arc::unwrap_or_clone(sealed);
-            match (coalesced.last_mut(), &mut record) {
-                (
-                    Some(Text { i, dt, s, .. }),
-                    Text {
-                        i: next,
-                        t0,
-                        dt: gaps,
-                        s: parts,
-                    },
-                )
-                | (
-                    Some(Reasoning { i, dt, s, .. }),
-                    Reasoning {
-                        i: next,
-                        t0,
-                        dt: gaps,
-                        s: parts,
-                    },
-                )
-                | (
-                    Some(ToolArgs { i, dt, s, .. }),
-                    ToolArgs {
-                        i: next,
-                        t0,
-                        dt: gaps,
-                        s: parts,
-                    },
-                ) if i == next => {
-                    dt.push(*t0 - last_elapsed);
-                    dt.append(gaps);
-                    s.append(parts);
-                }
-                _ => {
-                    starts.push(start_event);
-                    coalesced.push(record);
-                }
-            }
-            last_elapsed = end_ms;
+        let mut sealed = self.sealed.into_iter();
+        while let Some(first) = sealed.next() {
+            starts.push(first.start_event);
+            coalesced.push(first.into_durable(&mut sealed));
         }
         ModelAttemptLog::from_validated_stream(
             StreamData {
@@ -2000,6 +2031,54 @@ mod tests {
             vec![128, 16_384]
         );
         assert_eq!(cursor.event_count(), 4);
+    }
+
+    #[test]
+    fn settlement_joins_shared_and_owned_runs_only_within_one_block() {
+        let mut builder = ModelAttemptBuilder::new();
+        for index in 0..2 {
+            builder
+                .push(
+                    0,
+                    LanguageEvent::ContentStarted {
+                        index,
+                        content: ContentStart::Text,
+                    },
+                )
+                .unwrap();
+        }
+        let delta = |index, text| LanguageEvent::ContentDelta {
+            index,
+            delta: ContentDelta::Text(text),
+        };
+        let wide = "x".repeat(MAX_OPEN_RUN_BYTES);
+        builder.push(3, delta(0, wide.clone())).unwrap();
+        builder.push(7, delta(0, wide.clone())).unwrap();
+        let live = builder.prefix();
+        builder.push(11, delta(0, "界".into())).unwrap();
+        builder.push(11, delta(0, "🙂".into())).unwrap();
+        builder.push(16, delta(1, "separate".into())).unwrap();
+        builder.push(19, delta(0, "again".into())).unwrap();
+        builder
+            .push(
+                21,
+                LanguageEvent::Finished {
+                    reason: FinishReason::MaxTokens,
+                    replay: None,
+                },
+            )
+            .unwrap();
+
+        let log = builder.finish(false).unwrap();
+        assert_eq!(log.0.starts, [0, 1, 2, 6, 7, 8]);
+        let (_, index, t0, gaps, parts) = log.0.data.records[2].delta_parts().unwrap();
+        assert_eq!((index, t0, gaps), (0, 3, [4, 4, 0].as_slice()));
+        assert_eq!(parts, [wide.as_str(), wide.as_str(), "界", "🙂"]);
+        for (record, part) in live.records[2..].iter().zip(parts) {
+            let held = record.record.delta_parts().unwrap().4;
+            assert_eq!(held.len(), 1);
+            assert_eq!(held[0].as_ptr(), part.as_ptr());
+        }
     }
 
     #[test]

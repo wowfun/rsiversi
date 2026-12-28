@@ -373,7 +373,8 @@ original-event offset (`offset == prefix.event_count()`).
 only newly appended events. Each revision ends at an event boundary and declares
 the complete event count; gaps, rewrites, malformed events and overflow fail closed.
 The prefix decoder and complete attempt admission share the AI protocol's
-`LanguageStreamValidator`. Neither assembles a second copy of model content or
+`LanguageStreamValidator`. `ModelAttemptBuilder::assembled_bytes` exposes its
+accepted UTF-8 byte position. Neither assembles a second copy of model content or
 computes Base64 inflation overhead. Complete admission
 still checks terminal grammar, including failed and incomplete evidence.
 
@@ -390,11 +391,12 @@ a reader does not allocate a string for each token. Longer fragments share
 immutable text across snapshots and live pages. Conversion from a provider's
 owned string follows admission. Live and durable arrays preserve the same
 UTF-8 strings, boundaries and JSON byte accounting.
-Sealing a durable attempt
-coalesces adjacent same-`(kind, index)` runs into minimal packed records for Zstd-friendly
-UTF-8 storage. Readers preserve the original event index and elapsed time within its
-single settlement Fact. The attempt owns one immutable stream and its event
-index. Its final structural record owns the terminal event and elapsed time.
+Sealing a durable attempt coalesces adjacent same-`(kind, index)` runs
+directly into a single packed record per group. Fragments held by readers
+stay valid across settlement. Unshared fragments move into the durable record.
+The settlement Fact preserves each event's original index and elapsed time.
+The attempt owns one immutable stream and its event index. Its final
+structural record owns the terminal event and elapsed time.
 Usage and the first nonempty output offset are available directly from packed
 records without replaying individual deltas. Text, reasoning and tool arguments
 all count as output. Visible answer and reasoning text are infallible projections
