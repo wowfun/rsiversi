@@ -185,7 +185,10 @@ itself negotiates the service connection.
   closing the compact navigation drawer. Its isolated loopback server advertises a tool
   without receiving model or application credentials.
   The browser interaction test checks that Host plugin inventory is requested
-  when the status disclosure opens. Exercise explicit refresh and paging
+  when the status disclosure opens. Opening it from the header must make a
+  single request even on immediate failure. Check focus, busy state and
+  distinct touch targets for Refresh and both Add actions.
+  Exercise explicit refresh and paging
   from the keyboard, retained rows on failure, duplicate activation during a
   read and focus when a response arrives after switching tabs. It also retries a failed first Discover read and checks
   that focus reaches the source disclosure. The live fixture expands the

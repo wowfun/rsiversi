@@ -569,6 +569,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   }
 
   // Host inventory collapsible block (kept accessible at bottom of rail/detail when needed)
+  let inventoryMessage = "";
   const status = element("details", "", "rsi-plugin-status");
   const summary = element("summary");
   const summaryLabel = element("span");
@@ -654,8 +655,19 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   detailPane.append(detailInner, status);
 
   let installedPanel: HTMLElement | undefined;
+  const sectionRefresh: Partial<Record<SubPluginView, () => void>> = {
+    enhancements: () => enhancements?.refresh(),
+    workspace: () => void controller.refreshWorkspacePlugins(),
+    connectors: () => void connectors?.reload(),
+  };
+
+  function syncHeaderRefresh() {
+    const busy = inventoryMessage === "plugin.state.loading" && !(activeSubView && sectionRefresh[activeSubView]);
+    topRefresh.ariaBusy = topRefresh.ariaDisabled = busy ? "true" : null;
+  }
 
   function syncRailSelection(activeBtn?: HTMLButtonElement) {
+    syncHeaderRefresh();
     for (const row of rail.querySelectorAll<HTMLElement>(".rsi-mine-entry-row")) {
       row.classList.toggle("is-selected", Boolean(activeBtn && row.contains(activeBtn)));
     }
@@ -907,17 +919,13 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   }, {signal});
 
   topRefresh.addEventListener("click", () => {
-    if (activeSubView === "enhancements") {
-      enhancements?.refresh();
-    } else if (activeSubView === "workspace") {
-      void controller.refreshWorkspacePlugins();
-    } else if (activeSubView === "connectors") {
-      void connectors?.reload();
-    } else {
-      status.open = true;
-      void loadInventory(installedPage?.offset ?? 0);
-      status.scrollIntoView({block:"nearest"});
-    }
+    const reload = activeSubView && sectionRefresh[activeSubView];
+    if (reload) return reload();
+    if (inventoryMessage === "plugin.state.loading") return;
+    // Opening an unloaded disclosure schedules its own read in the toggle handler.
+    if (status.open || installedPage) void loadInventory(installedPage?.offset ?? 0);
+    status.open = true;
+    status.scrollIntoView({block:"nearest"});
   }, {signal});
 
   let workspaceActions: AbortController | undefined;
@@ -977,9 +985,9 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     }
   }
 
-  let inventoryMessage = "";
   function showMessage(key: string) {
     inventoryMessage = key;
+    syncHeaderRefresh();
     feedback.textContent = key ? t(key) : "";
     for (const control of status.querySelectorAll("button")) {
       control.ariaDisabled = key === "plugin.state.loading" ? "true" : null;

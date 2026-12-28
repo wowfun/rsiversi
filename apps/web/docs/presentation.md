@@ -2913,7 +2913,9 @@ tabs. Plugins also opens a full-bleed main-panel workspace (`[data-plugin-panel]
 from the sidebar or rail, topped by a 52px sticky bar (`0.5px` bottom border)
 carrying a Plugins heading. Enabling Custom plugin indexes reveals My plugins
 and Discover tabs. The selection underline appears only when another tab is
-available. Refresh and Add plugin share the right side on My plugins.
+available. Refresh and Add plugin share the right side on My plugins
+with a 12px gap between their visible edges. The split menu trigger is
+32px wide and the desktop controls share a 32px height.
 Add plugin has a
 `320px` split menu with two-line actions and a `plugins.add.actions` slot.
 Back stays visible without hovering and returns to the conversation.
@@ -2973,7 +2975,11 @@ control is gone. These actions need no inventory refresh.
 
 Expanding the disclosure reads its first page on demand. Collapsing it and
 returning in the same workspace preserves the current page. Refresh reads
-that page again. Keep the last successful rows visible while refreshing or
+that page again. The header Refresh action opens the disclosure and
+requests one page, even when the first read fails immediately. While that
+read is pending, the header action indicates it is busy without losing focus.
+Sections with their own refresh action remain available.
+Keep the last successful rows visible while refreshing or
 paging and on failure. Show progress or a localized error alongside the
 controls. Only one read runs at a time. After turning a page, focus the
 list only if focus is still on the paging controls.

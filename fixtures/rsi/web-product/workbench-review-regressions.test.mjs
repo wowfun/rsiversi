@@ -18492,6 +18492,12 @@ async function checkPlugins(page, locale, compact) {
     assert.equal(await inventoryReads(), unopened);
     const settings = main.locator('[data-settings-page]');
     assert.equal(await settings.count(), 10);
+    const headerRefresh = main.locator('[data-action="refresh-plugins"]');
+    const actions = main.locator('header :is([data-action="refresh-plugins"], [data-action="add-plugin"], [data-action="add-plugin-options"])');
+    if (!compact) {
+      const sizes = await actions.evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect().height));
+      assert.deepEqual(sizes, [32, 32, 32]);
+    }
     const toggle = main.locator('[data-action="toggle-navigation"]');
     if (compact) {
       const original = page.viewportSize();
@@ -18506,6 +18512,19 @@ async function checkPlugins(page, locale, compact) {
           }));
         assert(size.length >= 4);
         assert.deepEqual(size, Array(size.length).fill(true));
+        const centers = await actions.evaluateAll(buttons => buttons.map(button => {
+          const bounds = button.getBoundingClientRect();
+          const icon = button.querySelector('svg').getBoundingClientRect();
+          const x = icon.x + icon.width / 2;
+          if (bounds.width < 44 || bounds.height < 44 ||
+              ![bounds.left + 1, x, bounds.right - 1].every(px =>
+                button.contains(document.elementFromPoint(px, bounds.y + bounds.height / 2)))) return null;
+          return x;
+        }));
+        assert.equal(centers.length, 3);
+        assert(!centers.includes(null));
+        assert.equal(centers[1] - centers[0], 15 + 12 + 16);
+        assert.equal(centers[2] - centers[1], 32);
         assert(await main.getByRole('tablist').evaluate(list => list.scrollWidth <= list.clientWidth + 1));
       }
       await page.setViewportSize({width:768,height:844});
@@ -18652,15 +18671,35 @@ async function checkPlugins(page, locale, compact) {
     const inventory = main.locator('summary').filter({hasText:locale === 'en' ? 'Host plugin status' : '宿主插件运行状态'});
     const message = host.getByRole('status');
     const stale = message.filter({hasText:locale === 'en' ? 'Showing' : '仍显示'});
+    const failed = message.filter({hasText:locale === 'en' ? 'Select Refresh' : '刷新重试'});
+    await host.evaluate(el => new Promise(resolve => {
+      window.__E2E__.inventoryRead = {promise:Promise.resolve("fail")};
+      el.addEventListener("toggle", () => resolve(), {once:true});
+      document.querySelector('[data-action="refresh-plugins"]').click();
+    }));
+    await failed.waitFor();
+    const firstRead = await inventoryReads();
+    assert.equal(firstRead, unopened + 1);
+    await inventory.press('Enter');
+    await failed.waitFor({state:'hidden'});
     await holdRead();
     await inventory.press('Enter');
     await message.filter({hasText:locale === 'en' ? 'Loading' : '加载中'}).waitFor();
+    assert(await headerRefresh.isDisabled());
+    assert.equal(await headerRefresh.getAttribute("aria-busy"), "true");
+    await headerRefresh.evaluate(button => button.click());
+    await main.locator('[data-plugin-tab="workspace"]').click();
+    assert(await headerRefresh.isEnabled());
+    await main.locator('[data-plugin-tab="installed"]').click();
+    assert(await headerRefresh.isDisabled());
     await releaseRead('fail');
-    await message.filter({hasText:locale === 'en' ? 'Select Refresh' : '刷新重试'}).waitFor();
-    assert.equal(await inventoryReads(), unopened + 1);
-    await reload.press('Enter');
+    await failed.waitFor();
+    assert.equal(await inventoryReads(), firstRead + 1);
+    assert(await headerRefresh.isEnabled());
+    await headerRefresh.press('Enter');
     await page.getByText('fixture-0 (rsi.fixture)', {exact:true}).waitFor();
-    assert.equal(await inventoryReads(), unopened + 2);
+    assert(await headerRefresh.evaluate(button => button === document.activeElement));
+    assert.equal(await inventoryReads(), firstRead + 2);
     await page.getByText('fixture-31 (rsi.fixture)', {exact:true}).waitFor();
     await page.getByText('fixture-31 (rsi.fixture)', {exact:true}).scrollIntoViewIfNeeded();
     assert.ok(await page.locator('[data-action="close-plugins"]').evaluate(el => {
@@ -18674,14 +18713,14 @@ async function checkPlugins(page, locale, compact) {
     await page.getByText('fixture-32 (rsi.fixture)', {exact:true}).waitFor({state:'hidden'});
     await inventory.press('Enter');
     await page.getByText('fixture-32 (rsi.fixture)', {exact:true}).waitFor();
-    assert.equal(await inventoryReads(), unopened + 3);
+    assert.equal(await inventoryReads(), firstRead + 3);
     await holdRead();
     await reload.press('Enter', {timeout:3000});
     assert(await reload.isDisabled());
     assert(await previousPage.isDisabled());
     await previousPage.evaluate(el => el.click());
     await reload.evaluate(el => el.click());
-    assert.equal(await inventoryReads(), unopened + 4);
+    assert.equal(await inventoryReads(), firstRead + 4);
     const oldRow = host.getByText('fixture-32 (rsi.fixture)', {exact:true});
     assert(await oldRow.isVisible());
     await releaseRead('fail');
@@ -18694,7 +18733,7 @@ async function checkPlugins(page, locale, compact) {
     await reload.press('Space');
     await releaseRead('changed');
     await host.getByText('new-32 (rsi.fixture)', {exact:true}).waitFor();
-    assert.equal(await inventoryReads(), unopened + 5);
+    assert.equal(await inventoryReads(), firstRead + 5);
     assert.equal(await message.textContent(), '');
     await holdRead();
     await previousPage.press('Enter');
@@ -18722,7 +18761,7 @@ async function checkPlugins(page, locale, compact) {
     await releaseRead('ok');
     await host.locator('[data-offset="0"]').waitFor({state:'attached'});
     assert(await discover.evaluate(el => el === document.activeElement));
-    assert.equal(await inventoryReads(), unopened + 8);
+    assert.equal(await inventoryReads(), firstRead + 8);
     const market = page.locator('#rsi-plugins-discover');
     const retry = market.getByRole('button', {name: locale === 'en' ? 'Refresh' : '刷新'});
     if (await retry.isVisible()) {
