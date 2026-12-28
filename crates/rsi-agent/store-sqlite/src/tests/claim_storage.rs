@@ -329,6 +329,37 @@ async fn history_can_resolve_a_later_acceptance_in_the_same_frame() {
 }
 
 #[tokio::test]
+async fn a_physical_tail_acceptance_still_needs_an_indexed_coordinate() {
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let (header, _) = seed_claim(&store, true, "compact".into()).await;
+    let id = header.session_id();
+    let db = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
+    super::log_tamper::mutate_index_blob(&db, id, |tail, mut index| {
+        assert_eq!(index.tail.controls.len(), 3);
+        let raw = session_log::decompress_frame(tail, index.tail.raw_len as usize).unwrap();
+        // Keep the physical controls contiguous but move all three past the index.
+        let mut text = String::from_utf8(raw).unwrap();
+        for seq in 1..=3 {
+            text = text.replace(
+                &format!(r#""k":"c","s":{seq},"#),
+                &format!(r#""k":"c","s":{},"#, seq + 3),
+            );
+        }
+        text = text.replace(r#""accepted_control_seq":1"#, r#""accepted_control_seq":4"#);
+        index.tail.facts[2].2 = 4;
+        let frame = session_log::compress_frame(text.as_bytes()).unwrap();
+        super::log_tamper::catalog_blob(&frame, &index)
+    });
+    let window = store
+        .read_fact_window(id, 2, 1, MAXIMUM_STORE_FACT_PAGE_BYTES)
+        .await;
+    assert!(
+        matches!(window, Err(StoreError::Corrupt(message)) if message.contains("missing canonical control"))
+    );
+}
+
+#[tokio::test]
 async fn sparse_fact_selection_respects_the_physical_frame_order() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();

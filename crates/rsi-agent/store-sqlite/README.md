@@ -57,8 +57,12 @@ and Session metadata from the current SQLite row. A window finishes before
 the statement advances and decompresses the tail only when selected.
 Each window uses the live Session cut, the selected
 index pages and the frames containing the admitted Facts and their claim
-anchors. The ordered index walk passes each contiguous frame slice and its
-location directly to the window. A fitting slice consumes its logical bytes
+anchors. When both streams start in the open tail, the reader resolves
+claims in that tail without planning cross-frame lookups. The admitted
+extent bounds both the indexed and stored control lengths. A claim still
+requires an indexed sequence and an acceptance at that sequence in the frame.
+The ordered index walk passes each contiguous frame slice and its location
+directly to the window. A fitting slice consumes its logical bytes
 together. At a byte boundary the reader admits individual records, omits
 only originals larger than a fresh allowance, and stops before a record
 that fits only in the next batch. The reader retains the admitted positions
@@ -278,9 +282,12 @@ checksum cannot establish model stream grammar. A direct Fact line is three
 bytes longer than its flattened protocol value, including the final LF.
 The reader compares those lengths without encoding the Fact again.
 A referenced claim stores its acceptance sequence in place of the original
-message. Its index counts reconstructed protocol bytes. The reader subtracts
-the actual envelope width from the bounded index length, then requires the
-reconstructed body to fit that exact remainder. For text claims, the
+message. The compact form has two bounded identifiers and a single
+unsigned sequence. Noncanonical forms must pass the Fact byte limit before
+the full decoder runs. The index counts reconstructed protocol bytes.
+The reader subtracts the actual envelope width from the bounded index
+length, then requires the reconstructed body to fit that exact remainder.
+For text claims, the
 reader measures escaped UTF-8 and literal ASCII identifiers directly. It
 writes source metadata through a compact writer limited to the remaining
 space, except for unattributed human input whose source contains only a

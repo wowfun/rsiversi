@@ -2751,7 +2751,7 @@ impl FrameControls {
         Ok(())
     }
 
-    fn acceptance<'a>(&mut self, raw: &'a [u8], seq: u64) -> Result<&'a [u8]> {
+    fn body<'a>(&mut self, raw: &'a [u8], seq: u64) -> Result<&'a [u8]> {
         let range = match self.get(seq) {
             Ok(range) => range.clone(),
             Err(_) if !self.scanned_full => {
@@ -2760,7 +2760,11 @@ impl FrameControls {
             }
             Err(error) => return Err(error),
         };
-        let body = &raw[range];
+        Ok(&raw[range])
+    }
+
+    fn acceptance<'a>(&mut self, raw: &'a [u8], seq: u64) -> Result<&'a [u8]> {
+        let body = self.body(raw, seq)?;
         if rsi_counters::observe!(Budgets, body.len() > MAXIMUM_SESSION_FACT_BYTES) {
             return Err(StoreError::Corrupt(
                 "claim acceptance control exceeds byte bound".into(),
@@ -2865,6 +2869,13 @@ fn is_inline_context(body: &[u8]) -> bool {
 }
 
 fn parse_fast_referenced_claim(body: &[u8]) -> Option<(TurnId, StepId, u64)> {
+    // Outside the two bounded IDs the fixed keys and a 20-digit u64 take under 128 bytes.
+    const {
+        assert!(
+            2 * rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES + 128
+                <= MAXIMUM_SESSION_FACT_BYTES
+        );
+    };
     rsi_counters::observe!(Verification);
     let ClaimPrefix {
         turn: turn_raw,
@@ -2944,15 +2955,15 @@ fn decode_logical_fact(
     // Both indexed selection and canonical replay have admitted the logical length.
     let length = meta.logical_bytes();
     let body = if let Some((expected_acceptance, (source, content))) = claim {
-        if rsi_counters::observe!(Budgets, record.body.len() > MAXIMUM_SESSION_FACT_BYTES) {
-            return Err(StoreError::Corrupt(
-                "session Fact exceeds byte bound".into(),
-            ));
-        }
         let (turn_id, step_id, accepted_control_seq) =
             if let Some(parsed) = parse_fast_referenced_claim(record.body) {
                 parsed
             } else {
+                if rsi_counters::observe!(Budgets, record.body.len() > MAXIMUM_SESSION_FACT_BYTES) {
+                    return Err(StoreError::Corrupt(
+                        "session Fact exceeds byte bound".into(),
+                    ));
+                }
                 let ReferencedFact::InputMessageClaimed {
                     turn_id,
                     step_id,
@@ -3065,6 +3076,52 @@ struct FactFrames {
 }
 
 impl FactFrames {
+    fn cross_frame_claims(
+        &mut self,
+        reader: &mut FactReader<'_>,
+        session_id: &SessionId,
+        state: LogView<'_>,
+        cache: &mut PagedIndexCache,
+        positions: &[FactPosition],
+    ) -> Result<BTreeMap<u64, Claim>> {
+        let mut needed_acceptances = Vec::new();
+        for &FactPosition { meta, source, .. } in positions {
+            if let Some(acc_seq) = meta.acceptance_control_seq() {
+                let (ctrl_meta, ctrl_source) =
+                    cache.locate_control(reader.connection, session_id, state.index, acc_seq)?;
+                if rsi_counters::observe!(
+                    Budgets,
+                    ctrl_meta.encoded_bytes() > MAXIMUM_SESSION_FACT_BYTES
+                ) {
+                    return Err(StoreError::Corrupt(
+                        "claim acceptance control exceeds byte bound".into(),
+                    ));
+                }
+                if ctrl_source != source {
+                    needed_acceptances.push((ctrl_source, acc_seq));
+                }
+            }
+        }
+
+        let mut claims = BTreeMap::new();
+        needed_acceptances.sort_unstable_by_key(|&(source, _)| source);
+        for group in needed_acceptances.chunk_by(|a, b| a.0 == b.0) {
+            let source = group[0].0;
+            let (raw, mut controls) = self.take(reader, session_id, state, cache, source)?;
+            for &(_, seq) in group {
+                let text = controls.acceptance(&raw, seq)?;
+                claims.insert(seq, decode_claim(text)?);
+            }
+            if positions
+                .binary_search_by_key(&source, |p| p.source)
+                .is_ok()
+            {
+                self.cached.insert(source, (raw, controls));
+            }
+        }
+        Ok(claims)
+    }
+
     fn take(
         &mut self,
         reader: &mut FactReader<'_>,
@@ -3126,43 +3183,12 @@ pub(super) fn read_fact_positions(
     if positions.is_empty() {
         return Ok(Vec::new());
     }
-    let mut needed_acceptances = Vec::new();
-
-    for &FactPosition { meta, source, .. } in positions {
-        if let Some(acc_seq) = meta.acceptance_control_seq() {
-            let (ctrl_meta, ctrl_source) =
-                cache.locate_control(connection, session_id, state.index, acc_seq)?;
-            if rsi_counters::observe!(
-                Budgets,
-                ctrl_meta.encoded_bytes() > MAXIMUM_SESSION_FACT_BYTES
-            ) {
-                return Err(StoreError::Corrupt(
-                    "claim acceptance control exceeds byte bound".into(),
-                ));
-            }
-            if ctrl_source != source {
-                needed_acceptances.push((ctrl_source, acc_seq));
-            }
-        }
-    }
-
-    let mut claims = BTreeMap::new();
-
-    needed_acceptances.sort_unstable_by_key(|&(source, _)| source);
-    for group in needed_acceptances.chunk_by(|a, b| a.0 == b.0) {
-        let source = group[0].0;
-        let (raw, mut controls) = frames.take(reader, session_id, state, cache, source)?;
-        for &(_, seq) in group {
-            let text = controls.acceptance(&raw, seq)?;
-            claims.insert(seq, decode_claim(text)?);
-        }
-        if positions
-            .binary_search_by_key(&source, |p| p.source)
-            .is_ok()
-        {
-            frames.cached.insert(source, (raw, controls));
-        }
-    }
+    let tail = &state.index.tail;
+    let mut claims = if tail.first_fact_seq == 1 && tail.first_control_seq == 1 {
+        None
+    } else {
+        Some(frames.cross_frame_claims(reader, session_id, state, cache, positions)?)
+    };
 
     let mut out = Vec::with_capacity(match mode {
         FactReadMode::All => positions.len(),
@@ -3185,9 +3211,18 @@ pub(super) fn read_fact_positions(
             };
             let meta = position.meta;
             let claim = if let Some(seq) = meta.acceptance_control_seq() {
-                let claim = match claims.remove(&seq) {
-                    Some(claim) => claim,
-                    None => decode_claim(controls.acceptance(&raw, seq)?)?,
+                let claim = if let Some(claims) = &mut claims {
+                    match claims.remove(&seq) {
+                        Some(claim) => claim,
+                        None => decode_claim(controls.acceptance(&raw, seq)?)?,
+                    }
+                } else {
+                    // The admitted tail bounds every control and its indexed length.
+                    const { assert!(SESSION_LOG_SEAL_BYTES <= MAXIMUM_SESSION_FACT_BYTES) };
+                    if seq > tail.controls.len() as u64 {
+                        return Err(StoreError::Corrupt("missing canonical control".into()));
+                    }
+                    decode_claim(controls.body(&raw, seq)?)?
                 };
                 Some((seq, claim))
             } else {
