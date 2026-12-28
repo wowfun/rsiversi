@@ -66,11 +66,13 @@ export function createConversationViews({controller, slots, actions, mainArea, t
     if (row.hidden !== replaced) row.hidden = replaced;
     const shown = !mainArea.hidden && !replaced;
     const visible = current.button.parentElement === tabs;
+    const focusable = visible ? current.button : views.get("chat")!.button;
+    for (const {button} of views.values()) {
+      const tabIndex = button === focusable ? 0 : -1;
+      if (button.tabIndex !== tabIndex) button.tabIndex = tabIndex;
+    }
     for (const {button, renderer} of views.values()) {
       const chosen = button === current.button;
-      const tabbable = visible ? chosen : button.dataset.viewMode === "chat";
-      const tabIndex = tabbable ? 0 : -1;
-      if (button.tabIndex !== tabIndex) button.tabIndex = tabIndex;
       if (button.getAttribute("aria-selected") !== String(chosen)) button.setAttribute("aria-selected", String(chosen));
       const panel = renderer ? (chosen && shown ? "rsi-session-view" : null) : transcript.id;
       if (button.getAttribute("aria-controls") !== panel) {

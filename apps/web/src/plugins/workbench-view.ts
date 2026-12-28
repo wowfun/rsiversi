@@ -3032,7 +3032,7 @@ export function mountWorkbenchApp(
       if (!cardsEnabled) actionCards.reset();
       if (!codingTools && controller.store.getSnapshot().viewMode === "trajectory") {
         controller.store.setState(s => ({...s, viewMode:"chat"}));
-      } else renderTranscript(false, false, true);
+      } else renderTranscript("fold");
       if (codingChanged) {
         if (!codingTools) controller.clearCodingPresets();
         views?.refresh();
@@ -3045,7 +3045,7 @@ export function mountWorkbenchApp(
   });
   const unsubDisplay = controller.preferences.displayStore.subscribe(() => {
     foldRevision += 1;
-    renderTranscript(false, false, true);
+    renderTranscript("fold");
     sessionPanel.setFoldMode(controller.preferences.displayStore.getSnapshot().transcript_view);
     syncStatistics();
   });
@@ -3788,7 +3788,7 @@ export function mountWorkbenchApp(
       },
       refreshTurns() {
         previousFoldRev = -1;
-        if (displayedChat && !flowSource) renderTranscript(false, false, true);
+        if (displayedChat && !flowSource) renderTranscript("fold");
       },
       openFile: openWorkspacePath,
     }) : undefined;
@@ -3838,7 +3838,7 @@ export function mountWorkbenchApp(
 
     const renderTurnFoldEl = workDisclosures(doc, manualDisclosures, () => {
       foldRevision += 1;
-      renderTranscript(false, false, true);
+      renderTranscript("fold");
     }, id => ownHistory ? controller.turnResult(id) : undefined, ownHistory ? entry => {
       controller.store.setState(s => ({...s,viewMode:"trajectory"}));
       revealRecord({entry,inherited:false}, true);
@@ -4245,7 +4245,7 @@ export function mountWorkbenchApp(
   doc.addEventListener("visibilitychange", syncRunning);
   doc.addEventListener("close", scheduleReading, true);
 
-  const renderTranscript = (prepended = false, controlsChanged = false, foldOnly = false) => {
+  const renderTranscript = (change: "rows" | "fold" | "controls" | "view" = "rows", prepended = false) => {
     renderedThrough = undefined;
     const state = controller.store.getSnapshot();
     const sessionChanged = previousTranscriptSessionId !== state.activeSessionId;
@@ -4260,7 +4260,10 @@ export function mountWorkbenchApp(
       pendingSessionOpenAnchor = true;
       if (transcript.hidden) releasePreviousSession();
     }
-    if (transcript.hidden) return;
+    if (transcript.hidden) {
+      if (change === "view") views?.selectNative();
+      return;
+    }
     const locale = localeStore.getSnapshot();
     const modeChanged = previousTranscriptMode !== state.viewMode;
     if (modeChanged) {
@@ -4284,7 +4287,7 @@ export function mountWorkbenchApp(
     else if (!flowSource && !prepended && !trajectoryQuery) {
       if (pendingSessionOpenAnchor) anchorToEnd = true;
       else if (followLayout) anchorToEnd = toBottom.hidden === true;
-      else if (virtual && (foldOnly || modeChanged)) anchorToEnd = durableRows.isPinnedToEnd();
+      else if (virtual && (change === "fold" || modeChanged)) anchorToEnd = durableRows.isPinnedToEnd();
       else if (modeChanged && state.viewMode === "trajectory") {
         anchorToEnd = scrollBody.scrollHeight - scrollBody.scrollTop - scrollBody.clientHeight <= 96;
       } else anchorToEnd = nearListEnd(scrollBody);
@@ -4294,6 +4297,10 @@ export function mountWorkbenchApp(
       ? savedAnchor.inheritedAnchor
       : ((keepRow ? inheritedHistory?.rows.captureAnchor() : null) ?? null);
     const anchor = savedAnchor ? savedAnchor.anchor : (keepRow && !inheritedAnchor ? durableRows.captureAnchor() : null);
+    if (change === "view") {
+      views?.selectNative();
+      syncStagePanels();
+    }
     let filterText = "";
     if (trajectory && localeChanged) {
       filterText = trajectory.filter.value;
@@ -4313,7 +4320,7 @@ export function mountWorkbenchApp(
         }
         void loadTrajectoryViewModule().then(() => {
           if (!workbenchDisposed && controller.store.getSnapshot().viewMode === "trajectory") {
-            renderTranscript(false, true);
+            renderTranscript("controls");
           }
         });
         return;
@@ -4321,7 +4328,7 @@ export function mountWorkbenchApp(
       trajectory ??= trajectoryModCache.createTrajectoryView(
         transcript,filterTrajectory,controller,revealRecord,() => {
           foldRevision++;
-          renderTranscript(false,false,true);
+          renderTranscript("fold");
         }, presentLedgerEntry, userTextRenderer.prefix,
       );
       if (filterText) trajectory.filter.value = filterText;
@@ -4331,7 +4338,7 @@ export function mountWorkbenchApp(
     if (state.activeSessionId && transcript.getAttribute("aria-labelledby") !== targetLabelledBy) {
       transcript.setAttribute("aria-labelledby", targetLabelledBy);
     }
-    if (controlsChanged || localeChanged) syncHistoryControls(state);
+    if (change === "controls" || change === "view" || localeChanged) syncHistoryControls(state);
     if (localeChanged) {
       earlierHistory.textContent = t("history.earlier");
       toBottom.title = t("history.latest");
@@ -4392,7 +4399,7 @@ export function mountWorkbenchApp(
       trajectoryQuery,
       { anchorToEnd, anchor, resetMeasurements: sessionChanged },
     );
-    if (changed || localeChanged || foldOnly) syncRunning();
+    if (changed || localeChanged || change === "fold") syncRunning();
     if (!changed || chat) durableRows.messages?.show(empty ? undefined : state.viewMode);
     if (chat && durable && state.completedThrough !== undefined) {
       renderedThrough = state.completedThrough;
@@ -4442,7 +4449,7 @@ export function mountWorkbenchApp(
     if (hidden && !transcript.hidden && !flowSource) nativeOffset = scrollBody.scrollTop;
     transcript.hidden = hidden;
     syncStagePanels();
-    if (!transcript.hidden) return renderTranscript(false, true);
+    if (!transcript.hidden) return renderTranscript("controls");
     running.hide();
     userTextRenderer.conceal();
     clearCommandView();
@@ -5824,19 +5831,17 @@ export function mountWorkbenchApp(
     if (next.lastError !== prevModel.lastError || next.signInRequired !== prevModel.signInRequired) {
       renderErrorBanner();
     }
-    if (!sessionChanged && next.viewMode !== prevModel.viewMode) views?.selectNative();
+    const switchView = !sessionChanged && next.viewMode !== prevModel.viewMode;
     const stagePanelsChanged =
-      sessionChanged || next.viewMode !== prevModel.viewMode || next.historyLoaded !== prevModel.historyLoaded ||
+      sessionChanged || next.historyLoaded !== prevModel.historyLoaded ||
       next.activeWorkspace !== prevModel.activeWorkspace || next.workspaces !== prevModel.workspaces ||
       next.activeSessionRunning !== prevModel.activeSessionRunning ||
       next.approvals !== prevModel.approvals ||
       next.questions !== prevModel.questions ||
       next.activeSummary?.cwd !== prevModel.activeSummary?.cwd ||
       next.mountedWorkspacePlugins !== prevModel.mountedWorkspacePlugins;
-    if (stagePanelsChanged) {
-      syncStagePanels();
-    }
-    const historyControlsChanged = sessionChanged || next.viewMode !== prevModel.viewMode ||
+    if (stagePanelsChanged && !switchView) syncStagePanels();
+    const historyControlsChanged = sessionChanged || switchView ||
       next.loadingEarlierHistory !== prevModel.loadingEarlierHistory || next.earlierHistoryBefore !== prevModel.earlierHistoryBefore;
     if (
       historyControlsChanged || next.historyLoaded !== prevModel.historyLoaded ||
@@ -5853,7 +5858,7 @@ export function mountWorkbenchApp(
       const prepended = !sessionChanged && prevModel.loadingEarlierHistory &&
         (next.entries !== prevModel.entries || next.inheritedEntries !== prevModel.inheritedEntries) &&
         next.earlierHistoryBefore !== prevModel.earlierHistoryBefore;
-      renderTranscript(prepended, historyControlsChanged);
+      renderTranscript(switchView ? "view" : historyControlsChanged ? "controls" : "rows", prepended);
       if (!sessionChanged && !prepended && prevModel.historyLoaded && next.entries.length > prevModel.entries.length &&
           !dock.store.getSnapshot().isCompactViewport) {
         for (let i = next.entries.length - 1; i >= prevModel.entries.length; i--) {
@@ -6504,7 +6509,7 @@ export function mountWorkbenchApp(
   showComposerSlots(slots.activeSessionId);
   renderErrorBanner();
   syncStagePanels();
-  renderTranscript(false, true);
+  renderTranscript("controls");
   sessionSurfacesView.sync();
   renderRightDock();
 

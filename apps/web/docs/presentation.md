@@ -1153,7 +1153,8 @@ current observations. Appending to a turn or replacing one of its entries rebuil
 from the start of that turn. A prepended page can move those boundaries.
 Opening a conversation or switching views near the bottom synchronously mounts the tail
 window at the scroll bottom. Read the old scroll position before changing
-tabs or panel geometry. Apply the destination panel inset, composer statistics
+the selected tab or the Session panel inset. Move the tab stop before updating
+the selected styles. Apply the destination panel inset, composer statistics
 and reading width together before positioning the rows. An opening with no rows keeps
 its initial anchor for the first content. The opening anchor does not
 require measuring the empty transcript. A jump to the end also keeps the last row in
@@ -1177,6 +1178,9 @@ in-flight history page request without mutating selection or UI state until the
 click commits. Rows holding
 keyboard focus, an active pointer drag, or a non-collapsed text selection remain
 pinned while scrolling, and Up/Down arrows step across adjacent virtualized rows.
+A full switch of the mounted rows detaches the previous text selection.
+Do not query the selection when the mounted set is empty or being replaced
+as a whole. A pointer drag keeps its row pinned through a switch.
 After a language change, scrolling keeps already translated controls mounted
 while their rows remain in view.
 Turn and subcall disclosure elements live with their mounted rows. After

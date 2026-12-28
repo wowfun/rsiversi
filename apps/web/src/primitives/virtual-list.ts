@@ -398,7 +398,9 @@ export function createVirtualList<T, M extends string = string>(
     }
 
     const [start, end] = explicitWindow ?? computeWindow(false);
-    const pinned = collectPinnedIndices();
+    // A batch swap detaches the old selection. Pointer capture can still
+    // span the switch, and a focused row already prevents a batch swap.
+    const pinned = !pointerDownKey && (batchSwap || !mounted.size) ? noPins : collectPinnedIndices();
     if (
       !refreshRows &&
       !explicitWindow &&

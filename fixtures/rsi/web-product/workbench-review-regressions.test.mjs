@@ -18639,9 +18639,10 @@ https://operator:${password}@example.invalid  `;
 }
 
 async function checkTranscriptAnchor(page) {
-  const offsets = await page.evaluate(async () => {
+  const {offsets, measuredFrom} = await page.evaluate(async () => {
     const store = window.__E2E__.controller.store;
     const transcript = document.querySelector("[data-conversation-scroll]");
+    let measuredFrom;
     const rows = prefix => Array.from({length:40}, (_, i) => ({
       id:prefix+i, role:"user", text:"Prompt " + i, turnId:prefix+i,
     }));
@@ -18656,6 +18657,14 @@ async function checkTranscriptAnchor(page) {
         transcript.getBoundingClientRect().top;
       transcript.scrollTop += offset() + 6;
       positions.push(offset());
+      if (!inherited) {
+        const read = Object.getOwnPropertyDescriptor(Element.prototype,"scrollHeight").get;
+        Object.defineProperty(transcript,"scrollHeight",{configurable:true,get() {
+          delete this.scrollHeight;
+          measuredFrom = document.querySelector('.rsi-view-navigation [aria-selected="true"]')?.dataset.viewMode;
+          return read.call(this);
+        }});
+      }
       for (const viewMode of ["trajectory", "chat"]) {
         store.setState(s => ({...s, viewMode}));
         positions.push(offset());
@@ -18670,8 +18679,9 @@ async function checkTranscriptAnchor(page) {
       positions.push(offset());
     }
     store.setState(s => ({...s, entries:[], inheritedEntries:[]}));
-    return positions;
+    return {offsets:positions, measuredFrom};
   });
+  assert.equal(measuredFrom,"chat","read the old scroll position before selecting the next tab");
   for (const top of offsets) assert(Math.abs(top + 6) <= 1, "shared row moved across tabs: " + offsets);
 }
 

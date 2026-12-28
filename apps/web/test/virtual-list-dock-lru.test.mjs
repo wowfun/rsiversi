@@ -523,7 +523,10 @@ test("VirtualList pins focused and text-selected rows outside viewport and steps
     },
   });
 
+  let reads = 0;
+  doc.getSelection = () => { reads++; return doc.selection; };
   vlist.update(items, "trajectory");
+  assert.equal(reads, 0, "a first mount has no text to pin");
   const row2 = vlist.getMountedElement("t-2");
   const row5 = vlist.getMountedElement("t-5");
   assert.ok(row2 && row5);
