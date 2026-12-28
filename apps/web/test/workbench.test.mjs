@@ -209,7 +209,15 @@ test("a navigation reply supplies connection ownership until disconnect, includi
   let navigation = true;
   const reads = [];
   const mux = {
-    connected:true, close() {}, subscribe() { return () => {}; },
+    connected:true, close() {},
+    subscribe(path, _request, handlers) {
+      if (path.endsWith("/navigation/observe/2/stream") && navigation) {
+        queueMicrotask(() => handlers.onItem({host_epoch:this.hostEpoch, page:{
+          entries:[], metadata_revision:"0", next:null, can_archive:managed,
+        }}));
+      }
+      return () => {};
+    },
     onStatusChange(fn) { notify = fn; return () => {}; },
     async call(path, req, signal) {
       if (path.endsWith("/navigation/query/6/read")) {
@@ -1933,78 +1941,98 @@ test("title search refreshes the saved directory once on a changed revision", as
 
 function navigationReads() {
   const reads = [];
-  let observe;
+  const observers = [];
+  function page(metadata_revision, title = metadata_revision) {
+    return {
+      metadata_revision, next:{token:metadata_revision}, can_archive:true,
+      entries:[{session:"s", blank:!title, metadata:{title}, path:"/repo", location:{kind:"local"}}],
+    };
+  }
   const controller = new WorkbenchController({
     onStatusChange: () => () => {},
     hostEpoch: "running",
-    subscribe(path, _, {onItem}) {
-      assert.match(path, /navigation\/observe\/1\/stream$/);
-      observe = onItem;
+    connected: true,
+    subscribe(path, _, handlers) {
+      if (path.endsWith("/session-surfaces/observe/1/stream")) return () => {};
+      assert.match(path, /navigation\/observe\/2\/stream$/);
+      observers.push(handlers);
       return () => {};
     },
-    call(path, {after}) {
+    call(path, {after}, signal) {
+      if (path.includes("/session/submit/")) return Promise.resolve({});
       assert.match(path, /navigation\/query\/6\/read$/);
       const reply = Promise.withResolvers();
-      reads.push({after, ...reply});
+      reads.push({after, signal, ...reply});
       return reply.promise;
     },
   });
   controller.store.setState(s => ({...s, connected:true}));
   return {
-    controller, reads,
-    announce(metadata_revision) { observe({host_epoch:"running", metadata_revision}); },
-    answer(metadata_revision) {
-      reads.at(-1).resolve({
-        metadata_revision, next:{token:metadata_revision},
-        entries:[{session:"s", metadata:{title:metadata_revision}, path:"/repo", location:{kind:"local"}}],
-      });
-    },
+    controller, reads, observers,
+    announce(revision, title) { observers.at(-1).onItem({host_epoch:"running", page:page(revision, title)}); },
+    answer(revision) { reads.at(-1).resolve(page(revision)); },
   };
 }
 
-test("navigation catches a peer edit between first page and initial observation", async () => {
-  const {controller, reads, announce, answer} = navigationReads();
+test("one navigation stream publishes a blank and its first turn without a revision or extra query", async () => {
+  const {controller, reads, observers, announce} = navigationReads();
   const first = controller.refreshRecentSessions();
-  answer("9007199254740992");
+  assert.equal(observers.length, 1);
+  announce("9007199254740992", null);
   await first;
-  announce("9007199254740993");
-  assert.equal(reads.length, 2);
-  announce("9007199254740994");
-  answer("9007199254740994");
-  await new Promise(resolve => setImmediate(resolve));
-  announce("9007199254740993");
-  assert.equal(controller.store.getSnapshot().sessions[0].title, "9007199254740994");
-  assert.equal(reads.length, 2, "the pending read included the edit and a late older notice adds no work");
+  const row = () => controller.store.getSnapshot().sessions[0];
+  assert.equal(row().draftKind, "shared");
+  controller.store.setState(s => ({...s,activeSessionId:"s",activeSummary:row(),historyLoaded:true}));
+  await controller.submitPrompt("First prompt");
+  assert.equal(row().draftKind, "shared", "a queue receipt alone is not publication");
+  announce("9007199254740992", "First prompt");
+  assert.equal(row().draftKind, undefined);
+  assert.equal(row().title, "First prompt");
+  announce("9007199254740993", "Peer edit");
+  announce("9007199254740992", "Late title");
+  assert.equal(row().title, "Peer edit");
+  assert.equal(reads.length, 0);
 });
 
-test("navigation coalesces changes during a read and replaces an expired continuation", async () => {
-  const {controller, reads, announce, answer} = navigationReads();
+test("a failed initial navigation subscription waits for the authorized finite reply", async () => {
+  const {controller, reads, observers, answer} = navigationReads();
+  const opening = controller.refreshRecentSessions().then(() => controller.directoryRevision);
+  observers[0].onError(Error("stream admission failed"));
+  assert.equal(reads.length, 1);
+  await Promise.resolve();
+  answer("17");
+  assert.equal(await opening, "17");
+});
+
+test("an observed page retires pending continuations and ignores results from a previous subscription", async () => {
+  const {controller, reads, observers, announce, answer} = navigationReads();
   const first = controller.refreshRecentSessions();
-  answer("8");
-  await first;
-  announce("8");
-  announce("9");
-  announce("10");
   announce("11");
-  assert.equal(reads.length, 2);
-  answer("9");
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(reads.length, 3);
-  assert.equal(controller.store.getSnapshot().sessions[0].title, "8");
-  answer("11");
-  await new Promise(resolve => setImmediate(resolve));
+  await first;
   const next = controller.refreshRecentSessions("next");
-  assert.deepEqual(reads.at(-1).after, {token:"11"});
+  assert.deepEqual(reads[0].after, {token:"11"});
   announce("12");
-  reads.at(-1).reject(Error("Cursor expired"));
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(reads.length, 5);
-  assert.equal(reads.at(-1).after, null);
-  answer("12");
+  assert(reads[0].signal.aborted);
+  reads[0].reject(Error("Cursor expired"));
   await next;
-  await new Promise(resolve => setImmediate(resolve));
   assert.equal(controller.store.getSnapshot().sessions[0].title, "12");
   assert.equal(controller.store.getSnapshot().recentError, null);
+  assert.equal(reads.length, 1);
+  const refresh = controller.refreshRecentSessions();
+  announce("13");
+  answer("12");
+  await refresh;
+  assert.equal(controller.store.getSnapshot().sessions[0].title, "13");
+  observers[0].onEnd();
+  answer("14");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(controller.store.getSnapshot().sessions[0].title, "14");
+  const again = controller.refreshRecentSessions();
+  announce("15");
+  await again;
+  observers[0].onItem({host_epoch:"running", page:{entries:[],metadata_revision:"16"}});
+  assert.equal(controller.store.getSnapshot().sessions[0].title, "15");
+  assert.equal(reads.length, 3);
 });
 
 test("navigation paging releases superseded reads and recovers from expired cursors", async () => {

@@ -47,6 +47,113 @@ async fn start_host(fixture: &Fixture, host: StandardComposition) -> rsi_host::R
     host
 }
 
+async fn observe_sidebar(running: &RunningRsi) -> rsi_api_protocol::ApiStream {
+    let spec = NavigationOperation::Observe.spec();
+    let input = ByteBudget::default()
+        .encode(&(), spec.maximum_request_bytes)
+        .unwrap();
+    let ApiOutput::Stream(stream) = running
+        .api_dispatch()
+        .unwrap()
+        .admit(&spec.call(), CallOrigin::Local)
+        .unwrap()
+        .invoke(input)
+        .await
+        .unwrap()
+    else {
+        panic!("navigation observation must be a stream")
+    };
+    stream
+}
+
+async fn sidebar_page(stream: &mut rsi_api_protocol::ApiStream) -> NavigationPage {
+    let message = tokio::time::timeout(std::time::Duration::from_secs(5), stream.next())
+        .await
+        .expect("directory change reached the connected peer")
+        .unwrap()
+        .unwrap();
+    serde_json::from_slice::<rsi_navigation_api::NavigationObserveFrame>(message.json.as_bytes())
+        .unwrap()
+        .page
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn first_turn_publishes_a_blank_without_waiting_for_a_metadata_edit() {
+    let (endpoint, provider) = provider().await;
+    let fixture = fixture(&endpoint);
+    let running =
+        RunningRsi::boot_host_profile(composition(fixture.paths.clone()), &host_profile(&fixture))
+            .await
+            .unwrap();
+    let workspace = running
+        .workspace_registry()
+        .unwrap()
+        .get_or_create(&fixture.workspace)
+        .await
+        .unwrap();
+    let session = SessionId::new("live-conversation").unwrap();
+    let handle = running
+        .session_service()
+        .unwrap()
+        .create(CreateSession {
+            fork: None,
+            workspace_id: workspace.id,
+            session_id: session.clone(),
+            agent_preset_id: None,
+        })
+        .await
+        .unwrap();
+    let mut peer = observe_sidebar(&running).await;
+    assert!(sidebar_page(&mut peer).await.entries.is_empty());
+    handle
+        .submit(SubmitInput {
+            origin: rsi_session_protocol::SubmissionOrigin::User,
+            attribution: None,
+            reasoning_effort: None,
+            delivery: rsi_agent_session_protocol::MessageDelivery::NextStep,
+            message_id: MessageId::new("pending").unwrap(),
+            content: vec![SessionInput::Text {
+                text: "next step".into(),
+            }]
+            .try_into()
+            .unwrap(),
+            model: None,
+            sandbox: None,
+        })
+        .await
+        .unwrap();
+    let pending = sidebar_page(&mut peer).await;
+    assert!(pending.entries[0].blank);
+    run_message_to_terminal(&handle, "publish").await;
+    let ready = sidebar_page(&mut peer).await;
+    assert_eq!(ready.metadata_revision, pending.metadata_revision);
+    let row = &ready.entries[0];
+    assert_eq!(row.session, session);
+    assert!(!row.blank);
+    assert!(row.metadata.title.is_some());
+    drop(peer);
+    assert_eq!(
+        wire(
+            &running,
+            CallOrigin::Local,
+            NavigationOperation::Rename,
+            json!({"session":session, "expected_title":row.metadata.title, "title":"Offline edit"}),
+        )
+        .await
+        .unwrap(),
+        "applied"
+    );
+    let mut reconnected = observe_sidebar(&running).await;
+    let current = sidebar_page(&mut reconnected).await;
+    assert_eq!(
+        current.entries[0].metadata.title.as_deref(),
+        Some("Offline edit")
+    );
+    drop(reconnected);
+    assert!(running.shutdown().await.is_clean());
+    provider.abort();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn workspace_new_reuses_queued_input_after_restart_and_stops_reusing_after_a_turn() {
     use rsi_session_protocol::{

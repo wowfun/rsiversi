@@ -1884,6 +1884,14 @@ function workspaceInventory(id) {
   return { workspace_id: wsB, supported_location: true, plugins: [] };
 }
 
+function navigationPage(after) {
+  const entry = (session, title, workspace, path) => ({session, metadata:{title}, workspace, path, location:{kind:"local"}, last_activity_ms:"100"});
+  const can_archive = window.__E2E__?.owner !== false;
+  if (after) return {metadata_revision:"0",can_archive, entries: [entry("sess_older", "A conversation from last week", wsA, "/repo/a")], next:null};
+  return {metadata_revision:"0",can_archive, entries:[entry("sess_a","Session A",wsA,"/repo/a"),entry("sess_b","Session B",wsB,"/repo/b"),
+    ...Array.from({length:6}, (_,i) => ({...entry("extra_b_"+i, i < 2 ? null : "Issue "+i, wsB, "/repo/b"), blank:i === 0}))], next:{token:"sidebar-cut"}};
+}
+
 function workspacePage() {
   return {
     display_order: [wsA, wsB],
@@ -2160,13 +2168,7 @@ const mockMux = {
       return { body: { entries, total: req.input.path === "" ? 1 : 2, truncated: false } };
     }
     if (path.endsWith("/navigation/query/6/read")) {
-      if (req.filter.query === "") {
-        const entry = (session, title, workspace, path) => ({session, metadata:{title}, workspace, path, location:{kind:"local"}, last_activity_ms:"100"});
-        const can_archive = window.__E2E__?.owner !== false;
-        if (req.after) return {can_archive, entries: [entry("sess_older", "A conversation from last week", wsA, "/repo/a")], next:null};
-        return {can_archive, entries:[entry("sess_a","Session A",wsA,"/repo/a"),entry("sess_b","Session B",wsB,"/repo/b"),
-          ...Array.from({length:6}, (_,i) => ({...entry("extra_b_"+i, i < 2 ? null : "Issue "+i, wsB, "/repo/b"), blank:i === 0}))], next:{token:"sidebar-cut"}};
-      }
+      if (req.filter.query === "") return navigationPage(req.after);
       if (req.filter.query === "delayed") return new Promise(resolve => {
         window.__E2E__.releaseTitleSearch = () => resolve({entries: [
           {session: "stale-id", path: "/delayed", metadata: {title:"Stale conversation"}},
@@ -2576,6 +2578,10 @@ const mockMux = {
     return {};
   },
   subscribe(path, req, handlers) {
+    if (path.endsWith("/navigation/observe/2/stream")) {
+      queueMicrotask(() => handlers.onItem({host_epoch:this.hostEpoch,page:navigationPage(null)}));
+      return () => {};
+    }
     if (path.endsWith("/workspace/observe/1/stream")) {
       queueMicrotask(() => handlers.onItem({first:true, ...workspacePage()}));
       return () => {};

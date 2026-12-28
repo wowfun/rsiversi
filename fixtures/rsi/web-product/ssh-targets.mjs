@@ -1,10 +1,11 @@
 import { closePaired, paired } from './paired-env.mjs';
 import { cleanupAll } from './cleanup.mjs';
+import { observeJsonStream } from './model-stream-probe.mjs';
 import { verifyTargetIsolation } from './ssh-contention.mjs';
 import { assemble } from '../../../apps/devtools/packages.mjs';
 import { startService, waitUntil, boundedRun } from './service.mjs';
 import { chooseConversationAction, connectWithDeviceReceipt, pickWorkspaceDirectory,
-  protocols, readCallerIdentity, rsiApi, writeBrowserResult } from './workbench-browser.mjs';
+  protocols, readCallerIdentity, rsiApi, submitSessionPrompt, writeBrowserResult } from './workbench-browser.mjs';
 import { chromium, request as requests } from 'playwright';
 import { mkdir, mkdtemp, readFile, writeFile, rm, symlink } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -78,6 +79,14 @@ try {
   });
 
   const previews = [];
+  let recent;
+  page.on('websocket', socket => {
+    const observer = observeJsonStream(path => path.endsWith('/navigation/observe/2/stream'), body => {
+      recent = JSON.parse(body).page.entries;
+    });
+    socket.on('framesent', observer.sent);
+    socket.on('framereceived', observer.received);
+  });
   page.on('websocket', socket => socket.on('framesent', ({payload}) => {
     if (typeof payload === 'string' && payload.startsWith('01:') && payload.includes('/files/read-lines/1/read\n')) {
       previews.push(JSON.parse(payload.slice(payload.indexOf('\n') + 1)));
@@ -261,19 +270,26 @@ try {
 
   await page.setViewportSize({width:1440, height:900});
   const heading = id => page.locator(`[data-action="toggle-workspace"][data-workspace-id="${id}"]`);
+  const remoteVisible = () => recent?.some(row => row.session === sessionId);
   await heading(remoteId).waitFor();
+  // A file preview can use an unpublished draft. Enroll it without starting a model turn.
+  await submitSessionPrompt(page, sessionId, 'Remote directory verification', 'next_step');
+  await waitUntil(remoteVisible, 'initial remote Session');
   grant(false);
   await heading(remoteId).waitFor({state:'detached'});
+  await waitUntil(() => !remoteVisible(), 'remote Session disappeared');
   await heading(localId).waitFor();
   assert.equal(await assertDenied(page), registration.id);
   assert([401, 403].includes((await remote('resolve-directory', currentRequest)).status()));
   checks.push('same live HTTP directory request denied immediately after Use revocation');
   grant(true);
   await heading(remoteId).waitFor();
+  await waitUntil(remoteVisible, 'restored remote Session');
   grant(false);
   await heading(remoteId).waitFor({state:'detached'});
+  await waitUntil(() => !remoteVisible(), 'restored Session removed again');
   await heading(localId).waitFor();
-  checks.push('live SSH registration removed and restored on grant changes without a reload');
+  checks.push('live SSH registration and Session removed and restored on grant changes without a reload');
 
   checks.push(
     await verifyTargetIsolation({

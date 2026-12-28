@@ -250,6 +250,7 @@ impl KernelInner {
     ) -> rsi_agent_store_protocol::Result<rsi_agent_store_protocol::AtomicAgentCommitResult> {
         let mut completions = Vec::new();
         let mut started = false;
+        let mut first_fact = false;
         let mut needs_proof = false;
         correlate_terminal_boundaries(&mut commit, |id, fact| {
             if matches!(fact.body(), SessionFactBody::CancelRequested { .. }) {
@@ -258,7 +259,10 @@ impl KernelInner {
                 match fact.body() {
                     SessionFactBody::TurnAccepted { .. }
                     | SessionFactBody::MessageTurnAccepted { .. }
-                    | SessionFactBody::ImageRequested { .. } => started = true,
+                    | SessionFactBody::ImageRequested { .. } => {
+                        started = true;
+                        first_fact |= fact.seq() == 1;
+                    }
                     SessionFactBody::TurnTerminal { .. } => {
                         completions.push(completion_event(id, fact));
                     }
@@ -326,8 +330,10 @@ impl KernelInner {
             }
             self.session_changes
                 .committed(&committed.sessions, created, edited_domains);
-            if started && completions.is_empty() {
-                self.emit_activity(rsi_agent_turn_protocol::SessionActivityEvent::TurnStarted);
+            if first_fact || (started && completions.is_empty()) {
+                self.emit_activity(rsi_agent_turn_protocol::SessionActivityEvent::TurnStarted {
+                    first_fact,
+                });
             }
             for event in completions {
                 self.emit_activity(event);

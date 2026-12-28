@@ -556,12 +556,11 @@ comes from the same reply as its matches.
 A published conversation's sidebar row supports pinning and unpinning by mouse,
 keyboard or touch. A pinned row keeps its pin control visible. The navigation
 owner supplies the pin order and preserves both custom and first-prompt titles.
-The first query returns pins and recent rows together at one metadata revision.
-Continuation pages add ordinary rows only. The initial navigation observation
-covers commits between the query and subscription. During a read the client
-retains the latest announced metadata revision. If the reply already includes
-that revision it completes the refresh. Otherwise one fresh first page
-replaces the stale result, including a continuation whose cursor expired.
+One navigation subscription supplies pins and recent rows on connection and
+after reconnect. First-Turn and access changes replace the visible page even
+at an unchanged metadata revision. A replacement supersedes any older read
+or continuation. Additional pages add ordinary rows only. Finite queries
+serve pagination, explicit refresh and clients without a live transport.
 
 The keyboard Stop gesture uses the same Session cancellation and queue
 pause as the visible Stop button. The Host requires its owner for this

@@ -180,7 +180,7 @@ fn reminders_preserve_manual_intent_and_exact_cuts() {
     use rsi_agent_session_protocol::SessionId;
     let records = Records::default();
     let mut changes = records.changes.subscribe();
-    records.handle(&SessionActivityEvent::TurnStarted);
+    records.handle(&SessionActivityEvent::TurnStarted { first_fact: false });
     assert!(changes.has_changed().unwrap());
     changes.borrow_and_update();
     assert!(records.rows.lock().unwrap().is_empty());

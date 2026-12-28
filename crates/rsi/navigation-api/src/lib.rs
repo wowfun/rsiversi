@@ -368,14 +368,14 @@ pub struct ArchiveWorkspaceConflict {
 pub type ArchiveWorkspaceResult =
     std::result::Result<ArchiveWorkspaceReceipt, Vec<ArchiveWorkspaceConflict>>;
 
-/// Coalesced navigation revision update emitted by `navigation/observe/1`.
+/// A replacement active first page emitted by `navigation/observe/2`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NavigationObserveFrame {
     /// Current Host generation.
     pub host_epoch: HostEpoch,
-    /// Latest committed navigation metadata revision.
-    pub metadata_revision: String,
+    /// Current authorized rows and pins, including the cursor for older rows.
+    pub page: NavigationPage,
 }
 
 /// Canonical exact revision parser shared by the endpoint owner and client.
@@ -404,7 +404,7 @@ pub enum NavigationOperation {
     Pin,
     /// Reorder a Session within its shared registered Workspace account.
     ReorderSession,
-    /// Observe coalesced navigation metadata revision updates.
+    /// Observe the first active page and its coalesced replacements.
     Observe,
 }
 impl NavigationOperation {
@@ -435,8 +435,8 @@ impl NavigationOperation {
                     | Self::ArchiveWorkspace
                     | Self::Pin
                     | Self::Rename
-                    | Self::ReorderSession
-                    | Self::Observe => 1,
+                    | Self::ReorderSession => 1,
+                    Self::Observe => 2,
                     Self::OrderSeed | Self::Replace => 4,
                 },
             )
@@ -477,9 +477,8 @@ impl NavigationOperation {
             },
             maximum_response_bytes: match self {
                 Self::Pin | Self::Rename | Self::ReorderSession => 128,
-                Self::Observe => 512,
                 // Two 16 KiB paths per row, including JSON control escapes.
-                Self::Query => rsi_api_protocol::MAXIMUM_API_BYTES, // 256 rows + 64 pins
+                Self::Query | Self::Observe => rsi_api_protocol::MAXIMUM_API_BYTES, // 256 rows + 64 pins
                 Self::Summaries => 13 * 1024 * 1024,
                 _ => 2 * 1024 * 1024,
             },

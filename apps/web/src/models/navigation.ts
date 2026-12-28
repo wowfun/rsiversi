@@ -136,23 +136,35 @@ export async function reorderWorkspaceSession(
   throw new MuxCallError("outcome_unknown", t("nav.pinUnknown"));
 }
 
-export interface NavigationObserveFrame {
-  host_epoch: string;
+export interface NavigationPage {
+  entries: Entry[];
+  pins?: Pin[];
+  next: object | null;
   metadata_revision: string;
+  can_archive: boolean;
+}
+
+/** Pins have their own order and are omitted from the Host's ordinary pages. */
+function withPins(page: NavigationPage) {
+  if (page.pins) {
+    const entries: Entry[] = [];
+    for (const pin of page.pins) if (pin.status === "available") entries.push(pin.entry);
+    page.entries.unshift(...entries);
+  }
+  return page;
 }
 
 export function observeNavigation(
   mux: MuxClient,
-  onFrame: (frame: NavigationObserveFrame) => void,
+  onPage: (page: NavigationPage) => void,
+  onEnd: () => void,
 ): () => void {
-  return mux.subscribe<NavigationObserveFrame>(api + "observe/1/stream", null, {
-    onItem(frame) {
-      if (frame && typeof frame.metadata_revision === "string" && typeof frame.host_epoch === "string") {
-        onFrame(frame);
-      }
+  return mux.subscribe<{host_epoch:string; page:NavigationPage}>(api + "observe/2/stream", null, {
+    onItem({host_epoch, page}) {
+      if (host_epoch === mux.hostEpoch) onPage(withPins(page));
     },
-    onError() {},
-    onEnd() {},
+    onError: onEnd,
+    onEnd,
   });
 }
 
@@ -162,7 +174,6 @@ export function conversationTitle(title: string | null, draftKind?: DraftKind): 
   return (titleScanner ??= new CredentialScanner(formatTables())).maskLabel(title);
 }
 
-/** Pins have their own order and are omitted from the Host's ordinary pages. */
 export async function readConversations(
   mux: MuxClient,
   query: string,
@@ -173,19 +184,7 @@ export async function readConversations(
 ) {
   const filter = {query, archived, workspace:{kind:"all"}};
   const payload = limit === undefined ? {filter, after} : {filter, after, limit};
-  const page = await mux.call<{
-    entries: Entry[];
-    pins?: Pin[];
-    next: object | null;
-    metadata_revision: string;
-    can_archive: boolean;
-  }>(api + "query/6/read", payload, signal);
-  if (page.pins) {
-    const entries: Entry[] = [];
-    for (const pin of page.pins) if (pin.status === "available") entries.push(pin.entry);
-    page.entries.unshift(...entries);
-  }
-  return page;
+  return withPins(await mux.call<NavigationPage>(api + "query/6/read", payload, signal));
 }
 
 export function matchesTitle(title: string, query: string): boolean {

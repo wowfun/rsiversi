@@ -569,6 +569,9 @@ diagnostic without Store I/O. The diagnostic remains available after recovery;
 transient enumeration and per-root failures retry without withdrawing executors.
 `activity_observer_health` reports cumulative post-commit `SessionActivityEvent`
 listener panics and hostile panic-payload destructor panics without Store I/O.
+The Turn-start hint identifies commits that include a Session's first Fact.
+It carries no Session identity or grant. A directory consumer can refresh its
+own authorized rows when a blank becomes a conversation.
 
 `SessionProjections::watch_projection_changes` subscribes to coalesced Session
 commit hints before capture, including an unpublished identity. Hints contain no

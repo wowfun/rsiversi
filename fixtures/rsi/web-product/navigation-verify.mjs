@@ -4,14 +4,14 @@ import {join} from 'node:path';
 import {observeJsonStream} from './model-stream-probe.mjs';
 import {closePaired, paired} from './paired-env.mjs';
 import {startService, waitUntil} from './service.mjs';
-import {connectWithDeviceReceipt, launchWorkbenchBrowser, writeBrowserResult, protocols, registerWorkspace, rsiApi, waitForWorkbench} from './workbench-browser.mjs';
+import {connectWithDeviceReceipt, connectWithLocalLaunch, launchWorkbenchBrowser, writeBrowserResult, protocols, registerWorkspace, rsiApi, waitForWorkbench} from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
 assert(report, 'Set RSI_WEB_REPORT to a new report directory');
 await mkdir(report, {recursive:true});
 let service, browser, page;
 try {
-  service = await startService({binary:paired.binary, assets:paired.assets, report});
+  service = await startService({binary:paired.binary, assets:paired.assets, report, localWeb:true});
   browser = await launchWorkbenchBrowser();
   page = await browser.newPage({ignoreHTTPSErrors:true,locale:'en',viewport:{width:1440,height:900}});
   await connectWithDeviceReceipt(page, service.origin, service.register('sidebar navigation'));
@@ -105,6 +105,9 @@ try {
   await picker.waitFor({state:'hidden'});
   assert(await opener.evaluate(el => el === document.activeElement));
   const count = 65;
+  const importer = await browser.newPage({ignoreHTTPSErrors:true, locale:'en'});
+  await connectWithLocalLaunch(importer, service.launchUrl);
+  const conversations = [];
   let oldestWorkspace;
   for (let index = 0; index < count; index++) {
     const directory = join(service.workspace, 'workspace-' + index);
@@ -112,6 +115,18 @@ try {
     const workspace = await registerWorkspace(page, directory);
     if (!index) oldestWorkspace = workspace.id;
     const id = 'conversation-' + String(index).padStart(2, '0');
+    if (index < 3) {
+      const at = Date.UTC(2025, 0, index + 1);
+      const reply = await rsiApi(importer, protocols.session, 'session', 'import-chat', 1, 'mutation', {
+        workspace_id:workspace.id, created_at_ms:at, title:id,
+        exchanges:[{asked_at_ms:at,ended_at_ms:at + 1,question:id,reply:{kind:'answer',text:'Recorded'}}],
+      });
+      assert.equal(reply.status, 200, reply.rawText);
+      assert(reply.body.enrolled);
+      conversations.push(reply.body.session_id);
+      if (index === 2) await importer.close();
+      continue;
+    }
     const reply = await rsiApi(page, protocols.session, 'session', 'workspace-conversation', 1, 'mutation',
       {workspace_id:workspace.id, fresh:id, agent_preset_id:null});
     assert.equal(reply.status, 200, reply.rawText);
@@ -137,10 +152,20 @@ try {
   });
   assert.equal(navigation.rows, count);
   const discovery = {subscriptions:0, reads:0, snapshots:0};
+  const initial = {subscriptions:0, queries:0, rows:0};
   page.on('request', request => {
+    if (request.url().endsWith('/navigation/query/6/read')) initial.queries++;
     if (request.url().endsWith('/workspace-plugins/list/1/read') && request.postDataJSON()?.workspace_id === oldestWorkspace) discovery.reads++;
   });
   page.on('websocket', socket => {
+    const sidebar = observeJsonStream(path => {
+      if (path.endsWith('/navigation/query/6/read')) initial.queries++;
+      if (!path.endsWith('/navigation/observe/2/stream')) return false;
+      initial.subscriptions++;
+      return true;
+    }, body => initial.rows += JSON.parse(body).page.entries.length);
+    socket.on('framesent', sidebar.sent);
+    socket.on('framereceived', sidebar.received);
     const observer = observeJsonStream((path, body) => {
       if (!path.includes('/workspace-plugins/') || JSON.parse(body).workspace_id !== oldestWorkspace) return false;
       if (path.endsWith('/list/1/read')) discovery.reads++;
@@ -156,6 +181,8 @@ try {
   const rows = page.locator('.rsi-session-item');
   const more = page.getByRole('button', {name:'Load older sessions'});
   await more.waitFor();
+  const baseline = {...initial};
+  assert.deepEqual(baseline, {subscriptions:1, queries:0, rows:64});
   assert.equal(await page.locator('[data-action="select-workspace"]').filter({hasText:/^workspace-\d+$/}).count(), count);
   const initiallyMounted = await rows.count();
   assert(initiallyMounted <= 1);
@@ -163,15 +190,15 @@ try {
     const workspace = page.getByRole('group', {name:'workspace-' + index,exact:true});
     const toggle = workspace.locator('[data-action="toggle-workspace"]');
     if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.press('Enter');
-    const blank = workspace.getByRole('button', {name:'New Session', exact:true});
-    assert.equal(await blank.getAttribute('aria-description'), 'conversation-0' + index);
+    const row = workspace.locator(`button[data-session-id="${conversations[index]}"]`);
+    assert.equal(await row.textContent(), 'conversation-0' + index);
   }
   await more.focus();
   await more.press('Enter');
-  const oldest = page.locator('button[data-session-id="conversation-00"]');
+  const oldest = page.locator(`button[data-session-id="${conversations[0]}"]`);
   await oldest.waitFor();
-  assert.equal(await oldest.textContent(), 'New Session');
-  assert.equal(await oldest.getAttribute('title'), 'conversation-00');
+  assert.equal(await oldest.textContent(), 'conversation-00');
+  assert.equal(await page.locator('.rsi-session-item[data-session-id^="conversation-"]').count(), 0);
   assert.equal(new Set(await rows.evaluateAll(items => items.map(row => row.dataset.sessionId))).size, await rows.count());
   assert.equal(await oldest.evaluate(el => el === document.activeElement), true);
   assert(await rows.count() < count);
@@ -190,13 +217,13 @@ try {
   assert.equal(focusRing.visible, true);
   assert.ok(Math.min(...focusRing.clearance) >= 0, JSON.stringify(focusRing));
   await oldest.press('Enter');
-  await page.locator('[data-session-id="conversation-00"][aria-current="page"]').waitFor();
+  await page.locator(`[data-session-id="${conversations[0]}"][aria-current="page"]`).waitFor();
   await page.locator('[data-action="conversation-actions"]').waitFor();
   await waitUntil(() => discovery.snapshots > 0, 'initial workspace plugin inventory', 5000);
   assert.equal(service.provider.requests.length, 0);
   await writeBrowserResult(join(report,'result.json'), browser, {platform:process.platform,
     picker:{columns:2, hiddenFilter:true, physicalCreation:true}, first_page:64,total:count,focused:'conversation-00',attached:'conversation-00',provider_requests:0,
-    recent, navigation, focus_ring:focusRing, initially_mounted:initiallyMounted, discovery});
+    recent, navigation, baseline, focus_ring:focusRing, initially_mounted:initiallyMounted, discovery});
   assert.deepEqual(discovery, {subscriptions:1, reads:0, snapshots:1});
 } catch (error) {
   if (page) {

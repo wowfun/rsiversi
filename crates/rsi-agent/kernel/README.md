@@ -436,6 +436,9 @@ Turn and prepares shared Facts only after reserving the whole batch. Each
 commit publishes one activity revision, including when an exact durable
 receipt resolves a lost acknowledgement. Retrying an existing receipt leaves
 that revision unchanged.
+The live Turn-start event marks a first Fact during the existing append
+walk. Only a confirmed commit publishes this signal. Queue admission alone
+cannot promote a blank in the directory.
 For an already committed request the Kernel reads only its original span
 through the claim, including when the span crosses a Store page boundary.
 An exact single ToolResult may accompany settlement proposals after cancellation

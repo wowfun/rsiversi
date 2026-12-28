@@ -22,6 +22,7 @@ impl rsi_api_protocol::ApiHandler for ObserveHandler {
         input: rsi_api_protocol::RetainedBytes,
         output: rsi_api_protocol::ApiResponseCapacity,
     ) -> Result<rsi_api_protocol::ApiOutput> {
+        use futures_util::StreamExt as _;
         use rsi_api_protocol::{ApiMessage, ApiOutput, ApiResponseCapacity, ApiStream};
         rsi_counters::observe!(Serialization);
         serde_json::from_slice::<()>(input.as_bytes())
@@ -32,29 +33,42 @@ impl rsi_api_protocol::ApiHandler for ObserveHandler {
             ));
         };
         let owner = self.owner.clone();
-        let mut changes = owner.metadata_changes();
+        let mut changes = owner.directory_changes();
+        let mut visibility = owner.resolver.visibility_changes(&context.origin);
         Ok(ApiOutput::Stream(ApiStream::new(
             async_stream::try_stream! {
-                let mut last: Option<u64> = None;
+                let mut pending = true;
                 loop {
-                    let rev = owner.document().revision;
-                    if last != Some(rev) {
-                        let frame = NavigationObserveFrame {
-                            host_epoch: owner.epoch.clone(),
-                            metadata_revision: rev.to_string(),
-                        };
-                        let json = budget.encode(&frame, maximum)?;
-                        last = Some(rev);
-                        yield ApiMessage { json, binary: None };
-                    }
-                    tokio::select! {
+                    let page = tokio::select! {
+                        biased;
                         () = context.retiring.cancelled() => break,
                         result = changes.changed() => {
-                            if result.is_err() {
-                                break;
-                            }
+                            if result.is_err() { break; }
+                            pending = true;
+                            continue;
                         }
-                    }
+                        update = visibility.next() => {
+                            if update.is_none() { break; }
+                            pending = true;
+                            continue;
+                        }
+                        page = owner.admission.stream_read(async {
+                            owner.scan(
+                                owner.resolver.visibility(&context.origin)?,
+                                context.origin.clone(),
+                                owner.can_archive(&context.credential_origin())?,
+                                NavigationFilter::default(),
+                                None,
+                                usize::from(super::DEFAULT_PAGE_SIZE),
+                            ).await
+                        }), if pending => page,
+                    };
+                    pending = false;
+                    let json = budget.encode(&NavigationObserveFrame {
+                        host_epoch: owner.epoch.clone(),
+                        page: page?,
+                    }, maximum)?;
+                    yield ApiMessage { json, binary: None };
                 }
             },
         )))
@@ -79,7 +93,7 @@ struct Replace {
 }
 #[expect(
     clippy::too_many_lines,
-    reason = "Registers the closed navigation v21 endpoint family in one table."
+    reason = "Registers the closed navigation endpoint family in one table."
 )]
 pub(super) fn register(
     registrar: &dyn ApiRegistrar,

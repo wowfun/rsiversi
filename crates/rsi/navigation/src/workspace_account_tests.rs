@@ -47,7 +47,7 @@ async fn attachment_enrolls_only_the_named_session_once() {
     let first = SessionId::new("row-001").unwrap();
     let sibling = SessionId::new("row-002").unwrap();
     assert!(!owner.workspace_contains(&workspace, &first));
-    let mut directory = owner.metadata_changes();
+    let mut directory = owner.directory_changes();
     let archive = owner.archive_changes();
     for first_attachment in [true, false] {
         owner
@@ -743,7 +743,7 @@ async fn closing_navigation_settles_all_queued_attaches() {
 }
 
 async fn pin_and_name_session(owner: &Arc<Navigation>, session: &SessionId) {
-    let mut changes = owner.metadata_changes();
+    let mut changes = owner.directory_changes();
     assert_eq!(
         owner
             .set_pin(CallOrigin::Local, session.clone(), true)
@@ -815,7 +815,7 @@ async fn archive_workspace_commits_all_enrolled_sessions_atomically_and_wakes_ob
             .unwrap();
     }
     pin_and_name_session(&owner, &s1).await;
-    let mut changes = owner.metadata_changes();
+    let mut changes = owner.directory_changes();
     let archive = |origin, stop_activity| {
         owner.archive_workspace(
             origin,

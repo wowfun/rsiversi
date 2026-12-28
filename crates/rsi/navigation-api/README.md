@@ -85,10 +85,12 @@ activities without mutating metadata.
 `navigation/reorder-session/1` moves a durable Session before an optional anchor
 Session inside its shared registered Workspace account, returning `applied`,
 `unknown_workspace`, or `invalid_member`.
-`navigation/observe/1` is an authenticated subscription that yields an initial
-`{host_epoch, metadata_revision}` frame followed by coalesced revision updates
-whenever durable navigation metadata or workspace ordering commits, disclosing
-no titles, paths, or membership.
+`navigation/observe/2` takes JSON null and returns `{host_epoch, page}`.
+Each frame replaces the first active page and its pins, using the default
+`navigation/query/6` filter, limit and caller authorization. Subscribing or
+reconnecting reads current state. Further frames coalesce changes to navigation
+metadata, first Turns and execution visibility. The same metadata revision can
+therefore carry a new row or title. Use the page's cursor for continuations.
 
 The archive filter is tri-state: false selects active conversations, true selects
 archived conversations, and null selects both. Default queries remain active-only;

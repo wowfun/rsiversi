@@ -38,6 +38,7 @@ import {
   type ArchiveAction,
   type ArchiveWorkspaceConflict,
   type DraftKind,
+  type NavigationPage,
   type RenameTarget,
 } from "./navigation.ts";
 import { createStore, type ReadableStore } from "../kernel/store.ts";
@@ -2012,7 +2013,6 @@ export class WorkbenchController {
       this.attention.disconnect();
       this.#stopWorkspaceObserve?.();
       this.#stopNavigationObserve?.();
-      this.#stopNavigationObserve = undefined;
       this.#wasDisconnected = true;
       this.#clearAttachmentPreviews();
       this.#stopWorkspacePlugins();
@@ -2642,7 +2642,7 @@ export class WorkbenchController {
 
   async searchConversations(query: string, after: object | null, signal: AbortSignal, archived: boolean | null = false) {
     const page = await readConversations(this.mux, query, after, signal, archived);
-    if (!signal.aborted) this.#directoryChanged(page.metadata_revision);
+    if (!signal.aborted && !this.#stopNavigationObserve) this.#directoryChanged(page.metadata_revision);
     return page;
   }
 
@@ -2656,7 +2656,34 @@ export class WorkbenchController {
       }).catch(() => {}).finally(() => { if (this.#ownerRead === read) this.#ownerRead = undefined; });
   }
 
-  async refreshRecentSessions(page: "first" | "next" = "first", limit?: number): Promise<void> {
+  refreshRecentSessions(page: "first" | "next" = "first", limit?: number): Promise<void> {
+    if (page === "first" && limit === undefined && !this.#stopNavigationObserve && this.store.getSnapshot().connected) {
+      return this.#observeRecentSessions();
+    }
+    return this.#readRecentSessions(page, limit);
+  }
+
+  #observeRecentSessions() {
+    return new Promise<void>(ready => {
+      let first = true;
+      const stop = (fallback = false) => {
+        if (this.#stopNavigationObserve !== stop) return;
+        this.#stopNavigationObserve = undefined;
+        unsubscribe();
+        ready(fallback && this.mux.connected ? this.#readRecentSessions("first") : undefined);
+      };
+      const unsubscribe = observeNavigation(this.mux, page => {
+        if (this.#stopNavigationObserve !== stop) return;
+        if (!first && this.#directoryRevision && isNewerDirectoryRevision(this.#directoryRevision, page.metadata_revision)) return;
+        const applied = this.#readRecentSessions("first", undefined, page);
+        if (first) ready(applied);
+        first = false;
+      }, () => stop(true));
+      this.#stopNavigationObserve = stop;
+    });
+  }
+
+  async #readRecentSessions(page: "first" | "next", limit?: number, observed?: NavigationPage): Promise<void> {
     const after = page === "next" ? this.store.getSnapshot().recentNext : null;
     if (page === "next" && (!after || this.#recentRead)) return;
     this.#recentRead?.abort();
@@ -2665,7 +2692,7 @@ export class WorkbenchController {
     this.#pendingDirectoryRevision = undefined;
     try {
       const pageLimit = limit ?? (page === "next" ? 256 : undefined);
-      const {entries, next, metadata_revision, can_archive} = await readConversations(
+      const {entries, next, metadata_revision, can_archive} = observed ?? await readConversations(
         this.mux, "", after, read.signal, false, pageLimit,
       );
       if (read.signal.aborted) return;
@@ -2673,7 +2700,7 @@ export class WorkbenchController {
       // active page. Omission alone could just mean it is beyond the cursor.
       const active = this.store.getSnapshot().activeSessionId;
       let offPage: Map<string, SessionSummaryItem> | undefined;
-      if (!after && this.#directoryRevision !== metadata_revision) {
+      if (!after && (observed || this.#directoryRevision !== metadata_revision)) {
         let missing: Set<string> | undefined;
         if (active && !this.#localDrafts.has(active) && !entries.some(entry => entry.session === active)) {
           missing = new Set([active]);
@@ -2721,7 +2748,6 @@ export class WorkbenchController {
         const id = view.archiveRoot;
         view.updateArchive(rows.get(id) ?? offPage?.get(id));
       }
-      this.#ensureNavigationObserver();
     } catch (error) {
       if (!read.signal.aborted) {
         if (after && this.#pendingDirectoryRevision) return this.refreshRecentSessions();
@@ -2783,7 +2809,9 @@ export class WorkbenchController {
   async renameSession(target: RenameTarget, title: string) {
     await renameConversation(this.mux, target, title);
     this.#showSessionTitle(target.session, title);
-    if (this.#recentRead || this.store.getSnapshot().recentNext) void this.refreshRecentSessions();
+    if (!this.#stopNavigationObserve && (this.#recentRead || this.store.getSnapshot().recentNext)) {
+      void this.refreshRecentSessions();
+    }
   }
 
   async setSessionPin(session: string, pinned: boolean) {
@@ -2793,7 +2821,7 @@ export class WorkbenchController {
       if (error instanceof MuxCallError && error.kind === "outcome_unknown") await this.refreshRecentSessions();
       throw error;
     }
-    await this.refreshRecentSessions();
+    if (!this.#stopNavigationObserve) await this.refreshRecentSessions();
   }
 
   async archiveSession(session: string, action: ArchiveAction) {
@@ -2816,7 +2844,7 @@ export class WorkbenchController {
       const activeSummary = {...state.activeSummary, archived:false};
       this.store.setState(s => ({...s, activeSummary}));
     }
-    await this.refreshRecentSessions();
+    if (uncertain || !this.#stopNavigationObserve) await this.refreshRecentSessions();
     if (uncertain) throw Error(t("archive.stopUnknown"));
     return null;
   }
@@ -2831,7 +2859,7 @@ export class WorkbenchController {
     if (state.activeSessionId && state.activeWorkspaceId === workspaceId) {
       this.selectWorkspace(workspaceId, "blank");
     }
-    await this.refreshRecentSessions();
+    if (!this.#stopNavigationObserve) await this.refreshRecentSessions();
     return result;
   }
 
@@ -2842,15 +2870,8 @@ export class WorkbenchController {
   ): Promise<boolean> {
     const outcome = await reorderWorkspaceSession(this.mux, workspaceId, sessionId, beforeSessionId);
     if (outcome !== "applied") return false;
-    await this.refreshRecentSessions();
+    if (!this.#stopNavigationObserve) await this.refreshRecentSessions();
     return true;
-  }
-
-  #ensureNavigationObserver() {
-    if (this.#stopNavigationObserve || !this.store.getSnapshot().connected) return;
-    this.#stopNavigationObserve = observeNavigation(this.mux, frame => {
-      if (frame.host_epoch === this.mux.hostEpoch) this.#directoryChanged(frame.metadata_revision);
-    });
   }
 
   #directoryChanged(revision: string) {
@@ -3527,6 +3548,7 @@ export class WorkbenchController {
       });
     }
 
+    const firstTurn = !snap.activeSessionId || !!this.store.getSnapshot().activeSummary?.draftKind;
     const result = await this.#sendUserMessage(activeSessionId, draft, message);
     if (result !== "failed") {
       const reload = !historyLoaded || result === "reconciled";
@@ -3540,6 +3562,8 @@ export class WorkbenchController {
         if (reload) await this.#attachSession(activeSessionId);
         else this.#ensureSurfacesSubscription(activeSessionId, this.#selectionSeq);
       }
+      // The directory stream publishes the first Turn after it actually starts.
+      if (firstTurn && this.#stopNavigationObserve && result === "accepted") return true;
       if (reload || this.#recentRead || !this.#touchListedSessionActivity(activeSessionId)) {
         void this.refreshRecentSessions();
       }
@@ -5182,7 +5206,6 @@ export class WorkbenchController {
     this.attention.disconnect();
     this.#stopWorkspaceObserve?.();
     this.#stopNavigationObserve?.();
-    this.#stopNavigationObserve = undefined;
     this.#clearTerminals();
     this.#terminalScreenListeners.clear();
     const token = this.#activeDesktopExportToken;

@@ -81,6 +81,23 @@ impl Admission {
         }))
     }
 
+    // A single publication can wake more clients than there are read slots.
+    // Wait in the subscription's existing task, releasing admission before delivery.
+    pub(super) async fn stream_read<T>(&self, work: impl Future<Output = Result<T>>) -> Result<T> {
+        let _drain = self.tasks.token();
+        rsi_counters::observe!(Budgets);
+        let _slot = self
+            .slots
+            .acquire()
+            .await
+            .map_err(|_| ApiError::ShuttingDown)?;
+        tokio::select! {
+            biased;
+            () = self.read_stop.cancelled() => Err(ApiError::ShuttingDown),
+            result = work => result,
+        }
+    }
+
     pub(super) async fn close(&self) {
         self.slots.close();
         self.read_stop.cancel();
@@ -92,6 +109,27 @@ impl Admission {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn stream_fanout_waits_for_capacity_and_releases_it_before_delivery() {
+        let admission = Admission::new(1, Execution::native(tokio::runtime::Handle::current()));
+        let blocker = admission.slots.acquire().await.unwrap();
+        let mut first = Box::pin(admission.stream_read(async { Ok(1) }));
+        let mut second = Box::pin(admission.stream_read(async { Ok(2) }));
+        assert!(futures_util::poll!(&mut first).is_pending());
+        assert!(futures_util::poll!(&mut second).is_pending());
+        drop(blocker);
+        assert_eq!(first.await.unwrap(), 1);
+        assert_eq!(second.await.unwrap(), 2);
+        assert!(admission.tasks.is_empty());
+        let mut stalled = Box::pin(admission.stream_read(std::future::pending::<Result<()>>()));
+        assert!(futures_util::poll!(&mut stalled).is_pending());
+        let mut queued = Box::pin(admission.stream_read(async { Ok(()) }));
+        assert!(futures_util::poll!(&mut queued).is_pending());
+        let ((), stalled, queued) = tokio::join!(admission.close(), stalled, queued);
+        assert_eq!(stalled, Err(ApiError::ShuttingDown));
+        assert_eq!(queued, Err(ApiError::ShuttingDown));
+    }
     #[tokio::test]
     async fn retired_admission_rejects_both_entry_points_without_constructing_work() {
         let admission = Admission::new(1, Execution::native(tokio::runtime::Handle::current()));

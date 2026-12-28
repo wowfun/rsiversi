@@ -1548,9 +1548,9 @@ permitted), and—after a separator—destructive **Delete workspace**
 folder files and moving its conversations to Ungrouped). In workspace grouping,
 saved conversations within the same workspace can be reordered manually via
 `navigation/reorder-session/1`
-(drag-and-drop or keyboard move actions). Live navigation metadata changes are
-observed via `navigation/observe/1` so sidebar revisions refresh across windows
-and devices without polling. A recycled row's labels,
+(drag-and-drop or keyboard move actions). The live `navigation/observe/2`
+page updates the sidebar across windows and devices. A shared blank appears
+after its first Turn even when automatic titles are off. A recycled row's labels,
 attention badge, selection and actions follow the displayed conversation.
 A pending pin change belongs to the row's original Session. Up and Down
 step between flat titles without opening a conversation. On fine pointers

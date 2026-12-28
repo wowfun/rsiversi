@@ -61,7 +61,7 @@ struct Records {
 impl ContainedEmitEventHandler<SessionActivityEvent> for Records {
     fn handle(&self, event: &SessionActivityEvent) {
         match event {
-            SessionActivityEvent::TurnStarted => {
+            SessionActivityEvent::TurnStarted { .. } => {
                 self.changes.send_replace(());
             }
             SessionActivityEvent::TurnEnded {

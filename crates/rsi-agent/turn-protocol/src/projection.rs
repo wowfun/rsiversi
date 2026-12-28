@@ -11,7 +11,10 @@ use std::fmt;
 #[derive(Debug)]
 pub enum SessionActivityEvent {
     /// A newly admitted Turn may change running status in the caller's visible page.
-    TurnStarted,
+    TurnStarted {
+        /// A blank became a conversation in this commit.
+        first_fact: bool,
+    },
     /// A confirmed terminal Fact from the running Kernel.
     TurnEnded {
         /// Session whose turn completed.

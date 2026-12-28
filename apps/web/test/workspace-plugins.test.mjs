@@ -31,6 +31,9 @@ test("the live directory replaces partial pages and disconnected owners without 
     connected:true, async connect() {}, close() {},
     onStatusChange(handler) { status = handler; },
     subscribe(path, _request, handlers) {
+      if (path.endsWith("/navigation/observe/2/stream")) {
+        queueMicrotask(() => handlers.onItem({host_epoch:this.hostEpoch, page:{entries:[],metadata_revision:"0",next:null}}));
+      }
       if (!path.endsWith("/workspace/observe/1/stream")) return () => {};
       subscriptions++;
       feed = handlers;
@@ -429,7 +432,7 @@ test("an unavailable plugin observer falls back once and reconnects to the selec
   const mux = {
     connected:false, close() {}, onStatusChange(handler) { status = handler; },
     subscribe(path, _request, handlers) {
-      if (path.includes("/settings/observe/") || path.includes("/workspace/observe/")) return () => {};
+      if (path.includes("/settings/observe/") || path.includes("/workspace/observe/") || path.includes("/navigation/observe/")) return () => {};
       assert.ok(path.includes("/workspace-plugins/observe/"));
       subscriptions++;
       observer = handlers;

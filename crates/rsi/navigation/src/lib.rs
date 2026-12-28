@@ -350,16 +350,31 @@ pub struct Navigation {
     workspace: Arc<dyn WorkspaceRegistry>,
     epoch: HostEpoch,
     state: Mutex<State>,
-    metadata_changes: tokio::sync::watch::Sender<()>,
+    directory_changes: tokio::sync::watch::Sender<()>,
     archive_changes: tokio::sync::watch::Sender<()>,
     writer: Arc<Semaphore>,
     pending_attaches: Mutex<Vec<workspace_account::PendingAttach>>,
     admission: Arc<Admission>,
 }
+impl rsi_meta::ContainedEmitEventHandler<rsi_agent_turn_protocol::SessionActivityEvent>
+    for Navigation
+{
+    fn handle(&self, event: &rsi_agent_turn_protocol::SessionActivityEvent) {
+        if matches!(
+            event,
+            rsi_agent_turn_protocol::SessionActivityEvent::TurnStarted { first_fact: true }
+        ) {
+            let _ = self.directory_changes.send(());
+        }
+    }
+}
+
+const DEFAULT_PAGE_SIZE: u16 = 64;
+
 impl Navigation {
-    /// Subscribes to committed metadata changes, including workspace membership and order.
-    pub fn metadata_changes(&self) -> tokio::sync::watch::Receiver<()> {
-        self.metadata_changes.subscribe()
+    /// Subscribes to directory metadata and the first durable Turn of a Session.
+    pub fn directory_changes(&self) -> tokio::sync::watch::Receiver<()> {
+        self.directory_changes.subscribe()
     }
 
     /// Subscribes to committed archive membership changes, including purges.
@@ -414,7 +429,7 @@ impl Navigation {
         after: Option<NavigationCursor>,
         limit: Option<u16>,
     ) -> Result<BoxFuture<'static, Result<NavigationPage>>> {
-        let max_entries = usize::from(limit.unwrap_or(64));
+        let max_entries = usize::from(limit.unwrap_or(DEFAULT_PAGE_SIZE));
         if max_entries == 0 || max_entries > 256 {
             return Err(ApiError::Invalid(
                 "navigation page limit must be 1..=256".into(),
@@ -1075,7 +1090,7 @@ impl Navigation {
                 != next.as_ref().is_some_and(|row| row.archived)
         });
         change.apply(Arc::make_mut(&mut state.document));
-        self.metadata_changes.send_replace(());
+        self.directory_changes.send_replace(());
         if archive_changed {
             self.archive_changes.send_replace(());
         }
@@ -1251,12 +1266,17 @@ impl PluginFactory for NavigationFactory {
             state: Mutex::new(State {
                 document: Arc::new(document),
             }),
-            metadata_changes: tokio::sync::watch::channel(()).0,
+            directory_changes: tokio::sync::watch::channel(()).0,
             archive_changes: tokio::sync::watch::channel(()).0,
             writer: Arc::new(Semaphore::new(1)),
             pending_attaches: Mutex::new(Vec::new()),
             admission: Admission::new(8, plan.context().runtime().execution().clone()),
         });
+        plan.context()
+            .on_contained_emit::<rsi_agent_turn_protocol::SessionActivityEvent, _>(
+                owner.clone(),
+                rsi_meta::LocalEventOptions::default(),
+            )?;
         let registrations = endpoint::register(
             plan.local::<ApiRegistrarContract>()?.as_ref(),
             owner.clone(),

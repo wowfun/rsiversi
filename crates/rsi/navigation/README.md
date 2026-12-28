@@ -109,8 +109,11 @@ for the affected IDs. If that read fails, saved titles and archive flags
 remain usable. The caller retains visibility and protection leases and
 rechecks them before disclosing a label. Labels confer no access.
 
-Directory observers receive a coalesced notification after the updated metadata
-is visible. Archive observers wake only when archive membership changes.
+Directory observers subscribe before reading their first page. The same
+process-local watch coalesces committed metadata edits and first-Turn
+publication. A Session's first durable Fact can make a shared blank visible
+without a metadata write or an automatic title. Archive observers wake only
+when archive membership changes.
 Publication follows durability. Readers retain immutable snapshots; a concurrent
 reader can require a copy of the in-memory index at publication, but an uncontended
 edit does not clone that index. Failed writes publish no part of the change.
@@ -228,7 +231,11 @@ unselected records. Failure
 leaves canonical purge complete and is retried through the same operation status;
 absence of this owner is reported as unavailable rather than successful cleanup.
 
-Native directory observers may sample the current metadata revision without reading membership. Rows and pin or archive state are always obtained through the authenticated read.
+The live first page uses the same scoped scan as finite reads. Each publication
+acquires a read slot before resolving the caller's current visibility and
+releases it before delivery. An idle connection holds no scan permit. A newer
+directory or visibility signal supersedes a pending scan. Reconnecting always
+gets an authorized page, even if the last change happened with no subscribers.
 
 The owner-local persistence gate covers both navigation metadata and account
 attention. It records serialization schemas and exact raw
