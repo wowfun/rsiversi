@@ -2422,7 +2422,14 @@ The linked editor keeps its keyboard focus and text selection when other
 reminders change, including those on the same page. Delivery holds and
 archive changes update the status in place. An edit to the selected rule
 refreshes a clean editor and leaves an unsaved draft bound to its original
-rule. Reselecting the current filter leaves the selection intact.
+rule. If the selected rule changes while the user is editing it, the
+editor explains the change beside the review action in its footer. Review
+carries forward only the edited fields, keeping the timing rule together.
+It sends nothing. Saving requires a separate action against the new
+version. If the task has ended, the draft remains available to copy.
+Undoing the last local change or discarding restores the latest
+rule. A pending request or exact retry stays bound to its submitted
+version. Reselecting the current filter leaves the selection intact.
 Searching or changing status
 keeps an open editor or Records tab while its task still matches. A task
 that leaves the results closes its detail and retains its unsaved draft.

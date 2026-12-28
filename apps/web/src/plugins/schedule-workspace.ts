@@ -3,7 +3,7 @@ import { localeStore, t } from "../kernel/i18n.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";
 import { scheduleEditor, reminderCommand, workspaceSchedule, type Draft } from "./schedule-editor.ts";
 import { conversationTitle } from "../models/navigation.ts";
-import { orderedTasks, reflectCatalog, sameReminder, type TaskEntry as Entry, type ScheduleLink, type ReminderDelivery, type ScheduleGroup, type WorkspaceTask } from "../models/schedule.ts";
+import { orderedTasks, reflectCatalog, sameTaskVersion, type TaskEntry as Entry, type ScheduleLink, type ReminderDelivery, type ScheduleGroup, type WorkspaceTask } from "../models/schedule.ts";
 import { scheduleWeekdays } from "./schedule-pickers.ts";
 import { SESSION_API, type WorkbenchController } from "../models/session-store.ts";
 import { schedulePresets } from "./schedule-presets.ts";
@@ -329,10 +329,14 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
         if(draft) drafts.set(key,draft);else drafts.delete(key);
         if(changed && selected?.key===key) syncActions();
       },
-      discard(){
-        drafts.delete(key);
-        if(creating) detailBack.click();
-        else {mountEditor();syncActions();editor?.focus();}
+      replaceDraft(draft){
+        if(draft) drafts.set(key,draft);else drafts.delete(key);
+        if(creating) {detailBack.click();return;}
+        const field=doc.activeElement?.getAttribute("name");
+        mountEditor();
+        syncActions();
+        const target=field && editor?.form.elements.namedItem(field);
+        if(target instanceof HTMLElement) target.focus();else editor?.focus();
       },
       checkTasks() {
         select(null);
@@ -576,8 +580,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
       const key=rowKey(rule.id,group?.position.session_id);
       let view = rows.get(key);
       const previous = view?.entry;
-      const changed = relabel || !previous || (workspace
-        ? previous.workspace?.revision !== workspace.revision : !sameReminder(previous.rule, rule));
+      const changed = relabel || !previous || !sameTaskVersion(previous,entry);
       if (view) view.entry = entry;
       else {
         view = makeRow(key, entry);
@@ -590,7 +593,8 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
         if (view === selected) {
           if (changed) {
             showText(view);
-            if (!drafts.has(key)) mountEditor();
+            if (drafts.has(key)) editor?.observe(entry);
+            else mountEditor();
           } else info.textContent = view.metadata.textContent;
         }
       }

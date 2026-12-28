@@ -1,4 +1,4 @@
-import type { Reminder, TaskEntry, Timing, ScheduleGroup } from "../models/schedule.ts";
+import { sameTaskVersion, type Reminder, type TaskEntry, type Timing, type ScheduleGroup } from "../models/schedule.ts";
 import { t } from "../kernel/i18n.ts";
 import { randomHex } from "../kernel/mux-client.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";
@@ -95,6 +95,11 @@ function changes(previous:Fields, current:Fields): Edit | undefined {
   return patch;
 }
 
+function stage(values:Fields,original:Fields,entry?:TaskEntry):Draft|undefined {
+  if (entry && (!entry.workspace || values.workspace===original.workspace) && !changes(original,values)) return;
+  return {values,original,entry};
+}
+
 export function scheduleEditor(doc:Document,controller:WorkbenchController,source:{
   entry?:TaskEntry;
   draft?:Draft;
@@ -102,7 +107,7 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
   pages:ScheduleGroup[][];
   pickWorkspace(picked:(id:string)=>void):HTMLDialogElement;
   retain(draft:Draft|undefined):void;
-  discard():void;
+  replaceDraft(draft?:Draft):void;
   checkTasks():void;
   settled(draft:Draft,id?:string):void;
 }) {
@@ -317,6 +322,7 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
   }
   const notice=doc.createElement("p");
   notice.setAttribute("role","status");
+  notice.id="rsi-task-save-status";
   const actions=doc.createElement("footer");
   actions.className="rsi-schedule-detail-footer";
   const discard=button("discard-reminder",t(entry?"schedule.discard":"common.cancel"));
@@ -329,7 +335,6 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
   let available=true;
   let check:HTMLButtonElement|undefined;
   if (draft?.failure?.checkTasks) {
-    notice.id="rsi-task-save-status";
     notice.tabIndex=-1;
     check=button("check-created-reminder",t("schedule.checkTasks"));
     check.setAttribute("aria-describedby",notice.id);
@@ -337,13 +342,47 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
     notice.after(check);
   }
 
+  let newer:TaskEntry|undefined;
+  function review() {
+    if (!newer) return;
+    const latest=defaults(controller,newer);
+    const patch=changes(original,edited);
+    const delivery=patch?.new_session_interval_secs===undefined ? latest : edited;
+    const values={
+      ...(patch?.rule ? edited : latest),
+      title:patch?.title===undefined ? latest.title : edited.title,
+      task:patch?.prompt ?? latest.task,
+      target:delivery.target,gap:delivery.gap,session:latest.session,
+      workspace:edited.workspace===original.workspace ? latest.workspace : edited.workspace,
+    };
+    source.replaceDraft(stage(values,latest,newer));
+  }
+  function observe(current?:TaskEntry) {
+    const before=!!newer;
+    newer=entry && current && draft && !draft.saving && !draft.retry && !sameTaskVersion(entry,current)
+      ? current : undefined;
+    if (before!==!!newer) {
+      save.dataset.action=newer?"review-reminder-changes":"save-reminder";
+      save.type=newer?"button":"submit";
+      save.onclick=newer?review:null;
+      if (newer) {
+        actions.prepend(notice);
+        save.setAttribute("aria-describedby",notice.id);
+      } else {
+        actions.before(notice);
+        save.removeAttribute("aria-describedby");
+      }
+    }
+    refresh();
+  }
   function refresh(current=edited) {
     const busy=!!draft?.saving;
     const retry=draft?.retry;
     const unavailable=current.target!=="linked" && workspaceField?.folder.selectedOptions[0]?.disabled;
     const needsDestination=unavailable && (!workspace || current.workspace!==original.workspace ||
       changes(original,{...current,title:original.title}));
-    const message=draft?.failure?.message ?? (draft && !busy && current.workspace && needsDestination
+    const message=newer ? t(newer.rule.consumed ? "schedule.endedWhileEditing" : "schedule.taskChanged")
+      : draft?.failure?.message ?? (draft && !busy && current.workspace && needsDestination
       ? t("schedule.chooseAvailableWorkspace") : "");
     if (notice.textContent!==message) notice.textContent=message;
     if (check) {
@@ -358,11 +397,11 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
     const missing=title.required && !current.title.trim() || !current.task.trim() ||
       (current.target==="linked" ? !current.session : !linked && !current.workspace || !!needsDestination);
     fields.toggleAttribute("disabled",busy || !!retry);
-    const label=t(retry?"tasks.retry":entry?"schedule.saveChanges":"schedule.save");
+    const label=t(newer?"schedule.reviewChanges":retry?"tasks.retry":entry?"schedule.saveChanges":"schedule.save");
     if (save.textContent!==label) save.textContent=label;
     const locked=busy || !!entry && !draft;
     discard.toggleAttribute("disabled",locked);
-    save.toggleAttribute("disabled",locked || !available || !retry && missing);
+    save.toggleAttribute("disabled",locked || !available || (newer ? newer.rule.consumed : !retry && missing));
   }
   function changed(event?:Event) {
     if (event?.target===frequency) {
@@ -370,18 +409,17 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
       mountTiming();
     } else if (event?.target===delivery) showDestination();
     readFields();
-    const unchanged=entry && (!workspace || edited.workspace===original.workspace) &&
-      !changes(original,edited);
-    draft=unchanged?undefined:{values:edited,original,entry};
+    draft=stage(edited,original,entry);
+    if (!draft && newer) {source.replaceDraft();return;}
     source.retain(draft);
     refresh();
   }
-  discard.onclick=source.discard;
+  discard.onclick=()=>source.replaceDraft();
   form.oninput=changed;
   form.onkeydown=event=>{if(event.key==="Enter" && event.isComposing) event.preventDefault();};
   form.onsubmit=async event=>{
     event.preventDefault();
-    if(!draft || save.disabled) return;
+    if(!draft || newer || save.disabled) return;
     const submitted=draft;
     const current=submitted.values;
     if(current.frequency==="weekly" && !current.mask) {
@@ -422,8 +460,8 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
   showDestination();
   mountTiming();
   readFields();
-  refresh();
-  return {form,focus(){
+  observe(source.entry);
+  return {form,observe,focus(){
       const target=check?.disabled ? notice : check ?? (draft?.retry ? save : title);
       target.focus();
     },

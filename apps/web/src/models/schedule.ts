@@ -70,6 +70,11 @@ export function sameReminder(a: Reminder, b: Reminder) {
   return true;
 }
 
+export function sameTaskVersion(a:TaskEntry,b:TaskEntry) {
+  return b.workspace ? a.workspace?.revision===b.workspace.revision && a.rule.id===b.rule.id
+    : sameReminder(a.rule,b.rule);
+}
+
 function nextRun(rule: Reminder, delivery?: ReminderDelivery | null) {
   return Math.max(rule.due_ms, delivery?.available_ms ?? 0);
 }

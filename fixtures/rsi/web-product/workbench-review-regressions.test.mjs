@@ -25653,6 +25653,7 @@ async function checkWorkspaceSchedule(context, origin, locale) {
       window.refreshWorkspaceTask=(running,consumed=false)=>{
         const item=structuredClone(task);
         item.running=running;
+        if (item.reminder.consumed!==consumed) item.revision++;
         item.reminder.consumed=consumed;
         source.handlers.onItem([item]);
       };
@@ -26028,6 +26029,24 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     const moved=page.locator('[data-task-id="task-3"] button');
     await query.fill("sess_b");
     await moved.click();
+    await query.fill("");
+    const revisions=await page.evaluate(()=>window.workspaceChanges.length);
+    await field("title").fill("Review locally");
+    await page.evaluate(()=>window.retargetWorkspaceTask("new_once"));
+    const review=action("review-reminder-changes");
+    assert(await review.isVisible(),"an obsolete revision cannot be submitted again");
+    assert.equal(await field("title").inputValue(),"Review locally");
+    assert.equal(await field("delivery").inputValue(),"new");
+    await review.click();
+    assert.equal(await field("title").inputValue(),"Review locally");
+    assert.equal(await field("delivery").inputValue(),"new_once","review carries forward the new destination");
+    assert(await action("save-reminder").isEnabled());
+    await page.evaluate(()=>window.retargetWorkspaceTask("new"));
+    await field("title").fill("task-3");
+    assert.equal(await field("delivery").inputValue(),"new","undoing the last edit restores the latest revision");
+    assert(await field("title").evaluate(el=>el===document.activeElement));
+    assert(await action("save-reminder").isDisabled());
+    assert.equal(await page.evaluate(()=>window.workspaceChanges.length),revisions,"review and undo are local");
     await field("frequency").selectOption("weekly");
     for (const day of await editor.locator(".rsi-rule-week button").all()) {
       if (await day.getAttribute("aria-pressed")==="false") await day.click();
@@ -26088,6 +26107,10 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     await page.locator('[data-task-id="task-4"] button').click();
     await field("title").waitFor();
     await field("title").fill("Private unsaved name");
+    await page.evaluate(()=>window.refreshWorkspaceTask(false,true));
+    assert.equal(await field("title").inputValue(),"Private unsaved name");
+    assert(await action("review-reminder-changes").isDisabled(),"ended tasks keep text for copying only");
+    assert.match(await editor.getByRole("status").innerText(),locale==="en"?/task ended/:/任务已结束/);
     await page.evaluate(()=>window.__E2E__.controller.store.setState(s=>({...s,canArchive:false})));
     assert(await page.locator('[data-task-id="task-4"]').isHidden());
     assert(await editor.isHidden(),"losing owner access closes Workspace task details");
@@ -26179,9 +26202,27 @@ async function checkScheduleDelivery(context, origin, locale) {
     await page.setViewportSize({width:390,height:844});
     await shot("edit-phone");
     assert(await editor.evaluate(el=>el.scrollWidth <= el.clientWidth));
+    await page.evaluate(()=>{
+      const {streams,scheduleGroup}=window.__E2E__;
+      const {handlers}=[...streams.values()].find(s=>s.path.endsWith("/scheduled-tasks-observe/6/stream"));
+      const group=structuredClone(scheduleGroup);
+      group.reminders[0].rule.title="Renamed in another window";
+      handlers.onItem({kind:"page",index:0,sessions:[group]});
+      handlers.onItem({kind:"complete",pages:1});
+    });
+    const review=action("review-reminder-changes");
+    assert(await review.evaluate(button=>{
+      const message=document.getElementById(button.getAttribute("aria-describedby"));
+      const r=message.getBoundingClientRect();
+      return message.textContent && message.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+    }),"the review action explains the change above the sticky buttons");
+    await review.click();
+    assert.equal(await gap.inputValue(),"120");
+    assert.equal(await editor.locator("[name=title]").inputValue(),"Renamed in another window");
     await action("save-reminder").click();
     await page.waitForFunction(()=>window.__E2E__.rpcLog.some(c=>c.req?.input?.command==="rsi.schedule.change"));
     const change = await page.evaluate(()=>window.__E2E__.rpcLog.find(c=>c.req?.input?.command==="rsi.schedule.change").req.input.arguments);
+    assert.equal(change.expected.title,"Renamed in another window");
     assert.deepEqual(change,{action:"edit",expected:change.expected,new_session_interval_secs:120});
     await action("close-reminder").click();
     await action("filter-ended").click();

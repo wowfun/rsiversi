@@ -11892,7 +11892,13 @@ button.rsi-history-notice { cursor: pointer; }
   overflow-y: auto;
   padding: 20px 24px 0;
 }
+.rsi-schedule-editor .rsi-schedule-detail-footer > p {
+  flex-basis: 100%;
+  color: var(--rsi-text);
+  margin: 0;
+}
 .rsi-schedule-detail-footer {
+  flex-wrap: wrap;
   position: sticky;
   z-index: 1;
   bottom: 0;
