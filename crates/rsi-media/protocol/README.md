@@ -46,4 +46,4 @@ retrying the same source is safe under content-addressed publication. No caller
 may delete an object as compensation for Message failure. Cross-service staging,
 reference tracking and garbage collection are separate work.
 
-Image presentation metadata accompanies an input occurrence. Its optional display name is a leaf of up to 255 UTF-16 code units. Optional original dimensions describe positive source pixel dimensions before resizing. Media identity and AI descriptors use the published raster only.
+Image presentation metadata accompanies an input occurrence. Its optional display name is a leaf of up to 255 UTF-16 code units, with separators and ASCII controls excluded. Optional original dimensions describe positive source pixel dimensions before resizing. Media identity and AI descriptors use the published raster only.

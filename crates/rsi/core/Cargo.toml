@@ -35,6 +35,7 @@ parity-counters = [
     "rsi-directory-picker/parity-counters",
     "rsi-history/parity-counters",
     "rsi-host-control/parity-counters",
+    "rsi-media-local/parity-counters",
     "rsi-navigation/parity-counters",
     "rsi-service-host/parity-counters",
     "rsi-session/parity-counters",

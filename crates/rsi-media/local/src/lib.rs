@@ -58,6 +58,7 @@ pub struct LocalMediaConfig {
 
 impl LocalMediaConfig {
     fn validate(&self) -> Result<()> {
+        rsi_counters::observe!(Verification);
         if !self.root.is_absolute() {
             return Err(MediaError::InvalidInput(
                 "local Media root must be absolute".into(),
@@ -82,6 +83,7 @@ struct Backend {
 impl MediaBackend for Backend {
     async fn put(&self, media: StoredMedia) -> Result<()> {
         verify_shape(&media)?;
+        rsi_counters::observe!(Budgets);
         let permit = self
             .io
             .clone()
@@ -92,7 +94,7 @@ impl MediaBackend for Backend {
         let store = self.store.clone();
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            verify(&media)?;
+            verify_digest(&media)?;
             #[cfg(any(unix, windows))]
             {
                 store.put(&media, &reads)
@@ -111,6 +113,7 @@ impl MediaBackend for Backend {
 impl MediaObjectReader for Backend {
     async fn get(&self, id: &MediaId) -> Result<StoredMedia> {
         let id = id.clone();
+        rsi_counters::observe!(Budgets);
         let permit = self
             .io
             .clone()
@@ -142,12 +145,14 @@ pub struct LocalMediaBackendFactory;
 #[async_trait]
 impl PluginFactory for LocalMediaBackendFactory {
     fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let config: LocalMediaConfig = LocalMediaConfig::deserialize(desired)
-            .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
+        let config: LocalMediaConfig =
+            rsi_counters::observe!(Serialization, LocalMediaConfig::deserialize(desired))
+                .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
         config.validate().map_err(|error| match error {
             MediaError::Unsupported(_) => MetaError::Activation(error.to_string()),
             _ => MetaError::InvalidInput(error.to_string()),
         })?;
+        rsi_counters::observe!(Budgets);
         let retained = config.root.as_os_str().len() + 32;
         Ok(PreparedActivation::unchanged_with_state(config, retained))
     }
@@ -219,11 +224,14 @@ impl<'a> From<&'a MediaRef> for ObjectHeader<'a> {
 
 fn decode_object(mut bytes: bytes::Bytes, expected_id: &MediaId) -> Result<StoredMedia> {
     use bytes::Buf as _;
+    rsi_counters::observe!(Budgets);
     let newline = bytes
         .iter()
         .take(MAXIMUM_HEADER_BYTES + 1)
         .position(|byte| *byte == b'\n')
         .ok_or_else(|| MediaError::Corrupt("object header terminator is missing".into()))?;
+    rsi_counters::observe!(Verification);
+    rsi_counters::observe!(Serialization);
     let header: ObjectHeader<'_> = serde_json::from_slice(&bytes[..newline])
         .map_err(|error| MediaError::Corrupt(error.to_string()))?;
     if header.id.as_ref().is_some_and(|id| id != expected_id) {
@@ -241,10 +249,12 @@ fn decode_object(mut bytes: bytes::Bytes, expected_id: &MediaId) -> Result<Store
         bytes: header.bytes.unwrap_or(bytes.len() as u64),
     };
     let media = StoredMedia { reference, bytes };
-    verify(&media).map_err(|error| match error {
-        MediaError::InvalidInput(message) => MediaError::Corrupt(message),
-        other => other,
-    })?;
+    verify_shape(&media)
+        .and_then(|()| verify_digest(&media))
+        .map_err(|error| match error {
+            MediaError::InvalidInput(message) => MediaError::Corrupt(message),
+            other => other,
+        })?;
     Ok(media)
 }
 
@@ -259,6 +269,7 @@ fn read_error(error: &std::io::Error, id: &MediaId) -> MediaError {
 }
 
 fn admit_read(reads: &ByteBudget, length: u64, maximum: u64) -> Result<ByteReservation> {
+    rsi_counters::observe!(Budgets);
     if length > maximum {
         return Err(MediaError::Corrupt("Media object is too large".into()));
     }
@@ -271,6 +282,7 @@ fn read_opened_file(mut file: File, id: &MediaId, capacity: &ByteReservation) ->
     let map_io = |error| read_error(&error, id);
     let mut bytes = vec![0; capacity.bytes()];
     file.read_exact(&mut bytes).map_err(map_io)?;
+    rsi_counters::observe!(Verification);
     if file.read(&mut [0]).map_err(map_io)? != 0 {
         return Err(MediaError::Corrupt(
             "object envelope changed length while reading".into(),
@@ -283,8 +295,10 @@ fn publication_unknown() -> MediaError {
     MediaError::Api(rsi_api_protocol::ApiError::OutcomeUnknown)
 }
 
-fn verify(media: &StoredMedia) -> Result<()> {
-    verify_shape(media)?;
+fn verify_digest(media: &StoredMedia) -> Result<()> {
+    rsi_counters::observe!(Verification);
+    rsi_counters::observe!(Hashing);
+    rsi_counters::observe!(Encoding);
     let digest = hex::encode(Sha256::digest(&media.bytes));
     if digest != media.reference.id.as_str() {
         return Err(MediaError::Corrupt(
@@ -295,10 +309,8 @@ fn verify(media: &StoredMedia) -> Result<()> {
 }
 fn verify_shape(media: &StoredMedia) -> Result<()> {
     media.reference.validate()?;
-    if media.bytes.len()
-        != usize::try_from(media.reference.bytes)
-            .map_err(|_| MediaError::Corrupt("media length overflows usize".into()))?
-    {
+    rsi_counters::observe!(Verification);
+    if media.bytes.len() as u64 != media.reference.bytes {
         return Err(MediaError::Corrupt(
             "media byte length does not match its reference".into(),
         ));

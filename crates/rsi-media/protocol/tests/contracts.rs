@@ -88,7 +88,17 @@ fn occurrence_metadata_preserves_publisher_names_and_bounds_source_dimensions() 
         to_value(from_value::<ImagePresentation>(wire.clone()).unwrap()).unwrap(),
         wire
     );
+    let longest = "😀".repeat(127) + "a";
+    assert_eq!(
+        from_value::<ImagePresentation>(json!({"name":longest}))
+            .unwrap()
+            .name(),
+        Some(longest.as_str())
+    );
     for invalid in [
+        json!({"name":"bad\u{7f}file"}),
+        json!({"name":"folder\\image.jpg"}),
+        json!({"name":"界".repeat(256)}),
         json!({"name":"folder/image.jpg"}),
         json!({"name":"😀".repeat(128)}),
         json!({"original_dimensions":{"width":0,"height":14}}),

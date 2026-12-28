@@ -83,6 +83,14 @@ decisions. The latter is per reservation, even for multiple new positions.
 Rebinding an existing position reserves no additional capacity. Applying a
 child checks depth. Claiming a reserved position attempts a single-occupant
 admission and counts as a concurrency budget, including a refused claim.
+For a file upload observe the name admission at the protocol boundary, each
+attempt to reserve a live stream or worker, each applicable length limit,
+and each quota decision. The publication mutex and cross-process file lock
+are distinct. Count an upload digest once over all of its chunks. Verifying
+a file against a retained buffer is a comparison. Reading against a digest
+also starts a hash. A fresh directory inventory or an alias count incurs
+a counting pass. A reused digest incurs neither a quota scan nor a new
+object charge. Observe an image file stamp even on a cache hit.
 Desktop is a separate time and memory comparison. Electron main and preload
 realms are outside these Web workloads.
 

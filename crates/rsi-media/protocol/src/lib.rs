@@ -173,10 +173,12 @@ impl MediaDescriptor {
 
     /// Revalidates an untrusted descriptor.
     pub fn validate(&self) -> Result<()> {
+        rsi_counters::observe!(Verification);
         let maximum = match self.kind {
             MediaKind::Image => MAXIMUM_IMAGE_DESCRIPTOR_BYTES,
             MediaKind::Audio => MAXIMUM_AUDIO_DESCRIPTOR_BYTES,
         };
+        rsi_counters::observe!(Budgets);
         if self.byte_len == 0 || self.byte_len > maximum {
             return Err(MediaError::InvalidInput(format!(
                 "media byte length must be within 1..={maximum}"
@@ -186,6 +188,7 @@ impl MediaDescriptor {
             MediaKind::Image => "image/",
             MediaKind::Audio => "audio/",
         };
+        rsi_counters::observe!(Budgets);
         if self.mime_type.len() <= prefix.len()
             || self.mime_type.len() > 127
             || !self.mime_type.starts_with(prefix)
@@ -203,6 +206,7 @@ impl MediaDescriptor {
             MediaKind::Image => {
                 let invalid_dimensions = self.width.is_some() != self.height.is_some()
                     || self.width.zip(self.height).is_some_and(|(width, height)| {
+                        rsi_counters::observe!(Budgets);
                         width == 0
                             || height == 0
                             || width > MAXIMUM_IMAGE_DIMENSION
@@ -248,6 +252,7 @@ impl MediaId {
     /// Validates an exact lowercase SHA-256 string.
     pub fn new(value: impl Into<String>) -> Result<Self> {
         let value = value.into();
+        rsi_counters::observe!(Verification);
         if value.len() != 64
             || !value
                 .bytes()
@@ -300,14 +305,18 @@ fn image_display_name<'de, D: serde::Deserializer<'de>>(
     de: D,
 ) -> std::result::Result<Option<String>, D::Error> {
     let name = Option::<String>::deserialize(de)?;
-    if let Some(name) = &name
-        && (name.is_empty()
-            || name.len() > 3 * 255
-            || name.encode_utf16().count() > 255
-            || name.contains(['/', '\\'])
-            || name.chars().any(|c| c.is_ascii_control()))
-    {
-        return Err(serde::de::Error::custom("invalid image display name"));
+    if let Some(name) = &name {
+        rsi_counters::observe!(Verification);
+        rsi_counters::observe!(Budgets);
+        let mut units = 0;
+        if name.is_empty()
+            || name.chars().any(|c| {
+                units += c.len_utf16();
+                units > 255 || c.is_ascii_control() || matches!(c, '/' | '\\')
+            })
+        {
+            return Err(serde::de::Error::custom("invalid image display name"));
+        }
     }
     Ok(name)
 }
@@ -373,6 +382,7 @@ impl<'de> Deserialize<'de> for MediaRef {
 impl MediaRef {
     /// Validates closed current image-reference invariants.
     pub fn validate(&self) -> Result<()> {
+        rsi_counters::observe!(Verification);
         if !matches!(
             self.mime.as_str(),
             "image/png" | "image/jpeg" | "image/webp" | "image/gif"
@@ -381,12 +391,14 @@ impl MediaRef {
                 "unsupported published image MIME type".into(),
             ));
         }
+        rsi_counters::observe!(Budgets);
         if self.bytes == 0 || self.bytes > MAXIMUM_IMAGE_DESCRIPTOR_BYTES {
             return Err(MediaError::InvalidInput(
                 "MediaRef byte length is out of bounds".into(),
             ));
         }
         let pixels = u64::from(self.width) * u64::from(self.height);
+        rsi_counters::observe!(Budgets);
         if self.width == 0
             || self.height == 0
             || self.width > MAXIMUM_IMAGE_DIMENSION
@@ -525,6 +537,8 @@ impl Default for ImageImportOptions {
 impl ImageImportOptions {
     /// Validates import limits and bounded raster MIME declarations.
     pub fn validate(&self) -> Result<()> {
+        rsi_counters::observe!(Verification);
+        rsi_counters::observe!(Budgets);
         if self.maximum_output_bytes == 0
             || self.maximum_output_bytes > MAXIMUM_IMAGE_DESCRIPTOR_BYTES
         {

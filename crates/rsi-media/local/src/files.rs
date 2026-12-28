@@ -38,13 +38,16 @@ pub struct LocalAttachmentReaderFactory;
 #[async_trait]
 impl PluginFactory for LocalAttachmentReaderFactory {
     fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let config: AttachmentConfig = AttachmentConfig::deserialize(desired)
-            .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
+        let config: AttachmentConfig =
+            rsi_counters::observe!(Serialization, AttachmentConfig::deserialize(desired))
+                .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
+        rsi_counters::observe!(Verification);
         if !config.root.is_absolute() {
             return Err(MetaError::InvalidInput(
                 "attachment namespace root must be absolute".into(),
             ));
         }
+        rsi_counters::observe!(Budgets);
         let retained = config.root.as_os_str().len();
         Ok(PreparedActivation::unchanged_with_state(config, retained))
     }
@@ -97,6 +100,7 @@ impl LocalAttachmentReader {
 #[async_trait]
 impl MediaObjectReader for LocalAttachmentReader {
     async fn get(&self, id: &MediaId) -> Result<StoredMedia> {
+        rsi_counters::observe!(Budgets);
         let slot = self
             .slots
             .clone()
@@ -122,6 +126,7 @@ impl MediaObjectReader for LocalAttachmentReader {
             let metadata = file
                 .metadata()
                 .map_err(|error| super::read_error(&error, &id))?;
+            rsi_counters::observe!(Verification);
             if !metadata.is_file() {
                 return Err(MediaError::Corrupt(
                     "Media object must be a regular file".into(),
@@ -134,6 +139,9 @@ impl MediaObjectReader for LocalAttachmentReader {
                 .retain_vec(bytes)
                 .map_err(|error| MediaError::Io(error.to_string()))?
                 .into_bytes();
+            rsi_counters::observe!(Verification);
+            rsi_counters::observe!(Hashing);
+            rsi_counters::observe!(Encoding);
             if hex::encode(Sha256::digest(&bytes)) != id.as_str() {
                 return Err(MediaError::Corrupt(
                     "image bytes do not match their published identity".into(),
@@ -172,6 +180,7 @@ impl Drop for CancelRead {
 #[async_trait]
 impl FileRead for LocalAttachmentReader {
     async fn verify(&self, reference: &FileRef) -> Result<()> {
+        rsi_counters::observe!(Budgets);
         let slot = self
             .slots
             .clone()
@@ -192,7 +201,7 @@ impl FileRead for LocalAttachmentReader {
                         super::read_error(&error, reference.id())
                     }
                 })?;
-            verify_file(file, &reference, || cancelled.load(Ordering::Relaxed))
+            verify_file(file, &reference, None, || cancelled.load(Ordering::Relaxed))
         })
         .await
         .map_err(|error| super::join_error(&error))?
@@ -213,52 +222,58 @@ fn relative(reference: &FileRef) -> PathBuf {
 pub(super) fn verify_file(
     file: std::fs::File,
     reference: &FileRef,
+    buffered: Option<&[u8]>,
     cancelled: impl Fn() -> bool,
 ) -> Result<()> {
     let metadata = file.metadata().map_err(super::native::io_error)?;
+    rsi_counters::observe!(Verification);
     if !metadata.is_file() || metadata.len() != reference.bytes() {
         return Err(MediaError::Corrupt(
             "file attachment type or length changed".into(),
         ));
     }
-    verify_bytes(file, reference, cancelled)
+    verify_bytes(file, reference, buffered, cancelled)
 }
 
 fn verify_bytes(
-    mut source: impl Read,
+    source: impl Read,
     reference: &FileRef,
+    buffered: Option<&[u8]>,
     cancelled: impl Fn() -> bool,
 ) -> Result<()> {
-    let mut digest = Sha256::new();
-    let mut length = 0_u64;
-    let size = usize::try_from((reference.bytes() + 1).min(64 * 1024))
-        .expect("bounded verification buffer");
+    let mut digest = buffered
+        .is_none()
+        .then(|| rsi_counters::observe!(Hashing, Sha256::new()));
+    let mut expected = buffered.unwrap_or_default();
+    // One extra byte detects growth without following an unbounded producer.
+    rsi_counters::observe!(Budgets);
+    let mut source = source.take(reference.bytes() + 1);
+    let size = usize::try_from(source.limit().min(64 * 1024)).expect("bounded verification buffer");
     let mut buffer = vec![0_u8; size];
+    let mismatch =
+        || MediaError::Corrupt("file attachment bytes do not match its reference".into());
     loop {
         if cancelled() {
             return Err(MediaError::Io("file verification cancelled".into()));
         }
-        // One extra byte detects growth without following an unbounded producer.
-        let available = usize::try_from((reference.bytes() - length + 1).min(buffer.len() as u64))
-            .expect("bounded read buffer length");
-        let read = source
-            .read(&mut buffer[..available])
-            .map_err(super::native::io_error)?;
+        let read = source.read(&mut buffer).map_err(super::native::io_error)?;
         if read == 0 {
             break;
         }
-        length += read as u64;
-        if length > reference.bytes() {
-            return Err(MediaError::Corrupt(
-                "file attachment exceeds declared length".into(),
-            ));
+        let chunk = &buffer[..read];
+        if let Some(digest) = &mut digest {
+            digest.update(chunk);
+        } else {
+            expected = expected.strip_prefix(chunk).ok_or_else(mismatch)?;
         }
-        digest.update(&buffer[..read]);
     }
-    if length != reference.bytes() || hex::encode(digest.finalize()) != reference.id().as_str() {
-        return Err(MediaError::Corrupt(
-            "file attachment bytes do not match its reference".into(),
-        ));
+    if source.limit() != 1
+        || digest.is_some_and(|digest| {
+            rsi_counters::observe!(Encoding, hex::encode(digest.finalize()))
+                != reference.id().as_str()
+        })
+    {
+        return Err(mismatch());
     }
     Ok(())
 }
@@ -326,7 +341,7 @@ mod tests {
             largest: 0,
             stop: None,
         };
-        verify_bytes(&mut source, &reference(&data), || {
+        verify_bytes(&mut source, &reference(&data), None, || {
             stop.load(Ordering::Relaxed)
         })
         .unwrap();
@@ -337,7 +352,7 @@ mod tests {
             stop: Some(&stop),
         };
         assert!(
-            verify_bytes(&mut source, &reference(&data), || stop
+            verify_bytes(&mut source, &reference(&data), None, || stop
                 .load(Ordering::Relaxed))
             .is_err()
         );
@@ -349,7 +364,7 @@ mod tests {
             stop: None,
         };
         assert!(
-            verify_bytes(&mut growing, &reference(&[7; 10]), || stop
+            verify_bytes(&mut growing, &reference(&[7; 10]), None, || stop
                 .load(Ordering::Relaxed))
             .is_err()
         );

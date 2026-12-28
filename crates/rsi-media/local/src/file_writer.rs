@@ -1,6 +1,7 @@
 //! Streaming verbatim file publisher into `{data}/attachments/files/<shard>/<sha256>/<name>`.
 
 use async_trait::async_trait;
+use rsi_counters::Mutex;
 use rsi_files_native_fs as native;
 use rsi_media_protocol::{
     FilePublish, FilePublishContract, FilePublishOptions, FilePublishSink, FileRef,
@@ -15,7 +16,7 @@ use std::{
     io::{Read as _, Seek as _, SeekFrom, Write as _},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -43,9 +44,11 @@ pub struct LocalAttachmentWriterConfig {
 
 impl LocalAttachmentWriterConfig {
     fn validate(&self) -> std::result::Result<(), String> {
+        rsi_counters::observe!(Verification);
         if !self.root.is_absolute() {
             return Err("attachment writer root must be absolute".into());
         }
+        rsi_counters::observe!(Budgets);
         if self
             .maximum_store_bytes
             .is_some_and(|bytes| !(1..=MAXIMUM_FILE_ATTACHMENT_STORE_BYTES).contains(&bytes))
@@ -101,9 +104,13 @@ pub struct LocalAttachmentWriterFactory;
 #[async_trait]
 impl PluginFactory for LocalAttachmentWriterFactory {
     fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let config: LocalAttachmentWriterConfig = LocalAttachmentWriterConfig::deserialize(desired)
-            .map_err(|e| MetaError::InvalidInput(e.to_string()))?;
+        let config: LocalAttachmentWriterConfig = rsi_counters::observe!(
+            Serialization,
+            LocalAttachmentWriterConfig::deserialize(desired)
+        )
+        .map_err(|e| MetaError::InvalidInput(e.to_string()))?;
         config.validate().map_err(MetaError::InvalidInput)?;
+        rsi_counters::observe!(Budgets);
         let retained = config.root.as_os_str().len() + 64;
         Ok(PreparedActivation::unchanged_with_state(config, retained))
     }
@@ -159,11 +166,12 @@ impl LocalAttachmentWriter {
         let lock_file = staging_dir
             .open_lock_file(Path::new(STAGING_LOCK_NAME))
             .map_err(super::native::io_error)?;
-        if lock_file.try_lock().is_ok() {
+        if rsi_counters::observe!(Locking, lock_file.try_lock()).is_ok() {
             sweep_orphaned_staging(&staging_dir)?;
             let _ = lock_file.unlock();
         }
-        lock_file.lock_shared().map_err(super::native::io_error)?;
+        rsi_counters::observe!(Locking, lock_file.lock_shared())
+            .map_err(super::native::io_error)?;
 
         Ok(Self {
             store: Arc::new(AttachmentStore {
@@ -224,6 +232,7 @@ fn sweep_orphaned_staging(staging_dir: &native::Directory) -> Result<()> {
 }
 
 fn scan_existing_files(files_dir: &native::Directory, generation: u64) -> Result<StoreUsage> {
+    rsi_counters::observe!(Counting);
     let mut objects = 0;
     let mut total_bytes = 0_u64;
     for shard in files_dir.entries().map_err(super::native::io_error)? {
@@ -285,6 +294,7 @@ fn scan_existing_files(files_dir: &native::Directory, generation: u64) -> Result
 }
 
 fn create_staging_file(staging_dir: &native::Directory) -> Result<(PathBuf, File)> {
+    rsi_counters::observe!(Budgets);
     for _ in 0..64 {
         let seq = STAGING_SEQ
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1))
@@ -338,12 +348,14 @@ impl Drop for Upload {
 
 impl Upload {
     fn start(store: &Arc<AttachmentStore>, declared_bytes: Option<u64>) -> Result<Self> {
+        rsi_counters::observe!(Budgets);
         let live_permit = store
             .live_sinks
             .clone()
             .try_acquire_owned()
             .map_err(|_| MediaError::AdmissionFull("live attachment staging files".into()))?;
         let initial_cap = declared_bytes.map_or(64 * 1024, |len| {
+            rsi_counters::observe!(Budgets);
             usize::try_from(len.min(WRITE_COALESCE_BYTES as u64)).expect("bounded upload buffer")
         });
         Ok(Self {
@@ -351,12 +363,13 @@ impl Upload {
             staging_name: None,
             file: None,
             buffer: Vec::with_capacity(initial_cap),
-            digest: Sha256::new(),
+            digest: rsi_counters::observe!(Hashing, Sha256::new()),
             _live_permit: live_permit,
         })
     }
 
     async fn io_slot(&self) -> tokio::sync::OwnedSemaphorePermit {
+        rsi_counters::observe!(Budgets);
         self.store
             .io
             .clone()
@@ -397,13 +410,16 @@ impl Upload {
         mut sync: impl FnMut(&native::Directory) -> std::io::Result<()>,
     ) -> Result<FileRef> {
         let digest = std::mem::take(&mut self.digest).chain_update(&self.buffer);
-        let id = MediaId::new(hex::encode(digest.finalize()))?;
+        let id = MediaId::new(rsi_counters::observe!(
+            Encoding,
+            hex::encode(digest.finalize())
+        ))?;
         let file_ref = FileRef::from_upload(id, options, written)?;
         let (directory, shard) = if self.file.is_none()
             && let Some((shard, Some(directory))) = self.store.directories(&file_ref)?
             && self
                 .store
-                .with_quota(|_, _| reuse_digest(&directory, &file_ref))?
+                .with_quota(|_, _| reuse_digest(&directory, &file_ref, Some(&self.buffer)))?
         {
             (directory, shard)
         } else {
@@ -429,16 +445,7 @@ impl FilePublish for LocalAttachmentWriter {
         declared_bytes: Option<u64>,
     ) -> Result<Box<dyn FilePublishSink>> {
         if let Some(len) = declared_bytes {
-            if len > MAXIMUM_FILE_ATTACHMENT_BYTES {
-                return Err(MediaError::InvalidInput(
-                    "verbatim file exceeds 32 MiB maximum".into(),
-                ));
-            }
-            if len > self.store.max_store_bytes {
-                return Err(MediaError::AdmissionFull(
-                    "attachment file exceeds store byte quota".into(),
-                ));
-            }
+            self.store.admit_file(len)?;
         }
         Ok(Box::new(StagingSink {
             upload: Some(Upload::start(&self.store, declared_bytes)?),
@@ -459,25 +466,17 @@ impl FilePublishSink for StagingSink {
         if chunk.is_empty() {
             return Ok(());
         }
-        let next_written = self
-            .written
-            .checked_add(chunk.len() as u64)
-            .ok_or_else(|| MediaError::InvalidInput("file length overflow".into()))?;
-        if next_written > MAXIMUM_FILE_ATTACHMENT_BYTES {
-            return Err(MediaError::InvalidInput(
-                "verbatim file exceeds 32 MiB maximum".into(),
-            ));
-        }
-        if self.declared_bytes.is_some_and(|d| next_written > d) {
-            return Err(MediaError::InvalidInput(
-                "file stream exceeds declared length".into(),
-            ));
-        }
         let mut upload = self.upload.as_mut().ok_or_else(interrupted_write)?;
-        if next_written > upload.store.max_store_bytes {
-            return Err(MediaError::AdmissionFull(
-                "attachment file exceeds store byte quota".into(),
-            ));
+        // The stored count is at most 32 MiB and a Rust slice fits in isize.
+        let next_written = self.written + chunk.len() as u64;
+        if let Some(declared) = self.declared_bytes {
+            if rsi_counters::observe!(Budgets, next_written > declared) {
+                return Err(MediaError::InvalidInput(
+                    "file stream exceeds declared length".into(),
+                ));
+            }
+        } else {
+            upload.store.admit_file(next_written)?;
         }
         let mut remaining = chunk;
         while !remaining.is_empty() {
@@ -513,7 +512,7 @@ impl FilePublishSink for StagingSink {
             written,
         } = *self;
         let upload = upload.ok_or_else(interrupted_write)?;
-        if declared_bytes.is_some_and(|d| d != written) {
+        if declared_bytes.is_some_and(|d| rsi_counters::observe!(Verification, d != written)) {
             return Err(MediaError::InvalidInput(
                 "incomplete verbatim file stream".into(),
             ));
@@ -536,6 +535,22 @@ impl Drop for FileUnlockGuard<'_> {
 }
 
 impl AttachmentStore {
+    fn admit_file(&self, len: u64) -> Result<()> {
+        rsi_counters::observe!(Budgets);
+        if len > MAXIMUM_FILE_ATTACHMENT_BYTES {
+            return Err(MediaError::InvalidInput(
+                "verbatim file exceeds 32 MiB maximum".into(),
+            ));
+        }
+        rsi_counters::observe!(Budgets);
+        if len > self.max_store_bytes {
+            return Err(MediaError::AdmissionFull(
+                "attachment file exceeds store byte quota".into(),
+            ));
+        }
+        Ok(())
+    }
+
     fn directories(
         &self,
         reference: &FileRef,
@@ -575,7 +590,7 @@ impl AttachmentStore {
                 usage: StoreUsage::default(),
             })
         };
-        lock.lock().map_err(super::native::io_error)?;
+        rsi_counters::observe!(Locking, lock.lock()).map_err(super::native::io_error)?;
         let _unlock = FileUnlockGuard(lock);
         f(lock, usage)
     }
@@ -593,7 +608,7 @@ impl AttachmentStore {
             let shard = Path::new(&digest_hex[..2]);
             let existing = if let Some((parent, child)) = self.directories(file_ref)? {
                 if let Some(directory) = child
-                    && reuse_digest(&directory, file_ref)?
+                    && reuse_digest(&directory, file_ref, None)?
                 {
                     return Ok((directory, parent));
                 }
@@ -602,14 +617,17 @@ impl AttachmentStore {
                 None
             };
             let generation = read_publish_generation(lock).map_err(super::native::io_error)?;
+            rsi_counters::observe!(Verification);
             if generation == 0 || generation != usage.generation {
                 *usage = scan_existing_files(&self.files_dir, generation)?;
             }
+            rsi_counters::observe!(Budgets);
             if usage.objects >= self.max_objects {
                 return Err(MediaError::AdmissionFull(
                     "attachment file store object limit exceeded".into(),
                 ));
             }
+            rsi_counters::observe!(Budgets);
             let total_bytes = usage.total_bytes.saturating_add(written);
             if total_bytes > self.max_store_bytes {
                 return Err(MediaError::AdmissionFull(
@@ -643,14 +661,19 @@ fn optional<T>(result: std::io::Result<T>) -> Result<Option<T>> {
     }
 }
 
-fn reuse_digest(directory: &native::Directory, reference: &FileRef) -> Result<bool> {
+fn reuse_digest(
+    directory: &native::Directory,
+    reference: &FileRef,
+    buffered: Option<&[u8]>,
+) -> Result<bool> {
     let target = Path::new(reference.name());
     if let Some(file) = optional(native::open_relative_file_no_follow(directory, target))? {
-        super::files::verify_file(file, reference, || false)?;
+        super::files::verify_file(file, reference, buffered, || false)?;
         return Ok(true);
     }
 
     // Count only when adding a name. Only the chosen inode supplies bytes.
+    rsi_counters::observe!(Counting);
     let mut source = None;
     let mut count = 0;
     for entry in directory.entries().map_err(super::native::io_error)? {
@@ -661,6 +684,7 @@ fn reuse_digest(directory: &native::Directory, reference: &FileRef) -> Result<bo
             .is_file()
         {
             count += 1;
+            rsi_counters::observe!(Budgets);
             if count >= MAXIMUM_ALIASES_PER_OBJECT {
                 return Err(MediaError::AdmissionFull(
                     "attachment filename alias limit exceeded for digest".into(),
@@ -674,7 +698,7 @@ fn reuse_digest(directory: &native::Directory, reference: &FileRef) -> Result<bo
     };
     let file = native::open_relative_file_no_follow(directory, Path::new(&name))
         .map_err(super::native::io_error)?;
-    super::files::verify_file(file, reference, || false)?;
+    super::files::verify_file(file, reference, buffered, || false)?;
     directory
         .link_child(directory, Path::new(&name), target)
         .map_err(super::native::io_error)?;

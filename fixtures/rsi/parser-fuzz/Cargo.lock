@@ -1533,6 +1533,7 @@ dependencies = [
  "async-trait",
  "bytes",
  "rsi-api-protocol",
+ "rsi-counters",
  "rsi-meta-contract",
  "serde",
  "thiserror",

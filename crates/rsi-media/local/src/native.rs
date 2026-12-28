@@ -3,10 +3,10 @@ use super::{
     ByteBudget, File, MediaError, MediaId, ObjectHeader, Ordering, Path, PathBuf, Result,
     StoredMedia, TEMP_SEQUENCE, decode_object, publication_unknown, read_error, read_opened_file,
 };
+use rsi_counters::Mutex;
 use rsi_files_native_fs as native;
 use std::collections::VecDeque;
 use std::io::{self, Write as _};
-use std::sync::Mutex;
 
 const MAXIMUM_VERIFIED_MEDIA_ENTRIES: usize = 128;
 const MAXIMUM_VERIFIED_MEDIA_BYTES: u64 = 8 * 1024 * 1024;
@@ -52,6 +52,7 @@ impl VerifiedMediaCache {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let index = state.position(id)?;
         let entry = &state.entries[index];
+        rsi_counters::observe!(Verification);
         if entry.stamp == *stamp {
             return Some(entry.media.clone());
         }
@@ -67,6 +68,7 @@ impl VerifiedMediaCache {
         if let Some(index) = state.position(&media.reference.id) {
             state.remove(index);
         }
+        rsi_counters::observe!(Budgets);
         while state.entries.len() >= MAXIMUM_VERIFIED_MEDIA_ENTRIES
             || state.total_bytes + stamp.len > MAXIMUM_VERIFIED_MEDIA_BYTES
         {
@@ -204,6 +206,7 @@ impl Store {
             Err(MediaError::NotFound(_)) => {}
             Err(e) => return Err(e),
         }
+        rsi_counters::observe!(Serialization);
         let header = serde_json::to_vec(&ObjectHeader::from(&media.reference))
             .map_err(|e| MediaError::Io(e.to_string()))?;
         let (staging, mut file) = staging(&shard, id)?;
@@ -248,8 +251,10 @@ fn read(
 ) -> Result<StoredMedia> {
     let file = native::open_relative_file_no_follow(shard, &object_name(id))
         .map_err(|e| object_read_error(&e, id))?;
+    rsi_counters::observe!(Fingerprinting);
     let stamp = native::file_stamp(&file).map_err(|e| object_read_error(&e, id))?;
     let reservation = super::admit_read(reads, stamp.len, super::MAXIMUM_ENVELOPE_BYTES)?;
+    rsi_counters::observe!(Budgets);
     let cacheable = stamp.len <= MAXIMUM_VERIFIED_MEDIA_BYTES;
     let media = if cacheable && let Some(hit) = cache.get(id, &stamp) {
         hit
@@ -273,6 +278,7 @@ fn read(
 }
 
 fn verify_existing(existing: &StoredMedia, expected: &StoredMedia) -> Result<()> {
+    rsi_counters::observe!(Verification);
     if existing.reference != expected.reference || existing.bytes != expected.bytes {
         return Err(MediaError::Corrupt(
             "existing MediaId has different content".into(),
@@ -282,6 +288,7 @@ fn verify_existing(existing: &StoredMedia, expected: &StoredMedia) -> Result<()>
 }
 
 fn staging(shard: &native::Directory, id: &MediaId) -> Result<(PathBuf, File)> {
+    rsi_counters::observe!(Budgets);
     for _ in 0..64 {
         let sequence = TEMP_SEQUENCE
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1))

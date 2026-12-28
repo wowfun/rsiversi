@@ -7,9 +7,11 @@ license.workspace = true
 publish = false
 
 [features]
+parity-counters = ["rsi-counters/enabled", "rsi-api-protocol/parity-counters"]
 schema = ["dep:schemars", "rsi-api-protocol/schema"]
 
 [dependencies]
+rsi-counters.workspace = true
 schemars = { workspace = true, optional = true }
 rsi-api-protocol = { path = "../../rsi-api/protocol" }
 bytes.workspace = true

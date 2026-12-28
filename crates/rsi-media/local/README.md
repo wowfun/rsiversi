@@ -40,7 +40,9 @@ a 32 MiB per-file limit, a 64-alias limit per digest, and an atomic cross-instan
 the existing published digest inode). Completion syncs the bytes and atomically
 links the file before returning `FileRef`.
 
-Admission reserves one of 64 live uploads. Buffering needs no I/O slot. Each
+An admitted declared length covers the file and store limits. Subsequent
+chunks check that length. An unknown-length stream checks the effective
+limit as it grows. Admission reserves one of 64 live uploads. Buffering needs no I/O slot. Each
 flush and final publication waits for one of 16 workers. The upload retains
 the staging lease through writer deactivation and any outstanding disk work.
 Cancellation while waiting unlinks the temporary file. Once dispatched, a
@@ -52,7 +54,9 @@ it. The writer acquires both lock files and publishes new digests and aliases
 through the retained directories. Publication loads usage on demand and
 invalidates the other writers' cached usage before making a new digest visible.
 Filename aliases share the existing digest's charge. Reusing an exact name or
-creating an alias checks the selected file's bytes against the requested digest.
+creating an alias verifies the selected file. A buffered upload compares
+its own already hashed bytes directly. A stream whose earlier chunks have
+been staged uses its final digest.
 A buffered upload can reuse a published digest without staging. A miss
 stages before installation. Neither a miss nor successful staging reserves
 quota, so a racing publisher can still win or fill the store.
@@ -126,7 +130,7 @@ algorithm; platform code owns root acquisition, private permissions and the
 namespace handle used for publication and synchronization.
 The backend admits at most 64 I/O tasks before scheduling blocking work. A
 put checks reference shape and declared length before admission, then verifies
-the digest on the admitted blocking worker before touching durable objects.
+only the digest on the admitted blocking worker before touching durable objects.
 When admission is full, a shape-valid put returns `AdmissionFull` before checking
 its digest; malformed reference shape or length still rejects before admission.
 A read reserves its bounded declared file length before allocation and rejects

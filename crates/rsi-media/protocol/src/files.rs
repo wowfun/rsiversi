@@ -37,6 +37,7 @@ impl FileRef {
 
     /// Completes a publication using its admitted portable leaf name.
     pub fn from_upload(id: MediaId, options: FilePublishOptions, bytes: u64) -> Result<Self> {
+        rsi_counters::observe!(Budgets);
         if bytes > (1_u64 << 53) - 1 {
             return Err(MediaError::InvalidInput(
                 "invalid verbatim file reference".into(),
@@ -64,6 +65,8 @@ impl FileRef {
 }
 
 fn checked_file_name(name: String) -> Result<String> {
+    rsi_counters::observe!(Verification);
+    rsi_counters::observe!(Budgets);
     if name.is_empty()
         || name.len() > 255
         || name.ends_with(['.', ' '])
