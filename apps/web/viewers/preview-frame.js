@@ -9,9 +9,14 @@ function packedHtml(text, assets, scripted) {
   const excluded = ["noscript","base","meta","iframe","frame","object","embed",
     "set","animate","animateMotion","animateTransform","template"];
   if (!scripted) {
-    return header + DOMPurify.sanitize(text, {
-      WHOLE_DOCUMENT:true, FORBID_TAGS:excluded, FORBID_ATTR:["href","xlink:href"],
-    });
+    try {
+      return header + DOMPurify.sanitize(text, {
+        WHOLE_DOCUMENT:true, FORBID_TAGS:excluded, FORBID_ATTR:["href","xlink:href"],
+      });
+    } finally {
+      // Removed attributes refer back to their elements and the entire parsed document.
+      DOMPurify.removed.length = 0;
+    }
   }
   // Use an inert tree until all URLs have been resolved against the finite asset map.
   const template = document.createElement("template");

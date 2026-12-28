@@ -1005,8 +1005,11 @@ and enforce the complete client composition contract:
     startup succeeds. A missing notice uses the preview deadline and retry.
     HTML defaults to Static Safe. Inside the opaque preview frame a fresh
     child iframe uses an empty sandbox, a no-script CSP and DOMPurify.
-    Only the opaque frame entry point loads the HTML sanitizer. Inline
-    document viewers run in the workbench without the frame message listener.
+    Only the opaque frame entry point loads the HTML sanitizer. Keep the
+    original text for Source and the serialized result for the child.
+    Release sanitizer diagnostics after each pass so removed attributes
+    cannot keep an extra document tree alive. Inline document viewers
+    run in the workbench without the frame message listener.
     Styles and data images may render. Preview is an explicit choice which
     replaces that child with an opaque `sandbox="allow-scripts"` document.
     It can run inline code and classic scripts collected alongside local

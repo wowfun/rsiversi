@@ -783,7 +783,8 @@ async function checkLocalFrameIsolation(context, origin, locale) {
         '<script type="module" src="local.js"></script>' +
         '<script>document.querySelector("h1").textContent = window.local; ' +
         'fetch("/blocked-by-preview").catch(()=>document.body.dataset.blocked="true");</script>' +
-        '<iframe src="/blocked-by-preview"></iframe><a href="/blocked-by-preview">Blocked</a>';
+        '<iframe src="/blocked-by-preview"></iframe><a href="/blocked-by-preview">Blocked</a>' +
+        '<article><a href="local.html">Local section</a></article>'.repeat(96);
       const {port1,port2} = new MessageChannel();
       window.activations = 0;
       port1.onmessage = ({data}) => {
@@ -804,7 +805,12 @@ async function checkLocalFrameIsolation(context, origin, locale) {
     await staticTitle.waitFor();
     assert.equal(await page.evaluate(()=>window.activations),0);
     assert.equal(await outer.locator("iframe").getAttribute("sandbox"),"");
-    assert.equal(await inner.locator("script, iframe, [href]").count(),0);
+    const assertStatic = async () => {
+      assert.equal(await inner.locator("script, iframe, [href]").count(),0);
+      assert.equal(await inner.locator("article a").count(),96);
+      assert.equal(await inner.locator("article a").last().textContent(),"Local section");
+    };
+    await assertStatic();
     const controls = outer.locator(".preview-bar button");
     await controls.nth(1).click();
     await page.waitForFunction(() => Boolean(window.reply));
@@ -840,6 +846,7 @@ async function checkLocalFrameIsolation(context, origin, locale) {
     assert.equal(await outer.locator("iframe").count(),0);
     await outer.locator(".preview-bar button").first().click();
     await staticTitle.waitFor();
+    await assertStatic();
     assert.equal(await page.evaluate(()=>window.activations),1);
 
     await outer.locator("body").evaluate(body=>{
