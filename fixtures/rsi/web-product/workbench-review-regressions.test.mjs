@@ -21869,10 +21869,23 @@ async function checkTrajectoryRequests(context, origin, locale) {
     const detail = last.locator(".rsi-record-detail");
     const resize = last.getByRole("separator");
     const before = (await detail.boundingBox()).height;
+    assert(await resize.evaluate(el=>document.getElementById(el.getAttribute("aria-controls"))?.classList.contains("rsi-record-detail")));
+    await page.waitForFunction(() => {
+      const body = document.querySelector(".rsi-record-detail");
+      return Number(body.nextElementSibling.getAttribute("aria-valuenow")) ===
+        Math.round(body.getBoundingClientRect().height * 100 / document.documentElement.clientHeight);
+    });
     await resize.press("ArrowUp");
     assert.equal((await detail.boundingBox()).height,before-24);
     await resize.press("ArrowDown");
     assert.equal((await detail.boundingBox()).height,before);
+    await resize.press("ArrowDown");
+    await resize.press("Enter");
+    assert.equal(await detail.evaluate(el=>el.style.height),"");
+    assert.equal((await detail.boundingBox()).height,before);
+    await resize.press("ArrowDown");
+    await resize.dblclick();
+    assert.equal(await detail.evaluate(el=>el.style.height),"");
     const timeline = page.locator(".rsi-timeline canvas");
     const reset = page.locator(".rsi-timeline button");
     await timeline.press("=");

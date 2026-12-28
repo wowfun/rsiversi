@@ -629,32 +629,46 @@ function recordPreview(entry:Entry, summarize:Summarize) {
   return compact(source.slice(0,previewLimit),source.length > previewLimit);
 }
 
-function resizeHandle(doc:Document, body:HTMLElement) {
+function resizeHandle(doc:Document, body:HTMLElement, signal:AbortSignal) {
   const handle = doc.createElement("div");
   handle.className = "rsi-record-resize";
   handle.setAttribute("role","separator");
   handle.setAttribute("aria-orientation","horizontal");
   handle.setAttribute("aria-label",t("trajectory.resize"));
+  handle.title = t("trajectory.resizeHelp");
+  handle.setAttribute("aria-description",handle.title);
+  handle.setAttribute("aria-controls",body.id);
   handle.tabIndex = 0;
   handle.setAttribute("aria-valuemax","75");
-  handle.setAttribute("aria-valuenow","75");
-  const resize = (height:number, viewport:number) => {
-    const px = Math.min(Math.max(80,height),viewport * .75);
+  const height = () => body.getBoundingClientRect().height;
+  const observer = new ResizeObserver(() => {
+    handle.setAttribute("aria-valuenow",String(Math.round(height() * 100 / doc.documentElement.clientHeight)));
+  });
+  observer.observe(body);
+  observer.observe(doc.documentElement);
+  signal.addEventListener("abort",()=>observer.disconnect(),{once:true});
+
+  const reset = () => { body.style.height = ""; };
+  const resize = (start:number, delta:number, viewport:number) => {
+    const px = Math.min(Math.max(Math.min(80,start),start + delta),viewport * .75);
     body.style.height = px + "px";
-    handle.setAttribute("aria-valuenow",String(Math.round(px * 100 / viewport)));
   };
+  handle.ondblclick = reset;
   handle.onkeydown = e => {
+    if (e.key === "Enter") return reset();
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
     e.preventDefault();
-    resize(body.offsetHeight + (e.key === "ArrowDown" ? 24 : -24),doc.documentElement.clientHeight);
+    resize(height(),e.key === "ArrowDown" ? 24 : -24,doc.documentElement.clientHeight);
   };
   handle.onpointerdown = e => {
-    if (e.button) return;
+    if (e.button || handle.onpointermove) return;
     handle.setPointerCapture(e.pointerId);
     const y = e.clientY;
-    const height = body.offsetHeight;
+    const start = height();
     const viewport = doc.documentElement.clientHeight;
-    handle.onpointermove = move => resize(height + move.clientY - y, viewport);
+    handle.onpointermove = move => {
+      if (move.pointerId === e.pointerId) resize(start,move.clientY - y,viewport);
+    };
   };
   handle.onlostpointercapture = () => { handle.onpointermove = null; };
   return handle;
@@ -789,8 +803,9 @@ function createRow(
       details = doc.createElement("div");
       request = new AbortController();
       const body = doc.createElement("div");
+      body.id = "rsi-trajectory-detail";
       body.className = "rsi-record-detail";
-      details.append(body,resizeHandle(doc,body));
+      details.append(body,resizeHandle(doc,body,request.signal));
       inspector!.append(details);
       if (entry.role === "request") renderRequest(body,entry,controller,request.signal);
       else void showFact(body,entry,controller,inherited,request.signal);

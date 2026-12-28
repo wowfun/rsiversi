@@ -1050,8 +1050,11 @@ release mounted Tool content. Reopening a retained Chat row restores its
 disclosure state. Each numbered Request row corresponds to an actual
 recorded attempt in loaded Fact order. Never synthesize system instructions
 or sample a new clock or directory to describe a historical request.
-The resizable inspector opens one selected record at a time. For requests
-it can compare a recorded prompt with the preceding loaded request or show
+The resizable inspector opens one selected record at a time. Its separator
+reports the displayed height as a percentage of the viewport. Up and Down
+resize by 24 CSS pixels from the actual edge, including fractional positions.
+Dragging uses one pointer. Enter or double-click restores automatic height.
+For requests it can compare a recorded prompt with the preceding loaded request or show
 the Host's Tool schema comparison. Fetch full sections only on selection.
 Show the recorded first-output delay and output tokens per second only
 when the corresponding measurements are available. Exclude the initial delay
