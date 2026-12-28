@@ -409,7 +409,13 @@ function content(
     index++;
     if (old?.type === token.type && old.raw === token.raw) continue;
     if (current?.nodeType === 3 && token.type === "text" && !token.tokens) {
-      current.textContent = decoded(token.text);
+      const node = current as Text;
+      const value = decoded(token.text);
+      const prior = node.data;
+      if (value === prior) continue;
+      // Replacing character data collapses live selection ranges in the prefix.
+      if (value.startsWith(prior)) node.appendData(value.slice(prior.length));
+      else node.data = value;
       continue;
     }
     const next = element(doc, token as MarkdownToken, view, linked,

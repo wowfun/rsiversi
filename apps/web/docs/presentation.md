@@ -362,6 +362,8 @@ DOM nodes and keyboard focus through settlement. In an open bullet list
 or table, each newline completes a row. Later items leave the previous rows
 and their links mounted. Within an unfinished paragraph, heading or bullet,
 completed inline links keep focus when more prose or formatting follows.
+A selection in a text node survives new text appended to that node, including
+a final pass that resolves references elsewhere in the reply.
 A link definition in a later block does not restart the reply. Cross-block
 references may remain literal until settlement, when the whole document
 resolves link targets in both the answer and its reasoning. Keyboard focus

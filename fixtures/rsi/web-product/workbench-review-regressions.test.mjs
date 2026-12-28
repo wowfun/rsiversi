@@ -19302,6 +19302,25 @@ async function checkStreamingMarkdown(page) {
         !separator.previousElementSibling.querySelector('[data-entry-id="parent"]')) {
       throw Error("Inherited entries must precede their labelled separator");
     }
+    const selection = window.getSelection();
+    for (const lead of ["", "### ", "- ", "See [docs](https://example.invalid/) "]) {
+      const source = lead + "Select this";
+      const walker = document.createTreeWalker(show(source), NodeFilter.SHOW_TEXT);
+      let text;
+      while ((text = walker.nextNode()) && !text.data.endsWith("Select this")) {}
+      if (!text) throw Error("Missing rendered prose after " + lead);
+      const range = document.createRange();
+      range.setStart(text, text.length - 11);
+      range.setEnd(text, text.length);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      const extended = source + " while streaming 中文";
+      const body = show(extended);
+      if (selection.toString() !== "Select this") throw Error("Appending cleared selected prose after " + lead);
+      renderSafeMarkdown(body, extended + "\n\n[Extra][article]\n\n[article]: https://example.invalid/", undefined, undefined, "settle");
+      if (selection.toString() !== "Select this") throw Error("Settlement cleared selected prose after " + lead);
+      selection.removeAllRanges();
+    }
     const first = show("First").firstElementChild;
     const margin = getComputedStyle(first).marginBottom;
     const second = show("First\n\nSecond").lastElementChild;
