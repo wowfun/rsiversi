@@ -2089,7 +2089,11 @@ its first action. Up, Down, Home and End move between enabled actions.
 Escape dismisses the menu and restores its trigger without leaving the page.
 The linked Session catalog publishes changed pages together on completion.
 A Workspace catalog adds tasks with creating destinations. Both subscriptions
-close when the user leaves.
+close when the user leaves. The first complete catalog reconciles sidebar
+clocks. A later Workspace update can affect only its previous and current
+receiving Sessions. Unassigned tasks leave the Session list untouched. A
+linked reminder already visible on a Session keeps precedence over a later
+Workspace reminder, including while new Session pages are arriving.
 Unrelated page updates and reselecting the current filter keep the selected
 reminder, text and keyboard focus intact. Searching or changing status
 keeps an open editor or Records tab while its task still matches. A task

@@ -34,6 +34,29 @@ test("one chronological list interleaves pages and workspace tasks after deliver
   assert.equal(pages[0][0].reminders[0].rule.id,"late");
 });
 
+test("Workspace updates respect newer Session reminders while linked pages are arriving", () => {
+  const controller={store:createStore({canArchive:true,sessions:[{sessionId:"one"},{sessionId:"two"}]})};
+  const {getSnapshot}=controller.store;
+  const linked={id:"newly-linked",active:true,due_ms:100};
+  const task={reminder:{id:"weekly",active:true,due_ms:200}};
+  reflectLinkedSchedule(controller,"one",[linked]);
+  const live=getSnapshot();
+  reflectCatalog(controller,orderedTasks([],[task]),[]);
+  assert.equal(getSnapshot(),live);
+  const reused={...task,reused_session_id:"one"};
+  reflectCatalog(controller,orderedTasks([],[reused]),[task]);
+  assert.equal(getSnapshot(),live);
+  const moved={...reused,reused_session_id:"two"};
+  reflectCatalog(controller,orderedTasks([],[moved]),[reused]);
+  assert.equal(getSnapshot().sessions[0],live.sessions[0]);
+  assert.equal(getSnapshot().sessions[1].schedule.id,"weekly");
+  reflectCatalog(controller,[],[moved]);
+  assert.equal(getSnapshot().sessions[1].schedule,undefined);
+  assert.equal(getSnapshot().sessions[0],live.sessions[0]);
+  reflectCatalog(controller,[]);
+  assert.equal(getSnapshot().sessions[0].schedule,undefined);
+});
+
 test("clock marks reflect the earliest eligible task, its source and its explicit title", () => {
   const controller={store:createStore({canArchive:true,sessions:[{sessionId:"one"},{sessionId:"two"}]})};
   const {getSnapshot}=controller.store;

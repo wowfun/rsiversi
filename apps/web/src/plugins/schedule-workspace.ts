@@ -699,10 +699,10 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     ready=false;
     failure = "";
     renderList();
-    function received() {
+    function received(previousWorkspace?:WorkspaceTask[]) {
       ready=catalogReady && workspaceReady && !failure;
       entries = orderedTasks(pages, workspaceTasks);
-      if (ready) reflectCatalog(controller, entries);
+      if (ready) reflectCatalog(controller, entries, previousWorkspace);
       renderList();
       if (ready && reveal && !creating) {
         reveal=undefined;
@@ -726,9 +726,10 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
             return task.reminder.id === previous.reminder.id &&
               task.revision === previous.revision && task.running === previous.running;
           })) return;
+          const previous = workspaceReady ? workspaceTasks : undefined;
           workspaceTasks = tasks;
           workspaceReady = true;
-          received();
+          received(previous);
         },
         onError:error=>failed(error.message),
         onEnd:()=>failed(t("schedule.disconnected")),
@@ -765,7 +766,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
           if (index >= 0) {
             workspaceTasks.splice(index, 1);
             entries = entries.filter(task => task.workspace?.reminder.id !== entry.rule.id);
-            if (entry.workspace.reused_session_id) reflectCatalog(controller, entries);
+            if (entry.workspace.reused_session_id) reflectCatalog(controller, entries, [entry.workspace]);
             renderList();
           }
         } else if(selected?.key===key && action==="run")feedback.textContent=t(entry.workspace.target==="new"?"schedule.freshQueued":"schedule.queued");

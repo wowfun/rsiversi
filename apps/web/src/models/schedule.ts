@@ -95,19 +95,37 @@ export function reflectLinkedSchedule(controller:WorkbenchController, session:st
     sessions:s.sessions.with(index,{...row,schedule:next})}));
 }
 
-export function reflectCatalog(controller:WorkbenchController, tasks:readonly TaskEntry[]) {
+export function reflectCatalog(
+  controller:WorkbenchController,
+  tasks:readonly TaskEntry[],
+  previousWorkspace?:readonly WorkspaceTask[],
+) {
   const state=controller.store.getSnapshot();
   if(!state.canArchive || !state.sessions.length) return;
-  const next=new Map<string,ScheduleMark>();
+  const next=new Map<string,ScheduleMark|undefined>();
+  if (previousWorkspace) {
+    // Both ends of a reassignment need a refresh, including a deleted last rule.
+    for (const {reused_session_id:id} of previousWorkspace) if (id) next.set(id,undefined);
+    for (const {workspace} of tasks) if (workspace?.reused_session_id) next.set(workspace.reused_session_id,undefined);
+    if (!next.size) return;
+  }
   for (const {rule, nextRun, group, executing, workspace} of tasks) {
     if (!rule.active || (group ? group.exhausted || group.archived || executing : workspace?.pending || workspace?.suspended)) continue;
     const session = group?.position.session_id ?? workspace?.reused_session_id;
-    if (session && !next.has(session)) next.set(session, mark(rule, nextRun, !!workspace));
+    if (session && (!previousWorkspace || next.has(session)) && !next.get(session)) {
+      next.set(session, mark(rule, nextRun, !!workspace));
+    }
   }
   let changed:typeof state.sessions|undefined;
   for(let i=0;i<state.sessions.length;i++) {
     const row=state.sessions[i]!;
+    if(previousWorkspace && !next.has(row.sessionId)) continue;
     const schedule=next.get(row.sessionId);
+    // A live Session projection can be newer than the last completed catalog.
+    if (previousWorkspace && !row.schedule?.workspace) {
+      if (!schedule?.workspace) continue;
+      if (row.schedule && row.schedule.due_ms <= schedule.due_ms) continue;
+    }
     if(!sameMark(schedule,row.schedule)) (changed??=state.sessions.slice())[i]={...row,schedule};
   }
   if(changed) controller.store.setState(s=>({...s,sessions:changed}));

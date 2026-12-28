@@ -22127,6 +22127,12 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     const command=action=>page.locator('#rsi-reminder-detail [data-action="'+action+'"]');
     await field("title").focus();
     assert.equal(await page.evaluate(()=>window.replayWorkspaceCatalog()),0,"repeated task snapshots must not rewrite the panel");
+    await page.evaluate(()=>{
+      // The selected Session's own projection can arrive before its catalog page.
+      const schedule={id:"linked-live",due_ms:Date.now()+60_000,workspace:false};
+      window.__E2E__.controller.store.setState(s=>({...s,
+        sessions:s.sessions.map(row=>row.sessionId==="sess_a"?{...row,schedule}:row)}));
+    });
     for(const running of [false,true,false]) {
       await page.evaluate(value=>window.refreshWorkspaceTask(value),running);
       assert(await field("title").evaluate(input=>input===document.activeElement),"catalog refresh retains editor focus");
@@ -22213,6 +22219,8 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     assert(await query.evaluate(field=>field===document.activeElement),"return focus to Search after deletion");
     assert.equal(await page.evaluate(()=>window.__E2E__.controller.store.getSnapshot().sessions.find(s=>s.sessionId==="sess_b").schedule?.id),
       undefined,"the deleted task cannot leave a stale clock mark");
+    assert.equal(await page.evaluate(()=>window.__E2E__.controller.store.getSnapshot().sessions.find(s=>s.sessionId==="sess_a").schedule?.id),
+      "linked-live","workspace activity cannot clear a newer reminder on another Session");
     const changes=await page.evaluate(()=>window.workspaceChanges);
     assert.deepEqual(changes.slice(1).map(c=>[c.action,c.revision]),[["edit",1],["edit",2],["edit",2],["run",3],["delete",4]]);
     assert.deepEqual(changes[2],changes[3]);
