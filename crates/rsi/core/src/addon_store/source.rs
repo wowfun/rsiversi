@@ -194,10 +194,15 @@ pub(super) fn bounded_read(file: File, maximum: usize) -> Result<Vec<u8>> {
     if !metadata.is_file() {
         return Err(NativeAddonError::Invalid("regular file required"));
     }
-    if metadata.len() > maximum as u64 {
-        return Err(NativeAddonError::Capacity("encoded bytes"));
-    }
-    let mut bytes = Vec::new();
+    read_bytes(file, metadata.len(), maximum)
+}
+
+pub(super) fn read_bytes(file: File, length: u64, maximum: usize) -> Result<Vec<u8>> {
+    let length = usize::try_from(length)
+        .ok()
+        .filter(|&size| size <= maximum)
+        .ok_or(NativeAddonError::Capacity("encoded bytes"))?;
+    let mut bytes = Vec::with_capacity(length);
     file.take(maximum as u64 + 1).read_to_end(&mut bytes)?;
     if bytes.len() > maximum {
         return Err(NativeAddonError::Capacity("encoded bytes"));

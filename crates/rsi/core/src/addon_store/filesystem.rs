@@ -3,6 +3,7 @@ use super::{
     source,
 };
 use crate::writer_lock::WriterLock;
+use rsi_files_native_fs::{FileStamp, metadata_stamp};
 use rustix::fs::{AtFlags, Mode, OFlags, openat};
 use sha2::{Digest as _, Sha256};
 use std::{
@@ -14,8 +15,8 @@ use std::{
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct StoreWatchStamp {
-    root: rsi_files_native_fs::FileStamp,
-    objects: rsi_files_native_fs::FileStamp,
+    root: FileStamp,
+    objects: FileStamp,
     state: Option<(u64, u64, u64, i64, i64, i64, i64)>,
 }
 
@@ -26,40 +27,31 @@ pub(super) struct StoreDirectory {
     objects: File,
 }
 impl StoreDirectory {
-    pub(super) fn watch_stamp(&self) -> Result<StoreWatchStamp> {
-        let euid = rustix::process::geteuid().as_raw();
-        let root_meta = self.root.metadata()?;
-        if root_meta.uid() != euid || root_meta.mode() & 0o022 != 0 {
-            return Err(NativeAddonError::Invalid(
-                "store must be owned by this user without group/other write access",
-            ));
-        }
-        let obj_meta = self.objects.metadata()?;
-        if obj_meta.uid() != euid || obj_meta.mode() & 0o022 != 0 {
-            return Err(NativeAddonError::Invalid(
-                "store must be owned by this user without group/other write access",
-            ));
-        }
-        let root_stamp = rsi_files_native_fs::metadata_stamp(&root_meta);
+    pub(super) fn check(&self) -> Result<(FileStamp, FileStamp)> {
+        let root = metadata_stamp(&owned(&self.root)?);
+        let objects = owned(&self.objects)?;
         #[cfg(target_os = "linux")]
-        if rsi_files_native_fs::named_stamp(&self.path)? != root_stamp {
-            return Err(NativeAddonError::Conflict);
-        }
+        let current = rsi_files_native_fs::named_stamp(&self.path)?;
         #[cfg(not(target_os = "linux"))]
-        {
-            let current = rsi_files_native_fs::open_absolute_directory_no_follow(&self.path)?
-                .into_std_file();
-            if identity(&current)? != (root_meta.dev(), root_meta.ino()) {
-                return Err(NativeAddonError::Conflict);
-            }
+        let current = metadata_stamp(
+            &rsi_files_native_fs::open_absolute_directory_no_follow(&self.path)?
+                .into_std_file()
+                .metadata()?,
+        );
+        if root.file_id != current.file_id {
+            return Err(NativeAddonError::Conflict);
         }
         let objects_stat = rustix::fs::statat(&self.root, "objects", AtFlags::SYMLINK_NOFOLLOW)?;
         if rustix::fs::FileType::from_raw_mode(objects_stat.st_mode)
             != rustix::fs::FileType::Directory
-            || (objects_stat.st_dev, objects_stat.st_ino) != (obj_meta.dev(), obj_meta.ino())
+            || (objects_stat.st_dev, objects_stat.st_ino) != (objects.dev(), objects.ino())
         {
             return Err(NativeAddonError::Conflict);
         }
+        Ok((root, metadata_stamp(&objects)))
+    }
+    pub(super) fn watch_stamp(&self) -> Result<StoreWatchStamp> {
+        let (root, objects) = self.check()?;
         let state = match rustix::fs::statat(&self.root, "state.json", AtFlags::SYMLINK_NOFOLLOW) {
             Ok(st) => {
                 if rustix::fs::FileType::from_raw_mode(st.st_mode)
@@ -67,11 +59,7 @@ impl StoreDirectory {
                 {
                     return Err(NativeAddonError::Invalid("regular store file required"));
                 }
-                if st.st_uid != euid || st.st_mode & 0o022 != 0 {
-                    return Err(NativeAddonError::Invalid(
-                        "store must be owned by this user without group/other write access",
-                    ));
-                }
+                check_owner(st.st_uid, st.st_mode & 0o022 != 0)?;
                 Some((
                     st.st_dev,
                     st.st_ino,
@@ -86,8 +74,8 @@ impl StoreDirectory {
             Err(error) => return Err(error.into()),
         };
         Ok(StoreWatchStamp {
-            root: root_stamp,
-            objects: rsi_files_native_fs::metadata_stamp(&obj_meta),
+            root,
+            objects,
             state,
         })
     }
@@ -121,21 +109,9 @@ impl StoreDirectory {
             objects,
         })
     }
-    pub(super) fn check(&self) -> Result<()> {
-        owned(&self.root)?;
-        owned(&self.objects)?;
-        let current =
-            rsi_files_native_fs::open_absolute_directory_no_follow(&self.path)?.into_std_file();
-        if identity(&current)? != identity(&self.root)?
-            || identity(&directory_at(&self.root, "objects")?)? != identity(&self.objects)?
-        {
-            return Err(NativeAddonError::Conflict);
-        }
-        Ok(())
-    }
     pub(super) fn object_path(&self, digest: &str) -> Result<PathBuf> {
         self.check()?;
-        owned(&regular_at(&self.objects, digest)?)?;
+        regular_at(&self.objects, digest)?;
         Ok(self.path.join("objects").join(digest))
     }
     pub(super) fn lock(&self) -> Result<WriterLock> {
@@ -172,15 +148,14 @@ impl StoreDirectory {
         Ok(())
     }
     pub(super) fn read_index(&self) -> Result<Option<Vec<u8>>> {
-        let file = match regular_at(&self.root, "state.json") {
+        let (file, length) = match regular_at(&self.root, "state.json") {
             Ok(file) => file,
             Err(NativeAddonError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(None);
             }
             Err(error) => return Err(error),
         };
-        owned(&file)?;
-        source::bounded_read(file, MAXIMUM_NATIVE_ADDON_STATE_BYTES).map(Some)
+        source::read_bytes(file, length, MAXIMUM_NATIVE_ADDON_STATE_BYTES).map(Some)
     }
     pub(super) fn install_object(
         &self,
@@ -276,9 +251,7 @@ impl StoreDirectory {
             if !source::digest(name) {
                 return Err(NativeAddonError::Invalid("unmanaged object"));
             }
-            let file = regular_at(&self.objects, name)?;
-            owned(&file)?;
-            let length = file.metadata()?.len();
+            let (_, length) = regular_at(&self.objects, name)?;
             if length > rsi_meta_native_loader::MAX_ARTIFACT_BYTES {
                 return Err(NativeAddonError::Capacity("artifact bytes"));
             }
@@ -310,26 +283,25 @@ fn reclaim_stage(directory: &File, name: &str, maximum: u64) -> Result<()> {
     if !staged_name(name) {
         return Err(NativeAddonError::Invalid("unmanaged store entry"));
     }
-    let file = regular_at(directory, name)?;
-    owned(&file)?;
-    if file.metadata()?.len() > maximum {
+    let (_, length) = regular_at(directory, name)?;
+    if length > maximum {
         return Err(NativeAddonError::Capacity("abandoned staging bytes"));
     }
     rustix::fs::unlinkat(directory, name, AtFlags::empty())?;
     Ok(())
 }
-fn owned(file: &File) -> Result<()> {
+fn owned(file: &File) -> Result<std::fs::Metadata> {
     let metadata = file.metadata()?;
-    if metadata.uid() != rustix::process::geteuid().as_raw() || metadata.mode() & 0o022 != 0 {
+    check_owner(metadata.uid(), metadata.mode() & 0o022 != 0)?;
+    Ok(metadata)
+}
+fn check_owner(uid: u32, writable_by_others: bool) -> Result<()> {
+    if uid != rustix::process::geteuid().as_raw() || writable_by_others {
         return Err(NativeAddonError::Invalid(
             "store must be owned by this user without group/other write access",
         ));
     }
     Ok(())
-}
-fn identity(file: &File) -> Result<(u64, u64)> {
-    let metadata = file.metadata()?;
-    Ok((metadata.dev(), metadata.ino()))
 }
 fn directory_at(parent: &File, name: &str) -> Result<File> {
     Ok(openat(
@@ -340,21 +312,21 @@ fn directory_at(parent: &File, name: &str) -> Result<File> {
     )?
     .into())
 }
-fn regular_at(parent: &File, name: &str) -> Result<File> {
+fn regular_at(parent: &File, name: &str) -> Result<(File, u64)> {
     let file = File::from(openat(
         parent,
         name,
         OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOFOLLOW,
         Mode::empty(),
     )?);
-    if !file.metadata()?.is_file() {
+    let metadata = owned(&file)?;
+    if !metadata.is_file() {
         return Err(NativeAddonError::Invalid("regular store file required"));
     }
-    Ok(file)
+    Ok((file, metadata.len()))
 }
-fn verify_object(file: File, expected: &str, bytes: u64) -> Result<()> {
-    owned(&file)?;
-    if file.metadata()?.len() != bytes {
+fn verify_object((file, length): (File, u64), expected: &str, bytes: u64) -> Result<()> {
+    if length != bytes {
         return Err(NativeAddonError::DigestMismatch);
     }
     let mut reader = file.take(bytes + 1);

@@ -77,6 +77,27 @@ fn oversized_or_linked_abandoned_staging_is_rejected_without_unlinking() {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn snapshot_checks_the_retained_object_directory_without_reopening_it() {
+    use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let store = NativeAddonStore::open(root.join("store")).unwrap();
+    let objects = root.join("store/objects");
+    let watch = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC).unwrap();
+    inotify::add_watch(&watch, &objects, WatchFlags::OPEN).unwrap();
+    assert!(store.snapshot().unwrap().enabled.is_empty());
+    let mut buffer = [0_u8; 128];
+    assert_eq!(
+        rustix::io::read(&watch, &mut buffer[..]),
+        Err(rustix::io::Errno::AGAIN)
+    );
+    fs::rename(&objects, root.join("retained")).unwrap();
+    symlink(root.join("retained"), &objects).unwrap();
+    assert!(store.snapshot().is_err());
+}
+
 #[test]
 fn retained_root_and_object_handles_never_redirect_writes_after_replacement() {
     for object in [false, true] {

@@ -306,7 +306,8 @@ impl NativeAddonStore {
         self.publish(&before, after, record)
     }
     fn read_state(&self) -> Result<State> {
-        self.directory.check()?;
+        // Only the pinned root and its owned, no-follow index are used here.
+        // Check live directory bindings once before returning the selection.
         let state = match self.directory.read_index()? {
             Some(bytes) => {
                 rsi_counters::observe!(Serialization, serde_json::from_slice::<State>(&bytes))

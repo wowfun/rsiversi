@@ -775,9 +775,12 @@ verifies any reused digest object, and activation verifies the selected bytes.
 A source-state publication uses file sync and atomic rename. Its receipt reports
 whether the containing directory sync succeeded after publication; that later
 failure never becomes an ordinary pre-publication error or triggers a rollback.
-Root and object-directory replacement reject subsequent operations. These are
-local storage mechanics, without a Windows writer, remote marketplace or version
-solver.
+A snapshot reads through the retained root. Before returning a selection the
+store checks both retained directories against their current names and owner
+permissions. It inspects the single `objects` name relative to that root
+without following links or opening a second object directory. A replaced root
+or object directory rejects later reads and writes. These are local storage
+mechanics without a Windows writer, remote marketplace or version solver.
 
 `StandardComposition::native_addon_manager` constructs an explicit local staging
 owner from an acquired store and one supplied `NativeCatalog`. Construction
