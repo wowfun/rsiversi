@@ -142,9 +142,7 @@ impl Runtime {
         };
         let state = self.inner.state.lock().expect("runtime state poisoned");
         if let Some(owner) = context.owner {
-            let fiber = state.fibers.get(&owner.fiber)?;
-            let data = fiber.data.lock().expect("fiber state poisoned");
-            Runtime::validate_live_owner_data(owner, &data).ok()?;
+            drop(owner.live_in(&state.fibers).ok()?);
         }
         let entry = state.local_providers.get(&slot)?;
         let visible = entry.visibility == SupplyVisibility::Active
@@ -162,16 +160,8 @@ impl Runtime {
         binding: &Arc<LocalBinding>,
     ) -> Result<bool> {
         let mut state = self.inner.state.lock().expect("runtime state poisoned");
-        let fiber = state
-            .fibers
-            .get(&owner.fiber)
-            .cloned()
-            .ok_or(MetaError::StaleContext {
-                fiber: owner.fiber,
-                generation: owner.generation,
-            })?;
-        let mut data = fiber.data.lock().expect("fiber state poisoned");
-        Runtime::validate_live_owner_data(owner, &data)?;
+        let state = &mut *state;
+        let (_, mut data) = owner.live_in(&state.fibers)?;
         let visible = matches!(data.state, FiberState::Active);
         let active = data.active.as_mut().ok_or(MetaError::StaleContext {
             fiber: owner.fiber,
@@ -208,6 +198,7 @@ impl Runtime {
                 },
             },
         );
+        drop(data);
         state.advance_revision();
         Ok(visible)
     }

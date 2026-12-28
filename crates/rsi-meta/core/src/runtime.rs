@@ -16,7 +16,7 @@ use std::any::{Any, TypeId};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, MutexGuard, Weak};
 use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
@@ -362,6 +362,27 @@ struct Owner {
     generation: FiberGeneration,
 }
 
+impl Owner {
+    fn live_in(
+        self,
+        fibers: &BTreeMap<FiberId, Arc<Fiber>>,
+    ) -> Result<(usize, MutexGuard<'_, FiberData>)> {
+        rsi_counters::observe!(Verification);
+        let stale = || MetaError::StaleContext {
+            fiber: self.fiber,
+            generation: self.generation,
+        };
+        let fiber = fibers.get(&self.fiber).ok_or_else(stale)?;
+        let data = fiber.data.lock().expect("fiber state poisoned");
+        if data.generation != self.generation
+            || !matches!(data.state, FiberState::Loading | FiberState::Active)
+        {
+            return Err(stale());
+        }
+        Ok((fiber.depth, data))
+    }
+}
+
 #[derive(Clone, Debug)]
 struct CallTrace {
     origin: FiberId,
@@ -612,6 +633,7 @@ impl Runtime {
             notify,
         } = prepared;
         let owner_runtime = Arc::downgrade(&self.inner);
+        rsi_counters::observe!(Verification);
         if !runtime.ptr_eq(&owner_runtime) {
             return Err(MetaError::PreparedForDifferentRuntime);
         }
@@ -729,18 +751,6 @@ impl Runtime {
             fiber: owner.fiber,
             generation: owner.generation,
         })
-    }
-
-    fn validate_live_owner_data(owner: Owner, data: &FiberData) -> Result<()> {
-        if data.generation != owner.generation
-            || !matches!(data.state, FiberState::Loading | FiberState::Active)
-        {
-            return Err(MetaError::StaleContext {
-                fiber: owner.fiber,
-                generation: owner.generation,
-            });
-        }
-        Ok(())
     }
 
     fn isolation_for(

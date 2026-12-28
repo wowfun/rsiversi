@@ -14,10 +14,9 @@ impl Runtime {
         let owner = context.owner.ok_or_else(|| MetaError::ServiceUnavailable {
             service: key.clone(),
         })?;
-        let fiber = self.owner_fiber(owner)?;
         let (binding, capabilities) = {
-            let data = fiber.data.lock().expect("fiber state poisoned");
-            Self::validate_live_owner_data(owner, &data)?;
+            let state = self.inner.state.lock().expect("runtime state poisoned");
+            let (_, data) = owner.live_in(&state.fibers)?;
             let active = data
                 .active
                 .as_ref()

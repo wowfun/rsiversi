@@ -1,6 +1,7 @@
 #![cfg(feature = "parity-counters")]
 
 use async_trait::async_trait;
+use rsi_counters::Category;
 use rsi_meta::{
     ActivationPlan, Context, FiberState, MetaError, PluginFactory, PreparedActivation, Result,
     Runtime,
@@ -108,7 +109,14 @@ async fn apply_child(runtime: &Runtime) -> (u64, u64) {
     let (first, selected) = siblings.next().unwrap();
     let next = siblings.next().unwrap();
     let last = siblings.next().unwrap();
-    let binding_locks = rsi_counters::snapshot(true)[rsi_counters::Category::Locking as usize];
+    let binding = rsi_counters::snapshot(true);
+    let rebound = context
+        .bind_child_positions(vec![Some(old.clone())])
+        .unwrap();
+    let reuse = rsi_counters::snapshot(true);
+    drop(rebound);
+    assert!(root.bind_child_positions(vec![Some(old.clone())]).is_err());
+    let rejected = rsi_counters::snapshot(true);
     assert_eq!(first, old);
     assert_ne!(next.0, last.0);
     let prepare = || {
@@ -128,12 +136,23 @@ async fn apply_child(runtime: &Runtime) -> (u64, u64) {
         selected.apply_prepared(prepare()).await,
         Err(MetaError::StaleContext { .. })
     ));
+    rsi_counters::snapshot(true);
+    assert!(context.bind_child_positions(vec![None]).is_err());
+    let stale = rsi_counters::snapshot(true);
     let resources = runtime.resource_snapshot();
     assert_eq!(resources.preparations.current, 0);
     assert_eq!(resources.fibers.current, 0);
     assert_eq!(
-        binding_locks, 3,
+        binding[Category::Locking as usize],
+        3,
         "one registry, one parent and one order guard"
     );
+    let observed = [binding, reuse, rejected, stale].map(|counts| {
+        (
+            counts[Category::Verification as usize],
+            counts[Category::Budgets as usize],
+        )
+    });
+    assert_eq!(observed, [(2, 2), (2, 1), (1, 1), (1, 1)]);
     (root_locks, child_locks)
 }

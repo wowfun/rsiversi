@@ -76,6 +76,11 @@ admission. Do not charge each field access as a separate parse. For typed
 programs and parsed documents, count a step or node batch once where its
 length is admitted. Count the identity check where a node enters the
 unique instance set and the identifier byte limits where they are applied.
+In Runtime composition count one verification per prepared Runtime, live
+owner lookup (including an absent Fiber) or supplied position check. An
+input length admission and a capacity reservation are distinct budget
+decisions. The latter is per reservation, even for multiple new positions.
+An existing position needs no reservation. Applying a child checks depth.
 Desktop is a separate time and memory comparison. Electron main and preload
 realms are outside these Web workloads.
 

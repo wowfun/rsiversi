@@ -73,6 +73,7 @@ impl CompositionOrder {
 
     fn reserve(&self, count: usize) -> Result<MutexGuard<'_, OrderState>> {
         let state = self.state.lock().expect("composition order poisoned");
+        rsi_counters::observe!(Budgets);
         if count > self.maximum - state.positions.len() {
             return Err(MetaError::CapacityExhausted {
                 resource: "composition positions",
@@ -237,6 +238,7 @@ impl ChildPosition {
         })
     }
     fn validate(&self, order: &CompositionOrder, owner: Option<Owner>) -> Result<()> {
+        rsi_counters::observe!(Verification);
         if !std::ptr::eq(Arc::as_ptr(&self.0.order), order) || self.0.owner != owner {
             return Err(MetaError::InvalidInput(
                 "composition position belongs to another parent or Runtime".into(),
@@ -294,6 +296,7 @@ impl Context {
     ) -> Result<impl ExactSizeIterator<Item = (ChildPosition, Self)> + '_> {
         let _admission = self.runtime.begin_admission()?;
         let order = &self.runtime.inner.composition_order;
+        rsi_counters::observe!(Budgets);
         if positions.len() > order.maximum {
             return Err(MetaError::CapacityExhausted {
                 resource: "composition positions",
@@ -331,6 +334,7 @@ impl Context {
         depth: usize,
         parent: Option<&FiberData>,
     ) -> Result<(FiberId, PositionOccupancy)> {
+        rsi_counters::observe!(Budgets);
         if depth >= self.runtime.inner.limits.topology.maximum_fiber_depth {
             return Err(MetaError::CapacityExhausted {
                 resource: "fiber depth",
@@ -357,6 +361,7 @@ impl Context {
     /// No Fiber, effect, or registration generation changes.
     pub fn reorder_children(&self, positions: &[ChildPosition]) -> Result<()> {
         let _admission = self.runtime.begin_admission()?;
+        rsi_counters::observe!(Budgets);
         if positions.len()
             > self
                 .runtime
@@ -403,16 +408,8 @@ impl Context {
         let Some(owner) = self.owner else {
             return Ok((0, None));
         };
-        let fiber = state
-            .fibers
-            .get(&owner.fiber)
-            .ok_or(MetaError::StaleContext {
-                fiber: owner.fiber,
-                generation: owner.generation,
-            })?;
-        let data = fiber.data.lock().expect("fiber state poisoned");
-        Runtime::validate_live_owner_data(owner, &data)?;
-        Ok((fiber.depth, Some(data)))
+        let (depth, data) = owner.live_in(&state.fibers)?;
+        Ok((depth, Some(data)))
     }
 }
 
@@ -484,15 +481,16 @@ impl RegistrationOrderSnapshot {
             });
         };
         let order = &first.position.0.order;
+        rsi_counters::observe!(Budgets);
         if positions.len() > order.maximum_order_entries {
             return Err(MetaError::CapacityExhausted {
                 resource: "registration order snapshot entries",
             });
         }
-        if positions
-            .iter()
-            .any(|position| !Arc::ptr_eq(order, &position.position.0.order))
-        {
+        if positions[1..].iter().any(|position| {
+            rsi_counters::observe!(Verification);
+            !Arc::ptr_eq(order, &position.position.0.order)
+        }) {
             return Err(MetaError::InvalidInput(
                 "contribution order cannot combine different Runtimes".into(),
             ));

@@ -62,7 +62,9 @@ Evidence covers:
   dependency cycle;
 - binding a sibling set with one live parent lookup and one order guard,
   preserving previously selected positions across reloads and returning
-  all unused capacity on a failed batch;
+  all unused capacity on a failed batch. The counter build distinguishes
+  live owner and position checks, rejected selections, input limits and
+  actual reservations;
 - initial child admission taking only the parent guard beyond the cost of
   root admission, with stale selection unable to install a child or retain
   preparation resources;

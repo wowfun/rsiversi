@@ -4,6 +4,7 @@ use super::*;
 
 impl Context {
     pub(crate) fn ensure_same_authority(&self, other: &Self) -> Result<()> {
+        rsi_counters::observe!(Verification);
         if !Arc::ptr_eq(&self.runtime.inner, &other.runtime.inner) {
             return Err(MetaError::CapabilityFromDifferentRuntime);
         }
@@ -32,9 +33,13 @@ impl Context {
         let Some(owner) = self.owner else {
             return Ok(self.runtime.inner.runtime_admission.retirement_observer());
         };
-        let fiber = self.runtime.owner_fiber(owner)?;
-        let data = fiber.data.lock().expect("fiber state poisoned");
-        Runtime::validate_live_owner_data(owner, &data)?;
+        let state = self
+            .runtime
+            .inner
+            .state
+            .lock()
+            .expect("runtime state poisoned");
+        let (_, data) = owner.live_in(&state.fibers)?;
         let active = data.active.as_ref().ok_or(MetaError::StaleContext {
             fiber: owner.fiber,
             generation: owner.generation,

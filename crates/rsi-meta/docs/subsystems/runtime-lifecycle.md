@@ -25,6 +25,9 @@ Every structural mutation validates the Context's Runtime, Fiber, and
 generation at its linearization point. A stale Context can be inspected but
 cannot publish, open a call, register an effect, or create a child. Root
 Contexts can apply root plugins but cannot impersonate a plugin generation.
+Operations that need a live owner borrow the Fiber under the registry guard
+and check its generation with the Fiber guard held. A missing Fiber and a
+retired generation are both stale. This lookup grants no ongoing lease.
 Applying a prepared child checks its parent generation once under the registry
 and parent guards. The same admission claims its direct-child position and
 links the Fiber to that generation before publishing registry membership.

@@ -256,16 +256,8 @@ impl Runtime {
         maximum_slot_listeners: Option<usize>,
     ) -> Result<()> {
         let mut state = self.inner.state.lock().expect("runtime state poisoned");
-        let fiber = state
-            .fibers
-            .get(&owner.fiber)
-            .cloned()
-            .ok_or(MetaError::StaleContext {
-                fiber: owner.fiber,
-                generation: owner.generation,
-            })?;
-        let mut data = fiber.data.lock().expect("fiber state poisoned");
-        Runtime::validate_live_owner_data(owner, &data)?;
+        let state = &mut *state;
+        let (_, mut data) = owner.live_in(&state.fibers)?;
         let position = data
             .position
             .as_ref()
@@ -277,6 +269,7 @@ impl Runtime {
             generation: owner.generation,
         })?;
         if maximum_slot_listeners.is_some_and(|maximum| {
+            rsi_counters::observe!(Budgets);
             state
                 .local_listeners
                 .get(&slot)
@@ -300,6 +293,7 @@ impl Runtime {
         state
             .local_listener_events
             .insert(id, LocalListenerLocation { slot });
+        drop(data);
         state.advance_revision();
         Ok(())
     }
@@ -320,15 +314,7 @@ impl Runtime {
         let bindings = {
             let mut state = self.inner.state.lock().expect("runtime state poisoned");
             if let Some(owner) = context.owner {
-                let fiber = state
-                    .fibers
-                    .get(&owner.fiber)
-                    .ok_or(MetaError::StaleContext {
-                        fiber: owner.fiber,
-                        generation: owner.generation,
-                    })?;
-                let data = fiber.data.lock().expect("fiber state poisoned");
-                Runtime::validate_live_owner_data(owner, &data)?;
+                drop(owner.live_in(&state.fibers)?);
             }
             self.inner.composition_order.snapshot(|order| {
                 state.local_listeners.get_mut(&slot).map_or_else(
