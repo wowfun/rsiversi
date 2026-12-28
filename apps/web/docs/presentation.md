@@ -942,6 +942,9 @@ Omitted lines between hunks can change either file's syntax, so start
 fresh at the next hunk. Discard the input list after highlighting. Only
 the mounted review owns its ranges. Closing or replacing it cancels
 unfinished highlighting and removes those ranges from the document.
+A partial replacement also marks the changed characters between the
+common prefix and suffix. A completely replaced line already has a
+background and a sign, so it needs no second highlight.
 With wrapping off, lines of one kind within a hunk share a selectable text block. Empty
 lines keep their line number and sign. The Unified review fills the available
 height beneath the controls. All hunks on a page share one horizontal scroll

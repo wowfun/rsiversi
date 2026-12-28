@@ -367,7 +367,7 @@ export function recordedCode(doc: Document, text: string, language: string) {
   return block;
 }
 
-/** Exclude a replacement's common prefix and suffix without splitting UTF-16 surrogate pairs. */
+/** Narrow the line highlight only where a shared prefix or suffix ends on a code point boundary. */
 export function innerChange(text: string, other: string) {
   let start = 0;
   const shortest = Math.min(text.length,other.length);
@@ -377,7 +377,7 @@ export function innerChange(text: string, other: string) {
   while (tail < shortest - start && text[text.length - 1 - tail] === other[other.length - 1 - tail]) tail++;
   if (tail && /[\udc00-\udfff]/.test(text[text.length - tail]!)) tail--;
   const end = text.length - tail;
-  return start < end ? {start,end} : undefined;
+  return start < end && (start || tail) ? {start,end} : undefined;
 }
 
 /** Highlights share their styles across panes. Each pane removes only its own ranges. */

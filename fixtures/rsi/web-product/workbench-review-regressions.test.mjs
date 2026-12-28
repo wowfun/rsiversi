@@ -9001,22 +9001,28 @@ async function checkReviewHighlights(page) {
       "@@ -1,2 +1,2 @@", " /* shared", "-const before", "+const after",
       "@@ -15,4 +15,4 @@", " const visible", "-/* old", "+// new",
       " const shared", "-const previous", "+const current",
+      "@@ -25 +25 @@", "-red", "+green",
     ].join("\n"), "sample.patch");
     const comments = () => Array.from(CSS.highlights.get("rsi-tok-cmt") ?? [])
       .filter(range => host.contains(range.startContainer))
       .map(range => range.startContainer.substringData(range.startOffset, range.endOffset - range.startOffset))
       .filter(text => text.startsWith("const")).sort();
     try {
-      const unified = comments();
+      const changes = side => Array.from(CSS.highlights.get("rsi-diff-" + side) ?? [])
+        .filter(range => host.contains(range.startContainer))
+        .map(range => range.startContainer.substringData(range.startOffset, range.endOffset - range.startOffset)).sort();
+      const highlights = () => [comments(), changes("old"), changes("new")];
+      const unified = highlights();
       host.querySelector('[data-review-tool="split"]').click();
-      const split = comments();
+      const split = highlights();
       host.querySelector('[data-review-tool="wrap"]').click();
-      return [unified, split, comments()];
+      return [unified, split, highlights()];
     } finally { close(); host.remove(); }
   });
   const expectedComments = ["const after","const before","const previous","const shared"];
-  assert.deepEqual(colors,[expectedComments,expectedComments,expectedComments],
-    "Use both files' syntax on context lines and restart on disjoint hunks");
+  const expected = [expectedComments, ["* old","before","previous"], ["/ new","after","current"]];
+  assert.deepEqual(colors,[expected,expected,expected],
+    "Keep syntax local to each hunk and mark only the changed part of a replacement");
 }
 
 async function checkReviewRows(context, origin, locale) {
