@@ -1512,6 +1512,70 @@ async fn manual_source_policy_keeps_active_graph_until_explicit_reload() {
 }
 
 #[tokio::test]
+async fn watching_starts_when_replacement_introduces_the_first_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("profile.toml");
+    let runtime = Runtime::default();
+    let resolver = Arc::new(Resolver {
+        starts: Arc::default(),
+        fail_once: Arc::default(),
+        prepare_calls: Arc::default(),
+        mode: UpdateMode::Replayable,
+        cleanup_gate: None,
+    });
+    let input = |program| {
+        rsi_meta_profile::ProfileInput::new(
+            resolver.clone(),
+            program,
+            environment(temp.path()),
+            ProfileLimits::default(),
+        )
+    };
+    let bootstrap = ProfileBootstrap::prepare_input(
+        &runtime,
+        input(ProfileProgram::from_profile(
+            rsi_meta_profile::Profile::default(),
+        )),
+    )
+    .unwrap();
+    let control = bootstrap.control();
+    let handle = runtime
+        .root()
+        .apply(
+            ResolvedFactory::linked(
+                "profile",
+                "1",
+                UpdateMode::RestartRequired,
+                bootstrap.factory(),
+            ),
+            Value::Null,
+        )
+        .await
+        .unwrap();
+    assert_eq!(control.status().watcher(), WatcherHealth::Inactive);
+    std::fs::write(&path, "format = 1\n").unwrap();
+    replace(
+        &bootstrap.updater(),
+        &input(ProfileProgram::from_file(&path)),
+    )
+    .await;
+    assert_eq!(control.status().watcher(), WatcherHealth::Healthy);
+
+    let mut changes = control.subscribe();
+    write_profile(&path, "first");
+    let ready = changes.wait_for(|status| {
+        status.health() == ProfileHealth::Converged && status.observed().len() == 1
+    });
+    tokio::time::timeout(Duration::from_secs(3), ready)
+        .await
+        .expect("accepted file never observed")
+        .unwrap();
+    assert_eq!(resolver.starts.load(Ordering::SeqCst), 1);
+    assert!(handle.dispose().await.is_clean());
+    assert!(runtime.shutdown().await.is_clean());
+}
+
+#[tokio::test]
 async fn watcher_reloads_changed_sources_and_subscription_observes_completion() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("profile.toml");

@@ -2,7 +2,6 @@ use super::{ProfileCandidate, ProfileError, ProfileLimits, Result, WatcherHealth
 use crate::native_source::{SourceStamp, read_profile_source_with_stamp};
 use sha2::{Digest as _, Sha256};
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -13,11 +12,6 @@ pub(super) struct WatchPlan(Arc<WatchPlanInner>);
 struct WatchPlanInner {
     fingerprints: BTreeMap<PathBuf, [u8; 32]>,
     stamps: BTreeMap<PathBuf, SourceStamp>,
-}
-
-pub(super) enum WatchProbe {
-    MetadataUnchanged,
-    ContentVerified(WatchPlan),
 }
 
 impl WatchPlan {
@@ -71,27 +65,16 @@ impl WatchPlan {
         })))
     }
 
-    pub(super) fn probe(
-        baseline: &Self,
-        limits: &ProfileLimits,
-        force_content_audit: bool,
-    ) -> Result<WatchProbe> {
-        if !force_content_audit && baseline.metadata_unchanged(limits) {
-            return Ok(WatchProbe::MetadataUnchanged);
-        }
-        Self::capture(baseline.0.fingerprints.keys(), limits).map(WatchProbe::ContentVerified)
+    pub(super) fn recapture(&self, limits: &ProfileLimits) -> Result<Self> {
+        Self::capture(self.0.fingerprints.keys(), limits)
     }
 
-    pub(super) fn metadata_unchanged(&self, limits: &ProfileLimits) -> bool {
-        for (path, expected) in &self.0.stamps {
-            let Ok(actual) = source_stamp(path, limits) else {
-                return false;
-            };
-            if &actual != expected {
-                return false;
-            }
-        }
-        true
+    pub(super) fn metadata_unchanged(&self) -> bool {
+        self.0.stamps.iter().all(|(path, expected)| {
+            path.symlink_metadata().is_ok_and(|metadata| {
+                metadata.is_file() && SourceStamp::from_metadata(&metadata) == *expected
+            })
+        })
     }
 
     pub(super) fn health(&self) -> WatcherHealth {
@@ -117,32 +100,29 @@ impl WatchPlan {
     }
 }
 
-fn source_stamp(path: &PathBuf, limits: &ProfileLimits) -> Result<SourceStamp> {
-    let metadata = fs::symlink_metadata(path).map_err(|_| ProfileError::Source {
-        message: "cannot read a required watched source".to_owned(),
-    })?;
-    if !metadata.file_type().is_file() {
-        return Err(ProfileError::Source {
-            message: "a required watched source is not a regular file".to_owned(),
-        });
-    }
-    let length = metadata.len();
-    if length > limits.maximum_document_bytes as u64 {
-        return Err(ProfileError::CapacityExceeded {
-            resource: "document bytes",
-            maximum: limits.maximum_document_bytes,
-        });
-    }
-    Ok(SourceStamp {
-        length,
-        modified: metadata.modified().ok(),
-    })
-}
-
 #[cfg(test)]
 mod watch_tests {
     use super::*;
     use crate::{ProfileCompiler, ProfileEnvironment, ProfileProgram};
+    use std::fs;
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_save_with_unchanged_length_and_mtime_wakes_the_content_check() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("profile.toml");
+        fs::write(&path, b"format = 1\n# one\n").unwrap();
+        let limits = ProfileLimits::default();
+        let plan = WatchPlan::capture([&path], &limits).unwrap();
+        let changed = temp.path().join("changed");
+        fs::write(&changed, b"format = 1\n# two\n").unwrap();
+        fs::File::open(&changed)
+            .unwrap()
+            .set_modified(path.metadata().unwrap().modified().unwrap())
+            .unwrap();
+        fs::rename(changed, path).unwrap();
+        assert!(!plan.metadata_unchanged());
+    }
 
     #[test]
     fn metadata_fast_path_coherent_compile_baseline_and_forced_audit_work() {
@@ -152,16 +132,9 @@ mod watch_tests {
         let limits = ProfileLimits::default();
         let baseline = WatchPlan::capture(std::slice::from_ref(&path), &limits).unwrap();
 
-        assert!(matches!(
-            WatchPlan::probe(&baseline, &limits, false).unwrap(),
-            WatchProbe::MetadataUnchanged
-        ));
+        assert!(baseline.metadata_unchanged());
         fs::write(&path, b"format = 2\n").unwrap();
-        let WatchProbe::ContentVerified(changed) =
-            WatchPlan::probe(&baseline, &limits, true).unwrap()
-        else {
-            panic!("forced audit must hash content");
-        };
+        let changed = baseline.recapture(&limits).unwrap();
         assert_ne!(changed.fingerprints(), baseline.fingerprints());
 
         // A save between compilation and installation must be visible on the first probe.
@@ -173,11 +146,8 @@ mod watch_tests {
         let mut candidate = compiler.compile(&ProfileProgram::from_file(&path)).unwrap();
         fs::write(&path, b"format = 1\n# v2-saved-before-establish\n").unwrap();
         let established = WatchPlan::take(&mut candidate);
-        let WatchProbe::ContentVerified(detected) =
-            WatchPlan::probe(&established, &limits, false).unwrap()
-        else {
-            panic!("post-compile save was masked");
-        };
+        assert!(!established.metadata_unchanged());
+        let detected = established.recapture(&limits).unwrap();
         assert_ne!(detected.fingerprints(), established.fingerprints());
     }
 }

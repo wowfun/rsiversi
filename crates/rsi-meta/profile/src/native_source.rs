@@ -5,8 +5,10 @@ use std::time::SystemTime;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct SourceStamp {
-    pub(crate) length: u64,
-    pub(crate) modified: Option<SystemTime>,
+    length: u64,
+    modified: Option<SystemTime>,
+    #[cfg(unix)]
+    identity: (u64, u64),
 }
 
 impl SourceStamp {
@@ -14,6 +16,11 @@ impl SourceStamp {
         Self {
             length: meta.len(),
             modified: meta.modified().ok(),
+            #[cfg(unix)]
+            identity: {
+                use std::os::unix::fs::MetadataExt as _;
+                (meta.dev(), meta.ino())
+            },
         }
     }
 }

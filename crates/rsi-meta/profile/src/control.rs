@@ -16,7 +16,7 @@ pub use updates::{ProfileInput, ProfileUpdateHandle, ProfileUpdateTicket};
 #[cfg(not(target_family = "wasm"))]
 mod native_watch;
 #[cfg(not(target_family = "wasm"))]
-use native_watch::{WatchPlan, WatchProbe};
+use native_watch::WatchPlan;
 
 #[cfg(target_family = "wasm")]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1571,82 +1571,75 @@ impl Controller {
     }
 
     #[cfg(not(target_family = "wasm"))]
-    async fn poll_sources(self: &Arc<Self>, mut stop: watch::Receiver<bool>) {
+    fn apply_watch_policy(&self, enabled: bool) {
+        if !enabled {
+            self.dirty.store(false, Ordering::Release);
+        }
+        let mut state = self.state.lock().expect("Profile state poisoned");
+        let Some(state) = state.as_mut() else { return };
+        let watcher = match (enabled, state.watcher) {
+            (false, _) => WatcherHealth::Inactive,
+            (true, WatcherHealth::Inactive) => state.watch_plan.health(),
+            (true, _) => return,
+        };
+        if state.watcher != watcher {
+            state.watcher = watcher;
+            let mut status = self.status_tx.borrow().clone();
+            status.watcher = watcher;
+            self.publish_status(status);
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    async fn poll_sources(&self, mut stop: watch::Receiver<bool>) {
         let mut policy = self.source_watch.subscribe();
-        loop {
-            if *stop.borrow() {
-                return;
-            }
-            let enabled = *policy.borrow_and_update();
-            let mut active_watch = false;
-            {
-                let mut state = self.state.lock().expect("Profile state poisoned");
-                if let Some(state) = state.as_mut() {
-                    let watcher = if enabled {
-                        if state.watcher == WatcherHealth::Inactive {
-                            state.watch_plan.health()
-                        } else {
-                            state.watcher
-                        }
-                    } else {
-                        WatcherHealth::Inactive
-                    };
-                    active_watch = watcher != WatcherHealth::Inactive;
-                    if state.watcher != watcher {
-                        state.watcher = watcher;
-                        let mut status = self.status_tx.borrow().clone();
-                        status.watcher = watcher;
-                        self.publish_status(status);
-                    }
-                }
-            }
+        let mut status = self.status_tx.subscribe();
+        let enabled = *policy.borrow_and_update();
+        self.apply_watch_policy(enabled);
+        while !*stop.borrow() {
             tokio::select! {
+                biased;
+                _ = stop.changed() => return,
                 _ = policy.changed() => {
-                    if !self.source_watch.enabled() { self.dirty.store(false, Ordering::Release); }
+                    let enabled = *policy.borrow_and_update();
+                    self.apply_watch_policy(enabled);
+                    continue;
                 }
-                changed = stop.changed() => {
-                    if changed.is_err() || *stop.borrow() {
-                        return;
-                    }
+                () = async {
+                    // An accepted replacement can introduce the first watched
+                    // source without changing the policy or acquiring a lease.
+                    drop(status.wait_for(|s| s.watcher != WatcherHealth::Inactive).await);
+                    self.execution.sleep(WATCH_INTERVAL).await;
+                } => {}
+            }
+            let (plan, was_faulted) = {
+                let state = self.state.lock().expect("Profile state poisoned");
+                let Some(state) = state.as_ref() else { return };
+                if state.watcher == WatcherHealth::Inactive {
+                    continue;
                 }
-                () = self.execution.sleep(WATCH_INTERVAL), if active_watch => {
-                    let baseline = {
-                        self.state.lock().expect("Profile state poisoned")
-                            .as_ref().map(|state| {
-                                (
-                                    state.watch_plan.clone(),
-                                    state.watcher == WatcherHealth::Faulted,
-                                )
-                            })
-                    };
-                    let Some((plan, was_faulted)) = baseline else { continue; };
-                    if !was_faulted && plan.metadata_unchanged(&self.limits) {
-                        continue;
-                    }
-                    let limits = self.limits.clone();
-                    let probed_plan = plan.clone();
-                    let current = self.execution.prepare(move || {
-                        WatchPlan::probe(
-                            &probed_plan,
-                            &limits,
-                            was_faulted,
-                        )
-                    }).await;
-                    match current {
-                        Ok(Ok(WatchProbe::ContentVerified(current)))
-                            if current.fingerprints() != plan.fingerprints() || was_faulted =>
-                        {
-                            self.mark_dirty();
-                        }
-                        Ok(Ok(WatchProbe::ContentVerified(current))) => {
-                            self.refresh_watch_plan(&plan, current);
-                        }
-                        Ok(Ok(WatchProbe::MetadataUnchanged)) => {}
-                        Ok(Err(_)) | Err(_) => {
-                            if self.publish_watcher_error(&plan) {
-                                self.mark_dirty();
-                            }
-                        }
+                (
+                    state.watch_plan.clone(),
+                    state.watcher == WatcherHealth::Faulted,
+                )
+            };
+            if !was_faulted && plan.metadata_unchanged() {
+                continue;
+            }
+            let limits = self.limits.clone();
+            let probed_plan = plan.clone();
+            match self
+                .execution
+                .prepare(move || probed_plan.recapture(&limits))
+                .await
+            {
+                Ok(Ok(current)) if was_faulted || current.fingerprints() != plan.fingerprints() => {
+                    self.mark_dirty();
+                }
+                Ok(Ok(current)) => self.refresh_watch_plan(&plan, current),
+                Ok(Err(_)) | Err(_) => {
+                    if self.publish_watcher_error(&plan) {
+                        self.mark_dirty();
                     }
                 }
             }
