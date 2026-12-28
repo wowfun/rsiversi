@@ -15,9 +15,13 @@ is the source of saved rules and the automatic review switch.
 `npm ci --ignore-scripts --prefix apps/web` installs the pinned release bundler.
 The release document loads one minified JavaScript shell (`assets/workbench.js`),
 lazy ESM route/viewer chunks (`assets/chunks/*`), and one stylesheet (`assets/workbench.css`).
-The Models editor loads its provider defaults, catalog names and capacity
-helpers on first use. The startup shell reads available conversation models
-from the Host. Plugins loads the package market, plugin details and the
+The Models editor loads provider defaults, catalog names, capacity helpers,
+discovery, quota and provider or key changes in its existing module on first
+use. The startup shell reads available conversation models from the Host.
+Opening Models starts its authorized configuration reads alongside the
+module import. The setup controller still owns shared catalog state, access
+changes and receipts for admitted operations after the editor closes.
+Plugins loads the package market, plugin details and the
 Host inventory, profile and enhancement operations together. These calls
 use the mounted workspace's Mux and cancellation signals. Their preview
 and commit checks stay with the plugin catalog.

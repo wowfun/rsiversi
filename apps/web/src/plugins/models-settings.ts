@@ -4,6 +4,10 @@ import { icon } from "../primitives/icon.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 import { mountAuxiliaryModels } from "./auxiliary-models.ts";
 import { modelOption, preserveModelFocus, selectedModel, selectSavedValue } from "./model-option.ts";
+import {
+  discoverModels, readProviderQuota, removeProviderDeployment, saveCredential,
+  saveProviderDeployment, unsetCredential,
+} from "../models/provider-actions.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
 import {
   credentialMapKey,
@@ -414,7 +418,7 @@ export function createModelsSettingsController(
 
       void (async () => {
         try {
-          const removed = await controller.setup.removeProviderDeployment(entry, revision, removesCredential);
+          const removed = await removeProviderDeployment(controller.setup, entry, revision, removesCredential);
           if (deleteModal !== state) return;
           if (!removed) {
             errorEl.textContent = controller.setup.store.getSnapshot().lastDiagnostic ?? t("settings.models.providerUnconfirmed");
@@ -1409,7 +1413,7 @@ export function createModelsSettingsController(
         liveEditor?.syncDiscoveryUi();
         let found: DiscoveredModelWire[];
         try {
-          found = await controller.setup.discoverModels(request, transient, abort.signal);
+          found = await discoverModels(controller.setup, request, transient, abort.signal);
         } catch {
           if (!abort.signal.aborted && activeDiscovery === run) {
             discoveryNoticeText = { owner: d, text: t("settings.models.listFailed") };
@@ -1578,8 +1582,8 @@ export function createModelsSettingsController(
 
           let completed = false;
           try {
-            const saved = await controller.setup.saveProviderDeployment(
-              built.definition,
+            const saved = await saveProviderDeployment(
+              controller.setup, built.definition,
               d.openedAt,
               d.baseDefinition?.config.deployment ?? null,
             );
@@ -1596,10 +1600,10 @@ export function createModelsSettingsController(
             d.baseDefinition = built.definition;
 
             if (key) {
-              const keyOk = await controller.setup.saveCredential(d.provider, slot, key);
+              const keyOk = await saveCredential(controller.setup, d.provider, slot, key);
               if (!keyOk) return;
             } else if (shouldClearKey) {
-              const cleared = await controller.setup.unsetCredential(d.provider, slot);
+              const cleared = await unsetCredential(controller.setup, d.provider, slot);
               if (!cleared) return;
               d.pendingKeyRemoval = false;
             }
@@ -1766,7 +1770,7 @@ export function createModelsSettingsController(
             check.setAttribute("aria-busy", "true");
             result.textContent = t("quota.loading");
             try {
-              const reading = await controller.setup.readProviderQuota(depName, revision, lifetime.signal);
+              const reading = await readProviderQuota(controller.setup, depName, revision, lifetime.signal);
               if (lifetime.signal.aborted) return;
               if (reading.status === "available") {
                 const amount = reading.balances.map(b => `${b.remaining} ${b.unit}`).join(" · ");

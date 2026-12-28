@@ -117,8 +117,11 @@ test("release workbench loads one JavaScript shell and stylesheet with source ma
   }
   assert.ok(!shell.sources.some(path => path.includes("models-settings.ts") || path.includes("local-preview.js")));
   const models = chunkAssets.find(path => path.startsWith("assets/chunks/models-settings-"));
-  assert.ok(files.get(models).includes("deepseek-v4-pro"));
-  assert.ok(!files.get("assets/workbench.js").includes("deepseek-v4-pro"), "Built-in provider catalog loads with Models");
+  for (const marker of ["deepseek-v4-pro", "providers/quota/", "providers/discover/", "providers/replace/", "providers/remove/"]) {
+    assert.ok(!files.get("assets/workbench.js").includes(marker), `${marker} must stay out of startup`);
+    assert.ok(files.get(models).includes(marker), `${marker} loads with Models`);
+  }
+  assert.ok(files.get(models).includes("provider-credentials/"), "Provider key changes load with Models");
   assert.ok(!shell.sources.some(path => /plugins\/(?:workspace-files|document-preview|review-lines)\.ts$/.test(path)));
   const inlinePreview = chunkAssets.find(path => path.startsWith("assets/chunks/local-preview-"));
   assert.doesNotMatch(files.get(inlinePreview).toString(), /html-sandbox-host|preview-parser/);

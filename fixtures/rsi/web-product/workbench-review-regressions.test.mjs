@@ -2263,6 +2263,9 @@ const mockMux = {
         plugins:Array.from({length:size}, (_,i) => ({instance:(result === "changed" ? "new-" : "fixture-") + String(start+i).padStart(2,"0"),
           desired_plugin:"rsi.fixture",enabled:true,observed:{plugin:"rsi.fixture",state:"active"}}))};
     }
+    if (path.includes("providers/discover/2")) {
+      return {request:req.request, models:await window.__E2E__.listing.promise};
+    }
     if (path.includes("providers/read/1")) {
       const revision = window.__E2E__.providerRevision ?? "1";
       return {
@@ -11070,11 +11073,7 @@ async function checkProviderProtocols(context, origin, locale) {
       assert.equal(await builtIn.locator("#rsi-prov-path").count(),0);
     }
     const customTab = page.locator('[data-action="add-custom-route"]');
-    await page.evaluate(()=>{
-      const env=window.__E2E__;
-      env.listing=Promise.withResolvers();
-      env.controller.setup.discoverModels=()=>env.listing.promise;
-    });
+    await page.evaluate(()=>{window.__E2E__.listing=Promise.withResolvers();});
     await builtIn.locator('[data-action="discover-models"]').click();
     const prior=await customTab.elementHandle();
     await page.evaluate(()=>window.__E2E__.controller.setup.store.setState(s=>({
