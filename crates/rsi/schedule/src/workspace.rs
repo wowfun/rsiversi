@@ -161,6 +161,7 @@ pub(super) struct Entry<'a> {
     last_delivery: Option<&'a ReminderDelivery>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reused_session_id: Option<&'a SessionId>,
+    archived: bool,
     suspended: Option<Suspension>,
     pending: bool,
     running: bool,
@@ -223,14 +224,24 @@ impl Task {
         Ok(())
     }
 
-    pub fn entry(&self, holds: &DeliveryHolds) -> Entry<'_> {
+    pub fn entry(
+        &self,
+        holds: &DeliveryHolds,
+        archived: impl FnOnce(&SessionId) -> bool,
+    ) -> Entry<'_> {
+        let reused_session_id = self.reuses_session().then_some(&self.reserved_session_id);
+        let linked = match self.target {
+            Target::New => self.last_session(),
+            Target::NewOnce => reused_session_id,
+        };
         Entry {
             revision: self.revision,
             workspace_id: &self.workspace_id,
             target: self.target,
             reminder: &self.reminder,
             last_delivery: self.last(),
-            reused_session_id: self.reuses_session().then_some(&self.reserved_session_id),
+            reused_session_id,
+            archived: linked.is_some_and(archived),
             suspended: self.suspended,
             pending: self.pending.is_some(),
             running: self.running(holds),
@@ -247,14 +258,14 @@ impl Task {
     fn last(&self) -> Option<&ReminderDelivery> {
         self.records.last().map(|row| &row.delivery)
     }
+    fn last_session(&self) -> Option<&SessionId> {
+        self.last()?.target_session_id.as_ref()
+    }
     fn reuses_session(&self) -> bool {
-        self.target == Target::NewOnce
-            && self.last().and_then(|row| row.target_session_id.as_ref())
-                == Some(&self.reserved_session_id)
+        self.target == Target::NewOnce && self.last_session() == Some(&self.reserved_session_id)
     }
     fn running(&self, holds: &DeliveryHolds) -> bool {
-        self.last()
-            .and_then(|row| row.target_session_id.as_ref())
+        self.last_session()
             .and_then(|id| holds.get(id))
             .is_some_and(|tasks| tasks.contains(&self.reminder.id))
     }

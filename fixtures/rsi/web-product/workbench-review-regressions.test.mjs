@@ -2543,7 +2543,7 @@ const mockMux = {
         ? \`surf:\${req.session_id}\`
         : \`\${path}:\${JSON.stringify(req)}\`;
     streams.set(key, { path, req, handlers });
-    if (path.endsWith("/schedule/observe/1/stream")) {
+    if (path.endsWith("/schedule/observe/2/stream")) {
       queueMicrotask(()=>handlers.onItem([]));
     }
     if (path.endsWith("/session/scheduled-tasks-observe/6/stream")) {
@@ -23263,7 +23263,7 @@ async function checkWorkspaceSchedule(context, origin, locale) {
       const env=window.__E2E__;
       const mux=env.controller.mux;
       const call=mux.call.bind(mux);
-      const source=[...env.streams.values()].find(s=>s.path.endsWith("/schedule/observe/1/stream"));
+      const source=[...env.streams.values()].find(s=>s.path.endsWith("/schedule/observe/2/stream"));
       let task;
       let created=0;
       window.refreshWorkspaceTask=(running,consumed=false)=>{
@@ -23279,6 +23279,10 @@ async function checkWorkspaceSchedule(context, origin, locale) {
         const writes=observer.takeRecords().length;
         observer.disconnect();
         return writes;
+      };
+      window.archiveDestination=archived=>{
+        task={...task,archived};
+        source.handlers.onItem([task]);
       };
       const due_ms=Date.parse("2030-06-18T10:00:00Z");
       const delivery={message_id:"first",target_session_id:"sess_b",occurrence_ms:due_ms-120000,delivered_ms:due_ms-120000,available_ms:due_ms-60000};
@@ -23306,7 +23310,7 @@ async function checkWorkspaceSchedule(context, origin, locale) {
         }
         if(request.action==="create"){
           const recurrence=request.rule.kind==="at_local"?{kind:"once"}:request.rule;
-          task={workspace_id:request.workspace_id,target:request.target,revision:1,pending:false,running:false,
+          task={workspace_id:request.workspace_id,target:request.target,revision:1,pending:false,running:false,archived:false,
             reminder:{id:"task-"+(++created),title:request.title,prompt:request.prompt,active:true,consumed:false,due_ms,recurrence}};
         }else{
           if(request.revision!==task.revision) throw new Error("Stale workspace edit");
@@ -23458,6 +23462,22 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     assert(await row.isVisible(),"a reused destination is searchable after delivery");
     await query.fill("");
     assert.equal(await row.getAttribute("aria-current"),"true");
+    const destination=command("open-reminder-session");
+    const titleField=field("title");
+    await titleField.focus();
+    const focused=await titleField.elementHandle();
+    for(const held of [true,false]) {
+      await page.evaluate(archived=>window.archiveDestination(archived),held);
+      assert.equal(await destination.isDisabled(),held);
+      assert.equal(await command("run-reminder").isDisabled(),held);
+      assert.equal((await row.innerText()).includes(locale==="en"?"On hold while archived":"已归档，暂停送达"),held);
+      assert(await focused.evaluate(el=>el===document.activeElement),"archive changes must preserve the active editor");
+    }
+    await titleField.fill("Unsaved task name");
+    await page.evaluate(()=>window.archiveDestination(true));
+    assert.equal(await titleField.inputValue(),"Unsaved task name");
+    await page.evaluate(()=>window.archiveDestination(false));
+    await action("discard-reminder").click();
     await page.locator("#rsi-task-records-tab").click();
     await page.locator(".rsi-delivery-history details summary").click();
     await page.getByText("Prior status",{exact:true}).waitFor();
@@ -23522,6 +23542,12 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     await query.fill("sess_b");
     await moved.click();
     assert(await action("open-reminder-session").isVisible(),"per-run tasks link to the latest delivery");
+    await page.evaluate(()=>window.archiveDestination(true));
+    assert(await destination.isDisabled());
+    assert(await command("run-reminder").isEnabled(),"a fresh delivery does not reuse the archived Session");
+    assert(!(await moved.innerText()).includes(locale==="en"?"On hold while archived":"已归档，暂停送达"));
+    await page.evaluate(()=>window.archiveDestination(false));
+    assert(await destination.isEnabled());
     await query.fill("");
     assert.equal(await moved.getAttribute("aria-current"),"true");
     await page.evaluate(()=>window.retargetWorkspaceTask("new_once"));
@@ -23567,6 +23593,11 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     await action("discard-reminder").click();
     assert.equal(await page.evaluate(()=>window.workspaceChanges.length),prior+1,
       "checking the catalog and reopening the draft must not replay a Workspace create");
+    await page.locator('[data-task-id="task-4"] button').click();
+    await field("title").waitFor();
+    await page.evaluate(()=>window.__E2E__.controller.store.setState(s=>({...s,canArchive:false})));
+    assert(await page.locator('[data-task-id="task-4"]').isHidden());
+    assert(await editor.isHidden(),"losing owner access closes Workspace task details");
   } finally {
     await page.close();
   }

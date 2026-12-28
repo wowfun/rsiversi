@@ -2194,7 +2194,12 @@ source. A Workspace task that creates a new Session each time links to
 the latest delivery. A task that reuses one links to its current receiving
 Session after the first confirmed delivery there. Changing that destination
 keeps prior conversations available in Records without linking to them
-from the rule. Rows show the cadence, delivery state and next
+from the rule. Archiving a receiving Session holds delivery there and
+disables opening it and running the task. The manager reflects archive
+and restore events in the list and detail without replacing focused fields
+or unsaved edits. Archiving the latest delivery of a task that creates
+a fresh Session each time disables that link and leaves Run now available.
+Rows show the cadence, delivery state and next
 scheduled time in the reader’s labeled time zone. Paused rules show their
 scheduled time without implying that the reminder is running. Calendar
 rows retain their cron expression and IANA time zone.

@@ -36,6 +36,7 @@ export type WorkspaceTask = {
   revision:number;
   target:"new_once" | "new";
   reused_session_id?:string;
+  archived:boolean;
   workspace_id:string;
   reminder:Reminder;
   last_delivery?:ReminderDelivery | null;
@@ -49,6 +50,7 @@ export type TaskEntry = {
   nextRun: number;
   group?: ScheduleGroup;
   workspace?: WorkspaceTask;
+  archived:boolean;
   executing:boolean;
 };
 
@@ -60,12 +62,12 @@ export function orderedTasks(pages: ScheduleGroup[][], workspaces: WorkspaceTask
   const tasks: TaskEntry[] = [];
   for (const page of pages) for (const group of page) for (const {rule, executing} of group.reminders) {
     const delivery = rule.last_delivery;
-    tasks.push({group, rule, delivery, executing, nextRun:nextRun(rule, delivery)});
+    tasks.push({group, rule, delivery, executing, archived:group.archived, nextRun:nextRun(rule, delivery)});
   }
   for (const workspace of workspaces) {
     const {reminder:rule, last_delivery:delivery} = workspace;
     const executing = workspace.running || workspace.pending && !workspace.suspended;
-    tasks.push({workspace, rule, delivery, executing, nextRun:nextRun(rule, delivery)});
+    tasks.push({workspace, rule, delivery, executing, archived:workspace.archived, nextRun:nextRun(rule, delivery)});
   }
   return tasks.sort((a, b) => a.nextRun - b.nextRun);
 }
@@ -105,7 +107,8 @@ export function reflectCatalog(
   }
   for (const task of tasks) {
     const {rule, nextRun, group, executing, workspace} = task;
-    if (!rule.active || (group ? group.exhausted || group.archived || executing : workspace?.pending || workspace?.suspended)) continue;
+    if (!rule.active || task.archived ||
+        (group ? group.exhausted || executing : workspace?.pending || workspace?.suspended)) continue;
     const session = group?.position.session_id ?? workspace?.reused_session_id;
     if (!session || previousWorkspace && !next.has(session)) continue;
     const first=next.get(session);

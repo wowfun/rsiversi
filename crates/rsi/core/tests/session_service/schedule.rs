@@ -2055,16 +2055,45 @@ async fn assert_workspace_schedule_visibility(running: &RunningRsi, id: &Value, 
             .unwrap(),
     );
     assert!(summary(origin.clone()).await.unwrap()["entries"][0]["schedule"].is_null());
-    assert!(matches!(
-        wire_at(
-            running,
-            origin,
-            WorkspaceScheduleOperation::History.spec(),
-            json!({"id":id})
-        )
-        .await,
-        Err(rsi_api_protocol::ApiError::Unauthorized)
-    ));
+    for (operation, request) in [
+        (WorkspaceScheduleOperation::Observe, json!({})),
+        (WorkspaceScheduleOperation::History, json!({"id":id})),
+    ] {
+        assert!(matches!(
+            wire_at(running, origin.clone(), operation.spec(), request).await,
+            Err(rsi_api_protocol::ApiError::Unauthorized)
+        ));
+    }
+}
+
+async fn assert_manual_history(running: &RunningRsi, id: &Value) {
+    let history = wire_at(
+        running,
+        CallOrigin::Local,
+        WorkspaceScheduleOperation::History.spec(),
+        json!({"id":id}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(history["prompts"], json!(["Check deployment"]));
+    let records = history["records"].as_array().unwrap();
+    assert_eq!(records.len(), 3);
+    assert_eq!(records[0]["prompt"], 0);
+    assert_eq!(records[1]["prompt"], 0);
+    assert_eq!(records[1]["manual"], false);
+    assert_eq!(records[2]["manual"], true);
+    assert!(records[2]["prompt"].is_null());
+    assert_eq!(
+        running
+            .session_service()
+            .unwrap()
+            .list_recent(None, 8)
+            .await
+            .unwrap()
+            .sessions
+            .len(),
+        2
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2101,15 +2130,20 @@ async fn workspace_reuses_only_its_own_destination_and_records_manual_runs() {
     assert_eq!(first[0]["last_delivery"]["target_session_id"], session);
     assert_workspace_schedule_visibility(&running, &id, session).await;
     let premature = json!({"action":"run","id":id,"revision":first[0]["revision"]});
-    assert!(change(premature).await.is_err());
+    assert_eq!(first[0]["archived"], false);
+    assert!(change(premature.clone()).await.is_err());
     set_archived(&running, session, true).await;
+    let held = workspace_update(&mut stream, |row| row[0]["archived"] == true).await;
+    assert_eq!(held[0]["revision"], first[0]["revision"]);
     clock.advance(180_000);
+    assert!(change(premature).await.is_err());
     set_archived(&running, session, false).await;
     let second = workspace_update(&mut stream, |row| {
         delivered(row) && row[0]["revision"] != first[0]["revision"]
     })
     .await;
     assert_eq!(second[0]["reused_session_id"], session);
+    assert_eq!(second[0]["archived"], false);
     assert_ne!(
         first[0]["last_delivery"]["message_id"],
         second[0]["last_delivery"]["message_id"]
@@ -2132,35 +2166,32 @@ async fn workspace_reuses_only_its_own_destination_and_records_manual_runs() {
     })
     .await;
     assert!(manual[0]["reused_session_id"].is_null());
+    assert_eq!(manual[0]["archived"], false);
     assert_eq!(manual[0]["reminder"]["title"], "Test release");
     assert_eq!(manual[0]["reminder"]["active"], false);
-    let history = wire_at(
+    assert_manual_history(&running, &id).await;
+    let latest = &manual[0]["last_delivery"]["target_session_id"];
+    super::navigation::wire(
         &running,
         CallOrigin::Local,
-        WorkspaceScheduleOperation::History.spec(),
-        json!({"id":id}),
+        rsi_navigation_api::NavigationOperation::Archive,
+        json!({"session":latest,"action":"archive"}),
     )
     .await
     .unwrap();
-    assert_eq!(history["prompts"], json!(["Check deployment"]));
-    let records = history["records"].as_array().unwrap();
-    assert_eq!(records.len(), 3);
-    assert_eq!(records[0]["prompt"], 0);
-    assert_eq!(records[1]["prompt"], 0);
-    assert_eq!(records[1]["manual"], false);
-    assert_eq!(records[2]["manual"], true);
-    assert!(records[2]["prompt"].is_null());
-    assert_eq!(
-        running
-            .session_service()
-            .unwrap()
-            .list_recent(None, 8)
-            .await
-            .unwrap()
-            .sessions
-            .len(),
-        2
-    );
+    let archived = workspace_update(&mut stream, |row| row[0]["archived"] == true).await;
+    assert_eq!(archived[0]["revision"], manual[0]["revision"]);
+    clock.advance(60_000);
+    workspace_change(
+        &running,
+        json!({"action":"run","id":id,"revision":manual[0]["revision"]}),
+    )
+    .await;
+    let fresh = workspace_update(&mut stream, |row| {
+        delivered(row) && row[0]["last_delivery"]["target_session_id"] != *latest
+    })
+    .await;
+    assert_eq!(fresh[0]["archived"], false);
     drop(stream);
     assert!(running.shutdown().await.is_clean());
     provider.abort();

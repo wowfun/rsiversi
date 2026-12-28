@@ -65,7 +65,7 @@ try {
     : 'aside[aria-label="Task details"]';
   const catalog = async () => {
     if (native) {
-      const [tasks] = await rsiStream(page, protocols.schedule, 'schedule', 'observe', 1, {}, 1);
+      const [tasks] = await rsiStream(page, protocols.schedule, 'schedule', 'observe', 2, {}, 1);
       return tasks.map(({ reminder, target }) => ({
         id: reminder.id, title: reminder.title, prompt: reminder.prompt, target,
         once: reminder.recurrence.kind === 'once', due: reminder.due_ms,

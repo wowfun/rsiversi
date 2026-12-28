@@ -105,16 +105,22 @@ delivered. Equal prompts share a
 single saved value and trimming releases unreferenced instructions.
 Reads and observations use the storage domain snapshot without file I/O.
 
-The managed Host browser and local operator use `rsi-schedule` v1.
-`schedule/observe/1` supplies the current task list on subscription and
+The managed Host browser and local operator use `rsi-schedule` v2.
+`schedule/observe/2` supplies the current task list on subscription and
 after changes. A snapshot covers every change through its publication
 revision. A batch or burst while a reader is busy produces one fresh list,
 then observation resumes with later changes. A task ID and its revision
-identify its saved fields. Only the live `running` flag can change without
-a new revision. When the list is empty, delivery holds for Session-local
+identify its saved fields. Live `running` and `archived` flags can change
+without a new revision. When the list is empty, delivery holds for Session-local
 reminders do not republish it. The first new task still wakes the observer.
-A reused task names its current receiving Session only after
-its first confirmed delivery. `schedule/change/1` accepts create, edit, run, delete and
+A reused task names its current receiving Session only after its first
+confirmed delivery. A fresh-Session task links to its latest delivery.
+The observer watches archive membership while any task has a link. It
+samples the same committed Navigation view as the dispatcher and sets
+`archived` for the linked Session, even outside the current sidebar page.
+Only an archived reused destination holds the next run. The flag stays
+out of the saved task.
+`schedule/change/1` accepts create, edit, run, delete and
 clear-ended commands. Edits and removals compare the observed revision.
 Changing the Workspace or new-Session mode starts a new destination reservation
 under the same creation ceiling and preserves existing records.

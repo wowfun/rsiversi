@@ -786,16 +786,25 @@ impl ScheduleService {
             .is_some_and(|owner| owner.archived_sessions().contains(session))
     }
 
+    fn archive_view(
+        &self,
+    ) -> Option<(
+        tokio::sync::watch::Receiver<()>,
+        rsi_navigation::ArchivedSessions,
+    )> {
+        let owner = self
+            .inner
+            .context
+            .lookup_local::<rsi_navigation::NavigationContract>()?;
+        // Subscribe before sampling so a concurrent archive always wakes this reader.
+        Some((owner.archive_changes(), owner.archived_sessions()))
+    }
+
     async fn dispatch(&self) {
         let mut failed = BTreeMap::new();
         loop {
             let (next, workspace, mut archives_changed) = {
-                let navigation = self
-                    .inner
-                    .context
-                    .lookup_local::<rsi_navigation::NavigationContract>();
-                let changes = navigation.as_ref().map(|owner| owner.archive_changes());
-                let archived = navigation.as_ref().map(|owner| owner.archived_sessions());
+                let (changes, archived) = self.archive_view().unzip();
                 let calendar = self.inner.calendar.lock().unwrap();
                 let next = calendar
                     .pending

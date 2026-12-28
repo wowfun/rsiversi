@@ -56,21 +56,21 @@ impl WorkspaceScheduleOperation {
     /// Panics if a built-in operation identifier is invalid.
     #[must_use]
     pub fn spec(self) -> OperationSpec {
-        let name = match self {
-            Self::Observe => "observe",
-            Self::History => "history",
-            Self::Change => "change",
+        let (name, version) = match self {
+            Self::Observe => ("observe", 2),
+            Self::History => ("history", 1),
+            Self::Change => ("change", 1),
         };
         OperationSpec {
             protocol: rsi_api_protocol::wire_contract!(),
-            id: OperationId::new("schedule", name, 1).expect("static schedule operation"),
+            id: OperationId::new("schedule", name, version).expect("static schedule operation"),
             access: OperationAccess::Authenticated,
-            class: if name == "observe" {
+            class: if matches!(self, Self::Observe) {
                 OperationClass::Subscription
             } else {
                 OperationClass::Data
             },
-            effect: if name == "change" {
+            effect: if matches!(self, Self::Change) {
                 OperationEffect::Mutation
             } else {
                 OperationEffect::Read
@@ -122,14 +122,21 @@ impl ApiHandler for Observer {
         let stream = async_stream::try_stream! {
             loop {
                 // A list replaces all earlier changes, including every row of one bulk delete.
-                let (encoded, mut changes, has_tasks) = {
+                let (encoded, mut changes, has_tasks, mut archives_changed) = {
                     let (table, changes) = owner.inner.workspace.table.snapshot_and_subscribe()
                         .map_err(|_| ApiError::Unavailable)?;
+                    let mut archives = None;
                     let tasks: Vec<_> = {
                         let active = holds.borrow_and_update();
-                        table.entries().map(|(_, task)| task.entry(&active)).collect()
+                        table.entries().map(|(_, task)| {
+                            task.entry(&active, |session| {
+                                archives.get_or_insert_with(|| owner.archive_view())
+                                    .as_ref().is_some_and(|(_, view)| view.contains(session))
+                            })
+                        }).collect()
                     };
-                    (budget.encode(&tasks, maximum)?, changes, !tasks.is_empty())
+                    let watch = archives.flatten().map(|(rx, _)| rx);
+                    (budget.encode(&tasks, maximum)?, changes, !tasks.is_empty(), watch)
                 };
                 owner.authorize(&context)?;
                 yield ApiMessage { json: encoded, binary: None };
@@ -140,6 +147,8 @@ impl ApiHandler for Observer {
                         break;
                     },
                     result = holds.changed(), if has_tasks => if result.is_err() { break; },
+                    _ = async { archives_changed.as_mut().expect("watching linked Sessions").changed().await },
+                        if archives_changed.is_some() => {},
                 }
             }
         };

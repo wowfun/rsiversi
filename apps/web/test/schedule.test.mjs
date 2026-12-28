@@ -51,6 +51,11 @@ test("Workspace updates respect newer Session reminders while linked pages are a
   reflectCatalog(controller,orderedTasks([],[moved]),[reused]);
   assert.equal(getSnapshot().sessions[0],live.sessions[0]);
   assert.equal(getSnapshot().sessions[1].schedule.id,"weekly");
+  const held={...moved,archived:true};
+  reflectCatalog(controller,orderedTasks([],[held]),[moved]);
+  assert.equal(getSnapshot().sessions[1].schedule,undefined);
+  reflectCatalog(controller,orderedTasks([],[moved]),[held]);
+  assert.equal(getSnapshot().sessions[1].schedule.id,"weekly");
   reflectCatalog(controller,[],[moved]);
   assert.equal(getSnapshot().sessions[1].schedule,undefined);
   assert.equal(getSnapshot().sessions[0],live.sessions[0]);

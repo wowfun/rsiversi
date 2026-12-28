@@ -125,7 +125,8 @@ itself negotiates the service connection.
   280 CSS pixels wide. It also checks draft ownership
   on row changes through delayed saves and
   failures, unchanged catalog echoes after creation and deletion,
-  keyboard focus through execution updates, restoring the
+  keyboard focus and unsaved edits through execution and archive updates,
+  clearing Workspace details when owner access ends, restoring the
   original values, Run now becoming available
   in an open menu and retaining the list and detail while disconnected.
   Filtering and catalog removal leave retired task and template controls

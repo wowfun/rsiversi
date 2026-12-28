@@ -20,6 +20,10 @@ function linkedSession({group, workspace, delivery}: Entry) {
   return workspace?.target === "new_once" ? workspace.reused_session_id : delivery?.target_session_id;
 }
 
+function archivedTarget({archived,workspace}: Entry) {
+  return archived && workspace?.target !== "new";
+}
+
 export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchController, slots: SlotRegistry,
   navigation: HTMLElement | null, close: () => void,
   create: (prompt: string) => void, openSession: (id: string) => void,
@@ -371,9 +375,11 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     syncActions();
     editor?.focus();
   }
-  function summary({rule, nextRun, executing, group, workspace}: Entry) {
+  function summary(entry: Entry) {
+    const {rule, nextRun, executing, group, workspace} = entry;
+    const archived = archivedTarget(entry);
     const status = executing ? "delivering" : rule.consumed ? "delivered" : !rule.active ? "paused"
-      : group?.archived ? "archived" : group?.exhausted ? "exhausted" : "scheduled";
+      : archived ? "archived" : group?.exhausted ? "exhausted" : "scheduled";
     const {recurrence} = rule;
     let cadence: string;
     if (recurrence.kind === "cron") cadence = recurrence.expression + " · " + recurrence.time_zone;
@@ -403,7 +409,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     }
     const parts = [workspace?.suspended?t("schedule."+workspace.suspended):t("tasks." + status), cadence];
     if (rule.new_session_interval_secs) parts.push(t("schedule.freshSummary"));
-    if (!rule.consumed && !(rule.active && (group?.archived || group?.exhausted))) {
+    if (!rule.consumed && !(rule.active && (archived || group?.exhausted))) {
       const next = new Date(nextRun);
       if (Number.isFinite(next.getTime())) parts.push(t(rule.active ? "schedule.next" : "schedule.due", {date: date.format(next)}));
     }
@@ -467,17 +473,17 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
       return;
     }
     actionsMenu.trigger.hidden=!confirming.hidden;
-    const {group, executing, rule} = selected.entry;
+    const {group, executing, rule, archived} = selected.entry;
     const busy = !ready || pending.has(selected.key) || (clearing && rule.consumed) ||
       (executing && !!rule.new_session_interval_secs);
-    session.disabled=!!group?.archived;
+    session.disabled=archived;
     editor?.setAvailable(author && !busy && !selected.entry.workspace?.pending);
     const held=busy || drafts.has(selected.key);
     toggle.hidden=!author || rule.consumed;
     toggle.disabled=held || !!selected.entry.workspace?.pending || !rule.active && !!group?.exhausted;
     const label = t(rule.active ? "schedule.pause" : "schedule.resume");
     if (toggle.textContent !== label) toggle.textContent = label;
-    run.disabled = held || executing || !!group?.archived;
+    run.disabled = held || executing || archivedTarget(selected.entry);
     if(opening || actionsMenu.popover.matches(":popover-open")) {
       clearTimeout(runTimer);
       const last=selected.entry.delivery;
@@ -540,7 +546,8 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
       const key=rowKey(rule.id,group?.position.session_id);
       let view = rows.get(key);
       const changed=workspace ? view?.entry.workspace?.revision!==workspace.revision : view?.entry.group!==group;
-      if (!view || changed || view.entry.executing!==executing || relabel) {
+      if (!view || changed || view.entry.executing!==executing ||
+          view.entry.archived!==entry.archived || relabel) {
         if (!view) {
           view = makeRow(key, entry);
           rows.set(key, view);
@@ -717,13 +724,14 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
       renderList();
     }
     try {
-      if(!workspaceReady) stopWorkspace=mux.subscribe<WorkspaceTask[]>(workspaceSchedule+"observe/1/stream",{},{
+      if(!workspaceReady) stopWorkspace=mux.subscribe<WorkspaceTask[]>(workspaceSchedule+"observe/2/stream",{},{
         onItem(tasks) {
           // A durable deletion receipt may have already applied this list.
           if (workspaceReady && tasks.length === workspaceTasks.length && tasks.every((task, index) => {
             const previous = workspaceTasks[index]!;
             return task.reminder.id === previous.reminder.id &&
-              task.revision === previous.revision && task.running === previous.running;
+              task.revision === previous.revision && task.running === previous.running &&
+              task.archived === previous.archived;
           })) return;
           const previous = workspaceReady ? workspaceTasks : undefined;
           workspaceTasks = tasks;
