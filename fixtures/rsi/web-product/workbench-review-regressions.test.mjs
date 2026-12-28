@@ -25353,10 +25353,14 @@ async function checkSavedApproval(page, locale, compact) {
     const src = streams.find(s => s.path.endsWith('/session/surface-observe/9/stream') && s.req.input.sources === 7);
     const rule = {allow:true,scope};
     env.controller.hostOwner.setState(true);
-    const value = {sandbox:scope.sandbox,approval:"ask",rules:[rule]};
-    projections.handlers.onItem({target:projections.req.target,source:'projections',body:{
-      cursor:{kind:'durable',control_seq:3,fact_seq:5},entries:[
-        {producer:'rsi.permission.view',content:{kind:'value',value}}]}});
+    env.showRules = (control_seq, rules) => {
+      env.rules = rules;
+      const value = {sandbox:scope.sandbox,approval:"ask",rules};
+      projections.handlers.onItem({target:projections.req.target,source:'projections',body:{
+        cursor:{kind:'durable',control_seq,fact_seq:5},entries:[
+          {producer:'rsi.permission.view',content:{kind:'value',value}}]}});
+    };
+    env.showRules(3, [rule]);
     const request = {id:"proposed",subject:{session_id:src.req.target,turn_id:"turn",effect_id:"example"},
       action:"run tool bash",reason:"Required by the execution policy",
       review:{can_remember:true,cwd:scope.coordinates.path,arguments:{command:"npm test"},sandbox:scope.sandbox,
@@ -25406,6 +25410,44 @@ async function checkSavedApproval(page, locale, compact) {
     ["rsi.permission.auto-review",true,revision],
     ["rsi.permission.remember",{action:"forget",scope},revision],
   ]);
+
+  const remote = {...scope, coordinates:{location:{kind:"ssh",target:"docs-host"},path:scope.coordinates.path}};
+  const saved = (control_seq, ...versions) => page.evaluate(({control_seq, rules}) =>
+    window.__E2E__.showRules(control_seq, rules), {
+      control_seq, rules:versions.map(target_revision => ({allow:true, scope:{...remote, target_revision}})),
+    });
+  await saved(4, 5, 6);
+  await trigger.click();
+  await page.keyboard.press('End');
+  const before = await forget.last().evaluate(last => {
+    const observer = new MutationObserver(() => {});
+    for (const target of [last.parentElement, document.querySelector('[data-action=permission-options]')]) {
+      observer.observe(target, {subtree:true, childList:true, attributes:true, characterData:true});
+    }
+    const env = window.__E2E__;
+    env.showRules(5, structuredClone(env.rules));
+    const mutations = observer.takeRecords().length;
+    observer.disconnect();
+    return {mutations, focused:last === document.activeElement};
+  });
+  await saved(6, 6, 7);
+  const labels = await forget.allTextContents();
+  await report("rule-revisions");
+  const retained = await forget.first().evaluate(first => first === document.activeElement);
+  await page.keyboard.press('Enter');
+  const [command, edit, latest] = await page.evaluate(() => window.__E2E__.choice.at(-1));
+  assert.deepEqual({before, retained, command, edit, latest}, {
+    before:{mutations:0, focused:true}, retained:true, command:"rsi.permission.remember",
+    edit:{action:"forget",scope:{...remote,target_revision:6}}, latest:{kind:"durable",control_seq:6},
+  });
+  assert.notEqual(labels[0], labels[1]);
+  assert(!labels.some(label => label.includes(scope.request_sha256.slice(0, 10))));
+  await trigger.click();
+  await page.keyboard.press('End');
+  await saved(7, 6, 8);
+  const selected = page.locator('.rsi-permission-menu [aria-checked=true]');
+  assert(await selected.evaluate(row => row === document.activeElement));
+  await page.keyboard.press('Escape');
 }
 
 async function provideBoundTerminal(page) {

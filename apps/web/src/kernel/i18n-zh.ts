@@ -420,6 +420,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "composer.permission.autoEnable": "启用自动审查",
     "composer.permission.forgetAllow": "移除 {tool} 的允许规则",
     "composer.permission.forgetDeny": "移除 {tool} 的拒绝规则",
+    "composer.permission.targetRevision": "目标版本 {revision}",
     "question.page": "问题 {page} / {count}",
     "question.next": "下一步",
     "question.back": "上一步",

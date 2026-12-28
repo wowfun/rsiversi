@@ -425,6 +425,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "composer.permission.autoEnable": "Enable Auto-Review",
     "composer.permission.forgetAllow": "Forget allow rule for {tool}",
     "composer.permission.forgetDeny": "Forget deny rule for {tool}",
+    "composer.permission.targetRevision": "Target revision {revision}",
     "question.page": "Question {page} of {count}",
     "question.next": "Next",
     "question.back": "Back",

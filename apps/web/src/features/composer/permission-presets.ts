@@ -2,7 +2,7 @@ import { icon } from "../../primitives/icon.ts";
 import { moveMenuFocus } from "../../primitives/menu-navigation.ts";
 import { sandboxLabels, t } from "../../kernel/i18n.ts";
 import type { ProjectedPermission, SessionObservations } from "../../models/session-observations.ts";
-import type { PermissionScope, WorkbenchModelState, WorkbenchController } from "../../models/session-store.ts";
+import { sameWorkspace, type PermissionRule, type PermissionScope, type WorkbenchModelState, type WorkbenchController } from "../../models/session-store.ts";
 import type { PermissionMode } from "../../models/setup-store.ts";
 import { showConfirmation } from "./confirmation.ts";
 
@@ -26,6 +26,22 @@ export function confirmFullAccess(doc: Document, future: boolean, onClose: (conf
 type Composer = WorkbenchModelState["draft"];
 type Target = ProjectedPermission | Composer;
 type Edit = PermissionMode | boolean | {action:"forget"; scope:PermissionScope};
+
+type Policy = ProjectedPermission["value"];
+type PermissionOption = HTMLButtonElement & {rule?: PermissionRule};
+
+function sameDecision(a: PermissionRule, b: PermissionRule) {
+  const x = a.scope, y = b.scope;
+  return a.allow === b.allow && x.tool_name === y.tool_name && x.request_sha256 === y.request_sha256 &&
+    x.workspace === y.workspace && x.sandbox === y.sandbox && x.target_revision === y.target_revision &&
+    sameWorkspace(x.coordinates, y.coordinates);
+}
+
+function samePolicy(a: Policy, b: Policy) {
+  return a === b || (a.sandbox === b.sandbox && a.preset === b.preset && a.approval === b.approval &&
+    a.auto_review === b.auto_review && a.rules?.length === b.rules?.length &&
+    (!a.rules || a.rules.every((rule, i) => sameDecision(rule, b.rules![i]!))));
+}
 
 export function createPermissionPresets(
   doc: Document,
@@ -111,9 +127,18 @@ export function createPermissionPresets(
     return row;
   }
 
-  function populate() {
-    menu.replaceChildren();
+  // An unrelated Session revision changes the command target without changing its choices.
+  let displayed: {policy: Policy | undefined; enabled: boolean; preset: PermissionMode | null} | undefined;
+  function populate(refresh = false) {
     const policy = session?.permission.getSnapshot()?.value;
+    const enabled = !session || session.owner.getSnapshot() === true;
+    if (!refresh && displayed?.enabled === enabled && (policy && displayed.policy
+      ? samePolicy(displayed.policy, policy)
+      : !session && displayed.preset === defaultPermission)) return;
+    displayed = {policy, enabled, preset:defaultPermission};
+    const focused = doc.activeElement?.parentNode === menu ? doc.activeElement as PermissionOption : undefined;
+    menu.replaceChildren();
+    let restore: HTMLButtonElement | undefined;
     let initial: HTMLButtonElement | undefined;
     for (const [mode, title, detail] of PERMISSION_PRESETS) {
       const checked = policy
@@ -123,37 +148,52 @@ export function createPermissionPresets(
       const row = option(t(title), t(detail), "menuitemradio", mode, checked);
       if (!initial || checked) initial = row;
       row.dataset.permissionPreset = mode;
-      row.disabled = session !== undefined && session.owner.getSnapshot() !== true;
+      row.disabled = !enabled;
+      if (focused?.dataset.permissionPreset === mode) restore = row;
     }
     initial!.autofocus = true;
-    if (!policy || session?.owner.getSnapshot() !== true) return;
-    if (policy.approval === "ask" || policy.auto_review) {
+    if (policy && enabled && (policy.approval === "ask" || policy.auto_review)) {
       const auto = option(t(policy.auto_review ? "composer.permission.autoActive" : "composer.permission.auto"),
         t(policy.approval === "never" ? "composer.permission.autoPaused" : "composer.permission.autoDesc"),
         "menuitemcheckbox", !policy.auto_review, !!policy.auto_review);
       auto.dataset.action = "auto-review";
+      if (focused?.dataset.action === "auto-review") restore = auto;
     }
-    const rules = policy.rules ?? [];
-    for (const {scope, allow} of rules) {
+    const rules = (enabled && policy?.rules) || [];
+    const showRequest = rules.length > 1 && rules.some(rule => rule.scope.request_sha256 !== rules[0]!.scope.request_sha256);
+    for (const rule of rules) {
+      const {scope, allow} = rule;
       const {location, path} = scope.coordinates;
-      const summary = [location.kind === "ssh" ? location.target : "", path, scope.workspace,
-        t(sandboxLabels[scope.sandbox]), rules.length > 1 && scope.request_sha256.slice(0, 10)].filter(Boolean).join(" · ");
-      const forget = option(t(allow ? "composer.permission.forgetAllow" : "composer.permission.forgetDeny",
+      const summary = [
+        location.kind === "ssh" && location.target,
+        rules.length > 1 && scope.target_revision && t("composer.permission.targetRevision", {revision:scope.target_revision}),
+        path, scope.workspace, t(sandboxLabels[scope.sandbox]),
+        showRequest && scope.request_sha256.slice(0, 10),
+      ].filter(Boolean).join(" · ");
+      const forget: PermissionOption = option(t(allow ? "composer.permission.forgetAllow" : "composer.permission.forgetDeny",
         {tool:scope.tool_name}), summary, "menuitem", {action:"forget", scope});
       forget.dataset.action = "forget-tool";
+      forget.rule = rule;
+      if (focused?.rule && sameDecision(focused.rule, rule)) restore = forget;
     }
+    if (focused) (restore ?? initial!).focus();
   }
 
-  function render() {
+  function render(refresh = false) {
     const current = session?.permission.getSnapshot();
-    button.hidden = session ? !current : !composer;
-    if (button.hidden) return;
+    const hidden = session ? !current : !composer;
+    if (hidden !== button.hidden) button.hidden = hidden;
+    if (hidden) return;
     const policy = current?.value;
     const sandbox = session ? policy?.sandbox : defaultPermission ?? undefined;
     const owner = session ? session.owner.getSnapshot() : true;
-    const selected = sandbox ? t(sandboxLabels[sandbox]) : t("composer.permission.open");
+    const disabled = composer?.selectingPermission === true || owner === false;
+    if (button.disabled !== disabled) button.disabled = disabled;
     const target = owner === false ? null : menu;
-    if (button.dataset.permission !== sandbox || button.popoverTargetElement !== target) {
+    const changed = button.dataset.permission !== sandbox || button.popoverTargetElement !== target;
+    const reviewing = policy?.auto_review === true && policy.approval === "ask";
+    if (!refresh && !changed && reviewing === (button.dataset.auto !== undefined)) return;
+    if (changed) {
       if (sandbox) button.dataset.permission = sandbox;
       else delete button.dataset.permission;
       button.popoverTargetElement = target;
@@ -166,18 +206,17 @@ export function createPermissionPresets(
         button.replaceChildren(caption);
       }
     }
-    const reviewing = policy?.auto_review && policy.approval === "ask";
+    const selected = sandbox ? t(sandboxLabels[sandbox]) : t("composer.permission.open");
     if (reviewing) button.dataset.auto = t("composer.permission.autoShort");
     else delete button.dataset.auto;
     caption.textContent = reviewing ? selected + " · " + t("composer.permission.auto") : selected;
     button.setAttribute("aria-label", sandbox ? t("composer.permissions") + " · " + caption.textContent : selected);
     button.title = owner === false ? t("composer.permission.readOnlyOwner") : caption.textContent;
-    button.disabled = composer?.selectingPermission === true || owner === false;
   }
   function refreshLabels() {
     menu.setAttribute("aria-label", t("composer.permission.title"));
-    if (menu.matches(":popover-open")) populate();
-    render();
+    if (menu.matches(":popover-open")) populate(true);
+    render(true);
   }
   menu.onbeforetoggle = event => {
     if (event.newState === "open") {
@@ -185,6 +224,7 @@ export function createPermissionPresets(
       menu.setAttribute("aria-label", t("composer.permission.title"));
       populate();
     } else {
+      displayed = undefined;
       menu.replaceChildren();
     }
   };
@@ -213,12 +253,7 @@ export function createPermissionPresets(
       composer = draft;
       defaultPermission = nextDefault;
       render();
-      if (menu.matches(":popover-open")) {
-        const index = Array.prototype.indexOf.call(menu.children, doc.activeElement);
-        populate();
-        const restore = menu.children[index] as HTMLButtonElement | undefined;
-        (restore ?? menu.querySelector<HTMLButtonElement>("[autofocus]"))?.focus();
-      }
+      if (menu.matches(":popover-open")) populate();
     },
     dispose() {
       session = undefined;

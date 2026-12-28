@@ -2976,7 +2976,14 @@ field and each choice offer a 44 px minimum target height.
 
 The model and permission menus open above their buttons when space allows.
 The permission menu focuses the selected mode or first choice as it opens,
-so an immediate Escape closes it without covering the editor.
+so an immediate Escape closes it without covering the editor. A new Session
+revision alone leaves the options and focus intact. A changed list keeps
+focus on the same preset or exact saved decision. If that decision goes
+away, return to the selected mode or first choice. Actions use the latest
+revision. A risk confirmation still belongs to the revision that opened it.
+When listing several saved decisions, keep the SSH target revision next
+to the remote target. Include short request IDs only when they distinguish
+different requests.
 Workspace and Agent preset choices prefer the space below their buttons,
 4 px from the trigger when the card fits, including after a short window
 returns to full height. At 384 px high or less all four pickers use the
