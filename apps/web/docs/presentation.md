@@ -307,7 +307,9 @@ until navigation creates history. When these actions or the changed-address
 warning would crowd the field, the address and Go share their own row. Touch controls in the browser toolbar and tab strip have a
 44 px target. After successful submission the address field yields focus to
 the page and shows the leading scheme and host. A rejected address keeps
-focus for correction. The tab strip reveals the selected tab after navigation.
+focus for correction. If a native redirect changes a focused address,
+the replacement stays selected so typing still replaces it. The tab
+strip reveals the selected tab after navigation.
 
 While plugin generations overlap, the first
 contribution in slot order for each plugin and tab ID supplies both the menu

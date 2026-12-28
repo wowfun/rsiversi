@@ -121,11 +121,18 @@ export function mountSidebarBrowserPane(
   root.append(toolbar, failureBanner, content);
   container.replaceChildren(root);
 
+  function showAddress(target: BrowserTarget) {
+    addressFailure = undefined;
+    if (addressInput.value === target.url) return;
+    addressInput.value = target.url;
+    if (doc.activeElement === addressInput) addressInput.select();
+  }
+
   const native = options.desktop && nativeBrowser(options.desktop, options.workspace ?? null, viewport, options.shortcuts, state => {
     const parsed = state.url && state.url !== page?.url && parseBrowserAddress(state.url, applicationOrigin);
     if (parsed && parsed.ok && parsed.target.url !== page?.url) {
       page = parsed.target;
-      if (doc.activeElement !== addressInput) addressInput.value = page.url;
+      showAddress(page);
       onNavigate(page);
     }
     canBack = state.back;
@@ -186,7 +193,7 @@ export function mountSidebarBrowserPane(
     restoreBtn.className = "rsi-btn rsi-btn-primary";
     restoreBtn.dataset.browserAction = "restore";
     restoreBtn.textContent = t("browser.restoreAction");
-    restoreBtn.addEventListener("click", reload);
+    restoreBtn.addEventListener("click", () => history("reload"));
     card.append(heading, url, restoreBtn);
     overlay.append(card);
   } else {
@@ -271,9 +278,8 @@ export function mountSidebarBrowserPane(
     if (!request) return;
     if (overlay.parentNode) overlay.remove();
     restoreTarget = undefined;
-    addressFailure = undefined;
     loadFailed = false;
-    if (addressInput.value !== request.target.url) addressInput.value = request.target.url;
+    showAddress(request.target);
     mountFrame(request.target, request.replaceFrame);
     syncUi();
     onNavigate(request.target);
@@ -286,30 +292,30 @@ export function mountSidebarBrowserPane(
       syncUi();
       return;
     }
-    if (native) {
-      overlay.remove();
-      restoreTarget = undefined;
-      addressFailure = undefined;
-      loadFailed = false;
-      busy = true;
-      page = parsed.target;
-      addressInput.value = page.url;
-      onNavigate(page);
-      native.open(page.url);
-      syncUi();
-      return;
-    }
-    executeRequest(nav.navigate(parsed.target));
+    navigate(parsed.target);
   }
 
-  function reload() {
-    if (native) {
-      if (restoreTarget) loadUrl(restoreTarget.url);
-      else if (loadFailed && page) loadUrl(page.url);
-      else native.history("reload");
-      return;
+  function navigate(target: BrowserTarget) {
+    if (!native) return executeRequest(nav.navigate(target));
+    overlay.remove();
+    restoreTarget = undefined;
+    loadFailed = false;
+    busy = true;
+    page = target;
+    showAddress(page);
+    onNavigate(page);
+    native.open(page.url);
+    syncUi();
+  }
+
+  function history(action: "back" | "forward" | "reload") {
+    if (action === "reload" && restoreTarget) return navigate(restoreTarget);
+    if (!native) return executeRequest(nav[action]());
+    if (page) {
+      if (action === "reload" && loadFailed) return navigate(page);
+      showAddress(page);
     }
-    executeRequest(restoreTarget ? nav.navigate(restoreTarget) : nav.reload());
+    native.history(action);
   }
 
   toolbar.addEventListener("submit", event => {
@@ -319,9 +325,9 @@ export function mountSidebarBrowserPane(
       (addressFailure ? addressInput : viewport).focus({ preventScroll: true });
     }
   });
-  backBtn.addEventListener("click", () => native ? native.history("back") : executeRequest(nav.back()));
-  forwardBtn.addEventListener("click", () => native ? native.history("forward") : executeRequest(nav.forward()));
-  reloadBtn.addEventListener("click", reload);
+  backBtn.addEventListener("click", () => history("back"));
+  forwardBtn.addEventListener("click", () => history("forward"));
+  reloadBtn.addEventListener("click", () => history("reload"));
   externalBtn.addEventListener("click", () => {
     const target = page ?? nav.current ?? restoreTarget;
     if (native && target) return native.external(target.url);
@@ -331,7 +337,7 @@ export function mountSidebarBrowserPane(
 
   return {
     loadUrl,
-    reload() { if (!reloadBtn.disabled) reload(); },
+    reload() { if (!reloadBtn.disabled) history("reload"); },
     focusAddress() {
       addressInput.focus();
       addressInput.select();

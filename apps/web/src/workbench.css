@@ -1839,7 +1839,7 @@ button.rsi-float-title {
 @container (320px <= width < 520px) {
   .rsi-browser-toolbar:has(> [data-browser-action="back"]:disabled + [data-browser-action="forward"]:disabled) {
     & > :is([data-browser-action="back"], [data-browser-action="forward"]) { display: none; }
-    & .rsi-browser-address-box:has(.rsi-browser-changed[hidden]) { order: 0; flex-basis: 0; }
+    & .rsi-browser-address-box:has(> input:not(.is-unknown)) { order: 0; flex-basis: 0; }
   }
 }
 .rsi-browser-changed {

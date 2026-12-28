@@ -81,7 +81,13 @@ export async function inspectBrowser({protocol, port}) {
     const input = document.querySelector(".rsi-browser-address");
     input.value = address("visible");
     input.form.requestSubmit();
+    input.focus();
+    input.select();
     reports.push(await check("visible","empty"));
+    const ready = new URL(input.value);
+    if (ready.pathname !== "/guest-ready" || ready.searchParams.get("case") !== "visible") {
+      throw new Error("Native redirect left the previous address visible");
+    }
     if (document.querySelector(".rsi-browser-viewport iframe")) throw new Error("Unexpected workbench child frame");
     return {reports, hostRefusals:hosts.length,versionRefused:true,deviceInfo:true,released:701,replaced:evictions[0].tab};
   } finally {

@@ -671,9 +671,12 @@ async function checkGuestChords(context,origin) {
     });
     assert.deepEqual(layouts,[10,null,30,10,null,10]);
 
+    await page.addStyleTag({url:origin+"/document/assets/workbench.css"});
     const state = await page.evaluate(async () => {
       const {mountSidebarBrowserPane} = await import("/document/assets/features/sidebar-browser/sidebar-browser.js");
       const container = document.createElement("section");
+      container.className = "rsi-dock-body rsi-dock-body-browser";
+      container.style.cssText = "width:320px;height:360px";
       document.body.append(container);
       const opened = Promise.withResolvers();
       const addresses = [];
@@ -687,11 +690,27 @@ async function checkGuestChords(context,origin) {
       const read = selector => container.querySelector(selector);
       const busy = () => read(".rsi-browser-content").getAttribute("aria-busy");
       const start = busy();
-      dispatchEvent(new CustomEvent("rsi-browser", {detail:{
-        tab, url:"https://two.example/", back:true, forward:false, busy:false, failed:false,
+      const address = read("input");
+      const singleRow = read("form").offsetHeight <= 46 && address.offsetWidth >= 128;
+      const report = url => dispatchEvent(new CustomEvent("rsi-browser", {detail:{
+        tab, url, back:true, forward:false, busy:false, failed:false,
       }}));
+      guest.focusAddress();
+      report("https://two.example/");
+      const shown = address.value;
+      const selected = document.activeElement === address && address.selectionStart === 0
+        && address.selectionEnd === shown.length;
+      address.value = "still typing";
+      report("https://two.example/");
+      const edited = address.value;
+      address.value = "file:///denied";
+      address.form.requestSubmit();
+      const rejected = !read('[role="alert"]').hidden;
+      guest.reload();
+      report("https://two.example/");
+      const restored = address.value === shown && read('[role="alert"]').hidden;
       const result = {
-        addresses, start, finish:busy(), shown:read("input").value,
+        addresses, start, finish:busy(), shown, singleRow, selected, edited, rejected, restored,
         back:!read('[data-browser-action="back"]').disabled,
         iframeControls:!!read('[data-browser-action="sandbox"],.rsi-browser-warning,.rsi-browser-guidance,.rsi-browser-changed'),
       };
@@ -700,7 +719,8 @@ async function checkGuestChords(context,origin) {
     });
     assert.deepEqual(state,{
       addresses:["https://one.example/","https://two.example/"], start:"true", finish:"false",
-      shown:"https://two.example/", back:true, iframeControls:false,
+      shown:"https://two.example/", back:true, iframeControls:false, singleRow:true,
+      selected:true, edited:"still typing", rejected:true, restored:true,
     });
   } finally {await page.close();}
 }

@@ -114,7 +114,9 @@ The Browser scenario opens a fixture page with `X-Frame-Options: DENY` in native
 the main bridge and mismatched protocol, tests direct Host and alias
 refusal, and observes the guest's own account of its scripting environment
 and private workspace storage. An attempted redirect into the Host listener
-must leave the fixture in control. Denied Host and script popups must not be
+must leave the fixture in control. A guest redirect to the fixture's ready
+page updates the workbench address even with focus in the field.
+Denied Host and script popups must not be
 forwarded. The third guest retires a hidden view and two same-workspace
 guests see the same private marker. When two peers open together and
 one immediately closes, its surviving peer must load in the fresh

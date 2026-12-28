@@ -1024,7 +1024,10 @@ and enforce the complete client composition contract:
     indicators. The requested iframe's first load ends its busy state without
     replacing an address edit. A later navigation inside that frame marks the
     address unknown and disables history and external opening. Desktop tabs
-    instead use the native guest's reported address and history.
+    instead use the native guest's reported address and history. A new
+    native destination, including a redirect, replaces the old address
+    and clears any rejection. A progress update for the current URL leaves
+    edits alone. Back, Forward and Reload use the committed destination.
     The active local document and plugin frame can forward physical key chords
     only from the mounted frame window. The parent applies the same
     [command allowlist](../../../crates/rsi/desktop-bridge/README.md) as a native guest.
