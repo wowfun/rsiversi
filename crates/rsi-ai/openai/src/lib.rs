@@ -70,6 +70,19 @@ pub enum ResponsesState {
     Stateless,
 }
 
+/// Shared exact error categories for Responses and compatible Chat stream failures.
+#[must_use]
+pub fn stream_error_kind(code: Option<&str>) -> ErrorKind {
+    match code {
+        Some("context_length_exceeded") => ErrorKind::ContextLimit,
+        Some("invalid_api_key") => ErrorKind::Authentication,
+        Some("insufficient_quota") => ErrorKind::Quota,
+        Some("rate_limit_exceeded") => ErrorKind::RateLimited,
+        Some("upstream_error") => ErrorKind::Transport,
+        _ => ErrorKind::Server,
+    }
+}
+
 /// Keeps the original API base allocation when removing trailing slashes.
 pub fn normalize_endpoint(endpoint: impl Into<String>) -> String {
     let mut endpoint = endpoint.into();
@@ -225,7 +238,7 @@ pub fn endpoint_url(endpoint: &str, path: &str) -> String {
     format!("{endpoint}{path}")
 }
 
-fn invalid_language_profile(message: impl Into<String>) -> AiError {
+fn invalid_language_profile(message: impl AsRef<str>) -> AiError {
     ai_error(
         ErrorKind::InvalidRequest,
         ErrorPhase::Prepare,

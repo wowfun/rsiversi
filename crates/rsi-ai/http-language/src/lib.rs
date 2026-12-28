@@ -19,8 +19,8 @@ use rsi_ai_provider::{
 };
 use rsi_ai_transport::{
     DEFAULT_SSE_FRAME_BYTES, HttpRequest, HttpTransport, JsonRequestBody, ReqwestTransport,
-    SseStream, SseTermination, collect_body, decode_sse, invalid_request_error, provider_error,
-    provider_http_error, reclassify_context_limit, transport_connect_error, with_retry_after,
+    SseStream, SseTermination, collect_body, decode_sse, invalid_request_error, language_response,
+    provider_error, provider_http_error, transport_connect_error,
 };
 use rsi_credentials_protocol::{CredentialRef, SecretValue};
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
@@ -34,6 +34,7 @@ pub trait Dialect: Debug + Send + Sync + 'static {
     const PROTOCOL: &'static str;
     const VERSION: &'static str;
     const KEY_HEADER: &'static str;
+    const ERROR_CODE_FIELDS: &'static [&'static str];
     const TOOLS: ToolDialect;
     const FIXED_LEVELS: Option<&'static [&'static str]> = None;
 
@@ -82,6 +83,18 @@ pub fn protocol(message: &'static str) -> AiError {
     )
 }
 
+/// Attaches a symbolic stream failure without retaining raw diagnostics.
+pub fn stream_failure(kind: ErrorKind, code: &str, summary: &'static str) -> AiError {
+    provider_error(
+        kind,
+        ErrorPhase::Stream,
+        DispatchStatus::Dispatched,
+        summary,
+    )
+    .with_provider_code(code)
+    .unwrap_or_else(|_| protocol("invalid provider failure code"))
+}
+
 /// Rejects an unrepresentable feature before provider I/O.
 pub fn unsupported(message: &'static str) -> AiError {
     provider_error(
@@ -119,26 +132,6 @@ fn authenticated<D: Dialect>(
     D::configure(request)
 }
 
-async fn successful(
-    response: rsi_ai_transport::HttpResponse,
-) -> Result<rsi_ai_transport::ByteStream, AiError> {
-    if (200..300).contains(&response.status) {
-        return Ok(response.body);
-    }
-    let error = provider_http_error(
-        response.status,
-        response.body,
-        ErrorPhase::Connect,
-        "Language service request failed",
-    )
-    .await;
-    Err(with_retry_after(
-        reclassify_context_limit(error),
-        &response.headers,
-        std::time::SystemTime::now(),
-    ))
-}
-
 /// Reads the complete provider catalog within one aggregate byte limit.
 pub async fn discover_models<D: Dialect>(
     transport: &dyn HttpTransport,
@@ -158,7 +151,16 @@ pub async fn discover_models<D: Dialect>(
             .execute(request, stop.clone())
             .await
             .map_err(transport_connect_error)?;
-        let body = collect_body(successful(response).await?, budget)
+        if !(200..300).contains(&response.status) {
+            return Err(provider_http_error(
+                response,
+                ErrorPhase::FirstEvent,
+                "Model discovery failed",
+                D::ERROR_CODE_FIELDS,
+            )
+            .await);
+        }
+        let body = collect_body(response.body, budget)
             .await
             .map_err(rsi_ai_transport::transport_json_response_error)?;
         budget -= body.len();
@@ -473,14 +475,18 @@ impl<D: Dialect> LanguageAdapter for Adapter<D> {
                         )
                         .await
                         .map_err(transport_connect_error)?;
-                    Ok(D::decode(
-                        decode_sse(
-                            successful(response).await?,
-                            SseTermination::Eof,
-                            DEFAULT_SSE_FRAME_BYTES,
-                        ),
-                        &context.snapshot().call_id,
-                    ))
+                    language_response(
+                        response,
+                        "Language service request failed",
+                        D::ERROR_CODE_FIELDS,
+                        |body| {
+                            D::decode(
+                                decode_sse(body, SseTermination::Eof, DEFAULT_SSE_FRAME_BYTES),
+                                &context.snapshot().call_id,
+                            )
+                        },
+                    )
+                    .await
                 })
             }))
         })

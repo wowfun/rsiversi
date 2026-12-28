@@ -6,6 +6,10 @@ headers, body projection, event translation and model list. This adapter uses
 the [provider SDK](../provider/README.md) for exact model declarations,
 one-shot start and registration lifetime. The [transport](../transport/README.md)
 owns cancellation, body limits, SSE framing and HTTP errors.
+Each dialect selects the provider's symbolic error field when an HTTP
+rejection omits a string `error.code`. Stream failures preserve a valid
+provider code and the dispatched attempt's phase without copying raw
+diagnostics or granting permission to retry.
 
 Configuration requires `deployment`, a provider-owned `credential` reference,
 `endpoint` and a nonempty `language_models` map of exact model limits.

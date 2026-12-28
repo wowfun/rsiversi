@@ -6,11 +6,13 @@ use async_stream::try_stream;
 use futures_util::StreamExt;
 use http::{HeaderName, HeaderValue};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
-use rsi_ai_http_language::{Dialect, Effort, Factory, Input, protocol, unsupported};
+use rsi_ai_http_language::{
+    Dialect, Effort, Factory, Input, protocol, stream_failure, unsupported,
+};
 use rsi_ai_protocol::{
-    AiError, ContentDelta, ContentStart, DiscoveredModel, FinishReason, LanguageEvent as Event,
-    LanguageRequest, MessageContent, MessageRole, ProviderExtension, ResponseFormat, TokenUsage,
-    ToolCallKind, ToolChoice, ToolDialect,
+    AiError, ContentDelta, ContentStart, DiscoveredModel, ErrorKind, FinishReason,
+    LanguageEvent as Event, LanguageRequest, MessageContent, MessageRole, ProviderExtension,
+    ResponseFormat, TokenUsage, ToolCallKind, ToolChoice, ToolDialect,
 };
 use rsi_ai_provider::LanguageAdapterStream;
 use rsi_ai_transport::{
@@ -48,6 +50,7 @@ impl Dialect for Messages {
     const PROTOCOL: &'static str = "anthropic-messages";
     const VERSION: &'static str = "v1";
     const KEY_HEADER: &'static str = "x-api-key";
+    const ERROR_CODE_FIELDS: &'static [&'static str] = &["code", "type"];
     const TOOLS: ToolDialect = ToolDialect::Anthropic;
 
     fn route(root: &str, _model: &str) -> String {
@@ -298,10 +301,34 @@ enum Frame {
     },
     MessageStop,
     Ping,
-    Error,
+    Error {
+        error: Failure,
+    },
     #[serde(other)]
     Unknown,
 }
+
+#[derive(Deserialize)]
+struct Failure {
+    #[serde(rename = "type")]
+    code: String,
+}
+
+fn failure(code: &str) -> AiError {
+    let kind = match code {
+        "api_error" | "overloaded_error" | "schema_enforcement_failed" => ErrorKind::Server,
+        "rate_limit_error" => ErrorKind::RateLimited,
+        "authentication_error" => ErrorKind::Authentication,
+        "permission_error" => ErrorKind::Permission,
+        "invalid_request_error" | "request_too_large" => ErrorKind::InvalidRequest,
+        "not_found_error" => ErrorKind::NotFound,
+        "timeout_error" => ErrorKind::Timeout,
+        "billing_error" => ErrorKind::Quota,
+        _ => ErrorKind::Protocol,
+    };
+    stream_failure(kind, code, "Anthropic stream failed")
+}
+
 #[derive(Deserialize)]
 struct Start {
     usage: Usage,
@@ -482,7 +509,7 @@ fn messages(mut stream: SseStream) -> LanguageAdapterStream {
             drop(data);
             match frame {
                 Frame::Ping | Frame::Unknown => {},
-                Frame::Error => Err(protocol("Anthropic stream failed"))?,
+                Frame::Error { error } => Err(failure(&error.code))?,
                 Frame::MessageStart {message} if start.is_none() => start = Some(message.usage),
                 Frame::MessageStart {..} => Err(protocol("duplicate Anthropic start"))?,
                 _ if start.is_none() => Err(protocol("missing Anthropic start"))?,
@@ -543,7 +570,7 @@ fn messages(mut stream: SseStream) -> LanguageAdapterStream {
                         "max_tokens" | "model_context_window_exceeded" => FinishReason::MaxTokens,
                         "tool_use" => FinishReason::ToolCalls,
                         "refusal" => FinishReason::ContentFilter,
-                        _ => Err(protocol("unsupported Anthropic stop reason"))?,
+                        _ => Err(failure(&reason))?,
                     });
                 }
                 Frame::MessageStop => {

@@ -42,15 +42,26 @@ fn provider_error_revalidates_during_deserialization() {
 }
 
 #[test]
-fn provider_error_rejects_invalid_status_at_construction() {
-    let error = AiError::new(
+fn invalid_optional_metadata_does_not_discard_or_replace_failure_facts() {
+    let mut error = AiError::new(
         ErrorKind::Server,
         ErrorPhase::FirstEvent,
         DispatchStatus::Dispatched,
         "safe",
     )
-    .expect("error facts")
-    .with_status(42)
-    .expect_err("invalid HTTP status must fail at the builder boundary");
-    assert!(error.to_string().contains("HTTP status"), "{error}");
+    .expect("error facts");
+    error.set_status(503).unwrap();
+    error.set_request_id("request").unwrap();
+    error.set_provider_code("busy").unwrap();
+    let original = error.clone();
+    assert!(
+        error
+            .set_status(42)
+            .unwrap_err()
+            .to_string()
+            .contains("HTTP status")
+    );
+    assert!(error.set_request_id("invalid id").is_err());
+    assert!(error.set_provider_code(&"x".repeat(256)).is_err());
+    assert_eq!(error, original);
 }

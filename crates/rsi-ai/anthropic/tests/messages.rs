@@ -7,9 +7,9 @@ use futures_util::{TryStreamExt, stream};
 use rsi_ai_anthropic::{Messages, discover_models};
 use rsi_ai_http_language::{Api, Dialect};
 use rsi_ai_protocol::{
-    AiError, ContentBlock, ErrorKind, FinishReason, LanguageAssembler, LanguageCallOrigin,
-    LanguageEvent, LanguageModelLimits, LanguageRequest, Message, MessageContent, TokenUsage,
-    ToolChoice, ToolDefinition,
+    AiError, ContentBlock, DispatchStatus, ErrorKind, ErrorPhase, FinishReason, LanguageAssembler,
+    LanguageCallOrigin, LanguageEvent, LanguageModelLimits, LanguageRequest, Message,
+    MessageContent, TokenUsage, ToolChoice, ToolDefinition,
 };
 use rsi_ai_provider::{LanguageAdapter, ModelCatalog};
 use rsi_ai_testkit::{complete_language, language_context};
@@ -27,6 +27,39 @@ async fn decode(frames: Vec<Value>) -> Result<Vec<LanguageEvent>, AiError> {
     let body = stream::iter(events.map(|event| Ok(format!("data: {event}\n\n").into())));
     let sse = decode_sse(Box::pin(body), SseTermination::Eof, DEFAULT_SSE_FRAME_BYTES);
     Messages::decode(sse, "test").try_collect().await
+}
+
+#[tokio::test]
+async fn streamed_service_failures_retain_codes_without_provider_diagnostics() {
+    for (event, code, kind) in [
+        (
+            json!({"type":"error","error":{"type":"overloaded_error","message":"private"}}),
+            Some("overloaded_error"),
+            ErrorKind::Server,
+        ),
+        (
+            json!({"type":"error","error":{"type":"gateway_busy","message":"private"}}),
+            Some("gateway_busy"),
+            ErrorKind::Protocol,
+        ),
+        (
+            json!({"type":"error","error":{"type":"invalid code","message":"private"}}),
+            None,
+            ErrorKind::Protocol,
+        ),
+        (
+            json!({"type":"message_delta","delta":{"stop_reason":"schema_enforcement_failed"},"usage":{"output_tokens":5}}),
+            Some("schema_enforcement_failed"),
+            ErrorKind::Server,
+        ),
+    ] {
+        let error = decode(vec![event]).await.unwrap_err();
+        assert_eq!(error.kind(), kind);
+        assert_eq!(error.provider_code(), code);
+        assert_eq!(error.phase(), ErrorPhase::Stream);
+        assert_eq!(error.dispatch_status(), DispatchStatus::Dispatched);
+        assert!(!format!("{error:?}").contains("private"));
+    }
 }
 
 #[tokio::test]

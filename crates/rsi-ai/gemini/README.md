@@ -20,3 +20,7 @@ During a live Tool sequence each thought signature remains bound to its original
 function call ID through the [prepared route](../protocol/README.md). The signed
 function part is returned intact on the next request. A signature is never
 synthesized or forwarded to another route.
+
+Gemini reports symbolic errors under `error.status`. A terminal
+`MALFORMED_RESPONSE` is a server failure. A malformed function call fails
+the protocol and grants no execution authority.

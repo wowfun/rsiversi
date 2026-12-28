@@ -5,11 +5,11 @@
 use async_stream::try_stream;
 use futures_util::StreamExt;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
-use rsi_ai_http_language::{Dialect, Effort, Factory, Input, protocol};
+use rsi_ai_http_language::{Dialect, Effort, Factory, Input, protocol, stream_failure};
 use rsi_ai_protocol::{
-    AiError, ContentDelta, ContentStart, DiscoveredModel, FinishReason, LanguageEvent as Event,
-    MessageContent, MessageRole, ProviderExtension, ResponseFormat, TokenUsage, ToolCallKind,
-    ToolChoice, ToolDialect,
+    AiError, ContentDelta, ContentStart, DiscoveredModel, ErrorKind, FinishReason,
+    LanguageEvent as Event, MessageContent, MessageRole, ProviderExtension, ResponseFormat,
+    TokenUsage, ToolCallKind, ToolChoice, ToolDialect,
 };
 use rsi_ai_provider::LanguageAdapterStream;
 use rsi_ai_transport::{
@@ -45,6 +45,7 @@ impl Dialect for GenerateContent {
     const PROTOCOL: &'static str = "google-generative-ai";
     const VERSION: &'static str = "v1beta";
     const KEY_HEADER: &'static str = "x-goog-api-key";
+    const ERROR_CODE_FIELDS: &'static [&'static str] = &["code", "status"];
     const TOOLS: ToolDialect = ToolDialect::Gemini;
     const FIXED_LEVELS: Option<&'static [&'static str]> =
         Some(&["minimal", "low", "medium", "high", "xhigh"]);
@@ -289,8 +290,28 @@ struct Frame {
     candidates: Vec<Candidate>,
     usage_metadata: Option<Usage>,
     prompt_feedback: Option<Feedback>,
-    error: Option<serde::de::IgnoredAny>,
+    error: Option<Failure>,
 }
+
+#[derive(Deserialize)]
+struct Failure {
+    status: String,
+}
+
+fn failure(code: &str) -> AiError {
+    let kind = match code {
+        "INTERNAL" | "UNAVAILABLE" | "MALFORMED_RESPONSE" => ErrorKind::Server,
+        "RESOURCE_EXHAUSTED" => ErrorKind::RateLimited,
+        "UNAUTHENTICATED" => ErrorKind::Authentication,
+        "PERMISSION_DENIED" => ErrorKind::Permission,
+        "INVALID_ARGUMENT" => ErrorKind::InvalidRequest,
+        "NOT_FOUND" => ErrorKind::NotFound,
+        "DEADLINE_EXCEEDED" => ErrorKind::Timeout,
+        _ => ErrorKind::Protocol,
+    };
+    stream_failure(kind, code, "unsuccessful Gemini generation")
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Feedback {
@@ -349,7 +370,10 @@ fn generate(mut stream: SseStream, call_id: String) -> LanguageAdapterStream {
             let data = data.map_err(transport_stream_error)?;
             let frame: Frame = serde_json::from_str(data.as_str()).map_err(|_| protocol("invalid Gemini response"))?;
             drop(data);
-            if frame.error.is_some() || frame.candidates.len() > 1 {
+            if let Some(error) = frame.error {
+                Err(failure(&error.status))?;
+            }
+            if frame.candidates.len() > 1 {
                 Err(protocol("Gemini requires a single successful candidate"))?;
             }
             if let Some(counts) = frame.usage_metadata { usage = Some(counts); }
@@ -395,7 +419,7 @@ fn generate(mut stream: SseStream, call_id: String) -> LanguageAdapterStream {
                     "STOP" => FinishReason::Stop,
                     "MAX_TOKENS" => FinishReason::MaxTokens,
                     "SAFETY"|"RECITATION"|"BLOCKLIST"|"PROHIBITED_CONTENT"|"SPII" => FinishReason::ContentFilter,
-                    _ => Err(protocol("unsuccessful Gemini generation"))?,
+                    _ => Err(failure(&reason))?,
                 });
             }
         }

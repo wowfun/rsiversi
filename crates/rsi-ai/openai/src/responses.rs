@@ -1,5 +1,5 @@
 use super::{
-    shared::{authorized_control_request, authorized_json_request, http_failure, http_failure_at},
+    shared::{authorized_control_request, authorized_json_request, http_failure},
     *,
 };
 use std::collections::HashSet;
@@ -79,22 +79,23 @@ impl LanguageAdapter for OpenAiResponsesAdapter {
                         .execute_language(outgoing, context.origin(), abort.cancellation_token())
                         .await
                         .map_err(transport_connect_error)?;
-                    if !(200..300).contains(&response.status) {
-                        return Err(rsi_ai_transport::with_retry_after(
-                            http_failure(response.status, response.body).await,
-                            &response.headers,
-                            std::time::SystemTime::now(),
-                        ));
-                    }
-                    Ok(translate_responses(
-                        rsi_ai_transport::decode_sse_with_idle(
-                            response.body,
-                            SseTermination::Eof,
-                            MAX_DEFERRED_CONTROL_BODY_BYTES,
-                            config.stream_idle_timeout,
-                        ),
-                        config.responses_state,
-                    ))
+                    rsi_ai_transport::language_response(
+                        response,
+                        "OpenAI rejected the request",
+                        &["code"],
+                        |body| {
+                            translate_responses(
+                                rsi_ai_transport::decode_sse_with_idle(
+                                    body,
+                                    SseTermination::Eof,
+                                    MAX_DEFERRED_CONTROL_BODY_BYTES,
+                                    config.stream_idle_timeout,
+                                ),
+                                config.responses_state,
+                            )
+                        },
+                    )
+                    .await
                 })
             }))
         })
@@ -130,12 +131,7 @@ impl LanguageAdapter for OpenAiResponsesAdapter {
                             deferred_transport_error(error, ErrorPhase::DeferredSubmit)
                         })?;
                     if !(200..300).contains(&response.status) {
-                        return Err(http_failure_at(
-                            response.status,
-                            response.body,
-                            ErrorPhase::DeferredSubmit,
-                        )
-                        .await);
+                        return Err(http_failure(response, ErrorPhase::DeferredSubmit).await);
                     }
                     let value =
                         collect_json_control(response.body, ErrorPhase::DeferredSubmit).await?;
@@ -358,9 +354,7 @@ impl DeferredLanguageOperation for OpenAiDeferredOperation {
             .await
             .map_err(|error| deferred_transport_error(error, ErrorPhase::DeferredPoll))?;
         if !(200..300).contains(&response.status) {
-            return Err(
-                http_failure_at(response.status, response.body, ErrorPhase::DeferredPoll).await,
-            );
+            return Err(http_failure(response, ErrorPhase::DeferredPoll).await);
         }
         let value = collect_json_control(response.body, ErrorPhase::DeferredPoll).await?;
         let (_, status) =
@@ -403,9 +397,7 @@ impl DeferredLanguageOperation for OpenAiDeferredOperation {
             .await
             .map_err(|error| deferred_transport_error(error, ErrorPhase::DeferredPoll))?;
         if !(200..300).contains(&response.status) {
-            return Err(
-                http_failure_at(response.status, response.body, ErrorPhase::DeferredPoll).await,
-            );
+            return Err(http_failure(response, ErrorPhase::DeferredPoll).await);
         }
         let parser = ResponsesParser::from_provider_state(checkpoint.provider_state())?;
         Ok(translate_deferred_responses(
@@ -433,12 +425,7 @@ impl DeferredLanguageOperation for OpenAiDeferredOperation {
             .await
             .map_err(|error| deferred_transport_error(error, ErrorPhase::DeferredCancel))?;
         if !(200..300).contains(&response.status) {
-            return Err(http_failure_at(
-                response.status,
-                response.body,
-                ErrorPhase::DeferredCancel,
-            )
-            .await);
+            return Err(http_failure(response, ErrorPhase::DeferredCancel).await);
         }
         let value = collect_json_control(response.body, ErrorPhase::DeferredCancel).await?;
         let (_, status) =
@@ -1426,13 +1413,8 @@ fn responses_failure(event: &Value) -> AiError {
         .and_then(|details| details.get("message"))
         .and_then(Value::as_str)
         .unwrap_or("OpenAI Responses did not complete successfully");
-    let kind = match code {
-        Some("context_length_exceeded") => ErrorKind::ContextLimit,
-        Some("invalid_api_key") => ErrorKind::Authentication,
-        _ => ErrorKind::Server,
-    };
     let error = ai_error(
-        kind,
+        stream_error_kind(code),
         ErrorPhase::Stream,
         DispatchStatus::Dispatched,
         summary,

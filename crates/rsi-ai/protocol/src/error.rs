@@ -292,11 +292,8 @@ impl AiError {
     /// Revalidates deserialized error facts at an untrusted boundary.
     pub fn validate(&self) -> Result<(), ErrorFactsError> {
         validate_safe_text("safe_summary", &self.safe_summary, MAX_ERROR_SUMMARY_BYTES)?;
-        if self
-            .status
-            .is_some_and(|status| !(100..=599).contains(&status))
-        {
-            return Err(ErrorFactsError("status must be an HTTP status".to_owned()));
+        if let Some(status) = self.status {
+            validate_status(status)?;
         }
         if let Some(code) = &self.provider_code {
             validate_ascii_token("provider_code", code)?;
@@ -308,12 +305,10 @@ impl AiError {
     }
 
     /// Attaches a validated HTTP status observed at the provider seam.
-    pub fn with_status(mut self, status: u16) -> Result<Self, ErrorFactsError> {
-        if !(100..=599).contains(&status) {
-            return Err(ErrorFactsError("status must be an HTTP status".to_owned()));
-        }
+    pub fn set_status(&mut self, status: u16) -> Result<(), ErrorFactsError> {
+        validate_status(status)?;
         self.status = Some(status);
-        Ok(self)
+        Ok(())
     }
 
     /// Attaches a provider-requested retry delay.
@@ -324,22 +319,23 @@ impl AiError {
     }
 
     /// Attaches a bounded provider code.
-    pub fn with_provider_code(mut self, code: impl Into<String>) -> Result<Self, ErrorFactsError> {
-        let code = code.into();
-        validate_ascii_token("provider_code", &code)?;
-        self.provider_code = Some(code);
+    pub fn with_provider_code(mut self, code: &str) -> Result<Self, ErrorFactsError> {
+        self.set_provider_code(code)?;
         Ok(self)
     }
 
+    /// Updates a provider code without losing failure facts on invalid input.
+    pub fn set_provider_code(&mut self, code: &str) -> Result<(), ErrorFactsError> {
+        validate_ascii_token("provider_code", code)?;
+        self.provider_code = Some(code.to_owned());
+        Ok(())
+    }
+
     /// Attaches a bounded request identifier safe for diagnostics.
-    pub fn with_request_id(
-        mut self,
-        request_id: impl Into<String>,
-    ) -> Result<Self, ErrorFactsError> {
-        let request_id = request_id.into();
-        validate_ascii_token("request_id", &request_id)?;
-        self.request_id = Some(request_id);
-        Ok(self)
+    pub fn set_request_id(&mut self, request_id: &str) -> Result<(), ErrorFactsError> {
+        validate_ascii_token("request_id", request_id)?;
+        self.request_id = Some(request_id.to_owned());
+        Ok(())
     }
 }
 
@@ -347,6 +343,13 @@ impl AiError {
 #[derive(Clone, Debug, Eq, Error, PartialEq)]
 #[error("{0}")]
 pub struct ErrorFactsError(String);
+
+fn validate_status(status: u16) -> Result<(), ErrorFactsError> {
+    if !(100..=599).contains(&status) {
+        return Err(ErrorFactsError("status must be an HTTP status".to_owned()));
+    }
+    Ok(())
+}
 
 fn validate_ascii_token(field: &str, value: &str) -> Result<(), ErrorFactsError> {
     crate::validate_identifier(field, value).map_err(ErrorFactsError)

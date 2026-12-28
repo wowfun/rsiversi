@@ -84,9 +84,20 @@ consumer is excluded. DeepSeek selects 10-second connect and 300-second header
 and SSE idle waits; other providers retain their existing policy.
 Stream failure codes enter provider diagnostics only when they satisfy the
 provider error token contract; invalid codes cannot panic error mapping.
-HTTP rejection errors preserve the actual dispatch status and bounded
-`Retry-After` metadata (seconds or HTTP date). Retry decisions belong to the
-frozen language policy, never the transport.
+HTTP rejection errors preserve the actual dispatch status. A 413 payload
+rejection is an invalid request. A 429 with the exact provider code
+`insufficient_quota` reports exhausted quota. Other 429 responses report
+rate limiting. The adapter selects the ordered error-code
+fields for its dialect. A Language rejection retains a valid request ID
+from `request-id`, `x-request-id` or `x-amzn-requestid` in that order.
+An integer `retry-after-ms` takes precedence over `Retry-After` (seconds or
+HTTP date). Only positive delays become hints. The frozen Language policy
+owns all retry decisions.
+
+For a successful HTTP response followed by a direct Language stream failure,
+only the bounded request ID follows the stream. The success status and
+retry headers do not become failure facts. An absent ID leaves the decoded
+stream unchanged.
 Error-body collection has a 64 KiB byte limit and a five-minute absolute read
 deadline, including for streaming transports. An unreadable, oversized or timed-out
 error body falls back to the safe summary while preserving the received HTTP status.

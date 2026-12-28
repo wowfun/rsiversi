@@ -52,6 +52,13 @@ Model-list helpers return typed `AiError` categories for request, transport,
 HTTP status and response failures. Their diagnostics exclude raw upstream bodies
 and transport text; discovery reads do not schedule provider retries.
 
+## Stream errors
+
+Responses and compatible Chat streams use exact provider codes to distinguish
+context overflow, authentication, exhausted quota, throttling and upstream
+transport failure. An HTTP rejection retains its separate status classification.
+Retry decisions belong to the caller's pinned policy.
+
 ## Model settings
 
 The Responses and compatible Chat adapters share one validated

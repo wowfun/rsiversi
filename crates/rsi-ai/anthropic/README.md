@@ -23,3 +23,7 @@ call through the [live sequence](../protocol/README.md) only. A custom
 for the protocol disable action.
 Only message completion can close a successful stream. A truncated tool call
 never authorizes execution.
+
+Messages reports provider errors under `error.type`. An overloaded service
+or `schema_enforcement_failed` is a server failure. The
+[deployment policy](../provider/README.md) decides whether to retry.

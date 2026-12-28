@@ -3,18 +3,54 @@ use axum::{
     http::{HeaderMap, Uri},
     routing::{get, post},
 };
+use futures_util::{TryStreamExt, stream};
 use rsi_ai_gemini::{GenerateContent, discover_models};
-use rsi_ai_http_language::Api;
+use rsi_ai_http_language::{Api, Dialect};
 use rsi_ai_protocol::{
-    ContentBlock, ErrorKind, FinishReason, LanguageCallOrigin, LanguageModelLimits,
-    LanguageRequest, Message, MessageContent, TokenUsage, ToolChoice, ToolDefinition,
+    AiError, ContentBlock, DispatchStatus, ErrorKind, ErrorPhase, FinishReason, LanguageCallOrigin,
+    LanguageEvent, LanguageModelLimits, LanguageRequest, Message, MessageContent, TokenUsage,
+    ToolChoice, ToolDefinition,
 };
 use rsi_ai_provider::{LanguageAdapter, ModelCatalog};
 use rsi_ai_testkit::{complete_language, language_context};
-use rsi_ai_transport::ReqwestTransport;
+use rsi_ai_transport::{DEFAULT_SSE_FRAME_BYTES, ReqwestTransport, SseTermination, decode_sse};
 use rsi_credentials_protocol::{CredentialSource, ResolvedCredential, SecretValue};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};
+
+async fn decode(event: Value) -> Result<Vec<LanguageEvent>, AiError> {
+    let body = stream::iter([Ok(format!("data: {event}\n\n").into())]);
+    let sse = decode_sse(Box::pin(body), SseTermination::Eof, DEFAULT_SSE_FRAME_BYTES);
+    GenerateContent::decode(sse, "test").try_collect().await
+}
+
+#[tokio::test]
+async fn a_server_stop_and_a_malformed_function_call_have_distinct_failure_facts() {
+    for (event, code, kind) in [
+        (
+            json!({"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"private"}}),
+            "RESOURCE_EXHAUSTED",
+            ErrorKind::RateLimited,
+        ),
+        (
+            json!({"candidates":[{"finishReason":"MALFORMED_RESPONSE"}]}),
+            "MALFORMED_RESPONSE",
+            ErrorKind::Server,
+        ),
+        (
+            json!({"candidates":[{"finishReason":"MALFORMED_FUNCTION_CALL","finishMessage":"private"}]}),
+            "MALFORMED_FUNCTION_CALL",
+            ErrorKind::Protocol,
+        ),
+    ] {
+        let error = decode(event).await.unwrap_err();
+        assert_eq!(error.kind(), kind);
+        assert_eq!(error.provider_code(), Some(code));
+        assert_eq!(error.phase(), ErrorPhase::Stream);
+        assert_eq!(error.dispatch_status(), DispatchStatus::Dispatched);
+        assert!(!format!("{error:?}").contains("private"));
+    }
+}
 
 fn router() -> Router {
     Router::new()

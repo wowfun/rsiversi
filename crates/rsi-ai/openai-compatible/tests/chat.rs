@@ -111,6 +111,42 @@ fn chat_describe_uses_the_exact_configured_model_capacity() {
     );
 }
 
+#[tokio::test]
+async fn a_streamed_provider_error_supersedes_a_choice_finish() {
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(|_: axum::body::Bytes| async {
+            let headers = [("x-request-id", "chat-id"), ("retry-after", "9")];
+            let body = r#"data: {"choices":[{"delta":{"content":"partial"},"finish_reason":"stop"}]}
+
+data: {"error":{"code":"upstream_error","message":"private diagnostic"}}
+
+data: [DONE]
+
+"#;
+            (headers, body)
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let config = ChatCompletionsConfig::new(endpoint)
+        .unwrap()
+        .with_model_profile("fixture-model", model_limits())
+        .unwrap();
+    let adapter = ChatCompletionsAdapter::new(config, Arc::new(ReqwestTransport::new().unwrap()));
+    let request = LanguageRequest::new(vec![Message::user_text("hello").unwrap()]).unwrap();
+    let failure = complete(&adapter, request).await.unwrap_err();
+    server.abort();
+    let error = failure.provider_error().unwrap();
+    assert_eq!(error.kind(), ErrorKind::Transport);
+    assert_eq!(error.phase(), ErrorPhase::Stream);
+    assert_eq!(error.provider_code(), Some("upstream_error"));
+    assert_eq!(error.request_id(), Some("chat-id"));
+    assert_eq!(error.retry_after_ms(), None);
+    assert!(!format!("{error:?}").contains("private"));
+}
+
 async fn chat(State(capture): State<Capture>, headers: HeaderMap, body: String) -> Response {
     *capture.0.lock().expect("capture lock") =
         Some((headers, serde_json::from_str(&body).expect("request JSON")));

@@ -42,6 +42,8 @@ call may also supply [exact provider codes](../provider/README.md) from its
 deployment. They describe the active registration, never a durable right
 to repeat a call. The Session records the actual failure and scheduling
 decision without copying deployment code lists into every model intent.
+Optional provider request IDs follow the identifier bound. A malformed ID
+leaves the original failure facts intact.
 Message construction and decoding validate the role and every content block.
 Assembling or decoding a Language request checks the messages' aggregate limits
 and Tool call relationships once. Changing request options reuses those checked

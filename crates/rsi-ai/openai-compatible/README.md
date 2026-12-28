@@ -18,6 +18,11 @@ Incomplete or nonadjacent histories fail with InvalidRequest during Prepare,
 before media resolution, credentials or HTTP dispatch. Each start performs one HTTP
 attempt.
 
+A streamed error ends the attempt even after a choice reported a finish reason.
+The adapter preserves the symbolic provider code and applies the
+[OpenAI error categories](../openai/README.md#stream-errors). Upstream error
+messages stay out of the Chat failure event.
+
 The [per-model controls](../openai/README.md#model-settings) also
 apply to compatible routes. An exact `image_input` value overrides
 `allow_image_input`. An explicit `null` API value for `off` omits

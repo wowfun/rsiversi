@@ -29,8 +29,8 @@ use rsi_ai_provider::{EffortValues, ModelCatalog};
 use rsi_ai_transport::{
     ChatCompletionsChunk, HttpRequest, HttpTransport, JsonBase64Replacement, JsonRequestBody,
     MAX_PROVIDER_REQUEST_BODY_BYTES, SseTermination, decode_sse_with_idle, invalid_request_error,
-    json_base64_body, provider_error as ai_error, provider_http_error, reclassify_context_limit,
-    transport_connect_error, transport_stream_error,
+    json_base64_body, language_response, provider_error as ai_error, transport_connect_error,
+    transport_stream_error,
 };
 use serde::Deserialize;
 /// Lists candidates under the configured API base without registering a route.
@@ -349,22 +349,23 @@ impl LanguageAdapter for ChatCompletionsAdapter {
                         .execute_language(outgoing, context.origin(), abort.cancellation_token())
                         .await
                         .map_err(transport_connect_error)?;
-                    if !(200..300).contains(&response.status) {
-                        return Err(rsi_ai_transport::with_retry_after(
-                            http_failure(response.status, response.body).await,
-                            &response.headers,
-                            std::time::SystemTime::now(),
-                        ));
-                    }
-                    Ok(translate_chat_stream(
-                        decode_sse_with_idle(
-                            response.body,
-                            SseTermination::DoneSentinel,
-                            rsi_ai_transport::DEFAULT_SSE_FRAME_BYTES,
-                            config.stream_idle_timeout,
-                        ),
-                        config.usage_accounting,
-                    ))
+                    language_response(
+                        response,
+                        "provider rejected the request",
+                        &["code"],
+                        |body| {
+                            translate_chat_stream(
+                                decode_sse_with_idle(
+                                    body,
+                                    SseTermination::DoneSentinel,
+                                    rsi_ai_transport::DEFAULT_SSE_FRAME_BYTES,
+                                    config.stream_idle_timeout,
+                                ),
+                                config.usage_accounting,
+                            )
+                        },
+                    )
+                    .await
                 })
             }))
         })
@@ -520,7 +521,7 @@ impl rsi_meta::PluginFactory for OpenAiCompatibleFactory {
     }
 }
 
-fn invalid_profile(message: impl Into<String>) -> AiError {
+fn invalid_profile(message: impl AsRef<str>) -> AiError {
     ai_error(
         ErrorKind::InvalidRequest,
         ErrorPhase::Prepare,
@@ -936,6 +937,20 @@ fn translate_chat_stream(
                 return;
             };
             drop(payload);
+            if let Some(failure) = chunk.error {
+                let code = failure.code.as_deref();
+                let mut error = ai_error(
+                    rsi_ai_openai::stream_error_kind(code),
+                    ErrorPhase::Stream,
+                    DispatchStatus::Dispatched,
+                    "Chat Completions stream failed",
+                );
+                if let Some(code) = code && error.set_provider_code(code).is_err() {
+                    error = error.with_kind(ErrorKind::Protocol);
+                }
+                yield Ok(failed(error));
+                return;
+            }
             if chunk.choices.len() > 1 {
                 yield Ok(failed(ai_error(
                     ErrorKind::OutputValidation,
@@ -1099,17 +1114,6 @@ fn map_finish_reason(reason: &str) -> Result<FinishReason, AiError> {
             format!("unsupported provider finish reason `{reason}`"),
         )),
     }
-}
-
-async fn http_failure(status: u16, body: rsi_ai_transport::ByteStream) -> AiError {
-    let error = provider_http_error(
-        status,
-        body,
-        ErrorPhase::FirstEvent,
-        "provider rejected the request",
-    )
-    .await;
-    reclassify_context_limit(error)
 }
 
 fn failed(error: AiError) -> LanguageEvent {

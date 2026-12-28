@@ -114,12 +114,12 @@ fn multipart_with_limit(
     }))
 }
 
-pub(super) async fn http_failure(status: u16, body: ByteStream) -> AiError {
-    http_failure_at(status, body, ErrorPhase::FirstEvent).await
-}
-
-pub(super) async fn http_failure_at(status: u16, body: ByteStream, phase: ErrorPhase) -> AiError {
-    let error = provider_http_error(status, body, phase, "OpenAI rejected the request").await;
+pub(super) async fn http_failure(
+    response: rsi_ai_transport::HttpResponse,
+    phase: ErrorPhase,
+) -> AiError {
+    let error =
+        provider_http_error(response, phase, "OpenAI rejected the request", &["code"]).await;
     reclassify_context_limit(error)
 }
 

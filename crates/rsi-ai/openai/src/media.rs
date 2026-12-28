@@ -90,7 +90,7 @@ impl ImageAdapter for OpenAiImageAdapter {
                         .await
                         .map_err(transport_connect_error)?;
                     if !(200..300).contains(&response.status) {
-                        return Err(http_failure(response.status, response.body).await);
+                        return Err(http_failure(response, ErrorPhase::FirstEvent).await);
                     }
                     Ok(openai_image_stream(response.body, request.count()))
                 })
@@ -99,12 +99,12 @@ impl ImageAdapter for OpenAiImageAdapter {
     }
 }
 
-fn image_response_error(summary: impl Into<String>) -> AiError {
+fn image_response_error(summary: impl AsRef<str>) -> AiError {
     ai_error(
         ErrorKind::Protocol,
         ErrorPhase::Assemble,
         DispatchStatus::Dispatched,
-        summary.into(),
+        summary,
     )
 }
 

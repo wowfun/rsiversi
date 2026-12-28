@@ -29,7 +29,8 @@ use bytes::Bytes;
 use futures_util::{Stream, StreamExt as _};
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use rsi_ai_protocol::{
-    AiError, DispatchStatus, ErrorKind, ErrorPhase, sanitize_error_summary, validate_identifier,
+    AiError, DispatchStatus, ErrorKind, ErrorPhase, LanguageEvent, LanguageStream, MAX_ID_BYTES,
+    sanitize_error_summary,
 };
 use rsi_credentials_protocol::SecretValue;
 use serde::Deserialize;
@@ -406,11 +407,20 @@ pub enum SseTermination {
 /// Shared provider wire grammar for one Chat Completions SSE chunk.
 #[derive(Debug, Deserialize)]
 pub struct ChatCompletionsChunk {
+    /// A provider failure can supersede an earlier choice finish.
+    pub error: Option<ChatCompletionsError>,
     /// Incremental choices emitted by the provider.
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub choices: Vec<ChatCompletionsChoice>,
     /// Usage totals, when the provider includes them in this chunk.
     pub usage: Option<ChatCompletionsUsage>,
+}
+
+/// A streamed failure consumes only its symbolic code, never diagnostic payloads.
+#[derive(Debug, Deserialize)]
+pub struct ChatCompletionsError {
+    /// Optional machine-readable provider code.
+    pub code: Option<String>,
 }
 
 /// One choice from a Chat Completions streaming chunk.
@@ -831,9 +841,9 @@ pub fn provider_error(
     kind: ErrorKind,
     phase: ErrorPhase,
     dispatch: DispatchStatus,
-    summary: impl Into<String>,
+    summary: impl AsRef<str>,
 ) -> AiError {
-    let summary = sanitize_error_summary(&summary.into());
+    let summary = sanitize_error_summary(summary.as_ref());
     AiError::new(kind, phase, dispatch, summary).expect("sanitized provider errors are bounded")
 }
 
@@ -860,7 +870,7 @@ pub fn transport_connect_error(error: TransportError) -> AiError {
             kind,
             ErrorPhase::Prepare,
             DispatchStatus::NotDispatched,
-            error.to_string(),
+            error.message.as_ref(),
         );
     }
     let kind = if error.code() == "http.cancelled" {
@@ -874,7 +884,7 @@ pub fn transport_connect_error(error: TransportError) -> AiError {
         kind,
         ErrorPhase::Connect,
         DispatchStatus::Unknown,
-        error.to_string(),
+        error.message.as_ref(),
     )
 }
 
@@ -887,16 +897,14 @@ pub fn transport_stream_error(error: TransportError) -> AiError {
         code if code.starts_with("http.") => ErrorKind::Transport,
         _ => ErrorKind::Protocol,
     };
-    let mapped = provider_error(
+    let mut mapped = provider_error(
         kind,
         ErrorPhase::Stream,
         DispatchStatus::Dispatched,
-        error.to_string(),
+        error.message.as_ref(),
     );
+    let _ = mapped.set_provider_code(error.code());
     mapped
-        .clone()
-        .with_provider_code(error.code())
-        .unwrap_or(mapped)
 }
 
 /// Maps a failure while assembling a dispatched response body.
@@ -911,7 +919,7 @@ pub fn transport_body_error(error: TransportError) -> AiError {
         kind,
         ErrorPhase::Assemble,
         DispatchStatus::Dispatched,
-        error.to_string(),
+        error.message.as_ref(),
     )
 }
 
@@ -927,17 +935,57 @@ pub fn transport_json_response_error(error: TransportError) -> AiError {
         kind,
         ErrorPhase::Assemble,
         DispatchStatus::Dispatched,
-        error.to_string(),
+        error.message.as_ref(),
     )
 }
 
-/// Maps one bounded JSON provider error body and HTTP status through the shared taxonomy.
+fn request_id(headers: &HeaderMap) -> Option<&str> {
+    ["request-id", "x-request-id", "x-amzn-requestid"]
+        .iter()
+        .find_map(|key| headers.get(*key))?
+        .to_str()
+        .ok()
+}
+
+/// Maps one direct Language response, preserving its request ID on a later stream failure.
+pub async fn language_response(
+    response: HttpResponse,
+    fallback: &'static str,
+    code_fields: &[&str],
+    decode: impl FnOnce(ByteStream) -> LanguageStream,
+) -> Result<LanguageStream, AiError> {
+    if !(200..300).contains(&response.status) {
+        let error =
+            provider_http_error(response, ErrorPhase::FirstEvent, fallback, code_fields).await;
+        return Err(reclassify_context_limit(error));
+    }
+    let stream = decode(response.body);
+    let Some(id) =
+        request_id(&response.headers).filter(|id| (1..=MAX_ID_BYTES).contains(&id.len()))
+    else {
+        return Ok(stream);
+    };
+    let id = id.to_owned();
+    Ok(Box::pin(stream.map(move |mut event| {
+        if let Err(error) | Ok(LanguageEvent::Failed { error, .. }) = &mut event {
+            let _ = error.set_request_id(&id);
+        }
+        event
+    })))
+}
+
+/// Maps an HTTP rejection. The first string in the dialect's ordered code fields wins.
 pub async fn provider_http_error(
-    status: u16,
-    body: ByteStream,
+    response: HttpResponse,
     phase: ErrorPhase,
     fallback: &'static str,
+    code_fields: &[&str],
 ) -> AiError {
+    let HttpResponse {
+        status,
+        headers,
+        body,
+    } = response;
     let value = tokio::time::timeout(
         DEFAULT_REQUEST_TIMEOUT,
         collect_body(body, MAX_ERROR_BODY_BYTES),
@@ -953,45 +1001,31 @@ pub async fn provider_http_error(
         .and_then(|value| value.get("message"))
         .and_then(Value::as_str)
         .unwrap_or(fallback);
-    let provider_code = provider
-        .and_then(|value| value.get("code"))
-        .and_then(Value::as_str);
+    let provider_code =
+        provider.and_then(|value| code_fields.iter().find_map(|key| value.get(*key)?.as_str()));
     let kind = match (status, phase) {
         (402, _) => ErrorKind::Quota,
         (404, ErrorPhase::DeferredPoll | ErrorPhase::DeferredCancel) => ErrorKind::RemoteExpired,
-        (400 | 422, _) => ErrorKind::InvalidRequest,
+        (400 | 413 | 422, _) => ErrorKind::InvalidRequest,
         (401, _) => ErrorKind::Authentication,
         (403, _) => ErrorKind::Permission,
         (404, _) => ErrorKind::NotFound,
         (408, _) => ErrorKind::Timeout,
+        (429, _) if provider_code == Some("insufficient_quota") => ErrorKind::Quota,
         (429, _) => ErrorKind::RateLimited,
         (500..=599, _) => ErrorKind::Server,
         _ => ErrorKind::Transport,
     };
     let mut error = provider_error(kind, phase, DispatchStatus::Dispatched, summary);
-    if (100..=599).contains(&status) {
-        error = match error.with_status(status) {
-            Ok(error) => error,
-            Err(invalid) => provider_error(
-                ErrorKind::Protocol,
-                phase,
-                DispatchStatus::Dispatched,
-                invalid.to_string(),
-            ),
-        };
+    let _ = error.set_status(status);
+    if let Some(code) = provider_code {
+        let _ = error.set_provider_code(code);
     }
-    if let Some(code) = provider_code
-        && validate_identifier("provider_code", code).is_ok()
-    {
-        error = match error.with_provider_code(code) {
-            Ok(error) => error,
-            Err(invalid) => provider_error(
-                ErrorKind::Protocol,
-                phase,
-                DispatchStatus::Dispatched,
-                invalid.to_string(),
-            ),
-        };
+    if let Some(id) = request_id(&headers) {
+        let _ = error.set_request_id(id);
+    }
+    if let Some(delay) = retry_after_ms(&headers, std::time::SystemTime::now()) {
+        error = error.with_retry_after_ms(delay);
     }
     error
 }
@@ -1053,28 +1087,33 @@ impl TransportError {
     }
 }
 
-/// Adds provider retry metadata without changing error classification or dispatch truth.
-pub fn with_retry_after(
-    error: AiError,
-    headers: &HeaderMap,
-    now: std::time::SystemTime,
-) -> AiError {
-    let Some(raw) = headers
-        .get(http::header::RETRY_AFTER)
-        .and_then(|value| value.to_str().ok())
-    else {
-        return error;
+fn retry_after_ms(headers: &HeaderMap, now: std::time::SystemTime) -> Option<u64> {
+    let header = |name: &str| headers.get(name)?.to_str().ok().map(str::trim);
+    let delay = if let Some(ms) = header("retry-after-ms").and_then(|v| v.parse::<i128>().ok()) {
+        u64::try_from(ms).ok()?
+    } else {
+        let raw = header("retry-after")?;
+        if let Ok(seconds) = raw.parse::<u64>() {
+            seconds.saturating_mul(1000)
+        } else {
+            let deadline = httpdate::parse_http_date(raw).ok()?;
+            u64::try_from(deadline.duration_since(now).ok()?.as_millis()).ok()?
+        }
     };
-    let raw = raw.trim();
-    let millis = raw
-        .parse::<u64>()
-        .ok()
-        .map(|seconds| seconds.saturating_mul(1000))
-        .or_else(|| {
-            httpdate::parse_http_date(raw).ok().map(|deadline| {
-                u64::try_from(deadline.duration_since(now).unwrap_or_default().as_millis())
-                    .unwrap_or(u64::MAX)
-            })
-        });
-    millis.map_or(error.clone(), |millis| error.with_retry_after_ms(millis))
+    (delay > 0).then_some(delay)
+}
+
+#[test]
+fn retry_date_must_still_be_in_the_future() {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "retry-after",
+        HeaderValue::from_static("Thu, 01 Jan 1970 00:00:10 GMT"),
+    );
+    let now = std::time::SystemTime::UNIX_EPOCH;
+    assert_eq!(retry_after_ms(&headers, now), Some(10_000));
+    assert_eq!(
+        retry_after_ms(&headers, now + Duration::from_secs(10)),
+        None
+    );
 }
