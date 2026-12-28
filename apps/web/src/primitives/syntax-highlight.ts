@@ -276,16 +276,21 @@ function mark(marks: Marks, name: string, range: StaticRange) {
   group.ranges.push(range);
 }
 
-function releaseMarks(marks: Marks) {
+function releaseMarks(marks: Marks, from = 0) {
   for (const [name, {color, ranges}] of marks) {
+    // Only streaming fences pass an offset. Their ranges share one source in order.
+    let keep = from ? ranges.length : 0;
+    while (keep && ranges[keep - 1]!.startOffset >= from) keep--;
+    if (keep === ranges.length) continue;
     // Removing ranges from a registered Highlight can repaint the entire layer for each one.
     CSS.highlights.delete(name);
-    if (color.size !== ranges.length) {
-      for (const range of ranges) color.delete(range);
+    if (keep || color.size !== ranges.length) {
+      for (let i = keep; i < ranges.length; i++) color.delete(ranges[i]!);
       CSS.highlights.set(name, color);
     }
+    if (keep) ranges.length = keep;
+    else marks.delete(name);
   }
-  marks.clear();
 }
 
 function paintLine(marks: Marks, source: Text, grammar: string, offset: number, end: number, carry: ChunkCarryState) {
@@ -326,23 +331,12 @@ function registerCodeBlock() {
       this.highlight(this.source.data);
     }
 
-    private clearTail() {
-      if (!this.marks) return;
-      for (const [kind, {ranges, color}] of this.marks) {
-        while (ranges.length && ranges[ranges.length - 1]!.startOffset >= this.line) {
-          color.delete(ranges.pop()!);
-        }
-        if (!color.size) CSS.highlights.delete(kind);
-        if (!ranges.length) this.marks.delete(kind);
-      }
-    }
-
     highlight(appended: string) {
       if (!this.marks) return;
       // Only the unfinished line can change, including a split closing fence.
       const source = this.source;
       const base = source.length - appended.length;
-      if (!appended || this.line !== base) this.clearTail();
+      if (!appended || this.line !== base) releaseMarks(this.marks, this.line);
       let from = 0;
       while (this.line < source.length) {
         const newline = appended.indexOf("\n", from);

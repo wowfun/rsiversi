@@ -980,8 +980,10 @@ and enforce the complete client composition contract:
     paged line layout, inner-line comparison, and synchronized columns.
     Code fences, source chunks and review panes own their highlight ranges.
     Release a retired owner's ranges together, keeping other owners' ranges
-    in each shared layer. The current Find match takes precedence over
-    syntax colors. Only documents that use media allocate image URLs. Reuse
+    in each shared layer. When a fence grows, retire the unfinished line's
+    ranges together, preserving completed lines. The current Find match
+    takes precedence over syntax colors. Only documents that use media
+    allocate image URLs. Reuse
     a local image across references and mode changes within its document.
     Revoke all `Blob` URLs on reset, document retirement and `pagehide`.
     A sheet owns its copy handler for exactly as long as its grid is mounted.

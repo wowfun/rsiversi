@@ -18963,6 +18963,25 @@ async function checkCodeFenceHighlights(page) {
       if (liveRemovals) throw Error("Retiring a pane invalidated the rendered layer once per range");
       other.remove();
       const retained = source(text).length;
+      const dense = '```ts\nconst fixed = 1;\nconst active = [' + '2,'.repeat(96);
+      stream(dense);
+      await paint();
+      const denseText = host.querySelector("pre code").firstChild;
+      const numbers = () => tokens('num').filter(range => range.startContainer === denseText);
+      const [completed] = numbers();
+      const digits = CSS.highlights.get('rsi-md-num');
+      const drop = digits.delete.bind(digits);
+      digits.delete = range => {
+        if (CSS.highlights.get('rsi-md-num') === digits) liveRemovals++;
+        return drop(range);
+      };
+      stream(dense + '3');
+      delete digits.delete;
+      if (liveRemovals) throw Error("A streamed line invalidated the rendered layer once per range");
+      const after = numbers();
+      if (after.length !== 98 || after[0] !== completed || denseText.data[after.at(-1).startOffset] !== '3') {
+        throw Error("Repainting a streamed line lost unchanged or new ranges");
+      }
       const long = "x".repeat(1600);
       const open = '```ts\n/*\n' + long + " *";
       stream(open);
