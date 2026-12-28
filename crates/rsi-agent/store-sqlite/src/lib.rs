@@ -429,11 +429,16 @@ impl StoreInner {
         .map_err(sql_error)?;
         if may_initialize {
             writer_connection
-                .execute_batch("PRAGMA page_size = 512; PRAGMA auto_vacuum = INCREMENTAL;")
+                .execute_batch("PRAGMA page_size = 512;")
                 .map_err(sql_error)?;
         }
         configure_writer(&writer_connection)?;
         if may_initialize {
+            // Setting auto_vacuum before WAL commits a separate rollback
+            // journal. After WAL creates page one, VACUUM applies the mode.
+            writer_connection
+                .execute_batch("PRAGMA auto_vacuum = INCREMENTAL; VACUUM;")
+                .map_err(sql_error)?;
             initialize_or_validate_schema(&mut writer_connection, true)?;
         }
         session_log::reconcile_staged_log_intents(root, &writer_connection)?;

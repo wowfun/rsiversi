@@ -4922,6 +4922,51 @@ fn fresh_schema_has_five_tables_eighteen_columns_and_a_separate_session_key() {
     assert_eq!(shape, (5, 18, false));
 }
 
+#[test]
+fn new_catalog_retains_its_page_size_and_incremental_vacuum_after_reopen() {
+    for initially_empty_file in [false, true] {
+        let root = private_tempdir();
+        let path = root.path().join("sessions.sqlite3");
+        if initially_empty_file {
+            std::fs::File::create_new(&path).unwrap();
+        }
+        drop(SqliteStore::initialize(root.path()).unwrap());
+        let db = Connection::open(&path).unwrap();
+        let settings: (u32, u32, String) = db
+            .query_row(
+                "SELECT page_size, auto_vacuum, journal_mode
+                 FROM pragma_page_size, pragma_auto_vacuum, pragma_journal_mode",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(settings, (512, 2, "wal".to_owned()));
+        drop(db);
+        SqliteStore::verify(root.path()).unwrap();
+    }
+}
+
+#[test]
+fn opening_a_compatible_catalog_preserves_its_page_and_vacuum_settings() {
+    let root = private_tempdir();
+    let path = root.path().join("sessions.sqlite3");
+    let mut db = Connection::open(&path).unwrap();
+    db.execute_batch("PRAGMA page_size = 4096; PRAGMA auto_vacuum = NONE;")
+        .unwrap();
+    initialize_or_validate_schema(&mut db, true).unwrap();
+    drop(db);
+    drop(SqliteStore::open(root.path()).unwrap());
+    let db = Connection::open(path).unwrap();
+    let settings: (u32, u32) = db
+        .query_row(
+            "SELECT page_size, auto_vacuum FROM pragma_page_size, pragma_auto_vacuum",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(settings, (4096, 0));
+}
+
 fn session_table_sql(db: &Connection) -> String {
     db.query_row(
         "SELECT sql FROM sqlite_schema WHERE name='sessions'",

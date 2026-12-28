@@ -1225,7 +1225,9 @@ zero-length database; an existing nonempty database without the exact schema is
 rejected instead of being republished as an empty Store.
 
 New Session catalog databases use 512 B pages to limit space reserved by sparse
-tables and indexes. Opening a compatible database preserves its page size.
+tables and indexes. The writer establishes WAL and incremental vacuum before
+installing the schema. Only the empty catalog can be rebuilt during that setup.
+Opening a compatible database preserves its page size and vacuum mode.
 
 New catalogs use a rowid table for `sessions`. Its separate `session_id`
 primary index lets SQLite seek a Session without comparing other Sessions'
