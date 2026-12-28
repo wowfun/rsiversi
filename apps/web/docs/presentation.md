@@ -3102,8 +3102,12 @@ order. A keyboard-focused settings entry shows its summary below the name.
 Back restores focus to the originating row, or to search if the row was
 filtered out. Escape clears a nonempty filter and Enter opens the first visible matching
 entry outside text composition. With no item selected, the right detail pane
-(`padding: 44px 40px 40px`, inner `max-width: 960px`) displays a centered
-theme-adaptive inline SVG empty-state illustration and prompt; selecting an entry
+displays a centered theme-adaptive inline SVG illustration and prompt.
+An open detail has a maximum inner width of 960px. Desktop keeps 40px
+side insets and phones use 20px. Narrow enhancement cards use 12px inner
+padding. Returning to Installed restores the full phone width. Hidden
+pages must leave other details and the list at their original widths.
+Selecting an entry
 mounts `UnifiedPluginDetail` in the right pane (`48×48px` `R12` icon tile, `22px`
 title with version/status tags, description, `36px` action controls, `Settings |
 Overview` underline tabs, flat hairline-divided settings fields with `34px`

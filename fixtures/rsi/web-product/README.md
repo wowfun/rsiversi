@@ -138,7 +138,9 @@ itself negotiates the service connection.
   Check that Session titles stays in Built-in, the three experimental
   task selectors remain searchable by keyboard and Connectors is visible
   on a phone before scrolling. Tap the Session titles chevron on a phone,
-  check the detail and return to its row. With Connectors enabled, Tab moves from
+  check the detail and return to its row. Opening Enhancements on a phone
+  must preserve the width of the Installed list and its other detail pages.
+  With Connectors enabled, Tab moves from
   Session titles to Add MCP server and from Timeline reports to Translation.
   Set a shared model and effort in Models. Exercise all four task overrides,
   return each to inheritance, and confirm title generation and the shared

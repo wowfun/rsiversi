@@ -135,12 +135,24 @@ async function exercise(locale) {
   await page.touchscreen.tap(arrowBox.x + arrowBox.width / 2, arrowBox.y + arrowBox.height / 2);
   assert.equal(await detail.count(),1,'Tapping a visible row chevron should open its detail');
   assert.equal(await detail.getAttribute('data-plugin-settings'),'titles');
+  const width = node => node.getBoundingClientRect().width;
+  const contentWidth = await detail.evaluate(width);
   await back();
+  phase = locale + ' phone width after Enhancements';
+  const railWidth = await shortcuts.evaluate(width);
+  await shortcuts.locator('[data-aux-row="enhancements"]').click();
+  const card = page.locator('[data-enhancement-id]').first();
+  await card.waitFor();
+  assert.equal(await card.evaluate(width),contentWidth,'Enhancements uses the same phone insets as other details');
+  await page.locator('[data-plugin-tab=installed]').click();
+  await shortcuts.waitFor();
+  assert.equal(await shortcuts.evaluate(width),railWidth,'a hidden enhancement must not shrink the list');
   for (const key of ['auto-review','timeline','translation']) {
     await search.fill(key);
     await search.press('Enter');
     await detail.locator('h2:focus').waitFor();
     assert.equal(await detail.getAttribute('data-plugin-settings'),key);
+    assert.equal(await detail.evaluate(width),contentWidth,'a hidden enhancement must not shrink the current settings');
     await back();
   }
   await search.press('Escape');
