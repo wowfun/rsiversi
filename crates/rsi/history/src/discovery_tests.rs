@@ -568,7 +568,7 @@ async fn catalog_case(case: CatalogCase) {
             .await
             .unwrap();
         if repaired {
-            previous_failures.push(sources.last().unwrap().0.clone());
+            previous_failures.push(sources.last().unwrap().0.to_string());
         }
         for (source_key, status) in sources.iter().take(299) {
             let source = owner
@@ -577,13 +577,17 @@ async fn catalog_case(case: CatalogCase) {
                 .unwrap();
             let previous = owner
                 .cache
-                .coverage(source_key.clone(), source.identity.clone(), stop.clone())
+                .coverage(
+                    source_key.to_string(),
+                    source.identity.clone(),
+                    stop.clone(),
+                )
                 .await
                 .unwrap();
             let batch = owner.batch(&source.identity, 0, &stop).await.unwrap();
             owner
                 .cache
-                .advance(source_key.clone(), previous, batch, stop.clone())
+                .advance(source_key.to_string(), previous, batch, stop.clone())
                 .await
                 .unwrap();
         }
@@ -1256,8 +1260,30 @@ async fn assert_partial_metadata_reuse(
     );
     assert_eq!(visible.progress().visible_sources, 1000);
     assert_eq!(visible.progress().pending_sources, 0);
+    drop(access);
+    for (epoch, expected_reads) in [(7, 0), (8, 1_000), (8, 0)] {
+        let before = store.history_read_counts();
+        let mut access = source::Admissions::new(&authority);
+        let refreshed = owner
+            .visible(
+                &mut access,
+                &QueryScope::AccessibleHost,
+                &[],
+                Some(epoch),
+                stop,
+            )
+            .await
+            .unwrap();
+        assert_eq!(refreshed.progress(), visible.progress());
+        assert_eq!(
+            store.history_read_counts(),
+            (before.0 + expected_reads, before.1, before.2),
+        );
+    }
     let native = owner.native_meta.lock().unwrap();
+    let shared_label = &visible.sources[0].1.label;
     for (_, status) in &visible.sources {
+        assert!(Arc::ptr_eq(shared_label, &status.label));
         let (ConversationIdentity::Native(id), ReferenceSource::Native { binding }) =
             (&status.scope.conversation, &status.coverage.source)
         else {

@@ -14,7 +14,7 @@ use rsi_agent_store_protocol::{
 use rsi_conversation::ConversationIdentity;
 use rsi_history_api::{QueryProgress, QueryScope, SourceCoverage};
 use rsi_workspace_protocol::{ExecutionCoordinates, WorkspaceKey, WorkspaceRecord};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 const PASS_SOURCES: usize = 4096;
 const METADATA_BYTES: usize = 8 * 1024 * 1024;
@@ -119,9 +119,14 @@ impl Pass {
     }
 }
 
+struct Workspace {
+    record: WorkspaceRecord,
+    label: Arc<str>,
+}
+
 struct Metadata {
-    warm: Vec<Option<std::sync::Arc<source::CachedNativeMeta>>>,
-    workspaces: BTreeMap<WorkspaceKey, Option<WorkspaceRecord>>,
+    warm: Vec<Option<Arc<source::CachedNativeMeta>>>,
+    workspaces: BTreeMap<WorkspaceKey, Option<Workspace>>,
     heads: BTreeMap<ConversationId, ObservationHead>,
     unavailable: bool,
 }
@@ -150,9 +155,20 @@ fn selected_native_sources(
         })
 }
 
+/// Authority and availability belong to this request. The immutable catalog
+/// data can be shared until a response row needs its own values.
+#[derive(Clone)]
+pub(super) struct AdmittedSource {
+    pub label: Arc<str>,
+    pub scope: Arc<Scope>,
+    pub coverage: Arc<super::Coverage>,
+    pub reference_allowed: bool,
+    pub unavailable: bool,
+}
+
 struct Visibility {
     publication: Publication,
-    sources: Vec<(String, SourceCoverage)>,
+    sources: Vec<(Arc<str>, AdmittedSource)>,
     metadata_unavailable: bool,
 }
 
@@ -281,7 +297,13 @@ impl ProductHistorySearch {
                     }
                     Err(error) => return Err(invalid(error)),
                 };
-                workspaces.insert(scope.workspace.clone(), record);
+                workspaces.insert(
+                    scope.workspace.clone(),
+                    record.map(|record| Workspace {
+                        label: source::format_coordinates_label(&record.coordinates).into(),
+                        record,
+                    }),
+                );
             }
             if workspaces[&scope.workspace].is_some() {
                 match &scope.conversation {
@@ -303,7 +325,7 @@ impl ProductHistorySearch {
                 .await;
             self.cache_native_sources(
                 selected_native_sources(ids, rows, &mut unavailable),
-                None,
+                warm_native_epoch,
                 native,
             );
         }
@@ -342,7 +364,8 @@ impl ProductHistorySearch {
             .load_metadata(&known, &mut native, warm_native_epoch, stop)
             .await?;
         // The catalog already yields key order. Keep owners and coverage in the same pass.
-        let unavailable: std::collections::BTreeSet<_> = unavailable.iter().collect();
+        let unavailable: std::collections::BTreeSet<_> =
+            unavailable.iter().map(String::as_str).collect();
         let mut publication = Publication::default();
         let mut keyed_coverage = Vec::with_capacity(known.len());
         for (i, (key, scope, cached)) in known.into_iter().enumerate() {
@@ -354,7 +377,7 @@ impl ProductHistorySearch {
             else {
                 continue;
             };
-            let (mut coverage, through, label, protection) = match &scope.conversation {
+            let (mut coverage, through, protection) = match &scope.conversation {
                 ConversationIdentity::Native(id) => {
                     let Some(meta) = metadata
                         .warm
@@ -364,56 +387,61 @@ impl ProductHistorySearch {
                     else {
                         continue;
                     };
-                    let Some(protection) =
-                        visible_source(self.admit_cached_native_meta(access, workspace, meta))?
+                    let Some(protection) = visible_source(self.admit_cached_native_meta(
+                        access,
+                        &workspace.record,
+                        meta,
+                    ))?
                     else {
                         continue;
                     };
                     let coverage = cached
                         .filter(|cov| matches!(&cov.source, ReferenceSource::Native { binding }
                             if binding.session_id == *id && binding.header_sha256 == meta.header_sha256))
-                        .unwrap_or_else(|| cache::initial(ReferenceSource::Native {
+                        .unwrap_or_else(|| Arc::new(cache::initial(ReferenceSource::Native {
                             binding: ReferenceBinding {
                                 session_id: id.clone(),
                                 header_sha256: meta.header_sha256.clone(),
                             },
-                        }));
-                    (
-                        coverage,
-                        meta.durable_fact_seq,
-                        meta.label.clone(),
-                        protection,
-                    )
+                        })));
+                    (coverage, meta.durable_fact_seq, protection)
                 }
                 ConversationIdentity::External(id) => {
                     let Some(head) = metadata.heads.get(id) else {
                         continue;
                     };
                     let Some(source) =
-                        visible_source(source::Source::observed(workspace, id, head))?
+                        visible_source(source::Source::observed(&workspace.record, id, head))?
                     else {
                         continue;
                     };
                     if visible_source(self.admit_location(access, &source.coordinates))?.is_none() {
                         continue;
                     }
-                    let label = source::format_coordinates_label(&source.coordinates);
                     let coverage = cached
                         .filter(|cov| cov.source == source.identity)
-                        .unwrap_or_else(|| cache::initial(source.identity));
-                    (coverage, source.through, label, source.protection)
+                        .unwrap_or_else(|| Arc::new(cache::initial(source.identity)));
+                    (coverage, source.through, source.protection)
                 }
             };
-            coverage.observed_through = through;
-            coverage.has_more = through > coverage.indexed_through;
-            let status = SourceCoverage {
-                label,
-                unavailable: unavailable.contains(&key),
+            let more = through > coverage.indexed_through;
+            if coverage.observed_through != through || coverage.has_more != more {
+                let refreshed = Arc::make_mut(&mut coverage);
+                refreshed.observed_through = through;
+                refreshed.has_more = more;
+            }
+            let status = AdmittedSource {
+                label: Arc::clone(&workspace.label),
+                unavailable: unavailable.contains(key.as_ref()),
                 scope,
                 coverage,
                 reference_allowed: protection.is_none(),
             };
-            publication.admit(keyed_coverage.len(), &workspace.coordinates, protection);
+            publication.admit(
+                keyed_coverage.len(),
+                &workspace.record.coordinates,
+                protection,
+            );
             keyed_coverage.push((key, status));
         }
         Ok(Visibility {
@@ -477,11 +505,11 @@ impl ProductHistorySearch {
                 for (key, status) in view
                     .sources
                     .iter_mut()
-                    .filter(|(key, _)| after.as_ref().is_none_or(|a| key > a))
+                    .filter(|(key, _)| after.as_ref().is_none_or(|a| key.as_ref() > a.as_str()))
                     .take(64)
                 {
-                    keys.push(key.clone());
-                    status.coverage = cache::initial(status.coverage.source.clone());
+                    keys.push(key.to_string());
+                    status.coverage = Arc::new(cache::initial(status.coverage.source.clone()));
                 }
                 view.publication.check(authority, self.resolver.as_ref())?;
                 self.cache.rebuild_sources(keys, stop.clone()).await?;
@@ -727,10 +755,9 @@ impl ProductHistorySearch {
             let mut indexed_bytes = 0usize;
             let mut indexed_sources = Vec::new();
             let mut pending_commits = Vec::new();
-            let start = cursor
-                .index_after
-                .as_ref()
-                .map_or(0, |last| sources.partition_point(|(key, _)| key <= last));
+            let start = cursor.index_after.as_ref().map_or(0, |last| {
+                sources.partition_point(|(key, _)| key.as_ref() <= last.as_str())
+            });
             let pending_indices: Vec<_> = (start..sources.len())
                 .chain(0..start)
                 .filter(|&index| {
@@ -809,7 +836,7 @@ impl ProductHistorySearch {
                     Ok(batch) => {
                         indexed_bytes += batch.retained;
                         indexed_sources.push(idx);
-                        pending_commits.push((source_key.clone(), previous.clone(), batch));
+                        pending_commits.push((Arc::clone(source_key), Arc::clone(previous), batch));
                     }
                     Err(ApiError::Capacity) => {
                         cursor.capacity_limited = true;
@@ -827,13 +854,13 @@ impl ProductHistorySearch {
                             cursor.capacity_limited = true;
                             break;
                         }
-                        cursor.unavailable.push(source_key.clone());
+                        cursor.unavailable.push(source_key.to_string());
                     }
                     Err(error) => return Err(error),
                 }
             }
             if let Some(index) = last_index {
-                cursor.index_after = Some(sources[index].0.clone());
+                cursor.index_after = Some(sources[index].0.to_string());
             }
             if !pending_commits.is_empty() {
                 match self
@@ -881,7 +908,7 @@ impl ProductHistorySearch {
 
 fn coverage_page(
     progress: QueryProgress,
-    sources: Vec<(String, SourceCoverage)>,
+    sources: Vec<(Arc<str>, AdmittedSource)>,
     after: Option<&str>,
 ) -> Reply {
     let mut page = Vec::new();
@@ -890,7 +917,7 @@ fn coverage_page(
     let mut more = false;
     for (source_key, source) in sources
         .into_iter()
-        .filter(|(k, _)| after.is_none_or(|a| k.as_str() > a))
+        .filter(|(k, _)| after.is_none_or(|a| k.as_ref() > a))
     {
         let charge = source.label.len() * 2 + 512;
         if page.len() == 64 || retained + charge > 256 * 1024 {
@@ -899,9 +926,15 @@ fn coverage_page(
         }
         retained += charge;
         last_key = Some(source_key);
-        page.push(source);
+        page.push(SourceCoverage {
+            label: source.label.to_string(),
+            scope: Arc::unwrap_or_clone(source.scope),
+            coverage: Arc::unwrap_or_clone(source.coverage),
+            reference_allowed: source.reference_allowed,
+            unavailable: source.unavailable,
+        });
     }
-    let next = more.then(|| last_key.expect("one finite source fits"));
+    let next = more.then(|| last_key.expect("one finite source fits").to_string());
     Reply::Progress {
         progress,
         sources: page,

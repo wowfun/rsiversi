@@ -31,7 +31,6 @@ pub(super) struct CachedNativeMeta {
     pub header_sha256: String,
     pub coordinates: rsi_workspace_protocol::ExecutionCoordinates,
     pub protection: Option<rsi_agent_session_protocol::SessionProtectionScope>,
-    pub label: String,
     pub durable_fact_seq: u64,
     pub observed_epoch: Option<u64>,
 }
@@ -431,7 +430,6 @@ impl ProductHistorySearch {
                 header_sha256: header.fingerprint().to_owned(),
                 coordinates: header.coordinates().clone(),
                 protection: header.protection().cloned(),
-                label: format_coordinates_label(header.coordinates()),
                 durable_fact_seq: entry.durable_fact_seq,
                 observed_epoch,
             });
@@ -726,7 +724,7 @@ mod tests {
     )]
     async fn unchanged_indexing_preserves_a_query_page_but_new_content_expires_it() {
         use super::super::{Coverage, Reply, cache::Cache};
-        use rsi_history_api::{QueryProgress, QueryScope, SourceCoverage};
+        use rsi_history_api::{QueryProgress, QueryScope};
         let directory = tempfile::tempdir().unwrap();
         let cache = Cache::open(directory.path().join("cache")).await.unwrap();
         let identity = ReferenceSource::Observed {
@@ -783,11 +781,11 @@ mod tests {
                 after,
                 crate::authority::Principal::Local,
                 vec![(
-                    key.clone(),
-                    SourceCoverage {
-                        scope: scope.clone(),
+                    key.as_str().into(),
+                    crate::discovery::AdmittedSource {
+                        scope: Arc::new(scope.clone()),
                         label: "source".into(),
-                        coverage,
+                        coverage: Arc::new(coverage),
                         unavailable: false,
                         reference_allowed: true,
                     },

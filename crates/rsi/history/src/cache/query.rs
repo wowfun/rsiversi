@@ -1,10 +1,10 @@
 use super::*;
-use crate::authority::Principal;
+use crate::{authority::Principal, discovery::AdmittedSource};
 use rsi_agent_session_protocol::MAXIMUM_REFERENCE_TEXT_BYTES;
-use rsi_history_api::{Highlight, Match, QueryCursor, QueryProgress, QueryScope, SourceCoverage};
+use rsi_history_api::{Highlight, Match, QueryCursor, QueryProgress, QueryScope};
 use rusqlite::Row;
 
-fn compute_visibility(sources: &[(String, SourceCoverage)]) -> String {
+fn compute_visibility(sources: &[(Arc<str>, AdmittedSource)]) -> String {
     rsi_counters::observe!(Hashing);
     let mut hasher = Sha256::new();
     hasher.update((sources.len() as u64).to_le_bytes());
@@ -232,7 +232,7 @@ pub(super) fn scan_hits<'a, S, T>(
     Ok((items, false, last))
 }
 
-fn register<K: AsRef<str> + Into<String>>(
+fn register<K: AsRef<str>>(
     db: &mut Database,
     scopes: impl Iterator<Item = (K, Scope)>,
 ) -> Result<()> {
@@ -278,7 +278,10 @@ fn register<K: AsRef<str> + Into<String>>(
             totals = Some((count, bytes));
             if db.meta.catalog.is_some() {
                 let position = read_position(&tx, source_key.as_ref())?;
-                additions.push((source_key.into(), (scope, position)));
+                additions.push((
+                    Arc::from(source_key.as_ref()),
+                    (Arc::new(scope), position.map(Arc::new)),
+                ));
             }
         }
     }
@@ -355,7 +358,13 @@ impl Cache {
                         .map_err(invalid)?
                         .map(decode_coverage)
                         .transpose()?;
-                    entries.insert(row.get(0).map_err(sql)?, (scope, coverage));
+                    let key: Arc<str> = row
+                        .get_ref(0)
+                        .map_err(sql)?
+                        .as_str()
+                        .map_err(invalid)?
+                        .into();
+                    entries.insert(key, (Arc::new(scope), coverage.map(Arc::new)));
                 }
                 db.meta.catalog = Some(Catalog {
                     entries,
@@ -373,8 +382,8 @@ impl Cache {
                 let cov = db
                     .meta
                     .position(&db.connection, &source_key)?
-                    .map(Cow::into_owned);
-                return Ok((vec![(source_key, source, cov)], limited));
+                    .map(|v| Arc::new(v.into_owned()));
+                return Ok((vec![(source_key.into(), Arc::new(source), cov)], limited));
             }
             let snapshot = db.meta.catalog.as_ref().expect("catalog loaded");
             let mut selected = if matches!(range, QueryScope::AccessibleHost) {
@@ -384,7 +393,7 @@ impl Cache {
             };
             for (key, (scope, coverage)) in &snapshot.entries {
                 if range.contains(scope) {
-                    selected.push((key.clone(), scope.clone(), coverage.clone()));
+                    selected.push((Arc::clone(key), Arc::clone(scope), coverage.clone()));
                 }
             }
             Ok((selected, limited))
@@ -402,7 +411,7 @@ impl Cache {
         query: String,
         after: Option<QueryCursor>,
         caller: Principal,
-        sources: Vec<(String, SourceCoverage)>,
+        sources: Vec<(Arc<str>, AdmittedSource)>,
         progress: QueryProgress,
         stop: CancellationToken,
     ) -> Result<Reply> {
@@ -422,18 +431,18 @@ impl Cache {
             } else {
                 0
             };
-            let indexed = |source: &SourceCoverage| source.coverage.indexed_through != 0;
+            let indexed = |source: &AdmittedSource| source.coverage.indexed_through != 0;
             let keys = sources
                 .iter()
                 .filter(|(_, s)| indexed(s))
-                .map(|(key, _)| key.as_str());
+                .map(|(key, _)| key.as_ref());
             let (matches, more, last_id) = scan_hits(
                 &db.connection,
                 keys,
                 &query,
                 start,
                 |key| {
-                    let Ok(i) = sources.binary_search_by(|(id, _)| id.as_str().cmp(key)) else {
+                    let Ok(i) = sources.binary_search_by(|(id, _)| id.as_ref().cmp(key)) else {
                         return Ok(None);
                     };
                     let entry = &sources[i].1;
@@ -444,8 +453,8 @@ impl Cache {
                     let cost = charge + 6 * entry.label.len() + 384;
                     Ok((
                         Match {
-                            label: entry.label.clone(),
-                            scope: entry.scope.clone(),
+                            label: entry.label.to_string(),
+                            scope: entry.scope.as_ref().clone(),
                             hit,
                             highlights,
                             reference_allowed: entry.reference_allowed,
@@ -547,10 +556,10 @@ mod tests {
         assert_eq!(
             updated
                 .iter()
-                .find(|(_, scope, _)| *scope == new)
+                .find(|(_, scope, _)| **scope == new)
                 .unwrap()
                 .2,
-            Some(prior)
+            Some(Arc::new(prior))
         );
         cache.close().await;
         let reopened = Cache::open(path).await.unwrap();
@@ -584,7 +593,7 @@ mod tests {
             .unwrap();
         assert!(!limited);
         assert_eq!(current.len(), 2);
-        assert!(current.iter().any(|(_, s, _)| s == &scope("two")));
+        assert!(current.iter().any(|(_, s, _)| **s == scope("two")));
 
         let (full, limited) = page((3..=4095).map(|n| scope(&n.to_string())).collect())
             .await
@@ -673,7 +682,11 @@ mod tests {
             [Some(position(2)), None, Some(position(4))]
                 .into_iter()
                 .zip(&scopes[1..])
-                .map(|(cov, scope)| (key(scope), scope.clone(), cov))
+                .map(|(cov, scope)| (
+                    key(scope).into(),
+                    Arc::new(scope.clone()),
+                    cov.map(Arc::new)
+                ))
                 .collect::<Vec<_>>()
         );
         let uncatalogued = cache
@@ -685,7 +698,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(uncatalogued[0].2, Some(position(1)));
+        assert_eq!(uncatalogued[0].2, Some(Arc::new(position(1))));
         cache
             .run(stop.clone(), move |db| {
                 let tx = db.connection.transaction().map_err(sql)?;
@@ -759,7 +772,7 @@ mod tests {
             .await
             .unwrap();
         assert!(!limited);
-        assert_eq!(second[0].1, scope);
+        assert_eq!(*second[0].1, scope);
         let direct = cache
             .known_and_coverages(
                 QueryScope::Conversation {
@@ -793,8 +806,11 @@ mod tests {
         cache.close().await;
     }
 
-    fn in_catalog_order(sources: Vec<SourceCoverage>) -> Vec<(String, SourceCoverage)> {
-        let mut keyed: Vec<_> = sources.into_iter().map(|s| (key(&s.scope), s)).collect();
+    fn in_catalog_order(sources: Vec<AdmittedSource>) -> Vec<(Arc<str>, AdmittedSource)> {
+        let mut keyed: Vec<_> = sources
+            .into_iter()
+            .map(|s| (Arc::<str>::from(key(&s.scope)), s))
+            .collect();
         keyed.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         keyed
     }
@@ -812,24 +828,25 @@ mod tests {
                 id,
                 epoch: 1,
             };
-            sources.push(SourceCoverage {
+            sources.push(AdmittedSource {
                 label: "saved".into(),
-                scope,
+                scope: Arc::new(scope),
                 unavailable: false,
                 reference_allowed: true,
-                coverage: Coverage {
+                coverage: Arc::new(Coverage {
                     source,
                     indexed_through: 1,
                     observed_through: 1,
                     omissions: 0,
                     has_more: false,
-                },
+                }),
             });
         }
         let selected = sources[2048].clone();
         // An interrupted reset can leave matches in FTS after clearing coverage.
-        sources[0].coverage.indexed_through = 0;
-        sources[0].coverage.has_more = true;
+        let first = Arc::make_mut(&mut sources[0].coverage);
+        first.indexed_through = 0;
+        first.has_more = true;
         let reset = key(&sources[0].scope);
         let keyed_sources = in_catalog_order(sources);
         cache.run(CancellationToken::new(), move |db| {
@@ -946,16 +963,16 @@ mod tests {
                 .await
                 .unwrap();
             if id != "denied" {
-                sources.push(SourceCoverage {
+                sources.push(AdmittedSource {
                     label: id.into(),
                     unavailable: false,
-                    scope,
-                    coverage,
+                    scope: Arc::new(scope),
+                    coverage: Arc::new(coverage),
                     reference_allowed: true,
                 });
             }
         }
-        let query = |after, caller, sources: Vec<SourceCoverage>| {
+        let query = |after, caller, sources: Vec<AdmittedSource>| {
             let keyed = in_catalog_order(sources);
             cache.query(
                 QueryScope::AccessibleHost,

@@ -172,9 +172,11 @@ selection unavailable. Other selections and observed sources remain eligible.
 Filter by workspace and conversation before computing a Header
 fingerprint or retaining source metadata. Build missing projections on the
 current History worker outside the cache lock. Share the immutable identity,
-coordinates, protection scope and label across reads. A cached horizon still
-needs a matching Store epoch or a fresh read. Neither registration nor grants
-are cached across requests. The exclusive cache writer loads its generation and revision
+coordinates and protection scope across reads. Derive the display label from
+the current registered coordinates once per workspace in the request. A
+cached horizon still needs a matching Store epoch or a fresh read. Neither
+workspace registration nor grants are cached across requests. The exclusive
+cache writer loads its generation and revision
 when it opens the database. Only a successful SQLite commit publishes its
 revision, generation and catalog changes. A loaded catalog keeps its
 committed scope byte total. The 4,096-scope and 1 MiB compact JSON limits
@@ -184,9 +186,14 @@ Duplicate scopes consume no extra space. Existing scopes and positions
 need no further read or decode. Indexing and resetting update only affected positions.
 A reset hides those positions before document cleanup starts.
 Catalog readers load registered scopes in key order with their optional positions.
+Each request can share the immutable keys, scopes and committed positions.
+Refreshes replace only changed positions. An admitted reader keeps its own view
+when another request publishes or resets progress. Current authorization,
+availability and display labels remain request-local. Materialize owned
+response rows only for the matches or progress page being returned.
 The line format retains the same canonical decimal coordinates as the
 [History API](../history-api/README.md). Decode them once when reading a
-position. Catalog copies, horizon refreshes and indexing use integers.
+position. Horizon refreshes and indexing use integers.
 Registration skips keys in this snapshot. Direct reads and index publication
 reuse the same validated positions, including a registered scope with no
 progress. Keys absent from the catalog still require a position lookup because
@@ -212,7 +219,10 @@ the native Store while still re-checking workspace registration, execution locat
 admission, session protection leases, and live external ACP listings on every request.
 Take references to matching metadata in catalog order and release the metadata
 lock before any workspace, source or grant call. Refresh stale or evicted
-entries through the same ordered Store batch used by cold reads.
+entries through the same ordered Store batch used by cold reads. Tag
+the restored rows with the epoch admitted for this request. An unchanged
+epoch permits their reuse on the next read. A later writer invalidates
+that epoch and an unversioned read cannot establish one.
 A visible row owns its validated identity through coverage. Reuse an indexed
 native binding only when both the Session ID and Header fingerprint match.
 The row supplies that same identity to indexing. Publication keeps one

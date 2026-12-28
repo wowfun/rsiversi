@@ -15,7 +15,9 @@ use std::{
 mod query;
 
 const MAXIMUM_PAGES: i64 = 1024 * 1024 * 1024 / 4096;
-pub(super) type CatalogEntry = (String, Scope, Option<Coverage>);
+pub(super) type CatalogEntry = (Arc<str>, Arc<Scope>, Option<Arc<Coverage>>);
+type Registered = (Arc<Scope>, Option<Arc<Coverage>>);
+type Advance = (Arc<str>, Arc<Coverage>, Batch);
 struct Database {
     connection: Connection,
     meta: CacheMeta,
@@ -112,12 +114,12 @@ struct CacheMeta {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct Catalog {
-    entries: BTreeMap<String, (Scope, Option<Coverage>)>,
+    entries: BTreeMap<Arc<str>, Registered>,
     bytes: usize,
 }
 
 impl CacheMeta {
-    fn registered(&self, key: &str) -> Option<&(Scope, Option<Coverage>)> {
+    fn registered(&self, key: &str) -> Option<&Registered> {
         self.catalog.as_ref()?.entries.get(key)
     }
 
@@ -127,7 +129,7 @@ impl CacheMeta {
         key: &str,
     ) -> Result<Option<Cow<'a, Coverage>>> {
         if let Some((_, coverage)) = self.registered(key) {
-            return Ok(coverage.as_ref().map(Cow::Borrowed));
+            return Ok(coverage.as_deref().map(Cow::Borrowed));
         }
         Ok(read_position(connection, key)?.map(Cow::Owned))
     }
@@ -150,7 +152,7 @@ impl CacheMeta {
     fn commit_positions<'a>(
         &mut self,
         tx: rusqlite::Transaction<'_>,
-        changes: impl Iterator<Item = (&'a str, Option<&'a Coverage>)>,
+        changes: impl Iterator<Item = (&'a str, Option<&'a Arc<Coverage>>)>,
     ) -> Result<()> {
         self.commit(tx, Some(generation()?))?;
         if let Some(catalog) = &mut self.catalog {
@@ -578,6 +580,26 @@ enum Baseline {
     RefreshedHorizon,
 }
 
+impl Baseline {
+    /// A new source or a changed binding has no indexed history. Compare
+    /// the positions without duplicating the incoming binding for that case.
+    fn matches(self, prior: Option<&Coverage>, position: &Coverage) -> bool {
+        let (indexed, omissions, observed, more) = match prior {
+            Some(row) => (
+                row.indexed_through,
+                row.omissions,
+                row.observed_through,
+                row.has_more,
+            ),
+            None => (0, 0, 0, true),
+        };
+        position.indexed_through == indexed
+            && position.omissions == omissions
+            && (matches!(self, Self::RefreshedHorizon)
+                || (position.observed_through == observed && position.has_more == more))
+    }
+}
+
 fn pending_cleanup(tx: &Connection, starts: &[&str]) -> Result<Vec<String>> {
     let mut filters = Vec::new();
     if starts.is_empty()
@@ -630,35 +652,29 @@ fn source_filter<'a>(keys: impl Iterator<Item = &'a str>) -> String {
 
 fn publish_index(
     db: &mut Database,
-    items: &mut [(String, Coverage, Batch)],
+    items: &mut [Advance],
     baseline: Baseline,
     stop: &CancellationToken,
 ) -> Result<()> {
     rsi_counters::observe!(Locking);
     let mut tx = db.connection.transaction().map_err(sql)?;
     let mut changes = Vec::new();
-    let mut starts = Vec::new();
+    let mut starts: Vec<&str> = Vec::new();
     let mut added = 0i64;
     for (i, (key, position, batch)) in items.iter_mut().enumerate() {
         check(stop)?;
         let stored = db.meta.position(&tx, key)?;
         let exists = stored.is_some();
         let current = stored
-            .filter(|prior| prior.source == position.source)
-            .unwrap_or_else(|| Cow::Owned(initial(position.source.clone())));
-        let unchanged = match baseline {
-            Baseline::Exact => *current == *position,
-            Baseline::RefreshedHorizon => {
-                current.indexed_through == position.indexed_through
-                    && current.omissions == position.omissions
-            }
-        };
-        if !unchanged {
+            .as_deref()
+            .filter(|prior| prior.source == position.source);
+        if !baseline.matches(current, position) {
             return Err(invalid("history progress changed"));
         }
         if position.indexed_through == 0 {
-            starts.push(key.as_str());
+            starts.push(key);
         }
+        let position = Arc::make_mut(position);
         position.indexed_through = batch.through;
         position.observed_through = batch.horizon;
         position.omissions = position
@@ -666,7 +682,7 @@ fn publish_index(
             .checked_add(batch.omissions)
             .ok_or_else(|| invalid("history omission count exhausted"))?;
         position.has_more = batch.has_more;
-        if !batch.documents.is_empty() || *position != *current {
+        if !batch.documents.is_empty() || !Baseline::Exact.matches(current, position) {
             changes.push(i);
             added += i64::from(!exists);
         }
@@ -708,7 +724,7 @@ fn publish_index(
             let (key, coverage, batch) = &mut items[index];
             for document in batch.documents.drain(..) {
                 insert_doc
-                    .execute(params![document.text, key.as_str(), document.metadata_json])
+                    .execute(params![document.text, key.as_ref(), document.metadata_json])
                     .map_err(sql)?;
             }
             upsert
@@ -720,7 +736,7 @@ fn publish_index(
         tx,
         changes.into_iter().map(|index| {
             let (key, position, _) = &items[index];
-            (key.as_str(), Some(position))
+            (key.as_ref(), Some(position))
         }),
     )
 }
@@ -802,18 +818,20 @@ impl Cache {
         stop: CancellationToken,
     ) -> Result<Reply> {
         self.run(stop.clone(), move |db| {
-            let mut item = (key, previous, batch);
+            let mut item = (Arc::from(key), Arc::new(previous), batch);
             publish_index(db, std::slice::from_mut(&mut item), Baseline::Exact, &stop)?;
-            Ok(Reply::Coverage { coverage: item.1 })
+            Ok(Reply::Coverage {
+                coverage: Arc::unwrap_or_clone(item.1),
+            })
         })
         .await
     }
 
     pub async fn advance_batch(
         &self,
-        mut items: Vec<(String, Coverage, Batch)>,
+        mut items: Vec<Advance>,
         stop: CancellationToken,
-    ) -> Result<Vec<Coverage>> {
+    ) -> Result<Vec<Arc<Coverage>>> {
         self.run(stop.clone(), move |db| {
             publish_index(db, &mut items, Baseline::RefreshedHorizon, &stop)?;
             Ok(items.into_iter().map(|(_, position, _)| position).collect())
@@ -938,7 +956,11 @@ mod tests {
         for through in 1..=2 {
             let next = cache
                 .advance_batch(
-                    vec![(key.clone(), current.clone(), progress_batch(through))],
+                    vec![(
+                        key.as_str().into(),
+                        Arc::new(current.clone()),
+                        progress_batch(through),
+                    )],
                     stop.clone(),
                 )
                 .await
@@ -947,20 +969,29 @@ mod tests {
                 .known_and_coverages(QueryScope::AccessibleHost, stop.clone())
                 .await
                 .unwrap();
-            assert_eq!(catalog[0].2.as_ref(), next.first());
+            assert!(Arc::ptr_eq(catalog[0].2.as_ref().unwrap(), &next[0]));
             assert!(matches!(
                 cache
                     .advance(key.clone(), current, progress_batch(through), stop.clone())
                     .await,
                 Err(ApiError::Invalid(_))
             ));
-            current = next.into_iter().next().unwrap();
+            current = (*next[0]).clone();
         }
         let direct = cache
             .coverage(key.clone(), source.clone(), stop.clone())
             .await
             .unwrap();
         assert_eq!(direct, current);
+        let read = || cache.known_and_coverages(QueryScope::AccessibleHost, stop.clone());
+        let pinned = read().await.unwrap();
+        let warm = read().await.unwrap();
+        assert!(Arc::ptr_eq(&pinned[0].0, &warm[0].0));
+        assert!(Arc::ptr_eq(&pinned[0].1, &warm[0].1));
+        assert!(Arc::ptr_eq(
+            pinned[0].2.as_ref().unwrap(),
+            warm[0].2.as_ref().unwrap()
+        ));
         cache
             .rebuild_sources(vec![key.clone()], stop.clone())
             .await
@@ -970,6 +1001,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(reset, catalog);
+        assert_eq!(pinned[0].2.as_ref().unwrap().indexed_through, 2);
         assert_eq!(
             cache.coverage(key, source.clone(), stop).await.unwrap(),
             initial(source)
@@ -1001,14 +1033,14 @@ mod tests {
         ));
         let positions = cache
             .advance_batch(
-                vec![("a".into(), position, progress_batch(2))],
+                vec![("a".into(), Arc::new(position), progress_batch(2))],
                 stop.clone(),
             )
             .await
             .unwrap();
         assert_eq!(positions[0].indexed_through, 2);
-        let mut stale = positions[0].clone();
-        stale.omissions = 1;
+        let mut stale = Arc::clone(&positions[0]);
+        Arc::make_mut(&mut stale).omissions = 1;
         let other = ReferenceSource::Observed {
             owner: "acp".into(),
             id: "two".into(),
@@ -1019,7 +1051,11 @@ mod tests {
             cache
                 .advance_batch(
                     vec![
-                        ("b".into(), initial_other.clone(), progress_batch(3)),
+                        (
+                            "b".into(),
+                            Arc::new(initial_other.clone()),
+                            progress_batch(3)
+                        ),
                         ("a".into(), stale, progress_batch(3))
                     ],
                     stop.clone()
@@ -1036,8 +1072,56 @@ mod tests {
         );
         assert_eq!(
             cache.coverage("a".into(), source, stop).await.unwrap(),
-            positions[0]
+            *positions[0]
         );
+    }
+
+    #[tokio::test]
+    async fn changed_binding_cannot_inherit_the_old_epochs_position() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = Cache::open(root.path().join("cache")).await.unwrap();
+        let stop = CancellationToken::new();
+        let epoch = |epoch| ReferenceSource::Observed {
+            owner: "acp".into(),
+            id: "one".into(),
+            epoch,
+        };
+        let Reply::Coverage { mut coverage } = cache
+            .advance(
+                "a".into(),
+                initial(epoch(1)),
+                progress_batch(3),
+                stop.clone(),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected the first committed position");
+        };
+        coverage.source = epoch(2);
+        assert!(matches!(
+            cache
+                .advance("a".into(), coverage, progress_batch(4), stop.clone())
+                .await,
+            Err(ApiError::Invalid(_))
+        ));
+        assert_eq!(
+            cache
+                .coverage("a".into(), epoch(1), stop.clone())
+                .await
+                .unwrap()
+                .indexed_through,
+            3
+        );
+        let next = cache
+            .advance_batch(
+                vec![("a".into(), Arc::new(initial(epoch(2))), progress_batch(1))],
+                stop,
+            )
+            .await
+            .unwrap();
+        assert_eq!(next[0].source, epoch(2));
+        assert_eq!(next[0].indexed_through, 1);
     }
 
     #[tokio::test]
@@ -1059,7 +1143,7 @@ mod tests {
                 });
                 let mut batch = progress_batch(0);
                 batch.has_more = true;
-                (key, previous, batch)
+                (key.into(), Arc::new(previous), batch)
             })
             .collect();
         let unchanged = cache.advance_batch(restarts, stop.clone()).await.unwrap();
@@ -1113,7 +1197,10 @@ mod tests {
         });
         assert!(matches!(
             cache
-                .advance_batch(vec![("extra".into(), other, progress_batch(1))], stop)
+                .advance_batch(
+                    vec![("extra".into(), Arc::new(other), progress_batch(1))],
+                    stop
+                )
                 .await,
             Err(ApiError::Capacity)
         ));
@@ -1228,11 +1315,11 @@ mod tests {
                 after,
                 crate::authority::Principal::Local,
                 vec![(
-                    key(&scope),
-                    rsi_history_api::SourceCoverage {
+                    key(&scope).into(),
+                    crate::discovery::AdmittedSource {
                         label: "project".into(),
-                        scope,
-                        coverage,
+                        scope: Arc::new(scope),
+                        coverage: Arc::new(coverage),
                         reference_allowed: true,
                         unavailable: false,
                     },
