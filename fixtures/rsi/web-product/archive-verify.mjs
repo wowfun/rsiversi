@@ -29,14 +29,16 @@ async function configureArchive(page) {
 }
 async function checkRowTargets(pinned, touch) {
   if (!touch) await pinned.focus();
-  const targets = await pinned.evaluate(pin => Array.from(pin.parentElement.children, el => {
+  const targets = await pinned.evaluate(pin => Array.from(pin.parentElement.querySelectorAll("button")).filter(el => el.getClientRects().length).map(el => {
     const {x, y, width, height} = el.getBoundingClientRect();
     const cx = x + width / 2, cy = y + height / 2;
     const icon = el.querySelector("svg")?.getBoundingClientRect();
     const centered = icon && Math.abs(icon.x + icon.width / 2 - cx) < 1 && Math.abs(icon.y + icon.height / 2 - cy) < 1;
-    return {x, width, height, centered, hit:el.contains(document.elementFromPoint(cx, cy))};
+    return {action:el.dataset.action ?? el.dataset.factory, x, width, height, centered, hit:el.contains(document.elementFromPoint(cx, cy))};
   }));
-  assert.equal(targets.length, 3);
+  assert.deepEqual(targets.map(t => t.action), touch
+    ? [undefined,"contextMenu.button","pin-session"]
+    : [undefined,"contextMenu.button","archive-session","pin-session"]);
   for (const [index, target] of targets.entries()) {
     const {x, width, height, centered, hit} = target;
     assert(hit && (!touch || (width >= 44 && height >= 44)), JSON.stringify(target));
@@ -94,11 +96,18 @@ try {
       await rename.waitFor({state:'detached',timeout:5000});
       await row.filter({hasText:title}).waitFor({timeout:5000});
       const pin = page.locator(`[data-pin-session="${session}"]`);
-      await pin.focus();
-      await pin.press('Enter');
+      const rowMenu = row.locator('..').locator('[data-factory="contextMenu.button"]');
+      if (width === 390) {
+        await rowMenu.tap();
+        await menu.locator('[data-menu-action="pin"]').tap();
+      } else {
+        await pin.focus();
+        await pin.press('Enter');
+      }
       const pinned = page.locator(`[data-pin-session="${session}"].is-pinned`);
       await pinned.waitFor();
-      assert(await pinned.evaluate(el => el === document.activeElement));
+      if (width === 390) assert(await rowMenu.evaluate(el => el === document.activeElement));
+      else assert(await pinned.evaluate(el => el === document.activeElement));
       const pins = await rsiApi(page, protocols.navigation, 'navigation', 'query', 6, 'read', {
         filter:{query:'', archived:false, workspace:{kind:'all'}}, after:null,
       });
@@ -141,19 +150,30 @@ try {
       if (width === 390) await navigation.click();
       await page.locator('[data-action="search-history"]').click();
       const search = page.locator('search.rsi-history-search');
-      await search.getByRole('checkbox').check();
-      const result = search.locator('.rsi-archive-result').filter({hasText:title});
-      await result.waitFor();
+      const scope = search.getByRole('combobox');
+      const searchbox = search.getByRole('searchbox');
+      const result = search.locator(`[data-session-id="${session}"]`);
+      await scope.selectOption('only');
+      await result.filter({hasText:title}).waitFor();
+      await searchbox.fill('hold this turn');
+      await searchbox.press('Enter');
+      const archived = search.locator('[data-history="messages"] > div').filter({has:page.locator(`[data-session-id="${session}"]`)});
+      await archived.locator('p').filter({hasText:'hold this turn'}).first().waitFor();
+      assert.equal(await result.textContent(), title);
       await page.screenshot({path:join(directory, 'archived.png')});
-      await result.getByRole('button', {name:locale === 'en' ? /Restore session/ : /恢复会话/}).click();
+      await archived.getByRole('button', {name:locale === 'en' ? /Unarchive session/ : /取消归档/}).click();
       await result.waitFor({state:'detached'});
       assert(await query(false));
-      assert(await search.getByRole('searchbox').evaluate(el => el === document.activeElement));
+      assert(await searchbox.evaluate(el => el === document.activeElement));
+      await scope.selectOption('default');
+      await result.filter({hasText:title}).waitFor();
       await page.keyboard.press('Escape');
       await search.waitFor({state:'detached'});
       await archive.waitFor({state:'attached'});
-      if (width === 390) await archive.tap();
-      else {
+      if (width === 390) {
+        await archive.locator('..').locator('[data-factory="contextMenu.button"]').tap();
+        await menu.locator('[data-menu-action="archive"]').tap();
+      } else {
         await page.locator(`[data-session-id="${session}"]`).hover();
         await archive.click();
       }
