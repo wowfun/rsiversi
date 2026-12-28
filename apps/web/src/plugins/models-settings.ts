@@ -871,6 +871,7 @@ export function createModelsSettingsController(
       lifetime.signal.addEventListener("abort", () => keyEvents?.abort(), { once: true });
 
       const renderKeyWidget = (focusTarget?: "input" | "replace") => {
+        updateDiscoverState?.();
         const status = currentKeyStatus();
         const available = status?.availability;
         const readOnlyKey = status?.editable === false;
@@ -1037,15 +1038,14 @@ export function createModelsSettingsController(
           if (!canReveal()) return;
           d.keyRevealed = !d.keyRevealed;
           syncSecretVisual();
-          updateDiscoverState?.();
         }, kListeners);
 
-        let hasDraftKey = Boolean(secretInput.value);
+        let hasDraftKey = Boolean(secretInput.value.trim());
         secretInput.addEventListener("input", () => {
           abortDiscovery();
           d.keyRevealed = false;
-          const filled = Boolean(secretInput.value);
-          if (secretInput.hasAttribute("aria-invalid") || hasDraftKey !== filled) {
+          const filled = Boolean(secretInput.value.trim());
+          if (secretInput.hasAttribute("aria-invalid") || d.pendingKeyRemoval || hasDraftKey !== filled) {
             hasDraftKey = filled;
             secretInput.removeAttribute("aria-invalid");
             d.pendingKeyRemoval = false;
@@ -1053,7 +1053,6 @@ export function createModelsSettingsController(
           } else {
             syncSecretVisual();
           }
-          updateDiscoverState?.();
         }, kListeners);
 
         secretInput.addEventListener("keydown", event => {
@@ -2157,7 +2156,6 @@ export function createModelsSettingsController(
       if (previous.credentialByKey !== next.credentialByKey) {
         syncCards();
         liveEditor?.renderKeyWidget();
-        liveEditor?.syncDiscoveryUi();
       }
       if (previous.loading && !next.loading) liveEditor?.checkKey();
     });

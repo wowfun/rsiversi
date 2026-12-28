@@ -2731,6 +2731,10 @@ Every provider editor names the key slot it will use inside Advanced settings
 empty name selects `default`. Status, key storage, staged key removal, model
 discovery and the saved provider all use that same name. Typing changes the
 displayed status immediately. Leaving the field checks an unknown name once.
+At first setup with the default API endpoint, offer Fetch available models
+when the current slot has a key or the user enters a nonblank value. Changing the slot
+updates the action immediately and when its check finishes. Neither event
+contacts the provider.
 The result belongs to the edited address. A check follows that draft through
 refreshes and updates the live field and its actions in place. Changing the
 address or discarding the draft cancels the check. It neither adds typed

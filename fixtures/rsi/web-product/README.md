@@ -469,6 +469,10 @@ session paths in the [paired visual and operation checks](../parity-bench/README
     A subsequent session must open on the chosen default.
   - `provider-discovery-verify.mjs` starts with an empty Host, opens Models from the welcome dialog and uses a loopback model list to check search, exact limits, manual edits, lazy model-option and retry controls at touch widths without horizontal overflow, stale replies, an empty response and isolation between provider editors.
     Check the API key input's text inset on both sides before typing.
+    On first setup, switch between the default key, an empty slot and a
+    stored named key. Verify that the Fetch action follows the active
+    slot and distinguishes a draft key from whitespace without requesting
+    a listing.
     Keep a dismissed picker's Update list control. Activating it must leave
     the current editor and a newly added blank row intact.
     The browser regression advances the provider revision during a pending

@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { closePaired, paired } from './paired-env.mjs';
 import { startService, waitUntil } from './service.mjs';
-import { connectWithLocalLaunch, launchWorkbenchBrowser, writeBrowserResult } from './workbench-browser.mjs';
+import { connectWithLocalLaunch, launchWorkbenchBrowser, protocols, rsiApi, writeBrowserResult } from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
 assert(report);
@@ -51,8 +51,32 @@ try {
   const endpoint = editor.locator('#rsi-prov-endpoint');
   const slot = editor.locator('#rsi-prov-slot');
   const discover = editor.locator('[data-action="discover-models"]');
+  const secret = editor.locator('#rsi-prov-secret');
   const model = index => editor.locator('#rsi-model-id-' + index);
   const context = index => editor.locator('#rsi-model-ctx-' + index);
+  await discover.waitFor();
+  const named = await rsiApi(page,protocols.configuration,'provider-credentials','set',3,'mutation',
+    {provider:'deepseek',slot:'named',secret:'fixture-list'});
+  assert.equal(named.status,200);
+  await slot.fill('empty');
+  assert(await discover.isHidden(), 'An unchecked slot must not inherit discovery from the previous key');
+  await slot.press('Tab');
+  await editor.locator('#rsi-prov-key-hint').filter({hasText:'empty'}).waitFor();
+  assert(await discover.isHidden());
+  await slot.fill('named');
+  await slot.press('Tab');
+  await editor.locator('[data-action="replace-credential"]').waitFor();
+  assert(await discover.isVisible(), 'A stored named key enables discovery on first setup');
+  await slot.fill('empty');
+  assert(await discover.isHidden());
+  await secret.fill('fixture-transient');
+  assert(await discover.isVisible());
+  await secret.fill('   ');
+  assert(await discover.isHidden());
+  await secret.clear();
+  await slot.fill('default');
+  assert(await discover.isVisible());
+  assert.deepEqual(calls,[]);
   await endpoint.fill(origin + '/many');
 
   // Folded row starts without mounted advanced controls; expand row 0 to tune context limit.
@@ -63,7 +87,6 @@ try {
   // Replace stored key (when present) or enter a transient key over env auth and fetch available models.
   const replaceCredential = editor.locator('[data-action="replace-credential"]');
   if (await replaceCredential.isVisible()) await replaceCredential.click();
-  const secret = editor.locator('#rsi-prov-secret');
   assert.deepEqual(await secret.evaluate(input => {
     const style = getComputedStyle(input);
     const stroke = parseFloat(style.getPropertyValue('--rsi-hairline-width'));

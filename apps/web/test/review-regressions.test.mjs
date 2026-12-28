@@ -319,6 +319,8 @@ test("the first Models editor shares the pending page status read and leaves fai
   assert.ok(panel.querySelector('[data-section="provider-editor"]') === editorBeforeStatus);
   assert.deepEqual(checks,[address]);
   assert.equal(panel.querySelector("#rsi-prov-key-hint").textContent,"");
+  const discovery = () => panel.querySelector('[data-action="discover-models"]');
+  assert.ok(discovery().hidden);
   const changeSlot = value => {
     const slot = panel.querySelector("#rsi-prov-slot");
     slot.value = value;
@@ -331,8 +333,10 @@ test("the first Models editor shares the pending page status read and leaves fai
   personal.resolve([{availability:{kind:"configured",source:{kind:"environment",variable:"MY_KEY"}},editable:true}]);
   await new Promise(setImmediate);
   assert.match(panel.querySelector("#rsi-prov-key-hint").textContent,/MY_KEY/);
+  assert.ok(!discovery().hidden);
   assert.deepEqual(checks,[address,[{provider:"deepseek",slot:"personal"}]]);
   changeSlot("other");
+  assert.ok(discovery().hidden);
   const previous = signal;
   changeSlot("new");
   assert.equal(previous.aborted,true);
