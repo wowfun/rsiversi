@@ -2771,7 +2771,10 @@ switches and locks switching while a write or model fetch
 is in flight. Refreshing the editor during discovery keeps that lock tied
 to the current request. Either mode is available again once it settles.
 A failed status read leaves the provider list usable and does not
-assert that a key is missing. A confirmed credential change takes precedence
+assert that a key is missing. A malformed [credential status](../../../crates/rsi/configuration-api/README.md)
+leaves only that slot unknown. Keep the other slots in request order.
+Only a confirmed editable stored key offers Clear or automatic cleanup
+with the last deployment. A confirmed credential change takes precedence
 over an earlier status read.
 Every provider editor names the key slot it will use inside Advanced settings
 (or beside the custom Provider ID). The field trims outer whitespace and an

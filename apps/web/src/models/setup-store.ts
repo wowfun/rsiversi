@@ -149,9 +149,20 @@ export interface CredentialStatusWire {
   availability:
     | { kind: "configured"; source: { kind: "keyring" | "file" } | { kind: "environment"; variable: string } }
     | { kind: "missing" }
-    | { kind: "unavailable"; reason: string };
+    | { kind: "unavailable" };
   editable: boolean;
-  store_path?: string | null;
+}
+
+function credentialStatus(value: unknown): CredentialStatusWire | undefined {
+  const row = value as CredentialStatusWire | null;
+  if (typeof row?.editable !== "boolean") return;
+  const availability = row.availability;
+  if (availability?.kind === "missing" || (availability?.kind === "unavailable" && !row.editable)) return row;
+  if (availability?.kind !== "configured") return;
+  const source = availability.source;
+  if (source?.kind === "file" || source?.kind === "keyring" ||
+      (source?.kind === "environment" && typeof source.variable === "string" &&
+        /^[A-Za-z_][A-Za-z0-9_]{0,255}$/.test(source.variable))) return row;
 }
 
 export interface ManagedProviderWire {
@@ -788,7 +799,7 @@ export class SetupController {
       if (signal.aborted) return;
       const credentialByKey: SetupModelState["credentialByKey"] = {};
       let index = 0;
-      for (const key of targets.keys()) credentialByKey[key] = statuses?.[index++];
+      for (const key of targets.keys()) credentialByKey[key] = credentialStatus(statuses?.[index++]);
       this.store.setState(s => ({...s, loading: false, credentialByKey}));
     } catch (err) {
       if (signal.aborted) return;
@@ -800,8 +811,8 @@ export class SetupController {
     }
   }
 
-  async #readCredentialStatuses(targets: CredentialTarget[], signal: AbortSignal) {
-    const statuses = await this.mux.call<CredentialStatusWire[]>(
+  async #readCredentialStatuses(targets: CredentialTarget[], signal: AbortSignal): Promise<unknown[]> {
+    const statuses = await this.mux.call<unknown>(
       `/api/v2/${CONFIG_API}/provider-credentials/status/3/read`, targets, signal,
     );
     if (!Array.isArray(statuses) || statuses.length !== targets.length) {
@@ -812,7 +823,7 @@ export class SetupController {
 
   async readCredentialStatus(provider: ProviderKind, slot: string, signal: AbortSignal) {
     const [status] = await this.#readCredentialStatuses([{provider, slot}], signal).catch(() => []);
-    return status;
+    return credentialStatus(status);
   }
 
   async #refreshCredentialStatus(provider: ProviderKind, slot: string) {

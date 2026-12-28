@@ -9635,8 +9635,17 @@ async function checkProviderSlots(context, origin, locale) {
     assert.deepEqual(await facts(),[1,0,false,true,true,true,true]);
     assert(await keyInput.isDisabled());
     assert.match(await card.locator('.rsi-models-cred-dot.is-configured').getAttribute('aria-label'),/TEST_REFRESH_KEY/);
-    await page.evaluate(()=>{
-      window.__E2E__.controller.setup.store.setState(s=>({...s,credentialByKey:{}}));
+    await page.evaluate(async ()=>{
+      const {setup,mux}=window.__E2E__.controller;
+      const call=mux.call;
+      mux.call=function(path,request,...rest) {
+        if (path.endsWith("/provider-credentials/status/3/read")) {
+          return Promise.resolve(request.map(()=>({availability:{kind:"configured"},editable:true})));
+        }
+        return call.call(this,path,request,...rest);
+      };
+      try { await setup.refreshProviderSettings(); }
+      finally { mux.call=call; }
     });
     assert.deepEqual(await facts(),[2,1,false,true,true,true,false]);
     assert(await before.evaluate(el=>el.isConnected),'Key changes must leave the editor mounted');

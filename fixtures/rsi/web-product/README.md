@@ -454,7 +454,8 @@ session paths in the [paired visual and operation checks](../parity-bench/README
     the default controls without replacing the focused editor. Refresh the
     provider page at the same revision and verify focus and selection.
     Changing key availability must update the badge and provider card
-    contribution while leaving the editor mounted.
+    contribution while leaving the editor mounted. A configured status
+    without provenance must leave that slot unknown.
     A cancelled deletion cannot dismiss another dialog or send any writes.
     A stale deletion from a separate granted device leaves a stored named
     key intact. A current deletion clears only an exclusive stored key.

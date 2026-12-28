@@ -98,14 +98,6 @@ function wipeDraftSecret(draft: ProviderEditorDraft | null): void {
   forgetKeyLookup(draft);
 }
 
-function hasWritableStoredKey(status?: CredentialStatusWire): boolean {
-  return (
-    status?.availability.kind === "configured" &&
-    status.availability.source.kind !== "environment" &&
-    status.editable !== false
-  );
-}
-
 function hasStoredFileOrKeyringKey(status?: CredentialStatusWire): boolean {
   return (
     status?.availability.kind === "configured" &&
@@ -879,7 +871,6 @@ export function createModelsSettingsController(
         const available = status?.availability;
         const readOnlyKey = status?.editable === false;
         const stored = hasStoredFileOrKeyringKey(status);
-        const canClear = hasWritableStoredKey(status);
         keyHelpBtn.title = t("settings.models.keyHelp", { slot: d.slot });
 
         // Status hint below field
@@ -957,7 +948,7 @@ export function createModelsSettingsController(
           valSpan.textContent = SAVED_KEY_MASK;
           displayRow.append(valSpan);
 
-          if (!readOnlyKey) {
+          if (status?.editable) {
             const replaceBtn = doc.createElement("button");
             replaceBtn.type = "button";
             replaceBtn.className = "rsi-models-icon-btn";
@@ -972,9 +963,7 @@ export function createModelsSettingsController(
             }, kListeners);
             displayRow.append(replaceBtn);
             if (focusTarget === "replace") queueMicrotask(() => replaceBtn.focus());
-          }
 
-          if (canClear) {
             const clearBtn = doc.createElement("button");
             clearBtn.type = "button";
             clearBtn.className = "rsi-models-icon-btn is-danger";
@@ -1818,8 +1807,9 @@ export function createModelsSettingsController(
           delBtn.textContent = t("settings.models.remove");
           delBtn.addEventListener("click", () => {
             savedDeployment = null;
-            const removesCred =
-              hasWritableStoredKey(setupSnap.credentialByKey[key]) && isExclusiveCredential(deployments, entry);
+            const status = setupSnap.credentialByKey[key];
+            const removesCred = status?.editable === true && hasStoredFileOrKeyringKey(status) &&
+              isExclusiveCredential(deployments, entry);
             openDeleteDialog(entry, revision, removesCred, delBtn);
           }, listeners);
           actions.append(delBtn);

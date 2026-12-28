@@ -291,6 +291,33 @@ test("Models uses one ordered status read for distinct credential addresses and 
   assert.deepEqual(calls[2], [{provider:"deepseek",slot:"default"}]);
 });
 
+test("an unusable key status neither enables cleanup nor displaces another slot", async () => {
+  const good = {availability:{kind:"configured",source:{kind:"file"}},editable:true};
+  const entries = ["bad","good"].map(slot => ({provider:"openai",config:{deployment:slot,credential:{slot}}}));
+  let status;
+  const setup = new SetupController({async call(path, req) {
+    if (path.includes("configuration/status")) return {allowed:true};
+    if (path.includes("models/list")) return {models:[],has_more:false};
+    if (path.includes("settings/read")) return null;
+    if (path.includes("providers/read")) return {desired_revision:"1",deployments:entries};
+    if (path.includes("provider-credentials/status")) return req.map(({slot}) => slot === "bad" ? status : good);
+    throw Error(path);
+  }});
+  const signal = new AbortController().signal;
+  for (status of [
+    null, {}, {availability:good.availability}, {editable:true,availability:{kind:"configured"}},
+    {editable:true,availability:{kind:"unavailable"}},
+    {editable:true,availability:{kind:"configured",source:{kind:"external"}}},
+    {editable:false,availability:{kind:"configured",source:{kind:"environment",variable:"1invalid"}}},
+  ]) {
+    await setup.refreshProviderSettings();
+    const {credentialByKey,providersSnapshot} = setup.store.getSnapshot();
+    assert.deepEqual(credentialByKey,{"openai:bad":undefined,"openai:good":good});
+    assert.equal(providersSnapshot.deployments,entries);
+    assert.equal(await setup.readCredentialStatus("openai","bad",signal),undefined);
+  }
+});
+
 test("a confirmed credential edit wins over an older badge read and a malformed removal stays unknown", async () => {
   const pending = Promise.withResolvers(), entered = Promise.withResolvers();
   let checks = 0;
