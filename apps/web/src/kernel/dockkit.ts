@@ -142,17 +142,6 @@ export function rightDockTabDatasetValue(tab: RightDockTab): string {
   return tab.kind === "plugin" ? `plugin:${tab.key}` : `${tab.kind}:${tab.id}`;
 }
 
-export function truncateDockTabTitle(raw: string): string {
-  const limit = 24;
-  if (raw.length <= limit) return raw;
-  for (let end = 0, count = 1; end < raw.length; count++) {
-    const next = end + (raw.codePointAt(end)! > 0xffff ? 2 : 1);
-    if (count === limit) return next === raw.length ? raw : raw.slice(0, end) + "…";
-    end = next;
-  }
-  return raw;
-}
-
 export interface FloatingTab {
   readonly tab: RightDockTab;
   readonly rect: DockFloatRect;

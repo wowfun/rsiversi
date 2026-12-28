@@ -13307,7 +13307,21 @@ async function checkInspectorTitles(context, origin, locale) {
     const glyph=page.locator('[data-dock-strip-tab="document:file-a"] .rsi-dock-tab-icon');
     await glyph.locator("[data-file-type-mark]").waitFor();
     assert.equal(await glyph.getAttribute("viewBox"),"0 0 28 28");
-    await page.evaluate(()=>window.__E2E__.app.dock.closeTab({kind:"document",id:"file-a"}));
+    const captions = await page.evaluate(()=>{
+      const {dock}=window.__E2E__.app;
+      dock.closeTab({kind:"document",id:"file-a"});
+      return ["i".repeat(22)+"e\u0301.ts", "🚀".repeat(28)+".ts"].map(name=>{
+        const path=new TextEncoder().encode(name).toHex();
+        dock.openDocument({type:"file",id:"caption",name,path,textPath:name},{mode:"background-lazy"});
+        const chip=document.querySelector('[data-dock-strip-tab="document:caption"]');
+        const label=chip.querySelector(".rsi-dock-tab-label");
+        const caption=[label.textContent===name,chip.getAttribute("aria-label")===name,
+          label.scrollWidth>label.clientWidth,getComputedStyle(label).textOverflow];
+        dock.closeTab({kind:"document",id:"caption"});
+        return caption;
+      });
+    });
+    assert.deepEqual(captions,[[true,true,false,"ellipsis"],[true,true,true,"ellipsis"]]);
     assert.equal(attempts,1);
     assert.deepEqual(errors,[]);
     assert(await browser.evaluate(el=>document.activeElement===el));

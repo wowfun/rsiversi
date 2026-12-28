@@ -1,5 +1,5 @@
 import {
-  isGuideTab, isTabClosable, rightDockTabDatasetValue, rightDockTabEquals, truncateDockTabTitle,
+  isGuideTab, isTabClosable, rightDockTabDatasetValue, rightDockTabEquals,
   type DockLayoutState, type RightDockTab,
 } from "../kernel/dockkit.ts";
 import type { EntryMenu } from "../features/entry-menu.ts";
@@ -570,7 +570,7 @@ export function createInspectorTabs(
       const title = row.titleText!;
       const text = doc.createElement("span");
       text.className = "rsi-dock-tab-label";
-      text.textContent = truncateDockTabTitle(title);
+      text.textContent = title;
       const svg = inspectorTabIcon(doc, row.tab, title, plugins);
       svg?.classList.add("rsi-dock-tab-icon");
       if (svg) host.replaceChildren(svg, text);

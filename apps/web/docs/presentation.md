@@ -121,6 +121,10 @@ controls or overlapping the titles. A replacement for the whole inspector keeps 
 that presentation restores the selected view. The built-in inspector's
 scrollable WAI-ARIA `tablist` shows open tab chips with leading icons and
 overlaid close controls with a reserved inset so short labels remain whole.
+Allow up to 170 pixels for the title, including its icon and authority
+badge. Reserve the close target separately, keeping the entire chip
+within its strip. Keep the full name as text and let the available
+width determine ellipsis, including for names with combining characters.
 A ten-pixel gap separates adjacent tabs, with a hairline only between
 two inactive tabs. A hidden close button cannot intercept selection.
 Hovering or moving keyboard focus onto the tab reveals an actionable

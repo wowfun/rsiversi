@@ -262,7 +262,13 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     const renamed = floating.getByRole("button",{name:/Rename terminal.*Primary shell/});
     assert(await renamed.evaluate(focused));
     await floating.locator('[data-dock-action="dock"]').click();
-    await tab.getByText("Primary shell").waitFor();
+    const caption = tab.getByText("Primary shell");
+    await caption.waitFor();
+    assert(await caption.evaluate(name => {
+      const close = name.closest('[role=tab]').querySelector('[data-action=close-terminal]');
+      return name.scrollWidth <= name.clientWidth &&
+        name.getBoundingClientRect().right <= close.getBoundingClientRect().left + 0.5;
+    }), "a short name fits beside the sandbox and close controls");
     assert.equal(await tab.getAttribute("data-terminal-tab"),identity);
     terminal.floatingRename = true;
     await page.locator('[data-dock-action=add-tab]').click();

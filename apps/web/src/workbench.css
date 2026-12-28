@@ -1453,7 +1453,7 @@ button.rsi-connection:hover { background: var(--rsi-hover-bg); }
   flex: none;
   gap: 5px;
   min-width: 80px;
-  max-width: min(170px, 100%);
+  max-width: 100%;
   height: 28px;
   padding: 0 10px;
   border: 0;
@@ -1499,7 +1499,7 @@ button.rsi-connection:hover { background: var(--rsi-hover-bg); }
   align-items: center;
   gap: 6px;
   min-width: 0;
-  max-width: 100%;
+  max-width: 170px;
 }
 .rsi-dock-tablist .rsi-dock-tab-title {
   flex: 1 1 auto;

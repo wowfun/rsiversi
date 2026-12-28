@@ -10,21 +10,10 @@ import {
   maxInspectorWidth,
   pluginDockKey,
   rightDockTabEquals,
-  truncateDockTabTitle,
 } from "../src/kernel/dockkit.ts";
 import { SlotRegistry } from "../src/kernel/slots.ts";
 
-test("Peer RightDockTab ordering, 24-char truncation, and manual vs auto-open unmount fallback", () => {
-  assert.equal(truncateDockTabTitle("Short Tab"), "Short Tab");
-  const prefix = "🌐".repeat(23);
-  assert.equal(truncateDockTabTitle(prefix + "📂"),prefix + "📂");
-  assert.equal(truncateDockTabTitle(prefix + "📂x"),prefix + "…");
-  assert.equal(truncateDockTabTitle("📂".repeat(16)),"📂".repeat(16));
-  const longTitle = "123456789012345678901234567890";
-  const truncated = truncateDockTabTitle(longTitle);
-  assert.equal(Array.from(truncated).length, 24);
-  assert.ok(truncated.endsWith("…"));
-
+test("Peer RightDockTab ordering and manual vs auto-open unmount fallback", () => {
   const compactDock = createDockStore(390);
   assert.equal(compactDock.store.getSnapshot().isCompactViewport, true);
   assert.equal(compactDock.store.getSnapshot().leftOpen, false);
