@@ -167,6 +167,26 @@ try {
   }), "opening the same line in a retained preview must reveal the target again");
   assert.equal(documentReads, previousReads, "a retained preview must not fetch the same file again");
   await page.screenshot({path:join(report, 'workspace-link-return.png')});
+  const wrap = sourceFrame.getByRole("button",{name:"Wrap",exact:false});
+  await wrap.click();
+  await pre.press("Control+f");
+  await find.fill("row3100 =");
+  await sourceFrame.locator('[data-line="3100"]').waitFor();
+  await find.press("Escape");
+  const offset = () => pre.evaluate(el=>el.parentElement.scrollTop);
+  const atRevision = await offset();
+  assert(atRevision > 0);
+  const update = join(ws.coordinates.path,"update.pending");
+  await writeFile(update,sourceText+"\n// revision 2");
+  await rename(update,join(ws.coordinates.path,"example.ts"));
+  await page.waitForFunction(()=>document.querySelector('.rsi-inline-preview[title="example.ts"] pre')
+    ?.textContent.endsWith("// revision 2"));
+  const afterRevision = await offset();
+  assert(Math.abs(atRevision-afterRevision) <= 1, JSON.stringify({atRevision,afterRevision}));
+  assert.equal(await wrap.getAttribute("aria-pressed"),"true");
+  assert.equal(await late.count(),0);
+  await links.filter({hasText:"line 4900"}).click();
+  await late.waitFor();
   await links.filter({hasText:"diagram source"}).click();
   const diagram = page.locator('.rsi-file-viewer .rsi-inline-preview[title="diagram.md"]');
   const render = diagram.getByRole("button",{name:"Rendered"});
@@ -185,7 +205,7 @@ try {
   await writeFile(illustrated+".pending","# Revised diagram\n\n![Second](later.png)");
   await rename(illustrated+".pending",illustrated);
   await diagram.getByText("Revised diagram").waitFor();
-  await render.click();
+  assert.equal(await render.getAttribute("aria-pressed"),"true");
   const replacement = diagram.getByRole("img",{name:"Second"});
   assert.equal(await replacement.evaluate(async el=>{await el.decode();return el.naturalWidth;}),240);
   assert.notEqual(await replacement.getAttribute("src"),firstPlot);
@@ -193,7 +213,7 @@ try {
   await page.screenshot({path:join(report,"illustrated-revision.png")});
   assert.deepEqual(errors, []);
   await writeBrowserResult(join(report, 'result.json'), browser,
-    {status:'passed', presence, sessionFeedback, coldRetraction:true, ratingReads, blankGrammarLoads, grammars, ordinaryImports:0, formulaImports:imports, formulas:2, sourceLines:6000, rendered, sourceReads:1, retainedLineReveal:true, imageReads, workspacePreview:true, systemPromptPreview:true});
+    {status:'passed', presence, sessionFeedback, coldRetraction:true, ratingReads, blankGrammarLoads, grammars, ordinaryImports:0, formulaImports:imports, formulas:2, sourceLines:6000, rendered, sourceReads:1, retainedLineReveal:true, atRevision, afterRevision, imageReads, workspacePreview:true, systemPromptPreview:true});
 } finally {
   await browser?.close();
   try { await service?.close(); } finally { await closePaired(); }

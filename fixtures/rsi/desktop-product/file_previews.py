@@ -114,7 +114,7 @@ def verify(script, async_script, click, enter, chord, until, screenshot, frame, 
                 capture('code-' + theme)
         assert colors['light'] != colors['dark']
         (workspace / 'sample.rs').write_text(updated, encoding='utf-8')
-        until(lambda: script("return document.querySelector('pre')?.textContent") == updated)
+        until(lambda: script("return document.querySelector('pre.is-wrapped')?.textContent") == updated)
     with open_file('report.md'):
         until(lambda: script("return Boolean(document.querySelector('.md-frontmatter td'))"))
         illustration = until(lambda: script("""

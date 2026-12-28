@@ -930,6 +930,46 @@ async function checkPreviewRace(browser, origin, locale) {
       return {reads:env.reads,changes:observer.takeRecords().map(change => change.attributeName)};
     });
     assert.deepEqual(jump,{reads:6,changes:[]});
+    const refresh = (version, stall=false) => page.evaluate(({version,stall})=>{
+      const env = window.__E2E__;
+      env.nextPreview = () => ({version,body:"Read this line.\n".repeat(250)+version});
+      if (stall) {
+        const mux = env.controller.mux, read = mux.callRaw.bind(mux);
+        mux.callRaw = (path,input,signal) => {
+          if (!path.endsWith("/files/read-lines/1/read")) return read(path,input,signal);
+          mux.callRaw = read;
+          return new Promise(resolve=>{ env.finishRead = () => resolve(read(path,input,signal)); });
+        };
+      }
+      [...env.fileWatches].find(w=>w.input.path==="docs/notes.txt").invalidate();
+    },{version,stall});
+    const untilRevision = version => page.waitForFunction(v=>
+      document.querySelector('.rsi-file-viewer .rsi-inline-preview pre')?.textContent.endsWith(v),version);
+    await refresh("before edit");
+    await untilRevision("before edit");
+    const pre = frame.locator("pre");
+    const offset = await pre.evaluate(node=>{
+      node.focus();
+      node.parentElement.scrollTop = 1320;
+      return node.parentElement.scrollTop;
+    });
+    assert(offset > 1000);
+    await refresh("after edit");
+    await untilRevision("after edit");
+    assert(await pre.evaluate(focused), "a refreshed source retains keyboard focus");
+    assert.equal(await pre.evaluate(node=>node.parentElement.scrollTop),offset);
+    await refresh("after slow edit",true);
+    await frame.waitFor({state:"hidden"});
+    await page.evaluate(()=>window.__E2E__.finishRead());
+    await untilRevision("after slow edit");
+    assert(await pre.evaluate(focused), "return keyboard focus after loading");
+    await refresh("late edit",true);
+    await frame.waitFor({state:"hidden"});
+    await close.focus();
+    await page.evaluate(()=>window.__E2E__.finishRead());
+    await untilRevision("late edit");
+    assert.equal(await pre.evaluate(node=>node.parentElement.scrollTop),offset);
+    assert(await close.evaluate(focused), "a late revision does not steal focus");
     const back = await page.evaluate(() => {
       const {store} = window.__E2E__.app.dock;
       const updates = [];

@@ -24,10 +24,11 @@ MathML. The check also covers CJK emphasis, task lists, diff highlighting,
 inert HTML and workspace links. It moves away from a linked line with
 Find, visits a different file and reopens the original link. The first
 preview must reveal the requested line again without fetching the source
-twice. An illustrated Markdown link opens at the requested source line
+twice. Appending a source comment keeps the active wrap setting and the
+position reached by Find. An illustrated Markdown link opens at the requested source line
 without reading any linked image. Rendered reads one local image for
 two aliases, reuses it across mode switches and replaces it after a
-workspace revision. The fixture seeds a saved answer judgment directly
+workspace revision without returning to the old source line. The fixture seeds a saved answer judgment directly
 on the Host, activates the cold rating once and verifies the retraction
 without a dialog or a second read. The same session records feedback from
 the slash menu. Read the plugin segment back, compare the exact note and

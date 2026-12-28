@@ -81,7 +81,7 @@ export const sourceFindLabels = {
   },
 };
 
-export function mountSource(stage, text, lang, strings, createHighlights, {wrapped = false, line} = {}) {
+export function mountSource(stage, text, lang, strings, createHighlights, {wrapped = false, line, restore} = {}) {
   const doc = stage.ownerDocument;
   const win = doc.defaultView || window;
   const highlights = win.CSS?.highlights;
@@ -204,7 +204,11 @@ export function mountSource(stage, text, lang, strings, createHighlights, {wrapp
     fade = setTimeout(clear,1800);
   }
   scrollToLine(line);
-  if (!marker) expand(pre.firstElementChild);
+  if (!marker) {
+    if (restore?.top || restore?.left) stage.scrollTo(restore.left,restore.top);
+    else expand(pre.firstElementChild);
+  }
+  if (restore?.focused && doc.activeElement === doc.body) pre.focus({preventScroll:true});
 
   let form;
   function openFind() {

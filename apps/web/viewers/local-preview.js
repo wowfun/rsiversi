@@ -288,22 +288,22 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
     }
 
     /* ---------- Code & Diff Preview ---------- */
-    function mountCode(text, name, strings, line) {
+    function mountCode(text, name, strings, line, restore) {
+      const wrapped = restore?.wrapped ?? false;
       const lang = langFromName(name);
       const shell = node("div", "preview-shell");
       const stage = node("div", lang === "text" ? "preview-stage code-wrap is-plain-text" : "preview-stage code-wrap");
       if (lang !== "text") {
         const bar = node("div", "preview-bar");
         const wrapBtn = makeButton(strings.wrap, () => {
-          const wrapped = sourceView.pre.classList.toggle("is-wrapped");
-          wrapBtn.setAttribute("aria-pressed", String(wrapped));
-        }, false);
+          wrapBtn.setAttribute("aria-pressed", String(sourceView.pre.classList.toggle("is-wrapped")));
+        }, wrapped);
         bar.append(node("span", "meta-pill", lang.toUpperCase()), node("span", "spacer"), wrapBtn);
         shell.append(bar);
       }
       shell.append(stage);
       hostElement.replaceChildren(shell);
-      sourceView = mountSource(stage,text,lang,strings,createCodeHighlights,{line});
+      sourceView = mountSource(stage,text,lang,strings,createCodeHighlights,{line,wrapped,restore});
       revealLine = sourceView.scrollToLine;
     }
 
@@ -315,11 +315,11 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
     }
 
     /* ---------- Markdown + YAML Frontmatter ---------- */
-    function mountMarkdown(text, strings, prepare, line) {
+    function mountMarkdown(text, strings, prepare, line, restore) {
       const shell = node("div", "preview-shell");
       const bar = node("div", "preview-bar");
       const stage = node("div", "preview-stage");
-      let source = !!line;
+      let source = !!(line || restore);
       let observer, tokenHighlights, pending, bundle;
       function clearArticle() {
         pending?.abort();
@@ -348,11 +348,11 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
         stage.replaceChildren(article);
       }
 
-      function render(line) {
+      function render(line, restore) {
         if (source) {
           renderGeneration++;
           clearArticle();
-          sourceView = mountSource(stage,text,"text",strings,createCodeHighlights,{wrapped:true,line});
+          sourceView = mountSource(stage,text,"text",strings,createCodeHighlights,{wrapped:true,line,restore});
         } else {
           sourceView?.dispose();
           sourceView = undefined;
@@ -393,7 +393,7 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
       bar.append(rBtn, sBtn);
       shell.append(bar, stage);
       hostElement.replaceChildren(shell);
-      render(line);
+      render(line,restore);
     }
 
     /** A local scrollport owns its controls and wheel anchor. No zoom state survives the document. */
@@ -799,7 +799,7 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
     }
 
     showDocument = (payload, strings, ext) => {
-      const {bytes,mime,name,format,line} = payload;
+      const {bytes,mime,name,format,line,restore} = payload;
       if (typeof mime === "string" && mime.startsWith("image/")) {
         mountImage(bytes,mime,name,strings);
         return;
@@ -828,11 +828,11 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
           mountSheet(readDelimited(bytes, format, MAX_SHEET_CELLS),strings);
         });
       } else if (ext === "md" || ext === "markdown" || ext === "mdx") {
-        mountMarkdown(payload.markdown?.source ?? new TextDecoder().decode(bytes),strings,payload.markdown?.prepare,line);
+        mountMarkdown(payload.markdown?.source ?? new TextDecoder().decode(bytes),strings,payload.markdown?.prepare,line,restore);
       } else if ((ext === "diff" || ext === "patch") && bytes.length && payload.renderPatch) {
         activeCleanups.push(payload.renderPatch(hostElement,new TextDecoder().decode(bytes),name));
       } else {
-        mountCode(new TextDecoder().decode(bytes), name, strings, line);
+        mountCode(new TextDecoder().decode(bytes), name, strings, line, restore);
       }
     };
   }
@@ -1222,6 +1222,15 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
 
   return {
     render,
+    sourcePosition() {
+      if (!sourceView) return;
+      const {pre} = sourceView;
+      const stage = pre.parentElement;
+      return {
+        top:stage.scrollTop, left:stage.scrollLeft,
+        wrapped:pre.classList.contains("is-wrapped"), focused:pre === doc.activeElement,
+      };
+    },
     reset: resetPreviewState,
     setTheme,
     revealLine(line) { revealLine?.(line); },

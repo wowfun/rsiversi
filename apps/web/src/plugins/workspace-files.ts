@@ -40,8 +40,11 @@ function parentDirOf(relPath: string): string {
   return idx >= 0 ? relPath.slice(0, idx) : "";
 }
 
+type SourcePosition = {top:number; left:number; wrapped:boolean; focused:boolean};
+
 interface InlinePreviewRenderer {
   render(payload: Record<string, unknown>): void;
+  sourcePosition(): SourcePosition | undefined;
   reset(): void;
   setTheme(theme: string | undefined): void;
   revealLine(line: number): void;
@@ -108,7 +111,7 @@ export function mountWorkspaceFiles(
   let retained: Preview | undefined;
   type Frame = {frame: HTMLIFrameElement; pending?: Promise<void>};
   let viewerFrame: Frame | undefined;
-  let inlineView: {host: HTMLDivElement; renderer: InlinePreviewRenderer} | undefined;
+  let inlineView: {host: HTMLDivElement; renderer: InlinePreviewRenderer; suspended?:SourcePosition} | undefined;
 
   function stopPreviewWatch() {
     previewWatch?.stop();
@@ -175,6 +178,7 @@ export function mountWorkspaceFiles(
   function resetActivePreview() {
     previewStatus.hidden = true;
     if (inlineView && !inlineView.host.hidden) {
+      inlineView.suspended = inlineView.renderer.sourcePosition();
       inlineView.host.hidden = true;
       delete inlineView.host.dataset.previewName;
       inlineView.renderer.reset();
@@ -412,10 +416,13 @@ export function mountWorkspaceFiles(
       }
       frame.contentWindow!.postMessage(payload, "*", transfer);
     } else {
-      const {host, renderer} = inlineView!;
+      const inline = inlineView!;
+      const {host, renderer} = inline;
+      const restore = inline.suspended ?? renderer.sourcePosition();
+      inline.suspended = undefined;
       host.title = file.name;
       host.hidden = false;
-      renderer.render({...payload,renderPatch,layoutSession});
+      renderer.render({...payload,renderPatch,layoutSession,restore});
       host.dataset.previewName = file.name;
       if (entry.format === "pdf" || entry.format === "xlsx") retained = undefined;
       else if (retained?.markdown) retained = {bytes:entry.bytes, mime:entry.mime};
@@ -448,6 +455,7 @@ export function mountWorkspaceFiles(
       if (line && reader?.displayed) {
         if (inlineView) inlineView.renderer.revealLine(line);
         else viewerFrame?.frame.contentWindow?.postMessage({type:"line",line},"*");
+        selected.line = undefined;
       }
       revealLayout();
       return;
@@ -497,6 +505,7 @@ export function mountWorkspaceFiles(
       const entry = await task.promise;
       if (!current()) return;
       display(entry, selected, view?.frame);
+      selected.line = undefined;
       active.displayed = true;
       controls.ready();
       revealLayout();

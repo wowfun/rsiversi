@@ -741,8 +741,14 @@ of only its main file.
 
 A line target is presentation state on the selected file, never part of
 its identity or read. A new target while the file is loading replaces the
-pending target. The loaded viewer reveals another line in place without
-rebuilding the tab strip or reassigning pane labels.
+pending target. Consume it once on delivery. The loaded viewer reveals
+another line in place without rebuilding the tab strip or reassigning
+pane labels. A watched revision of inline source keeps the current wrap
+setting and scroll offsets, clamped to the revised content. Keep that
+position only within the mounted file pane. Restore keyboard focus to
+source only if the reader held it and no other control took it during
+the refresh. A new line request takes precedence. An HTML revision
+defaults to Static Safe and never resumes script execution.
 Find runs directly inside the active viewer container (or inside the opaque
 sandboxed frame when previewing HTML).
 
