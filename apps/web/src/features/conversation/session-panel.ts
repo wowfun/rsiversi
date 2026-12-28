@@ -337,18 +337,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     void refreshTools();
   }
 
-  let suspendedNativeBody = false;
   const hasNativeBody = () => layoutMode !== "closed" && environment.parentNode === panel;
-  const hasPanelSlotContributions = () =>
-    slots.contributionsFor("conversation.chat.aside").length > 0 ||
-    slots.contributionsFor("conversation.session.panel.environment.row").length > 0 ||
-    slots.contributionsFor("conversation.session.panel.section").length > 0 ||
-    slots.contributionsFor("conversation.session.panel.section.actions").length > 0 ||
-    slots.contributionsFor("conversation.session.panel.activity.icon").length > 0 ||
-    slots.contributionsFor("conversation.session.panel.activity.item.status").length > 0 ||
-    slots.contributionsFor("conversation.session.panel.activity.item.actions").length > 0 ||
-    slots.contributionsFor("conversation.session.panel.activity.item.details").length > 0 ||
-    slots.contributionsFor("conversation.session.panel.activity.item.content").length > 0;
 
   function releaseBody() {
     closeDetails();
@@ -411,33 +400,6 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       onEndInsetChange?.(layoutMode === "docked" ? SESSION_PANEL_DOCK_RESERVE : 0);
     }
     if (layoutMode === previousMode && !changedSession) return false;
-    const canSuspendNative =
-      !changedSession &&
-      lastData.sessionId !== null &&
-      !hasPanelSlotContributions();
-    if (
-      layoutMode === "closed" &&
-      previousMode === "docked" &&
-      lastData.viewMode !== "chat" &&
-      canSuspendNative &&
-      environment.parentNode === panel
-    ) {
-      closeDetails();
-      suspendedNativeBody = true;
-      updateIndicators();
-      return true;
-    }
-    if (
-      layoutMode === "docked" &&
-      suspendedNativeBody &&
-      canSuspendNative &&
-      environment.parentNode === panel
-    ) {
-      suspendedNativeBody = false;
-      renderPanelBody();
-      return true;
-    }
-    suspendedNativeBody = false;
     if (aside) {
       if (layoutMode === "closed") aside.show(false);
       else aside.show(true, props({presentation:layoutMode}));
@@ -732,7 +694,6 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     refreshTools,
     getLayoutMode: () => layoutMode,
     releaseSession() {
-      suspendedNativeBody = false;
       if (aside) aside.show(false);
       else if (environment.parentNode === panel) releaseBody();
       activityIcon?.show(false);
@@ -796,7 +757,6 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       if (viewChanged || previous.details?.subagents !== data.details?.subagents) renderActivities();
     },
     dispose() {
-      suspendedNativeBody = false;
       doc.removeEventListener("pointerdown", onPointerDown);
       onEndInsetChange?.(0);
       activityIcon?.dispose();

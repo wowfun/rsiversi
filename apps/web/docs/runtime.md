@@ -813,6 +813,13 @@ Closing the row or panel, changing Sessions, hiding the board or replacing
 that revision retires the read and its text. Unrelated activity does not
 reload details. A failed read offers a retry.
 
+Leaving Chat releases any pending activity inspection, Shared task
+details and panel-only job output. A separate visible Tasks tab keeps
+its own output. Returning to a docked panel restores the current Jobs
+list without opening a stream. A view switch alone reuses the completed
+activity inspection. If a Turn completed while hidden or the inspection
+was interrupted, read the current roster once when the panel returns.
+
 ## Independent conversation views
 
 Each mounted conversation has a `SessionViewController` bound to one

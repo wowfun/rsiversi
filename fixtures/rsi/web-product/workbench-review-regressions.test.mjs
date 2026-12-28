@@ -1694,6 +1694,10 @@ const mockMux = {
     }
     if (path.endsWith("/session/job-kill/1/mutation")) return {target:req.target, body:null};
     if (path.endsWith("/session/team-tasks/2/read")) {
+      if (window.__E2E__.holdTeamDetail) {
+        window.__E2E__.teamDetailSignal = signal;
+        await new Promise(resolve => signal.addEventListener("abort", resolve, {once:true}));
+      }
       return {target:req.target, body:req.input.map(({id,revision}) => "Read proposal " + id + "/" + revision)};
     }
     if (path.endsWith("/retrieval/providers/2/read")) return {
@@ -13023,6 +13027,31 @@ async function checkChatAside(context, origin, locale) {
     const toggle = page.locator("[data-action=toggle-session-panel]");
     const details = panel.locator("[data-action=session-details]");
     await details.waitFor();
+    const rosterReads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(({path}) =>
+      path.endsWith("/session/agent-subtree/1/read")).length);
+    const initial = await rosterReads();
+    const trajectory = page.locator("#rsi-tab-trajectory");
+    const chat = page.locator("#rsi-tab-chat");
+    await trajectory.click();
+    await chat.click();
+    await details.waitFor();
+    assert.equal(await rosterReads(),initial,"changing views reuses a current roster");
+    await trajectory.click();
+    const meters = await page.evaluate(() => {
+      const env = window.__E2E__;
+      const count = env.rpcLog.filter(({path}) => path.endsWith("/session/metrics/2/read")).length;
+      env.childPaneProbe = true;
+      env.controller.store.setState(s => ({...s, lastTerminalTurn:"completed-in-trajectory"}));
+      return count;
+    });
+    await page.waitForFunction(before => window.__E2E__.rpcLog.filter(({path}) =>
+      path.endsWith("/session/metrics/2/read")).length > before, meters);
+    assert.equal(await rosterReads(),initial,"a hidden roster consumes no reads");
+    await chat.click();
+    await details.waitFor();
+    assert.equal(await rosterReads(),initial+1,"returning from a completed turn refreshes activity once");
+    await panel.locator('[data-panel-section="activity"]').waitFor();
+    await page.evaluate(()=>{window.__E2E__.childPaneProbe=false;});
     const label = locale==="en"?"Checklist":"任务清单";
     await page.evaluate(label=>{
       const env = window.__E2E__;
@@ -21449,6 +21478,16 @@ async function checkTeamBoard(context, origin, locale) {
     assert.equal(await panel.locator(".rsi-team-detail").count(),0);
     await heading.click();
     assert.equal(await next.getAttribute("aria-expanded"),"false");
+    await page.evaluate(() => { window.__E2E__.holdTeamDetail = true; });
+    await row.press("Enter");
+    await page.waitForFunction(() => !!window.__E2E__.teamDetailSignal);
+    await page.locator("#rsi-tab-trajectory").click();
+    assert(await page.evaluate(() => window.__E2E__.teamDetailSignal.aborted),
+      "leaving Chat retires the pending task description");
+    await page.locator("#rsi-tab-chat").click();
+    await row.waitFor();
+    assert.equal(await row.getAttribute("aria-expanded"),"false");
+    assert.equal(await panel.locator(".rsi-team-detail").count(),0);
   } finally {
     await page.close();
   }
@@ -21585,7 +21624,15 @@ async function checkPanelJobs(context, origin, locale) {
     assert.equal(await region.locator('[data-section-collapse]').count(),0);
     await page.locator('#rsi-inspector [data-action=close-inspector]').click();
     await panel.locator('.rsi-job-heading').waitFor();
+    await heading.press("Enter");
+    await region.locator('.rsi-job-output').waitFor();
+    await page.locator("#rsi-tab-trajectory").click();
+    assert.equal(await page.evaluate(() => [...window.__E2E__.streams.values()].filter(s =>
+      s.path.includes('/session/job-output/')).length),0,"leaving Chat retires panel-only output");
     await emit('completed',70000);
+    await page.locator("#rsi-tab-chat").click();
+    await heading.waitFor();
+    assert.equal(await region.locator('.rsi-job-output').count(),0);
     assert.equal(await clock.textContent(),locale === 'en' ? '1m10s' : '1 分 10 秒');
     await page.locator('[data-action=toggle-session-panel]').click();
     await region.waitFor({state:'detached'});

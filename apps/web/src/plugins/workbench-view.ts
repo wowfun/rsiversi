@@ -698,7 +698,9 @@ export function mountWorkbenchApp(
 
   let activeTelemetry: SessionMetrics | null = null;
   let panelDetails: SessionPanelDetails | undefined;
+  let resumePanelDetails = false;
   let panelAbort: AbortController | undefined;
+  let deferredPostTurnTimer: ReturnType<typeof setTimeout> | undefined;
   let telemetryAbort: AbortController | undefined;
   let displayedChat: string | null = null;
   let lastDurableTurns: readonly AssembledTurn[] = [];
@@ -792,8 +794,13 @@ export function mountWorkbenchApp(
     },
     onVisibilityChange(open) {
       syncJobList();
-      if (open) void refreshPanelDetails();
-      else panelAbort?.abort();
+      if (!open) {
+        resumePanelDetails = controller.store.getSnapshot().viewMode !== "chat" && !panelAbort;
+        panelAbort?.abort();
+        panelAbort = undefined;
+      } else if (!deferredPostTurnTimer && (!resumePanelDetails || !panelDetails)) {
+        void refreshPanelDetails();
+      }
     },
     readTeamTasks: controller.readTeamTasks.bind(controller),
     readMcpSummary: signal => controller.readMcpSummary(signal),
@@ -5653,7 +5660,6 @@ export function mountWorkbenchApp(
     updateComposer();
   }
   let unsubReferences = controller.store.getSnapshot().draft.references.subscribe(renderReferences);
-  let deferredPostTurnTimer: ReturnType<typeof setTimeout> | undefined;
   let firstEscape: {target:Element; at:number; released:boolean} | undefined;
   const unsubModel = controller.store.subscribe(() => {
     const prevModel = observedModel;
@@ -5784,14 +5790,11 @@ export function mountWorkbenchApp(
         if (sessionPanel.hasNativeBody()) {
           void refreshPanelDetails();
           sessionPanel.refreshTools();
-        }
+        } else panelDetails = undefined;
       }, 140);
     } else {
       if (completed && next.activeSessionId) void refreshActiveTelemetry(next.activeSessionId);
-      if (!sessionChanged && (historyOpened || completed) && sessionPanel.hasNativeBody()) {
-        void refreshPanelDetails();
-        if (!historyOpened) sessionPanel.refreshTools();
-      }
+      if (!sessionChanged && historyOpened && sessionPanel.hasNativeBody()) void refreshPanelDetails();
     }
     if (sessionChanged || next.sessionModelSelection !== prevModel.sessionModelSelection ||
         next.sessionModelUnavailableReason !== prevModel.sessionModelUnavailableReason) {
