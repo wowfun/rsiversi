@@ -965,7 +965,7 @@ impl session_log::ControlReader<'_> {
             }
             return Ok(Cow::Borrowed(record));
         }
-        self.read(state, target_seq, maximum).map(Cow::Owned)
+        self.read(state.view(), target_seq, maximum).map(Cow::Owned)
     }
 
     pub(super) fn pending_message(

@@ -72,6 +72,44 @@ fn count_select(event: &TraceEvent<'_>, pattern: &str, counter: &AtomicUsize) {
     }
 }
 
+#[test]
+fn live_log_pins_nested_reads_until_the_row_closes_on_success_or_error() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let id = runtime.block_on(seed_session(&store, "row-snapshot"));
+    let db = open_reader(&root.path().join("sessions.sqlite3")).unwrap();
+    for next in 2..=3 {
+        let read = session_log::with_live_log(root.path(), &db, &id, |reader, state| {
+            assert_eq!(state.durable_seq, next - 1);
+            runtime
+                .block_on(store.append(AppendBatch {
+                    session_id: id.clone(),
+                    expected_seq: state.durable_seq,
+                    header: None,
+                    facts: vec![test_fact(next).into()],
+                }))
+                .unwrap();
+            let nested = session_log::load_live_session_index(reader.connection, &id)?;
+            assert_eq!(nested.durable_seq, state.durable_seq);
+            if next == 3 {
+                return Err(StoreError::Invalid("injected page error".into()));
+            }
+            Ok(())
+        });
+        if next == 3 {
+            assert!(matches!(read, Err(StoreError::Invalid(_))));
+        } else {
+            read.unwrap();
+        }
+        let fresh = session_log::load_live_session_index(&db, &id).unwrap();
+        assert_eq!(fresh.durable_seq, next);
+    }
+}
+
 #[tokio::test]
 async fn canonical_replay_reads_the_session_metadata_once() {
     static READS: AtomicUsize = AtomicUsize::new(0);

@@ -345,7 +345,8 @@ fn validate_retiring(root: &Path, connection: &Connection) -> Result<u64> {
             Ok(())
         })?;
         for previous in purged_control..state.control_seq {
-            let control = reader.read(&state, previous + 1, MAXIMUM_STORE_CONTROL_PAGE_BYTES)?;
+            let control =
+                reader.read(state.view(), previous + 1, MAXIMUM_STORE_CONTROL_PAGE_BYTES)?;
             edges += verify_control(connection, &id, &control)?;
         }
     }

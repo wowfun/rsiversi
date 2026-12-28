@@ -348,7 +348,7 @@ async fn control_reader_follows_adjacent_skipped_and_earlier_sealed_frames() {
         let record = &expected[index];
         assert_eq!(
             reader
-                .read(&state, record.seq(), record.encoded_len())
+                .read(state.view(), record.seq(), record.encoded_len())
                 .unwrap(),
             *record
         );

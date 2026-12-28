@@ -100,7 +100,7 @@ pub(super) fn read_executable_generation(
     let selection = pos
         .map(|seq| {
             let record = session_log::ControlReader::new(root, connection, session).read(
-                &state,
+                state.view(),
                 seq,
                 MAXIMUM_DOMAIN_CONTROL_BYTES,
             )?;
@@ -197,7 +197,7 @@ pub(super) fn read_request(
         return Ok(None);
     };
     let record = session_log::ControlReader::new(root, connection, session).read(
-        &state,
+        state.view(),
         seq,
         MAXIMUM_DOMAIN_CONTROL_BYTES,
     )?;
@@ -264,7 +264,7 @@ pub(super) fn read_versions(
     let mut reader = session_log::ControlReader::new(root, connection, session);
     let mut states = Vec::new();
     visit_domain_versions(connection, session, &state.index, horizon, domain, |head| {
-        let record = reader.read(&state, head.control_seq, MAXIMUM_DOMAIN_CONTROL_BYTES)?;
+        let record = reader.read(state.view(), head.control_seq, MAXIMUM_DOMAIN_CONTROL_BYTES)?;
         let update = head.update_from(&record)?;
         states.push(StoreDomainState {
             head,
@@ -289,72 +289,74 @@ pub(super) fn read_states_cached(
     domain: Option<&str>,
     control_cache: Option<(u64, &DomainControlCache)>,
 ) -> Result<StoreDomainStatePage> {
-    let state = session_log::load_live_session_log_state(connection, session)?;
-    let durable_control_seq = state.control_seq;
-    let selected_control_seq = select_domain_horizon(durable_control_seq, horizon)?;
-    let DomainCut {
-        domain_seq: domain_control_seq,
-        mut generation,
-        mut heads,
-    } = if selected_control_seq == durable_control_seq {
-        current_domain_cut(&state.index, domain)?
-    } else {
-        domain_cut(
-            connection,
-            session,
-            &state.index,
-            selected_control_seq,
-            domain,
-        )?
-    };
-    let mut states = Vec::with_capacity(heads.len());
-    heads.sort_unstable_by_key(|head| head.control_seq);
-    let mut heads = heads.into_iter().peekable();
-    let mut selection = None;
-    let mut reader = session_log::ControlReader::new(root, connection, session);
-    while let Some(seq) = generation
-        .into_iter()
-        .chain(heads.peek().map(|head| head.control_seq))
-        .min()
-    {
-        let cached = control_cache.and_then(|(epoch, cache)| {
-            cache
-                .lock()
-                .ok()
-                .and_then(|mut guard| guard.get(&(epoch, session.clone(), seq)).cloned())
-        });
-        let record = if let Some(hit) = cached {
-            hit
+    session_log::with_live_log(root, connection, session, |_, state| {
+        let durable_control_seq = state.control_seq;
+        let selected_control_seq = select_domain_horizon(durable_control_seq, horizon)?;
+        let DomainCut {
+            domain_seq: domain_control_seq,
+            mut generation,
+            mut heads,
+        } = if selected_control_seq == durable_control_seq {
+            current_domain_cut(state.index, domain)?
         } else {
-            let loaded = reader.read(&state, seq, MAXIMUM_DOMAIN_CONTROL_BYTES)?;
-            if let Some((epoch, cache)) = control_cache
-                && let Ok(mut guard) = cache.lock()
-            {
-                guard.insert((epoch, session.clone(), seq), loaded.clone());
-            }
-            loaded
+            domain_cut(
+                connection,
+                session,
+                state.index,
+                selected_control_seq,
+                domain,
+            )?
         };
-        if generation == Some(seq) {
-            selection =
-                Some(rsi_agent_store_protocol::StoreGenerationSelection::from_record(&record)?);
-            generation = None;
+        let mut states = Vec::with_capacity(heads.len());
+        heads.sort_unstable_by_key(|head| head.control_seq);
+        let mut heads = heads.into_iter().peekable();
+        let mut selection = None;
+        let mut reader = session_log::ControlReader::new(root, connection, session);
+        while let Some(seq) = generation
+            .into_iter()
+            .chain(heads.peek().map(|head| head.control_seq))
+            .min()
+        {
+            let cached = control_cache.and_then(|(epoch, cache)| {
+                cache
+                    .lock()
+                    .ok()
+                    .and_then(|mut guard| guard.get(&(epoch, session.clone(), seq)).cloned())
+            });
+            let record = if let Some(hit) = cached {
+                hit
+            } else {
+                let loaded = reader.read(state, seq, MAXIMUM_DOMAIN_CONTROL_BYTES)?;
+                if let Some((epoch, cache)) = control_cache
+                    && let Ok(mut guard) = cache.lock()
+                {
+                    guard.insert((epoch, session.clone(), seq), loaded.clone());
+                }
+                loaded
+            };
+            if generation == Some(seq) {
+                selection =
+                    Some(rsi_agent_store_protocol::StoreGenerationSelection::from_record(&record)?);
+                generation = None;
+            }
+            while let Some(head) = heads.next_if(|head| head.control_seq == seq) {
+                let snapshot = head.snapshot_from(&record)?.clone();
+                states.push(StoreDomainState { head, snapshot });
+            }
         }
-        while let Some(head) = heads.next_if(|head| head.control_seq == seq) {
-            let snapshot = head.snapshot_from(&record)?.clone();
-            states.push(StoreDomainState { head, snapshot });
-        }
-    }
-    states.sort_unstable_by(|left, right| left.head.identity.id().cmp(right.head.identity.id()));
-    let page = StoreDomainStatePage {
-        durable_fact_seq: state.durable_seq,
-        durable_control_seq,
-        selected_control_seq,
-        domain_control_seq,
-        generation: selection,
-        states,
-    };
-    page.validate_positions()?;
-    Ok(page)
+        states
+            .sort_unstable_by(|left, right| left.head.identity.id().cmp(right.head.identity.id()));
+        let page = StoreDomainStatePage {
+            durable_fact_seq: state.durable_seq,
+            durable_control_seq,
+            selected_control_seq,
+            domain_control_seq,
+            generation: selection,
+            states,
+        };
+        page.validate_positions()?;
+        Ok(page)
+    })
 }
 
 pub(super) fn read_turn_usage(

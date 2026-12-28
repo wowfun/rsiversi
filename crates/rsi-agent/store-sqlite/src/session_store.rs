@@ -1212,17 +1212,14 @@ impl SessionStore for SqliteStore {
         let owner = Arc::clone(&self.inner);
         self.with_reader_named(StoreOperation::DomainStates, move |connection| {
             let epoch = owner.catalog_epoch.load(Ordering::Acquire);
-            let transaction = crate::read_snapshot(connection)?;
-            let states = super::domain::read_states_cached(
+            super::domain::read_states_cached(
                 &owner.root,
-                &transaction,
+                connection,
                 &session_id,
                 at_control_seq,
                 domain.as_deref(),
                 Some((epoch, &owner.domain_controls)),
-            )?;
-            transaction.commit().map_err(sql_error)?;
-            Ok(states)
+            )
         })
         .await
     }
@@ -1375,53 +1372,52 @@ impl SessionStore for SqliteStore {
         let barrier = Arc::clone(&self.inner.fact_page_barrier);
         let page = self
             .with_reader_named(StoreOperation::FactPage, move |connection| {
-                let transaction = crate::read_snapshot(connection)?;
-                let state = session_log::load_live_session_log_state(&transaction, &session_id)?;
-                #[cfg(test)]
-                if let Some((entered, release)) =
-                    owner.reader_snapshot_barrier.lock().unwrap().take()
-                {
-                    let _ = entered.send(());
-                    let _ = release.recv();
-                }
-                let durable_seq = state.durable_seq;
-                if after_seq > durable_seq {
-                    return Err(StoreError::Invalid(
-                        "Fact cursor exceeds the durable tail".into(),
-                    ));
-                }
-                let mut cache = PagedIndexCache::default();
-                let mut admitted = Vec::new();
-                let mut remaining = maximum_bytes;
-                if after_seq < durable_seq {
-                    visit_fact_positions_forward(
-                        &transaction,
+                session_log::with_live_log(&owner.root, connection, &session_id, |reader, state| {
+                    #[cfg(test)]
+                    if let Some((entered, release)) =
+                        owner.reader_snapshot_barrier.lock().unwrap().take()
+                    {
+                        let _ = entered.send(());
+                        let _ = release.recv();
+                    }
+                    let durable_seq = state.durable_seq;
+                    if after_seq > durable_seq {
+                        return Err(StoreError::Invalid(
+                            "Fact cursor exceeds the durable tail".into(),
+                        ));
+                    }
+                    let mut cache = PagedIndexCache::default();
+                    let mut admitted = Vec::new();
+                    let mut remaining = maximum_bytes;
+                    if after_seq < durable_seq {
+                        visit_fact_positions_forward(
+                            reader.connection,
+                            &session_id,
+                            state.index,
+                            &mut cache,
+                            after_seq + 1,
+                            durable_seq.min(after_seq.saturating_add(limit as u64)),
+                            |position| admit_fact(&mut admitted, &mut remaining, position),
+                        )?;
+                    }
+                    #[cfg(any(test, feature = "test-support"))]
+                    materializations.fetch_add(admitted.len() as u64, Ordering::Relaxed);
+                    let facts = session_log::read_fact_positions(
+                        reader,
                         &session_id,
-                        &state.index,
+                        state,
                         &mut cache,
-                        after_seq + 1,
-                        durable_seq.min(after_seq.saturating_add(limit as u64)),
-                        |position| admit_fact(&mut admitted, &mut remaining, position),
+                        &admitted,
+                        session_log::FactReadMode::All,
                     )?;
-                }
-                #[cfg(any(test, feature = "test-support"))]
-                materializations.fetch_add(admitted.len() as u64, Ordering::Relaxed);
-                let facts = session_log::read_fact_positions(
-                    &mut session_log::FactReader::new(&owner.root, &transaction),
-                    &session_id,
-                    state.view(),
-                    &mut cache,
-                    &admitted,
-                    session_log::FactReadMode::All,
-                )?;
-                let page = StoreFactPage {
-                    after_seq,
-                    facts,
-                    durable_seq,
-                };
-                page.validate()?;
-                transaction.commit().map_err(sql_error)?;
-                Ok(page)
+                    let page = StoreFactPage {
+                        after_seq,
+                        facts,
+                        durable_seq,
+                    };
+                    page.validate()?;
+                    Ok(page)
+                })
             })
             .await?;
         #[cfg(feature = "test-support")]
@@ -1466,63 +1462,63 @@ impl SessionStore for SqliteStore {
         let session_id = session_id.clone();
         let root = Arc::clone(&self.inner.root);
         self.with_reader(move |connection| {
-            let transaction = crate::read_snapshot(connection)?;
-            let state = session_log::load_live_session_log_state(&transaction, &session_id)?;
-            let durable_seq = state.control_seq;
-            let durable_fact_seq = state.durable_seq;
-            if after_seq > durable_seq {
-                return Err(StoreError::Invalid(
-                    "control cursor exceeds the durable tail".into(),
-                ));
-            }
-            let mut reader = session_log::ControlReader::new(&root, &transaction, &session_id);
-            let previous_anchor = if after_seq == 0 {
-                0
-            } else {
-                let (meta, _) = reader.pages.locate_control(
-                    &transaction,
-                    &session_id,
-                    &state.index,
-                    after_seq,
-                )?;
-                meta.fact_seq()
-            };
-            if previous_anchor > durable_fact_seq {
-                return Err(StoreError::Corrupt(
-                    "control cursor anchor exceeds Fact tail".into(),
-                ));
-            }
-            let mut admitted = Vec::new();
-            let mut encoded_bytes = 0_usize;
-            for previous in (after_seq..durable_seq).take(limit) {
-                let position =
-                    reader.locate(&state, previous + 1, MAXIMUM_STORE_CONTROL_PAGE_BYTES)?;
-                let projected = encoded_bytes
-                    .checked_add(position.meta.encoded_bytes())
-                    .ok_or_else(|| StoreError::Corrupt("control page size overflow".into()))?;
-                if !admit_page_record(projected, maximum_bytes, admitted.is_empty())? {
-                    break;
+            session_log::with_live_log(&root, connection, &session_id, |log, state| {
+                let durable_seq = state.control_seq;
+                let durable_fact_seq = state.durable_seq;
+                if after_seq > durable_seq {
+                    return Err(StoreError::Invalid(
+                        "control cursor exceeds the durable tail".into(),
+                    ));
                 }
-                encoded_bytes = projected;
-                admitted.push(position);
-            }
-            if admitted
-                .first()
-                .is_some_and(|position| position.meta.fact_seq() < previous_anchor)
-            {
-                return Err(StoreError::Corrupt("control Fact anchors descend".into()));
-            }
-            let (records, fact_cursors) = reader.read_page(&state, &admitted)?;
-            let page = StoreControlPage {
-                after_seq,
-                records,
-                fact_cursors,
-                durable_fact_seq,
-                durable_seq,
-            };
-            page.validate()?;
-            transaction.commit().map_err(sql_error)?;
-            Ok(page)
+                let mut reader =
+                    session_log::ControlReader::new(&root, log.connection, &session_id);
+                let previous_anchor = if after_seq == 0 {
+                    0
+                } else {
+                    let (meta, _) = reader.pages.locate_control(
+                        log.connection,
+                        &session_id,
+                        state.index,
+                        after_seq,
+                    )?;
+                    meta.fact_seq()
+                };
+                if previous_anchor > durable_fact_seq {
+                    return Err(StoreError::Corrupt(
+                        "control cursor anchor exceeds Fact tail".into(),
+                    ));
+                }
+                let mut admitted = Vec::new();
+                let mut encoded_bytes = 0_usize;
+                for previous in (after_seq..durable_seq).take(limit) {
+                    let position =
+                        reader.locate(state, previous + 1, MAXIMUM_STORE_CONTROL_PAGE_BYTES)?;
+                    let projected = encoded_bytes
+                        .checked_add(position.meta.encoded_bytes())
+                        .ok_or_else(|| StoreError::Corrupt("control page size overflow".into()))?;
+                    if !admit_page_record(projected, maximum_bytes, admitted.is_empty())? {
+                        break;
+                    }
+                    encoded_bytes = projected;
+                    admitted.push(position);
+                }
+                if admitted
+                    .first()
+                    .is_some_and(|position| position.meta.fact_seq() < previous_anchor)
+                {
+                    return Err(StoreError::Corrupt("control Fact anchors descend".into()));
+                }
+                let (records, fact_cursors) = reader.read_page(state, &admitted)?;
+                let page = StoreControlPage {
+                    after_seq,
+                    records,
+                    fact_cursors,
+                    durable_fact_seq,
+                    durable_seq,
+                };
+                page.validate()?;
+                Ok(page)
+            })
         })
         .await
     }

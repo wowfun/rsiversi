@@ -143,10 +143,8 @@ impl SqliteStore {
         #[cfg(any(test, feature = "test-support"))]
         let materializations = self.inner.fact_materializations.clone();
         self.with_reader(move |connection| {
-            let transaction = crate::read_snapshot(connection)?;
-            let window = session_log::WindowReader::new(&root, &transaction, 1)?.with_live(
-                &session_id,
-                |reader, state| {
+            let window =
+                session_log::with_live_log(&root, connection, &session_id, |reader, state| {
                     fact_window_in_tx(
                         reader,
                         &session_id,
@@ -162,9 +160,7 @@ impl SqliteStore {
                         #[cfg(any(test, feature = "test-support"))]
                         materializations.as_ref(),
                     )
-                },
-            )?;
-            transaction.commit().map_err(sql_error)?;
+                })?;
             Ok(StoreFactWindow {
                 after_seq,
                 through_seq: window.through_seq,

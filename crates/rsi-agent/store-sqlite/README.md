@@ -116,8 +116,12 @@ match establishes their syntax and encoding. History must independently
 admit a Session key before returning a row error under it or advancing the
 cursor past that row.
 The recent-session page has a single SQLite statement snapshot. It captures
-the compact blank view at the statement's first step. Explicit transactions
-are reserved for operations spanning multiple statements or staged writes. Turn ordinals
+the compact blank view at the statement's first step. Ordered Fact, control
+and Domain state pages borrow the checked Session row until the read
+finishes. The active SQLite statement pins the snapshot across nested page
+lookups on that reader. Completion and errors release the row before the
+connection returns to the pool. Operations spanning independent selections
+and staged writes retain explicit transactions. Turn ordinals
 follow acceptance order, independently of terminal order. Session validation
 checks the open Turn rows in that order, walks Fact metadata for acceptance,
 terminal and command coverage, and matches each terminal control through its

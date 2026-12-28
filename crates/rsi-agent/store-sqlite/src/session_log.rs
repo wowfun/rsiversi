@@ -1753,6 +1753,7 @@ pub(super) struct SessionLogState {
 pub(super) struct LogView<'a> {
     pub(super) index: &'a SessionIndex,
     pub(super) durable_seq: u64,
+    pub(super) control_seq: u64,
     log_bytes: u64,
     tail: Option<TailView<'a>>,
 }
@@ -1768,6 +1769,7 @@ impl SessionLogState {
         LogView {
             index: &self.index,
             durable_seq: self.durable_seq,
+            control_seq: self.control_seq,
             log_bytes: self.meta.lb,
             tail: self.tail_frame.as_ref().map(|frame| match frame {
                 TailFrame::Stored(bytes) => TailView::Stored(bytes),
@@ -2559,6 +2561,17 @@ impl<'a> FactReader<'a> {
     }
 }
 
+/// The selecting statement stays on its row through nested read-only lookups.
+/// Its implicit `SQLite` read transaction ends when the row cursor drops.
+pub(super) fn with_live_log<T>(
+    root: &Path,
+    connection: &Connection,
+    id: &SessionId,
+    read: impl FnOnce(&mut FactReader<'_>, LogView<'_>) -> Result<T>,
+) -> Result<T> {
+    WindowReader::new(root, connection, 1)?.with_live(id, read)
+}
+
 impl<'a> WindowReader<'a> {
     pub(super) fn new(root: &'a Path, connection: &'a Connection, count: usize) -> Result<Self> {
         Ok(Self {
@@ -2589,6 +2602,7 @@ impl<'a> WindowReader<'a> {
                 LogView {
                     index: &decoded.index,
                     durable_seq: decoded.durable_seq,
+                    control_seq: decoded.control_seq,
                     log_bytes: meta.lb,
                     tail: tail.map(TailView::Stored),
                 },
@@ -3377,7 +3391,7 @@ impl<'a> ControlReader<'a> {
 
     pub(super) fn read(
         &mut self,
-        state: &SessionLogState,
+        state: LogView<'_>,
         seq: u64,
         maximum: usize,
     ) -> Result<AgentControlRecord> {
@@ -3387,13 +3401,13 @@ impl<'a> ControlReader<'a> {
 
     pub(super) fn locate(
         &mut self,
-        state: &SessionLogState,
+        state: LogView<'_>,
         seq: u64,
         maximum: usize,
     ) -> Result<ControlPosition> {
         let (meta, source) =
             self.pages
-                .locate_control(self.connection, self.session_id, &state.index, seq)?;
+                .locate_control(self.connection, self.session_id, state.index, seq)?;
         if meta.encoded_bytes() == 0 || meta.encoded_bytes() > maximum {
             return Err(StoreError::Corrupt(format!(
                 "Agent control exceeds {maximum} encoded bytes"
@@ -3404,13 +3418,13 @@ impl<'a> ControlReader<'a> {
 
     fn load_frame<'s>(
         &mut self,
-        state: &'s SessionLogState,
+        state: LogView<'s>,
         source: SegmentSource,
     ) -> Result<Cow<'s, [u8]>> {
         let raw = read_decompressed_segment(
             &mut FactReader::new(self.root, self.connection),
             self.session_id,
-            state.view(),
+            state,
             &mut self.pages,
             source,
             &mut self.file,
@@ -3426,7 +3440,7 @@ impl<'a> ControlReader<'a> {
     /// building the random-access offsets used by point reads.
     pub(super) fn read_page(
         &mut self,
-        state: &SessionLogState,
+        state: LogView<'_>,
         admitted: &[ControlPosition],
     ) -> Result<(Vec<AgentControlRecord>, Vec<u64>)> {
         let mut records = Vec::with_capacity(admitted.len());
@@ -3464,7 +3478,7 @@ impl<'a> ControlReader<'a> {
 
     pub(super) fn read_at(
         &mut self,
-        state: &SessionLogState,
+        state: LogView<'_>,
         position: &ControlPosition,
     ) -> Result<AgentControlRecord> {
         let &ControlPosition { seq, meta, source } = position;
@@ -3483,9 +3497,9 @@ impl<'a> ControlReader<'a> {
             self.frame = Some((source, owned, controls));
         }
         let (_, owned, controls) = self.frame.as_ref().expect("frame loaded");
-        let raw = match (owned, &state.tail_frame) {
+        let raw = match (owned, state.tail) {
             (Some(bytes), _) => bytes,
-            (None, Some(TailFrame::Active(tail))) => &tail.buffers.raw,
+            (None, Some(TailView::Active(tail))) => tail,
             _ => unreachable!("only the active tail can supply borrowed controls"),
         };
         let line = controls.get(seq)?;

@@ -44,7 +44,7 @@ pub(super) fn read(
         return Ok(None);
     };
     let record = session_log::ControlReader::new(root, connection, session).read(
-        &state,
+        state.view(),
         seq,
         MAXIMUM_RECEIPT_CONTROL_BYTES,
     )?;

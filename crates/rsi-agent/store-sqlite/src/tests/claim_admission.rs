@@ -293,11 +293,12 @@ async fn mixed_claims_bind_their_fact_slots_instead_of_control_order() {
     let store = SqliteStore::open(root.path()).unwrap();
     let db = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
     let state = crate::session_log::load_any_session_log_state(&db, &id).unwrap();
+    let view = state.view();
     let mut reader = crate::session_log::ControlReader::new(root.path(), &db, &id);
     for seq in [2, 1, 2] {
-        let record = reader.read(&state, seq, 1024 * 1024).unwrap();
+        let record = reader.read(view, seq, 1024 * 1024).unwrap();
         assert_eq!(record.seq(), seq);
-        assert!(reader.read(&state, seq, record.encoded_len() - 1).is_err());
+        assert!(reader.read(view, seq, record.encoded_len() - 1).is_err());
     }
     assert_eq!(reader.loads, 1);
     let page = store.read_facts(&id, 0, 4, 1024 * 1024).await.unwrap();

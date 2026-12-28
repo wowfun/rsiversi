@@ -8,7 +8,8 @@
 )]
 use rsi_agent_session_protocol::*;
 use rsi_agent_store_protocol::{
-    AppendBatch, AtomicAgentCommit, AtomicSessionAppend, MailboxRead, SessionStore, StoreError,
+    AppendBatch, AtomicAgentCommit, AtomicSessionAppend, MAXIMUM_STORE_CONTROL_PAGE_BYTES,
+    MAXIMUM_STORE_FACT_PAGE_BYTES, MailboxRead, SessionStore, StoreError,
 };
 use rsi_agent_store_sqlite::SqliteStore;
 use rsi_ai_protocol::ModelRef;
@@ -366,6 +367,20 @@ async fn index_reads_borrow_the_compressed_tail() {
             .await
             .unwrap();
         assert_eq!(page.facts.len(), 1);
+        let forward = store
+            .read_facts(&id, 0, 1, MAXIMUM_STORE_FACT_PAGE_BYTES)
+            .await
+            .unwrap();
+        assert_eq!(forward.facts, page.facts);
+        let controls = store
+            .read_controls(&id, 0, 1, MAXIMUM_STORE_CONTROL_PAGE_BYTES)
+            .await
+            .unwrap();
+        assert_eq!(controls.durable_fact_seq, 1);
+        assert!(controls.records.is_empty());
+        let domains = store.read_domain_states(&id, None, None).await.unwrap();
+        assert_eq!(domains.durable_fact_seq, 1);
+        assert!(domains.states.is_empty());
         let history = store
             .read_history_fact_windows(
                 vec![(id.clone(), 0), (id.clone(), 1)],
@@ -412,7 +427,7 @@ async fn index_reads_borrow_the_compressed_tail() {
     let (_, allocated) = end_peak(baseline);
     TAIL_BYTES.store(0, Ordering::Relaxed);
     let copies = TAIL_ALLOCATIONS.load(Ordering::Relaxed);
-    println!("indexed_reads reads=56 tail_bytes={tail} allocated={allocated} tail_copies={copies}");
+    println!("indexed_reads reads=80 tail_bytes={tail} allocated={allocated} tail_copies={copies}");
     assert_eq!(copies, 0, "index reads copied the compressed tail");
 }
 
@@ -440,12 +455,7 @@ async fn atomic_append_borrows_the_callers_prompt() {
     println!("atomic_append prompt_bytes={PROMPT_BYTES} exact_size_allocations={copies}");
     assert_eq!(copies, 0, "staging cloned the original prompt");
     let page = store
-        .read_facts(
-            &id,
-            0,
-            1,
-            rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES,
-        )
+        .read_facts(&id, 0, 1, MAXIMUM_STORE_FACT_PAGE_BYTES)
         .await
         .unwrap();
     assert!(
@@ -605,12 +615,7 @@ async fn excessive_ready_rows_do_not_grow_aggregate_peak() {
         // mailbox read must still reject corrupt rows before retaining them.
         assert_eq!(
             store
-                .read_facts(
-                    &id,
-                    0,
-                    1,
-                    rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES
-                )
+                .read_facts(&id, 0, 1, MAXIMUM_STORE_FACT_PAGE_BYTES)
                 .await
                 .unwrap()
                 .facts

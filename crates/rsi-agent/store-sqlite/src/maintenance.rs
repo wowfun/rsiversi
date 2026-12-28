@@ -984,7 +984,7 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
 
         while purged_control < state.control_seq && removed < 512 && !full {
             let seq = purged_control + 1;
-            let position = reader.locate(&state, seq, MAXIMUM_STORE_CONTROL_PAGE_BYTES)?;
+            let position = reader.locate(state.view(), seq, MAXIMUM_STORE_CONTROL_PAGE_BYTES)?;
             let item_bytes = i64::try_from(position.meta.encoded_bytes())
                 .unwrap_or(MAXIMUM_BATCH_PAYLOAD + 1)
                 .saturating_add(edge_payload_bytes(transaction, id_str, "control", seq)?);
@@ -997,7 +997,7 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
                 full = true;
                 break;
             }
-            let control = reader.read_at(&state, &position)?;
+            let control = reader.read_at(state.view(), &position)?;
             let expected = reference_index::verify_control(transaction, &id, &control)?;
             let source = ref_source_key(id_str, "control", seq)?;
             let deleted_edges = transaction
