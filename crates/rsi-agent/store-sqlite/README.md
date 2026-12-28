@@ -81,6 +81,10 @@ Header reads and recent-session lists use the stored watermarks.
 The process reuses at most 2,048 immutable decoded headers with exact
 encoded keys of at most 4 KiB each (8 MiB of keys). Larger headers retain
 the full durable input limit and skip both the lookup and the retained key.
+Multi-Session History discovery and visibility batches borrow one read-only
+view of those headers. Misses decode directly without retaining the rows.
+Point reads can reuse the same entries during a scan. Adding a new entry
+never waits for a scan to finish. Hits leave insertion order unchanged.
 Every projection still checks its own identity and metadata against the header.
 Only summaries and recent-session lists need to own the prompt title.
 Identity, access and History reads borrow unescaped titles while validating

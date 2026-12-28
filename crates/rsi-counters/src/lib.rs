@@ -87,7 +87,8 @@ mod active {
     );
     observed_lock!(RwLock,
         read -> std::sync::LockResult<std::sync::RwLockReadGuard<'_, T>>,
-        write -> std::sync::LockResult<std::sync::RwLockWriteGuard<'_, T>>
+        write -> std::sync::LockResult<std::sync::RwLockWriteGuard<'_, T>>,
+        try_write -> std::sync::TryLockResult<std::sync::RwLockWriteGuard<'_, T>>
     );
 
     static TOTALS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
@@ -155,8 +156,10 @@ mod tests {
             assert!(mutex.try_lock().is_err());
             let shared = crate::RwLock::new(0);
             *shared.write().unwrap() = *active;
-            assert_eq!(*shared.read().unwrap(), 7);
-            assert_eq!(crate::snapshot(true), [4, 0, 0, 0, 0, 0, 0, 0]);
+            let guard = shared.read().unwrap();
+            assert_eq!(*guard, 7);
+            assert!(shared.try_write().is_err());
+            assert_eq!(crate::snapshot(true), [5, 0, 0, 0, 0, 0, 0, 0]);
             assert_eq!(crate::snapshot(true), [0; 8]);
         }
     }

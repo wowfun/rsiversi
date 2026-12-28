@@ -175,18 +175,28 @@ async fn history_page_locks_are_independent_of_its_row_count() {
     let mut locks = Vec::new();
     for rows in [2, 32] {
         let selection = requests[..rows].to_vec();
+        let ids = selection.iter().map(|(id, _)| id.clone()).collect();
+        snapshot(true);
+        let sources = store.list_history_sources(None, rows).await.unwrap();
+        let discovery = snapshot(true)[Locking as usize];
+        assert_eq!(sources.entries.len(), rows);
+        assert!(sources.entries.iter().all(|(_, source)| source.is_ok()));
+        let selected = store.history_sources_by_id(ids).await.unwrap();
+        let visibility = snapshot(true)[Locking as usize];
+        assert_eq!(selected.len(), rows);
+        assert!(selected.iter().all(std::result::Result::is_ok));
         snapshot(true);
         let page = store
             .read_history_fact_windows(selection, 1, MAXIMUM_REFERENCE_SCAN_BYTES)
             .await
             .unwrap();
-        locks.push(snapshot(true)[Locking as usize]);
+        locks.push((discovery, visibility, snapshot(true)[Locking as usize]));
         assert_eq!(page.len(), rows);
         for window in page {
             assert_eq!(window.unwrap().facts.len(), 1);
         }
     }
-    eprintln!("history windows locks at 2 and 32 rows = {locks:?}");
+    eprintln!("history locks (discovery, visibility, windows) at 2 and 32 rows = {locks:?}");
     assert_eq!(locks[0], locks[1]);
 }
 

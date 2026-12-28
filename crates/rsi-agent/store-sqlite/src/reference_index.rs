@@ -522,7 +522,7 @@ pub(super) fn validate_retirement_binding(
         if present {
             has_sessions = true;
             let projection = validation::read_header_projection(row, 3).map_err(sql_error)?;
-            let session = validation::decode_header_projection(
+            let session = validation::HeaderReader::ONE.project(
                 target.session_id.as_str().as_bytes(),
                 projection,
                 validation::HeaderFields::Identity,

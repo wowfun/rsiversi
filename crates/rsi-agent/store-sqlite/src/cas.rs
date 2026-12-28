@@ -428,7 +428,7 @@ pub(super) fn decode_context_checkpoint(
         .validate()
         .map_err(|error| StoreError::Corrupt(error.to_string()))?;
     let header: SessionHeader =
-        super::validation::decode_cached_session_header(header_json.as_deref().map(str::as_bytes))?;
+        super::validation::HeaderReader::ONE.decode(header_json.as_deref().map(str::as_bytes))?;
     let expected_fingerprint = header.fingerprint();
     rsi_counters::observe!(Verification);
     if checkpoint.header_fingerprint != expected_fingerprint {

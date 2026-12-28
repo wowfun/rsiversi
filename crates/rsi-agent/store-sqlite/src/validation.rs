@@ -160,7 +160,8 @@ fn read_replay(
         .map_err(sql_error)?
         .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?;
     let projection = read_header_projection(row, 0).map_err(sql_error)?;
-    let (header, activity) = decode_header_identity(session_id.as_str().as_bytes(), projection)?;
+    let (header, activity) =
+        HeaderReader::ONE.identity(session_id.as_str().as_bytes(), projection)?;
     let meta = catalog_records::SessionCatalogMeta::decode_bytes(projection.meta_json)?;
     let state = session_log::decode_log_state(
         session_id,
@@ -336,7 +337,7 @@ pub(super) fn read_session_summary(
         )
     });
     let mut statement = connection.prepare_cached(&SQL).map_err(sql_error)?;
-    read_selected_header(&mut statement, session_id, HeaderFields::Summary)
+    HeaderReader::ONE.read_selected(&mut statement, session_id, HeaderFields::Summary)
 }
 
 pub(super) fn live_headers(connection: &Connection) -> Result<rusqlite::CachedStatement<'_>> {
@@ -356,107 +357,132 @@ pub(super) enum HeaderFields {
     Summary,
 }
 
-pub(super) fn read_selected_header(
-    statement: &mut rusqlite::Statement<'_>,
-    session_id: &SessionId,
-    fields: HeaderFields,
-) -> Result<StoreRecentSession> {
-    let mut rows = statement.query([session_id.as_str()]).map_err(sql_error)?;
-    let row = rows
-        .next()
-        .map_err(sql_error)?
-        .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?;
-    let projected = read_header_projection(row, 0).map_err(sql_error)?;
-    decode_header_projection(session_id.as_str().as_bytes(), projected, fields)
-}
-
 const MAXIMUM_CACHED_HEADER_BYTES: usize = 4 * 1024;
 type CachedHeaderMap = hashlink::LruCache<Box<[u8]>, SessionHeader>;
-static HEADER_CACHE: std::sync::LazyLock<rsi_counters::Mutex<CachedHeaderMap>> =
-    std::sync::LazyLock::new(|| rsi_counters::Mutex::new(hashlink::LruCache::new(2048)));
+static HEADER_CACHE: std::sync::LazyLock<rsi_counters::RwLock<CachedHeaderMap>> =
+    std::sync::LazyLock::new(|| rsi_counters::RwLock::new(hashlink::LruCache::new(2048)));
 
-pub(super) fn decode_cached_session_header(header_json: Option<&[u8]>) -> Result<SessionHeader> {
-    super::cold_validation::check()?;
-    #[cfg(feature = "test-support")]
-    let _decode = super::test_support::DecodeProbe::start();
-    let bytes = header_json.ok_or_else(|| {
-        StoreError::Corrupt(format!(
-            "session header exceeds {MAXIMUM_SESSION_HEADER_BYTES} encoded bytes"
-        ))
-    })?;
-    let cacheable = rsi_counters::observe!(Budgets, bytes.len() <= MAXIMUM_CACHED_HEADER_BYTES);
-    if cacheable
-        && let Ok(mut cache) = HEADER_CACHE.lock()
-        && let Some(cached) = cache.get(bytes)
-    {
-        return Ok(cached.clone());
+pub(super) struct HeaderReader(Option<std::sync::RwLockReadGuard<'static, CachedHeaderMap>>);
+
+impl HeaderReader {
+    pub(super) const ONE: Self = Self(None);
+
+    pub(super) fn history(count: usize) -> Self {
+        if count > 1 {
+            Self(HEADER_CACHE.read().ok())
+        } else {
+            Self::ONE
+        }
     }
-    let header: SessionHeader = super::cas::decode_json_bytes("session header", bytes)?;
-    if cacheable && let Ok(mut cache) = HEADER_CACHE.lock() {
-        cache.insert(Box::from(bytes), header.clone());
+
+    pub(super) fn read_selected(
+        &self,
+        statement: &mut rusqlite::Statement<'_>,
+        session_id: &SessionId,
+        fields: HeaderFields,
+    ) -> Result<StoreRecentSession> {
+        let mut rows = statement.query([session_id.as_str()]).map_err(sql_error)?;
+        let row = rows
+            .next()
+            .map_err(sql_error)?
+            .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?;
+        let projected = read_header_projection(row, 0).map_err(sql_error)?;
+        self.project(session_id.as_str().as_bytes(), projected, fields)
     }
-    Ok(header)
+
+    pub(super) fn decode(&self, header_json: Option<&[u8]>) -> Result<SessionHeader> {
+        super::cold_validation::check()?;
+        #[cfg(feature = "test-support")]
+        let _decode = super::test_support::DecodeProbe::start();
+        let bytes = header_json.ok_or_else(|| {
+            StoreError::Corrupt(format!(
+                "session header exceeds {MAXIMUM_SESSION_HEADER_BYTES} encoded bytes"
+            ))
+        })?;
+        let cacheable = rsi_counters::observe!(Budgets, bytes.len() <= MAXIMUM_CACHED_HEADER_BYTES);
+        if cacheable {
+            let find = |cache: &CachedHeaderMap| cache.peek(bytes).cloned();
+            let hit = match &self.0 {
+                Some(page) => find(page),
+                None => HEADER_CACHE.read().ok().and_then(|cache| find(&cache)),
+            };
+            if let Some(header) = hit {
+                return Ok(header);
+            }
+        }
+        let header: SessionHeader = super::cas::decode_json_bytes("session header", bytes)?;
+        // A bulk scan never blocks another connection that needs an unrelated header.
+        if self.0.is_none()
+            && cacheable
+            && let Ok(mut cache) = HEADER_CACHE.try_write()
+        {
+            cache.insert(Box::from(bytes), header.clone());
+        }
+        Ok(header)
+    }
+
+    fn identity(&self, session_key: &[u8], row: HeaderRow<'_>) -> Result<(SessionHeader, u64)> {
+        let HeaderRow {
+            created_at_ms,
+            header_json,
+            coordinates_key,
+            last_activity_ms,
+            ..
+        } = row;
+        let last_activity_ms = decode_u64("activity timestamp", last_activity_ms)?;
+        let header = self.decode(header_json)?;
+        rsi_counters::observe!(Verification);
+        if header.session_id().as_str().as_bytes() != session_key {
+            return Err(StoreError::Corrupt(
+                "session header identity differs from its durable row".into(),
+            ));
+        }
+        if header.created_at_ms() != decode_u64("session creation timestamp", created_at_ms)? {
+            return Err(StoreError::Corrupt(
+                "session creation timestamp differs from its durable header".into(),
+            ));
+        }
+        if !super::activity::coordinates_match(header.coordinates(), coordinates_key)?
+            || last_activity_ms < header.created_at_ms()
+        {
+            return Err(StoreError::Corrupt(
+                "Session coordinate or activity projection differs from its Header".into(),
+            ));
+        }
+        Ok((header, last_activity_ms))
+    }
+
+    pub(super) fn project(
+        &self,
+        session_key: &[u8],
+        row: HeaderRow<'_>,
+        fields: HeaderFields,
+    ) -> Result<StoreRecentSession> {
+        let meta = catalog_records::ActivityMeta::decode_bytes(row.meta_json)?;
+        let durable_seq = meta.fs;
+        let control_seq = meta.cs;
+        let directory_control_seq = i64::try_from(meta.ds)
+            .map_err(|_| StoreError::Corrupt("directory change exceeds SQLite integer".into()))?;
+        let (header, last_activity_ms) = self.identity(session_key, row)?;
+        Ok(StoreRecentSession {
+            prompt_title: match fields {
+                HeaderFields::Identity => None,
+                HeaderFields::Summary => meta.t.map(|title| title.0.into_owned()),
+            },
+            working_directory: indexed_working_directory(
+                header.coordinates(),
+                control_seq,
+                directory_control_seq,
+                meta.wd.map(|path| path.0.into_owned()),
+            )?,
+            header,
+            last_activity_ms,
+            durable_fact_seq: durable_seq,
+            durable_control_seq: control_seq,
+        })
+    }
 }
 
-fn decode_header_identity(session_key: &[u8], row: HeaderRow<'_>) -> Result<(SessionHeader, u64)> {
-    let HeaderRow {
-        created_at_ms,
-        header_json,
-        coordinates_key,
-        last_activity_ms,
-        ..
-    } = row;
-    let last_activity_ms = decode_u64("activity timestamp", last_activity_ms)?;
-    let header = decode_cached_session_header(header_json)?;
-    rsi_counters::observe!(Verification);
-    if header.session_id().as_str().as_bytes() != session_key {
-        return Err(StoreError::Corrupt(
-            "session header identity differs from its durable row".into(),
-        ));
-    }
-    if header.created_at_ms() != decode_u64("session creation timestamp", created_at_ms)? {
-        return Err(StoreError::Corrupt(
-            "session creation timestamp differs from its durable header".into(),
-        ));
-    }
-    if !super::activity::coordinates_match(header.coordinates(), coordinates_key)?
-        || last_activity_ms < header.created_at_ms()
-    {
-        return Err(StoreError::Corrupt(
-            "Session coordinate or activity projection differs from its Header".into(),
-        ));
-    }
-    Ok((header, last_activity_ms))
-}
-
-pub(super) fn decode_header_projection(
-    session_key: &[u8],
-    row: HeaderRow<'_>,
-    fields: HeaderFields,
-) -> Result<StoreRecentSession> {
-    let meta = catalog_records::ActivityMeta::decode_bytes(row.meta_json)?;
-    let durable_seq = meta.fs;
-    let control_seq = meta.cs;
-    let directory_control_seq = i64::try_from(meta.ds)
-        .map_err(|_| StoreError::Corrupt("directory change exceeds SQLite integer".into()))?;
-    let (header, last_activity_ms) = decode_header_identity(session_key, row)?;
-    Ok(StoreRecentSession {
-        prompt_title: match fields {
-            HeaderFields::Identity => None,
-            HeaderFields::Summary => meta.t.map(|title| title.0.into_owned()),
-        },
-        working_directory: indexed_working_directory(
-            header.coordinates(),
-            control_seq,
-            directory_control_seq,
-            meta.wd.map(|path| path.0.into_owned()),
-        )?,
-        header,
-        last_activity_ms,
-        durable_fact_seq: durable_seq,
-        durable_control_seq: control_seq,
-    })
-}
 pub(super) fn indexed_working_directory(
     coordinates: &rsi_agent_session_protocol::ExecutionCoordinates,
     control_seq: u64,
@@ -1573,14 +1599,11 @@ fn large_header_bypasses_retention_and_still_checks_every_byte() {
     let expected = crate::tests::test_header("long-header");
     let mut encoded = serde_json::to_vec(&expected).unwrap();
     encoded.resize(MAXIMUM_CACHED_HEADER_BYTES + 1, b' ');
-    assert_eq!(
-        decode_cached_session_header(Some(&encoded)).unwrap(),
-        expected
-    );
-    assert!(!HEADER_CACHE.lock().unwrap().contains_key(&encoded[..]));
+    assert_eq!(HeaderReader::ONE.decode(Some(&encoded)).unwrap(), expected);
+    assert!(!HEADER_CACHE.read().unwrap().contains_key(&encoded[..]));
     encoded.push(b'!');
     assert!(matches!(
-        decode_cached_session_header(Some(&encoded)),
+        HeaderReader::ONE.decode(Some(&encoded)),
         Err(StoreError::Corrupt(_))
     ));
 }

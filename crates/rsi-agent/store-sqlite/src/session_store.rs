@@ -4,7 +4,7 @@ use super::session_index_pages::{
     visit_fact_positions_backward, visit_fact_positions_forward,
 };
 use super::session_log::{self, FactPosition};
-use super::validation::HeaderFields;
+use super::validation::{HeaderFields, HeaderReader};
 use super::*;
 use rsi_agent_session_protocol::{
     AgentMessageSource, AgentMessageSourceKind, MAXIMUM_PENDING_AGENT_MESSAGES, MessageDelivery,
@@ -327,7 +327,7 @@ impl SqliteStore {
         let session_id = session_id.clone();
         self.with_reader_named(StoreOperation::Header, move |connection| {
             let mut statement = validation::live_headers(connection)?;
-            validation::read_selected_header(&mut statement, &session_id, fields)
+            HeaderReader::ONE.read_selected(&mut statement, &session_id, fields)
         })
         .await
     }
@@ -1045,7 +1045,7 @@ impl SessionStore for SqliteStore {
                     if let Some(header) = blanks.get(id) {
                         return Ok(StoreSessionAccess::at(header, 0));
                     }
-                    let row = validation::read_selected_header(
+                    let row = HeaderReader::ONE.read_selected(
                         &mut statement,
                         id,
                         HeaderFields::Identity,
@@ -2068,6 +2068,7 @@ impl SessionStore for SqliteStore {
                 statement.query([sqlite_limit])
             }
             .map_err(sql_error)?;
+            let headers = HeaderReader::history(limit);
             let mut raw_count = 0usize;
             let mut trailing_blank = None;
             let mut entries = Vec::with_capacity(limit);
@@ -2080,7 +2081,7 @@ impl SessionStore for SqliteStore {
                 }
                 let key = session_key_from_row(row)?;
                 let projected = validation::read_header_projection(row, 1).map_err(sql_error)?;
-                match validation::decode_header_projection(key, projected, HeaderFields::Identity) {
+                match headers.project(key, projected, HeaderFields::Identity) {
                     Ok(summary) if summary.is_blank() => {
                         trailing_blank = Some(summary.header);
                         continue;
@@ -2124,14 +2125,11 @@ impl SessionStore for SqliteStore {
         self.with_reader_named(StoreOperation::AccessBatch, move |connection| {
             let transaction = crate::read_snapshot(connection)?;
             let mut statement = validation::live_headers(&transaction)?;
+            let headers = HeaderReader::history(sessions.len());
             let result = sessions
                 .iter()
-                .map(|id| {
-                    match validation::read_selected_header(
-                        &mut statement,
-                        id,
-                        HeaderFields::Identity,
-                    ) {
+                .map(
+                    |id| match headers.read_selected(&mut statement, id, HeaderFields::Identity) {
                         Ok(row) if !row.is_blank() => {
                             Ok(rsi_agent_store_protocol::StoreHistorySource {
                                 header: row.header,
@@ -2140,9 +2138,10 @@ impl SessionStore for SqliteStore {
                         }
                         Ok(_) => Err(StoreError::NotFound(id.to_string())),
                         Err(error) => Err(error),
-                    }
-                })
+                    },
+                )
                 .collect();
+            drop(headers);
             drop(statement);
             transaction.commit().map_err(sql_error)?;
             Ok(result)
@@ -2247,7 +2246,7 @@ impl SessionStore for SqliteStore {
                         sql_has_more = true;
                         break;
                     }
-                    sessions.push(crate::validation::decode_header_projection(
+                    sessions.push(HeaderReader::ONE.project(
                         session_key_from_row(current)?,
                         crate::validation::read_header_projection(current, 1).map_err(sql_error)?,
                         HeaderFields::Summary,
@@ -3003,7 +3002,7 @@ impl SessionStore for SqliteStore {
                         actual,
                     });
                 }
-                let header: SessionHeader = validation::decode_cached_session_header(
+                let header: SessionHeader = HeaderReader::ONE.decode(
                     header_json.as_deref().map(str::as_bytes),
                 )?;
                 if write.checkpoint.header_fingerprint
