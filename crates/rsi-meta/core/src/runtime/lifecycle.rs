@@ -70,6 +70,18 @@ impl ShutdownRun {
     }
 }
 
+impl Fiber {
+    fn set_cleanup_phase(&self, phase: CleanupPhase) {
+        self.data
+            .lock()
+            .expect("fiber state poisoned")
+            .active
+            .as_mut()
+            .expect("cleanup owns the generation")
+            .cleanup_phase = Some(phase);
+    }
+}
+
 impl Runtime {
     pub(super) async fn rollback_loading(&self, fiber: &Arc<Fiber>) -> CleanupReport {
         self.cleanup_generation(fiber).await
@@ -119,6 +131,7 @@ impl Runtime {
                     },
                 });
                 if claimed.is_some() {
+                    active.cleanup_phase = Some(CleanupPhase::Withdrawing);
                     data.state = FiberState::Unloading;
                     fiber.publish_snapshot(&data);
                 }
@@ -200,7 +213,6 @@ impl Runtime {
         let maximum_entries = self.inner.limits.payloads.maximum_diagnostic_entries;
         let maximum_bytes = self.inner.limits.payloads.maximum_diagnostic_bytes;
         let mut report = retired_owned_report;
-        *fiber.cleanup_phase.lock().expect("cleanup phase poisoned") = CleanupPhase::Withdrawing;
         lease.retire();
         let reconciliation =
             self.withdraw_generation_services(&services, &local_services, Some(fiber.id));
@@ -211,29 +223,31 @@ impl Runtime {
             })
             .await;
         }
-        *fiber.cleanup_phase.lock().expect("cleanup phase poisoned") =
-            CleanupPhase::WaitingForDependents;
-        self.join_reconciliation_requests(reconciliation).await;
+        if !reconciliation.is_empty() {
+            fiber.set_cleanup_phase(CleanupPhase::WaitingForDependents);
+            self.join_reconciliation_requests(reconciliation).await;
+        }
         self.yield_reconciliation_slot(async {
-            *fiber.cleanup_phase.lock().expect("cleanup phase poisoned") =
-                CleanupPhase::DisposingChildren;
-            for child in children.into_iter().rev() {
-                report.extend_bounded(
-                    self.dispose_fiber_instance(&child).await,
-                    maximum_entries,
-                    maximum_bytes,
-                );
+            if !children.is_empty() {
+                fiber.set_cleanup_phase(CleanupPhase::DisposingChildren);
+                for child in children.into_iter().rev() {
+                    report.extend_bounded(
+                        self.dispose_fiber_instance(&child).await,
+                        maximum_entries,
+                        maximum_bytes,
+                    );
+                }
             }
-            *fiber.cleanup_phase.lock().expect("cleanup phase poisoned") =
-                CleanupPhase::DrainingAdmissions;
-            for (_, binding) in &services {
-                binding.lease.close();
+            if !services.is_empty() {
+                fiber.set_cleanup_phase(CleanupPhase::DrainingAdmissions);
+                for (_, binding) in &services {
+                    binding.lease.close();
+                }
+                for (_, binding) in &services {
+                    binding.lease.wait_drained().await;
+                }
             }
-            for (_, binding) in &services {
-                binding.lease.wait_drained().await;
-            }
-            *fiber.cleanup_phase.lock().expect("cleanup phase poisoned") =
-                CleanupPhase::RunningEffects;
+            fiber.set_cleanup_phase(CleanupPhase::RunningEffects);
             for effect in effects.into_values().rev() {
                 report.extend_bounded(effect.retire(self).await, maximum_entries, maximum_bytes);
             }
@@ -527,12 +541,15 @@ impl Runtime {
         let samples = fibers
             .into_iter()
             .map(|fiber| {
-                let generation = fiber.data.lock().expect("fiber state poisoned").generation;
-                let phase = *fiber.cleanup_phase.lock().expect("cleanup phase poisoned");
+                let data = fiber.data.lock().expect("fiber state poisoned");
                 UnresolvedCleanup {
                     fiber: fiber.id,
-                    generation,
-                    phase,
+                    generation: data.generation,
+                    phase: data
+                        .active
+                        .as_ref()
+                        .and_then(|active| active.cleanup_phase)
+                        .unwrap_or(CleanupPhase::Scheduled),
                 }
             })
             .collect::<Vec<_>>();

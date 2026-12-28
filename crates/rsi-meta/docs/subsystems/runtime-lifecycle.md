@@ -261,7 +261,10 @@ proof of cleanup quiescence. Callers own retention of returned pages. Bounded
 identifiers and provenance remain observable metadata, not secret storage.
 Effect-table counts exclude records already transferred to the cleanup driver;
 the generation's existing effect budgets and cleanup phase report that retained
-work separately. A supply records whether its generation reached publication,
+work separately. The phase belongs to that generation. Only phases with work
+to perform are entered. A shutdown timeout reports `Scheduled` for a Fiber
+still waiting to start teardown, including a child behind a retiring sibling.
+A supply records whether its generation reached publication,
 not a guarantee that an observed supply remains callable.
 
 `Runtime::subscribe` exposes one coalescing revision watch for registry,

@@ -326,8 +326,6 @@ fn inspect_fiber(fiber: &Arc<Fiber>, maximum: usize, runtime: &Runtime) -> Inspe
         .as_ref()
         .map(super::PositionOccupancy::position);
     let active = data.active.as_ref();
-    let cleanup_started =
-        active.is_some_and(|active| active.cleanup.started.load(Ordering::Acquire));
     let dependencies = dependencies(fiber, &data, maximum);
     let supplies = supplies(active, maximum);
     let effects = active
@@ -364,13 +362,11 @@ fn inspect_fiber(fiber: &Arc<Fiber>, maximum: usize, runtime: &Runtime) -> Inspe
         retained_effect_entries: active.map_or(0, |active| active.effect_budget.current()),
         retained_effect_transactions: active
             .map_or(0, |active| active.effect_transaction_budget.current()),
-        cleanup_phase: None,
+        cleanup_phase: active.and_then(|generation| generation.cleanup_phase),
         listeners: active.map_or(0, |active| active.local_listeners.len()),
         children: active.map_or(0, |active| active.children.len()),
     };
     drop(data);
-    result.cleanup_phase =
-        cleanup_started.then(|| *fiber.cleanup_phase.lock().expect("cleanup phase poisoned"));
     result.order = position.map(|position| {
         runtime
             .inner

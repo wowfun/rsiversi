@@ -189,7 +189,6 @@ struct Fiber {
     apply_cancellation: CancellationToken,
     disposal_requested: CancellationToken,
     disposal: Arc<SharedRun<DisposalResult>>,
-    cleanup_phase: Mutex<CleanupPhase>,
     data: Mutex<FiberData>,
     watch: watch::Sender<FiberSnapshot>,
     notify: Option<Arc<Notify>>,
@@ -283,6 +282,7 @@ struct GenerationData {
     children: Vec<Arc<Fiber>>,
     retired_owned_report: CleanupReport,
     cleanup: Arc<SharedRun<CleanupReport>>,
+    cleanup_phase: Option<CleanupPhase>,
     capabilities: Arc<GenerationCapabilitySet>,
     lease: Arc<AdmissionLease>,
     published: bool,
@@ -686,7 +686,6 @@ impl Runtime {
                 apply_cancellation,
                 disposal_requested,
                 disposal,
-                cleanup_phase: Mutex::new(CleanupPhase::Scheduled),
                 data: Mutex::new(FiberData {
                     position: Some(position),
                     identity,

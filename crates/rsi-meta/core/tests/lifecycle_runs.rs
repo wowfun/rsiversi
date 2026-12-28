@@ -696,6 +696,75 @@ impl PluginFactory for ControlledCleanupFactory {
 }
 
 #[tokio::test]
+async fn shutdown_reports_the_replacement_child_as_scheduled_until_its_turn() {
+    let limits = RuntimeLimits::default();
+    let deadline = limits.deadlines.shutdown_wait;
+    let (runtime, clock) = support::clock::ManualClock::runtime(limits);
+    let capture = Arc::new(Mutex::new(None));
+    let parent = runtime
+        .root()
+        .apply(
+            resolved(Arc::new(support::ContextCaptureFactory {
+                spec: FactorySpec::new(FactoryIdentity::linked("parent", "1")),
+                context: capture.clone(),
+            })),
+            Value::Null,
+        )
+        .await
+        .unwrap();
+    let context = capture.lock().unwrap().take().unwrap();
+    let first = context
+        .apply(
+            resolved(Arc::new(support::PassiveFactory::new(
+                FactoryIdentity::linked("first", "1"),
+            ))),
+            Value::Null,
+        )
+        .await
+        .unwrap();
+    let previous = first.snapshot().generation;
+    let current = first.reconfigure(Value::Bool(true)).await.unwrap();
+    assert_ne!(previous, current.generation);
+
+    // Children retire in reverse order. Only the second child has started.
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let second = context
+        .apply(
+            resolved(Arc::new(ControlledCleanupFactory {
+                spec: FactorySpec::new(FactoryIdentity::linked("second", "1")),
+                entered: entered.clone(),
+                release: release.clone(),
+                failure: None,
+            })),
+            Value::Null,
+        )
+        .await
+        .unwrap();
+    let (shutdown, ()) = tokio::join!(runtime.shutdown(), async {
+        entered.notified().await;
+        clock.advance(deadline);
+    });
+    let ShutdownOutcome::TimedOut { unresolved, .. } = shutdown else {
+        panic!("the second child still owns cleanup");
+    };
+    release.notify_one();
+    assert!(runtime.shutdown().await.is_complete());
+
+    let sample = |handle: &rsi_meta::FiberHandle| {
+        unresolved
+            .samples
+            .iter()
+            .find(|sample| sample.fiber == handle.id())
+            .unwrap()
+    };
+    assert_eq!(sample(&parent).phase, CleanupPhase::DisposingChildren);
+    assert_eq!(sample(&second).phase, CleanupPhase::RunningEffects);
+    assert_eq!(sample(&first).generation, current.generation);
+    assert_eq!(sample(&first).phase, CleanupPhase::Scheduled);
+}
+
+#[tokio::test]
 async fn shutdown_joins_a_disposal_captured_before_registry_removal() {
     let runtime = Runtime::new(RuntimeLimits {
         execution: rsi_meta::ExecutionLimits {

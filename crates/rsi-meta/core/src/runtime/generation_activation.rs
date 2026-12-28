@@ -86,6 +86,7 @@ impl Runtime {
                         children: Vec::new(),
                         retired_owned_report: CleanupReport::default(),
                         cleanup: Arc::default(),
+                        cleanup_phase: None,
                         capabilities: GenerationCapabilitySet::new(),
                         lease: Arc::new(AdmissionLease::default()),
                         published: false,
