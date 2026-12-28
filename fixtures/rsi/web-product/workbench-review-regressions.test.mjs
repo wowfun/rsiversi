@@ -8520,15 +8520,16 @@ async function checkReviewRows(context, origin, locale) {
   try {
     await page.setViewportSize({width:390,height:800});
     await openWorkbench(page, origin);
-    await page.evaluate(()=>{
+    const prefix = "packages/workspaces/nested-fallbacks/failed/navigation/";
+    await page.evaluate(parent => {
       const env=window.__E2E__;
       env.app.dock.selectRightTab({kind:"builtin",tab:"review"});
-      env.reviewNames=["one.txt","two.txt","three.txt","four.txt","five.txt"];
+      env.reviewNames=["one.txt","two.txt",parent+"left/three.txt",parent+"right/three.txt","five.txt"];
       env.reviewSummary={id:"short-fragments",changed_files:env.reviewNames.length};
       env.largeReview={counts:{added:180,removed:0},text:Array.from({length:180},(_,i)=>
         "@@ -0,0 +"+(i+1)+" @@\n+fragment "+(i+1)+(i===1?" sample".repeat(32):"")+"\n").join("")};
       return env.controller.loadDiffReview({kind:"open",path:"two.txt"});
-    });
+    }, prefix);
     const pageBody=page.locator('[data-diff-view="unified"]');
     const lines=pageBody.locator(".rsi-diff-add");
     await lines.first().waitFor();
@@ -8623,7 +8624,16 @@ async function checkReviewRows(context, origin, locale) {
           node.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
       });
     }),"File paging controls must fit the toolbar and leave the evidence visible");
+    const picker = toolbar.getByRole("combobox");
+    const names = await picker.locator("option").allTextContents();
+    assert.deepEqual(names.map(name => name.split(" ")[0]), ["left/three.txt", "right/three.txt"]);
+    assert(names.every(name => name.includes("+1 -1") && name.includes(prefix)));
+    assert.equal(await picker.getAttribute("title"), prefix+"left/three.txt");
     if(process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"review-files-"+profile+".png")});
+    await picker.press("ArrowDown");
+    await page.locator(".rsi-diff-add").filter({hasText:prefix+"right/three.txt"}).waitFor();
+    assert.equal(await picker.inputValue(), prefix+"right/three.txt");
+    assert(await picker.evaluate(node => node === document.activeElement));
     await wrap.click();
     await nextFile.click();
     await page.locator(".rsi-diff-add").filter({hasText:"five.txt"}).waitFor();
@@ -8631,6 +8641,11 @@ async function checkReviewRows(context, origin, locale) {
     await previousFile.click();
     await page.locator(".rsi-diff-add").filter({hasText:"three.txt"}).waitFor();
     assert.equal(await wrap.getAttribute("aria-pressed"),"true");
+    const outside = prefix+"right/three.txt";
+    await page.evaluate(path => window.__E2E__.controller.loadDiffReview({kind:"open",path}), outside);
+    assert.equal(await picker.inputValue(), outside);
+    assert.equal(await picker.getAttribute("title"), outside);
+    assert.equal(await picker.locator("option").count(), 3, "Selected file is appended when absent from the first page");
   } finally { await page.close(); }
 }
 

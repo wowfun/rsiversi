@@ -88,6 +88,7 @@ import { createContextMenu } from "../primitives/context-menu.ts";
 import { moveMenuFocus } from "../primitives/menu-navigation.ts";
 import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
 import { bindInputModality } from "../primitives/input-modality.ts";
+import { distinctPathStart } from "../primitives/path-label.ts";
 import { bindFloatGrip, createPanelDrag, createSplitDivider, createWidthDivider } from "../primitives/inspector-divider.ts";
 import { createVirtualList, nearListEnd, type VirtualListUpdateOptions } from "../primitives/virtual-list.ts";
 import { DesktopBridgeClient } from "../kernel/desktop-bridge.ts";
@@ -5009,17 +5010,27 @@ export function mountWorkbenchApp(
       fileSelect.className = "rsi-select";
       fileSelect.setAttribute("aria-label", t("review.changedFile"));
       fileSelect.dataset.reviewControl = "file";
-      for (const rf of state.reviewFiles) {
+      const addFile = (path: string, counts = "") => {
+        const filename = path.lastIndexOf("/") + 1;
+        let start = filename;
+        if (filename) {
+          const leaf = path.slice(filename);
+          const suffix = "/" + leaf;
+          for (const peer of state.reviewFiles) {
+            if (peer.path === path || (peer.path !== leaf && !peer.path.endsWith(suffix))) continue;
+            start = Math.min(start, distinctPathStart(path, peer.path, filename));
+            if (!start) break;
+          }
+        }
         const opt = doc.createElement("option");
-        opt.value = rf.path;
-        opt.textContent = `${rf.path} (+${rf.added} -${rf.removed})`;
-        fileSelect.appendChild(opt);
-      }
+        opt.value = opt.title = path;
+        opt.textContent = start ? path.slice(start) + counts + " · " + path.slice(0, start) : path + counts;
+        return fileSelect.appendChild(opt);
+      };
+      for (const file of state.reviewFiles) addFile(file.path, ` (+${file.added} -${file.removed})`);
       if (state.reviewFile) {
         fileSelect.value = state.reviewFile;
-        if (fileSelect.selectedIndex === -1) {
-          fileSelect.add(new Option(state.reviewFile, state.reviewFile, true, true));
-        }
+        if (fileSelect.selectedIndex === -1) addFile(state.reviewFile).selected = true;
       }
       fileSelect.title = fileSelect.value;
       fileSelect.addEventListener("change", () => {

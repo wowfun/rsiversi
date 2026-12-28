@@ -9,6 +9,7 @@ import { createContextMenu, isMenuKey, type ContextAction } from "../primitives/
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
 import { tabList } from "../primitives/tab-list.ts";
+import { distinctPathStart } from "../primitives/path-label.ts";
 
 export function inspectorKey(tab: RightDockTab) {
   return tab.kind === "plugin" ? tab.key : tab.kind === "builtin" ? tab.tab : tab.kind;
@@ -56,11 +57,7 @@ export function inspectorTabTitle(
     for (const other of state.documents) {
       if (other === item || other.type !== "file" || other.name !== item.name) continue;
       const peer = other.textPath ?? other.name;
-      let i = filename, j = peer.length - other.name.length;
-      while (i > 0 && j > 0 && path.charCodeAt(i - 1) === peer.charCodeAt(j - 1)) { i--; j--; }
-      // If the entire peer is a suffix, include the preceding directory too.
-      if (j === 0 && path[i - 1] === "/") i--;
-      start = Math.min(start, path.lastIndexOf("/", i - 1) + 1);
+      start = Math.min(start, distinctPathStart(path, peer, filename));
       if (!start) return path;
     }
     return start === filename ? item.name : path.slice(start);
