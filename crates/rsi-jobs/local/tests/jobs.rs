@@ -407,6 +407,15 @@ impl rsi_jobs::JobCompletion for Notices {
     }
 }
 
+fn attached(turn: &rsi_jobs::JobScopeAuthority) -> rsi_jobs::JobReporting {
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    rsi_jobs::JobReporting::Notify {
+        foreground: Some(turn.clone()),
+        description: None,
+        completion: Arc::new(Notices(tx)),
+    }
+}
+
 #[tokio::test]
 async fn only_uncollected_session_jobs_deliver_one_settlement() {
     let (_runtime, _fiber, jobs) = activated(json!({})).await;
@@ -1727,6 +1736,11 @@ impl JobProducer for DelayedStart {
 
 #[tokio::test]
 async fn cancelled_submit_waiter_retains_start_until_revocation_reaps_the_unpublished_job() {
+    revocation_during_start(false).await;
+    revocation_during_start(true).await;
+}
+
+async fn revocation_during_start(attach: bool) {
     let (runtime, _fiber, jobs) = activated(json!({})).await;
     let entered = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
@@ -1741,19 +1755,24 @@ async fn cancelled_submit_waiter_retains_start_until_revocation_reaps_the_unpubl
             }),
         ))
         .unwrap();
+    let resident = jobs.acquire_scope(scope("resident")).unwrap();
     let scope = jobs.acquire_scope(scope("cancelled-admission")).unwrap();
     let submitting = tokio::spawn({
         let jobs = jobs.clone();
-        let scope = scope.clone();
+        let (owner, reporting) = if attach {
+            (resident.clone(), attached(&scope))
+        } else {
+            (scope.clone(), rsi_jobs::JobReporting::Required)
+        };
         async move {
             jobs.submit(
-                &scope,
+                &owner,
                 JobSubmission {
                     name: "delayed".into(),
                     producer: "delayed".into(),
                     origin: None,
                     request: JobRequest::new(()),
-                    reporting: rsi_jobs::JobReporting::Required,
+                    reporting,
                 },
             )
             .await
@@ -1782,6 +1801,9 @@ async fn cancelled_submit_waiter_retains_start_until_revocation_reaps_the_unpubl
     assert!(!retiring.is_finished());
     control.release.cancel();
     assert!(retiring.await.unwrap().unwrap().unreported.is_empty());
+    assert_eq!(jobs.active_count(), 0);
+    assert_eq!(control.wait_count.load(Ordering::Acquire), 1);
+    assert!(jobs.roster(&resident).unwrap().is_empty());
     drop(lease);
     assert!(runtime.shutdown().await.is_clean());
 }
@@ -1851,7 +1873,7 @@ impl JobProducer for UncertainStart {
 #[tokio::test]
 async fn unknown_unpublished_effect_survives_lost_submit_waiter_and_revocation() {
     let (runtime, _fiber, jobs) = activated(json!({})).await;
-    for unpublished in [false, true] {
+    for (unpublished, attach) in [(false, false), (true, false), (false, true), (true, true)] {
         let entered = Arc::new(Notify::new());
         let release = Arc::new(Notify::new());
         let lease = jobs
@@ -1865,18 +1887,24 @@ async fn unknown_unpublished_effect_survives_lost_submit_waiter_and_revocation()
             ))
             .unwrap();
         let authority = jobs.acquire_scope(scope("uncertain-admission")).unwrap();
+        let resident = jobs.acquire_scope(scope("resident")).unwrap();
+        let reporting = if attach {
+            attached(&authority)
+        } else {
+            rsi_jobs::JobReporting::Required
+        };
         let submitting = tokio::spawn({
             let jobs = jobs.clone();
-            let authority = authority.clone();
+            let owner = if attach { &resident } else { &authority }.clone();
             async move {
                 jobs.submit(
-                    &authority,
+                    &owner,
                     JobSubmission {
                         name: "uncertain".into(),
                         producer: "uncertain".into(),
                         origin: None,
                         request: JobRequest::new(()),
-                        reporting: rsi_jobs::JobReporting::Required,
+                        reporting,
                     },
                 )
                 .await
@@ -1902,9 +1930,115 @@ async fn unknown_unpublished_effect_survives_lost_submit_waiter_and_revocation()
             .unwrap();
         assert!(report.unreported.is_empty(), "no Job ID was published");
         assert!(report.outcome_unknown);
+        assert_eq!(jobs.active_count(), 0);
+        assert_eq!(
+            jobs.finalize_scope(&resident)
+                .await
+                .unwrap()
+                .outcome_unknown,
+            attach
+        );
         lease.retire().await.unwrap();
     }
     assert!(runtime.shutdown().await.is_clean());
+}
+
+#[tokio::test]
+async fn attached_start_checks_both_scopes_before_effects_and_releases_failed_admission() {
+    let (_runtime, _fiber, jobs) = activated(json!({
+        "maximum_active_jobs_per_scope":1,
+        "maximum_retained_jobs_per_scope":1
+    }))
+    .await;
+    let producer = Arc::new(TestProducer::default());
+    let _lease = jobs
+        .register_producer(registration("test", producer.clone()))
+        .unwrap();
+    let _failing = jobs
+        .register_producer(registration("fail", Arc::new(FailingProducer)))
+        .unwrap();
+    let resident = jobs.acquire_scope(scope("resident")).unwrap();
+    let turn = jobs.acquire_scope(scope("turn")).unwrap();
+    let closed = jobs.acquire_scope(scope("closed")).unwrap();
+    jobs.finalize_scope(&closed).await.unwrap();
+    let request = |producer, turn| {
+        let mut input = submission(
+            producer,
+            "attached",
+            TestControl::new(TestSettlement::OnCancel, b"", b""),
+        );
+        input.reporting = attached(turn);
+        input
+    };
+    assert_eq!(
+        jobs.submit(&resident, request("test", &closed)).await,
+        Err(JobsError::ScopeClosed)
+    );
+    assert!(matches!(
+        jobs.submit(&resident, request("test", &resident)).await,
+        Err(JobsError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        jobs.submit(&resident, request("fail", &turn)).await,
+        Err(JobsError::Execution(_))
+    ));
+    assert_eq!(jobs.active_count(), 0);
+    let id = jobs
+        .submit(&resident, request("test", &turn))
+        .await
+        .unwrap();
+    let other = jobs.acquire_scope(scope("other")).unwrap();
+    assert_eq!(
+        jobs.submit(&other, request("test", &turn)).await,
+        Err(JobsError::Capacity)
+    );
+    assert_eq!(producer.starts.load(Ordering::Acquire), 1);
+    assert_eq!(jobs.active_count(), 1);
+    jobs.kill(&turn, &id).await.unwrap();
+    assert_eq!(jobs.active_count(), 0);
+    assert!(
+        jobs.finalize_scope(&turn)
+            .await
+            .unwrap()
+            .unreported
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn attached_uncertainty_follows_the_reporting_owner_at_settlement() {
+    let (_runtime, _fiber, jobs) = activated(json!({})).await;
+    let _lease = jobs
+        .register_producer(registration("test", Arc::new(TestProducer::default())))
+        .unwrap();
+    for promote in [false, true] {
+        let resident = jobs.acquire_scope(scope("resident")).unwrap();
+        let turn = jobs.acquire_scope(scope("turn")).unwrap();
+        let mut input = submission(
+            "test",
+            "uncertain",
+            TestControl::new(TestSettlement::UnknownAfterCancel, b"", b""),
+        );
+        input.reporting = attached(&turn);
+        let id = jobs.submit(&resident, input).await.unwrap();
+        if promote {
+            assert!(jobs.promote(&turn, &id, &CancellationToken::new()).unwrap());
+        }
+        let owner = if promote { &resident } else { &turn };
+        assert_eq!(
+            jobs.kill(owner, &id).await.unwrap().job.status,
+            JobStatus::OutcomeUnknown
+        );
+        let report = jobs.finalize_scope(&turn).await.unwrap();
+        assert_eq!(report.outcome_unknown, !promote);
+        assert!(report.unreported.is_empty());
+        assert!(
+            jobs.finalize_scope(&resident)
+                .await
+                .unwrap()
+                .outcome_unknown
+        );
+    }
 }
 
 #[tokio::test]

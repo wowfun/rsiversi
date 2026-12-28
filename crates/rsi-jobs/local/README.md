@@ -22,8 +22,11 @@ the reaper skips the now-reported or compacted record instead of reporting it a
 second time or failing finalization.
 
 The registry lock orders identity allocation, publication, promotion and shutdown.
-A Session-owned attachment is indexed by the foreground generation for live
-status and preview. Promotion drops that association. A completed foreground
+An attached start reserves active and retained capacity in each scope and
+counts once toward producer and global limits. Publication rechecks both
+generations and converts the reservations into membership. An unpublished
+control remains active until reaped. Promotion releases the foreground
+membership and active charge together. A completed foreground
 call leaves no retained roster row, terminal notice or output tombstone.
 Once shutdown withdraws producers and scopes, neither a new registration nor
 an in-flight start can publish. One provider task owns each admitted start
@@ -64,7 +67,8 @@ already admitted readers finish before reporting any remaining required
 results and releasing their controls outside the registry lock. It never
 reads producer output again. Per-scope retention cannot exceed the 256-record list contract; global retention may span
 many scopes.
-Admission uses maintained per-scope retained counts and sequence-ordered
+Admission keeps active and unpublished counts with each scope's ordered
+membership and uses sequence-ordered
 eviction indexes. Only terminal records with a report or accepted notice and no admitted readers
 enter those indexes. Publication, settlement, reporting, and the final read
 release update them under the registry lock; revoking a scope leaves its

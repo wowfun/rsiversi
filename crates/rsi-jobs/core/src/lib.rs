@@ -84,6 +84,7 @@ impl JobScopeId {
 #[doc(hidden)]
 #[derive(Debug)]
 pub struct JobScopeAuthorityState {
+    id: JobScopeId,
     provider_id: u64,
     generation: u64,
     roster: OnceLock<Box<tokio::sync::Notify>>,
@@ -118,7 +119,6 @@ impl JobScopeAuthorityState {
 /// [`JobScopeId`]. Identity locates a scope; this value authorizes operations.
 #[derive(Clone)]
 pub struct JobScopeAuthority {
-    id: JobScopeId,
     state: Arc<JobScopeAuthorityState>,
 }
 
@@ -135,16 +135,16 @@ impl JobScopeAuthority {
     }
 
     /// Returns the bounded human-readable scope identity.
-    pub const fn id(&self) -> &JobScopeId {
-        &self.id
+    pub fn id(&self) -> &JobScopeId {
+        &self.state.id
     }
 
     /// Creates provider-owned authority state.
     #[doc(hidden)]
     pub fn provider_owned(id: JobScopeId, provider_id: u64, generation: u64) -> Self {
         Self {
-            id,
             state: Arc::new(JobScopeAuthorityState {
+                id,
                 provider_id,
                 generation,
                 roster: OnceLock::new(),
@@ -156,8 +156,8 @@ impl JobScopeAuthority {
 
     /// Rebuilds a provider handle from its live weak lookup.
     #[doc(hidden)]
-    pub fn from_provider_state(id: JobScopeId, state: Arc<JobScopeAuthorityState>) -> Self {
-        Self { id, state }
+    pub fn from_provider_state(state: Arc<JobScopeAuthorityState>) -> Self {
+        Self { state }
     }
 
     /// Returns a weak provider lookup.
@@ -218,7 +218,7 @@ impl fmt::Debug for JobScopeAuthority {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("JobScopeAuthority")
-            .field("id", &self.id)
+            .field("id", self.id())
             .field("active", &self.is_active())
             .finish_non_exhaustive()
     }
@@ -878,6 +878,7 @@ mod authority_properties {
             let id = JobScopeId::new("property", ["scope"]).unwrap();
             let first = JobScopeAuthority::provider_owned(id.clone(), 7, 9);
             let clone = first.clone();
+            assert!(std::ptr::eq(first.id(), clone.id()));
             let successor = JobScopeAuthority::provider_owned(id, 7, 9);
             assert!(!first.same_generation(&successor));
             let (mut revoked, mut unknown) = (false, false);

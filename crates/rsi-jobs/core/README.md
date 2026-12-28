@@ -15,7 +15,10 @@ preview. The same scope generation and originating invocation bind both operatio
 Output signals are coalescible and do not advance reporting.
 `JobOrigin` is a trusted in-process Tool extension, independent of Agent types.
 
-A Session submission can start attached to a live foreground scope. While
+A Session submission can start attached to a distinct live foreground scope.
+Both scopes admit it before the producer starts. Finalizing either scope
+waits for an admitted start even when publication fails. Both capture
+uncertain effects until promotion releases the foreground scope. While
 attached, current-scope status and non-consuming preview remain available and
 the Session roster omits the job. Under the registry lock, settlement or
 cancellation closes the promotion window. Only a still-running attachment
@@ -63,7 +66,7 @@ work instead of publishing it under stale authority.
 Callers identify a scope with a bounded `JobScopeId`, but scoped operations
 require a cloneable opaque `JobScopeAuthority` minted by the live Jobs provider.
 The authority is process-local, non-serializable, generation-bound, and shares
-revocation state with every clone. A later same-identity scope is a distinct
+its identity and revocation state with every clone. A later same-identity scope is a distinct
 generation rather than a permanent tombstone.
 
 The registry exposes `list`, `get`, raw offset-based `read`, `wait`, and `kill`

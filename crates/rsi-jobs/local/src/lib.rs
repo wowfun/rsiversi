@@ -165,14 +165,14 @@ struct Registry {
     #[cfg(test)]
     scope_records_examined: std::cell::Cell<usize>,
     reservations_global: usize,
-    reservations_by_scope: HashMap<u64, usize>,
     active_global: usize,
-    active_by_scope: HashMap<u64, usize>,
     active_by_producer: HashMap<u64, usize>,
 }
 
 #[derive(Debug, Default, Eq, PartialEq)]
 struct ScopeRetention {
+    active: usize,
+    starting: usize,
     members: BTreeMap<u64, String>,
     evictable: BTreeSet<u64>,
 }
@@ -192,21 +192,33 @@ impl Registry {
             .filter(move |(_, record)| record.visible_in(generation))
     }
 
-    fn unlink_foreground(&mut self, turn: u64, sequence: u64) {
+    fn release_scope(&mut self, generation: u64) {
         let scope = self
             .retention_by_scope
-            .get_mut(&turn)
-            .expect("attached scope");
+            .get_mut(&generation)
+            .expect("active scope");
+        scope.active -= 1;
+        if scope.active == 0 && scope.members.is_empty() {
+            self.retention_by_scope.remove(&generation);
+        }
+    }
+
+    fn unlink_scope(&mut self, generation: u64, sequence: u64) {
+        let scope = self
+            .retention_by_scope
+            .get_mut(&generation)
+            .expect("every retained job has a scope");
         scope.members.remove(&sequence);
-        if scope.members.is_empty() {
-            self.retention_by_scope.remove(&turn);
+        scope.evictable.remove(&sequence);
+        if scope.active == 0 && scope.members.is_empty() {
+            self.retention_by_scope.remove(&generation);
         }
     }
 
     fn insert_record(&mut self, id: &str, record: JobRecord) {
-        if let Retention::Attached(turn) = record.retention {
+        if let Retention::Attached(turn) = &record.retention {
             self.retention_by_scope
-                .entry(turn)
+                .entry(turn.generation())
                 .or_default()
                 .members
                 .insert(record.sequence, id.to_owned());
@@ -219,7 +231,6 @@ impl Registry {
         record.notify_roster();
         let previous = self.jobs.insert(id.to_owned(), record);
         assert!(previous.is_none(), "published job identities are unique");
-        self.refresh_eligibility(id);
     }
 
     fn refresh_eligibility(&mut self, id: &str) {
@@ -250,21 +261,12 @@ impl Registry {
             .jobs
             .remove(id)
             .expect("eviction candidate is retained");
-        if let Retention::Attached(turn) = record.retention {
-            self.unlink_foreground(turn, record.sequence);
+        if let Retention::Attached(turn) = &record.retention {
+            self.unlink_scope(turn.generation(), record.sequence);
         }
         record.notify_roster();
-        let generation = record.scope.generation();
-        let scope = self
-            .retention_by_scope
-            .get_mut(&generation)
-            .expect("every retained job has a scope count");
-        scope.members.remove(&record.sequence);
-        scope.evictable.remove(&record.sequence);
+        self.unlink_scope(record.scope.generation(), record.sequence);
         self.evictable.remove(&record.sequence);
-        if scope.members.is_empty() {
-            self.retention_by_scope.remove(&generation);
-        }
     }
 
     fn oldest_evictable(&mut self, scope_generation: Option<u64>) -> Option<String> {
@@ -321,7 +323,7 @@ struct ProducerEntry {
 enum Retention {
     Automatic,
     Required,
-    Attached(u64),
+    Attached(JobScopeAuthority),
     Background(Option<Box<[Vec<u8>; 2]>>),
 }
 
@@ -356,8 +358,8 @@ fn now_ms() -> u64 {
 
 impl JobRecord {
     fn visible_in(&self, generation: u64) -> bool {
-        match self.retention {
-            Retention::Attached(turn) => turn == generation,
+        match &self.retention {
+            Retention::Attached(turn) => turn.generation() == generation,
             _ => self.scope.generation() == generation,
         }
     }
@@ -372,8 +374,9 @@ impl JobRecord {
     }
 
     fn notify_roster(&self) {
-        if !matches!(self.retention, Retention::Attached(_)) {
-            self.scope.notify_roster();
+        match &self.retention {
+            Retention::Attached(turn) => turn.notify_roster(),
+            _ => self.scope.notify_roster(),
         }
     }
 
@@ -418,8 +421,22 @@ impl JobRecord {
 
 #[derive(Clone, Copy, Debug)]
 struct Reservation {
-    scope_generation: u64,
-    producer_generation: u64,
+    scope: u64,
+    foreground: Option<u64>,
+    producer: u64,
+}
+
+impl Reservation {
+    fn scopes(self) -> impl Iterator<Item = u64> {
+        std::iter::once(self.scope).chain(self.foreground)
+    }
+}
+
+fn mark_uncertain(scope: &JobScopeAuthority, foreground: Option<&JobScopeAuthority>) {
+    scope.mark_outcome_unknown();
+    if let Some(turn) = foreground {
+        turn.mark_outcome_unknown();
+    }
 }
 
 #[async_trait]
@@ -477,7 +494,7 @@ impl Jobs for Service {
         let state = lock(&self.registry).scopes.get(id)?.upgrade()?;
         state
             .is_active()
-            .then(|| JobScopeAuthority::from_provider_state(id.clone(), state))
+            .then(|| JobScopeAuthority::from_provider_state(state))
     }
 
     fn acquire_scope(&self, id: JobScopeId) -> Result<JobScopeAuthority> {
@@ -486,7 +503,7 @@ impl Jobs for Service {
             return Err(JobsError::ShuttingDown);
         }
         if let Some(state) = registry.scopes.get(&id).and_then(Weak::upgrade) {
-            let authority = JobScopeAuthority::from_provider_state(id.clone(), state);
+            let authority = JobScopeAuthority::from_provider_state(state);
             if authority.is_active() {
                 return Ok(authority);
             }
@@ -517,13 +534,19 @@ impl Jobs for Service {
         if let Some(origin) = &submission.origin {
             validate_job_identifier("job origin", origin)?;
         }
-        if let rsi_jobs::JobReporting::Notify {
-            description: Some(description),
+        let foreground = if let rsi_jobs::JobReporting::Notify {
+            description,
+            foreground,
             ..
         } = &submission.reporting
         {
-            rsi_jobs::validate_job_label(description)?;
-        }
+            if let Some(description) = description {
+                rsi_jobs::validate_job_label(description)?;
+            }
+            foreground.as_ref()
+        } else {
+            None
+        };
         let executor = tokio::runtime::Handle::try_current()
             .map_err(|_| JobsError::Execution("Tokio runtime is unavailable".into()))?;
 
@@ -531,19 +554,26 @@ impl Jobs for Service {
         let (producer, reservation) = {
             let mut registry = lock(&self.registry);
             self.validate_scope(&registry, scope)?;
+            if let Some(turn) = foreground {
+                self.validate_scope(&registry, turn)?;
+                if turn.same_generation(scope) {
+                    return Err(JobsError::InvalidInput(
+                        "foreground and resident scopes must differ".into(),
+                    ));
+                }
+            }
             let producer = registry
                 .producers
                 .get(&submission.producer)
                 .cloned()
                 .ok_or_else(|| JobsError::UnknownProducer(submission.producer.clone()))?;
-            self.reserve(&mut registry, scope, producer.generation)?;
-            (
-                producer.producer,
-                Reservation {
-                    scope_generation: scope.generation(),
-                    producer_generation: producer.generation,
-                },
-            )
+            let reservation = Reservation {
+                scope: scope.generation(),
+                foreground: foreground.map(JobScopeAuthority::generation),
+                producer: producer.generation,
+            };
+            self.reserve(&mut registry, reservation)?;
+            (producer.producer, reservation)
         };
 
         // Dropping the receipt cannot cancel an admitted producer.
@@ -569,7 +599,7 @@ impl Jobs for Service {
         let mut registry = lock(&self.registry);
         self.validate_scope(&registry, scope)?;
         let record = visible_record_mut(&mut registry, scope, id)?;
-        let Retention::Attached(turn) = record.retention else {
+        let Retention::Attached(_) = record.retention else {
             return Err(JobsError::InvalidInput("job is not attached".into()));
         };
         if record.status != JobStatus::Running || cancellation.is_cancelled() {
@@ -578,7 +608,9 @@ impl Jobs for Service {
         record.retention = Retention::Background(None);
         record.scope.notify_roster();
         let sequence = record.sequence;
-        registry.unlink_foreground(turn, sequence);
+        registry.release_scope(scope.generation());
+        registry.unlink_scope(scope.generation(), sequence);
+        scope.notify_roster();
         Ok(true)
     }
 
@@ -852,9 +884,7 @@ impl Jobs for Service {
             // validate_scope established this exact generation under the same lock.
             registry.scopes.remove(scope.id());
             let generation = scope.generation();
-            if !registry.active_by_scope.contains_key(&generation)
-                && !registry.retention_by_scope.contains_key(&generation)
-            {
+            if !registry.retention_by_scope.contains_key(&generation) {
                 return Ok(JobFinalization {
                     unreported: Vec::new(),
                     outcome_unknown: scope.has_unknown_outcome(),
@@ -916,37 +946,29 @@ impl Service {
         }
     }
 
-    fn reserve(
-        &self,
-        registry: &mut Registry,
-        scope: &JobScopeAuthority,
-        producer_generation: u64,
-    ) -> Result<()> {
-        compact_for_admission(registry, &self.config, scope.generation())?;
+    fn reserve(&self, registry: &mut Registry, reservation: Reservation) -> Result<()> {
         if registry.active_global >= self.config.maximum_active_jobs
-            || registry
-                .active_by_scope
-                .get(&scope.generation())
-                .copied()
-                .unwrap_or(0)
-                >= self.config.maximum_active_jobs_per_scope
+            || reservation.scopes().any(|generation| {
+                registry
+                    .retention_by_scope
+                    .get(&generation)
+                    .is_some_and(|scope| scope.active >= self.config.maximum_active_jobs_per_scope)
+            })
         {
             return Err(JobsError::Capacity);
         }
+        compact_for_admission(registry, &self.config, reservation.scopes())?;
+        for generation in reservation.scopes() {
+            let scope = registry.retention_by_scope.entry(generation).or_default();
+            scope.active += 1;
+            scope.starting += 1;
+        }
         registry.active_global += 1;
         *registry
-            .active_by_scope
-            .entry(scope.generation())
-            .or_default() += 1;
-        *registry
             .active_by_producer
-            .entry(producer_generation)
+            .entry(reservation.producer)
             .or_default() += 1;
         registry.reservations_global += 1;
-        *registry
-            .reservations_by_scope
-            .entry(scope.generation())
-            .or_default() += 1;
         Ok(())
     }
 
@@ -958,20 +980,26 @@ impl Service {
         self.changed.notify_waiters();
     }
 
-    fn settle(&self, id: &str, control: &Arc<dyn JobControl>, terminal: JobTerminal) {
+    fn settle(&self, id: &str, control: &Arc<dyn JobControl>, terminal: JobTerminal) -> bool {
         let stream_ends = capture_stream_ends(control);
         let mut registry = lock(&self.registry);
         let record = registry
             .jobs
             .get_mut(id)
             .expect("active jobs cannot be evicted");
+        let foreground = match &record.retention {
+            Retention::Attached(turn) => Some(turn),
+            _ => None,
+        };
         let reservation = Reservation {
-            scope_generation: record.scope.generation(),
-            producer_generation: record.producer_generation,
+            scope: record.scope.generation(),
+            foreground: foreground.map(JobScopeAuthority::generation),
+            producer: record.producer_generation,
         };
         if terminal.status == JobStatus::OutcomeUnknown {
-            record.scope.mark_outcome_unknown();
+            mark_uncertain(&record.scope, foreground);
         }
+        let background = matches!(record.retention, Retention::Background(_));
         record.status = terminal.status;
         record.finished_ms = Some(now_ms().max(record.started_ms));
         record.terminal = Some(terminal);
@@ -982,11 +1010,14 @@ impl Service {
             record.control = None;
         }
         let settled = Arc::clone(&record.settled);
-        registry.refresh_eligibility(id);
+        if record.reported && record.readers == 0 {
+            registry.refresh_eligibility(id);
+        }
         decrement_active(&mut registry, reservation);
         drop(registry);
         settled.notify_waiters();
         self.changed.notify_waiters();
+        background
     }
 
     async fn wait_visible(
@@ -1028,8 +1059,7 @@ impl Service {
             let released = {
                 let registry = lock(&self.registry);
                 let record = registry.jobs.get(id)?;
-                if !matches!(record.retention, Retention::Background(_))
-                    || record.reported
+                if record.reported
                     || registry.closed
                     || !record.scope.is_active()
                     || registry.producers.get(&record.producer)?.generation
@@ -1108,9 +1138,10 @@ impl Service {
         let generation = scope.generation();
         loop {
             let notified = self.changed.notified();
-            if !lock(&self.registry)
-                .active_by_scope
-                .contains_key(&generation)
+            if lock(&self.registry)
+                .retention_by_scope
+                .get(&generation)
+                .is_none_or(|scope| scope.active == 0)
             {
                 break;
             }
@@ -1138,7 +1169,7 @@ impl Service {
                         {
                             continue;
                         }
-                        if record.readers != 0 || !record.status.is_terminal() {
+                        if record.readers != 0 {
                             released = Some(record.settled.clone().notified_owned());
                             break;
                         }
@@ -1321,32 +1352,23 @@ fn visible_record_mut<'a>(
 fn compact_for_admission(
     registry: &mut Registry,
     config: &JobsLocalConfig,
-    scope_generation: u64,
+    generations: impl IntoIterator<Item = u64>,
 ) -> Result<()> {
-    while registry
-        .retention_by_scope
-        .get(&scope_generation)
-        .map_or(0, |scope| scope.members.len())
-        .checked_add(
-            registry
-                .reservations_by_scope
-                .get(&scope_generation)
-                .copied()
-                .unwrap_or(0),
-        )
-        .is_none_or(|count| count >= config.maximum_retained_jobs_per_scope)
-    {
-        let Some(id) = registry.oldest_evictable(Some(scope_generation)) else {
-            return Err(JobsError::Capacity);
-        };
-        registry.remove_record(&id);
+    for generation in generations {
+        while registry
+            .retention_by_scope
+            .get(&generation)
+            .is_some_and(|scope| {
+                scope.members.len() + scope.starting >= config.maximum_retained_jobs_per_scope
+            })
+        {
+            let Some(id) = registry.oldest_evictable(Some(generation)) else {
+                return Err(JobsError::Capacity);
+            };
+            registry.remove_record(&id);
+        }
     }
-    while registry
-        .jobs
-        .len()
-        .checked_add(registry.reservations_global)
-        .is_none_or(|count| count >= config.maximum_retained_jobs)
-    {
+    while registry.jobs.len() + registry.reservations_global >= config.maximum_retained_jobs {
         let Some(id) = registry.oldest_evictable(None) else {
             return Err(JobsError::Capacity);
         };
@@ -1360,10 +1382,13 @@ fn release_reservation_count(registry: &mut Registry, reservation: Reservation) 
         .reservations_global
         .checked_sub(1)
         .expect("every reservation release has an admission");
-    decrement_map(
-        &mut registry.reservations_by_scope,
-        reservation.scope_generation,
-    );
+    for generation in reservation.scopes() {
+        registry
+            .retention_by_scope
+            .get_mut(&generation)
+            .expect("reserved scope")
+            .starting -= 1;
+    }
 }
 
 fn decrement_active(registry: &mut Registry, reservation: Reservation) {
@@ -1371,11 +1396,10 @@ fn decrement_active(registry: &mut Registry, reservation: Reservation) {
         .active_global
         .checked_sub(1)
         .expect("every active release has an admission");
-    decrement_map(&mut registry.active_by_scope, reservation.scope_generation);
-    decrement_map(
-        &mut registry.active_by_producer,
-        reservation.producer_generation,
-    );
+    for generation in reservation.scopes() {
+        registry.release_scope(generation);
+    }
+    decrement_map(&mut registry.active_by_producer, reservation.producer);
 }
 
 fn decrement_map(map: &mut HashMap<u64, usize>, key: u64) {
@@ -1514,7 +1538,7 @@ impl Service {
         let mut registry = lock(&self.registry);
         release_reservation_count(&mut registry, reservation);
         self.validate_scope(&registry, scope)?;
-        let producer_generation = reservation.producer_generation;
+        let producer_generation = reservation.producer;
         if registry
             .producers
             .get(&submission.producer)
@@ -1532,15 +1556,7 @@ impl Service {
             } => {
                 let retention = if let Some(turn) = foreground {
                     self.validate_scope(&registry, &turn)?;
-                    if turn.same_generation(scope) {
-                        return Err(JobsError::InvalidInput(
-                            "foreground and resident scopes must differ".into(),
-                        ));
-                    }
-                    compact_for_admission(&mut registry, &self.config, turn.generation())?;
-                    // A subscriber cannot inspect the record until publication releases this lock.
-                    turn.notify_roster();
-                    Retention::Attached(turn.generation())
+                    Retention::Attached(turn)
                 } else {
                     Retention::Background(None)
                 };
@@ -1583,6 +1599,10 @@ impl Service {
         reservation: Reservation,
         reply: tokio::sync::oneshot::Sender<Result<String>>,
     ) {
+        let foreground = match &submission.reporting {
+            rsi_jobs::JobReporting::Notify { foreground, .. } => foreground.clone(),
+            _ => None,
+        };
         let started = AssertUnwindSafe(async { producer.start(&submission.request).await })
             .catch_unwind()
             .await
@@ -1591,7 +1611,7 @@ impl Service {
             Ok(control) => control,
             Err(error) => {
                 if error == JobsError::OutcomeUnknown {
-                    scope.mark_outcome_unknown();
+                    mark_uncertain(&scope, foreground.as_ref());
                 }
                 self.failed_start(reservation);
                 let _ = reply.send(Err(error));
@@ -1606,12 +1626,13 @@ impl Service {
                 let _ = contained_cancel(&control);
                 let _ = reply.send(Err(error));
                 if contained_wait(control.as_ref()).await.status == JobStatus::OutcomeUnknown {
-                    scope.mark_outcome_unknown();
+                    mark_uncertain(&scope, foreground.as_ref());
                 }
                 self.settle_unpublished(reservation);
                 return;
             }
         };
+        drop(foreground);
         let _ = reply.send(Ok(id.clone()));
         let owner = self.self_weak.clone();
         drop(self);
@@ -1619,8 +1640,8 @@ impl Service {
         let Some(service) = owner.upgrade() else {
             return;
         };
-        service.settle(&id, &control, terminal);
-        if let Some(completion) = reporting
+        if service.settle(&id, &control, terminal)
+            && let Some(completion) = reporting
             && let Some((job, bytes)) = service.uncollected_completion(&id).await
             && completion
                 .settled(job, bytes, service.as_ref(), &scope)
@@ -1718,21 +1739,23 @@ mod tests {
                 record.status = JobStatus::Failed;
                 record.reported = true;
             }
-            registry.insert_record(&format!("job-{sequence}"), record);
+            let id = format!("job-{sequence}");
+            registry.insert_record(&id, record);
+            registry.refresh_eligibility(&id);
         }
         assert_retention_invariant(&registry);
         let config = JobsLocalConfig {
             maximum_retained_jobs: 4095,
             ..JobsLocalConfig::default()
         };
-        compact_for_admission(&mut registry, &config, 1).unwrap();
+        compact_for_admission(&mut registry, &config, [1]).unwrap();
         assert_retention_invariant(&registry);
         assert!(!registry.jobs.contains_key("job-17"));
         assert!(!registry.jobs.contains_key("job-3000"));
         assert_eq!(registry.eviction_candidates_examined, 2);
         assert_eq!(registry.jobs.len(), 4094);
         assert!(matches!(
-            compact_for_admission(&mut registry, &config, 2),
+            compact_for_admission(&mut registry, &config, [2]),
             Err(JobsError::Capacity)
         ));
         assert_eq!(registry.eviction_candidates_examined, 2);
