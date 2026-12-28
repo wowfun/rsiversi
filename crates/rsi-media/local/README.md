@@ -56,8 +56,11 @@ or length declared in a header against those same sources. Publication
 writes and syncs a private temporary file, closes its writable handle, atomically links that exact inode
 into place without replacement and removes the temporary name. Unix also syncs
 the shard and its `objects` parent before acknowledging publication, including
-retries of an existing identity. Activation syncs the CAS directory ancestry so
-newly created roots also have durable namespace entries. Unix keeps the objects
+retries of an existing identity. On Unix the first put also flushes the
+ancestry of the retained `objects` directory through the filesystem root
+before writing. This covers directories left by another writer or an interrupted
+activation. A successful flush covers the rest of that Store generation.
+Activation and reads require no publication flush. Unix keeps the objects
 and shard directories at mode `0700`. Reopening an already private directory
 preserves its change time. Unix acquires that
 ancestry component by component without following links (only a trusted first

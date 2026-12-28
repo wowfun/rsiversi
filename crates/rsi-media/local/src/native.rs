@@ -126,6 +126,8 @@ impl AsRef<[u8]> for CachedMediaOwner {
 #[derive(Debug)]
 pub(super) struct Store {
     pub(super) objects: native::Directory,
+    #[cfg(unix)]
+    pub(super) ancestry_synced: std::sync::atomic::AtomicBool,
     pub(super) verified_cache: VerifiedMediaCache,
     #[cfg(windows)]
     pub(super) objects_namespace: Namespace,
@@ -201,6 +203,13 @@ impl Store {
         reads: &ByteBudget,
         mut sync: impl FnMut(&Namespace) -> io::Result<()>,
     ) -> Result<()> {
+        #[cfg(unix)]
+        if !self.ancestry_synced.load(Ordering::Relaxed) {
+            // Concurrent first writers may both flush. Only a completed walk
+            // covers later publications, and there is no shared payload.
+            self.objects.sync_parent_entries().map_err(io_error)?;
+            self.ancestry_synced.store(true, Ordering::Relaxed);
+        }
         let id = &media.reference.id;
         let shard = directory(&self.objects, &id.as_str()[..2])?;
         #[cfg(windows)]
@@ -456,12 +465,18 @@ mod tests {
             .unwrap()
             .set_modified(future)
             .unwrap();
-        assert!(matches!(store.get(&id, &budget), Err(MediaError::Corrupt(_))));
+        assert!(matches!(
+            store.get(&id, &budget),
+            Err(MediaError::Corrupt(_))
+        ));
         assert_eq!(store.verified_cache.stats().2, 0);
         assert_eq!(budget.used(), 0);
 
         // Cold reopen starts with an empty verified cache and rejects disk corruption immediately.
         let cold = Store::open(&root).unwrap();
-        assert!(matches!(cold.get(&id, &budget), Err(MediaError::Corrupt(_))));
+        assert!(matches!(
+            cold.get(&id, &budget),
+            Err(MediaError::Corrupt(_))
+        ));
     }
 }

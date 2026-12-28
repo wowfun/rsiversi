@@ -112,6 +112,12 @@ and does not reopen absolute paths for synchronization. A sync failure propagate
 and may leave a created prefix; unchanged directories and later child publication
 remain the caller's responsibility.
 
+On Unix, `Directory::sync_parent_entries` flushes the directories containing
+the opened directory and its ancestors through the filesystem root. It walks
+up from the handle, even after a rename. No parent handle escapes. The caller
+separately synchronizes the opened directory's own contents. An error prevents
+acknowledgment and a later attempt repeats the walk.
+
 The Unix `sync_directory_ancestors` helper synchronizes a caller-selected directory
 and every ancestor, including pre-existing ones left by an interrupted creation.
 It propagates the first failure. This path-based publication helper follows the

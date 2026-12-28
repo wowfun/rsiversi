@@ -702,6 +702,33 @@ impl Directory {
         single_name(name)?;
         rustix::fs::unlinkat(self, name, rustix::fs::AtFlags::REMOVEDIR).map_err(Into::into)
     }
+    /// Flush the parent entries of this retained directory through the root.
+    /// Does not flush the directory's own contents or grant access to a parent.
+    pub fn sync_parent_entries(&self) -> std::io::Result<()> {
+        self.sync_parents_with(Self::sync_all)
+    }
+
+    fn sync_parents_with(
+        &self,
+        mut sync: impl FnMut(&Self) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        use rustix::fs::{Mode, OFlags, fstat, openat};
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW;
+        let mut current = None;
+        let mut child = fstat(self)?;
+        loop {
+            let parent =
+                Self(openat(current.as_ref().unwrap_or(self), "..", flags, Mode::empty())?.into());
+            let stat = fstat(&parent)?;
+            if (stat.st_dev, stat.st_ino) == (child.st_dev, child.st_ino) {
+                return Ok(());
+            }
+            sync(&parent)?;
+            current = Some(parent);
+            child = stat;
+        }
+    }
+
     /// Flush this retained directory without reopening its path.
     pub fn sync_all(&self) -> std::io::Result<()> {
         self.0.sync_all()
@@ -764,6 +791,46 @@ fn remove_child_tree_inner(
 #[cfg(test)]
 mod durability_tests {
     use super::*;
+
+    #[test]
+    fn retained_sync_visits_the_new_parents_after_a_move_and_retries_on_error() {
+        use std::os::unix::fs::MetadataExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let source = root.join("source");
+        let retained = create_absolute_directory_no_follow(&source).unwrap();
+        let parent = root.join("parent");
+        std::fs::create_dir(&parent).unwrap();
+        std::fs::rename(&source, parent.join("moved")).unwrap();
+        std::fs::write(&source, b"replacement").unwrap();
+        let mut calls = 0;
+        let failed = retained.sync_parents_with(|_| {
+            calls += 1;
+            if calls == 2 {
+                return Err(std::io::Error::other("injected"));
+            }
+            Ok(())
+        });
+        assert!(failed.is_err());
+        assert_eq!(calls, 2);
+        let mut seen = Vec::new();
+        retained
+            .sync_parents_with(|directory| {
+                let metadata = directory.dir_metadata()?;
+                seen.push((metadata.dev(), metadata.ino()));
+                Ok(())
+            })
+            .unwrap();
+        let expected: Vec<_> = parent
+            .ancestors()
+            .map(|p| {
+                let metadata = p.metadata().unwrap();
+                (metadata.dev(), metadata.ino())
+            })
+            .collect();
+        assert_eq!(seen, expected);
+        retained.sync_parent_entries().unwrap();
+    }
 
     #[test]
     fn ancestor_sync_checks_directory_type_and_preserves_selected_aliases() {

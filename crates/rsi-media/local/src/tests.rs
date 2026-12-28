@@ -97,8 +97,13 @@ fn a_new_shard_receipt_syncs_both_namespace_entries_after_the_object_is_readable
     let reads = ByteBudget::default();
     let media = backend.store.get(&reference.id, &reads).unwrap();
     let fresh = tempfile::tempdir().unwrap();
-    let store = unix::Store::open(fresh.path()).unwrap();
-    let path = object_path(fresh.path(), &reference.id);
+    let root = fresh.path().join("cas");
+    let retained = fresh.path().join("retained");
+    let store = unix::Store::open(&root).unwrap();
+    assert!(!store.ancestry_synced.load(Ordering::Relaxed));
+    fs::rename(&root, &retained).unwrap();
+    fs::write(&root, b"replacement").unwrap();
+    let path = object_path(&retained, &reference.id);
     let mut synced = Vec::new();
     store
         .put_with_sync(&media, &reads, |directory| {
@@ -107,11 +112,13 @@ fn a_new_shard_receipt_syncs_both_namespace_entries_after_the_object_is_readable
             Ok(())
         })
         .unwrap();
+    assert!(store.ancestry_synced.load(Ordering::Relaxed));
+    assert_eq!(fs::read(&root).unwrap(), b"replacement");
     assert_eq!(
         synced,
         [
             fs::metadata(path.parent().unwrap()).unwrap().ino(),
-            fs::metadata(fresh.path().join("objects")).unwrap().ino()
+            fs::metadata(retained.join("objects")).unwrap().ino()
         ]
     );
 }
