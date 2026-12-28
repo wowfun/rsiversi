@@ -286,9 +286,10 @@ Show changed spans within a line. A Split toggle switches between unified
 and side-by-side views and retains focus. Wrap is independent of layout.
 Both controls announce their state. File-page controls flank the file
 selector and expose their full action names. Lead each option with the
-filename or the trailing directories needed to distinguish names on the
-current page, followed by its counts and remaining parent path. The
-native picker keeps the exact path as the selected value and tooltip.
+filename or the trailing directories needed to distinguish it from every
+other option, including a selection from another page. Follow with the
+recorded counts when listed and the remaining parent path. The native
+picker keeps the exact path as the selected value and tooltip.
 Keep file paging distinct from the current file's diff page controls.
 In Split mode, the file picker, notices
 and review toolbar above the two columns keep their height. The columns

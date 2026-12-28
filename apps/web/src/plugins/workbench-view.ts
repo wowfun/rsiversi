@@ -179,6 +179,7 @@ import {
   WorkbenchController, terminalPane,
   isPublished, referencesReady,
   type ConversationEntry,
+  type ReviewChangedFile,
   type WorkbenchModelState,
   type WorkspaceItem,
   canReference,
@@ -4924,13 +4925,18 @@ export function mountWorkbenchApp(
       fileSelect.className = "rsi-select";
       fileSelect.setAttribute("aria-label", t("review.changedFile"));
       fileSelect.dataset.reviewControl = "file";
-      const addFile = (path: string, counts = "") => {
+      const {reviewFiles: page, reviewFile: selected} = state;
+      const options: (ReviewChangedFile | {path:string})[] = selected && !page.some(file => file.path === selected)
+        ? [...page, {path:selected}] : page;
+      for (const file of options) {
+        const {path} = file;
+        const counts = "added" in file ? ` (+${file.added} -${file.removed})` : "";
         const filename = path.lastIndexOf("/") + 1;
         let start = filename;
         if (filename) {
           const leaf = path.slice(filename);
           const suffix = "/" + leaf;
-          for (const peer of state.reviewFiles) {
+          for (const peer of options) {
             if (peer.path === path || (peer.path !== leaf && !peer.path.endsWith(suffix))) continue;
             start = Math.min(start, distinctPathStart(path, peer.path, filename));
             if (!start) break;
@@ -4939,12 +4945,8 @@ export function mountWorkbenchApp(
         const opt = doc.createElement("option");
         opt.value = opt.title = path;
         opt.textContent = start ? path.slice(start) + counts + " · " + path.slice(0, start) : path + counts;
-        return fileSelect.appendChild(opt);
-      };
-      for (const file of state.reviewFiles) addFile(file.path, ` (+${file.added} -${file.removed})`);
-      if (state.reviewFile) {
-        fileSelect.value = state.reviewFile;
-        if (fileSelect.selectedIndex === -1) addFile(state.reviewFile).selected = true;
+        if (path === selected) opt.selected = true;
+        fileSelect.append(opt);
       }
       fileSelect.title = fileSelect.value;
       fileSelect.addEventListener("change", () => {

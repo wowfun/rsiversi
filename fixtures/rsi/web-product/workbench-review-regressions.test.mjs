@@ -9001,7 +9001,7 @@ async function checkReviewRows(context, origin, locale) {
     await page.evaluate(parent => {
       const env=window.__E2E__;
       env.app.dock.selectRightTab({kind:"builtin",tab:"review"});
-      env.reviewNames=["one.txt","two.txt",parent+"left/three.txt",parent+"right/three.txt","five.txt"];
+      env.reviewNames=[parent+"local/right/three.txt","two.txt",parent+"left/three.txt",parent+"right/three.txt","five.txt"];
       env.reviewSummary={id:"short-fragments",changed_files:env.reviewNames.length};
       env.largeReview={counts:{added:180,removed:0},text:Array.from({length:180},(_,i)=>
         "@@ -0,0 +"+(i+1)+" @@\n+fragment "+(i+1)+(i===1?" sample".repeat(32):"")+"\n").join("")};
@@ -9123,6 +9123,10 @@ async function checkReviewRows(context, origin, locale) {
     assert.equal(await picker.inputValue(), outside);
     assert.equal(await picker.getAttribute("title"), outside);
     assert.equal(await picker.locator("option").count(), 3, "Selected file is appended when absent from the first page");
+    const offPage = await picker.locator("option").allTextContents();
+    assert.deepEqual(offPage.map(name => name.split(" ")[0]), ["local/right/three.txt", "two.txt", "navigation/right/three.txt"],
+      "The selected file and its visible neighbours need distinct leading paths");
+    assert(offPage[0].includes("+1 -1") && !offPage[2].includes("+"), "Use counts only for listed files");
     const lifecycle=await page.evaluate(async()=>{
       const {localeStore,setLocale,ensureLocaleLoaded}=await import('/document/assets/kernel/i18n.js');
       const original=localeStore.getSnapshot();
