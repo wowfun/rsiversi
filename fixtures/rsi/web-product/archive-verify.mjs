@@ -18,8 +18,8 @@ async function showFlatSessions(page, id) {
 
 async function configureArchive(page) {
   if (process.platform !== 'linux') return;
-  await page.locator('[data-composer-input]').click();
-  await page.keyboard.press('Control+/');
+  await page.locator('[data-action="footer-menu"]').click();
+  await page.locator('[data-action="open-shortcuts"]').click();
   const binding = page.locator('dialog.rsi-shortcuts[open] [data-shortcut="archive-session"]');
   await binding.click();
   await page.keyboard.press(archiveChord);
@@ -164,13 +164,13 @@ try {
       await fixtureDefaultWorkspace(page, service.home);
       const input = page.locator('[data-composer-input]');
       let title = 'Archive fixture ' + locale;
-      await configureArchive(page);
       await input.fill(title);
       await page.locator('[data-action="send-prompt"]').click();
       await page.locator('#rsi-conversation-heading button').filter({hasText:title}).waitFor();
       await page.locator('[data-action="fork-turn"]').first().waitFor();
       const navigation = page.locator('[data-action="toggle-navigation"]:visible');
       if (width === 390) await navigation.click();
+      await configureArchive(page);
       const session = await page.locator('.rsi-session-item.is-active').getAttribute('data-session-id');
       const query = async archived => {
         const response = await rsiApi(page, protocols.navigation, 'navigation', 'query', 6, 'read', {
