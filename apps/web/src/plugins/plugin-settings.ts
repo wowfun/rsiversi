@@ -210,6 +210,10 @@ function options(
         }
         input.value = value;
         hint.dataset.retrievalProvider = value;
+        if (choices?.length === 0) {
+          hint.textContent = t("pluginSettings.search.noProviders");
+          return;
+        }
         if (missing && choices) {
           hint.textContent = t("pluginSettings.search.unavailableHint");
           return;

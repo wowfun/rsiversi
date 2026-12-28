@@ -3354,7 +3354,10 @@ Keep an unlisted saved provider visible but unselectable alongside the
 available choices. Mark it unavailable only after successful discovery.
 Discarding edits restores that selection. Each section and
 selector share a heading. The hint follows the selection and explains what
-leaves the Host. Selecting DeepSeek discloses the paid API, the query or
+leaves the Host. Off explains key retention or the public URL requirement
+without naming providers that may be absent. A successful empty list says
+that no provider is available for that tool.
+Selecting DeepSeek discloses the paid API, the query or
 public URL it receives and the dedicated key shared by Search and Fetch.
 Changing providers applies to new Sessions and stops the affected Tool
 in Sessions pinned to a different provider. Disabling a Tool preserves

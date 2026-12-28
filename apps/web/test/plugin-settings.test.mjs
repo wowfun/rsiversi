@@ -604,6 +604,13 @@ test("web search publishes complete provider lists and keeps alternatives for an
   assert.match(search.lastChild.textContent,/Exa Search.*unavailable/);
   const hint = host.find(el => el.id === search.getAttribute("aria-describedby"));
   assert.match(hint.textContent,/available provider/);
+  const fetchControl = host.find(el => el.name === "web_fetch");
+  const fetchHint = host.find(el => el.id === fetchControl.getAttribute("aria-describedby"));
+  assert.match(fetchHint.textContent,/public HTTP/);
+  assert.doesNotMatch(fetchHint.textContent,/DeepSeek/);
+  search.value = "disabled";
+  search.dispatchEvent({type:"change"});
+  assert.doesNotMatch(hint.textContent,/Exa/);
   search.value = available.id;
   search.dispatchEvent({type:"change"});
   assert.deepEqual(values(),["disabled",available.id]);
@@ -611,6 +618,29 @@ test("web search publishes complete provider lists and keeps alternatives for an
   host.find(el => el.dataset.action === "discard-plugin-settings").click();
   assert.equal(search.value,"exa");
   assert.deepEqual(values(),["disabled",available.id,"exa"]);
+  view.dispose();
+});
+
+test("web search distinguishes empty provider lists from a failed read and keeps Off available", async () => {
+  setLocale("en");
+  const host = makeDoc().body;
+  const view = mountPluginSettings(host, "search", {mux:{async call(path) {
+    if (path.endsWith("/settings/describe/3/read")) return {
+      namespace:"rsi.retrieval",version:{scope_id:"s",revision:1},writable:true,
+      value:{web_search:"exa",web_fetch:"disabled"},
+    };
+    if (path.endsWith("/retrieval/providers/2/read")) return {search:[],fetch:[]};
+    throw new Error(path);
+  }}}, new SlotRegistry());
+  await flush();
+  assert(!host.find(el => el.dataset.action === "retry-retrieval-providers"));
+  for (const name of ["web_search","web_fetch"]) {
+    const input = host.find(el => el.name === name);
+    assert.match(host.find(el => el.id === input.getAttribute("aria-describedby")).textContent,/No providers/);
+    assert.equal(input.children[0].value,"disabled");
+    assert(!input.children[0].disabled);
+  }
+  assert.equal(host.find(el => el.name === "web_search").value,"exa");
   view.dispose();
 });
 
@@ -695,7 +725,7 @@ test("web search settings preserve saved providers and drafts through failed dis
   assert.deepEqual(fetch.children.map(el => el.value), ["disabled", "local", "deepseek-fetch-api"]);
   const hint = host.find(el => el.id === search.getAttribute("aria-describedby"));
   const explanation = hint.textContent;
-  assert.match(explanation, /Choose Exa Search or DeepSeek/);
+  assert.match(explanation, /Turning search off keeps/);
   search.value = "exa";
   search.dispatchEvent({ type: "change" });
   assert.match(hint.textContent, /send queries to Exa/);
