@@ -1262,11 +1262,11 @@ button.rsi-connection:hover { background: var(--rsi-hover-bg); }
   position-anchor: --rsi-footer;
   inset: auto auto max(52px, env(safe-area-inset-bottom)) 12px;
   bottom: anchor(top);
-  left: anchor(left);
+  --rsi-footer-width: min(236px, 100vw - 24px);
+  left: max(12px, anchor(right) - var(--rsi-footer-width));
   margin: 0 0 4px;
   padding: 4px;
-  min-width: min(236px, 100vw - 24px);
-  max-width: calc(100vw - 24px);
+  width: var(--rsi-footer-width);
   max-height: calc(100dvh - 68px);
   overflow: auto;
   border: 1px solid var(--rsi-border);

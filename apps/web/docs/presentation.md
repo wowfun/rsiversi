@@ -498,7 +498,8 @@ action owns at least 44 × 44 CSS pixels, including the edges beside another
 action. Additional header actions can wrap onto another row. A compact connection indicator offers Reconnect while
 disconnected and reports a successful reconnection briefly. Settings opens
 directly from the sidebar footer at either width. More beside it opens
-keyboard shortcuts and Sign Out. The popover supports Tab, Escape and outside dismissal.
+keyboard shortcuts and Sign Out. The popover stays inside the viewport, including on narrow phones, and
+supports Tab, Escape and outside dismissal.
 Closing a command returns focus to the visible launcher. On coarse pointers
 the navigation toggle, New Session, workspace toolbar and footer actions each
 have at least 44 × 44 CSS pixels. Sign Out confirms the loss of

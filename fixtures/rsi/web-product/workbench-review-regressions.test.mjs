@@ -2681,6 +2681,10 @@ Object.assign(window.__E2E__, {
       await history.locator('[data-action=close-search]').tap();
       await nav.locator('[data-action=footer-menu]').tap();
       await touchTargets(nav.locator('.rsi-footer-menu button'), 2);
+      assert(await nav.locator('.rsi-footer-menu').evaluate(el => {
+        const {left,right} = el.getBoundingClientRect();
+        return left >= 0 && right <= window.innerWidth;
+      }), 'the footer menu must fit the drawer viewport');
       await nav.locator('[data-action=logout]').tap();
       const warning = touchPage.getByRole('dialog', {name:locale === 'en' ? 'Sign out?' : '退出登录？'});
       await warning.waitFor();
