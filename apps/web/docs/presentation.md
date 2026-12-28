@@ -2538,6 +2538,11 @@ the workspace. The service owns [ranking and exclusions](../../../crates/rsi/ses
 
 The composer reads selectable models, defaults and configuration access at startup.
 Model enumeration follows the Host's exclusive cursor through its final page.
+Subagent settings reuse the loaded catalog or share the current read. Leaving
+Subagent settings cancels only a read that page started. A newer Models refresh
+retires either kind of read before older routes can replace the active choices
+or invalidate descriptions. An editor waiting for its first catalog follows
+the replacement read.
 Opening Models during startup takes over the initial reads. A later startup
 step cannot displace the open page. A newer Models refresh retires the
 earlier configuration access check, catalog pages, defaults, provider list
@@ -3056,7 +3061,9 @@ routes grouped by deployment, keeping unavailable saved routes visible so they
 can be removed. A spaced slash separates the deployment and model in every
 choice, including unavailable routes. Changing the policy or saving keeps the
 loaded default model options in place. Retired checkboxes cannot change the
-current selection. Selected requires a nonempty list. If the Host declares
+current selection. Retrying a failed catalog read returns focus to the default
+model selector and keeps unsaved choices. Selected requires a nonempty list.
+If the Host declares
 a maximum, exceeding it keeps the choices visible and explains how many may
 be saved. Clearing either choice resets its field so unused optional keys
 stay absent from settings.

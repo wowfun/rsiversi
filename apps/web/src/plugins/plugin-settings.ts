@@ -464,7 +464,10 @@ function options(
       const row = element("div", "", "rsi-inline-row");
       row.setAttribute("role", "alert");
       const msg = element("span", t("pluginSettings.subagent.catalogFailed"), "rsi-muted-note");
-      const retryBtn = button(t("pluginSettings.subagent.catalogRetry"), () => void loadSubagentCatalog(), "rsi-btn-ghost");
+      const retryBtn = button(t("pluginSettings.subagent.catalogRetry"), () => {
+        defaultModelSelect?.focus();
+        void loadSubagentCatalog();
+      }, "rsi-btn-ghost");
       retryBtn.dataset.action = "retry-subagent-models";
       row.append(msg, retryBtn);
       catalogFeedback.append(row);
@@ -518,7 +521,7 @@ function options(
     catalogStatus = "loading";
     renderSubagentModelControls();
     try {
-      if (!setup.store.getSnapshot().catalogLoaded) await setup.refreshConfiguredModels(signal);
+      await setup.ensureConfiguredModels(signal);
       if (signal.aborted) return;
       const groups = new Map<string, ModelRefWire[]>();
       const keys = new Set<string>();

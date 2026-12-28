@@ -399,6 +399,70 @@ test("subagent settings saves default_model and allowed_models and resets them c
   view.dispose();
 });
 
+test("Subagent shares startup reads and only cancels a first catalog it started", async () => {
+  const requests = [];
+  const mux = {async call(path, _input, signal) {
+    if (path.endsWith("/models/list/1/read")) {
+      const page = Promise.withResolvers();
+      requests.push({signal,...page});
+      return page.promise;
+    }
+    if (path.endsWith("/settings/describe/3/read")) return {
+      namespace:"rsi.subagent", version:{scope_id:"sub",revision:"1"}, writable:true,
+      value:{max_depth:2,max_live:4},
+    };
+    throw Error(path);
+  }};
+  const open = setup => {
+    const host = makeDoc().body;
+    const view = mountPluginSettings(host, "subagent", {mux,setup}, new SlotRegistry());
+    const choices = () => host.find(el => el.name === "default_model")
+      .findAll(el => el.tagName === "OPTION").map(el => el.value);
+    return {choices,dispose:view.dispose};
+  };
+  const startup = new SetupController(mux);
+  const first = startup.refreshConfiguredModels();
+  open(startup).dispose();
+  assert.equal(requests.length,1);
+  assert(!requests[0].signal.aborted);
+  requests.shift().resolve({models:[],has_more:false});
+  await first;
+  assert(startup.store.getSnapshot().catalogLoaded);
+
+  const left = new SetupController(mux);
+  open(left).dispose();
+  assert(requests[0].signal.aborted);
+  requests.shift().resolve({models:[],has_more:false});
+  await flush();
+  assert(!left.store.getSnapshot().catalogLoaded);
+
+  const current = {deployment:"fresh",model:"chat"};
+  const oldPage = {models:[{deployment:"retired",model:"old"}],has_more:false};
+  for (const staleFirst of [true,false]) {
+    const setup = new SetupController(mux);
+    const view = open(setup);
+    const stale = requests.shift();
+    const changed = setup.refreshConfiguredModels();
+    assert(stale.signal.aborted);
+    if (staleFirst) {
+      stale.resolve(oldPage);
+      await flush();
+      assert.deepEqual(view.choices(),[""]);
+    }
+    requests.shift().resolve({models:[current],has_more:false});
+    await changed;
+    const description = {model:current,profile:{}};
+    setup.rememberDescription(description);
+    if (!staleFirst) stale.resolve(oldPage);
+    await flush();
+    assert.deepEqual(view.choices(),["","fresh / chat"]);
+    assert.deepEqual(setup.store.getSnapshot().configuredModels,[current]);
+    assert.equal(setup.cachedDescription("fresh / chat"),description);
+    assert.equal(requests.length,0);
+    view.dispose();
+  }
+});
+
 test("unavailable Subagent routes stay distinct on catalog failure and reconcile on retry", async () => {
   setLocale("en");
   const doc = makeDoc();
@@ -423,8 +487,13 @@ test("unavailable Subagent routes stay distinct on catalog failure and reconcile
   const select = host.find(el => el.name === "default_model");
   assert.equal(select.value,"lab/vendor / chat");
   assert.match(select.selectedOptions[0].textContent,/lab\/vendor \/ chat \(Currently unavailable\)/);
-  host.find(el => el.dataset.action === "retry-subagent-models").click();
+  const retry = host.find(el => el.dataset.action === "retry-subagent-models");
+  retry.focus();
+  retry.click();
   await flush();
+  assert(doc.activeElement === select);
+  retry.click();
+  assert.equal(reads,2);
   assert.equal(select.selectedOptions.length,1);
   assert.equal(select.selectedOptions[0].textContent,"lab/vendor / chat");
   assert.equal(host.find(el => el.dataset.subagentModel === "lab/vendor / chat").checked,false);

@@ -355,6 +355,7 @@ export class SetupController {
   });
 
   #modelRead?: AbortController;
+  #catalogRead?: {signal: AbortSignal; done: Promise<void>};
   #presetSave?: Promise<PresetSettings>;
   #presetCorrection?: Promise<PresetRoster | undefined>;
   readonly #descriptions = new Map<string, LanguageModelDescriptionWire>();
@@ -382,7 +383,33 @@ export class SetupController {
     return this.#modelRead.signal;
   }
 
-  async refreshConfiguredModels(signal = this.#beginModelRead()): Promise<void> {
+  refreshConfiguredModels(): Promise<void> {
+    return this.#loadCatalog(this.#beginModelRead());
+  }
+
+  async ensureConfiguredModels(signal: AbortSignal): Promise<void> {
+    if (this.store.getSnapshot().catalogLoaded) return;
+    if (!this.#catalogRead || this.#catalogRead.signal.aborted) {
+      const owner = this.#modelRead?.signal ?? this.#beginModelRead();
+      await this.#loadCatalog(AbortSignal.any([owner, signal]));
+    }
+    // Startup or a newer provider refresh may own the request we need.
+    while (!signal.aborted && !this.store.getSnapshot().catalogLoaded) {
+      const pending = this.#catalogRead;
+      if (!pending || pending.signal.aborted) throw Error("Model catalog unavailable.");
+      await pending.done;
+    }
+  }
+
+  #loadCatalog(signal: AbortSignal): Promise<void> {
+    const done = this.#readCatalog(signal).finally(() => {
+      if (this.#catalogRead?.done === done) this.#catalogRead = undefined;
+    });
+    this.#catalogRead = {signal, done};
+    return done;
+  }
+
+  async #readCatalog(signal: AbortSignal): Promise<void> {
     const routes: ModelRefWire[] = [];
     const displayNames: Record<string, string> = {};
     let after: ModelRefWire | null = null;
@@ -524,7 +551,7 @@ export class SetupController {
     const access = this.mux.call<{ allowed: boolean }>(`/api/v2/${CONFIG_API}/configuration/status/1/read`, {}, signal)
       .then(reply => reply?.allowed === true, () => false);
     const choices = Promise.all([
-      this.refreshConfiguredModels(signal).catch(() => {}),
+      this.#loadCatalog(signal).catch(() => {}),
       this.refreshAgentDefaults(signal),
     ]);
     const allowed = await access;
