@@ -4788,26 +4788,24 @@ export function mountWorkbenchApp(
     if (!secondary) header.append(splitBtn);
     header.append(chrome);
 
-    let lastFullscreen: boolean | undefined;
+    function setToggle(button: HTMLButtonElement, pressed: boolean, key: string) {
+      const value = String(pressed);
+      if (button.getAttribute("aria-pressed") === value) return false;
+      button.setAttribute("aria-pressed",value);
+      button.title = t(key);
+      button.setAttribute("aria-label",button.title);
+      return true;
+    }
     function syncControls(state: DockLayoutState) {
       const rightTab = secondary && state.secondaryTab || state.rightTab;
       const openTabs = secondary ? [rightTab] : primaryTabs(state);
       tabs.update({...state,rightTab,openTabs});
-      addTabBtn.hidden = state.openTabs.some(isGuideTab);
-      pin.hidden = !isGuideTab(rightTab);
-      pin.setAttribute("aria-pressed",String(state.guidePinned));
-      pin.title = t(state.guidePinned ? "dock.unpinGuide" : "dock.pinGuide");
-      pin.setAttribute("aria-label",pin.title);
-      splitBtn.setAttribute("aria-pressed", String(state.secondaryTab !== null));
-      splitBtn.title = t(state.secondaryTab ? "dock.unsplit" : "dock.split");
-      splitBtn.setAttribute("aria-label",splitBtn.title);
-      floatBtn.hidden = isGuideTab(rightTab) && openTabs.length === 1;
-      if (lastFullscreen !== state.fullscreen) {
-        lastFullscreen = state.fullscreen;
-        fullscreenBtn.setAttribute("aria-pressed", String(state.fullscreen));
-        const fsLabel = t(state.fullscreen ? "dock.exitFullscreen" : "dock.fullscreen");
-        fullscreenBtn.title = fsLabel;
-        fullscreenBtn.setAttribute("aria-label",fsLabel);
+      addTabBtn.toggleAttribute("hidden",state.openTabs.some(isGuideTab));
+      pin.toggleAttribute("hidden",!isGuideTab(rightTab));
+      setToggle(pin,state.guidePinned,state.guidePinned ? "dock.unpinGuide" : "dock.pinGuide");
+      setToggle(splitBtn,!!state.secondaryTab,state.secondaryTab ? "dock.unsplit" : "dock.split");
+      floatBtn.toggleAttribute("hidden",isGuideTab(rightTab) && openTabs.length === 1);
+      if (setToggle(fullscreenBtn,state.fullscreen,state.fullscreen ? "dock.exitFullscreen" : "dock.fullscreen")) {
         fullscreenBtn.replaceChildren(icon(doc,state.fullscreen ? "exit-fullscreen" : "fullscreen"));
       }
     }

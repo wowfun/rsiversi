@@ -12631,6 +12631,32 @@ async function checkInspectorTitles(context, origin, locale) {
     assert(await browser.evaluate(el=>document.activeElement===el));
     assert.deepEqual(await inspect(),[["Live Scratchpad",true,true],["Documents",false,false],["Examples",false,true]]);
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"captions-"+locale+".png")});
+    const labels = await page.evaluate(()=>{
+      const {dock}=window.__E2E__.app;
+      let reads=0;
+      for (const dir of ["a","b"]) {
+        const path=dir.charCodeAt(0).toString(16)+"2f782e7473";
+        dock.openDocument({type:"file",id:"file-"+dir,name:"x.ts",path,
+          get textPath(){ reads++; return dir+"/x.ts"; }},{mode:"background-lazy"});
+      }
+      const first=document.querySelector('[data-dock-strip-tab="document:file-a"]');
+      const paired=first.title;
+      const controls=new MutationObserver(()=>{});
+      for (const button of document.querySelectorAll(".rsi-dock-header [data-dock-action]")) {
+        controls.observe(button,{attributes:true});
+      }
+      reads=0;
+      const [{id}]=dock.store.getSnapshot().browserTabs;
+      dock.navigateBrowserTab(id,{kind:"https",title:"Examples 2",url:"https://fixture.invalid/pages/2"});
+      const updates=[reads,controls.takeRecords().length];
+      controls.disconnect();
+      dock.closeTab({kind:"document",id:"file-b"});
+      const single=first.getAttribute("aria-label");
+      dock.closeTab({kind:"document",id:"file-a"});
+      return {paired,updates,single};
+    });
+    assert.deepEqual(labels,{paired:"a/x.ts",updates:[0,0],single:"x.ts"});
+    assert(await browser.evaluate(el=>document.activeElement===el));
     await page.evaluate(()=>{
       const {dock}=window.__E2E__.app;
       dock.closeTab({kind:"browser",id:dock.store.getSnapshot().browserTabs[0].id});
@@ -12646,6 +12672,19 @@ async function checkInspectorTitles(context, origin, locale) {
     const closed=await inspect();
     assert(closed.every(r=>!r[2]));
     console.info("inspector titles",JSON.stringify(closed));
+    const switched=await page.evaluate(async()=>{
+      const {localeStore,setLocale,ensureLocaleLoaded}=await import('/document/assets/kernel/i18n.js');
+      const original=localeStore.getSnapshot();
+      window.__E2E__.app.dock.openBrowserTab();
+      const next=original==="en" ? "zh-CN" : "en";
+      setLocale(next);
+      try {
+        await ensureLocaleLoaded(next);
+        return [document.getElementById("rsi-inspector-selected").getAttribute("aria-label"),
+          document.querySelector('[data-dock-action="fullscreen"]').title];
+      } finally { setLocale(original); }
+    });
+    assert.deepEqual(switched,locale==="en" ? ["浏览器","全屏"] : ["Browser","Fullscreen"]);
   } finally { await page.close(); }
 }
 

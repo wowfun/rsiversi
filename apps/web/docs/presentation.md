@@ -83,7 +83,10 @@ ellipsis and keep the full title in the tooltip. File tabs use the
 filename. For same-named files, include the shortest distinguishing
 suffix of whole workspace-relative directories. A root file keeps its
 bare name. Compare each matching path from the end once, including
-when directories share a long suffix.
+when directories share a long suffix. Keep existing labels while their
+file, browser or side-chat list stays unchanged. Adding or closing a
+same-named file updates its peers. Language changes rebuild the header,
+and a title change leaves unrelated controls and keyboard focus intact.
 Closing a tab removes metadata for its kind and ID. Documents, browsers
 and side chats may share an ID without affecting each other. Bulk close
 keeps both surviving tab order and the unrelated pane collections intact.

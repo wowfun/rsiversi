@@ -544,6 +544,7 @@ export function createInspectorTabs(
       const close = doc.createElement("button");
       close.type = "button";
       close.className = "rsi-dock-tab-close";
+      close.title = t("dock.closeTab");
       close.tabIndex = -1;
       close.append(icon(doc, "close"));
       close.onpointerdown = event => { event.stopPropagation(); };
@@ -559,9 +560,7 @@ export function createInspectorTabs(
       row.close = close;
       row.chip.append(close);
     }
-    const label = `${t("dock.closeTab")}: ${title}`;
-    row.close.title = t("dock.closeTab");
-    row.close.setAttribute("aria-label", label);
+    row.close.setAttribute("aria-label", `${row.close.title}: ${title}`);
   }
 
   function renderChipTitle(row: TabRow, tabId: string, title: string, current: boolean) {
@@ -603,6 +602,7 @@ export function createInspectorTabs(
   }
 
   function update(state: DockLayoutState) {
+    const previous = lastState;
     lastState = state;
     const focused = strip.contains(doc.activeElement) ? (doc.activeElement as HTMLElement) : null;
     const chips = new Set<HTMLDivElement>();
@@ -612,7 +612,10 @@ export function createInspectorTabs(
       const row = rows.get(tabId) ?? createRow(tab, tabId);
       row.tab = tab;
       const terminal = tab.kind === "terminal" ? actions.terminal(tab.id) : undefined;
-      const title = terminal?.title ?? inspectorTabTitle(tab, state, plugins);
+      const unchanged = (tab.kind === "document" && previous?.documents === state.documents) ||
+        (tab.kind === "chat" && previous?.chatTabs === state.chatTabs) ||
+        (tab.kind === "browser" && previous?.browserTabs === state.browserTabs);
+      const title = (unchanged ? row.titleText : terminal?.title) ?? inspectorTabTitle(tab, state, plugins);
       const current = rightDockTabEquals(state.rightTab, tab);
       const closable = isTabClosable(state, tab);
       const quiet = !closable && state.openTabs.length === 1;
