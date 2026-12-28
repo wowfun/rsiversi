@@ -102,12 +102,8 @@ impl LanguageModelDescription {
     pub fn config_generation(&self) -> u64 {
         self.config_generation
     }
-    /// Revalidates all externally decoded fields.
+    /// Checks registration identity and presentation fields alongside the typed route and profile.
     pub fn validate(&self) -> Result<(), AiContractError> {
-        self.model.validate()?;
-        self.profile
-            .validate()
-            .map_err(|error| AiContractError::invalid(error.to_string()))?;
         if self.config_generation == 0 {
             return Err(AiContractError::invalid(
                 "model description has zero generation",

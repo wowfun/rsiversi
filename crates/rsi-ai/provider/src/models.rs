@@ -254,7 +254,8 @@ impl ModelCatalog {
                 "selected model does not declare the requested reasoning effort",
             ));
         }
-        if !self.images(model, default_images)
+        if request.unique_media_bytes() != 0
+            && !self.images(model, default_images)
             && request.messages().iter().any(|message| {
                 message.content().iter().any(|part| match part {
                     MessageContent::Image(_) => true,

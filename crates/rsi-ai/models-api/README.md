@@ -10,8 +10,10 @@ and their optional validated `display_names` including JSON escaping. It uses
 read ownership in the Data lane.
 
 The ordinary client plugin publishes a proxy for the same read-only Models contract;
-each call uses the current registration. It checks count, ordering and exclusive cursor
-progress against the requested page. API failure classifications remain intact.
+each call uses the current registration. Model references validate their
+identifiers at construction and decode. The client checks count, ordering,
+exclusive cursor progress and display-name membership against the requested
+page. API failure classifications remain intact.
 Neither plugin imports native routers, provider implementations or rendering.
 
 Tests exercise the real Language router and its provider registration gates through

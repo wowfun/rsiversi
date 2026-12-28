@@ -168,6 +168,7 @@ async fn image_route_is_gate_owned_and_media_is_resolved_only_for_edit_inputs() 
         .register_image(registration, gate.clone())
         .unwrap();
     let model = ModelRef::new("images", "image-model").unwrap();
+    assert!(calls.describe(&model).is_err());
     assert!(
         calls
             .prepare(model.clone(), ImageRequest::new("cat", 1).unwrap())
@@ -175,6 +176,7 @@ async fn image_route_is_gate_owned_and_media_is_resolved_only_for_edit_inputs() 
             .is_err()
     );
     gate.commit();
+    calls.describe(&model).unwrap();
 
     let prepared = calls
         .prepare(model.clone(), ImageRequest::new("cat", 1).unwrap())
@@ -204,6 +206,7 @@ async fn image_route_is_gate_owned_and_media_is_resolved_only_for_edit_inputs() 
     assert_eq!(prepare_count.load(Ordering::SeqCst), 1);
 
     drop(lease);
+    assert!(calls.describe(&model).is_err());
     assert!(
         calls
             .prepare(model, ImageRequest::new("cat", 1).unwrap())

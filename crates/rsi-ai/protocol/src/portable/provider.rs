@@ -280,10 +280,6 @@ impl Description {
         let mut names = BTreeSet::new();
         for model in &self.language {
             crate::validate_identifier("model", &model.model).map_err(|_| FramingError::Invalid)?;
-            model
-                .profile
-                .validate()
-                .map_err(|_| FramingError::Invalid)?;
             if !names.insert(&model.model)
                 || model.features.len() > 5
                 || model.features.iter().collect::<BTreeSet<_>>().len() != model.features.len()

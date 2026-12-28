@@ -42,6 +42,9 @@ impl LanguageAdapter for EnumeratedAdapter {
         self.2.fetch_add(1, Ordering::SeqCst);
         &self.0
     }
+    fn display_name(&self, _: &str) -> Option<&str> {
+        Some("Display name")
+    }
     fn describe(&self, _: &str) -> Result<LanguageProfile, rsi_ai_protocol::AiError> {
         panic!("enumeration must not call describe")
     }
@@ -188,6 +191,15 @@ async fn assert_model_cursor_seeks(
     calls: &dyn rsi_ai_protocol::LanguageModels,
     visits: &AtomicUsize,
 ) {
+    let after = ModelRef::new("a-models", "model-254").unwrap();
+    let page = calls.list_models(Some(&after), 3).await.unwrap();
+    page.validate(Some(&after), 3).unwrap();
+    assert!(page.has_more);
+    assert_eq!(page.display_names["a-models"].len(), 1);
+    assert_eq!(page.display_names["z-models"].len(), 2);
+    for model in &page.models {
+        assert_eq!(page.display_name(model), Some("Display name"));
+    }
     for (deployment, model, expected_first) in [
         ("z-models", "model-127", "model-128"),
         ("m-absent", "model-127", "model-000"),
@@ -813,7 +825,7 @@ async fn provider_compatibility_precedes_credential_resolution() {
 }
 
 #[tokio::test]
-async fn exact_model_output_capacity_is_checked_before_missing_credentials() {
+async fn exact_model_capacity_and_effort_are_checked_before_missing_credentials() {
     let runtime = Runtime::default();
     let (credentials, router) = install_router(&runtime).await;
     let calls = runtime
@@ -856,6 +868,24 @@ async fn exact_model_output_capacity_is_checked_before_missing_credentials() {
         .await
         .expect_err("over-cap request");
     assert!(error.to_string().contains("output capacity"));
+    let request = LanguageRequest::new(vec![Message::user_text("hello").unwrap()])
+        .unwrap()
+        .with_settings(
+            rsi_ai_protocol::LanguageSettings::default()
+                .with_reasoning_effort(rsi_ai_protocol::ReasoningEffortId::new("high").unwrap()),
+        )
+        .unwrap();
+    let model = ModelRef::new("cap", "model").unwrap();
+    for error in [
+        calls
+            .prepare(model.clone(), request.clone())
+            .await
+            .unwrap_err(),
+        calls.prepare_deferred(model, request).await.unwrap_err(),
+    ] {
+        assert_eq!(error.kind(), ErrorKind::InvalidRequest);
+        assert!(error.to_string().contains("reasoning effort"));
+    }
     assert_eq!(starts.load(Ordering::SeqCst), 0);
     drop(lease);
     drop(registrar);

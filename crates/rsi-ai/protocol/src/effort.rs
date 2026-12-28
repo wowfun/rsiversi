@@ -2,7 +2,7 @@
 
 use crate::SemanticError;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, fmt};
+use std::fmt;
 
 /// Maximum encoded reasoning effort identifier length.
 pub const MAX_REASONING_EFFORT_BYTES: usize = 32;
@@ -53,12 +53,11 @@ impl PreparedLanguageSettings {
     }
     /// Rejects inconsistent requested/effective settings in durable input.
     pub fn validate(&self) -> Result<(), SemanticError> {
-        self.profile.validate()?;
         if self
             .profile
             .reasoning_efforts()
-            .resolve(self.requested_reasoning_effort.as_ref())?
-            != self.effective_reasoning_effort
+            .resolve_ref(self.requested_reasoning_effort.as_ref())?
+            != self.effective_reasoning_effort.as_ref()
         {
             return Err(invalid(
                 "prepared effective effort differs from its captured profile",
@@ -137,7 +136,10 @@ impl ReasoningEffortProfile {
         default: Option<ReasoningEffortId>,
     ) -> Result<Self, SemanticError> {
         if supported.len() > 16
-            || supported.iter().collect::<BTreeSet<_>>().len() != supported.len()
+            || supported
+                .iter()
+                .enumerate()
+                .any(|(i, level)| supported[..i].contains(level))
             || default
                 .as_ref()
                 .is_some_and(|value| !supported.contains(value))
@@ -159,12 +161,18 @@ impl ReasoningEffortProfile {
         &self,
         requested: Option<&ReasoningEffortId>,
     ) -> Result<Option<ReasoningEffortId>, SemanticError> {
+        Ok(self.resolve_ref(requested)?.cloned())
+    }
+    fn resolve_ref<'a>(
+        &'a self,
+        requested: Option<&'a ReasoningEffortId>,
+    ) -> Result<Option<&'a ReasoningEffortId>, SemanticError> {
         match requested {
             Some(value) if !self.supported.contains(value) => Err(invalid(
                 "selected model does not declare the requested reasoning effort",
             )),
-            Some(value) => Ok(Some(value.clone())),
-            None => Ok(self.default.clone()),
+            Some(value) => Ok(Some(value)),
+            None => Ok(self.default.as_ref()),
         }
     }
 }

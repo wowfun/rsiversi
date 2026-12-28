@@ -109,9 +109,6 @@ impl LanguageModels for ModelsClient {
         &self,
         model: &ModelRef,
     ) -> Result<rsi_ai_protocol::LanguageModelDescription, ModelsError> {
-        model
-            .validate()
-            .map_err(|error| ModelsError::Invalid(error.to_string()))?;
         let description = call_json::<_, rsi_ai_protocol::LanguageModelDescription, Failure>(
             self.api.as_ref(),
             &describe_operation(),
@@ -184,10 +181,9 @@ impl PluginFactory for ModelsApiFactory {
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let registrar = plan.local::<ApiRegistrarContract>()?;
-        let registration =
-            register_models(registrar.as_ref(), plan.local::<LanguageModelsContract>()?)
-                .map_err(|error| MetaError::Activation(error.to_string()))?;
         let models = plan.local::<LanguageModelsContract>()?;
+        let registration = register_models(registrar.as_ref(), models.clone())
+            .map_err(|error| MetaError::Activation(error.to_string()))?;
         let description = registrar
             .register(
                 describe_operation(),

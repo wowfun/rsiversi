@@ -9,8 +9,8 @@ use futures_util::StreamExt as _;
 use rsi_ai_protocol::{
     AiCapability, AiError, DeferredLanguageCall, DeferredLanguageCheckpoint,
     DeferredLanguageStream, DeferredStatus, DispatchStatus, ErrorKind, ErrorPhase, LanguageCall,
-    LanguageCallContract, LanguageCallOrigin, LanguageRequest, LanguageStream, MessageContent,
-    ModelRef, PreparedCallSnapshot, PreparedDeferredLanguageCall, PreparedLanguageCall,
+    LanguageCallContract, LanguageCallOrigin, LanguageRequest, LanguageStream, ModelRef,
+    PreparedCallSnapshot, PreparedDeferredLanguageCall, PreparedLanguageCall,
     sanitize_error_summary,
 };
 use rsi_ai_provider::{
@@ -25,7 +25,7 @@ use rsi_meta::{
     ActivationPlan, ConfigValue, Context, MetaError, PluginFactory, PreparedActivation,
 };
 use serde_json::Value;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::ops::Bound::{Included, Unbounded};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -50,7 +50,7 @@ struct RouterInner {
     routes: BTreeMap<String, Route>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct Route {
     registration_id: u64,
     registration: Arc<ProviderRegistration>,
@@ -58,54 +58,44 @@ struct Route {
 }
 
 impl Router {
-    fn route(&self, model: &ModelRef) -> Result<Route, AiError> {
-        model
-            .validate()
-            .map_err(|error| invalid(error.to_string()))?;
-        let route = self
-            .state
+    fn registration(&self, deployment: &str) -> Result<Arc<ProviderRegistration>, AiError> {
+        self.state
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .routes
-            .get(model.deployment())
+            .get(deployment)
             .filter(|route| route.gate.is_committed())
-            .cloned()
-            .ok_or_else(|| {
-                invalid(format!(
-                    "AI deployment `{}` is not registered",
-                    model.deployment()
-                ))
-            })?;
-        if route.registration.language().is_none() {
-            return Err(invalid(format!(
-                "AI deployment `{}` has no Language facet",
-                model.deployment()
-            )));
-        }
-        Ok(route)
+            .map(|route| Arc::clone(&route.registration))
+            .ok_or_else(|| invalid(format!("AI deployment `{deployment}` is not registered")))
     }
 
     async fn prepare_request(
         &self,
         registration: &ProviderRegistration,
-        model: &ModelRef,
+        model: ModelRef,
         request: LanguageRequest,
     ) -> Result<(rsi_ai_provider::AdmittedLanguageRequest, PrepareContext), AiError> {
         let language = registration
             .language()
-            .expect("route checked its Language facet");
-        let profile = language.describe(model.model())?;
+            .expect("Language registrar checks the facet");
+        let (deployment_id, model) = model.into_parts();
+        let profile = language.describe(&model)?;
         let input = rsi_ai_provider::AdmittedLanguageRequest::new(
             language.as_ref(),
-            model.model().to_owned(),
+            model.clone(),
             request,
         )?;
         let request = input.request();
         profile
             .validate_output_cap(request.settings())
             .map_err(|error| invalid(error.to_string()))?;
-        let media_admission_bytes = language_media_admission_bytes(request)?;
+        let language_settings = rsi_ai_protocol::PreparedLanguageSettings::new(
+            profile,
+            request.settings().reasoning_effort().cloned(),
+        )
+        .map_err(|error| invalid(error.to_string()))?;
+        let media_admission_bytes = request.unique_media_bytes();
         validate_media_admission_bytes(media_admission_bytes)
             .map_err(|error| artifact(error.to_string()))?;
         let call_number = self
@@ -137,18 +127,12 @@ impl Router {
             None
         };
         let snapshot = PreparedCallSnapshot {
-            language_settings: Some(
-                rsi_ai_protocol::PreparedLanguageSettings::new(
-                    profile,
-                    request.settings().reasoning_effort().cloned(),
-                )
-                .map_err(|error| invalid(error.to_string()))?,
-            ),
+            language_settings: Some(language_settings),
             call_id: format!("call-{call_number}"),
-            deployment_id: registration.deployment_id().to_owned(),
+            deployment_id,
             provider_family: registration.provider_family().to_owned(),
             capability: AiCapability::Language,
-            model: model.model().to_owned(),
+            model,
             protocol: registration.protocol().to_owned(),
             transport: registration.transport().to_owned(),
             endpoint_fingerprint: registration.endpoint_fingerprint().to_owned(),
@@ -172,9 +156,6 @@ impl Router {
         registration: &ProviderRegistration,
         checkpoint: &DeferredLanguageCheckpoint,
     ) -> Result<PrepareContext, AiError> {
-        checkpoint
-            .validate()
-            .map_err(|error| invalid(error.to_string()))?;
         let snapshot = checkpoint.call();
         if snapshot.capability != AiCapability::Language
             || snapshot.deployment_id != registration.deployment_id()
@@ -230,52 +211,50 @@ impl rsi_ai_protocol::LanguageModels for Router {
                 "model page limit must be 1..=256".into(),
             ));
         }
-        if let Some(after) = after {
-            after
-                .validate()
-                .map_err(|error| rsi_ai_protocol::ModelsError::Invalid(error.to_string()))?;
-        }
         let inner = self
             .state
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut models = Vec::with_capacity(limit);
-        let mut display_names: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+        let mut display_names = BTreeMap::new();
+        let mut has_more = false;
         let start = after.map_or(Unbounded, |cursor| Included(cursor.deployment()));
         for (deployment, route) in inner.routes.range::<str, _>((start, Unbounded)) {
             if !route.gate.is_committed() {
                 continue;
             }
-            let Some(adapter) = route.registration.language() else {
-                continue;
-            };
+            let adapter = route
+                .registration
+                .language()
+                .expect("Language registrar checks the facet");
+            let mut names = BTreeMap::new();
             let model_after = after
                 .filter(|cursor| cursor.deployment() == deployment)
                 .map(ModelRef::model);
             for (model, _) in adapter.models().iter_after(model_after) {
                 if models.len() == limit {
-                    return Ok(rsi_ai_protocol::LanguageModelPage {
-                        models,
-                        has_more: true,
-                        display_names,
-                    });
+                    has_more = true;
+                    break;
                 }
                 if let Some(name) = adapter.display_name(model) {
-                    display_names
-                        .entry(deployment.clone())
-                        .or_default()
-                        .insert(model.to_owned(), name.to_owned());
+                    names.insert(model.to_owned(), name.to_owned());
                 }
                 models.push(
                     ModelRef::new(deployment.clone(), model)
                         .expect("registered and configured model identifiers are validated"),
                 );
             }
+            if !names.is_empty() {
+                display_names.insert(deployment.clone(), names);
+            }
+            if has_more {
+                break;
+            }
         }
         Ok(rsi_ai_protocol::LanguageModelPage {
             models,
-            has_more: false,
+            has_more,
             display_names,
         })
     }
@@ -287,14 +266,12 @@ impl LanguageCall for Router {
         &self,
         model: &ModelRef,
     ) -> Result<rsi_ai_protocol::LanguageModelDescription, AiError> {
-        let route = self.route(model)?;
-        let language = route
-            .registration
+        let registration = self.registration(model.deployment())?;
+        let language = registration
             .language()
-            .expect("route checked its Language facet");
+            .expect("Language registrar checks the facet");
         let profile = language.describe(model.model())?;
         let display_name = language.display_name(model.model()).map(str::to_owned);
-        let registration = &route.registration;
         rsi_ai_protocol::LanguageModelDescription::new(
             model.clone(),
             profile,
@@ -323,21 +300,18 @@ impl LanguageCall for Router {
         request: LanguageRequest,
         origin: LanguageCallOrigin,
     ) -> Result<Box<dyn PreparedLanguageCall>, AiError> {
-        let route = self.route(&model)?;
-        let (input, context) = self
-            .prepare_request(&route.registration, &model, request)
-            .await?;
+        let registration = self.registration(model.deployment())?;
+        let (input, context) = self.prepare_request(&registration, model, request).await?;
         let expected_call = context.snapshot().clone();
-        let prepared = route
-            .registration
+        let prepared = registration
             .language()
-            .expect("route checked its Language facet")
+            .expect("Language registrar checks the facet")
             .prepare_admitted(context.with_origin(origin), input)
             .await?;
         validate_prepared_snapshot(prepared.snapshot(), &expected_call)?;
         Ok(Box::new(PinnedLanguageCall {
             prepared,
-            retryable_codes: route.registration.retryable_codes(),
+            retryable_codes: registration.retryable_codes(),
         }))
     }
 
@@ -346,15 +320,12 @@ impl LanguageCall for Router {
         model: ModelRef,
         request: LanguageRequest,
     ) -> Result<Box<dyn PreparedDeferredLanguageCall>, AiError> {
-        let route = self.route(&model)?;
-        let (input, context) = self
-            .prepare_request(&route.registration, &model, request)
-            .await?;
+        let registration = self.registration(model.deployment())?;
+        let (input, context) = self.prepare_request(&registration, model, request).await?;
         let expected_call = context.snapshot().clone();
-        let prepared = route
-            .registration
+        let prepared = registration
             .language()
-            .expect("route checked its Language facet")
+            .expect("Language registrar checks the facet")
             .prepare_deferred_admitted(context, input)
             .await?;
         validate_prepared_snapshot(prepared.snapshot(), &expected_call)?;
@@ -365,20 +336,12 @@ impl LanguageCall for Router {
         &self,
         checkpoint: DeferredLanguageCheckpoint,
     ) -> Result<Box<dyn DeferredLanguageCall>, AiError> {
-        let model = ModelRef::new(
-            checkpoint.call().deployment_id.clone(),
-            checkpoint.call().model.clone(),
-        )
-        .map_err(|error| invalid(error.to_string()))?;
-        let route = self.route(&model)?;
-        let context = self
-            .restore_context(&route.registration, &checkpoint)
-            .await?;
+        let registration = self.registration(&checkpoint.call().deployment_id)?;
+        let context = self.restore_context(&registration, &checkpoint).await?;
         let expected_call = checkpoint.call().clone();
-        let operation = route
-            .registration
+        let operation = registration
             .language()
-            .expect("route checked its Language facet")
+            .expect("Language registrar checks the facet")
             .restore_deferred(context, checkpoint)
             .await?;
         Ok(Box::new(PinnedDeferredOperation {
@@ -577,38 +540,6 @@ fn validate_prepared_snapshot(
         ));
     }
     Ok(())
-}
-
-fn language_media_admission_bytes(request: &LanguageRequest) -> Result<u64, AiError> {
-    let mut unique = HashSet::new();
-    for message in request.messages() {
-        collect_media_descriptors(message.content(), &mut unique);
-    }
-    unique.into_iter().try_fold(0_u64, |total, descriptor| {
-        total
-            .checked_add(descriptor.byte_len())
-            .ok_or_else(|| artifact("Language media byte total overflowed"))
-    })
-}
-
-fn collect_media_descriptors<'a>(
-    content: &'a [MessageContent],
-    unique: &mut HashSet<&'a rsi_ai_protocol::MediaDescriptor>,
-) {
-    for block in content {
-        match block {
-            MessageContent::Image(descriptor) | MessageContent::Audio(descriptor) => {
-                unique.insert(descriptor);
-            }
-            MessageContent::ToolResult { content, .. } => {
-                collect_media_descriptors(content, unique);
-            }
-            MessageContent::Text { .. }
-            | MessageContent::Reasoning { .. }
-            | MessageContent::ToolCall(_)
-            | MessageContent::File { .. } => {}
-        }
-    }
 }
 
 /// Ordinary factory for one exact-route Language router generation.

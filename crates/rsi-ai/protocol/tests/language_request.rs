@@ -292,6 +292,33 @@ fn language_profile_and_extension_formats_revalidate_during_deserialization() {
 }
 
 #[test]
+fn profile_extension_uniqueness_and_prepared_effort_survive_decode() {
+    let mut profile = json!({
+        "context_window_tokens": 4096,
+        "default_output_reserve_tokens": 128,
+        "max_output_reserve_tokens": 512,
+        "tool_dialect": "responses",
+        "supports_freeform_tools": false,
+        "image_tool_result": {"support": "unknown"},
+        "accepted_provider_extensions": [
+            {"namespace":"test", "version":1}, {"namespace":"test", "version":2}
+        ],
+        "reasoning_efforts": {"supported":["off","low"],"default":"low"}
+    });
+    let mut settings = json!({
+        "requested_reasoning_effort":null,
+        "effective_reasoning_effort":"low",
+        "profile":profile
+    });
+    serde_json::from_value::<rsi_ai_protocol::PreparedLanguageSettings>(settings.clone()).unwrap();
+    settings["effective_reasoning_effort"] = json!("off");
+    assert!(serde_json::from_value::<rsi_ai_protocol::PreparedLanguageSettings>(settings).is_err());
+    profile["accepted_provider_extensions"][1]["version"] = json!(1);
+    let error = serde_json::from_value::<LanguageProfile>(profile).unwrap_err();
+    assert!(error.to_string().contains("unique"));
+}
+
+#[test]
 fn provider_extensions_are_closed_at_construction_and_decode() {
     assert!(ProviderExtension::new("not valid", 1, json!({"proof": true})).is_err());
     let error = serde_json::from_value::<ProviderExtension>(json!({
@@ -523,8 +550,13 @@ fn language_request_counts_media_nested_inside_tool_results() {
         ]
     };
 
-    LanguageRequest::new(conversation(MAX_LANGUAGE_MEDIA_OCCURRENCES - 1))
+    let request = LanguageRequest::new(conversation(MAX_LANGUAGE_MEDIA_OCCURRENCES - 1))
         .expect("nested image at exact aggregate limit");
+    assert_eq!(request.unique_media_bytes(), 1);
+    let wire = serde_json::to_value(&request).unwrap();
+    assert!(wire.get("unique_media_bytes").is_none());
+    let decoded = serde_json::from_value::<LanguageRequest>(wire).unwrap();
+    assert_eq!(decoded.unique_media_bytes(), 1);
     let error = LanguageRequest::new(conversation(MAX_LANGUAGE_MEDIA_OCCURRENCES))
         .expect_err("nested image exceeds aggregate limit");
     assert_eq!(error.code(), "request.too_many_media");
@@ -542,6 +574,20 @@ fn language_request_bounds_declared_media_bytes_with_checked_arithmetic() {
     .expect("exact aggregate media bytes are admitted");
     assert_eq!(MAX_LANGUAGE_MEDIA_BYTES, 256 * 1024 * 1024);
     assert_eq!(exact.messages().len(), 1);
+    assert_eq!(exact.unique_media_bytes(), 128 * 1024 * 1024);
+    let distinct = LanguageRequest::new(vec![
+        Message::user(vec![
+            MessageContent::Audio(media(MediaKind::Audio, 3)),
+            MessageContent::Image(media(MediaKind::Image, 3)),
+        ])
+        .unwrap(),
+    ])
+    .unwrap();
+    assert_eq!(
+        distinct.unique_media_bytes(),
+        6,
+        "the full descriptor identifies media"
+    );
 
     let overflow = LanguageRequest::new(vec![
         Message::user(vec![

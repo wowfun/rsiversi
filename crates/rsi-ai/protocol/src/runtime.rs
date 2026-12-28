@@ -68,6 +68,12 @@ impl ModelRef {
     pub fn model(&self) -> &str {
         &self.model
     }
+
+    /// Transfers both identifiers to the selected call's snapshot.
+    #[must_use]
+    pub fn into_parts(self) -> (String, String) {
+        (self.deployment, self.model)
+    }
 }
 
 /// Public AI capability attached to a prepared snapshot.
@@ -720,9 +726,6 @@ impl LanguageModelPage {
             || after.is_some_and(|after| self.models.first().is_some_and(|first| first <= after))
         {
             return Err(AiContractError::invalid("invalid Language model page"));
-        }
-        for model in &self.models {
-            model.validate()?;
         }
         for (deployment, entries) in &self.display_names {
             if entries.is_empty() {

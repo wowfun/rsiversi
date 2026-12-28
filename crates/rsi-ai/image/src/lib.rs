@@ -45,7 +45,7 @@ struct RouterInner {
     routes: BTreeMap<String, Route>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct Route {
     registration_id: u64,
     registration: Arc<ProviderRegistration>,
@@ -53,43 +53,27 @@ struct Route {
 }
 
 impl Router {
-    fn route(&self, model: &ModelRef) -> Result<Route, AiError> {
-        model
-            .validate()
-            .map_err(|error| invalid(error.to_string()))?;
-        let route = self
-            .state
+    fn registration(&self, deployment: &str) -> Result<Arc<ProviderRegistration>, AiError> {
+        self.state
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .routes
-            .get(model.deployment())
+            .get(deployment)
             .filter(|route| route.gate.is_committed())
-            .cloned()
-            .ok_or_else(|| {
-                invalid(format!(
-                    "AI deployment `{}` is not registered",
-                    model.deployment()
-                ))
-            })?;
-        if route.registration.image().is_none() {
-            return Err(invalid(format!(
-                "AI deployment `{}` has no Image facet",
-                model.deployment()
-            )));
-        }
-        Ok(route)
+            .map(|route| Arc::clone(&route.registration))
+            .ok_or_else(|| invalid(format!("AI deployment `{deployment}` is not registered")))
     }
 
     async fn prepare_context(
         &self,
         registration: &ProviderRegistration,
-        model: &ModelRef,
+        model: ModelRef,
         request: &ImageRequest,
     ) -> Result<PrepareContext, AiError> {
         registration
             .image()
-            .expect("route checked its Image facet")
+            .expect("Image registrar checks the facet")
             .validate_request(model.model(), request)?;
         let media_admission_bytes = image_media_admission_bytes(request)?;
         validate_media_admission_bytes(media_admission_bytes)
@@ -124,13 +108,14 @@ impl Router {
         } else {
             None
         };
+        let (deployment_id, model) = model.into_parts();
         let snapshot = PreparedCallSnapshot {
             language_settings: None,
             call_id: format!("call-{call_number}"),
-            deployment_id: registration.deployment_id().to_owned(),
+            deployment_id,
             provider_family: registration.provider_family().to_owned(),
             capability: AiCapability::Image,
-            model: model.model().to_owned(),
+            model,
             protocol: registration.image_protocol().to_owned(),
             transport: registration.transport().to_owned(),
             endpoint_fingerprint: registration.endpoint_fingerprint().to_owned(),
@@ -159,7 +144,7 @@ fn image_media_admission_bytes(request: &ImageRequest) -> Result<u64, AiError> {
 #[async_trait]
 impl ImageCall for Router {
     fn describe(&self, model: &ModelRef) -> Result<(), AiError> {
-        self.route(model).map(|_| ())
+        self.registration(model.deployment()).map(|_| ())
     }
 
     async fn prepare(
@@ -167,16 +152,13 @@ impl ImageCall for Router {
         model: ModelRef,
         request: ImageRequest,
     ) -> Result<Box<dyn PreparedImageCall>, AiError> {
-        let route = self.route(&model)?;
-        let context = self
-            .prepare_context(&route.registration, &model, &request)
-            .await?;
+        let registration = self.registration(model.deployment())?;
+        let context = self.prepare_context(&registration, model, &request).await?;
         let expected_call = context.snapshot().clone();
-        let prepared = route
-            .registration
+        let prepared = registration
             .image()
-            .expect("route checked its Image facet")
-            .prepare(context, model.model().to_owned(), request)
+            .expect("Image registrar checks the facet")
+            .prepare(context, expected_call.model.clone(), request)
             .await?;
         if prepared.snapshot() != &expected_call {
             return Err(invalid(

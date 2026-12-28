@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use rsi_tools_protocol::ToolDefinition;
 use serde::{Deserialize, Serialize};
@@ -375,7 +375,26 @@ impl LanguageProfile {
             default_output_reserve_tokens,
             max_output_reserve_tokens,
         )?;
-        let profile = Self {
+        if accepted_provider_extensions.len() > MAX_ACCEPTED_PROVIDER_EXTENSIONS {
+            return Err(SemanticError::new(
+                "language_profile.too_many_extensions",
+                "language_profile.accepted_provider_extensions",
+                format!("must contain at most {MAX_ACCEPTED_PROVIDER_EXTENSIONS} entries"),
+            ));
+        }
+        let mut seen = BTreeSet::new();
+        if accepted_provider_extensions.len() > 1
+            && accepted_provider_extensions
+                .iter()
+                .any(|format| !seen.insert(format))
+        {
+            return Err(SemanticError::new(
+                "language_profile.duplicate_extension",
+                "language_profile.accepted_provider_extensions",
+                "namespace/version pairs must be unique",
+            ));
+        }
+        Ok(Self {
             context_window_tokens,
             default_output_reserve_tokens,
             max_output_reserve_tokens,
@@ -385,9 +404,7 @@ impl LanguageProfile {
             accepted_provider_extensions,
             reasoning_efforts: crate::ReasoningEffortProfile::default(),
             default_output_tokens: None,
-        };
-        profile.validate()?;
-        Ok(profile)
+        })
     }
 
     /// Installs the adapter's validated reasoning choices into this profile.
@@ -488,35 +505,6 @@ impl LanguageProfile {
         self.accepted_provider_extensions.iter().any(|accepted| {
             accepted.namespace == extension.namespace() && accepted.version == extension.version()
         })
-    }
-
-    /// Revalidates all numeric and aggregate profile bounds after decoding.
-    pub fn validate(&self) -> Result<(), SemanticError> {
-        validate_language_model_limits(
-            "language_profile",
-            self.context_window_tokens,
-            self.default_output_reserve_tokens,
-            self.max_output_reserve_tokens,
-        )?;
-        if self.accepted_provider_extensions.len() > MAX_ACCEPTED_PROVIDER_EXTENSIONS {
-            return Err(SemanticError::new(
-                "language_profile.too_many_extensions",
-                "language_profile.accepted_provider_extensions",
-                format!("must contain at most {MAX_ACCEPTED_PROVIDER_EXTENSIONS} entries"),
-            ));
-        }
-        let mut seen = BTreeSet::new();
-        for accepted in &self.accepted_provider_extensions {
-            accepted.validate()?;
-            if !seen.insert((accepted.namespace.as_str(), accepted.version)) {
-                return Err(SemanticError::new(
-                    "language_profile.duplicate_extension",
-                    "language_profile.accepted_provider_extensions",
-                    "namespace/version pairs must be unique",
-                ));
-            }
-        }
-        Ok(())
     }
 }
 
@@ -1365,6 +1353,7 @@ pub struct LanguageRequest {
 #[derive(Clone, Debug, PartialEq)]
 struct LanguageRequestData {
     encoded_weight: usize,
+    unique_media_bytes: u64,
     messages: Vec<Message>,
     tools: std::sync::Arc<[ToolDefinition]>,
     tool_choice: ToolChoice,
@@ -1417,9 +1406,12 @@ impl<'de> Deserialize<'de> for LanguageRequest {
         }
 
         let wire = WireRequest::deserialize(deserializer)?;
+        let unique_media_bytes =
+            Self::validate_messages(&wire.messages).map_err(serde::de::Error::custom)?;
         let mut request = Self {
             data: std::sync::Arc::new(LanguageRequestData {
                 encoded_weight: 0,
+                unique_media_bytes,
                 messages: wire.messages,
                 tools: wire.tools.into(),
                 tool_choice: wire.tool_choice,
@@ -1430,7 +1422,6 @@ impl<'de> Deserialize<'de> for LanguageRequest {
             }),
             retention: None,
         };
-        Self::validate_messages(request.messages()).map_err(serde::de::Error::custom)?;
         request
             .refresh_weight()
             .map(|()| request)
@@ -1449,6 +1440,11 @@ impl LanguageRequest {
     /// Returns the cached exact canonical weight established at validation.
     pub fn encoded_weight(&self) -> usize {
         self.data.encoded_weight
+    }
+    /// Declared resident bytes counting each complete media descriptor once.
+    /// Every occurrence still counts toward the request's aggregate input limits.
+    pub fn unique_media_bytes(&self) -> u64 {
+        self.data.unique_media_bytes
     }
     /// Tightens a unique request before dispatch. All retained owners remain valid
     /// since the only changed field is a decimal integer that cannot grow.
@@ -1498,7 +1494,7 @@ impl LanguageRequest {
         options: LanguageRequestOptions,
         measured: Option<usize>,
     ) -> Result<Self, SemanticError> {
-        Self::validate_messages(&messages)?;
+        let unique_media_bytes = Self::validate_messages(&messages)?;
         let bytes = match measured {
             Some(bytes) => bytes,
             None => message_bytes(&messages)?,
@@ -1513,6 +1509,7 @@ impl LanguageRequest {
         Ok(Self {
             data: std::sync::Arc::new(LanguageRequestData {
                 encoded_weight: MAX_REQUEST_BYTES - options.message_byte_budget + bytes,
+                unique_media_bytes,
                 messages,
                 tools: options.tools,
                 tool_choice: options.tool_choice,
@@ -1651,7 +1648,7 @@ impl LanguageRequest {
         self.validate_aggregate_size()
     }
 
-    fn validate_messages(messages: &[Message]) -> Result<(), SemanticError> {
+    fn validate_messages(messages: &[Message]) -> Result<u64, SemanticError> {
         if messages.is_empty() || messages.len() > MAX_MESSAGES {
             return Err(SemanticError::new(
                 "request.invalid_messages",
@@ -1659,48 +1656,79 @@ impl LanguageRequest {
                 format!("must contain 1..={MAX_MESSAGES} messages"),
             ));
         }
-        validate_language_media(messages)?;
-        let mut calls = BTreeSet::new();
-        let mut results = BTreeSet::new();
-        for message in messages {
-            for block in &message.content {
-                match block {
-                    MessageContent::ToolCall(call) => {
-                        if !calls.insert(call.id.as_str()) {
-                            return Err(SemanticError::new(
-                                "request.duplicate_tool_call",
-                                "messages",
-                                format!("tool call id {} is not conversation-wide unique", call.id),
-                            ));
-                        }
+        let mut calls = BTreeMap::new();
+        let mut media = HashSet::new();
+        let mut occurrences = 0;
+        let mut remaining = MAX_LANGUAGE_MEDIA_BYTES;
+        for block in messages.iter().flat_map(Message::content) {
+            let parts = match block {
+                MessageContent::ToolCall(call) => {
+                    if calls.insert(call.id.as_str(), false).is_some() {
+                        return Err(SemanticError::new(
+                            "request.duplicate_tool_call",
+                            "messages",
+                            format!("tool call id {} is not conversation-wide unique", call.id),
+                        ));
                     }
-                    MessageContent::ToolResult { call_id, .. } => {
-                        if !calls.contains(call_id.as_str()) {
-                            return Err(SemanticError::new(
-                                "request.orphan_tool_result",
-                                "messages",
-                                format!(
-                                    "tool result {call_id} has no earlier retained assistant call"
-                                ),
-                            ));
-                        }
-                        if !results.insert(call_id.as_str()) {
-                            return Err(SemanticError::new(
-                                "request.duplicate_tool_result",
-                                "messages",
-                                format!("tool call id {call_id} has more than one result"),
-                            ));
-                        }
-                    }
-                    MessageContent::Text { .. }
-                    | MessageContent::Image(_)
-                    | MessageContent::Audio(_)
-                    | MessageContent::Reasoning { .. }
-                    | MessageContent::File { .. } => {}
+                    continue;
                 }
+                MessageContent::ToolResult {
+                    call_id, content, ..
+                } => {
+                    let Some(answered) = calls.get_mut(call_id.as_str()) else {
+                        return Err(SemanticError::new(
+                            "request.orphan_tool_result",
+                            "messages",
+                            format!("tool result {call_id} has no earlier retained assistant call"),
+                        ));
+                    };
+                    if *answered {
+                        return Err(SemanticError::new(
+                            "request.duplicate_tool_result",
+                            "messages",
+                            format!("tool call id {call_id} has more than one result"),
+                        ));
+                    }
+                    *answered = true;
+                    content.as_slice()
+                }
+                MessageContent::Image(_) | MessageContent::Audio(_) => std::slice::from_ref(block),
+                MessageContent::Text { .. }
+                | MessageContent::Reasoning { .. }
+                | MessageContent::File { .. } => continue,
+            };
+            // A typed Tool result contains only text, image and audio parts.
+            for part in parts {
+                let (MessageContent::Image(descriptor) | MessageContent::Audio(descriptor)) = part
+                else {
+                    continue;
+                };
+                occurrences += 1;
+                if occurrences > MAX_LANGUAGE_MEDIA_OCCURRENCES {
+                    return Err(SemanticError::new(
+                        "request.too_many_media",
+                        "messages",
+                        format!(
+                            "must contain at most {MAX_LANGUAGE_MEDIA_OCCURRENCES} media occurrences"
+                        ),
+                    ));
+                }
+                remaining = remaining
+                    .checked_sub(descriptor.byte_len())
+                    .ok_or_else(|| {
+                        SemanticError::new(
+                            "request.media_bytes_exceeded",
+                            "messages",
+                            format!(
+                                "declared media exceeds {MAX_LANGUAGE_MEDIA_BYTES} aggregate bytes"
+                            ),
+                        )
+                    })?;
+                media.insert(descriptor);
             }
         }
-        Ok(())
+        // The unique set is a subset of the aggregate charged above.
+        Ok(media.into_iter().map(MediaDescriptor::byte_len).sum())
     }
 
     fn validate_aggregate_size(&self) -> Result<usize, SemanticError> {
@@ -1807,73 +1835,6 @@ impl LanguageRequest {
         array(&self.data.tools, w, sorted)?;
         w.write_all(b"}")
     }
-}
-
-fn validate_language_media(messages: &[Message]) -> Result<(), SemanticError> {
-    fn add_block(
-        block: &MessageContent,
-        occurrences: &mut usize,
-        declared_bytes: &mut u64,
-    ) -> Result<(), SemanticError> {
-        match block {
-            MessageContent::Image(media) | MessageContent::Audio(media) => {
-                *occurrences = occurrences.checked_add(1).ok_or_else(|| {
-                    SemanticError::new(
-                        "request.too_many_media",
-                        "messages",
-                        "media occurrence count overflowed",
-                    )
-                })?;
-                if *occurrences > MAX_LANGUAGE_MEDIA_OCCURRENCES {
-                    return Err(SemanticError::new(
-                        "request.too_many_media",
-                        "messages",
-                        format!(
-                            "must contain at most {MAX_LANGUAGE_MEDIA_OCCURRENCES} media occurrences"
-                        ),
-                    ));
-                }
-                *declared_bytes =
-                    declared_bytes
-                        .checked_add(media.byte_len())
-                        .ok_or_else(|| {
-                            SemanticError::new(
-                                "request.media_bytes_exceeded",
-                                "messages",
-                                "declared media byte total overflowed",
-                            )
-                        })?;
-                if *declared_bytes > MAX_LANGUAGE_MEDIA_BYTES {
-                    return Err(SemanticError::new(
-                        "request.media_bytes_exceeded",
-                        "messages",
-                        format!(
-                            "declared media exceeds {MAX_LANGUAGE_MEDIA_BYTES} aggregate bytes"
-                        ),
-                    ));
-                }
-            }
-            MessageContent::ToolResult { content, .. } => {
-                for nested in content {
-                    add_block(nested, occurrences, declared_bytes)?;
-                }
-            }
-            MessageContent::Text { .. }
-            | MessageContent::Reasoning { .. }
-            | MessageContent::ToolCall(_)
-            | MessageContent::File { .. } => {}
-        }
-        Ok(())
-    }
-
-    let mut occurrences = 0usize;
-    let mut declared_bytes = 0u64;
-    for message in messages {
-        for block in &message.content {
-            add_block(block, &mut occurrences, &mut declared_bytes)?;
-        }
-    }
-    Ok(())
 }
 
 fn validate_tools(tools: &[ToolDefinition], tool_choice: &ToolChoice) -> Result<(), SemanticError> {
