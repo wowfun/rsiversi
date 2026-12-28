@@ -12579,6 +12579,35 @@ async function checkInspectorBodies(context, origin, locale) {
     const retired=await page.evaluate(()=>window.__E2E__.bodies.map(ctx=>ctx.isActionValid()));
     assert(retired.length>=6 && retired.every(active=>!active));
     console.info("covered reads",JSON.stringify({covered,restored,retired:retired.length,height,shortcut}));
+
+    await page.setViewportSize({width:1440,height:900});
+    await page.evaluate(()=>{
+      const env=window.__E2E__, {dock}=env.app;
+      env.slots.discardGeneration("custom-files@1");
+      env.renderTab("review");
+      dock.selectRightTab({kind:"plugin",key:"ext.notes:scratchpad"});
+      dock.openInSplit({kind:"builtin",tab:"review"});
+      dock.toggleFullscreen();
+    });
+    const peer=page.locator("#rsi-inspector-secondary");
+    const editor=await native("plugin:ext.notes:scratchpad").elementHandle();
+    const review=peer.locator("[data-native-tab=review]");
+    await review.waitFor();
+    const reviewReads=()=>page.evaluate(()=>window.__E2E__.rpcLog.filter(c=>c.path.includes("/workspace_review/")).map(c=>c.req.operation));
+    assert.deepEqual(await reviewReads(),[]);
+    await review.press("Enter");
+    assert(await page.locator("#rsi-inspector-secondary-selected").evaluate(el=>document.activeElement===el));
+    await page.waitForFunction(()=>window.__E2E__.rpcLog.some(c=>c.path.includes("/workspace_review/diff/")));
+    assert.deepEqual(await reviewReads(),["latest","files","diff"]);
+    await page.evaluate(()=>window.__E2E__.app.dock.openInSplit({kind:"builtin",tab:"files"}));
+    await peer.locator(".rsi-file-dir-summary").click();
+    await peer.getByRole("button",{name:"notes.txt",exact:true}).click();
+    await peer.locator(".rsi-inline-preview pre").waitFor();
+    assert(await editor.evaluate(el=>el.isConnected && el.checkVisibility()));
+    await peer.locator(".rsi-file-preview > header > button:last-child").click();
+    assert(await editor.evaluate(el=>el.isConnected && el.checkVisibility()));
+    assert(await peer.getByRole("button",{name:"notes.txt",exact:true}).evaluate(el=>document.activeElement===el));
+    await editor.dispose();
   } finally { await page.close(); }
 }
 

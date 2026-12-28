@@ -2508,11 +2508,9 @@ export function mountWorkbenchApp(
   }
 
   function activateInspectorTab(tab: RightDockTab, explicit: boolean) {
-    if (tab.kind !== "builtin" || rightbar?.covered || primaryHost()?.custom) return;
-    if (tab.tab === "review") {
-      loadReviewLinesModule();
-      if (explicit || controller.store.getSnapshot().reviewStatus === "idle") void controller.loadDiffReview();
-    }
+    if (tab.kind !== "builtin" || tab.tab !== "review" || rightbar?.covered || tabHosts.get(tab)?.custom) return;
+    loadReviewLinesModule();
+    if (explicit || controller.store.getSnapshot().reviewStatus === "idle") void controller.loadDiffReview();
   }
 
   const tools = doc.createElement("button");
@@ -4515,12 +4513,15 @@ export function mountWorkbenchApp(
     requestPane(() => dock.selectRightTab({kind:"builtin", tab}));
   }
 
-  function requestPane(select:() => void) {
+  function requestPane(select:() => void, split = false) {
     nativeRequest = true;
     try {
       select();
       if (rightbar?.covered) renderRightDock();
-      else if (primaryHost()?.custom) primaryHost()?.outlet?.show(false);
+      const {rightTab,secondaryTab} = dock.store.getSnapshot();
+      const host = tabHosts.get(split && secondaryTab ? secondaryTab : rightTab);
+      if (host?.custom) host.outlet?.show(false);
+      return host?.controls;
     } finally { nativeRequest = false; }
   }
 
@@ -4531,7 +4532,7 @@ export function mountWorkbenchApp(
     const id = "file-" + file.path;
     const tab = dock.store.getSnapshot().openTabs.find(item => item.kind === "document" && item.id === id);
     const retained = tab && tabHosts.get(tab);
-    requestPane(() => dock.openDocument({type:"file", ...file, id},{split}));
+    requestPane(() => dock.openDocument({type:"file", ...file, id},{split}), split);
     // New panes read the line on mount. A retained pane needs every explicit request.
     retained?.controls?.openFile?.(file.line);
   }
@@ -4578,10 +4579,10 @@ export function mountWorkbenchApp(
   function selectInspectorTab(tab: RightDockTab, keyboard = true, options?: { replaceGuide?: boolean }) {
     const reviewStarted = !options?.replaceGuide && prepareReviewOpen(tab, true);
     dock.selectRightTab(tab, options);
-    const secondary = dock.store.getSnapshot().secondaryTab;
-    const inSplit = secondary && rightDockTabEquals(secondary,tab);
+    const {rightTab,secondaryTab} = dock.store.getSnapshot();
+    const inSplit = secondaryTab && rightDockTabEquals(secondaryTab,tab);
     if (keyboard) doc.getElementById(inSplit ? "rsi-inspector-secondary-selected" : "rsi-inspector-selected")?.focus();
-    if (!reviewStarted && !inSplit) activateInspectorTab(tab, true);
+    if (!reviewStarted && !inSplit) activateInspectorTab(rightTab, true);
   }
 
   let selectedShell: string | undefined;
@@ -5047,10 +5048,7 @@ export function mountWorkbenchApp(
           if (selected) return openPresentedFile(selected, split);
           if (!file) return;
           const {path} = file;
-          requestPane(() => dock.returnToFiles("file-" + path, split));
-          const layout = dock.store.getSnapshot();
-          const focused = split && layout.secondaryTab ? layout.secondaryTab : layout.rightTab;
-          tabHosts.get(focused)?.controls?.focusFiles?.(path);
+          requestPane(() => dock.returnToFiles("file-" + path, split), split)?.focusFiles?.(path);
         });
       host.controls = {tab:"files", ...files};
       if (focus !== undefined && !host.element.hidden) files.focusFiles(focus);
@@ -5177,7 +5175,7 @@ export function mountWorkbenchApp(
     }
     if (!rightbar?.covered) {
       activateInspectorTab(state.rightTab, false);
-      if (state.secondaryTab?.kind === "builtin" && state.secondaryTab.tab === "review") void controller.loadDiffReview();
+      if (state.secondaryTab) activateInspectorTab(state.secondaryTab, true);
     }
   }
 
@@ -5262,7 +5260,7 @@ export function mountWorkbenchApp(
         positionHost(tab,host,layout);
         if (!layer && !element.hidden) activateInspectorTab(tab,false);
       }
-      if (restore) doc.getElementById("rsi-inspector-selected")?.focus();
+      if (restore) doc.getElementById(layout.secondaryTab === tab ? "rsi-inspector-secondary-selected" : "rsi-inspector-selected")?.focus();
     }
     if (!owner || nativeRequest) present(null);
     else {
@@ -5987,9 +5985,7 @@ export function mountWorkbenchApp(
           (orderChanged && next.openTabs.indexOf(next.rightTab) !== previous.openTabs.indexOf(next.rightTab))) {
         revealSelectedTab();
       }
-      if (splitChanged && next.secondaryTab?.kind === "builtin" && next.secondaryTab.tab === "review") {
-        void controller.loadDiffReview();
-      }
+      if (splitChanged && next.secondaryTab) activateInspectorTab(next.secondaryTab, true);
     } else if (floatChanged) {
       for (const {tab,rect} of next.floating) {
         const host = tabHosts.get(tab);

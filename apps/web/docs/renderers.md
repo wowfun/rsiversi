@@ -268,8 +268,12 @@ and enforce the complete client composition contract:
   Replacement removes the native body and its subscriptions. A covered
   terminal does not start a shell. Files, running job and comparison
   shortcuts that target native controls open the native view directly.
-  The header and secondary pane stay independent. A failed contribution
-  yields to the next renderer or the built-in body.
+  Switching to a native view releases only the destination pane's
+  presenter. Keyboard activation of `showNative()` returns focus to the
+  selected tab of that pane.
+  A comparison hidden by a presenter starts no reads before the user
+  reveals it. The header and secondary pane stay independent. A failed
+  contribution yields to the next renderer or the built-in body.
 - `sidebar.right.pane.tab.title` presents inline, noninteractive content
   inside an inspector tab. Its key is the built-in tab name, `browser`
   or the full plugin dock key. The renderer receives `tabId` (including
