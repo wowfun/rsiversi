@@ -327,7 +327,6 @@ async fn core_absent_capabilities_fail_with_typed_recoverable_diagnostics() {
         let doc = HostProfileDocument {
             package_lease: None,
             id: HostProfileId::new(format!("test-{expected_capability}")).unwrap(),
-            contents: source.as_bytes().to_vec(),
             source: ProfileSource::User,
             path: Some(path),
         };
@@ -475,7 +474,6 @@ max_output_reserve_tokens = 16384
     let fixture_profile = HostProfileDocument {
         package_lease: None,
         id: HostProfileId::new("core-test").unwrap(),
-        contents: profile_text.as_bytes().to_vec(),
         source: ProfileSource::User,
         path: Some(profile_path),
     };
@@ -613,7 +611,6 @@ async fn full_with_deploy_check_disabled_previews_session_browser_independently(
     let doc = HostProfileDocument {
         package_lease: None,
         id: HostProfileId::new("browser-only").unwrap(),
-        contents: source.as_bytes().to_vec(),
         source: ProfileSource::User,
         path: Some(profile_path),
     };

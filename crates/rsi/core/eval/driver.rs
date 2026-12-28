@@ -235,7 +235,6 @@ async fn run() -> Result<serde_json::Value> {
         package_lease: None,
         id: HostProfileId::new("live")?,
         source: ProfileSource::User,
-        contents: std::fs::read(&profile_path)?,
         path: Some(profile_path),
     };
     let tools = StandardCodingTools::new(

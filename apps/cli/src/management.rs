@@ -120,9 +120,9 @@ pub(super) async fn run_profile(command: &ProfileCommand) -> u8 {
             }
             (ProfileKind::Host, ProfileOperationKind::Show) => {
                 let id = host_profile_id(&command.ids[0])?;
-                let document = catalog.host(&id).map_err(boot)?;
+                let (document, bytes) = catalog.read_host(&id).map_err(boot)?;
                 rsi_counters::observe!(Encoding);
-                let contents = std::str::from_utf8(&document.contents)
+                let contents = std::str::from_utf8(&bytes)
                     .map_err(|_| RsiError::Boot("Host Profile source is not valid UTF-8".into()))?;
                 write_profile_document(
                     command.output,

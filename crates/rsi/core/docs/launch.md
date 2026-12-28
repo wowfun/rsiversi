@@ -38,6 +38,12 @@ on the same handle that supplies the bytes, and enforce the limit through EOF.
 Only an absent launch file selects built-ins. Other open and read
 failures remain errors.
 
+Service Profile selection retains the source location and any package lease.
+It checks that a file is readable, regular and within the source limit, without
+reading or keeping a copy of its body. The compiler reads the current program
+at preflight, activation and reload. Explicit inspection and copying read the
+bounded document directly, including the built-in source for `standard`.
+
 Settings remains below config-home; Credentials, packages and media use data-home.
 The launch document is not a Settings backend. Changing one home does not silently
 change any other home; isolated environments explicitly select all five roots.

@@ -37,7 +37,7 @@ fn builtins_are_explicit_strict_and_non_shadowable() {
             .unwrap()
             .contains("rsi.application.cli")
     );
-    assert_eq!(catalog.host(&standard).unwrap().contents, b"format = 1\n");
+    assert_eq!(catalog.read_host(&standard).unwrap().1, b"format = 1\n");
 
     let shadow = catalog.application_path(&session);
     fs::create_dir_all(shadow.parent().unwrap()).unwrap();
@@ -267,7 +267,6 @@ fn host_preview_requires_absolute_authority_but_accepts_explicit_source_files() 
         id: HostProfileId::new("malformed").unwrap(),
         source: ProfileSource::User,
         path: Some(std::path::PathBuf::from("host.profile.toml")),
-        contents: b"format = 1\n".to_vec(),
     };
 
     assert!(composition.preview_host(&malformed).is_err());
@@ -282,7 +281,6 @@ fn host_preview_requires_absolute_authority_but_accepts_explicit_source_files() 
         id: HostProfileId::new("malformed").unwrap(),
         source: ProfileSource::User,
         path: Some(wrong_directory),
-        contents: b"format = 1\n".to_vec(),
     };
     assert!(composition.preview_host(&wrong_shape).is_ok());
 }

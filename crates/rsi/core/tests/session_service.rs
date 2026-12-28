@@ -253,7 +253,6 @@ fn host_profile(fixture: &Fixture) -> HostProfileDocument {
         id: HostProfileId::new("fixture").unwrap(),
         source: ProfileSource::User,
         path: Some(fixture.profile.clone()),
-        contents: std::fs::read(&fixture.profile).unwrap(),
     }
 }
 

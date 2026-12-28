@@ -126,7 +126,7 @@ impl ApplicationProfileDocument {
     }
 }
 
-/// Loaded Host Profile source with resolved provenance.
+/// Selected Host Profile location and provenance. Compilation reads current source.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HostProfileDocument {
     /// Pins the immutable package closure when the source is a package export.
@@ -137,8 +137,16 @@ pub struct HostProfileDocument {
     pub source: ProfileSource,
     /// Exact source path for a user document.
     pub path: Option<PathBuf>,
-    /// Complete bounded Profile source bytes.
-    pub contents: Vec<u8>,
+}
+
+impl HostProfileDocument {
+    pub(super) fn checked(self) -> Result<Self, ProfileCatalogError> {
+        if let Some(path) = &self.path {
+            let file = open_document(path).map_err(|error| io("open", path, error))?;
+            document_length(&file, path, MAXIMUM_PROFILE_DOCUMENT_BYTES)?;
+        }
+        Ok(self)
+    }
 }
 
 /// Canonical identity of one standard Host process generation.
@@ -372,26 +380,40 @@ impl ProfileCatalog {
         })
     }
 
-    /// Loads one effective Host Profile and rejects attempts to shadow the built-in.
+    /// Selects a readable Host Profile without retaining its source text.
     pub fn host(&self, id: &HostProfileId) -> Result<HostProfileDocument, ProfileCatalogError> {
+        self.host_location(id)?.checked()
+    }
+
+    /// Reads the selected document for inspection or copying on a single handle.
+    pub fn read_host(
+        &self,
+        id: &HostProfileId,
+    ) -> Result<(HostProfileDocument, Vec<u8>), ProfileCatalogError> {
+        let document = self.host_location(id)?;
+        let contents = match &document.path {
+            Some(path) => read_regular_file(path, MAXIMUM_PROFILE_DOCUMENT_BYTES)?,
+            None => b"format = 1\n".to_vec(),
+        };
+        Ok((document, contents))
+    }
+
+    fn host_location(
+        &self,
+        id: &HostProfileId,
+    ) -> Result<HostProfileDocument, ProfileCatalogError> {
         let path = self.host_path(id);
-        if id.as_str() == STANDARD_HOST_PROFILE {
+        let (source, path) = if id.as_str() == STANDARD_HOST_PROFILE {
             reject_shadow("Host Profile", id.as_str(), &path)?;
-            return Ok(HostProfileDocument {
-                package_lease: None,
-                id: id.clone(),
-                source: ProfileSource::Builtin,
-                path: None,
-                contents: b"format = 1\n".to_vec(),
-            });
-        }
-        let contents = read_regular_file(&path, MAXIMUM_PROFILE_DOCUMENT_BYTES)?;
+            (ProfileSource::Builtin, None)
+        } else {
+            (ProfileSource::User, Some(path))
+        };
         Ok(HostProfileDocument {
             package_lease: None,
             id: id.clone(),
-            source: ProfileSource::User,
-            path: Some(path),
-            contents,
+            source,
+            path,
         })
     }
 
@@ -482,9 +504,9 @@ impl ProfileCatalog {
             target.as_str(),
             target.as_str() == STANDARD_HOST_PROFILE,
         )?;
-        let source = self.host(source)?;
+        let (_, contents) = self.read_host(source)?;
         let path = self.host_path(target);
-        create_new_document(&path, &source.contents)?;
+        create_new_document(&path, &contents)?;
         Ok(path)
     }
 
@@ -649,31 +671,41 @@ pub(super) fn open_document(path: &Path) -> std::io::Result<fs::File> {
     options.open(path)
 }
 
-pub(super) fn read_open_document(
-    file: fs::File,
+fn document_length(
+    file: &fs::File,
     path: &Path,
     maximum: usize,
-) -> Result<Vec<u8>, ProfileCatalogError> {
+) -> Result<usize, ProfileCatalogError> {
     let metadata = file
         .metadata()
         .map_err(|error| io("inspect", path, error))?;
     if !metadata.is_file() {
         return Err(ProfileCatalogError::NotRegularFile(path.to_path_buf()));
     }
-    let too_large = || ProfileCatalogError::DocumentTooLarge {
-        path: path.to_path_buf(),
-        maximum,
-    };
-    let length = usize::try_from(metadata.len()).map_err(|_| too_large())?;
-    if length > maximum {
-        return Err(too_large());
-    }
+    usize::try_from(metadata.len())
+        .ok()
+        .filter(|length| *length <= maximum)
+        .ok_or_else(|| ProfileCatalogError::DocumentTooLarge {
+            path: path.to_path_buf(),
+            maximum,
+        })
+}
+
+pub(super) fn read_open_document(
+    file: fs::File,
+    path: &Path,
+    maximum: usize,
+) -> Result<Vec<u8>, ProfileCatalogError> {
+    let length = document_length(&file, path, maximum)?;
     let mut bytes = Vec::with_capacity(length);
     file.take(maximum as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|error| io("read", path, error))?;
     if bytes.len() > maximum {
-        return Err(too_large());
+        return Err(ProfileCatalogError::DocumentTooLarge {
+            path: path.to_path_buf(),
+            maximum,
+        });
     }
     Ok(bytes)
 }

@@ -160,41 +160,31 @@ impl LaunchConfiguration {
         &self,
         catalog: &crate::ProfileCatalog,
     ) -> crate::Result<crate::HostProfileDocument> {
-        match &self.service {
-            LaunchProfile::Catalog { id } => catalog
-                .host(&HostProfileId::new(id).map_err(invalid)?)
-                .map_err(invalid),
-            LaunchProfile::File { path } => {
-                let path = normalize_path(path, catalog.paths().config())?;
-                let contents = crate::profiles::read_regular_file(
-                    &path,
-                    crate::MAXIMUM_PROFILE_DOCUMENT_BYTES,
-                )
-                .map_err(invalid)?;
-                Ok(crate::HostProfileDocument {
-                    package_lease: None,
-                    id: HostProfileId::new("launch").map_err(invalid)?,
-                    source: crate::ProfileSource::User,
-                    path: Some(path),
-                    contents,
-                })
+        let (path, package_lease) = match &self.service {
+            LaunchProfile::Catalog { id } => {
+                return catalog
+                    .host(&HostProfileId::new(id).map_err(invalid)?)
+                    .map_err(invalid);
             }
+            LaunchProfile::File { path } => (normalize_path(path, catalog.paths().config())?, None),
             LaunchProfile::Package { package, export } => {
-                let (lease, path, contents) = package_profile(
+                let (lease, path) = package_profile(
                     catalog,
                     package,
                     export,
                     rsi_packages::ExportKind::ServiceProfile,
                 )?;
-                Ok(crate::HostProfileDocument {
-                    id: HostProfileId::new("launch").map_err(invalid)?,
-                    source: crate::ProfileSource::User,
-                    path: Some(path),
-                    contents,
-                    package_lease: Some(lease),
-                })
+                (path, Some(lease))
             }
+        };
+        crate::HostProfileDocument {
+            id: HostProfileId::new("launch").map_err(invalid)?,
+            source: crate::ProfileSource::User,
+            path: Some(path),
+            package_lease,
         }
+        .checked()
+        .map_err(invalid)
     }
 
     /// Resolves an Application reference without introducing a second Profile grammar.
@@ -203,42 +193,36 @@ impl LaunchConfiguration {
         catalog: &crate::ProfileCatalog,
         id: &ApplicationProfileId,
     ) -> crate::Result<crate::ApplicationProfileDocument> {
-        match self.applications.get(id.as_str()) {
-            None => catalog.application(id).map_err(invalid),
-            Some(LaunchProfile::Catalog { id }) => catalog
-                .application(&ApplicationProfileId::new(id).map_err(invalid)?)
-                .map_err(invalid),
+        let (path, package_lease) = match self.applications.get(id.as_str()) {
+            None => return catalog.application(id).map_err(invalid),
+            Some(LaunchProfile::Catalog { id }) => {
+                return catalog
+                    .application(&ApplicationProfileId::new(id).map_err(invalid)?)
+                    .map_err(invalid);
+            }
             Some(LaunchProfile::File { path }) => {
-                let path = normalize_path(path, catalog.paths().config())?;
-                let contents = crate::profiles::read_regular_file(
-                    &path,
-                    crate::MAXIMUM_PROFILE_DOCUMENT_BYTES,
-                )
-                .map_err(invalid)?;
-                Ok(crate::ApplicationProfileDocument {
-                    package_lease: None,
-                    id: id.clone(),
-                    source: crate::ProfileSource::User,
-                    path: Some(path),
-                    contents,
-                })
+                (normalize_path(path, catalog.paths().config())?, None)
             }
             Some(LaunchProfile::Package { package, export }) => {
-                let (lease, path, contents) = package_profile(
+                let (lease, path) = package_profile(
                     catalog,
                     package,
                     export,
                     rsi_packages::ExportKind::ApplicationProfile,
                 )?;
-                Ok(crate::ApplicationProfileDocument {
-                    id: id.clone(),
-                    source: crate::ProfileSource::User,
-                    path: Some(path),
-                    contents,
-                    package_lease: Some(lease),
-                })
+                (path, Some(lease))
             }
-        }
+        };
+        let contents =
+            crate::profiles::read_regular_file(&path, crate::MAXIMUM_PROFILE_DOCUMENT_BYTES)
+                .map_err(invalid)?;
+        Ok(crate::ApplicationProfileDocument {
+            id: id.clone(),
+            source: crate::ProfileSource::User,
+            path: Some(path),
+            contents,
+            package_lease,
+        })
     }
 
     /// Reads bounded bytes, using built-ins when `rsi.toml` is absent.
@@ -341,7 +325,7 @@ fn package_profile(
     package: &str,
     export: &str,
     kind: rsi_packages::ExportKind,
-) -> crate::Result<(std::sync::Arc<rsi_packages::PackageLease>, PathBuf, Vec<u8>)> {
+) -> crate::Result<(std::sync::Arc<rsi_packages::PackageLease>, PathBuf)> {
     let store = rsi_packages::PackageStore::open(&catalog.paths().data().join("packages"))
         .map_err(invalid)?;
     let lease = std::sync::Arc::new(
@@ -350,9 +334,7 @@ fn package_profile(
             .map_err(invalid)?,
     );
     let path = lease.export(export, kind).map_err(invalid)?;
-    let contents = crate::profiles::read_regular_file(&path, crate::MAXIMUM_PROFILE_DOCUMENT_BYTES)
-        .map_err(invalid)?;
-    Ok((lease, path, contents))
+    Ok((lease, path))
 }
 
 fn validate_reference(reference: &LaunchProfile, host: bool) -> crate::Result<()> {
@@ -581,6 +563,61 @@ mod tests {
         let file = std::fs::File::create(&path).unwrap();
         file.set_len(MAXIMUM_LAUNCH_BYTES as u64 + 1).unwrap();
         assert!(LaunchConfiguration::load(home.path()).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn service_selection_checks_files_without_reading_the_program() {
+        use rustix::fs::inotify::{self, CreateFlags, ReadFlags, Reader, WatchFlags};
+        let root = tempfile::tempdir().unwrap();
+        let paths = HostPaths::new(
+            root.path().join("config"),
+            root.path().join("data"),
+            root.path().join("state"),
+            root.path().join("cache"),
+            root.path().join("tmp"),
+        )
+        .unwrap();
+        let catalog =
+            crate::ProfileCatalog::new(paths, crate::ApplicationCatalogMetadata::default());
+        let id = HostProfileId::new("local").unwrap();
+        let path = catalog.host_path(&id);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"format = 1\n").unwrap();
+        let config = LaunchConfiguration {
+            service: LaunchProfile::File { path: path.clone() },
+            ..LaunchConfiguration::default()
+        };
+        let watch = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC).unwrap();
+        inotify::add_watch(&watch, &path, WatchFlags::ACCESS).unwrap();
+        assert_eq!(
+            config.service_profile(&catalog).unwrap().path,
+            Some(path.clone())
+        );
+        assert_eq!(catalog.host(&id).unwrap().path.as_ref(), Some(&path));
+        let mut buffer = [std::mem::MaybeUninit::uninit(); 256];
+        let mut events = Reader::new(watch, &mut buffer);
+        assert!(
+            matches!(events.next(), Err(rustix::io::Errno::AGAIN)),
+            "selection consumed the Profile body"
+        );
+        let copy = HostProfileId::new("copy").unwrap();
+        catalog.copy_host(&id, &copy).unwrap();
+        assert_eq!(events.next().unwrap().events(), ReadFlags::ACCESS);
+        assert_eq!(
+            std::fs::read(catalog.host_path(&copy)).unwrap(),
+            b"format = 1\n"
+        );
+
+        std::fs::File::create(path)
+            .unwrap()
+            .set_len(crate::MAXIMUM_PROFILE_DOCUMENT_BYTES as u64 + 1)
+            .unwrap();
+        assert!(matches!(
+            catalog.host(&id),
+            Err(crate::ProfileCatalogError::DocumentTooLarge { .. })
+        ));
+        assert!(config.service_profile(&catalog).is_err());
     }
 
     #[cfg(unix)]

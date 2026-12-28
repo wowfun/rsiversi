@@ -101,11 +101,10 @@ impl PluginFactory for ConnectionFactory {
             .host(&config.host_profile)
             .map_err(|error| self.diagnosed(error))?,
         };
-        let retained = host.contents.len() + 4096;
         Ok(PreparedActivation::with_state(
             ConfigValue::Null,
             Some(host),
-            retained,
+            4096,
         ))
     }
     async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {
