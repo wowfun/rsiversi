@@ -20,7 +20,7 @@ try {
   const original = folder + '/' + filename;
   const renamed = folder + '/Notes 2.txt';
   const created = folder + '/New notes.txt';
-  const htmlName = 'Quarterly summary with a long title.html';
+  const htmlName = 'ملخص التقرير الفصلي مع عنوان طويل.html';
   const html = `<!doctype html><html><head><style>h1{color:rgb(11, 93, 83)}</style><link rel="stylesheet" href="./style.css?v=2"></head>
     <body><h1>Review complete</h1><style>p{font-weight:600}</style><p>Text with an <a href="#link">inline link</a>.</p>
     <img alt="diagram" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12'%3E%3Ccircle fill='teal' cx='6' cy='6' r='6'/%3E%3C/svg%3E">
@@ -307,6 +307,20 @@ try {
     }));
   assert.ok(bounds.length >= 3 && bounds.every(b => b.width >= 44 && b.height >= 44 &&
     b.x + b.width <= 390 && b.y === bounds[0].y),JSON.stringify(bounds));
+  const heading = await page.locator('.rsi-file-preview > header:visible > strong').evaluate(el => {
+    const name = el.querySelector("bdi").firstChild;
+    const suffix = document.createRange();
+    suffix.setStart(name,name.data.lastIndexOf("."));
+    suffix.setEnd(name,name.length);
+    const extension = suffix.getBoundingClientRect();
+    const bounds = el.getBoundingClientRect();
+    return {
+      text:el.textContent, title:el.title, truncated:el.scrollWidth > el.clientWidth,
+      overflow:getComputedStyle(el).textOverflow,
+      visible:extension.left >= bounds.left && extension.right <= bounds.right + 1,
+    };
+  });
+  assert.deepEqual(heading,{text:htmlName,title:htmlName,truncated:true,overflow:"ellipsis",visible:true});
   const staticReads = byteReads - beforeHtml;
   assert.equal(staticReads, 0, 'Static Safe opened linked files');
   await page.screenshot({path:join(report,'html-static.png')});

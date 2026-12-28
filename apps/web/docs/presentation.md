@@ -2038,6 +2038,11 @@ the file tree. A timeout has its own localized explanation.
 An installed presentation can handle the selected file before the
 built-in viewer opens. If it cannot display the file, the next available
 presentation takes over in the same pane.
+The file heading shows its path relative to the workspace, with the file
+name visually distinct from its directory. If space runs out, use a leading
+ellipsis and keep the end of the name and extension visible. Preserve the
+full text for selection and the title tooltip. Keep the path in directory
+order even when a component uses right-to-left script.
 Contributed actions wrap below the file heading. File-specific recovery
 actions appear with Retry and disappear on the next attempt.
 Switching back to a recent file can reuse its bytes while the file remains

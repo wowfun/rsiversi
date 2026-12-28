@@ -2187,17 +2187,18 @@ html[data-input-modality="keyboard"] .rsi-file-nav-header input[type="search"]:f
   border-bottom: 0.5px solid var(--rsi-border-l3);
 }
 .rsi-file-preview > header > strong {
-  display: flex;
   flex: 1;
-  justify-content: flex-end;
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
+  /* Place the ellipsis on the left. The path itself keeps directory order. */
+  direction: rtl;
+  text-align: left;
+  text-overflow: ellipsis;
   font-size: 13px;
   font-weight: 500;
 }
-.rsi-file-preview > header > strong > span { flex: none; color: var(--rsi-text-muted); }
-.rsi-file-preview > header > strong > bdi { flex: none; margin-inline-end: auto; }
+.rsi-file-directory { color: var(--rsi-text-muted); }
 .rsi-file-preview > p, .rsi-file-viewer > p { padding-inline: 12px; }
 .rsi-file-preview > header > .rsi-open-in-split { flex: none; }
 .rsi-file-preview .rsi-open-in-split > button { background: transparent; }

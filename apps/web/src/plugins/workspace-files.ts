@@ -209,14 +209,18 @@ export function mountWorkspaceFiles(
     const {textPath, name} = selected;
     const prefix = textPath?.slice(0, textPath.lastIndexOf("/") + 1);
     heading.title = textPath ?? name;
-    if (prefix) {
-      const directory = doc.createElement("span");
-      directory.textContent = prefix;
-      heading.append(directory);
-    }
     const label = doc.createElement("bdi");
+    label.dir = "ltr";
     label.textContent = name;
-    heading.append(label);
+    if (prefix) {
+      const path = doc.createElement("span");
+      path.dir = "ltr";
+      const directory = doc.createElement("span");
+      directory.className = "rsi-file-directory";
+      directory.textContent = prefix;
+      path.append(directory, label);
+      heading.append(path);
+    } else heading.append(label);
   }
   const previewActionsBtn = button(t("files.actions"), "more");
   previewActionsBtn.dataset.fileActionTrigger = "preview";
