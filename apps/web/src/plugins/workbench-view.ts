@@ -4604,13 +4604,12 @@ export function mountWorkbenchApp(
     requestPane(() => dock.openDocument({type, seq, id:type + "-" + seq}));
 
   function openPresentedFile(file: WorkspaceFileSelection, split = false) {
-    const active = selectedDocument(dock.store.getSnapshot());
-    const readPane = primaryHost()?.controls;
-    if (readPane?.openFile && active?.type === "file" && active.path === file.path && active.line === file.line) {
-      void readPane.openFile(file.line);
-      return;
-    }
-    requestPane(() => dock.openDocument({type:"file", ...file, id:"file-" + file.path},{split}));
+    const id = "file-" + file.path;
+    const tab = dock.store.getSnapshot().openTabs.find(item => item.kind === "document" && item.id === id);
+    const retained = tab && tabHosts.get(tab);
+    requestPane(() => dock.openDocument({type:"file", ...file, id},{split}));
+    // New panes read the line on mount. A retained pane needs every explicit request.
+    retained?.controls?.openFile?.(file.line);
   }
 
   interface PaneControls {
@@ -6061,8 +6060,6 @@ export function mountWorkbenchApp(
     if (hidden || rightbar?.covered) return;
     const splitChanged = next.secondaryTab !== previous.secondaryTab;
     const floatChanged = next.floating !== previous.floating;
-    const file = next.documents !== previous.documents ? selectedDocument(next) : undefined;
-    const existing = file && primaryHost();
     if (primaryChanged || splitChanged || compactChanged || next.fullscreen !== previous.fullscreen) {
       inspectorDrag.cancel();
       renderDrawerScrim();
@@ -6085,7 +6082,6 @@ export function mountWorkbenchApp(
         if (host) positionFloat(host.element,rect);
       }
     }
-    if (file?.type === "file" && file !== selectedDocument(previous)) existing?.controls?.openFile?.(file.line);
     if (next.splitRatio !== previous.splitRatio && next.secondaryTab) splitSize.sync(next.splitRatio);
   });
 

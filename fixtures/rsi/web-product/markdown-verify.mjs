@@ -123,19 +123,43 @@ try {
   assert.equal(await find.evaluate(()=>String([...CSS.highlights.get("source-match")][0])), "row5999 =");
   await find.press("Escape");
   assert(await pre.evaluate(el => el === document.activeElement));
+  const shellChanges = await page.locator("#rsi-inspector-content").evaluateHandle(shell => {
+    const changes = [];
+    const observer = new MutationObserver(entries => {
+      for (const entry of entries) changes.push(entry.attributeName);
+    });
+    observer.observe(shell, {attributes:true});
+    return () => { observer.disconnect(); return changes; };
+  });
   await links.filter({hasText:"line 12"}).click();
   await sourceFrame.locator('[data-line="12"].is-target').waitFor();
   await links.filter({hasText:"line 4900"}).click();
   await late.waitFor();
+  assert.deepEqual(await shellChanges.evaluate(finish => finish()), []);
+  await shellChanges.dispose();
   assert.equal(documentReads-reads,1);
   assert.equal(presence.length,1);
   await page.screenshot({path:join(report,"source-view.png")});
+  await pre.press("Control+f");
+  await find.fill("row12 =");
+  await sourceFrame.locator('[data-line="12"]').waitFor();
+  await find.press("Escape");
+  assert.equal(await late.count(), 0);
   await links.filter({hasText:"the file"}).click();
   await page.locator('.rsi-file-viewer .rsi-inline-preview[title="sample.md"]').getByText('The link reached the workspace.').waitFor();
   await page.screenshot({path:join(report, 'workspace-link.png')});
+  const previousReads = documentReads;
+  await refs.first().press("Enter");
+  await late.waitFor();
+  assert(await late.evaluate(el => {
+    const box = el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+  }), "opening the same line in a retained preview must reveal the target again");
+  assert.equal(documentReads, previousReads, "a retained preview must not fetch the same file again");
+  await page.screenshot({path:join(report, 'workspace-link-return.png')});
   assert.deepEqual(errors, []);
   await writeBrowserResult(join(report, 'result.json'), browser,
-    {status:'passed', presence, sessionFeedback, coldRetraction:true, ratingReads, blankGrammarLoads, grammars, ordinaryImports:0, formulaImports:imports, formulas:2, sourceLines:6000, rendered, sourceReads:1, workspacePreview:true, systemPromptPreview:true});
+    {status:'passed', presence, sessionFeedback, coldRetraction:true, ratingReads, blankGrammarLoads, grammars, ordinaryImports:0, formulaImports:imports, formulas:2, sourceLines:6000, rendered, sourceReads:1, retainedLineReveal:true, workspacePreview:true, systemPromptPreview:true});
 } finally {
   await browser?.close();
   try { await service?.close(); } finally { await closePaired(); }

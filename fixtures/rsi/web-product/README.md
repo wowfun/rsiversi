@@ -21,7 +21,10 @@ parser unloaded. The first formatted reply decodes named references
 without a second render. Ordinary Markdown incurs no formula module
 request. Settled formulas share one local module and render accessible
 MathML. The check also covers CJK emphasis, task lists, diff highlighting,
-inert HTML and a workspace link. It seeds a saved answer judgment directly
+inert HTML and workspace links. It moves away from a linked line with
+Find, visits a different file and reopens the original link. The first
+preview must reveal the requested line again without fetching the source
+twice. It seeds a saved answer judgment directly
 on the Host, activates the cold rating once and verifies the retraction
 without a dialog or a second read. The same session records feedback from
 the slash menu. Read the plugin segment back, compare the exact note and

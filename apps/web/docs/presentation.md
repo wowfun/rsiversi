@@ -270,8 +270,9 @@ keeps line numbers and wrapping without repeating the file type. Code, text
 and Markdown or HTML source share in-document find. Primary+F opens it,
 Enter and Shift+Enter move between literal matches, and Escape returns focus
 to the source. A line link shows the corresponding one-based source line
-with a temporary mark, including when the same file is already open.
-The preview's [HTML modes](renderers.md) open with Static Safe selected.
+with a temporary mark. Activating the same link again reveals that line
+even in a retained, inactive file tab. Switching tabs directly keeps the
+reader's position. The preview's [HTML modes](renderers.md) open with Static Safe selected.
 
 The right-dock `Browser` is independent of restricted Agent browser automation
 (`crates/rsi/browser`). Web and Desktop both offer it by default. Web users
