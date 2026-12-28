@@ -2,6 +2,7 @@ import type { SlotRegistry } from "../kernel/slots.ts";
 import { pluginControls } from "./plugin-controls.ts";
 import { t } from "../kernel/i18n.ts";
 import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
+import { utf8Bytes } from "../kernel/utf8.ts";
 import { CONFIG_API, SETTINGS_API, credentialStatus, type CredentialStatusWire, type SettingsVersionWire } from "../models/setup-store.ts";
 
 export interface SettingsDescription<T = Record<string, unknown>> {
@@ -22,16 +23,27 @@ export interface RetrievalProviderInfo {
   id: string;
   title: string;
   description: string;
-  credential: RetrievalCredential | null;
 }
 
-export interface RetrievalProviders {
-  search: RetrievalProviderInfo[];
-  fetch: RetrievalProviderInfo[];
+function providerChoices(items: unknown): RetrievalProviderInfo[] {
+  if (!Array.isArray(items) || items.length > 32) throw Error("Invalid retrieval provider list");
+  const ids = new Set(["disabled"]);
+  for (const item of items) {
+    if (typeof item?.id !== "string" || !/^[a-z0-9_-]{1,64}$/.test(item.id) || ids.has(item.id) ||
+        typeof item.title !== "string" || !item.title || utf8Bytes(item.title, 128) > 128 ||
+        typeof item.description !== "string" || utf8Bytes(item.description, 512) > 512 ||
+        /[\p{Cc}\p{Cs}]/u.test(item.title) || /[\p{Cc}\p{Cs}]/u.test(item.description)) {
+      throw Error("Invalid retrieval provider");
+    }
+    ids.add(item.id);
+  }
+  return items;
 }
 
-export function readRetrievalProviders(mux: MuxClient, signal: AbortSignal) {
-  return mux.call<RetrievalProviders>(`/api/v2/${CONFIG_API}/retrieval/providers/2/read`, {}, signal);
+export async function readRetrievalProviders(mux: MuxClient, signal: AbortSignal) {
+  const { search, fetch } = await mux.call<{search:unknown; fetch:unknown}>(
+    `/api/v2/${CONFIG_API}/retrieval/providers/2/read`, {}, signal);
+  return { search: providerChoices(search), fetch: providerChoices(fetch) };
 }
 
 export function settingsError(error: unknown) {

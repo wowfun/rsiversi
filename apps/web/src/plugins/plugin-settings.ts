@@ -190,30 +190,33 @@ function options(
       box.append(field, hint);
       section.append(head, box);
       controls.append(section);
-      let choices: RetrievalProviderInfo[] = [];
+      let choices: RetrievalProviderInfo[] | undefined;
+      let missing: HTMLOptionElement | undefined;
       function labelFor(id: string, fallback: string) {
         const key = "pluginSettings.search.provider." + id;
         const label = t(key);
         return key === label ? fallback : label;
       }
-      function describe() {
-        const id = input.value;
-        hint.dataset.retrievalProvider = id;
-        const key = "pluginSettings.search." + (id === off.value ? kind + "DefaultHint" : "hint." + id);
-        const text = t(key);
-        hint.textContent = text === key ? choices.find(choice => choice.id === id)?.description ?? "" : text;
-      }
       function write(value: string) {
-        // Settings and provider discovery arrive independently. Keep a saved choice
-        // visible until discovery succeeds, even when the operator can only turn it off.
-        if (value !== off.value && !choices.some(choice => choice.id === value)) {
-          const saved = element("option", labelFor(value, value));
-          saved.value = value;
-          saved.disabled = true;
-          input.replaceChildren(off, saved);
+        const choice = choices?.find(item => item.id === value);
+        missing?.remove();
+        missing = undefined;
+        if (value !== off.value && !choice) {
+          const label = labelFor(value, value);
+          missing = element("option", choices ? `${label} (${t("pluginSettings.unavailableBadge")})` : label);
+          missing.value = value;
+          missing.disabled = true;
+          input.append(missing);
         }
         input.value = value;
-        describe();
+        hint.dataset.retrievalProvider = value;
+        if (missing && choices) {
+          hint.textContent = t("pluginSettings.search.unavailableHint");
+          return;
+        }
+        const key = "pluginSettings.search." + (value === off.value ? kind + "DefaultHint" : "hint." + value);
+        const text = t(key);
+        hint.textContent = text === key ? choice?.description ?? "" : text;
       }
       function show(list: RetrievalProviderInfo[]) {
         choices = list;
@@ -225,7 +228,7 @@ function options(
         }));
         write(current);
       }
-      input.addEventListener("change", describe);
+      input.addEventListener("change", () => write(input.value));
       return {box, input, show, write};
     }
 
@@ -439,7 +442,7 @@ function options(
       unavailableDefault = doc.createElement("optgroup");
       unavailableDefault.label = t("pluginSettings.subagent.unavailableGroup");
       const opt = modelOption(doc, draftDefaultModel);
-      opt.textContent = `${selected} (${t("pluginSettings.subagent.unavailableBadge")})`;
+      opt.textContent = `${selected} (${t("pluginSettings.unavailableBadge")})`;
       unavailableDefault.append(opt);
       defaultModelSelect.append(unavailableDefault);
     }
@@ -495,7 +498,7 @@ function options(
             cb.checked = draftAllowedSet.has(key);
             lbl.append(cb, element("span", key));
             if (isUnavailable) {
-              lbl.append(element("span", t("pluginSettings.subagent.unavailableBadge"), "rsi-pill"));
+              lbl.append(element("span", t("pluginSettings.unavailableBadge"), "rsi-pill"));
             }
             groupEl.append(lbl);
           }

@@ -3269,7 +3269,12 @@ Web search and fetch presents two provider sections (`Web search provider` and
 (with an explicit Retry control on failure) to display the Host's active Search
 and Fetch provider descriptions. The available choices follow the
 [retrieval owner](../../../crates/rsi-retrieval/README.md). Each capability
-selects one of its published providers or Disabled. Each section and
+selects one of its published providers or Disabled. Publish both lists
+together after checking bounded labels and distinct provider IDs within
+each list. An invalid list leaves both selections intact and offers Retry.
+Keep an unlisted saved provider visible but unselectable alongside the
+available choices. Mark it unavailable only after successful discovery.
+Discarding edits restores that selection. Each section and
 selector share a heading. The hint follows the selection and explains what
 leaves the Host. Selecting DeepSeek discloses the paid API, the query or
 public URL it receives and the dedicated key shared by Search and Fetch.

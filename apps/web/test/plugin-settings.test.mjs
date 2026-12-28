@@ -570,6 +570,50 @@ test("unavailable Subagent routes stay distinct on catalog failure and reconcile
   view.dispose();
 });
 
+test("web search publishes complete provider lists and keeps alternatives for an unavailable saved choice", async () => {
+  setLocale("en");
+  const doc = makeDoc();
+  const host = doc.createElement("div");
+  doc.body.append(host);
+  const available = {id:"deepseek-search-api",title:"DeepSeek",description:"Search",credential:"deepseek"};
+  const local = {id:"local",title:"Direct fetch",description:"Fetch",credential:null};
+  let fetch = null;
+  const view = mountPluginSettings(host, "search", {mux:{async call(path) {
+    if (path.endsWith("/settings/describe/3/read")) return {
+      namespace:"rsi.retrieval",version:{scope_id:"s",revision:1},writable:true,
+      value:{web_search:"exa",web_fetch:"disabled"},
+    };
+    if (path.endsWith("/retrieval/providers/2/read")) return {search:[available],fetch};
+    throw new Error("unexpected request " + path);
+  }}}, new SlotRegistry());
+  await flush();
+  const search = host.find(el => el.name === "web_search");
+  const values = () => search.children.map(el => el.value);
+  for (const next of [[local,local],[{...local,title:"中".repeat(43)}],[local]]) {
+    assert.deepEqual(values(),["disabled","exa"]);
+    assert.doesNotMatch(search.lastChild.textContent,/unavailable/);
+    const retry = host.find(el => el.dataset.action === "retry-retrieval-providers");
+    assert(retry, "Invalid Fetch choices must leave both lists pending");
+    fetch = next;
+    retry.click();
+    await flush();
+  }
+  assert.deepEqual(values(),["disabled",available.id,"exa"]);
+  assert.equal(search.value,"exa");
+  assert(search.lastChild.disabled);
+  assert.match(search.lastChild.textContent,/Exa Search.*unavailable/);
+  const hint = host.find(el => el.id === search.getAttribute("aria-describedby"));
+  assert.match(hint.textContent,/available provider/);
+  search.value = available.id;
+  search.dispatchEvent({type:"change"});
+  assert.deepEqual(values(),["disabled",available.id]);
+  assert.match(hint.textContent,/paid DeepSeek/);
+  host.find(el => el.dataset.action === "discard-plugin-settings").click();
+  assert.equal(search.value,"exa");
+  assert.deepEqual(values(),["disabled",available.id,"exa"]);
+  view.dispose();
+});
+
 test("web search settings preserve saved providers and drafts through failed discovery, retry, and individual resets", async () => {
   setLocale("en");
   const doc = makeDoc();
