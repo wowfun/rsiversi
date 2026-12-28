@@ -1404,7 +1404,11 @@ async fn discovery_provider() -> (String, tokio::task::JoinHandle<()>) {
         .route("/v1/models", axum::routing::get(candidates))
         .route("/equal/models", axum::routing::get(|| async { axum::Json(json!({"data":[{"id":"equal-capacity", "context_window_tokens":10, "max_output_tokens":10}]})) }))
         .route("/expanded/models", axum::routing::get(|| async {
-            let rows: Vec<_> = (0..4096).map(|i| json!({"id":format!("{}{i:04}", "a".repeat(251)), "name":format!("{}{}", "\0".repeat(93), "n".repeat(163))})).collect();
+            // Valid escaped strings keep the upstream list within the byte limit
+            // while the normalized response adds two absent token fields per row.
+            let prefix = "\\".repeat(251);
+            let name = format!("{}{}", "\\".repeat(214), "n".repeat(42));
+            let rows: Vec<_> = (0..4096).map(|i| json!({"id":format!("{prefix}{i:04}"), "name":name})).collect();
             let models: Vec<rsi_ai_protocol::DiscoveredModel> = rows.iter().map(|row| serde_json::from_value(row.clone()).unwrap()).collect();
             rsi_ai_protocol::validate_discovered_models(&models).unwrap();
             assert!(serde_json::to_vec(&models).unwrap().len() > rsi_ai_protocol::MAX_DISCOVERY_BYTES);
