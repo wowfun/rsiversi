@@ -42,6 +42,7 @@ async function exercise(locale) {
   const shortcuts = page.locator('.rsi-mine-rail');
   const button = name => detail.getByRole('button',{name,exact:true});
   const input = name => detail.locator('[name="' + name + '"]');
+  const focused = locator => locator.evaluate(el => document.activeElement === el);
   const submit = () => detail.locator('button[type=submit]').click();
   async function capture(name) {
     const section = page.locator('[id^=rsi-plugins-][role=tabpanel]:visible');
@@ -198,20 +199,35 @@ async function exercise(locale) {
     namespace:'rsi.shell',expected:{scope_id:shell.scope_id,revision:shell.revision},fields:{output_bytes:outputBytes},
   });
   assert.equal(changed.status,200);
-  await submit();
+  const shellSave = detail.locator('button[type=submit]');
+  await shellSave.press('Enter');
   await detail.getByText(zh ? /草稿已保留/ : /draft is still here/).waitFor();
   assert.equal(await input('timeout_ms').inputValue(),'3271');
-  await button(zh ? '刷新':'Reload').click();
+  const reload = button(zh ? '刷新':'Reload');
+  assert(await focused(reload), 'A conflict should focus Reload');
+  await reload.press('Enter');
   await waitUntil(async () => await input('output_bytes').inputValue() === String(outputBytes),'reload accepted values');
+  assert(await focused(input('timeout_ms')));
   await input('timeout_ms').fill(zh ? '9000':'8000');
-  await save();
+  await shellSave.press('Enter');
+  const shellReceipt = detail.getByText(zh ? '已保存更改。':'Changes saved.',{exact:true});
+  await shellReceipt.waitFor();
+  assert(await focused(shellReceipt), 'The receipt should take focus when Save disables itself');
   assert.deepEqual((await read('rsi.shell')).value,{timeout_ms:zh ? 9000:8000,output_bytes:outputBytes});
   await detail.locator('[data-overridden-field="timeout_ms"]:visible').waitFor();
-  await detail.locator('[data-action="reset-field-timeout_ms"]').click();
+  await detail.locator('[data-action="reset-field-timeout_ms"]').press('Enter');
   await detail.getByText(zh ? '已恢复继承值。' : 'Restored inherited value.', {exact:true}).waitFor();
+  assert(await focused(input('timeout_ms')), 'Reset should focus the affected field');
   assert.deepEqual((await api('settings','describe','read',{namespace:'rsi.shell'})).body.overridden, ['output_bytes']);
   await input('timeout_ms').fill(zh ? '9000':'8000');
-  await save();
+  await shellSave.evaluate(save => {
+    save.focus();
+    save.click();
+    save.closest('.rsi-plugin-detail').querySelector('.rsi-plugin-back').focus();
+  });
+  await shellReceipt.waitFor();
+  assert(await focused(detail.locator('.rsi-plugin-back')), 'A completed save should respect a later focus change');
+  assert(await shellSave.isDisabled());
   assert.deepEqual((await read('rsi.shell')).value,{timeout_ms:zh ? 9000:8000,output_bytes:outputBytes});
   await capture('shell');
   await back();

@@ -117,6 +117,9 @@ class FakeElement {
   focus() {
     this.ownerDocument.activeElement = this;
   }
+  contains(element) {
+    return Boolean(this.find(node => node === element));
+  }
   findAll(pred) {
     const out = [];
     const walk = node => {
@@ -270,9 +273,11 @@ test("shell settings shows Overridden badge and resets one field without disturb
   outputInput.value = "9999";
   outputInput.dispatchEvent({ type: "input" });
 
+  timeoutReset.focus();
   timeoutReset.click();
   await flush();
 
+  assert(doc.activeElement === timeoutInput, "A fast reset must move focus before the old control disappears");
   assert.equal(timeoutInput.value, "120000");
   assert.equal(timeoutBadge.hidden, true);
   assert.equal(timeoutReset.hidden, true);

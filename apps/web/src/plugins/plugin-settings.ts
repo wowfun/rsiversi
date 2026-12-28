@@ -122,7 +122,8 @@ function options(
   const isRetrieval = namespace === "rsi.retrieval";
   const notice = element("p");
   notice.setAttribute("role", "status");
-  const reload = button(t("browser.reload"), () => void load(true));
+  notice.tabIndex = -1;
+  const reload = button(t("browser.reload"), () => void load());
   const form = element("form");
   form.autocomplete = "off";
   const controls = element("fieldset", "", "rsi-plugin-form");
@@ -608,6 +609,20 @@ function options(
     else syncSaveState();
   }
 
+  function beginRequest(fallback: HTMLElement = notice) {
+    const active = doc.activeElement;
+    const restore = active && form.contains(active) ? inputs.find(input => input === active) ?? fallback : undefined;
+    setBusy(true);
+    return () => {
+      if (signal.aborted) return;
+      setBusy(false);
+      const current = doc.activeElement;
+      if (!restore || (current !== active && current !== doc.body)) return;
+      if (!reload.hidden) reload.focus();
+      else (writable ? restore : notice).focus();
+    };
+  }
+
   function syncSubagentDraftFromSnapshot(snapshot: Configuration<Fields>) {
     if (!isSubagent) return;
     draftDefaultModel = isModelRef(snapshot.value.default_model) ? snapshot.value.default_model : undefined;
@@ -641,14 +656,14 @@ function options(
 
   async function resetOneField(fieldName: string) {
     if (!accepted || busy || !writable) return;
-    setBusy(true);
+    const scalar = inputs.find(input => input.name === fieldName);
+    const finish = beginRequest(scalar ?? (fieldName === "default_model" ? defaultModelSelect : allowPolicySelect));
     notice.textContent = t("pluginSettings.saving");
     try {
       const snapshot = await resetSettingField<Fields>(mux, namespace, accepted, fieldName, signal);
       if (signal.aborted) return;
       accepted = snapshot;
       overridden.delete(fieldName);
-      const scalar = inputs.find(input => input.name === fieldName);
       if (scalar) {
         writeScalar(scalar, snapshot.value[fieldName]);
       } else if (isSubagent && fieldName === "default_model") {
@@ -667,12 +682,12 @@ function options(
       notice.textContent = settingsError(error);
       reload.hidden = false;
     } finally {
-      setBusy(false);
+      finish();
     }
   }
 
-  async function load(moveFocus = false) {
-    setBusy(true);
+  async function load() {
+    const finish = beginRequest(inputs[0]);
     notice.textContent = t("plugin.state.loading");
     try {
       const response = await describeSettings<Fields>(mux, namespace, signal);
@@ -691,9 +706,8 @@ function options(
       notice.textContent = settingsError(error);
       reload.hidden = false;
     } finally {
-      setBusy(false);
+      finish();
     }
-    if (moveFocus && accepted) inputs[0]?.focus();
   }
 
   function changed() {
@@ -711,7 +725,7 @@ function options(
     if (!accepted || save.disabled || busy || !writable) return;
     const { setFields, resetFields, invalid } = pendingMutations();
     if (invalid) return;
-    setBusy(true);
+    const finish = beginRequest();
     notice.textContent = t("pluginSettings.saving");
     try {
       let current = accepted;
@@ -735,9 +749,9 @@ function options(
       notice.textContent = settingsError(error);
       reload.hidden = false;
     } finally {
-      setBusy(false);
+      finish();
     }
-  });
+  }, {signal});
   controls.hidden = !isRetrieval;
   reload.hidden = save.hidden = true;
   void load();

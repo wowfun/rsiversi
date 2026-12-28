@@ -154,6 +154,8 @@ itself negotiates the service connection.
   Check that its associated hint describes the returned tail and the
   optional file containing the full output.
   Reload the newer value before saving the timeout against it.
+  Verify keyboard focus after refusal, reload, save and field reset. A
+  delayed save must respect focus moved to Back to plugins.
   The MCP shortcut and Connectors must share the same server editor.
   Keep the previous server row across a settings save. Activating its
   retired controls must preserve the new draft and the stored version.

@@ -3077,6 +3077,10 @@ settings providers disable editing and reset controls. Settings saves apply only
 edited fields under their original registration and revision. Discard restores
 the last accepted values locally. One accepted reply updates the displayed
 values and controls together. A stale draft stays available until reloaded.
+When disabling a focused control drops keyboard focus, return it to the
+saved field or confirmation after a save, to the affected control after
+a reset, and to Reload after a conflict. Reload returns focus to the first
+editable field. A pending action cannot take focus from a new destination.
 Leaving the plugin retires pending edits and their UI callbacks.
 Shell controls describe the [foreground wait and retained output](../../../crates/rsi-shell/native/README.md).
 The output limit hint distinguishes the end of each stream returned in the
