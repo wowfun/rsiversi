@@ -10771,14 +10771,29 @@ async function checkInspectorGuide(context, origin, locale) {
     const files=start.locator('[data-guide="files"]');
     await opener.click();
     await files.waitFor();
-    const [browserBox,otherBox]=await Promise.all(["browser","more"].map(id=>start.locator('[data-guide="'+id+'"]').boundingBox()));
-    assert.equal(browserBox.y,otherBox.y);
-    assert(browserBox.x+browserBox.width<otherBox.x && browserBox.height>=44 && otherBox.height>=44);
+    for (const width of [320,336]) {
+      await page.setViewportSize({width,height:688});
+      const [browserBox,otherBox]=await Promise.all(["browser","more"].map(id=>start.locator('[data-guide="'+id+'"]').boundingBox()));
+      assert.equal(browserBox.y,otherBox.y);
+      assert(browserBox.x+browserBox.width<otherBox.x && browserBox.height>=44 && otherBox.height>=44);
+      if (width===320 && process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"guide-compact-"+locale+".png")});
+    }
+    for (const scheme of ["dark","light"]) {
+      await emulateTheme(page,scheme);
+      const caption = await files.evaluate(card=>[
+        getComputedStyle(card.querySelector(".rsi-guide-desc")).color,
+        getComputedStyle(card).backgroundColor,
+      ]);
+      assert(colorContrast(...caption) >= 4.5, caption.join(" on "));
+    }
     const terminal=start.locator('.rsi-guide-shell');
     const launch=terminal.getByRole("button").first();
     const picker=terminal.getByRole("button",{name:locale==="en"?"Shell for new tabs":"新标签页的 Shell"});
     const [main,shell]=await Promise.all([launch.boundingBox(),picker.boundingBox()]);
     assert(main.x+main.width<=shell.x && shell.width>=44 && shell.height>=44);
+    const title = await launch.locator(".rsi-guide-title").boundingBox();
+    const glyph = await picker.locator("svg").boundingBox();
+    assert(Math.abs(title.y + title.height/2 - glyph.y - glyph.height/2) <= 1, "shell chooser aligns with title");
     await launch.focus();
     await page.keyboard.press("Tab");
     assert(await picker.evaluate(el=>el===document.activeElement));

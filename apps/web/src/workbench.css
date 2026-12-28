@@ -2082,11 +2082,9 @@ html[data-input-modality="keyboard"] .rsi-file-nav-header input[type="search"]:f
   font-size: 14px;
   line-height: 1.4;
   cursor: pointer;
-  transition: background-color var(--rsi-transition-fast) ease, border-color var(--rsi-transition-fast) ease;
 }
 :is(.rsi-guide-card, .rsi-guide-shells):is(:hover, [aria-expanded="true"]) {
   background: var(--rsi-hover-bg);
-  border-color: var(--rsi-border-l3);
 }
 .rsi-guide-icon {
   flex: none;
@@ -2123,7 +2121,7 @@ html[data-input-modality="keyboard"] .rsi-file-nav-header input[type="search"]:f
   width: min(380px,100%);
 }
 .rsi-guide-tools > .rsi-guide-card {
-  flex: 1 1 138px;
+  flex: 1 1 130px;
   width: auto;
   min-width: 0;
   gap: 8px;
@@ -2144,21 +2142,23 @@ html[data-input-modality="keyboard"] .rsi-file-nav-header input[type="search"]:f
   border-start-end-radius: 0;
   border-end-end-radius: 0;
 }
+.rsi-guide-shell .rsi-guide-title { line-height: 20px; }
 .rsi-guide-shells {
+  align-items: flex-start;
   justify-content: center;
   width: 56px;
-  padding: 0;
+  padding: 14px 0;
   border-inline-start: 0;
   border-start-start-radius: 0;
   border-end-start-radius: 0;
   color: var(--rsi-text-muted);
 }
-.rsi-guide-shells .rsi-icon { width: 14px; height: 14px; }
+.rsi-guide-shells .rsi-icon { width: 14px; height: 20px; }
 .rsi-guide-desc {
   display: block;
   font-size: 11px;
   line-height: 1.4;
-  color: var(--rsi-text-tertiary);
+  color: var(--rsi-text-hint);
 }
 .rsi-guide-slot-host {
   width: min(380px, 100%);

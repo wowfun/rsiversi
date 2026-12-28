@@ -120,10 +120,11 @@ Start groups workspace tools as rounded cards (Workspace files, New terminal,
 optional Browser, and More tools for Diff Review, Tasks, Browser toggle on Web,
 and plugins) and hosts the `sidebar.right.tab.guide` extension slots.
 Each card uses the 20-pixel corner radius. Start reserves the same space above
-the cards for both tab-strip heights. The terminal card has adjacent controls
-for starting the default shell and choosing a different one. Each control
-owns its full hit area and focus ring. Browser and More tools share the
-final row when both fit. Choosing
+the cards for both tab-strip heights. Captions use the same contrast as
+composer hints. When changing themes, update the card and caption together. The terminal card has adjacent controls for starting the
+default shell and choosing a different one. Its title aligns with the
+chooser on a 20-pixel line. Each control owns its full hit area and focus
+ring. Browser and More tools share the final row from 320 pixels wide. Choosing
 a card replaces Start unless the user has pinned it. The tab context menu
 offers Close, Close Other Tabs and Close Tabs to the Right alongside plugin
 menu items. Context menu actions, including plugin actions, have a minimum
