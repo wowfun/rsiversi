@@ -201,6 +201,27 @@ async fn position_metadata_capacity_is_reusable_and_does_not_reserve_fibers_or_b
 }
 
 #[tokio::test]
+async fn a_partial_reorder_keeps_omitted_siblings_in_published_order() {
+    let runtime = Runtime::default();
+    let root = runtime.root();
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let mut positions = Vec::new();
+    for label in ["a", "b", "c", "d"] {
+        let position = root.child_position().unwrap();
+        let (_, context) = owner(&root.with_child_position(&position).unwrap()).await;
+        listen(&context, label, &log, false);
+        positions.push(position);
+    }
+    root.reorder_children(&[positions[3].clone(), positions[1].clone()])
+        .unwrap();
+    assert_eq!(observed(&root, &log), ["d", "b", "a", "c"]);
+    root.reorder_children(&[positions[0].clone(), positions[2].clone()])
+        .unwrap();
+    assert_eq!(observed(&root, &log), ["a", "c", "d", "b"]);
+    assert!(runtime.shutdown().await.is_clean());
+}
+
+#[tokio::test]
 async fn nested_parent_reorder_and_compensation_leave_another_parents_order_intact() {
     let runtime = Runtime::new(RuntimeLimits::default()).unwrap();
     let root = runtime.root();
@@ -472,7 +493,9 @@ async fn contribution_order_capture_is_consistent_across_reorder_and_rejects_oth
     let runtime = Runtime::default();
     let root = runtime.root();
     let a = root.child_position().unwrap();
+    let removed = root.child_position().unwrap();
     let b = root.child_position().unwrap();
+    drop(removed);
     let (_, ac) = owner(&root.with_child_position(&a).unwrap()).await;
     let (_, bc) = owner(&root.with_child_position(&b).unwrap()).await;
     let registrar = Arc::new(Registrar::default());
@@ -512,11 +535,21 @@ async fn contribution_order_capture_is_consistent_across_reorder_and_rejects_oth
         captured.is_current(),
         "publishing the same order changed ranks"
     );
-    root.reorder_children(&[b, a]).unwrap();
+    root.reorder_children(std::slice::from_ref(&b)).unwrap();
     assert!(!captured.is_current());
     assert!(captured.ranks()[1] < captured.ranks()[0]);
     let current = rsi_meta::RegistrationOrderSnapshot::capture(&positions).unwrap();
     assert!(current.ranks()[0] < current.ranks()[1]);
+    root.reorder_children(std::slice::from_ref(&b)).unwrap();
+    assert!(
+        current.is_current(),
+        "repeating the reordered prefix invalidated ranks"
+    );
+    assert!(root.reorder_children(&[a.clone(), b.clone(), a]).is_err());
+    assert!(
+        current.is_current(),
+        "invalid input changed the visible order"
+    );
     let other = Runtime::default();
     let (_, other_context) = owner(&other.root()).await;
     let _other = registrar

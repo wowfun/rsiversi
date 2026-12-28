@@ -1,6 +1,6 @@
 use super::{Context, FiberData, FiberId, MetaError, Owner, Result, Runtime, RuntimeState};
 use rsi_counters::Mutex;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, MutexGuard};
@@ -39,12 +39,7 @@ impl fmt::Debug for ChildPosition {
 struct OrderState {
     next: u64,
     revision: Arc<()>,
-    positions: BTreeMap<u64, Entry>,
-    scopes: BTreeMap<Option<Owner>, BTreeSet<u64>>,
-}
-struct Entry {
-    parent: Option<u64>,
-    rank: u64,
+    ranks: BTreeMap<(Option<Owner>, u64), u64>,
 }
 
 pub(super) struct CompositionOrder {
@@ -75,7 +70,7 @@ impl CompositionOrder {
     fn reserve(&self, count: usize) -> Result<MutexGuard<'_, OrderState>> {
         let state = self.state.lock().expect("composition order poisoned");
         rsi_counters::observe!(Budgets);
-        if count > self.maximum - state.positions.len() {
+        if count > self.maximum - state.ranks.len() {
             return Err(MetaError::CapacityExhausted {
                 resource: "composition positions",
             });
@@ -100,14 +95,7 @@ impl CompositionOrder {
     ) -> ChildPosition {
         state.next += 1;
         let id = state.next;
-        state.positions.insert(
-            id,
-            Entry {
-                parent: parent.as_ref().map(|p| p.0.id),
-                rank: id,
-            },
-        );
-        state.scopes.entry(owner).or_default().insert(id);
+        state.ranks.insert((owner, id), id);
         ChildPosition(Arc::new(Position {
             order: self.clone(),
             occupied: AtomicBool::new(occupied),
@@ -118,40 +106,44 @@ impl CompositionOrder {
     }
 
     fn reorder(&self, owner: Option<Owner>, positions: &[ChildPosition]) -> Result<()> {
-        if positions.is_empty() {
+        let Some(last) = positions.last() else {
             return Ok(());
-        }
-        let mut state = self.state.lock().expect("composition order poisoned");
-        let mut selected = BTreeSet::new();
+        };
         for position in positions {
             position.validate(self, owner)?;
-            if !selected.insert(position.0.id) {
-                return Err(MetaError::InvalidInput(
-                    "duplicate composition position in order".into(),
-                ));
-            }
         }
-        let mut tail: Vec<_> = state.scopes[&owner]
-            .iter()
-            .filter(|id| !selected.contains(id))
-            .map(|id| (state.positions[id].rank, *id))
-            .collect();
-        tail.sort_unstable();
-        let ordered = positions
-            .iter()
-            .map(|position| position.0.id)
-            .chain(tail.iter().map(|(_, id)| *id));
-        // Position IDs and ranks can have gaps. Only a change in relative
-        // order makes previously captured comparisons stale.
-        if ordered
+        let mut state = self.state.lock().expect("composition order poisoned");
+        let siblings = state.ranks.range((owner, 0)..=(owner, u64::MAX));
+        let prefix = positions.iter().map(|position| position.0.id);
+        // Ranks can have gaps after releases. A strictly increasing sequence
+        // is already the prefix if it includes every sibling up to its end.
+        let end = state.ranks[&(owner, last.0.id)];
+        if prefix
             .clone()
-            .map(|id| state.positions[&id].rank)
-            .is_sorted()
+            .map(|id| state.ranks[&(owner, id)])
+            .is_sorted_by(|a, b| a < b)
+            && siblings.clone().filter(|(_, rank)| **rank <= end).count() == positions.len()
         {
             return Ok(());
         }
+        let mut selected: Vec<_> = prefix.clone().collect();
+        selected.sort_unstable();
+        selected.dedup();
+        if selected.len() != positions.len() {
+            return Err(MetaError::InvalidInput(
+                "duplicate composition position in order".into(),
+            ));
+        }
+        // Both iterators visit identities in ascending order.
+        let mut selected = selected.into_iter().peekable();
+        let mut tail: Vec<_> = siblings
+            .filter(|((_, id), _)| selected.next_if_eq(id).is_none())
+            .map(|(&(_, id), &rank)| (rank, id))
+            .collect();
+        tail.sort_unstable();
+        let ordered = prefix.chain(tail.into_iter().map(|(_, id)| id));
         for (rank, id) in ordered.enumerate() {
-            state.positions.get_mut(&id).expect("live position").rank =
+            *state.ranks.get_mut(&(owner, id)).expect("live position") =
                 u64::try_from(rank).expect("position count fits its identity space");
         }
         state.revision = Arc::new(());
@@ -171,11 +163,10 @@ impl OrderView<'_> {
     }
     pub(super) fn key(&self, position: &ChildPosition) -> Vec<u64> {
         let mut result = Vec::new();
-        let mut id = Some(position.0.id);
-        while let Some(current) = id {
-            let entry = &self.0.positions[&current];
-            result.push(entry.rank);
-            id = entry.parent;
+        let mut current = Some(position);
+        while let Some(ChildPosition(node)) = current {
+            result.push(self.0.ranks[&(node.owner, node.id)]);
+            current = node.parent.as_ref();
         }
         result.reverse();
         result
@@ -184,15 +175,12 @@ impl OrderView<'_> {
 
 impl Drop for Position {
     fn drop(&mut self) {
-        let mut state = self.order.state.lock().expect("composition order poisoned");
-        state.positions.remove(&self.id);
-        if let Some(scope) = state.scopes.get_mut(&self.owner) {
-            scope.remove(&self.id);
-            if scope.is_empty() {
-                state.scopes.remove(&self.owner);
-            }
-        }
-        drop(state);
+        self.order
+            .state
+            .lock()
+            .expect("composition order poisoned")
+            .ranks
+            .remove(&(self.owner, self.id));
         // Last-owner ancestry release must not recurse with configurable Fiber
         // depth. Shared ancestors remain retained by their other exact owners.
         let mut parent = self.parent.take();
@@ -418,11 +406,10 @@ mod tests {
         for _ in 0..30_000 {
             tail = Some(order.allocate(None, tail, false).unwrap());
         }
-        assert_eq!(order.state.lock().unwrap().positions.len(), 30_000);
+        assert_eq!(order.state.lock().unwrap().ranks.len(), 30_000);
         drop(tail);
         let state = order.state.lock().unwrap();
-        assert!(state.positions.is_empty());
-        assert!(state.scopes.is_empty());
+        assert!(state.ranks.is_empty());
     }
 }
 

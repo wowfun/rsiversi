@@ -59,7 +59,9 @@ that parent's positions, placing explicitly listed positions first and retaining
 the relative order of omitted positions afterward. It never changes Fiber or
 registration generations. Descendant order follows the complete position path.
 Rank snapshots remain current when a position is reserved or released, or a
-parent publishes its existing order. Registrars track membership separately.
+parent publishes its existing order. Publishing an existing prefix uses the
+current ranks without allocating another order or sorting the remaining
+positions. Vacant ranks are skipped. Registrars track membership separately.
 An actual reorder invalidates captured ranks for the next dispatch.
 Ordinary concurrent child admission or registration inside a single plugin does
 not promise deterministic order across runs.
@@ -67,8 +69,9 @@ not promise deterministic order across runs.
 The Runtime bounds simultaneously retained position identities separately from
 Fiber capacity. A position retains only bounded composition metadata and its
 ancestor positions, not execution admission or a Runtime reference. Explicit
-position handles can therefore outlive shutdown as stale metadata. Last-owner
-release removes the exact order entry; there is no historical position table.
+position handles can therefore outlive shutdown as stale metadata. The rank index groups live positions by
+parent generation. Last-owner release removes the position's only entry.
+Ancestry follows the same retained parent handles used to bound lifetimes.
 Candidate and compensation handles may coexist without reserving candidate
 Fibers. Rank publication does not introduce another lifecycle graph.
 
