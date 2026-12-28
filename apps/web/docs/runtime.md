@@ -181,6 +181,11 @@ cannot determine whether a local Host is reachable. Both automatic and
 manual retries remain available. Connecting or closing the mux cancels
 the pending timer and network listener together.
 
+The mux exposes the start of its current authenticated connection while
+that socket is open. For a preconnected socket this starts at adoption
+by the workbench. Replacing the socket replaces that time. The browser
+keeps no history of earlier connections or sign-ins.
+
 `/api/v2/mux` carries JSON envelopes as WebSocket Text frames (zero browser
 `TextEncoder`/`TextDecoder` overhead) and raw binary attachments as bounded
 `<= 64 KiB` Binary chunks. Calls and subscriptions receive the attachment

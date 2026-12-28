@@ -9786,6 +9786,12 @@ select.rsi-models-input {
 .rsi-remote ul { display: grid; gap: 8px; padding: 0; margin: 0; list-style: none; }
 .rsi-remote-owner { display: grid; grid-template-columns: 26px minmax(0, 1fr); }
 .rsi-remote-owner > div { display: flex; align-items: center; gap: 2px 8px; flex-wrap: wrap; }
+.rsi-remote-owner time {
+  flex-basis: 100%;
+  color: var(--rsi-text-muted);
+  font-size: 12px;
+  line-height: 20px;
+}
 .rsi-remote-owner .rsi-icon { width: 16px; height: 16px; margin-block-start: 3px; color: var(--rsi-text); }
 .rsi-remote .rsi-remote-device-name {
   font-size: 14px;

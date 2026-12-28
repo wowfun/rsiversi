@@ -3800,7 +3800,11 @@ of errors and let the owner replace a selection or try again.
 ## Browser presence
 
 Remote connection distinguishes active browser connections from registered
-devices with no connected browser. Display available browser, platform and
+devices with no connected browser. This device shows the local time when
+the workbench established its [current Host connection](runtime.md).
+Use a static presence label when the connection time is unavailable.
+Reconnect refreshes the open section from the owner observation once.
+Display available browser, platform and
 connection details beside the user-assigned name. Keep the identifier suffix
 for disambiguation. Changes to connection details preserve focus, confirmation
 and the pairing dialog while an owner is making a decision. A browser

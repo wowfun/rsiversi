@@ -42,6 +42,22 @@ async function seeded(t) {
   return {mux, opened, network};
 }
 
+test("the local connection time belongs to the current open socket only", async t => {
+  let clock = 20_000;
+  t.mock.method(Date, "now", () => clock);
+  const {mux, opened} = await seeded(t);
+  assert.equal(mux.connectedSince, clock);
+  clock += 15_000;
+  opened[0].readyState = 2;
+  assert.equal(mux.connectedSince, undefined);
+  await mux.connect();
+  assert.equal(mux.connectedSince, clock);
+  opened[0].dispatchEvent(new Event("close"));
+  assert.equal(mux.connectedSince, clock);
+  mux.close();
+  assert.equal(mux.connectedSince, undefined);
+});
+
 test("a delayed socket close and buffered messages cannot reach operations after reconnect", async t => {
   const {mux, opened} = await seeded(t);
   const [old] = opened;

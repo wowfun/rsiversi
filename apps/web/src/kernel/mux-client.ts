@@ -206,6 +206,7 @@ type StatusListener = (connected: boolean, signInRequired: boolean) => void;
 export class MuxClient {
   diagnostics?: LocalDiagnostics;
   #ws: WebSocket | null = null;
+  #connectedSince?: number;
   #connecting: Promise<void> | null = null;
   #closedExplicitly = false;
   #reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -218,6 +219,10 @@ export class MuxClient {
 
   get connected(): boolean {
     return this.#ws?.readyState === WebSocket.OPEN;
+  }
+
+  get connectedSince(): number | undefined {
+    return this.connected ? this.#connectedSince : undefined;
   }
 
   get hostEpoch(): string | null {
@@ -320,6 +325,7 @@ export class MuxClient {
           this.#reconnectAttempt = 0;
           if (this.#ws) this.#disconnect();
           this.#ws = ws;
+          this.#connectedSince = Date.now();
           this.#bindSocket(ws);
           this.#notifyStatus("connected");
           resolve();
@@ -401,6 +407,7 @@ export class MuxClient {
 
   #disconnect(): void {
     this.#ws = null;
+    this.#connectedSince = undefined;
     for (const op of this.#operations.values()) {
       op.partial = undefined;
       if ("handlers" in op) {

@@ -91,6 +91,14 @@ async function exercise(locale, width, height, colorScheme) {
       if (header === '07:' + observation) closed++;
     }));
     await owner.addInitScript(() => {
+      const send = WebSocket.prototype.send;
+      WebSocket.prototype.send = function(frame) {
+        if (typeof frame === "string" && frame.split("\n",1)[0].endsWith("/browser-pairing/observe/1/stream")) {
+          window.disconnectOwner = () => this.close();
+          WebSocket.prototype.send = send;
+        }
+        return send.call(this, frame);
+      };
       Object.defineProperty(navigator, 'clipboard', {value:{
         async writeText(text) {
           if (window.denyCopy) throw new Error('clipboard access denied');
@@ -136,6 +144,15 @@ async function exercise(locale, width, height, colorScheme) {
     const devices = panel.getByRole('list', {name:/^(Device management|设备管理)$/});
     const local = devices.getByRole('listitem').filter({hasText:/This device|当前设备/});
     assert(await local.isVisible());
+    const since = local.locator("time");
+    const initial = await since.getAttribute("datetime");
+    assert.ok(Number.isFinite(Date.parse(initial)));
+    await owner.evaluate(() => window.disconnectOwner());
+    await local.locator(`time:not([datetime="${initial}"])`).waitFor();
+    const current = await since.getAttribute("datetime");
+    assert.ok(Date.parse(current) > Date.parse(initial), "New owner connection must replace its time");
+    assert.equal(subscribed, 2);
+    assert.equal(await panel.locator('code').textContent(), service.origin);
     if (phone) {
       const name = await local.locator('.rsi-remote-device-name').innerText();
       assert.match(name, /iOS/);
@@ -380,8 +397,8 @@ async function exercise(locale, width, height, colorScheme) {
     assert(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
     await owner.keyboard.press('Escape');
     await panel.waitFor({state:'detached'});
-    assert.deepEqual({subscribed, closed, statusReads}, {subscribed:3, closed:3, statusReads:0});
-    results.push({locale, width, height, colorScheme, subscribed, closed, statusReads, overlappingTabs:true, revokeFocusRetained:true, rejectedRequests:invalid,
+    assert.deepEqual({subscribed, closed, statusReads}, {subscribed:4, closed:3, statusReads:0});
+    results.push({locale, width, height, colorScheme, subscribed, closed, statusReads, ownerReconnected:true, overlappingTabs:true, revokeFocusRetained:true, rejectedRequests:invalid,
       attempts:5, cancellation:true, qrDecoded:true, originOnlyCopies:2, invitationCopies:2, clipboardFallback:true,
       copyAfterClose:true, noLinkWhilePending:true, explicitClaims:claims.length, approvals:2, directPairing:true, directAndQrIndependent:true,
       pendingFocusRetained:true, externalRevokeFocusRestored:true, guestManagement:denied.status, nativeDenials, guestImport:attempted.status, reloaded:true, revoked:true});

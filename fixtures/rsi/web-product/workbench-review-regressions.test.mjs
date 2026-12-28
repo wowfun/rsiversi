@@ -1602,7 +1602,12 @@ const mockMux = {
   connected: true,
   hostEpoch: "ep_chromium",
   deviceId: "dev_chromium",
-  onStatusChange(listener) { this.status = listener; return () => {}; },
+  statusListeners: new Set(),
+  onStatusChange(listener) {
+    this.statusListeners.add(listener);
+    return () => { this.statusListeners.delete(listener); };
+  },
+  status(value) { for (const listener of this.statusListeners) listener(value); },
   async connect() {},
   close() {},
   async ensureHostEpoch() { return "ep_chromium"; },
@@ -9926,6 +9931,8 @@ async function checkRemoteSections(context, origin, locale) {
     await remote.click();
     const main=page.locator('[data-remote="main"]');
     await main.waitFor();
+    const watches = () => page.evaluate(() => window.__E2E__.controller.mux.statusListeners.size);
+    const before = await watches();
     const covered=await streams();
     console.info("covered devices",covered);
     assert.equal(covered,0);
@@ -9937,6 +9944,7 @@ async function checkRemoteSections(context, origin, locale) {
     assert.equal(await streams(),1);
     const dialog=page.locator("dialog.rsi-modal");
     await checkRemoteRecovery(page,dialog);
+    assert.equal(await watches(), before + 1);
     const field=dialog.locator('.rsi-remote [data-action="create-qr"]');
     const form=await field.elementHandle();
     await end.focus();
@@ -9961,6 +9969,7 @@ async function checkRemoteSections(context, origin, locale) {
     if(process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"remote-extension-"+locale+".png")});
     await page.evaluate(()=>{window.__E2E__.remotePart("content","main");});
     assert.equal(await streams(),0);
+    assert.equal(await watches(), before, 'a retired panel must not reconnect');
     assert(!(await form.evaluate(el=>el.isConnected)));
     await end.click();
     await dialog.waitFor({state:"detached"});
@@ -14909,6 +14918,8 @@ async function checkRemoteRecovery(page, dialog) {
   });
   await publish();
   assert.equal(await refresh.count(), 0, 'a live device list needs no resubscribe control');
+  assert.equal(await remote.locator('.rsi-remote-owner time:visible').count(), 0,
+    'without an authenticated connection time, show only the static device label');
   await input.press('Enter');
   await refresh.waitFor();
   assert(await refresh.evaluate(el => document.activeElement === el));

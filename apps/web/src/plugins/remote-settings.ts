@@ -265,7 +265,8 @@ function mountRemoteSettings(host: HTMLElement, mux: MuxClient, bridge: DesktopB
   const ownerLive = element("span", t("remote.online"), "rsi-remote-presence");
   ownerLive.dataset.live = "true";
   const ownerCurrent = element("span", t("remote.ownerLabel"), "rsi-remote-current");
-  identity.append(ownerName, ownerLive, ownerCurrent);
+  const ownerSince = element("time");
+  identity.append(ownerName, ownerLive, ownerCurrent, ownerSince);
   owner.append(icon(doc, bridge.isDesktop ? "system" : "globe"), identity);
   local.append(owner);
   devices.append(local);
@@ -285,6 +286,11 @@ function mountRemoteSettings(host: HTMLElement, mux: MuxClient, bridge: DesktopB
   let listeners: Listener[] = [];
   const rows = new Map<string, ReturnType<typeof deviceRow>>();
   let clock: Intl.DateTimeFormat | undefined;
+
+  function since(start: number) {
+    clock ??= new Intl.DateTimeFormat(localeStore.getSnapshot(), {dateStyle:"short", timeStyle:"short"});
+    return t("remote.since", {time:clock.format(start)});
+  }
 
   function deviceRow({ id, label, browser }: Device) {
     const item = element("li", "", "rsi-remote-row");
@@ -329,8 +335,7 @@ function mountRemoteSettings(host: HTMLElement, mux: MuxClient, bridge: DesktopB
         t("remote.connected"), [peer.name, peer.major].filter(Boolean).join(" "), peer.platform,
         peer.form_factor && t("remote." + peer.form_factor),
       ].filter(Boolean).join(" · ");
-      clock ??= new Intl.DateTimeFormat(localeStore.getSnapshot(), {dateStyle:"short", timeStyle:"short"});
-      row.detail.textContent = [t("remote.since", { time: clock.format(peer.since_ms) }),
+      row.detail.textContent = [since(peer.since_ms),
         peer.secure ? "HTTPS" : "HTTP", row.suffix].join(" · ");
     }
     if (rows.size === records.length) return;
@@ -481,10 +486,17 @@ function mountRemoteSettings(host: HTMLElement, mux: MuxClient, bridge: DesktopB
 
   function observe() {
     unsubscribe?.();
+    if (doc.activeElement === refresh) title.focus();
     refresh.remove();
     controls.hidden = true;
     notice.textContent = t("remote.loading");
     if (!mux.connected) return unavailable();
+    const opened = mux.connectedSince;
+    ownerSince.hidden = opened === undefined;
+    if (opened !== undefined) {
+      ownerSince.dateTime = new Date(opened).toISOString();
+      ownerSince.textContent = since(opened);
+    }
     unsubscribe = mux.subscribe<Snapshot>(path + "observe/1/stream", null, {
       onItem: render, onError: unavailable, onEnd: unavailable,
     });
@@ -517,7 +529,11 @@ function mountRemoteSettings(host: HTMLElement, mux: MuxClient, bridge: DesktopB
   origins.onchange = () => renderInvitation(listeners.find(row => row.id === Number(origins.value)));
   doc.addEventListener("visibilitychange", countdownTick);
   observe();
+  const offStatus = mux.onStatusChange(connected => {
+    if (connected && !unsubscribe) observe();
+  });
   return () => {
+    offStatus();
     origins.onchange = null;
     window.clearTimeout(timer);
     unsubscribe?.();
