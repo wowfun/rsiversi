@@ -81,9 +81,12 @@ Each successful generation is built below a hidden Scope within that root. Its
 pin controls reclamation independently of the composition provider Fiber. A generation first
 activates private Tool and domain registrars, then activates every static Profile leaf,
 requires the generation's unique `ModelContextBuilder`, seals its unpublished
-Tool and typed domain catalogs, and only then becomes current. Domain registration
-uses exact Meta credentials and leases; rollback closes admission even for a
-registrar retained outside the failed candidate. A sealed pin preserves its
+catalogs, and only then becomes current. The candidate owns the mutable Domain
+and execution contribution catalogs. Registrars and withdrawal callbacks keep
+weak references to that staging state. Each insertion requires an exact Meta
+credential and lease. Sealing and rollback close admission under the same lock
+as insertion and withdrawal. A retained registrar cannot reopen the candidate.
+Callback destructors run outside that lock. A sealed pin preserves its
 definitions across generation replacement. The builder's Local identity is
 isolated with the registrar: an ancestor provider cannot satisfy a missing
 selection. Multiple providers conflict at ordinary Local publication. The same

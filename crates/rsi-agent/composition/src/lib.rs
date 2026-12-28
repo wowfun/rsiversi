@@ -14,6 +14,7 @@ pub use snapshot::{
 mod contribution;
 mod domain;
 mod root;
+mod stage;
 pub use root::{AgentGenerationRootContract, AgentGenerationRootFactory};
 
 use async_trait::async_trait;

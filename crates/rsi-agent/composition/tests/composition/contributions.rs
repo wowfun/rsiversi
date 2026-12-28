@@ -51,6 +51,11 @@ impl PluginFactory for CallbacksFactory {
             .and_then(ConfigValue::as_str)
             .unwrap_or("first");
         let mut leases = Vec::new();
+        // A withdrawn entry frees its exact name before the catalog seals.
+        let displaced = registrar
+            .register(&context, registration(&format!("{prefix}.a"), -2))
+            .unwrap();
+        drop(displaced);
         // The final business tie break must ignore this reversed local registration order.
         for (suffix, priority) in [("z", 0), ("a", 0), ("priority", -1)] {
             leases.push(
