@@ -251,7 +251,6 @@ export function mountSource(stage, text, lang, strings, createHighlights, {bar, 
     const options = {case:false,word:false,re:false};
     let query = "";
     function find(direction) {
-      clear();
       let match;
       if (direction === undefined) {
         query = input.value;
@@ -265,16 +264,16 @@ export function mountSource(stage, text, lang, strings, createHighlights, {bar, 
         }
         previous.disabled = next.disabled = !match;
       } else match = search.move(direction);
-      if (!match) return;
+      if (!match) return clear();
       status.textContent = (match.index + 1) + " / " + search.countLabel;
+      const first = !selection;
+      if (first) clear();
       const start = position(match.start);
       const end = match.end <= start.base + start.row.firstChild.length ? start : position(match.end);
-      const range = doc.createRange();
+      const range = selection ??= doc.createRange();
       range.setStart(start.row.firstChild, match.start - start.base);
       range.setEnd(end.row.firstChild, match.end - end.base);
-      selection = range;
-      revealMatch(range);
-      if (highlights) {
+      if (first && highlights) {
         let color = highlights.get("source-match");
         if (!color) {
           color = new win.Highlight();
@@ -282,10 +281,14 @@ export function mountSource(stage, text, lang, strings, createHighlights, {bar, 
           highlights.set("source-match", color);
         }
         color.add(range);
-      } else {
+      } else if (!highlights && marker !== start.row) {
+        marker?.classList.remove("is-target");
         marker = start.row;
         marker.classList.add("is-target");
       }
+      // Release the previous chunk only after the active range protects its new endpoints.
+      if (!first) sync();
+      revealMatch(range);
     }
     function commit(event) {
       if (!event.isComposing && input.value !== query) find();

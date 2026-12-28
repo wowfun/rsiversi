@@ -349,6 +349,8 @@ and Escape returns focus to the source. Find reveals the matched text
 in the source pane, including matches deep in a wrapped line. A visible
 match stays in place. If the match cannot fit, show its start.
 Changing Wrap keeps the active result visible without restarting Find.
+Refining a query updates the active range in place. Closing Find or
+losing the last match releases it.
 Keep the options together and the match count next to its navigation
 controls. In a narrow pane wrap
 the control groups before they crowd the query. A line link opens

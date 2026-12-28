@@ -444,10 +444,20 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
         bounds.top >= view.top - 1 && bounds.bottom <= view.top + stage.clientHeight + 1 &&
         bounds.left >= view.left - 1 && bounds.right <= view.left + stage.clientWidth + 1;
     });
-    for (const word of ["first match", "last match"]) {
-      await find.fill(word);
-      assert(await matchVisible(), "Find must reveal the matched text even when a wrapped line is taller than the pane");
-    }
+    assert(await find.evaluate(input => {
+      const type = value => {
+        input.value = value;
+        input.dispatchEvent(new InputEvent("input",{bubbles:true}));
+        return [...CSS.highlights.get("source-match")][0];
+      };
+      const first = type("first");
+      const source = first.startContainer;
+      const next = type("first match");
+      return first === next && source === next.startContainer && next.toString() === "first match";
+    }), "Refining a query before the next frame must retain the matching source row and range");
+    assert(await matchVisible(), "Find must reveal the start of a tall wrapped line");
+    await find.fill("last match");
+    assert(await matchVisible(), "Find must reveal the end of a tall wrapped line");
     const wrap = left.locator(".preview-bar button").first();
     for (const state of ["false", "true"]) {
       await wrap.click();
