@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use rsi_ai_transport::{JsonBase64Replacement, MAX_JSON_BASE64_REPLACEMENTS, json_base64_body};
+use rsi_ai_transport::{
+    HttpRequest, JsonBase64Replacement, MAX_JSON_BASE64_REPLACEMENTS, json_base64_body,
+};
 use serde_json::json;
 
 const TEST_BODY_LIMIT: usize = 1024 * 1024;
@@ -31,36 +33,32 @@ fn text_only_json_is_buffered_while_media_json_is_streamed() {
     assert_eq!(Arc::strong_count(&owner), 1);
 }
 
-#[test]
-fn replacement_markers_cannot_match_inside_caller_strings() {
-    let colliding_candidates = ["\0rsi-media-0-0\0", "\0rsi-media-0-1\0"];
-    let expected = serde_json::to_vec(&json!({
-        "media":"AQID",
-        "caller":colliding_candidates,
-    }))
-    .unwrap();
-    json_base64_body(
-        json!({"media":null, "caller":colliding_candidates}),
-        vec![JsonBase64Replacement::new(
-            "/media",
-            "",
-            bytes::Bytes::copy_from_slice(&[1, 2, 3]),
-        )],
-        expected.len(),
-    )
-    .expect("exact candidate collisions select a fresh marker and preserve exact size");
+#[tokio::test]
+async fn replacement_markers_cannot_match_caller_keys_values_or_escaped_quotes() {
+    let mut data = json!({
+        "media":[null, null],
+        "caller":[{"\0rsi-media-0-0\0":"\0rsi-media-0-1\0"}, "embedded\"\0rsi-media-0-2\0", "\0rsi-media-1-0\0"],
+    });
+    let template = data.clone();
+    let replacements = vec![
+        JsonBase64Replacement::new("/media/1", "url:", bytes::Bytes::from_static(&[1, 2, 3])),
+        JsonBase64Replacement::new("/media/0", "", bytes::Bytes::from_static(&[4])),
+    ];
+    data["media"] = json!(["BA==", "url:AQID"]);
+    let expected = serde_json::to_vec(&data).unwrap();
+    let body = json_base64_body(template.clone(), replacements.clone(), expected.len())
+        .expect("exact candidate collisions select a fresh marker and preserve exact size");
+    let bytes = HttpRequest::new(http::Method::POST, "https://provider.invalid")
+        .unwrap()
+        .json_body(body)
+        .take_json_bytes()
+        .await
+        .unwrap();
+    assert_eq!(bytes.as_ref(), expected);
     assert_eq!(
-        json_base64_body(
-            json!({"media":null, "caller":colliding_candidates}),
-            vec![JsonBase64Replacement::new(
-                "/media",
-                "",
-                bytes::Bytes::copy_from_slice(&[1, 2, 3]),
-            )],
-            expected.len() - 1,
-        )
-        .expect_err("marker collision must not undercount the final body")
-        .code(),
+        json_base64_body(template, replacements, expected.len() - 1)
+            .expect_err("marker collision must not undercount the final body")
+            .code(),
         "http.request_body_too_large"
     );
 }

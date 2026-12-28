@@ -194,23 +194,8 @@ pub fn json_base64_body(
         return Ok(JsonRequestBody::buffered(body));
     }
 
-    let mut template_strings = HashSet::new();
-    collect_json_strings(&template, &mut template_strings);
-    let mut markers = Vec::with_capacity(replacements.len());
-    let mut marker_nonce = 0usize;
-    for (index, replacement) in replacements.iter().enumerate() {
-        let marker = loop {
-            let marker = format!("\0rsi-media-{index}-{marker_nonce}\0");
-            marker_nonce = marker_nonce.checked_add(1).ok_or_else(|| {
-                TransportError::new(
-                    "http.invalid_body_template",
-                    "JSON media marker identity overflowed",
-                )
-            })?;
-            if template_strings.insert(marker.clone()) {
-                break marker;
-            }
-        };
+    let markers = media_markers(&template, replacements.len());
+    for (marker, replacement) in markers.iter().zip(&replacements) {
         let slot = template.pointer_mut(&replacement.pointer).ok_or_else(|| {
             TransportError::new("http.invalid_body_template", "JSON media slot is missing")
         })?;
@@ -221,7 +206,6 @@ pub fn json_base64_body(
             ));
         }
         *slot = Value::String(marker.clone());
-        markers.push(marker);
     }
     let template =
         Bytes::from(serde_json::to_vec(&template).map_err(|error| {
@@ -377,20 +361,36 @@ fn visit_json_string_tokens(json: &[u8], mut visit: impl FnMut(usize, usize)) {
     }
 }
 
-fn collect_json_strings(value: &Value, strings: &mut HashSet<String>) {
-    match value {
-        Value::String(value) => {
-            strings.insert(value.clone());
+fn media_markers(template: &Value, count: usize) -> Vec<String> {
+    const PREFIX: &str = "\0rsi-media-";
+    let mut occupied = HashSet::new();
+    visit_json_strings(template, &mut |text| {
+        if text.starts_with(PREFIX) && text.ends_with('\0') {
+            occupied.insert(text);
         }
+    });
+    (0..count)
+        .map(|index| {
+            (0..=occupied.len())
+                .map(|nonce| format!("{PREFIX}{index}-{nonce}\0"))
+                .find(|marker| !occupied.contains(marker.as_str()))
+                .expect("more distinct candidates per slot than caller markers")
+        })
+        .collect()
+}
+
+fn visit_json_strings<'a>(value: &'a Value, visit: &mut impl FnMut(&'a str)) {
+    match value {
+        Value::String(value) => visit(value),
         Value::Array(values) => {
             for value in values {
-                collect_json_strings(value, strings);
+                visit_json_strings(value, visit);
             }
         }
         Value::Object(values) => {
             for (key, value) in values {
-                strings.insert(key.clone());
-                collect_json_strings(value, strings);
+                visit(key);
+                visit_json_strings(value, visit);
             }
         }
         Value::Null | Value::Bool(_) | Value::Number(_) => {}

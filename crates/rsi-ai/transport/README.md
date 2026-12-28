@@ -57,8 +57,10 @@ encoded full-body copy. Structured JSON Pointer slots identify insertions;
 caller strings are never interpreted as replacement markers. The builder
 rejects more than 256 replacements and computes the exact projected encoded
 length before returning any body; concrete providers cap that projection at
-384 MiB. Marker discovery and location each traverse the template once. The raw
-base64 chunk size is compile-time constrained to a multiple of three.
+384 MiB. Marker discovery borrows only possible collisions in caller keys and
+values. It releases those references before filling slots. Discovery and
+location each traverse the template once. The raw base64 chunk size is
+compile-time constrained to a multiple of three.
 
 The streaming response extractor owns JSON string/key escaping, nesting, total
 body, retained envelope, and extracted-item bounds. It replaces an extracted
