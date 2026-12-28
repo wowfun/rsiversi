@@ -621,7 +621,7 @@ type Decoder = zstd::bulk::Decompressor<'static>;
 type DecoderPool = [FrameCache<Option<Decoder>>; 2];
 
 #[derive(Default)]
-struct ScanDecoders {
+pub(super) struct ScanDecoders {
     plain: Option<Decoder>,
     dictionary: Option<Decoder>,
 }
@@ -1685,7 +1685,24 @@ fn read_state_row(
     };
     let meta = super::catalog_records::SessionCatalogMeta::from_row(row)?;
     check_head(meta.fs, meta.cs)?;
-    let log_blob = match row.get_ref(1).map_err(sql_error)? {
+    decode_log_state(
+        session_id,
+        meta,
+        row.get_ref(1).map_err(sql_error)?,
+        active,
+        scan,
+    )
+    .map(Some)
+}
+
+pub(super) fn decode_log_state(
+    session_id: &SessionId,
+    meta: super::catalog_records::SessionCatalogMeta,
+    blob: rusqlite::types::ValueRef<'_>,
+    active: Option<ActiveTail>,
+    scan: Option<&mut ScanDecoders>,
+) -> Result<SessionLogState> {
+    let log_blob = match blob {
         rusqlite::types::ValueRef::Blob(bytes) => bytes,
         rusqlite::types::ValueRef::Null => {
             return Err(StoreError::Corrupt(
@@ -1703,13 +1720,13 @@ fn read_state_row(
         }
         _ => TailFrame::Stored(frame.to_vec()),
     });
-    Ok(Some(SessionLogState {
+    Ok(SessionLogState {
         durable_seq: meta.fs,
         control_seq: meta.cs,
         meta,
         index,
         tail_frame,
-    }))
+    })
 }
 
 pub(super) fn read_header_json(connection: &Connection, session_id: &SessionId) -> Result<String> {

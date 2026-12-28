@@ -602,6 +602,11 @@ or inactive rows of a busy family.
 Cold Session validation opens its dedicated read connection on first use under
 the Store's writer lease. Subsequent validations reuse it with the same busy
 timeout. Opening the Store still validates an existing database schema.
+A Session replay reads the Header, catalog fields and compressed index
+together. Control validation and a full Fact audit share this snapshot's
+decoded metadata, including both watermarks, pause and working directory,
+last settlement, checkpoint and prompt title. Each projection is still
+checked against its canonical records.
 
 Open holds an exclusive OS writer lease across all Store connections and CAS jobs,
 so a second Store process cannot publish or collect objects concurrently.

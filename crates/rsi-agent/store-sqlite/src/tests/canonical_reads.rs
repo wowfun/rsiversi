@@ -73,6 +73,26 @@ fn count_select(event: &TraceEvent<'_>, pattern: &str, counter: &AtomicUsize) {
 }
 
 #[tokio::test]
+async fn canonical_replay_reads_the_session_metadata_once() {
+    static READS: AtomicUsize = AtomicUsize::new(0);
+    struct Observer;
+    impl validation::CanonicalObserver for Observer {}
+
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let id = seed_session(&store, "replay-snapshot").await;
+    let mut db = open_reader(&root.path().join("sessions.sqlite3")).unwrap();
+    db.trace_v2(
+        TraceEventCodes::SQLITE_TRACE_STMT,
+        Some(|event: TraceEvent<'_>| count_select(&event, "meta_json", &READS)),
+    )
+    .unwrap();
+    let snapshot = crate::read_snapshot(&mut db).unwrap();
+    validation::audit_session(root.path(), &snapshot, &id, &mut Observer).unwrap();
+    assert_eq!(READS.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
 async fn ordinary_appends_read_the_session_head_once() {
     static READS: AtomicUsize = AtomicUsize::new(0);
     let root = private_tempdir();

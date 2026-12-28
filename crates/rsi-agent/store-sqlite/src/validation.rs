@@ -133,40 +133,73 @@ pub(super) fn audit_session(
     Ok(audit)
 }
 
+fn read_replay(
+    connection: &Connection,
+    session_id: &SessionId,
+) -> Result<(SessionHeader, u64, SessionLogState)> {
+    static SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "SELECT {}, CASE WHEN octet_length(log_blob) <= ?2 THEN log_blob END
+             FROM sessions WHERE session_id = ?1",
+            header_projection()
+        )
+    });
+    let mut statement = connection.prepare_cached(&SQL).map_err(sql_error)?;
+    let mut rows = statement
+        .query(params![
+            session_id.as_str(),
+            i64::try_from(rsi_counters::observe!(
+                Budgets,
+                catalog_records::MAXIMUM_LOG_BLOB_BYTES
+            ))
+            .expect("bounded log blob"),
+        ])
+        .map_err(sql_error)?;
+    let row = rows
+        .next()
+        .map_err(sql_error)?
+        .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?;
+    let projection = read_header_projection(row, 0).map_err(sql_error)?;
+    let (header, activity) = decode_header_identity(session_id.as_str().as_bytes(), projection)?;
+    let meta = catalog_records::SessionCatalogMeta::decode_bytes(projection.meta_json)?;
+    let state = session_log::decode_log_state(
+        session_id,
+        meta,
+        row.get_ref(5).map_err(sql_error)?,
+        None,
+        None,
+    )?;
+    Ok((header, activity, state))
+}
+
 fn replay_session_controls(
     root: &Path,
     connection: &Connection,
     session_id: &SessionId,
     observer: &mut impl CanonicalObserver,
 ) -> Result<(SessionAudit, SessionLogState)> {
-    let session = read_session_summary(connection, session_id)?;
-    let header = &session.header;
-    observer.header(header)?;
-    let mut state = session_log::load_any_session_log_state(connection, session_id)?;
+    let (header, indexed_activity_ms, mut state) = read_replay(connection, session_id)?;
+    observer.header(&header)?;
     let page_count = state.index.page_count;
     state.index =
         super::session_index_pages::load_merged_session_index(connection, session_id, state.index)?;
-    if state.durable_seq != session.durable_fact_seq
-        || state.index.fact_count()? != session.durable_fact_seq
-    {
+    if state.index.fact_count()? != state.durable_seq {
         return Err(StoreError::Corrupt(
             "session durable watermark differs from its contiguous Fact stream".into(),
         ));
     }
-    if state.control_seq != session.durable_control_seq
-        || state.index.control_count()? != session.durable_control_seq
-    {
+    if state.index.control_count()? != state.control_seq {
         return Err(StoreError::Corrupt(
             "session control watermark differs from its contiguous control stream".into(),
         ));
     }
 
     let indexed_terminals = validate_turn_index(connection, session_id, &state)?;
-    validate_session_lineage(connection, header)?;
+    validate_session_lineage(connection, &header)?;
     let activity = validate_agent_indexes_observed(
         root,
         connection,
-        &session,
+        &header,
         &state,
         indexed_terminals,
         observer,
@@ -174,7 +207,7 @@ fn replay_session_controls(
     Ok((
         SessionAudit {
             page_count,
-            indexed_activity_ms: session.last_activity_ms,
+            indexed_activity_ms,
             activity_ms: header.created_at_ms().max(activity),
         },
         state,
@@ -277,6 +310,8 @@ pub(super) fn read_header_projection<'a>(
     row: &'a rusqlite::Row<'_>,
     offset: usize,
 ) -> rusqlite::Result<HeaderRow<'a>> {
+    #[cfg(test)]
+    HEADER_READS.set(HEADER_READS.get() + 1);
     Ok(HeaderRow {
         created_at_ms: row.get(offset)?,
         header_json: super::text::optional_borrowed_bytes(
@@ -337,8 +372,6 @@ pub(super) fn read_selected_header(
     session_id: &SessionId,
     fields: HeaderFields,
 ) -> Result<StoreRecentSession> {
-    #[cfg(test)]
-    HEADER_READS.set(HEADER_READS.get() + 1);
     let mut rows = statement.query([session_id.as_str()]).map_err(sql_error)?;
     let row = rows
         .next()
@@ -376,23 +409,14 @@ pub(super) fn decode_cached_session_header(header_json: Option<&[u8]>) -> Result
     Ok(header)
 }
 
-pub(super) fn decode_header_projection(
-    session_key: &[u8],
-    row: HeaderRow<'_>,
-    fields: HeaderFields,
-) -> Result<StoreRecentSession> {
+fn decode_header_identity(session_key: &[u8], row: HeaderRow<'_>) -> Result<(SessionHeader, u64)> {
     let HeaderRow {
         created_at_ms,
         header_json,
         coordinates_key,
         last_activity_ms,
-        meta_json,
+        ..
     } = row;
-    let meta = catalog_records::ActivityMeta::decode_bytes(meta_json)?;
-    let durable_seq = meta.fs;
-    let control_seq = meta.cs;
-    let directory_control_seq = i64::try_from(meta.ds)
-        .map_err(|_| StoreError::Corrupt("directory change exceeds SQLite integer".into()))?;
     let last_activity_ms = decode_u64("activity timestamp", last_activity_ms)?;
     let header = decode_cached_session_header(header_json)?;
     rsi_counters::observe!(Verification);
@@ -413,6 +437,20 @@ pub(super) fn decode_header_projection(
             "Session coordinate or activity projection differs from its Header".into(),
         ));
     }
+    Ok((header, last_activity_ms))
+}
+
+pub(super) fn decode_header_projection(
+    session_key: &[u8],
+    row: HeaderRow<'_>,
+    fields: HeaderFields,
+) -> Result<StoreRecentSession> {
+    let meta = catalog_records::ActivityMeta::decode_bytes(row.meta_json)?;
+    let durable_seq = meta.fs;
+    let control_seq = meta.cs;
+    let directory_control_seq = i64::try_from(meta.ds)
+        .map_err(|_| StoreError::Corrupt("directory change exceeds SQLite integer".into()))?;
+    let (header, last_activity_ms) = decode_header_identity(session_key, row)?;
     Ok(StoreRecentSession {
         prompt_title: match fields {
             HeaderFields::Identity => None,
@@ -1203,9 +1241,7 @@ fn validate_canonical_facts(
         &state.index.segments,
     )?;
 
-    let session_meta = catalog_records::read_session_meta(connection, session_id.as_str())?
-        .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?;
-    if let Some(ck) = &session_meta.ck {
+    if let Some(ck) = &state.meta.ck {
         let path = session_log::session_checkpoint_path(root, session_id, ck.generation);
         let (_, meta) = cas::open_cas_file(&path).map_err(|error| {
             if error.kind() == std::io::ErrorKind::NotFound {
@@ -1222,7 +1258,6 @@ fn validate_canonical_facts(
             ));
         }
     }
-    let indexed_title = session_meta.t;
 
     let mut activity = rsi_agent_store_protocol::ActivityProjection::default();
     let mut prompt_title = None;
@@ -1359,7 +1394,7 @@ fn validate_canonical_facts(
             ));
         }
     }
-    if indexed_title != prompt_title {
+    if state.meta.t != prompt_title {
         return Err(StoreError::Corrupt(
             "prompt title differs from the canonical Fact stream".into(),
         ));
@@ -1379,12 +1414,11 @@ pub(super) struct SessionAudit {
 fn validate_agent_indexes_observed(
     root: &Path,
     connection: &Connection,
-    session: &StoreRecentSession,
+    header: &SessionHeader,
     state: &SessionLogState,
     indexed_terminals: u64,
     observer: &mut impl CanonicalObserver,
 ) -> Result<u64> {
-    let header = &session.header;
     let selected = header.session_id();
     let mut mailbox = MailboxProjection {
         settled: state.index.settled_messages.iter(),
@@ -1400,8 +1434,7 @@ fn validate_agent_indexes_observed(
     let mut feedback = super::feedback::Replay::new(state);
     let mut last_settled_control_seq = 0_u64;
     let mut inbox_paused = false;
-    let mut directory_control_seq = None;
-    let mut working_directory = None;
+    let mut directory_matches = state.meta.ds == 0 && state.meta.wd.is_none();
 
     session_log::stream_merged_controls(root, connection, selected, state, |record, anchor| {
         observer.checkpoint()?;
@@ -1416,8 +1449,8 @@ fn validate_agent_indexes_observed(
                         "working-directory change in a remote Session".into(),
                     ));
                 }
-                directory_control_seq = std::num::NonZeroU64::new(record.seq());
-                working_directory = Some(cwd.clone());
+                directory_matches =
+                    record.seq() == state.meta.ds && state.meta.wd.as_ref() == Some(cwd);
             }
             body if let Some(paused) = body.inbox_suspension() => inbox_paused = paused,
             _ => {}
@@ -1430,12 +1463,12 @@ fn validate_agent_indexes_observed(
                 counter.fetch_add(1, Ordering::Relaxed);
             }
         });
-        if decoded > session.durable_control_seq || record.seq() != decoded {
+        if decoded > state.control_seq || record.seq() != decoded {
             return Err(StoreError::Corrupt(
                 "control sequence differs from its canonical row or durable watermark".into(),
             ));
         }
-        if anchor < previous_anchor || anchor > session.durable_fact_seq {
+        if anchor < previous_anchor || anchor > state.durable_seq {
             return Err(StoreError::Corrupt(
                 "control Fact anchors are inconsistent".into(),
             ));
@@ -1481,40 +1514,22 @@ fn validate_agent_indexes_observed(
         mailbox.apply(header, record)
     })?;
 
-    if decoded != session.durable_control_seq {
+    if decoded != state.control_seq {
         return Err(StoreError::Corrupt(
             "session control watermark differs from its contiguous control stream".into(),
         ));
     }
-    let session_meta = catalog_records::read_session_meta(connection, selected.as_str())?
-        .ok_or_else(|| StoreError::NotFound(selected.to_string()))?;
-    if session_meta.inbox_paused != inbox_paused {
+    if state.meta.inbox_paused != inbox_paused {
         return Err(StoreError::Corrupt(
             "inbox pause state differs from canonical controls".into(),
         ));
     }
-    let expected_working_directory = match (directory_control_seq, working_directory) {
-        (Some(seq), Some(cwd)) => Some(
-            rsi_agent_store_protocol::WorkingDirectoryChange::new(
-                header.coordinates().location(),
-                seq.get(),
-                cwd,
-            )
-            .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-        ),
-        (None, None) => None,
-        _ => {
-            return Err(StoreError::Corrupt(
-                "working-directory projection differs from canonical controls".into(),
-            ));
-        }
-    };
-    if expected_working_directory != session.working_directory {
+    if !directory_matches {
         return Err(StoreError::Corrupt(
             "working-directory projection differs from canonical controls".into(),
         ));
     }
-    if last_settled_control_seq != session_meta.ls {
+    if last_settled_control_seq != state.meta.ls {
         return Err(StoreError::Corrupt(
             "last settlement sequence differs from canonical controls".into(),
         ));
