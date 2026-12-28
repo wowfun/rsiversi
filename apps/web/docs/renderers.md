@@ -982,8 +982,10 @@ and enforce the complete client composition contract:
     window clipboard only on an explicit copy request. This requires no
     file read or serialization from the DOM. The opaque HTML and XLS
     viewer has no clipboard bridge. Initial paint starts at the requested
-    chunk for a line link and at the beginning otherwise. Attach the initial source chunks together so host observers
-    do not process each page as a separate insertion. A source link skips
+    chunk for a line link and at the beginning otherwise. Attach the source
+    with that chunk already expanded. Restoring a saved scroll offset
+    waits for the visible chunks. Build rows and highlights from the
+    decoded source. A source link skips
     construction of a rendered article or child frame. Load the Markdown
     renderer only in rendered mode. Reserve an unruled gutter wide
     enough for the last line number before and after expansion, so

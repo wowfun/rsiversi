@@ -305,13 +305,13 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
       const monitor = new MutationObserver(() => {});
       monitor.observe(area,{subtree:true,childList:true});
       window.showTestDocument(0,"long.ts","/*\n"+"const let var\n".repeat(10005)+"*/\nconst final = 1;",10001);
-      const insertions = monitor.takeRecords().filter(r => r.target.matches?.(".code-pre"));
+      window.showTestDocument(1,"plain.ts","const two = 2;");
+      const rebuilt = monitor.takeRecords().some(r => r.target.matches?.(".code-pre, .code-chunk"));
       monitor.disconnect();
-      if (insertions.length > 1) throw Error("Initial source inserted in " + insertions.length + " operations");
+      if (rebuilt) throw Error("The initial source and its visible rows must attach together");
       if (document.querySelector("#source-0 .code-chunk:first-child .code-line")) {
         throw Error("A line link should expand the target chunk before any unrelated source rows");
       }
-      window.showTestDocument(1,"plain.ts","const two = 2;");
     },locale);
     const left = page.locator("#source-0"), right = page.locator("#source-1");
     const source = left.locator("pre");
