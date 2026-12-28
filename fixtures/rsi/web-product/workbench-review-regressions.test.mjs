@@ -2228,6 +2228,7 @@ const mockMux = {
     }
     if (path.includes("settings/read/1")) return settings[req.namespace];
     if (path.includes("settings/replace/1") || path.includes("settings/clear/1")) {
+      if (window.__E2E__.auxiliarySave) await window.__E2E__.auxiliarySave.promise;
       const {scope_id,revision}=settings[req.namespace];
       if (req.expected.revision!==revision || req.expected.scope_id!==scope_id)
         throw new MuxCallError("domain","conflict",{code:"conflict"});
@@ -10690,8 +10691,20 @@ async function checkAuxiliaryModels(context, origin, locale) {
     const choice = await model.locator('option[value="lab / vendor/chat:v1"]').elementHandle();
     await restrictDuring(model,"lab / vendor/chat:v1");
     assert.equal(await model.inputValue(),"lab / vendor/chat:v1");
-    await effort.selectOption("low");
-    await settled();
+    const edit = async (field, key, moveTo) => {
+      await page.evaluate(()=>{window.__E2E__.auxiliarySave=Promise.withResolvers();});
+      await field.press(key);
+      assert(await field.isDisabled());
+      if (moveTo) await moveTo.focus();
+      await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>{
+        window.__E2E__.auxiliarySave.resolve();
+        delete window.__E2E__.auxiliarySave;
+        done();
+      }))));
+      await settled();
+      assert(await (moveTo ?? field).evaluate(el=>el===document.activeElement));
+    };
+    await edit(effort,"ArrowDown");
     assert(await choice.evaluate(option=>option.isConnected), "saving effort retains model options");
     assert(await effort.evaluate(select => {
       const { setup } = window.__E2E__.controller;
@@ -10701,8 +10714,7 @@ async function checkAuxiliaryModels(context, origin, locale) {
     }), "unrelated provider receipts retain the selected effort option");
     const route={model:"vendor/chat:v1",deployment:"lab"};
     assert.deepEqual((await writes()).map(c=>c.value),[{model:route},{model:route,reasoning_effort:"low"}]);
-    await model.selectOption("lab/vendor / chat:v1");
-    await settled();
+    await edit(model,"ArrowDown",page.locator('[data-settings-tab="models"]'));
     assert.deepEqual((await writes()).at(-1).value,{model:{deployment:"lab/vendor",model:"chat:v1"}});
     assert.equal(await effort.inputValue(),"");
     assert.equal(await page.evaluate(ns=>window.__E2E__.rpcLog.filter(c=>c.req?.namespace===ns && c.path.includes("describe/3")).length,scope),1);
@@ -10738,14 +10750,25 @@ async function checkAuxiliaryModels(context, origin, locale) {
       assert.deepEqual(last.value[task],{model:route});
       if (key==="translation") {
         assert.deepEqual(Object.keys(last.value).sort(),["auto_review","session_title","timeline_report","translation"]);
-        await page.evaluate(({namespace,expected,value})=>{
-          const env=window.__E2E__, path=env.rpcLog.find(c=>c.req?.namespace===namespace && c.path.includes("settings/replace/1")).path;
-          return env.controller.mux.call(path,{namespace,expected:{...expected,revision:expected.revision+1},value});
-        },last);
-        await effort.selectOption("high");
-        await card.locator('button[data-action=reload-auxiliary]').waitFor();
-        assert(await model.isDisabled());
-        await restrictDuring(card.locator('button[data-action=reload-auxiliary]'));
+        const reload=card.locator('button[data-action=reload-auxiliary]');
+        const conflict = async () => {
+          await page.evaluate(async ({namespace,value})=>{
+            const env=window.__E2E__, mux=env.controller.mux;
+            const path=op=>env.rpcLog.find(c=>c.req?.namespace===namespace && c.path.includes("settings/"+op)).path;
+            const {version:expected}=await mux.call(path("describe"),{namespace});
+            return mux.call(path("replace"),{namespace,expected,value});
+          },last);
+          await effort.press("End");
+          await reload.waitFor();
+          assert(await reload.evaluate(el=>el===document.activeElement));
+          assert(await model.isDisabled());
+        };
+        await conflict();
+        await reload.press("Enter");
+        await settled();
+        assert(await model.evaluate(el=>el===document.activeElement));
+        await conflict();
+        await restrictDuring(reload);
         assert.equal(await effort.inputValue(),"");
       }
       await page.locator('.rsi-plugin-back:visible').click();

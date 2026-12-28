@@ -2737,6 +2737,11 @@ current revision, preserving unrelated overrides. If another editor
 changed the settings first, load the accepted default for review and
 leave any retry to the user.
 
+After a keyboard edit, return focus to the same conversation or
+auxiliary model control when the save finishes. An auxiliary conflict
+offers Reload. A successful reload returns focus to its model selector.
+Keep any later focus choice and leave retired panels alone.
+
 The auxiliary default follows the primary conversation model. The Installed
 pages for Session titles, Auto review, Timeline reports and Translation each
 offer the shared, primary and fixed routes. Effort choices preview the

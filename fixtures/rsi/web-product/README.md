@@ -443,7 +443,10 @@ session paths in the [paired visual and operation checks](../parity-bench/README
     visible as unavailable until the user clears it and its effort in one
     revision, without changing the active Session or another override.
     An intervening edit from the first device must survive the second
-    device's stale reset and its subsequent keyboard reset.
+    device's stale reset and its subsequent keyboard reset. The Model
+    selector must retain keyboard focus. Check that a delayed auxiliary
+    save restores the input unless the user moved focus. A stale task
+    override must lead to Reload.
     The browser interaction check covers an empty catalog and
     a saved effort the current model no longer supports.
     The browser interaction check also tries a malformed paste before both

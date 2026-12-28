@@ -2,7 +2,7 @@ import { t } from "../kernel/i18n.ts";
 import { pluginControls } from "./plugin-controls.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
 import { changeSettings, modelDisplayName, modelRouteKey, type ModelRefWire, type SettingsVersionWire } from "../models/setup-store.ts";
-import { modelOption, selectedModel, selectSavedValue } from "./model-option.ts";
+import { modelOption, preserveModelFocus, selectedModel, selectSavedValue } from "./model-option.ts";
 import { describeSettings, settingsError } from "./plugin-configuration.ts";
 
 const namespace = "rsi.auxiliary-models";
@@ -47,19 +47,19 @@ export function mountAuxiliaryModels(panel: HTMLElement, {mux, setup}: Pick<Work
   const effort = field("reasoning_effort", t("composer.effort.label"));
   const notice = element("p","","rsi-plugin-hint");
   notice.setAttribute("role","status");
-  const reload = button(t("browser.reload"), () => void load());
+  notice.tabIndex = -1;
+  const reload = button(t("browser.reload"), () => request(reload, load));
   reload.dataset.action = "reload-auxiliary";
   reload.hidden = true;
   card.append(head, pair);
-  let titles:HTMLInputElement | undefined;
-  if (page === "titles") {
+  const titles = page === "titles" ? element("input") : undefined;
+  if (titles) {
     const row = element("label","","rsi-plugin-toggle");
-    titles = element("input");
     titles.type = "checkbox";
     titles.name = "generate_titles";
     row.append(titles,t("pluginSettings.generate_titles"));
     card.append(row);
-    titles.addEventListener("change",() => save({generate_titles:titles!.checked ? undefined : false}), {signal});
+    titles.addEventListener("change",() => save(titles, {generate_titles:titles.checked ? undefined : false}), {signal});
   }
   if (!task) card.append(element("p",t("auxiliary.routeHint"),"rsi-models-intro"));
   card.append(notice,reload);
@@ -157,8 +157,20 @@ export function mountAuxiliaryModels(panel: HTMLElement, {mux, setup}: Pick<Work
     }
   }
 
-  async function save(patch: Preferences) {
-    if (!enabled()) return;
+  function request(control: HTMLElement, change: () => Promise<void>) {
+    void preserveModelFocus(control, change, () => {
+      if (signal.aborted) return;
+      if (!reload.hidden) return reload;
+      if (!enabled()) return notice;
+      return control === reload ? model : control;
+    });
+  }
+
+  function save(control: HTMLElement, patch: Preferences) {
+    if (enabled()) request(control, () => write(patch));
+  }
+
+  async function write(patch: Preferences) {
     const next = {...saved,...patch};
     for (const key of Object.keys(patch) as (keyof Preferences)[]) {
       if (patch[key] === undefined) delete next[key];
@@ -181,17 +193,17 @@ export function mountAuxiliaryModels(panel: HTMLElement, {mux, setup}: Pick<Work
 
   model.addEventListener("change", () => {
     const fixed = selectedModel(model);
-    if (!task) return void save({model:fixed ?? undefined, reasoning_effort:undefined});
+    if (!task) return save(model, {model:fixed ?? undefined, reasoning_effort:undefined});
     const next = fixed ?? (model.value === "primary" ? "primary" : "auxiliary");
-    void save({[task]:next === fallback ? undefined : {model:next}});
+    save(model, {[task]:next === fallback ? undefined : {model:next}});
   }, {signal});
   effort.addEventListener("change", () => {
     const reasoning_effort = effort.value || undefined;
-    if (!task) return void save({reasoning_effort});
+    if (!task) return save(effort, {reasoning_effort});
     const choice = {...saved[task]};
     if (reasoning_effort) choice.reasoning_effort = reasoning_effort;
     else delete choice.reasoning_effort;
-    void save({[task]:choice.model || reasoning_effort ? choice : undefined});
+    save(effort, {[task]:choice.model || reasoning_effort ? choice : undefined});
   }, {signal});
 
   const stop = setup.store.subscribe(() => {

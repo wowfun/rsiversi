@@ -372,6 +372,7 @@ try {
   assert.deepEqual(await defaultModel.evaluate(unavailable),['collaboration / '+firstModel,true]);
   await defaultModel.press('Home');
   await latest.filter({hasText:'Default conversation model cleared.'}).waitFor();
+  assert(await defaultModel.evaluate(el=>el===document.activeElement),'clearing a model retains keyboard focus');
   const agent = await rsiApi(second,protocols.settings,'settings','read',1,'read',{namespace:'rsi.agent'});
   assert.equal(agent.status,200);
   assert.equal(agent.body.revision,intervening.body.revision + 1);

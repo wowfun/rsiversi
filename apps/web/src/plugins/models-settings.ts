@@ -3,7 +3,7 @@ import { createSlotRefresh, type SlotOutletController, type SlotRegistry } from 
 import { icon } from "../primitives/icon.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 import { mountAuxiliaryModels } from "./auxiliary-models.ts";
-import { modelOption, selectedModel, selectSavedValue } from "./model-option.ts";
+import { modelOption, preserveModelFocus, selectedModel, selectSavedValue } from "./model-option.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
 import {
   credentialMapKey,
@@ -169,13 +169,18 @@ function mountDefaultModel(section: HTMLElement, setup: SetupController, signal:
   const effort = selector("default-effort", "rsi-default-effort", "composer.effort.label", "composer.effort.default");
   card.append(pair);
   section.append(card);
-  route.addEventListener("change", () => {
-    if (!route.disabled) void setup.setDefaultConversationModel(selectedModel(route), null);
-  }, {signal});
-  effort.addEventListener("change", () => {
-    const current = setup.store.getSnapshot().defaultModel;
-    if (current && !effort.disabled) void setup.setDefaultConversationModel(current, effort.value || null);
-  }, {signal});
+  for (const control of [route, effort]) {
+    control.addEventListener("change", () => {
+      if (control.disabled) return;
+      const panel = section.parentElement;
+      const model = control === route ? selectedModel(route) : setup.store.getSnapshot().defaultModel;
+      if (control === effort && !model) return;
+      const level = control === effort && effort.value;
+      void preserveModelFocus(control,
+        () => setup.setDefaultConversationModel(model, level || null),
+        () => panel?.querySelector<HTMLElement>(`#${control.id}`));
+    }, {signal});
+  }
 
   let previous: SetupModelState | undefined;
   let levels: readonly string[] | undefined;

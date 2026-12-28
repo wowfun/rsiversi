@@ -3,6 +3,18 @@ import { modelRouteKey, type ModelRefWire } from "../models/setup-store.ts";
 
 type ModelOption = HTMLOptionElement & {route?: ModelRefWire};
 
+export async function preserveModelFocus(
+  control: HTMLElement, change: () => Promise<unknown>, target: () => HTMLElement | null | undefined,
+) {
+  const doc = control.ownerDocument;
+  const focused = doc.activeElement === control;
+  const pending = change();
+  // While a control is disabled the browser can drop focus, or the dialog can move it to Close.
+  const fallback = doc.activeElement;
+  await pending;
+  if (focused && (doc.activeElement === fallback || doc.activeElement === doc.body)) target()?.focus();
+}
+
 export function modelOption(doc: Document, route: ModelRefWire, displayName?: string): HTMLOptionElement {
   const option: ModelOption = doc.createElement("option");
   option.value = modelRouteKey(route);
