@@ -547,8 +547,11 @@ Configuration, system and tools sections hold UTF-8 inline bytes or an exact
 earlier same-Session inline section reference (sequence, section, digest, length).
 References never chain. Each request admits at most 16 MiB of decoded section
 bytes, independent of earlier requests in the Turn. Ordinary content contributes
-only a bounded typed count/byte manifest. Capture checks the combined section
-length before hashing.
+only a count and byte total for each represented `EvidenceContentKind`.
+Strictly increasing kind order bounds the manifest to one row per kind.
+Tool result envelopes and file handles contribute zero bytes. Result content
+is counted under its own kinds. Capture checks the combined section length
+before hashing.
 Each inline section binds its immutable text and digest at capture or decode.
 Fact construction checks the final sequence and aggregate limits. Earlier
 direct-reference targets are checked by Kernel and grouped

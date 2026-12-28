@@ -324,8 +324,7 @@ impl RequestEvidence {
             ));
         }
         if let Self::Available { manifest, .. } = self
-            && (manifest.len() > 6
-                || manifest.windows(2).any(|pair| pair[0].kind >= pair[1].kind)
+            && (manifest.windows(2).any(|pair| pair[0].kind >= pair[1].kind)
                 || manifest.iter().any(|item| {
                     item.count == 0
                         || item.count as usize > MAXIMUM_EVIDENCE_CONTENT_COUNT
@@ -415,14 +414,31 @@ mod tests {
         let mut wire = serde_json::to_value(&evidence).unwrap();
         wire["system"]["bytes"] = serde_json::json!(MAXIMUM_REQUEST_EVIDENCE_BYTES + 1);
         assert!(serde_json::from_value::<RequestEvidence>(wire).is_err());
-        if let RequestEvidence::Available { manifest, .. } = &mut evidence {
-            manifest.push(EvidenceContentCount {
-                kind: EvidenceContentKind::Text,
-                count: 0,
-                bytes: 1,
-            });
+    }
+
+    #[test]
+    fn decoded_manifest_rejects_repeated_out_of_order_and_unbounded_rows() {
+        let mut wire = serde_json::to_value(available()).unwrap();
+        wire["manifest"] = serde_json::json!([
+            {"kind":"text","count":1,"bytes":3},
+            {"kind":"file","count":1,"bytes":0}
+        ]);
+        serde_json::from_value::<RequestEvidence>(wire.clone()).unwrap();
+        for (field, value) in [
+            ("kind", serde_json::json!("file")),
+            ("count", serde_json::json!(0)),
+            (
+                "count",
+                serde_json::json!(MAXIMUM_EVIDENCE_CONTENT_COUNT + 1),
+            ),
+            ("bytes", serde_json::json!(512 * 1024 * 1024 + 1)),
+        ] {
+            let mut invalid = wire.clone();
+            invalid["manifest"][0][field] = value;
+            assert!(serde_json::from_value::<RequestEvidence>(invalid).is_err());
         }
-        assert!(evidence.validate(Some(2)).is_err());
+        wire["manifest"].as_array_mut().unwrap().reverse();
+        assert!(serde_json::from_value::<RequestEvidence>(wire).is_err());
     }
 
     #[test]

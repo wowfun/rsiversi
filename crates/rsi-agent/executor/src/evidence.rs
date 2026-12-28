@@ -476,6 +476,75 @@ mod tests {
     }
 
     #[test]
+    fn all_language_content_kinds_survive_capture_and_durable_replay() {
+        use rsi_ai_protocol::{MediaDescriptor, MediaKind, Message, ToolCall, ToolCallKind};
+        use rsi_media_protocol::{FileRef, MediaId};
+
+        let file = FileRef::new(MediaId::new("a".repeat(64)).unwrap(), "notes.txt", 77).unwrap();
+        let image =
+            MediaDescriptor::new(MediaKind::Image, "image/png", 32, "b".repeat(64)).unwrap();
+        let audio =
+            MediaDescriptor::new(MediaKind::Audio, "audio/wav", 64, "c".repeat(64)).unwrap();
+        let request = LanguageRequest::new(vec![
+            Message::user(vec![
+                MessageContent::File {
+                    file,
+                    local_execution: true,
+                },
+                MessageContent::Image(image),
+                MessageContent::Audio(audio),
+            ])
+            .unwrap(),
+            Message::assistant(vec![
+                MessageContent::Reasoning {
+                    text: "think".into(),
+                    evidence: None,
+                },
+                MessageContent::ToolCall(ToolCall {
+                    id: "call".into(),
+                    name: "inspect".into(),
+                    arguments: "{}".into(),
+                    kind: ToolCallKind::Function,
+                }),
+            ])
+            .unwrap(),
+            Message::tool_result(
+                "call",
+                vec![MessageContent::Text { text: "ok".into() }],
+                false,
+            )
+            .unwrap(),
+        ])
+        .unwrap();
+        let context = rsi_ai_testkit::language_context("fixture", "fixture", "model", None, None);
+        let capture = Capture::new(
+            &request,
+            &crate::tests::context_test_profile(),
+            context.snapshot(),
+        )
+        .unwrap();
+        assert_eq!(
+            capture
+                .manifest
+                .iter()
+                .map(|item| (item.kind, item.count, item.bytes))
+                .collect::<Vec<_>>(),
+            [
+                (EvidenceContentKind::Text, 1, 2),
+                (EvidenceContentKind::Reasoning, 1, 5),
+                (EvidenceContentKind::ToolCall, 1, 2),
+                (EvidenceContentKind::ToolResult, 1, 0),
+                (EvidenceContentKind::Image, 1, 32),
+                (EvidenceContentKind::Audio, 1, 64),
+                (EvidenceContentKind::File, 1, 0),
+            ]
+        );
+        let fact = evidence_intent(1, context.snapshot(), capture.finish(None).unwrap());
+        let wire = serde_json::to_vec(&fact).unwrap();
+        assert_eq!(serde_json::from_slice::<SessionFact>(&wire).unwrap(), fact);
+    }
+
+    #[test]
     fn oversized_optional_evidence_is_omitted_at_capture() {
         let capture = Capture {
             configuration: "{}".into(),
