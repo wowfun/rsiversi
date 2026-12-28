@@ -113,12 +113,19 @@ impl ModelCatalog {
         &self,
         deployment: &str,
         credential: &rsi_credentials_protocol::CredentialRef,
+        retry: Option<&crate::DeploymentRetryPolicy>,
     ) -> usize {
         // Retry policies admit at most sixteen single-byte failure kinds.
         let mut bytes = deployment.len()
             + credential.owner().as_str().len()
             + credential.slot().len()
             + 16 * size_of::<ErrorKind>();
+        if let Some(codes) = retry.and_then(|policy| policy.codes.as_deref()) {
+            // One shared slice, including its strong and weak reference counts.
+            bytes += 2 * size_of::<usize>()
+                + size_of_val(codes)
+                + codes.iter().map(String::capacity).sum::<usize>();
+        }
         for (model, _) in self.profiles.iter() {
             bytes += size_of::<(String, LanguageModelLimits)>() + model.len();
         }
@@ -384,8 +391,8 @@ mod tests {
         assert_eq!(alias.api_value(model, &high), Some("high"));
         let credential = rsi_credentials_protocol::CredentialRef::new("test", "default").unwrap();
         assert_eq!(
-            omit.retained_bytes("local", &credential) + "disabled".len(),
-            alias.retained_bytes("local", &credential)
+            omit.retained_bytes("local", &credential, None) + "disabled".len(),
+            alias.retained_bytes("local", &credential, None)
         );
     }
 }

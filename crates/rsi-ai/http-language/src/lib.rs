@@ -251,10 +251,11 @@ impl<D: Dialect> PluginFactory for Factory<D> {
         .map_err(invalid)?;
         let api = Api::<D>::new(&config.endpoint, catalog).map_err(invalid)?;
         let retained = size_of::<Deployment<D>>()
+            + 2 * size_of::<usize>() // Shared endpoint reference counts.
             + api.endpoint.len()
             + api
                 .catalog
-                .retained_bytes(&config.deployment, &config.credential);
+                .retained_bytes(&config.deployment, &config.credential, Some(&config.retry_policy));
         Ok(PreparedActivation::unchanged_with_state(
             Deployment {
                 name: config.deployment,

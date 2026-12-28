@@ -26,8 +26,9 @@ the error classification nor the [dispatch policy](../protocol/README.md)
 changes on a match.
 
 HTTP factories move validated configuration maps into the adapter.
-They declare retained state from typed fields at preparation without
-materializing a second JSON buffer. Concrete HTTP adapters share immutable configuration with their prepared and
+They declare retained state from typed fields at preparation, including
+the shared allocation for a configured provider-code list and its strings.
+Concrete HTTP adapters share immutable configuration with their prepared and
 deferred calls, pinning the selected generation without copying model catalogs.
 
 Capability adapters expose a synchronous compatibility preflight with no

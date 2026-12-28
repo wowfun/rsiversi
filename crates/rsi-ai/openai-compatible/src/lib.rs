@@ -459,9 +459,11 @@ impl rsi_meta::PluginFactory for OpenAiCompatibleFactory {
         let retained = size_of::<PreparedCompatiblePlugin>()
             + adapter.endpoint.len()
             + adapter.path.len()
-            + adapter
-                .catalog
-                .retained_bytes(&config.deployment, &config.credential);
+            + adapter.catalog.retained_bytes(
+                &config.deployment,
+                &config.credential,
+                config.retry_policy.as_ref(),
+            );
         Ok(rsi_meta::PreparedActivation::unchanged_with_state(
             PreparedCompatiblePlugin {
                 deployment: config.deployment,

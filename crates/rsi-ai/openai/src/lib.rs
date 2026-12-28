@@ -386,9 +386,11 @@ impl rsi_meta::PluginFactory for OpenAiFactory {
         let retained = size_of::<PreparedOpenAiPlugin>()
             + adapter.endpoint.len()
             + adapter.responses_path.len()
-            + adapter
-                .catalog
-                .retained_bytes(&config.deployment, &config.credential);
+            + adapter.catalog.retained_bytes(
+                &config.deployment,
+                &config.credential,
+                config.retry_policy.as_ref(),
+            );
         let language = config.language;
         let image = config.image;
         let mut prepared = rsi_meta::PreparedActivation::unchanged_with_state(

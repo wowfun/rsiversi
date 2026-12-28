@@ -572,10 +572,11 @@ impl rsi_meta::PluginFactory for DeepSeekFactory {
             + base.len()
             + path.len()
             + "off".len()
-            + prepared
-                .adapter
-                .catalog
-                .retained_bytes(&prepared.deployment, &prepared.credential)
+            + prepared.adapter.catalog.retained_bytes(
+                &prepared.deployment,
+                &prepared.credential,
+                prepared.retry_policy.as_ref(),
+            )
             + prepared
                 .adapter
                 .default_output_tokens

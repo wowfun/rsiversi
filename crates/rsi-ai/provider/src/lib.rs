@@ -1227,6 +1227,22 @@ mod tests {
         }
         draft["retryable_codes"] = json!(["E", "e", "a".repeat(255)]);
         let parsed: DeploymentRetryPolicy = from_value(draft.clone()).unwrap();
+        let catalog = ModelCatalog::default();
+        let credential = rsi_credentials_protocol::CredentialRef::new("test", "default").unwrap();
+        let base = catalog.retained_bytes("local", &credential, None);
+        assert_eq!(
+            catalog.retained_bytes(
+                "local",
+                &credential,
+                Some(&DeploymentRetryPolicy::default())
+            ),
+            base
+        );
+        let shared = parsed.clone();
+        assert_eq!(
+            catalog.retained_bytes("local", &credential, Some(&shared)),
+            base + 2 * size_of::<usize>() + 3 * size_of::<String>() + 257
+        );
         assert_eq!(parsed.codes.unwrap().len(), 3);
         let snapshot = serde_json::to_value(&parsed.policy).unwrap();
         assert!(snapshot.get("retryable_codes").is_none());
