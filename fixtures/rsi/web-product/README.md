@@ -277,7 +277,8 @@ itself negotiates the service connection.
   request. In a fresh context the rejected link and an explicit reconnect
   each make one request. The reconnect message must report the missing
   session in the selected launcher language. A public tab can reconnect
-  after another tab signs in.
+  after another tab signs in. Delayed receipt and reconnect requests check
+  keyboard activation, disabled competing actions and focus on retry.
   Login probes continue when the workbench
   document has committed and its root has mounted, including while images load.
 The isolated deterministic provider can bind a single tool to a specified

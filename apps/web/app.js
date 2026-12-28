@@ -186,7 +186,11 @@ function showError(text) {
   errorEl.textContent = text;
 }
 
+let stopPairing;
+
 async function enterWorkbench(bootstrap) {
+  stopPairing?.();
+  stopPairing = undefined;
   showError("");
   recoveryEl.hidden = loginPanel.hidden = true;
   bootProgress.hidden = false;
@@ -294,15 +298,18 @@ function revealLogin(promptText, alertText = "", focus) {
   bootProgress.hidden = true;
   showStatus(promptText);
   showError(alertText);
+  loginPanel.disabled = false;
   if (loginPanel.hidden) {
     loginPanel.hidden = false;
-    bindPairing();
+    stopPairing = bindPairing();
   }
   const target = focus ?? (ticket || alertText ? receiptInput : document.getElementById("pair-code"));
   target.focus({ preventScroll: true });
 }
 
 function bindPairing() {
+  const lifetime = new AbortController();
+  const events = { signal: lifetime.signal };
   const form = document.getElementById("pair-form");
   const input = document.getElementById("pair-code");
   const request = document.getElementById("pair-request");
@@ -319,7 +326,7 @@ function bindPairing() {
   let active;
   function prefill(hash) {
     const code = /^#rsi-pair=([0-9]{6})$/.exec(hash)?.[1];
-    if (code && !key && !workbenchMounted) {
+    if (code && !key) {
       input.value = code;
       showError("");
       showStatus(copy.connectPrompt);
@@ -329,12 +336,11 @@ function bindPairing() {
   if (!inlineBootstrap && !ticket) prefill(fragment);
   window.addEventListener("hashchange", () => {
     if (location.hash.startsWith("#rsi-pair=")) prefill(takeFragment());
-  });
-  const waiting = () => key && !active && check.hidden;
+  }, events);
   document.addEventListener("visibilitychange", () => {
     clearTimeout(timer);
-    if (waiting() && !document.hidden) void exchange("status");
-  });
+    if (key && !active && check.hidden && !document.hidden) void exchange("status");
+  }, events);
 
   function finish(message) {
     key = undefined;
@@ -410,9 +416,14 @@ function bindPairing() {
     ev.preventDefault();
     key = Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, "0")).join("");
     void exchange(input.value ? "claim" : "request");
-  });
-  check.addEventListener("click", () => exchange("status"));
-  cancel.addEventListener("click", () => exchange("cancel"));
+  }, events);
+  check.addEventListener("click", () => exchange("status"), events);
+  cancel.addEventListener("click", () => exchange("cancel"), events);
+  return () => {
+    lifetime.abort();
+    clearTimeout(timer);
+    active?.abort();
+  };
 }
 
 continueBtn?.addEventListener("click", () => {
@@ -421,6 +432,7 @@ continueBtn?.addEventListener("click", () => {
 
 reconnectBtn?.addEventListener("click", reconnect);
 async function reconnect() {
+  loginPanel.disabled = true;
   showError("");
   showStatus(copy.checkingSession);
   try {
@@ -461,7 +473,7 @@ loginForm?.addEventListener("submit", async ev => {
     return;
   }
   receiptInput.value = "";
-  if (connectBtn) connectBtn.disabled = true;
+  loginPanel.disabled = true;
   showError("");
   showStatus(copy.authenticating);
   try {
@@ -487,7 +499,6 @@ loginForm?.addEventListener("submit", async ev => {
     const payload = await res.json().catch(() => null);
     await enterWorkbench(payload);
   } catch (err) {
-    if (connectBtn) connectBtn.disabled = false;
     revealLogin(copy.signIn, String(err?.message ?? err));
   }
 });

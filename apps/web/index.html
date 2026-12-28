@@ -27,10 +27,10 @@
     </div>
     <p id="error" role="alert" hidden></p>
     <button type="button" class="primary" id="retry-boot" hidden>Reload</button>
-    <div id="session-recovery" class="button-row" hidden>
-      <button id="continue-session" type="button" class="primary">Continue with existing session</button>
-    </div>
-    <section id="login-panel" aria-labelledby="status" hidden>
+    <fieldset id="login-panel" aria-labelledby="status" hidden>
+      <div id="session-recovery" class="button-row" hidden>
+        <button id="continue-session" type="button" class="primary">Continue with existing session</button>
+      </div>
       <form id="pair-form">
         <label for="pair-code">Invitation code (optional)</label>
         <div class="button-row">
@@ -68,7 +68,7 @@
           <button id="reconnect-button" type="button">Reconnect saved session</button>
         </div>
       </form>
-    </section>
+    </fieldset>
   </main>
 </body>
 </html>

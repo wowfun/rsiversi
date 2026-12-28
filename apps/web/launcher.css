@@ -63,6 +63,13 @@ body[data-rsi-launcher] #root:empty {
   margin-bottom: 16px;
 }
 
+#launcher-shell fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+
 #launcher-shell #session-recovery {
   margin-bottom: 20px;
 }

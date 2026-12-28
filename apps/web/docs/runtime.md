@@ -140,6 +140,12 @@ fresh private key in memory and uses the
 [browser exchange](../../../crates/rsi-api/http/README.md) until cancellation,
 expiry or receipt of the device cookie. A successful exchange reloads the
 authenticated root. Neither the invitation nor its key is stored.
+
+Receipt login and Reconnect each use the same browser session as pairing.
+While either request is pending, its status stays visible and the launcher
+disables the other sign-in actions. Failure restores the controls and
+focus for retry. Entering the workbench retires any invitation listeners,
+timer and in-flight pairing request.
 While a request is pending the browser shows the comparison number and
 offers cancellation. Only a visible, pending page polls. A lost response
 leaves a manual status check with the same private key. Receipt login

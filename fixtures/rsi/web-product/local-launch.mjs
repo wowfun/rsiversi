@@ -147,18 +147,33 @@ export async function verifyLocalLaunch(binary, assets, engines = [['chromium', 
       await denied.locator('#login-panel').waitFor({ state: 'visible' });
       assert.match(await denied.locator('#error').textContent(), /rsi web/);
       assert.deepEqual(recoveries, ['/api/v2/browser-bootstrap']);
-      await denied.locator('#reconnect-button').click();
+      async function submit(tab, button, endpoint) {
+        const held = Promise.withResolvers();
+        const url = '**/api/v2/' + endpoint;
+        await tab.route(url, async route => { await held.promise; await route.continue(); }, {times:1});
+        try {
+          await Promise.all([tab.waitForRequest(url), tab.locator(button).press('Enter')]);
+          for (const selector of ['#pair-form button','#reconnect-button','#connect-button']) {
+            assert(await tab.locator(selector).isDisabled(), selector + ' during ' + endpoint);
+          }
+        } finally {
+          held.resolve();
+        }
+      }
+      await submit(denied, '#reconnect-button', 'browser-bootstrap');
       const missing = await denied.locator('html').getAttribute('lang') === 'zh-CN'
         ? '没有可用的浏览器会话，请重新登录。' : 'No active browser session was found. Sign in to reconnect.';
       await denied.getByText(missing, {exact:true}).waitFor();
       assert.deepEqual(recoveries, ['/api/v2/browser-bootstrap', '/api/v2/browser-bootstrap']);
+      assert(await denied.locator('#connect-button').isEnabled());
+      assert(await denied.locator('#receipt').evaluate(el => el === document.activeElement));
       const command = await denied.locator('#login-heading code').innerText();
       assert.equal(command, 'rsi devices register browser');
       const receipt = JSON.parse(run(command.split(' ').slice(1)).stdout);
       await denied.locator('#receipt').fill(JSON.stringify(receipt));
-      await denied.locator('#connect-button').click();
+      await submit(denied, '#connect-button', 'login');
       await waitForWorkbench(denied);
-      await waiting.locator('#reconnect-button').click();
+      await submit(waiting, '#reconnect-button', 'browser-bootstrap');
       await waitForWorkbench(waiting);
       assert.deepEqual(await identity(waiting), await identity(denied));
       await stranger.close();
