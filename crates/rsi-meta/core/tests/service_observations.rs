@@ -34,6 +34,34 @@ async fn one_call_pins_its_holder_through_the_last_inbox_read() {
         .apply(resolver::resolved(Arc::new(factory)), Value::Null)
         .await
         .unwrap();
+    #[cfg(feature = "parity-counters")]
+    {
+        let mut locks = [0; 2];
+        for (cost, count) in locks.iter_mut().zip([1, 8]) {
+            let current = context.lock().unwrap().take().unwrap();
+            let held: Vec<_> = (0..count)
+                .map(|_| current.service("echo").unwrap())
+                .collect();
+            rsi_counters::snapshot(true);
+            caller.reconfigure(Value::from(count)).await.unwrap();
+            *cost = rsi_counters::snapshot(true)[rsi_counters::Category::Locking as usize];
+            assert_eq!(
+                runtime.resource_snapshot().capability_entries.current,
+                held.len()
+            );
+            for entry in held {
+                assert!(matches!(entry.open(), Err(MetaError::StaleCapability)));
+                assert!(matches!(
+                    entry.detach().upgrade(),
+                    Err(MetaError::StaleCapability)
+                ));
+            }
+        }
+        assert_eq!(
+            locks[0], locks[1],
+            "retirement drains the whole generation in one pass"
+        );
+    }
     let service = context
         .lock()
         .unwrap()

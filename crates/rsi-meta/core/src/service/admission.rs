@@ -13,31 +13,28 @@ impl AdmissionLease {
     const ACTIVE: usize = Self::CLOSED - 1;
 
     pub(crate) fn acquire(self: &Arc<Self>) -> Option<LeaseGuard> {
-        let mut current = self.state.load(Ordering::Acquire);
-        loop {
-            if current & Self::CLOSED != 0 {
-                return None;
-            }
-            if current & Self::ACTIVE == Self::ACTIVE {
-                return None;
-            }
-            match self.state.compare_exchange_weak(
-                current,
-                current + 1,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => break,
-                Err(observed) => current = observed,
-            }
-        }
-        Some(LeaseGuard {
+        self.try_acquire().then(|| LeaseGuard {
             lease: Arc::clone(self),
         })
     }
 
-    pub(crate) fn close(&self) {
-        self.state.fetch_or(Self::CLOSED, Ordering::AcqRel);
+    /// For guards that already retain the owner of this gate.
+    pub(crate) fn try_acquire(&self) -> bool {
+        self.state
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                // The count cannot carry into the high closure bit.
+                (current < Self::ACTIVE).then(|| current + 1)
+            })
+            .is_ok()
+    }
+
+    pub(crate) fn is_closed(&self) -> bool {
+        self.state.load(Ordering::Acquire) & Self::CLOSED != 0
+    }
+
+    /// Seal admission and report whether any uses remain.
+    pub(crate) fn close(&self) -> bool {
+        self.state.fetch_or(Self::CLOSED, Ordering::AcqRel) & Self::ACTIVE != 0
     }
 
     /// Call after closing. The count can only fall and zero is final.
@@ -48,10 +45,10 @@ impl AdmissionLease {
         }
     }
 
-    fn release(&self) {
+    pub(crate) fn release(&self) {
         let previous = self.state.fetch_sub(1, Ordering::AcqRel);
         debug_assert_ne!(previous & Self::ACTIVE, 0);
-        if previous == Self::CLOSED | 1 {
+        if previous == (Self::CLOSED | 1) {
             self.drained.notify_waiters();
         }
     }

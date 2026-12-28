@@ -256,7 +256,7 @@ impl Runtime {
                 report.extend_bounded(effect.retire(self).await, maximum_entries, maximum_bytes);
             }
             lease.close();
-            self.revoke_capability_set(capabilities).await;
+            capabilities.revoke().await;
             lease.wait_drained().await;
             let mut data = fiber.data.lock().expect("fiber state poisoned");
             if data

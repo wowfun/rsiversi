@@ -1,74 +1,60 @@
 #![allow(clippy::wildcard_imports)] // This is one implementation partition of runtime.
 
 use super::*;
-use crate::service::LeaseGuard;
 use std::collections::BTreeMap;
-use std::sync::atomic::AtomicBool;
 
-#[derive(Debug)]
-struct CapabilitySetState {
-    open: bool,
-    entries: BTreeMap<u64, Weak<CapabilityEntry>>,
-}
-
-/// The single wrapper that owns every capability minted by one generation.
+/// The generation takes the table once to close admission on every live entry.
 #[derive(Debug)]
 pub(crate) struct GenerationCapabilitySet {
-    state: Mutex<CapabilitySetState>,
+    entries: Mutex<Option<BTreeMap<u64, Weak<CapabilityEntry>>>>,
 }
 
 impl GenerationCapabilitySet {
     pub(super) fn new() -> Arc<Self> {
         Arc::new(Self {
-            state: Mutex::new(CapabilitySetState {
-                open: true,
-                entries: BTreeMap::new(),
-            }),
+            entries: Mutex::new(Some(BTreeMap::new())),
         })
     }
 
     fn register(&self, entry: &Arc<CapabilityEntry>) -> Result<()> {
-        let mut state = self
-            .state
+        let mut entries = self
+            .entries
             .lock()
             .expect("generation capability set poisoned");
-        if !state.open {
-            return Err(MetaError::StaleContext {
-                fiber: entry.owner.fiber,
-                generation: entry.owner.generation,
-            });
-        }
-        state.entries.insert(entry.id, Arc::downgrade(entry));
+        let entries = entries.as_mut().ok_or_else(|| entry.owner.stale())?;
+        entries.insert(entry.id, Arc::downgrade(entry));
         Ok(())
     }
 
-    fn unregister(&self, id: u64, expected: *const CapabilityEntry) {
-        let mut state = self
-            .state
-            .lock()
-            .expect("generation capability set poisoned");
-        if state
+    fn unregister(&self, id: u64) {
+        if let Some(entries) = self
             .entries
-            .get(&id)
-            .is_some_and(|entry| std::ptr::eq(entry.as_ptr(), expected))
+            .lock()
+            .expect("generation capability set poisoned")
+            .as_mut()
         {
-            state.entries.remove(&id);
+            entries.remove(&id);
         }
     }
 
-    pub(super) fn close_and_take(&self) -> Vec<Arc<CapabilityEntry>> {
-        let entries = {
-            let mut state = self
-                .state
-                .lock()
-                .expect("generation capability set poisoned");
-            state.open = false;
-            std::mem::take(&mut state.entries)
-        };
-        entries
-            .into_values()
-            .filter_map(|entry| entry.upgrade())
-            .collect()
+    pub(super) async fn revoke(&self) {
+        let entries = self
+            .entries
+            .lock()
+            .expect("generation capability set poisoned")
+            .take()
+            .expect("the generation owns one revocation");
+        let mut draining = Vec::new();
+        for entry in entries.into_values().filter_map(|entry| entry.upgrade()) {
+            if entry.admission.close() {
+                draining.push(entry);
+            }
+        }
+        // Existing drivers own their use through completion. Close all entries
+        // before joining any of them, so none can admit another call.
+        for entry in draining {
+            entry.admission.wait_drained().await;
+        }
     }
 }
 
@@ -76,10 +62,9 @@ pub(crate) struct CapabilityEntry {
     id: u64,
     owner: Owner,
     pub(crate) binding: Arc<ProviderBinding>,
-    pub(crate) admission: Arc<AdmissionLease>,
+    admission: AdmissionLease,
     generation: Weak<GenerationCapabilitySet>,
     _reservation: ResourceReservation,
-    revoked: AtomicBool,
 }
 
 #[derive(Clone)]
@@ -161,44 +146,37 @@ impl fmt::Debug for CapabilityEntry {
 
 impl CapabilityEntry {
     pub(crate) fn validate_transfer(&self) -> Result<()> {
-        if self.revoked.load(Ordering::Acquire) {
+        if self.admission.is_closed() {
             Err(MetaError::StaleCapability)
         } else {
             Ok(())
         }
     }
 
-    fn begin_revoke(&self) {
-        if self.revoked.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        self.admission.close();
-        if let Some(generation) = self.generation.upgrade() {
-            generation.unregister(self.id, self);
-        }
-    }
-
     pub(super) fn acquire_use(self: &Arc<Self>) -> Result<CapabilityUse> {
-        let lease = self.admission.acquire().ok_or(MetaError::StaleCapability)?;
-        if self.revoked.load(Ordering::Acquire) {
+        if !self.admission.try_acquire() {
             return Err(MetaError::StaleCapability);
         }
-        Ok(CapabilityUse {
-            _entry: Arc::clone(self),
-            _lease: lease,
-        })
+        Ok(CapabilityUse(Arc::clone(self)))
     }
 }
 
 impl Drop for CapabilityEntry {
     fn drop(&mut self) {
-        self.begin_revoke();
+        if !self.admission.is_closed()
+            && let Some(generation) = self.generation.upgrade()
+        {
+            generation.unregister(self.id);
+        }
     }
 }
 
-pub(crate) struct CapabilityUse {
-    _entry: Arc<CapabilityEntry>,
-    _lease: LeaseGuard,
+pub(crate) struct CapabilityUse(Arc<CapabilityEntry>);
+
+impl Drop for CapabilityUse {
+    fn drop(&mut self) {
+        self.0.admission.release();
+    }
 }
 
 impl fmt::Debug for CapabilityUse {
@@ -245,32 +223,15 @@ impl Runtime {
             id,
             owner,
             binding,
-            admission: Arc::new(AdmissionLease::default()),
+            admission: AdmissionLease::default(),
             generation: Arc::downgrade(generation),
             _reservation: reservation,
-            revoked: AtomicBool::new(false),
         });
-        if let Err(error) = generation.register(&entry) {
-            entry.begin_revoke();
-            return Err(error);
-        }
+        generation.register(&entry)?;
         Ok(Capability {
             holder: context.clone(),
             entry,
         })
-    }
-
-    pub(super) async fn revoke_capability_set(&self, set: Arc<GenerationCapabilitySet>) {
-        let entries = set.close_and_take();
-        for entry in &entries {
-            entry.begin_revoke();
-        }
-        // Every admitted use is owned by a CallDriver. Closing every entry first
-        // prevents new uses; existing drivers follow their validated absolute
-        // service deadline or cancellation path and then drop the CapabilityUse.
-        for entry in entries {
-            entry.admission.wait_drained().await;
-        }
     }
 }
 
@@ -304,10 +265,9 @@ mod tests {
                 generation: FiberGeneration(2),
             },
             binding,
-            admission: Arc::new(AdmissionLease::default()),
+            admission: AdmissionLease::default(),
             generation: Arc::downgrade(&generation),
             _reservation: reservation,
-            revoked: AtomicBool::new(false),
         });
         generation.register(&entry).unwrap();
         (runtime, entry)
