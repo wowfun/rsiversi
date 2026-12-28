@@ -1850,6 +1850,11 @@ export class SessionViewController {
   }
 }
 
+// Navigation revisions are canonical decimal u64s, including beyond Number precision.
+function isNewerDirectoryRevision(next: string, current?: string | null) {
+  return !current || (next.length === current.length ? next > current : next.length > current.length);
+}
+
 export class WorkbenchController {
   readonly mux: MuxClient;
   readonly questionDrafts: ReturnType<typeof questionDrafts>;
@@ -1934,7 +1939,7 @@ export class WorkbenchController {
 
   #stopSurfaces?: () => void;
   #stopNavigationObserve?: () => void;
-  #lastObservedNavRevision: string | null = null;
+  #pendingDirectoryRevision?: string;
   #terminals: ActiveTerminalBinding[] = [];
   #selectedTerminal?: ActiveTerminalBinding;
   #firstTerminal: Promise<boolean> | null = null;
@@ -1991,7 +1996,6 @@ export class WorkbenchController {
       this.attention.disconnect();
       this.#stopNavigationObserve?.();
       this.#stopNavigationObserve = undefined;
-      this.#lastObservedNavRevision = null;
       this.#wasDisconnected = true;
       this.#clearAttachmentPreviews();
       this.#stopWorkspacePlugins();
@@ -2561,12 +2565,8 @@ export class WorkbenchController {
   get directoryRevision() { return this.#directoryRevision; }
 
   async searchConversations(query: string, after: object | null, signal: AbortSignal, archived: boolean | null = false) {
-    const revision = this.#directoryRevision;
     const page = await readConversations(this.mux, query, after, signal, archived);
-    if (!signal.aborted && this.#directoryRevision === revision && page.metadata_revision !== revision) {
-      this.#directoryRevision = page.metadata_revision;
-      void this.refreshRecentSessions();
-    }
+    if (!signal.aborted) this.#directoryChanged(page.metadata_revision);
     return page;
   }
 
@@ -2586,12 +2586,17 @@ export class WorkbenchController {
     this.#recentRead?.abort();
     const read = new AbortController();
     this.#recentRead = read;
+    this.#pendingDirectoryRevision = undefined;
     try {
       const pageLimit = limit ?? (page === "next" ? 256 : undefined);
       const {entries, next, metadata_revision, can_archive} = await readConversations(
         this.mux, "", after, read.signal, false, pageLimit,
       );
       if (read.signal.aborted) return;
+      if (this.#pendingDirectoryRevision && isNewerDirectoryRevision(this.#pendingDirectoryRevision, metadata_revision)) {
+        return this.refreshRecentSessions();
+      }
+      this.#pendingDirectoryRevision = undefined;
       this.hostOwner.setState(can_archive === true);
       this.#directoryRevision = after && this.#directoryRevision !== metadata_revision ? null : metadata_revision;
       const rows = new Map<string, SessionSummaryItem>();
@@ -2610,6 +2615,7 @@ export class WorkbenchController {
       this.#ensureNavigationObserver();
     } catch (error) {
       if (!read.signal.aborted) {
+        if (after && this.#pendingDirectoryRevision) return this.refreshRecentSessions();
         this.#directoryRevision = undefined;
         this.store.setState(s => ({...s, recentError:error instanceof Error ? error.message : String(error)}));
       }
@@ -2733,19 +2739,15 @@ export class WorkbenchController {
 
   #ensureNavigationObserver() {
     if (this.#stopNavigationObserve || !this.store.getSnapshot().connected) return;
-    this.#lastObservedNavRevision = null;
     this.#stopNavigationObserve = observeNavigation(this.mux, frame => {
-      if (this.#lastObservedNavRevision === null) {
-        this.#lastObservedNavRevision = frame.metadata_revision;
-        return;
-      }
-      if (frame.metadata_revision !== this.#lastObservedNavRevision) {
-        this.#lastObservedNavRevision = frame.metadata_revision;
-        if (frame.metadata_revision !== this.#directoryRevision && !this.#recentRead) {
-          void this.refreshRecentSessions();
-        }
-      }
+      if (frame.host_epoch === this.mux.hostEpoch) this.#directoryChanged(frame.metadata_revision);
     });
+  }
+
+  #directoryChanged(revision: string) {
+    if (!isNewerDirectoryRevision(revision, this.#pendingDirectoryRevision ?? this.#directoryRevision)) return;
+    if (this.#recentRead) this.#pendingDirectoryRevision = revision;
+    else void this.refreshRecentSessions();
   }
 
   #rememberSessionPreset(target: string, presetId: string): void {
