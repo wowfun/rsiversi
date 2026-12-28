@@ -1813,7 +1813,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "settings.models.reasoningLevelDuplicate": "“{id}”的推理档位“{level}”重复。",
     "settings.models.reasoningLevelDeepSeek": "DeepSeek 模型“{id}”的推理档位仅支持 off、low、high 或 max。",
     "settings.models.reasoningLevelGemini": "Gemini 模型“{id}”的推理档位仅支持 minimal、low、medium、high 和 xhigh。",
-    "settings.models.reasoningApiValueInvalid": "“{id}”的“{level}”API 参数值须为 1 至 248 个不含空格的可打印 ASCII 字符。",
+    "settings.models.reasoningApiValueInvalid": "“{id}”的“{level}”API 参数值须为 1 至 255 个不含空格的可打印 ASCII 字符。",
     "settings.models.reasoningDefaultInvalid": "“{id}”的默认推理档位必须属于已声明的档位列表。",
     "settings.models.retryHeading": "重试策略",
     "settings.models.retryInherit": "默认（适配器默认）",

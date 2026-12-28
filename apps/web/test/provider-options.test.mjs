@@ -160,6 +160,17 @@ test("configurable routes distinguish literal off from protocol-disable null and
     "null-off": { max: "ultra" },
   });
 
+  const longest = "v".repeat(255);
+  for (const entry of [nullRow.reasoning.levels[0], nullRow.reasoning.levels[2]]) {
+    entry.apiValue = longest;
+    const built = buildValidatedProviderDefinition(draft);
+    assert(!("error" in built), built.error);
+    assert.equal(built.definition.config.reasoning_values["null-off"][entry.level], longest);
+    entry.apiValue += "v";
+    assert("error" in buildValidatedProviderDefinition(draft));
+    entry.apiValue = entry.level;
+  }
+
   // Invalid API value with whitespace is rejected.
   nullRow.reasoning.levels[2].apiValue = "bad value";
   assert("error" in buildValidatedProviderDefinition(draft));

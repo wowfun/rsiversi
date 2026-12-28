@@ -502,7 +502,8 @@ session paths in the [paired visual and operation checks](../parity-bench/README
     deployment, then checks that deleting a model drops its overrides.
     It also covers custom named Responses and compatible Chat routes with
     editable request paths, per-model image input, a keyboard-operated
-    reasoning switch that remains legible in forced colors, ordered reasoning levels
+    reasoning switch that remains legible in forced colors, a 255-character
+    reasoning API value that survives reopening, ordered reasoning levels
     with configurable Off API values (blank protocol disable versus literal
     `off`), DeepSeek's fixed protocol mapping, deployment retry policy modes
     (inherited, disabled and custom with exact codes and a regeneration notice), renaming and

@@ -1818,7 +1818,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "settings.models.reasoningLevelDuplicate": "Duplicate reasoning level “{level}” for “{id}”.",
     "settings.models.reasoningLevelDeepSeek": "DeepSeek reasoning levels for “{id}” may only be off, low, high, or max.",
     "settings.models.reasoningLevelGemini": "Gemini reasoning levels for “{id}” are minimal, low, medium, high, and xhigh.",
-    "settings.models.reasoningApiValueInvalid": "API value for “{level}” on “{id}” must be 1–248 printable ASCII characters without spaces.",
+    "settings.models.reasoningApiValueInvalid": "API value for “{level}” on “{id}” must be 1–255 printable ASCII characters without spaces.",
     "settings.models.reasoningDefaultInvalid": "Default reasoning level for “{id}” must be one of its declared levels.",
     "settings.models.retryHeading": "Retry policy",
     "settings.models.retryInherit": "Default (adapter)",

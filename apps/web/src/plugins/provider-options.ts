@@ -209,7 +209,7 @@ const GENERIC_DEFAULT_RETRY: RetryPolicyWire = {
 };
 
 const EFFORT_ID_PATTERN = /^[A-Za-z0-9_-]{1,32}$/;
-const WIRE_ID_PATTERN = /^[!-~]{1,248}$/;
+const DEPLOYMENT_PATTERN = /^[!-~]{1,248}$/;
 const STRICT_INT_PATTERN = /^\d+$/;
 
 let nextRowKey = 1;
@@ -490,7 +490,7 @@ export function buildValidatedProviderDefinition(
   d: ProviderEditorDraft,
 ): { definition: ManagedProviderWire; firstModelId: string } | ValidationFailure {
   const deployment = d.deployment.trim();
-  if (!WIRE_ID_PATTERN.test(deployment)) {
+  if (!DEPLOYMENT_PATTERN.test(deployment)) {
     return { error: t("settings.models.nameInvalid"), section: "advanced" };
   }
   const endpoint = d.endpoint.trim();
@@ -622,21 +622,11 @@ export function buildValidatedProviderDefinition(
 
         if (!fixedLevels) {
           const trimmedWire = entry.apiValue.trim();
-          if (level === "off") {
-            if (entry.useProtocolDisable || !trimmedWire) {
-              valuesForModel.off = null;
-              hasValues = true;
-            } else {
-              if (!WIRE_ID_PATTERN.test(trimmedWire)) {
-                return { error: t("settings.models.reasoningApiValueInvalid", { id, level }), section: "models", rowIndex: idx };
-              }
-              if (trimmedWire !== "off") {
-                valuesForModel.off = trimmedWire;
-                hasValues = true;
-              }
-            }
+          if (level === "off" && (entry.useProtocolDisable || !trimmedWire)) {
+            valuesForModel.off = null;
+            hasValues = true;
           } else if (trimmedWire && trimmedWire !== level) {
-            if (!WIRE_ID_PATTERN.test(trimmedWire)) {
+            if (!isModelIdentifier(trimmedWire)) {
               return { error: t("settings.models.reasoningApiValueInvalid", { id, level }), section: "models", rowIndex: idx };
             }
             valuesForModel[level] = trimmedWire;

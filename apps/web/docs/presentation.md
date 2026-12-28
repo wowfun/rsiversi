@@ -2890,6 +2890,9 @@ switch plus level/API-value rows and optional default. Text is always enabled.
 Model and connector switches show their state at rest. The 36×20px track
 and moving thumb remain distinct in forced colors. Touch targets measure
 at least 44×44px and stay inside their row.
+Custom reasoning API values use the same 1–255 printable, non-whitespace
+ASCII characters as model IDs. The shorter [managed deployment name](../../../crates/rsi/managed-providers/README.md)
+limit applies only to deployment names.
 The API value for Off can be customized on routes with configurable wire values.
 A blank Off API value selects the protocol's disable instruction. A literal
 `off` remains a literal value across edits. DeepSeek shows the fixed mapping

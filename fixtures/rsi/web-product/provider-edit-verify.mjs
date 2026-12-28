@@ -448,11 +448,12 @@ try {
   await checkSettingsSwitch(reasoning);
   // Default custom levels for generic routes are ["low", "medium", "high"].
   // Change row 0 from "low" -> "off" (blank API value => protocol disable null),
-  // remove "medium", and give "high" a custom API value "deep_high".
+  // remove "medium", and give "high" the longest supported API value.
   await second.locator('[data-model-options-row="0"] [data-reasoning-level-index="0"] select').selectOption('off');
   assert.equal(await second.locator('[data-model-options-row="0"] [data-reasoning-api-value="off"]').inputValue(), '');
   await second.locator('[data-action="remove-reasoning-level-0-1"]').click();
-  await second.locator('[data-model-options-row="0"] [data-reasoning-api-value="high"]').fill('deep_high');
+  const highValue = 'deep_high'.padEnd(255,'x');
+  await second.locator('[data-model-options-row="0"] [data-reasoning-api-value="high"]').fill(highValue);
   await second.locator('#rsi-model-reason-def-0').selectOption('high');
 
   // Add second model row testing literal "off" wire value and explicit image enable.
@@ -507,7 +508,7 @@ try {
     'route-model-b': {supported:['off'], default:'off'},
   });
   assert.deepEqual(customResponses.reasoning_values, {
-    'route-model-a': {off:null, high:'deep_high'},
+    'route-model-a': {off:null, high:highValue},
   });
   assert.equal(customResponses.retry_policy.max_retries, 4);
   assert.equal(customResponses.retry_policy.initial_delay_ms, 250);
@@ -530,7 +531,7 @@ try {
   assert.equal(await second.locator('#rsi-retry-mode').count(), 0);
   await openRow(second, 0);
   assert.equal(await second.locator('[data-model-options-row="0"] [data-reasoning-api-value="off"]').inputValue(), '');
-  assert.equal(await second.locator('[data-model-options-row="0"] [data-reasoning-api-value="high"]').inputValue(), 'deep_high');
+  assert.equal(await second.locator('[data-model-options-row="0"] [data-reasoning-api-value="high"]').inputValue(), highValue);
   await openRow(second, 1);
   assert.equal(await second.locator('[data-model-options-row="1"] [data-reasoning-api-value="off"]').inputValue(), 'off');
   await second.locator('#rsi-model-id-1').fill('route-model-b-renamed');
