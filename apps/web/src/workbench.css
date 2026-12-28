@@ -13120,14 +13120,14 @@ button.rsi-history-notice { cursor: pointer; }
   max-width: none;
   font-variant-numeric: tabular-nums;
 }
-.rsi-plugin-select-wrap {
+.rsi-plugin-control {
   position: relative;
   display: flex;
   align-items: center;
   width: 100%;
   min-width: 0;
 }
-.rsi-plugin-select-wrap > .rsi-icon {
+.rsi-plugin-control > .rsi-icon {
   position: absolute;
   right: 15px;
   width: 12px;
@@ -13391,12 +13391,18 @@ button.rsi-history-notice { cursor: pointer; }
     height: 44px;
     min-width: 44px;
     min-height: 44px;
-    margin: -10px;
+    margin: -18px -4px -2px;
+    padding: 16px 12px 0 0;
   }
-  .rsi-plugin-select-wrap {
-    padding-block: 5px;
-    margin-block: -5px;
+  .rsi-field-reset {
+    min-width: 44px;
+    min-height: 44px;
   }
+  .rsi-plugin-control {
+    min-height: 44px;
+    margin-block: -4px;
+  }
+  .rsi-web-provider-field .rsi-plugin-control { margin-block: -5px; }
   .rsi-subagent-select {
     height: 44px;
     min-height: 44px;
@@ -13410,8 +13416,17 @@ button.rsi-history-notice { cursor: pointer; }
   }
   .rsi-subagent-toggle-row .rsi-subagent-select {
     height: 44px;
-    border-block-width: 10px;
-    margin-block: -12px;
+    border-block-width: 16px 4px;
+    margin-block: -18px -6px;
+  }
+  @media (width < 350px) {
+    .rsi-subagent-toggle-row .rsi-subagent-select {
+      border-block-width: 5px;
+      margin-block: -5px;
+    }
+  }
+  @media (forced-colors: active) {
+    .rsi-plugins .rsi-subagent-select { border: 1px solid ButtonText; }
   }
   .rsi-plugins .rsi-mine-group-action { width: 44px; min-width: 44px; margin: -4.5px -5px; }
   .rsi-plugins .rsi-discover-empty > button.rsi-btn {

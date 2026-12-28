@@ -188,7 +188,7 @@ function options(
       const hint = element("p", "", "rsi-plugin-hint");
       hint.id = input.id + "-hint";
       input.setAttribute("aria-describedby", hint.id);
-      const field = element("label", "", "rsi-plugin-select-wrap");
+      const field = element("label", "", "rsi-plugin-control");
       field.append(input, icon(doc, "chevron-down"));
       box.append(field, hint);
       section.append(head, box);
@@ -288,6 +288,8 @@ function options(
     const head = element("div", "", "rsi-plugin-field-head");
     const lbl = element("label", labelText);
     lbl.htmlFor = id;
+    const field = element("label", "", "rsi-plugin-control");
+    field.append(input);
     if (isSubagent) {
       const labelGroup = element("div", "", "rsi-plugin-label-group");
       const helpBody = element("p", t("pluginSettings." + name + ".help"), "rsi-plugin-help-body");
@@ -307,14 +309,14 @@ function options(
       });
       labelGroup.append(lbl, helpBtn);
       head.append(labelGroup, meta);
-      wrap.append(head, input, helpBody);
+      wrap.append(head, field, helpBody);
       limitsGrid!.append(wrap);
     } else {
       head.append(lbl, meta);
       const hint = element("p", t("pluginSettings." + name + ".hint"), "rsi-plugin-hint");
       hint.id = id + "-hint";
       input.setAttribute("aria-describedby",hint.id);
-      wrap.append(head, input, hint);
+      wrap.append(head, field, hint);
       controls.append(wrap);
     }
     return input;

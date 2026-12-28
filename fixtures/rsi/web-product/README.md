@@ -156,6 +156,10 @@ itself negotiates the service connection.
   Reload the newer value before saving the timeout against it.
   Verify keyboard focus after refusal, reload, save and field reset. A
   delayed save must respect focus moved to Back to plugins.
+  Test the edges and centers of field, Help, Reset and selector touch
+  targets in both languages. Tap the adjoining edges of a help button and
+  its numeric input separately. Tapping the edge of a retrieval provider
+  label must open the native picker.
   The MCP shortcut and Connectors must share the same server editor.
   Keep the previous server row across a settings save. Activating its
   retired controls must preserve the new draft and the stored version.

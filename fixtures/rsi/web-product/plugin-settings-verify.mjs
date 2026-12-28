@@ -70,6 +70,23 @@ async function exercise(locale) {
     await detail.getByText(zh ? '已保存更改。':'Changes saved.',{exact:true}).waitFor();
     assert(await detail.locator('button[type=submit]').isDisabled());
   }
+  async function fieldTargets() {
+    const viewport = page.viewportSize();
+    for (const width of [320,390,768]) {
+      await page.setViewportSize({width,height:844});
+      const targets = detail.locator('.rsi-plugin-form :is(input[type=number],select,.rsi-plugin-help-btn,.rsi-field-reset):visible');
+      await targets.first().waitFor();
+      const failures = await targets.evaluateAll(nodes => nodes.filter(el => {
+        const target = el.closest('label') ?? el;
+        target.scrollIntoView({block:'center',behavior:'instant'});
+        const {x,y,width:w,height:h} = target.getBoundingClientRect();
+        return w < 44 || h < 44 || [[1,h/2],[w-1,h/2],[w/2,1],[w/2,h-1],[w/2,h/2]].some(([dx,dy]) =>
+          !target.contains(document.elementFromPoint(x+dx,y+dy)));
+      }).map(el => el.name || el.dataset.action || el.className));
+      assert.deepEqual(failures,[], 'Independent field targets at ' + width);
+    }
+    await page.setViewportSize(viewport);
+  }
   phase = locale + ' shared auxiliary model';
   await openSidebarSettings(page);
   await page.locator('[data-settings-tab=models]').click();
@@ -215,6 +232,7 @@ async function exercise(locale) {
   assert(await focused(shellReceipt), 'The receipt should take focus when Save disables itself');
   assert.deepEqual((await read('rsi.shell')).value,{timeout_ms:zh ? 9000:8000,output_bytes:outputBytes});
   await detail.locator('[data-overridden-field="timeout_ms"]:visible').waitFor();
+  await fieldTargets();
   await detail.locator('[data-action="reset-field-timeout_ms"]').press('Enter');
   await detail.getByText(zh ? '已恢复继承值。' : 'Restored inherited value.', {exact:true}).waitFor();
   assert(await focused(input('timeout_ms')), 'Reset should focus the affected field');
@@ -245,14 +263,27 @@ async function exercise(locale) {
   await input('max_parallel_tool_calls').fill(String(calls));
   await save();
   assert.equal((await read('rsi.agent-loop')).value.max_parallel_tool_calls,calls);
+  await fieldTargets();
   await capture('loop');
   await back();
   await open('subagent');
+  await fieldTargets();
   await input('max_depth').fill(zh ? '2' : '0');
   await input('max_live').fill(zh ? '3' : '2');
   await input('allowed_models_mode').selectOption('disallow');
   await save();
   assert.deepEqual((await read('rsi.subagent')).value,{max_depth:zh ? 2:0,max_live:zh ? 3:2,allowed_models:[]});
+  await fieldTargets();
+  const help = detail.locator('.rsi-plugin-help-btn').first();
+  await help.evaluate(node => node.scrollIntoView({block:'center',behavior:'instant'}));
+  const helpBox = await help.boundingBox();
+  await page.touchscreen.tap(helpBox.x + helpBox.width / 2, helpBox.y + helpBox.height - 2);
+  assert.equal(await help.getAttribute('aria-expanded'),'true');
+  const numberBox = await detail.locator('label:has([name=max_depth])').boundingBox();
+  await page.touchscreen.tap(numberBox.x + numberBox.width / 2, numberBox.y + 2);
+  assert(await focused(input('max_depth')));
+  assert.equal(await help.getAttribute('aria-expanded'),'true');
+  await help.click();
   await detail.locator('[data-action="reset-field-allowed_models"]').click();
   await detail.getByText(zh ? '已恢复继承值。' : 'Restored inherited value.', {exact:true}).waitFor();
   assert.deepEqual((await read('rsi.subagent')).value,{max_depth:zh ? 2:0,max_live:zh ? 3:2});
@@ -287,6 +318,13 @@ async function exercise(locale) {
   for (const id of ['exa','local','deepseek-search-api','deepseek-fetch-api']) {
     await providers.locator(`option[value="${id}"]`).waitFor({state:'attached'});
   }
+  await fieldTargets();
+  const provider = detail.locator('label:has([name=web_search])');
+  await provider.evaluate(node => node.scrollIntoView({block:'center',behavior:'instant'}));
+  const pickerBox = await provider.boundingBox();
+  await page.touchscreen.tap(pickerBox.x + pickerBox.width / 2, pickerBox.y + 2);
+  assert(await input('web_search').evaluate(node => node.matches(':open')));
+  await page.keyboard.press('Escape');
   await page.setViewportSize({width:960,height:780});
   await page.mouse.move(0,0);
   assert(await detail.evaluate(section => {

@@ -3107,6 +3107,11 @@ Shell controls describe the [foreground wait and retained output](../../../crate
 The output limit hint distinguishes the end of each stream returned in the
 result from the full output that may be saved to a file.
 Numeric hints and disclosures are associated with their inputs.
+On coarse pointers, numeric fields, Help, Reset and provider and model
+selectors have separate targets at least 44 CSS pixels wide and high.
+Keep the compact field outlines. Tapping the extra space in a native label
+focuses its number field or opens its provider picker. Help and Reset
+cannot intercept the number field.
 Subagent settings pair a two-column `Limits` grid (`Maximum recursion depth` and
 `Subagent parallelism limit`, each with an inline `?` help disclosure) with
 `Model selection`. The default Subagent model inherits the parent route.
@@ -3123,7 +3128,7 @@ a maximum, exceeding it keeps the choices visible and explains how many may
 be saved. Clearing either choice resets its field so unused optional keys
 stay absent from settings.
 Web search and fetch presents two provider sections (`Web search provider` and
-`Web fetch provider`) whose `34px` provider selectors map onto `rsi.retrieval`
+`Web fetch provider`) whose provider selectors map onto `rsi.retrieval`
 (`web_search` and `web_fetch`) and read `retrieval/providers/2` dynamically
 (with an explicit Retry control on failure) to display the Host's active Search
 and Fetch provider descriptions. The available choices follow the
