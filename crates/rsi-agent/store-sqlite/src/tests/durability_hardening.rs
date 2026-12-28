@@ -629,8 +629,45 @@ async fn paged_session_index_spills_cleanly_across_reopen_and_none_fork_skips_tu
         state.index.page_bounds.iter().find(|b| b.0 > 0).unwrap().1
     };
     check_page_lookups(&store, &id, end).await;
+    check_projected_window(&store, &id).await;
     check_paged_forks(&store, &id).await;
     check_spilled_terminal(&store, &id);
+}
+
+async fn check_projected_window(store: &SqliteStore, id: &SessionId) {
+    use rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES;
+
+    // Start inside the first spilled segment and finish in the current index.
+    let all = store
+        .read_facts(id, 1, 72, MAXIMUM_STORE_FACT_PAGE_BYTES)
+        .await
+        .unwrap();
+    assert_eq!(all.facts.last().unwrap().seq(), 72);
+    let exact = all
+        .facts
+        .iter()
+        .map(SessionFact::encoded_len)
+        .sum::<usize>();
+    for (bytes, through) in [(exact, 72), (exact - 1, 71)] {
+        let mut windows = store
+            .read_history_fact_windows(vec![(id.clone(), 1)], 72, bytes)
+            .await
+            .unwrap();
+        let window = windows.pop().unwrap().unwrap();
+        assert_eq!(window.through_seq, through);
+        assert!(window.omitted.is_empty());
+        let admitted = &all.facts[..usize::try_from(through - 1).unwrap()];
+        assert_eq!(
+            window.encoded_bytes,
+            admitted.iter().map(SessionFact::encoded_len).sum::<usize>()
+        );
+        assert!(
+            window
+                .facts
+                .iter()
+                .eq(admitted.iter().filter(|fact| fact.seq() % 3 != 0))
+        );
+    }
 }
 
 async fn check_paged_forks(store: &SqliteStore, id: &SessionId) {

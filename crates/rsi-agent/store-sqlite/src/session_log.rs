@@ -2298,6 +2298,7 @@ struct HistoryScan<'a> {
     statement: rusqlite::CachedStatement<'a>,
     decoders: ScanDecoders,
     raw_tail: Vec<u8>,
+    tail_controls: Vec<std::ops::Range<usize>>,
 }
 
 impl<'a> FactReader<'a> {
@@ -2320,6 +2321,7 @@ impl<'a> FactReader<'a> {
                 statement: prepare_state_query(connection, true)?,
                 decoders: ScanDecoders::default(),
                 raw_tail: Vec::new(),
+                tail_controls: Vec::new(),
             });
         }
         Ok(reader)
@@ -2852,10 +2854,10 @@ impl FactReadMode {
     }
 }
 
-struct FactPosition {
-    seq: u64,
-    meta: FactEntryMeta,
-    source: SegmentSource,
+pub(super) struct FactPosition {
+    pub(super) seq: u64,
+    pub(super) meta: FactEntryMeta,
+    pub(super) source: SegmentSource,
 }
 
 #[derive(Default)]
@@ -2878,7 +2880,13 @@ impl FactFrames {
         }
         let raw =
             read_decompressed_segment(reader, session_id, state, cache, source, &mut self.file)?;
-        Ok((raw.into_owned(), FrameControls::default()))
+        let mut controls = FrameControls::default();
+        if source == SegmentSource::Tail
+            && let Some(scan) = &mut reader.scan
+        {
+            controls.lines = std::mem::take(&mut scan.tail_controls);
+        }
+        Ok((raw.into_owned(), controls))
     }
 }
 
@@ -2930,16 +2938,30 @@ pub(super) fn read_facts_admitted_mode(
     seqs: &[u64],
     mode: FactReadMode,
 ) -> Result<Vec<SessionFact>> {
+    let mut positions = Vec::with_capacity(seqs.len());
+    for &seq in seqs {
+        let (meta, source) = cache.locate_fact(reader.connection, session_id, &state.index, seq)?;
+        positions.push(FactPosition { seq, meta, source });
+    }
+    read_fact_positions(reader, session_id, state, cache, &positions, mode)
+}
+
+pub(super) fn read_fact_positions(
+    reader: &mut FactReader<'_>,
+    session_id: &SessionId,
+    state: &SessionLogState,
+    cache: &mut PagedIndexCache,
+    positions: &[FactPosition],
+    mode: FactReadMode,
+) -> Result<Vec<SessionFact>> {
     let connection = reader.connection;
     let mut frames = FactFrames::default();
-    if seqs.is_empty() {
+    if positions.is_empty() {
         return Ok(Vec::new());
     }
-    let mut positions = Vec::with_capacity(seqs.len());
     let mut needed_acceptances = Vec::new();
 
-    for &seq in seqs {
-        let (meta, source) = cache.locate_fact(connection, session_id, &state.index, seq)?;
+    for &FactPosition { meta, source, .. } in positions {
         if let Some(acc_seq) = meta.acceptance_control_seq() {
             let (ctrl_meta, ctrl_source) =
                 cache.locate_control(connection, session_id, &state.index, acc_seq)?;
@@ -2955,7 +2977,6 @@ pub(super) fn read_facts_admitted_mode(
                 needed_acceptances.push((ctrl_source, acc_seq));
             }
         }
-        positions.push(FactPosition { seq, meta, source });
     }
 
     let mut claims = BTreeMap::new();
@@ -2977,10 +2998,10 @@ pub(super) fn read_facts_admitted_mode(
     }
 
     let mut out = Vec::with_capacity(match mode {
-        FactReadMode::All => seqs.len(),
-        FactReadMode::ConversationOnly => seqs.len() / 2,
+        FactReadMode::All => positions.len(),
+        FactReadMode::ConversationOnly => positions.len() / 2,
         FactReadMode::HistoryReferenceOnly | FactReadMode::Outline => {
-            (seqs.len() / 2).min(2 * state.index.turns.len())
+            (positions.len() / 2).min(2 * state.index.turns.len())
         }
     });
     for group in positions.chunk_by(|a, b| a.source == b.source) {
@@ -3029,6 +3050,8 @@ pub(super) fn read_facts_admitted_mode(
             && let Some(scan) = &mut reader.scan
         {
             scan.raw_tail = raw;
+            controls.lines.clear();
+            scan.tail_controls = controls.lines;
         }
     }
     Ok(out)

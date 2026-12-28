@@ -686,6 +686,34 @@ pub(super) fn visit_fact_metas_forward(
     end_seq: u64,
     mut visit: impl FnMut(u64, FactEntryMeta) -> Result<ControlFlow<()>>,
 ) -> Result<()> {
+    visit_fact_slices_forward(
+        connection,
+        session_id,
+        index,
+        cache,
+        start_seq,
+        end_seq,
+        |first, facts, _| {
+            for (offset, &meta) in facts.iter().enumerate() {
+                if visit(first + offset as u64, meta)?.is_break() {
+                    return Ok(ControlFlow::Break(()));
+                }
+            }
+            Ok(ControlFlow::Continue(()))
+        },
+    )
+}
+
+/// Exposes the exact physical location while the containing index page is resident.
+pub(super) fn visit_fact_slices_forward(
+    connection: &Connection,
+    session_id: &SessionId,
+    index: &SessionIndex,
+    cache: &mut PagedIndexCache,
+    start_seq: u64,
+    end_seq: u64,
+    mut visit: impl FnMut(u64, &[FactEntryMeta], SegmentSource) -> Result<ControlFlow<()>>,
+) -> Result<()> {
     if start_seq == 0 || start_seq > end_seq {
         return Ok(());
     }
@@ -701,7 +729,13 @@ pub(super) fn visit_fact_metas_forward(
             }
             super::cold_validation::check()?;
             let page = cache.get_or_load_page_by_seq(connection, session_id, directory, pseq)?;
-            if visit_segments_fact_slice(&page.segments, &mut expected, paged_end, &mut visit)? {
+            if visit_segments_fact_slice(
+                &page.segments,
+                Some(pseq),
+                &mut expected,
+                paged_end,
+                &mut visit,
+            )? {
                 return Ok(());
             }
             if expected > paged_end {
@@ -713,23 +747,22 @@ pub(super) fn visit_fact_metas_forward(
         }
     }
     if expected <= end_seq {
-        if visit_segments_fact_slice(&index.segments, &mut expected, end_seq, &mut visit)? {
+        if visit_segments_fact_slice(&index.segments, None, &mut expected, end_seq, &mut visit)? {
             return Ok(());
         }
         if expected <= end_seq && !index.tail.facts.is_empty() {
             if expected < index.tail.first_fact_seq {
                 return Err(StoreError::Corrupt("missing canonical Fact".into()));
             }
-            let start_off = usize::try_from(expected - index.tail.first_fact_seq)
-                .map_err(|_| StoreError::Corrupt("Fact tail offset overflow".into()))?;
-            for &meta in index.tail.facts.get(start_off..).unwrap_or(&[]) {
-                if expected > end_seq {
-                    break;
-                }
-                if visit(expected, meta)?.is_break() {
-                    return Ok(());
-                }
-                expected += 1;
+            if visit_fact_slice(
+                &index.tail.facts,
+                index.tail.first_fact_seq,
+                SegmentSource::Tail,
+                &mut expected,
+                end_seq,
+                &mut visit,
+            )? {
+                return Ok(());
             }
         }
         if expected <= end_seq {
@@ -741,18 +774,19 @@ pub(super) fn visit_fact_metas_forward(
 
 fn visit_segments_fact_slice(
     segments: &[LogSegmentMeta],
+    page: Option<usize>,
     expected: &mut u64,
     end_seq: u64,
-    visit: &mut impl FnMut(u64, FactEntryMeta) -> Result<ControlFlow<()>>,
+    visit: &mut impl FnMut(u64, &[FactEntryMeta], SegmentSource) -> Result<ControlFlow<()>>,
 ) -> Result<bool> {
     let start_idx = segments.partition_point(|seg| {
         seg.first_fact_seq.saturating_add(seg.facts.len() as u64) <= *expected
     });
-    for seg in &segments[start_idx..] {
+    for (seg_idx, seg) in segments.iter().enumerate().skip(start_idx) {
         if seg.facts.is_empty() {
             continue;
         }
-        if seg.first_fact_seq > end_seq {
+        if *expected > end_seq || seg.first_fact_seq > end_seq {
             break;
         }
         if *expected < seg.first_fact_seq {
@@ -760,18 +794,42 @@ fn visit_segments_fact_slice(
                 "noncontiguous Fact segment range".into(),
             ));
         }
-        let start_off = usize::try_from(*expected - seg.first_fact_seq)
-            .map_err(|_| StoreError::Corrupt("Fact segment offset overflow".into()))?;
-        for &meta in seg.facts.get(start_off..).unwrap_or(&[]) {
-            if *expected > end_seq {
-                return Ok(false);
-            }
-            if visit(*expected, meta)?.is_break() {
-                return Ok(true);
-            }
-            *expected += 1;
+        let source = match page {
+            Some(page_seq) => SegmentSource::Paged { page_seq, seg_idx },
+            None => SegmentSource::Sealed(seg_idx),
+        };
+        if visit_fact_slice(
+            &seg.facts,
+            seg.first_fact_seq,
+            source,
+            expected,
+            end_seq,
+            visit,
+        )? {
+            return Ok(true);
         }
     }
+    Ok(false)
+}
+
+fn visit_fact_slice(
+    facts: &[FactEntryMeta],
+    first_seq: u64,
+    source: SegmentSource,
+    expected: &mut u64,
+    end_seq: u64,
+    visit: &mut impl FnMut(u64, &[FactEntryMeta], SegmentSource) -> Result<ControlFlow<()>>,
+) -> Result<bool> {
+    let offset = usize::try_from(*expected - first_seq)
+        .map_err(|_| StoreError::Corrupt("Fact segment offset overflow".into()))?;
+    let suffix = facts.get(offset..).unwrap_or_default();
+    let count = usize::try_from(end_seq - *expected + 1)
+        .unwrap_or(usize::MAX)
+        .min(suffix.len());
+    if count > 0 && visit(*expected, &suffix[..count], source)?.is_break() {
+        return Ok(true);
+    }
+    *expected += count as u64;
     Ok(false)
 }
 

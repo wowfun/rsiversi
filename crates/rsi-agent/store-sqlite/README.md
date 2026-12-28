@@ -49,7 +49,15 @@ The SQLite reader takes ownership of each History request vector, including its 
 Batched history reads share one reader snapshot and one encoded-byte allowance across
 the requested sources. Each window uses the live Session cut, the selected
 index pages and the frames containing the admitted Facts and their claim
-anchors. Neither cold nor warm windows consult or populate the execution
+anchors. The ordered index walk passes each contiguous frame slice and its
+location directly to the window. A fitting slice consumes its logical bytes
+together. At a byte boundary the reader admits individual records, omits
+only originals larger than a fresh allowance, and stops before a record
+that fits only in the next batch. The reader retains the admitted positions
+until materialization, including their sealed page or open tail. Multi-source
+batches reuse the temporary position and open-tail control buffers between
+sources. Their contents and control sequence state belong to one frame.
+Neither cold nor warm windows consult or populate the execution
 proof cache. The projection advances over non-reference Facts without
 materializing their bodies. History and Turn excerpts omit inline plugin
 and runtime context claims identified by the canonical prefix up to the

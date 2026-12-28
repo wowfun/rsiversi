@@ -1,5 +1,5 @@
-use super::session_index_pages::{PagedIndexCache, visit_fact_metas_forward};
-use super::session_log;
+use super::session_index_pages::{PagedIndexCache, visit_fact_slices_forward};
+use super::session_log::{self, FactEntryMeta, FactPosition, SegmentSource};
 use super::{Result, SessionId, SqliteStore, StoreError, sql_error};
 use rsi_agent_store_protocol::{
     StoreFactOmission, StoreFactWindow, StoreHistoryWindow, validate_history_window_limits,
@@ -31,10 +31,57 @@ struct WindowRequest {
     available_bytes: usize,
 }
 
+impl WindowRequest {
+    fn admit(
+        &self,
+        window: &mut StoreHistoryWindow,
+        positions: &mut Vec<FactPosition>,
+        first: u64,
+        facts: &[FactEntryMeta],
+        source: SegmentSource,
+    ) -> ControlFlow<()> {
+        // A window has at most 256 lengths, each stored as a u32.
+        let total = facts.iter().map(|meta| u64::from(meta.0)).sum::<u64>();
+        let remaining = self.available_bytes - window.encoded_bytes;
+        let slice = facts.iter().enumerate().map(|(i, &meta)| FactPosition {
+            seq: first + i as u64,
+            meta,
+            source,
+        });
+        if rsi_counters::observe!(Budgets, total <= remaining as u64) {
+            window.encoded_bytes += usize::try_from(total).expect("admitted bytes fit usize");
+            window.through_seq = first + facts.len() as u64 - 1;
+            positions.extend(slice);
+            return ControlFlow::Continue(());
+        }
+        for position in slice {
+            let seq = position.seq;
+            let length = position.meta.logical_bytes();
+            if rsi_counters::observe!(
+                Budgets,
+                length <= self.available_bytes - window.encoded_bytes
+            ) {
+                window.encoded_bytes += length;
+                positions.push(position);
+            } else if rsi_counters::observe!(Budgets, length > self.original_bytes) {
+                window.omitted.push(StoreFactOmission {
+                    seq,
+                    encoded_bytes: length,
+                });
+            } else {
+                return ControlFlow::Break(());
+            }
+            window.through_seq = seq;
+        }
+        ControlFlow::Continue(())
+    }
+}
+
 fn fact_window_in_tx(
     reader: &mut session_log::FactReader<'_>,
     session_id: &SessionId,
     request: &WindowRequest,
+    admitted: &mut Vec<FactPosition>,
     mode: session_log::FactReadMode,
     state: &session_log::SessionLogState,
     #[cfg(any(test, feature = "test-support"))] materializations: &std::sync::atomic::AtomicU64,
@@ -57,39 +104,20 @@ fn fact_window_in_tx(
         encoded_bytes: 0,
     };
     let mut cache = PagedIndexCache::default();
-    let mut admitted = Vec::new();
+    admitted.clear();
     if after_seq < durable_seq {
-        visit_fact_metas_forward(
+        visit_fact_slices_forward(
             reader.connection,
             session_id,
             &state.index,
             &mut cache,
             after_seq + 1,
             durable_seq.min(after_seq.saturating_add(request.facts as u64)),
-            |seq, meta| {
-                let length = meta.logical_bytes();
-                if rsi_counters::observe!(
-                    Budgets,
-                    length <= request.available_bytes - window.encoded_bytes
-                ) {
-                    window.encoded_bytes += length;
-                    admitted.push(seq);
-                } else if rsi_counters::observe!(Budgets, length > request.original_bytes) {
-                    window.omitted.push(StoreFactOmission {
-                        seq,
-                        encoded_bytes: length,
-                    });
-                } else {
-                    return Ok(ControlFlow::Break(()));
-                }
-                window.through_seq = seq;
-                Ok(ControlFlow::Continue(()))
-            },
+            |first, facts, source| Ok(request.admit(&mut window, admitted, first, facts, source)),
         )?;
     }
-    window.facts = session_log::read_facts_admitted_mode(
-        reader, session_id, state, &mut cache, &admitted, mode,
-    )?;
+    window.facts =
+        session_log::read_fact_positions(reader, session_id, state, &mut cache, admitted, mode)?;
     #[cfg(any(test, feature = "test-support"))]
     materializations.fetch_add(
         window.facts.len() as u64,
@@ -125,6 +153,7 @@ impl SqliteStore {
                     original_bytes: maximum_bytes,
                     available_bytes: maximum_bytes,
                 },
+                &mut Vec::new(),
                 session_log::FactReadMode::All,
                 &session_log::load_live_session_log_state(&transaction, &session_id)?,
                 #[cfg(any(test, feature = "test-support"))]
@@ -170,6 +199,7 @@ impl SqliteStore {
             let transaction = crate::read_snapshot(connection)?;
             let mut results = Vec::with_capacity(requests.len());
             let mut remaining = maximum_bytes;
+            let mut admitted = Vec::new();
             // A deferred transaction gets its snapshot on the first catalog read.
             // Capture membership once and release the view before Fact I/O.
             let blanks = owner.blanks.view();
@@ -199,6 +229,7 @@ impl SqliteStore {
                             original_bytes: maximum_bytes,
                             available_bytes: remaining,
                         },
+                        &mut admitted,
                         session_log::FactReadMode::HistoryReferenceOnly,
                         &state,
                         #[cfg(any(test, feature = "test-support"))]
