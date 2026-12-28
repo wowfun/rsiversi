@@ -119,6 +119,9 @@ confirmed delivery. A fresh-Session task links to its latest delivery.
 The observer watches archive membership while any task has a link. It
 samples the same committed Navigation view as the dispatcher and sets
 `archived` for the linked Session, even outside the current sidebar page.
+An unrelated Session hold or archive must not republish the catalog.
+Compare only the live flags of delivered tasks at the same committed
+table revision. Drop the table before waiting for another update.
 Only an archived reused destination holds the next run. The flag stays
 out of the saved task.
 `schedule/change/1` accepts create, edit, run, delete and

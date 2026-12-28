@@ -162,10 +162,10 @@ pub(super) struct Entry<'a> {
     pub(super) last_delivery: Option<&'a ReminderDelivery>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reused_session_id: Option<&'a SessionId>,
-    archived: bool,
+    pub(super) archived: bool,
     suspended: Option<Suspension>,
     pending: bool,
-    running: bool,
+    pub(super) running: bool,
 }
 
 #[derive(Serialize)]

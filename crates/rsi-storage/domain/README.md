@@ -20,6 +20,9 @@ submission, an event or a write. The domain's aggregate limit still applies.
 Retaining a table snapshot across writes
 requires copying that table's key map on its next mutation; values remain shared.
 Iteration and `TableSnapshot::get` borrow from that stable snapshot.
+The typed table's `snapshot_and_subscribe` returns the Domain's existing
+handle-local revision with its table and change receiver. All three
+describe one publication boundary. The revision covers the entire Domain.
 A snapshot lookup compares the exact key with the committed keys in memory.
 Use `Table::get` for an independent shared record that outlives the snapshot.
 Domain record/byte admission precedes

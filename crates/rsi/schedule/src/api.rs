@@ -120,13 +120,16 @@ impl ApiHandler for Observer {
         let owner = self.0.clone();
         let mut holds = owner.delivery_holds();
         let stream = async_stream::try_stream! {
+            let mut last_revision = None;
+            let mut live = Vec::new();
             loop {
                 // A list replaces all earlier changes, including every row of one bulk delete.
-                let (encoded, mut changes, watch_holds, mut archives_changed) = {
-                    let (table, changes) = owner.inner.workspace.table.snapshot_and_subscribe()
+                let (encoded, mut changes, mut archives_changed) = {
+                    let (table, revision, changes) = owner.inner.workspace.table.snapshot_and_subscribe()
                         .map_err(|_| ApiError::Unavailable)?;
                     let mut archives = None;
-                    let mut watch_holds = false;
+                    let mut publish = last_revision.replace(revision) != Some(revision);
+                    let mut linked = 0;
                     let tasks: Vec<_> = {
                         let active = holds.borrow_and_update();
                         table.entries().map(|(_, task)| {
@@ -134,22 +137,36 @@ impl ApiHandler for Observer {
                                 archives.get_or_insert_with(|| owner.archive_view())
                                     .as_ref().is_some_and(|(_, view)| view.contains(session))
                             });
-                            watch_holds |= row.last_delivery.is_some();
+                            // At the same revision the delivered rows and their order
+                            // are fixed. Holds and archives also wake us for other Sessions.
+                            if row.last_delivery.is_some() {
+                                let status = (row.running, row.archived);
+                                if let Some(previous) = live.get_mut(linked) {
+                                    publish |= *previous != status;
+                                    *previous = status;
+                                } else {
+                                    live.push(status);
+                                }
+                                linked += 1;
+                            }
                             row
                         }).collect()
                     };
+                    live.truncate(linked);
                     let watch = archives.flatten().map(|(rx, _)| rx);
-                    (budget.encode(&tasks, maximum)?, changes, watch_holds, watch)
+                    (publish.then(|| budget.encode(&tasks, maximum)).transpose()?, changes, watch)
                 };
-                owner.authorize(&context)?;
-                yield ApiMessage { json: encoded, binary: None };
+                if let Some(json) = encoded {
+                    owner.authorize(&context)?;
+                    yield ApiMessage { json, binary: None };
+                }
                 tokio::select! {
                     () = context.retiring.cancelled() => break,
                     () = owner.inner.stop.cancelled() => break,
                     result = changes.recv() => if matches!(result, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
                         break;
                     },
-                    result = holds.changed(), if watch_holds => if result.is_err() { break; },
+                    result = holds.changed(), if !live.is_empty() => if result.is_err() { break; },
                     _ = async { archives_changed.as_mut().expect("watching linked Sessions").changed().await },
                         if archives_changed.is_some() => {},
                 }

@@ -40,7 +40,7 @@ impl<T: Serialize + Send + Sync + 'static> Table<T> {
     pub fn snapshot(&self) -> Result<TableSnapshot<T>> {
         Ok(self.view(&self.domain.snapshot()?))
     }
-    /// Takes this table's snapshot and atomically subscribes to subsequent Domain changes.
+    /// Atomically reads this table and the Domain revision and subscribes to later changes.
     ///
     /// # Panics
     /// Panics if the internal declaration-to-snapshot invariant is broken.
@@ -48,10 +48,11 @@ impl<T: Serialize + Send + Sync + 'static> Table<T> {
         &self,
     ) -> Result<(
         TableSnapshot<T>,
+        u64,
         tokio::sync::broadcast::Receiver<ChangeEvent>,
     )> {
         let (snapshot, changes) = self.domain.snapshot_and_subscribe()?;
-        Ok((self.view(&snapshot), changes))
+        Ok((self.view(&snapshot), snapshot.revision(), changes))
     }
     fn view(&self, snapshot: &Snapshot) -> TableSnapshot<T> {
         TableSnapshot {

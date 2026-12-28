@@ -1806,7 +1806,10 @@ use rsi_api_protocol::{ApiOutput, ApiStream, ByteBudget, CallOrigin};
 use rsi_schedule::WorkspaceScheduleOperation;
 use serde_json::Value;
 
-async fn workspace_change(running: &RunningRsi, request: Value) -> Value {
+async fn try_workspace_change(
+    running: &RunningRsi,
+    request: Value,
+) -> rsi_api_protocol::Result<Value> {
     wire_at(
         running,
         CallOrigin::Local,
@@ -1814,7 +1817,10 @@ async fn workspace_change(running: &RunningRsi, request: Value) -> Value {
         request,
     )
     .await
-    .unwrap()
+}
+
+async fn workspace_change(running: &RunningRsi, request: Value) -> Value {
+    try_workspace_change(running, request).await.unwrap()
 }
 async fn workspace_stream(running: &RunningRsi) -> ApiStream {
     let spec = WorkspaceScheduleOperation::Observe.spec();
@@ -1847,6 +1853,11 @@ async fn workspace_update(stream: &mut ApiStream, ready: impl Fn(&Value) -> bool
     })
     .await
     .expect("Workspace calendar must publish the task")
+}
+
+fn workspace_idle(rows: &Value) -> bool {
+    let task = &rows[0];
+    task["last_delivery"].is_object() && task["pending"] == false && task["running"] == false
 }
 
 async fn schedule_in_workspace(
@@ -1914,16 +1925,7 @@ async fn a_destination_change_can_restate_the_reminder_without_rewriting_unchang
     let same = json!({"action":"edit","id":id,"revision":2,"patch":{
         "rule":{"kind":"at","at_ms":due}
     }});
-    assert!(
-        wire_at(
-            &running,
-            CallOrigin::Local,
-            WorkspaceScheduleOperation::Change.spec(),
-            same
-        )
-        .await
-        .is_err()
-    );
+    assert!(try_workspace_change(&running, same).await.is_err());
     assert_eq!(
         workspace_change(&running, json!({"action":"delete","id":id,"revision":2})).await["deleted"],
         1
@@ -1958,12 +1960,7 @@ async fn workspace_schedule_bulk_delete_publishes_once_and_observes_the_next_cre
     let next = |_: &Value| true;
     let current = workspace_update(&mut stream, next).await;
     let clear = |selection: Value| {
-        wire_at(
-            &running,
-            CallOrigin::Local,
-            WorkspaceScheduleOperation::Change.spec(),
-            json!({"action":"clear_ended","tasks":selection}),
-        )
+        try_workspace_change(&running, json!({"action":"clear_ended","tasks":selection}))
     };
     let tasks: Vec<_> = current
         .as_array()
@@ -2190,37 +2187,28 @@ async fn workspace_reuses_only_its_own_destination_and_records_manual_runs() {
     let edit = json!({"action":"edit","id":id,"revision":1,"patch":{
         "rule":{"kind":"every","interval_ms":60_000}
     }});
-    let change = |request| {
-        wire_at(
-            &running,
-            CallOrigin::Local,
-            WorkspaceScheduleOperation::Change.spec(),
-            request,
-        )
-    };
     workspace_change(&running, edit.clone()).await;
-    assert!(change(edit).await.is_err());
+    assert!(try_workspace_change(&running, edit).await.is_err());
     clock.advance(60_000);
-    let delivered = |row: &Value| {
-        row[0]["last_delivery"].is_object()
-            && row[0]["pending"] == false
-            && row[0]["running"] == false
-    };
-    let first = workspace_update(&mut stream, delivered).await;
+    let first = workspace_update(&mut stream, workspace_idle).await;
     let session = first[0]["reused_session_id"].as_str().unwrap();
     assert_eq!(first[0]["last_delivery"]["target_session_id"], session);
     assert_workspace_schedule_visibility(&running, &id, session).await;
     let premature = json!({"action":"run","id":id,"revision":first[0]["revision"]});
     assert_eq!(first[0]["archived"], false);
-    assert!(change(premature.clone()).await.is_err());
+    assert!(
+        try_workspace_change(&running, premature.clone())
+            .await
+            .is_err()
+    );
     set_archived(&running, session, true).await;
     let held = workspace_update(&mut stream, |row| row[0]["archived"] == true).await;
     assert_eq!(held[0]["revision"], first[0]["revision"]);
     clock.advance(180_000);
-    assert!(change(premature).await.is_err());
+    assert!(try_workspace_change(&running, premature).await.is_err());
     set_archived(&running, session, false).await;
     let second = workspace_update(&mut stream, |row| {
-        delivered(row) && row[0]["revision"] != first[0]["revision"]
+        workspace_idle(row) && row[0]["revision"] != first[0]["revision"]
     })
     .await;
     assert_eq!(second[0]["reused_session_id"], session);
@@ -2243,7 +2231,7 @@ async fn workspace_reuses_only_its_own_destination_and_records_manual_runs() {
     )
     .await;
     let manual = workspace_update(&mut stream, |row| {
-        delivered(row) && row[0]["last_delivery"]["target_session_id"] != session
+        workspace_idle(row) && row[0]["last_delivery"]["target_session_id"] != session
     })
     .await;
     assert!(manual[0]["reused_session_id"].is_null());
@@ -2269,10 +2257,21 @@ async fn workspace_reuses_only_its_own_destination_and_records_manual_runs() {
     )
     .await;
     let fresh = workspace_update(&mut stream, |row| {
-        delivered(row) && row[0]["last_delivery"]["target_session_id"] != *latest
+        workspace_idle(row) && row[0]["last_delivery"]["target_session_id"] != *latest
     })
     .await;
     assert_eq!(fresh[0]["archived"], false);
+    set_archived(&running, latest.as_str().unwrap(), false).await;
+    workspace_change(
+        &running,
+        json!({"action":"delete","id":id,"revision":fresh[0]["revision"]}),
+    )
+    .await;
+    assert_eq!(
+        workspace_update(&mut stream, |_| true).await,
+        json!([]),
+        "restoring an earlier destination must not publish the current catalog"
+    );
     drop(stream);
     assert!(running.shutdown().await.is_clean());
     provider.abort();
