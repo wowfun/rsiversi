@@ -337,6 +337,14 @@ html[data-input-modality="keyboard"] :is(
   @container (width < 33em) {
     &[data-compact-hint]::after { content: attr(data-compact-hint); }
   }
+  @container (width >= 22em) {
+    .rsi-new-conversation &[data-compact-hint]::after {
+      content: attr(placeholder);
+      white-space: normal;
+      word-break: keep-all;
+      text-wrap: balance;
+    }
+  }
 }
 
 html {
@@ -4684,7 +4692,7 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
   flex: none;
   margin-bottom: auto;
 }
-.rsi-new-conversation .rsi-composer-input { min-height: 52px; }
+.rsi-new-conversation .rsi-composer-input { min-height: max(52px, 2lh + 4px); }
 @media (max-height: 450px) {
   .rsi-new-conversation .rsi-scroll-body { padding-block-end: max(16px, env(safe-area-inset-bottom)); }
   .rsi-new-conversation .rsi-composer-seat {
@@ -6009,8 +6017,8 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
 @container (max-width: 420px) {
   .rsi-composer-bar [data-action="model-options"] { flex: 0 0 auto; }
   .rsi-composer-bar [data-action="model-options"].is-unavailable { flex: 0 1 20ch; }
-  .rsi-composer-bar .rsi-model-trigger:not(.is-unavailable) > :is(.rsi-team-badge, .rsi-model-label) { display: none; }
-  .rsi-model-trigger:not(:has(.rsi-team-indicator:not([hidden]))) > svg:first-child { display: block; }
+  .rsi-composer-bar [data-action="model-options"]:not(.is-unavailable) > :is(.rsi-team-badge, .rsi-model-label) { display: none; }
+  [data-action="model-options"]:not(:has(.rsi-team-indicator:not([hidden]))) > svg:first-child { display: block; }
 }
 @container model-control (width < 86px) {
   .rsi-team-badge { display: none; }

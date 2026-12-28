@@ -9060,6 +9060,24 @@ async function checkModelWelcome(context,origin,locale) {
     assert.equal(await page.evaluate(() => window.__E2E__.slots.contributionsFor("settings.onboarding")
       .some(item => item.id === "model-setup")),false);
     assert.equal(await modelReads(), before);
+    const choose = page.locator('[data-action="model-options"].is-unavailable .rsi-model-label');
+    assert(await choose.isVisible(), "an offline selection still offers model options");
+    await page.evaluate(() => window.__E2E__.controller.store.setState(state => ({
+      ...state, sessionModelSelection:null, sessionModelUnavailableReason:null,
+    })));
+    const setup = page.locator('[data-action="configure-models"]');
+    for (const width of [320,390]) {
+      await page.setViewportSize({width,height:700});
+      const label = setup.locator('.rsi-model-label > :first-child');
+      assert(await label.isVisible(), "model setup must be readable at " + width);
+      assert.equal(await label.innerText(), locale === "en" ? "Set up model" : "配置模型");
+      assert(await label.evaluate(el => el.scrollWidth <= el.clientWidth));
+      assert(await setup.evaluate(el => {
+        const bar = el.closest('.rsi-composer-bar');
+        return bar.scrollWidth <= bar.clientWidth;
+      }));
+      if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,`setup-${locale}-${width}.png`)});
+    }
     await page.setViewportSize({width:1040,height:820});
     await start();
     await page.evaluate(() => {
@@ -19180,6 +19198,12 @@ async function checkInputHint(context, origin, locale) {
     assert.equal(wide.text, normal);
     assert(wide.width <= wide.available, JSON.stringify(wide));
     assert.equal(wide.height, 52, "an empty transcript leaves room for two lines");
+    await page.setViewportSize({width:390,height:844});
+    const phone = await readHint();
+    assert.equal(phone.text, normal, "the guidance uses both available lines");
+    assert.equal(phone.height, wide.height);
+    assert.equal(await prompt.evaluate(el => getComputedStyle(el,"::after").textWrapMode), "wrap");
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,`hint-phone-${locale}.png`)});
     await page.setViewportSize({width:320,height:700});
     const label = await prompt.getAttribute("aria-label");
     await page.evaluate(guide => {

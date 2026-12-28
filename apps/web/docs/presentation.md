@@ -575,9 +575,10 @@ Each input event shares one text value between the draft, its actions and
 suggestions. The [Session guidance](renderers.md) and the default hint
 both yield during composition, after attaching files and during a command
 claim. The default names the task or chat context, command shortcut and file or Session
-mention. In a wide composer it explains how to start a task. Narrow composers
-use a shorter visual hint that fits one line at 320 pixels with the default type
-size. The accessible placeholder retains the full guidance. Without a workspace
+mention. A blank composer uses both reserved lines for the full guidance
+when it fits, including at 390 pixels with the default type size. At 320
+pixels and in narrow single-line editors the shorter hint fits on one line.
+The accessible placeholder retains the full guidance. Without a workspace
 the hint prompts selection first. Changing the hint preserves the draft.
 The placeholder has a contrast ratio of at least 4.5 to 1 in
 each built-in theme. The blank composer reserves two lines before it grows,
