@@ -59,11 +59,11 @@ script, CSS or navigation authority. Local links enter the selected
 workspace's existing file preview route on activation.
 
 `node apps/web/build.mjs ABSOLUTE_EMPTY_DIRECTORY [--dev]` builds an independent
-zero-WASM static Web bundle: the launcher document (`index.html`, `app.js`,
-`logo.svg`) admitted via `check_bundle --application-document` (`rsi-build.json`),
-alongside the repository-owned workbench bundle compiled from `apps/web/src/`
-into `document/` (and packaged as the `workbench` `web_assets` export in
-`build.mjs web`). It does not build a native core, spawn a Dedicated Worker, or
+zero-WASM static Web bundle. The [asset provider](../../../crates/rsi/web-assets/README.md)
+discovers the launcher document (`index.html`, `app.js`, `launcher.css`,
+`logo.svg`) at the root of the build directory. The workbench compiles from
+`apps/web/src/` into `document/`. The package builder exposes this directory
+as the `workbench` `web_assets` export. It does not build a native core, spawn a Dedicated Worker, or
 require `wasm-bindgen`. The package manifest declares the exact Host wire
 versions addressed by the launcher and shipped workbench. Installed products
 check these versions during package admission. The build checks the root document against the owning

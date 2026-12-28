@@ -219,20 +219,6 @@ impl Development {
             &profile,
         )
     }
-    fn web_family(&self) -> Result<String, String> {
-        let receipt: Value = serde_json::from_slice(
-            &std::fs::read(
-                self.directory
-                    .join("publication/bundle/assets/rsi-build.json"),
-            )
-            .map_err(problem)?,
-        )
-        .map_err(problem)?;
-        receipt["family_sha256"]
-            .as_str()
-            .map(str::to_owned)
-            .ok_or_else(|| "paired dev receipt has no family".into())
-    }
     fn native_target(&self) -> String {
         self.root
             .join("target/dev-native/cache")
@@ -671,10 +657,6 @@ async fn prepare_tui(dev: &Development, target: &str, signals: &mut Signals) -> 
     dev.profile("dev-tui",true,vec![step("connection","rsi.application.connection",Some(json!({"host_profile":"dev"}))),step("ui","rsi.ui",None),step("target","rsi.ui.target",Some(json!("application"))),step("session-ui","rsi.session.ui",None),step("tree-ui","rsi.session.tree.ui",None),step("files-ui","rsi.session.files.ui",None),step("application","rsi.application.tui",Some(json!({"presentation":[{"id":"native","plugin":"rsi.terminal.native"},{"id":"adapter","plugin":"rsi.terminal.portable"}]})))])
 }
 fn prepare_web(dev: &Development) -> Result<(), String> {
-    let _family = dev.web_family()?;
-    eprintln!(
-        "Development Web listener: zero-WASM launcher redirects authenticated browsers to owned /document/."
-    );
     dev.profile(
         "dev-web",
         true,
@@ -788,6 +770,41 @@ mod tests {
         assert!(error.contains("fixture PID 123"));
         assert!(error.contains("cleanup incomplete"));
     }
+    #[test]
+    fn web_profile_uses_the_fixture_publication_without_a_second_receipt() {
+        let root = tempfile::tempdir().unwrap();
+        let options = Options::parse(&["web".into()]).unwrap();
+        let dev = Development::create(root.path().into(), &options).unwrap();
+        dev.write(
+            "publication/bundle/receipt.json",
+            br#"{"format":2,"kind":"web"}"#,
+        )
+        .unwrap();
+        dev.write("publication/bundle/assets/index.html", "<html></html>")
+            .unwrap();
+        dev.write(
+            "publication/bundle/assets/document/index.html",
+            "<html></html>",
+        )
+        .unwrap();
+        let result = prepare_web(&dev);
+        let profile = std::fs::read_to_string(
+            dev.directory
+                .join("config/rsiversi/application-profiles/dev-web/application.profile.toml"),
+        );
+        dev.remove().unwrap();
+        result.unwrap();
+        let profile: toml::Value = toml::from_str(&profile.unwrap()).unwrap();
+        assert_eq!(
+            profile["steps"][0]["config"]["host_profile"].as_str(),
+            Some("dev")
+        );
+        assert_eq!(
+            profile["steps"][1]["plugin"].as_str(),
+            Some("rsi.application.serve")
+        );
+    }
+
     #[test]
     fn default_fixture_web_publication_obeys_external_output_admission() {
         let root = tempfile::tempdir().unwrap();

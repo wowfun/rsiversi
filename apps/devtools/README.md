@@ -136,9 +136,11 @@ artifact's actual wire contracts, not a native build family.
 Core requires the uninstaller input and includes the platform uninstall launcher;
 both native exports and the launcher are verified before publication.
 
-`fixture-dist` binds the document bundle identity to its captured build-family
-digest. This lets evidence fixtures verify the exact native/assets publication;
-it does not make that digest a production wire-compatibility requirement.
+`fixture-dist` records its captured build-family digest, native executables
+and top-level launcher file digests in the bundle's `receipt.json`. The fixture
+uses that publication directly. Serve admits the launcher and the workbench
+through their [own asset contracts](../../crates/rsi/web-assets/README.md).
+Application interfaces determine production compatibility.
 Capture selects present Git paths and records their initial file identities.
 Before copying, it clears obsolete inputs from its private staging tree,
 including leftovers from an interrupted build. The Web and Desktop generated
