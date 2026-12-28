@@ -16,6 +16,11 @@ or any difference above 3% fail. Static captures use sRGB, a shared font
 environment, one fixed display time per pair, hidden carets and disabled animation.
 Linux release captures pin the default and Simplified Chinese sans serif families
 through Chromium and retain each product’s explicit font stack.
+The pair shares a wall-clock origin. For each top-level static workbench,
+local calendar fields of events recorded between that origin and capture
+also read from that instant. This covers explicit Host timestamps as well
+as the browser's current time. Epoch values, ISO timestamps, scheduled future
+times, earlier history, child frames and actual elapsed durations stay intact.
 Exercise motion, input composition and reconnection separately with live time.
 
 For release evidence use `--ceremony-only --release-binary PATH` with the

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { installVisualClock } from './visual-clock.mjs';
 import visual from './visual-contract.json' with {type:'json'};
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
@@ -140,7 +141,7 @@ try {
               forScripts:[{script:'Hans', fontFamilies:{sansSerif:simplifiedChinese}}],
             });
           }
-          await page.clock.setFixedTime(displayTime);
+          await installVisualClock(page, displayTime);
           const {composer, workspace} = conversation
             ? await shell.enter(page, workbench ?? ticket)
             : await openIdleWorkbench(page, workbench ?? ticket, native, !views.length);
