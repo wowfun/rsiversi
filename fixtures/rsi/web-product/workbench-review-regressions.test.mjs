@@ -11935,6 +11935,18 @@ async function checkProviderLifetime(context, origin, locale) {
       unavailable+retiredDefaults.key,locale === "en" ? "No default model" : "不设默认模型"]);
     assert.deepEqual(retiredDefaults.restored,[false,"high",false]);
     assert(retiredDefaults.keptFocus);
+    const liveChoices = await name.evaluate(field => {
+      const {setup} = window.__E2E__.controller;
+      const {configuredModels,defaultModel} = setup.store.getSnapshot();
+      const route = () => document.querySelector('[data-setting="default-model"]');
+      setup.store.setState(s => ({...s,configuredModels:[],defaultModel:null}));
+      const hidden = !route()?.getClientRects().length;
+      setup.store.setState(s => ({...s,configuredModels,defaultModel}));
+      return [hidden,Boolean(route()?.getClientRects().length),field === document.activeElement,
+        field.value,field.selectionStart,field.selectionEnd];
+    });
+    assert.deepEqual(liveChoices,[true,true,true,"test-draft",2,7],
+      "an empty or late route catalog must not replace the active provider editor");
     const refreshed = await name.evaluate(async field => {
       const env = window.__E2E__;
       const from = env.rpcLog.length;

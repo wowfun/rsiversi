@@ -2906,7 +2906,12 @@ retires either kind of read before older routes can replace the active choices
 or invalidate descriptions. An editor waiting for its first catalog follows
 the replacement read.
 Opening Models during startup takes over the initial reads. A later startup
-step cannot displace the open page. A newer Models refresh retires the
+step cannot displace the open page. The provider directory and credential
+badges load independently of catalog paging. Request the badges once the
+current grant and directory are known. Wait for the conversation defaults
+before opening a new provider editor so its initial default choice is
+accurate. Keep an open editor, its draft and focus intact when catalog
+choices appear or disappear. A newer Models refresh retires the
 earlier configuration access check, catalog pages, defaults, provider list
 and credential badges. A current access check or an authorization refusal
 from the provider configuration API can report lost access. Either clears

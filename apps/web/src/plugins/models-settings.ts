@@ -148,13 +148,8 @@ function isExclusiveCredential(
   );
 }
 
-function showDefaultModel(state: SetupModelState): boolean {
-  return Boolean(state.configuredModels.length || state.defaultModel);
-}
-
-function mountDefaultModel(section: HTMLElement, setup: SetupController, signal: AbortSignal) {
-  const doc = section.ownerDocument;
-  const card = doc.createElement("div");
+function mountDefaultModel(card: HTMLElement, panel: HTMLElement, setup: SetupController, signal: AbortSignal) {
+  const doc = card.ownerDocument;
   card.className = "rsi-models-row-card rsi-models-default-card";
   const pair = doc.createElement("div");
   pair.className = "rsi-models-field-pair";
@@ -172,17 +167,15 @@ function mountDefaultModel(section: HTMLElement, setup: SetupController, signal:
   const route = selector("default-model", "rsi-default-route", "settings.models.defaultRoute", "settings.models.noDefault");
   const effort = selector("default-effort", "rsi-default-effort", "composer.effort.label", "composer.effort.default");
   card.append(pair);
-  section.append(card);
   for (const control of [route, effort]) {
     control.addEventListener("change", () => {
-      if (control.disabled) return;
-      const panel = section.parentElement;
+      if (control.disabled || card.hidden) return;
       const model = control === route ? selectedModel(route) : setup.store.getSnapshot().defaultModel;
       if (control === effort && !model) return;
       const level = control === effort && effort.value;
       void preserveModelFocus(control,
         () => setup.setDefaultConversationModel(model, level || null),
-        () => panel?.querySelector<HTMLElement>(`#${control.id}`));
+        () => panel.querySelector<HTMLElement>(`#${control.id}`));
     }, {signal});
   }
 
@@ -767,9 +760,17 @@ export function createModelsSettingsController(
       section.append(topErr);
     }
 
-    const syncDefault = showDefaultModel(setupSnap)
-      ? mountDefaultModel(section, controller.setup, lifetime.signal) : undefined;
-    syncDefault?.(setupSnap);
+    const defaultCard = doc.createElement("div");
+    section.append(defaultCard);
+    let updateDefault: ReturnType<typeof mountDefaultModel> | undefined;
+    const syncDefault = (state: SetupModelState) => {
+      const hidden = !state.configuredModels.length && !state.defaultModel;
+      if (defaultCard.hidden !== hidden) defaultCard.hidden = hidden;
+      if (hidden) return;
+      updateDefault ??= mountDefaultModel(defaultCard, panel, controller.setup, lifetime.signal);
+      updateDefault(state);
+    };
+    syncDefault(setupSnap);
 
     const switchProviderOnDraft = (
       d: ProviderEditorDraft,
@@ -2157,13 +2158,13 @@ export function createModelsSettingsController(
       if (next.allowed !== setupSnap.allowed || (!next.allowed && next.loading !== setupSnap.loading) ||
           next.busyOperation !== setupSnap.busyOperation || next.lastDiagnostic !== setupSnap.lastDiagnostic ||
           !sameProviderPage(next.providersSnapshot, setupSnap.providersSnapshot) ||
-          next.receipts !== setupSnap.receipts || showDefaultModel(next) !== Boolean(syncDefault) ||
+          next.receipts !== setupSnap.receipts ||
           firstSetup !== (deployments.length === 0 && !next.defaultModel)) {
         return opts.rerender();
       }
       const previous = setupSnap;
       setupSnap = next;
-      syncDefault?.(next);
+      syncDefault(next);
       if (previous.credentialByKey !== next.credentialByKey) {
         syncCards();
         liveEditor?.renderKeyWidget();

@@ -502,19 +502,29 @@ export class SetupController {
   }
 
   async refreshModelChoices(): Promise<void> {
-    if (!this.store.getSnapshot().loading) await this.#readModelChoices(this.#beginModelRead());
+    if (!this.store.getSnapshot().loading) await this.#readModelChoices("composer");
   }
 
-  async #readModelChoices(signal: AbortSignal): Promise<boolean> {
-    const access = this.mux.call<{ allowed: boolean }>(`/api/v2/${CONFIG_API}/configuration/status/1/read`, {}, signal)
-      .then(reply => reply?.allowed === true, () => false);
-    const choices = Promise.all([
-      this.#loadCatalog(signal).catch(() => {}),
-      this.refreshAgentDefaults(signal),
+  refreshProviderSettings(): Promise<void> {
+    return this.#readModelChoices("settings");
+  }
+
+  async #readModelChoices(surface: "composer" | "settings") {
+    const signal = this.#beginModelRead();
+    const access = this.#readModelAccess(signal);
+    const catalog = this.#loadCatalog(signal).catch(() => {});
+    const defaults = this.refreshAgentDefaults(signal);
+    await Promise.all([
+      catalog,
+      defaults,
+      surface === "settings" ? this.#readProviderPage(signal, access, defaults) : access,
     ]);
-    const allowed = await access;
+  }
+
+  async #readModelAccess(signal: AbortSignal) {
+    const allowed = await this.mux.call<{ allowed: boolean }>(`/api/v2/${CONFIG_API}/configuration/status/1/read`, {}, signal)
+      .then(reply => reply?.allowed === true, () => false);
     if (!signal.aborted) this.#setModelAccess(allowed);
-    await choices;
     return allowed;
   }
 
@@ -625,27 +635,29 @@ export class SetupController {
     return snapshot;
   }
 
-  async refreshProviderSettings(): Promise<void> {
-    const signal = this.#beginModelRead();
+  async #readProviderPage(signal: AbortSignal, access: Promise<boolean>, defaults: Promise<void>) {
     const wasAllowed = this.store.getSnapshot().allowed;
     this.store.setState(s => ({ ...s, loading: true, lastDiagnostic: null }));
     try {
       const readProviders = () => this.readProviders(signal)
         .then(value => ({value}), error => ({error}));
       const speculative = wasAllowed ? readProviders() : undefined;
-      if (!await this.#readModelChoices(signal) || signal.aborted) return;
+      if (!await access || signal.aborted) return;
       const outcome = await (speculative ?? readProviders());
       if (signal.aborted) return;
       if ("error" in outcome) throw outcome.error;
       const providersSnapshot = outcome.value;
-      this.store.setState(s => ({...s, providersSnapshot}));
       const targets = new Map<string, CredentialTarget>();
       for (const entry of providersSnapshot.deployments) {
         const slot = providerSlot(entry);
         targets.set(credentialMapKey(entry.provider, slot), {provider: entry.provider, slot});
       }
       if (!targets.size) targets.set("deepseek:default", {provider:"deepseek", slot:"default"});
-      const statuses = await this.#readCredentialStatuses([...targets.values()], signal).catch(() => null);
+      const badges = this.#readCredentialStatuses([...targets.values()], signal).catch(() => null);
+      await defaults;
+      if (signal.aborted) return;
+      this.store.setState(s => ({...s, providersSnapshot}));
+      const statuses = await badges;
       if (signal.aborted) return;
       const credentialByKey: SetupModelState["credentialByKey"] = {};
       let index = 0;

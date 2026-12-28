@@ -257,6 +257,39 @@ test("loss of configuration access clears provider details even when an admitted
   }
 });
 
+test("Models can load provider details while the public catalog is delayed", async () => {
+  for (const stage of ["catalog","defaults","access","directory"]) {
+    const hold = Promise.withResolvers();
+    let calls = 0;
+    const page = {desired_revision:"1",applied_revision:"1",deployments:[],applying:false,diagnostic:null};
+    const setup = new SetupController({async call(path) {
+      if (path.includes("configuration/status")) return stage === "access" ? hold.promise : {allowed:true};
+      if (path.includes("models/list")) return stage === "catalog" ? hold.promise : {models:[],has_more:false};
+      if (path.includes("settings/read")) return stage === "defaults" ? hold.promise : null;
+      if (path.includes("providers/read")) return stage === "directory" ? hold.promise : page;
+      if (path.includes("provider-credentials/status")) {
+        calls++;
+        return [{availability:{kind:"missing"},editable:true}];
+      }
+      throw Error(path);
+    }});
+    setup.store.setState(s => ({...s,allowed:true}));
+    const reading = setup.refreshProviderSettings();
+    await new Promise(resolve => setImmediate(resolve));
+    const current = setup.store.getSnapshot();
+    const admitted = stage === "catalog" || stage === "defaults";
+    assert.equal(calls,admitted ? 1 : 0,stage);
+    assert.equal(current.providersSnapshot,stage === "catalog" ? page : null,stage);
+    hold.reject(Error(stage + " unavailable"));
+    await reading;
+    const settled = setup.store.getSnapshot();
+    assert.equal(settled.loading,false,stage);
+    assert.equal(settled.allowed,stage !== "access",stage);
+    assert.equal(settled.providersSnapshot,admitted ? page : null,stage);
+    assert.equal(calls,admitted ? 1 : 0,stage);
+  }
+});
+
 test("Models uses one ordered status read for distinct credential addresses and keeps the list on status failure", async () => {
   const slots = Array.from({length:64}, (_,i) => ({provider:"openai", slot:"slot-" + i}));
   const calls = [];
