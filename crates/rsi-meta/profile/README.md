@@ -23,8 +23,9 @@ A changed member triggers one aggregate observation of the current membership. U
 Each observation reads each active child's published lifecycle and acknowledges
 that exact publication together. Deciding which children to keep or restore
 only reads that lifecycle and never acknowledges a status update. A watcher
-policy update changes the watcher field alone. Immutable target metadata is
-shared for the resolved target's lifetime. The ordered tree, enabled leaves,
+policy update changes the watcher field alone. Once binding completes, installation, convergence and publication share
+one immutable target including its occupied positions. A component's
+settlement is read from its subscribed lifecycle before insertion. The ordered tree, enabled leaves,
 resolved targets and active leaves share immutable entries. A replacement changes
 only the compiled copy of that entry and leaves the frozen source intact.
 Compilation checks literal configuration before encoding it for source identity.
@@ -218,7 +219,8 @@ failure into whole-tree rollback.
 
 Composition-owner input replacement retains exact compensation: failure retires
 candidate generations and reconstructs the prior usable membership using the old
-resolver, bindings and configuration. After a partial reload, absent or failed
+resolver, bindings and configuration. The rollback snapshot captures its
+watch plan alongside the desired target and the still-usable members. After a partial reload, absent or failed
 leaves are not compensation targets; successful compensation preserves the prior
 desired target and diagnostic, deriving degraded health from current membership
 even if lifecycle observation has not yet caught up. A same-content reload

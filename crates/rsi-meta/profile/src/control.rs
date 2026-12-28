@@ -761,13 +761,25 @@ struct PreparedTarget {
 
 struct BoundTarget {
     parent: Context,
-    target: ResolvedTarget,
+    target: Arc<ResolvedTarget>,
     leaves: Vec<BoundLeaf>,
+}
+
+impl BoundTarget {
+    fn keeps(&self, active: &ActiveLeaf, index: usize) -> bool {
+        resolved_leaf_equal(&active.resolved, &self.target.leaves[index])
+            && active.bindings == self.leaves[index].bindings
+            && matches!(
+                active.changes.borrow().state,
+                FiberState::Active | FiberState::Pending(_) | FiberState::Loading
+            )
+    }
 }
 
 struct RollbackTarget {
     bound: BoundTarget,
-    desired: ResolvedTarget,
+    desired: Arc<ResolvedTarget>,
+    watch_plan: WatchPlan,
     health: ProfileHealth,
     diagnostic: Option<String>,
 }
@@ -831,8 +843,8 @@ struct ControllerState {
     diagnostic: Option<String>,
     last_attempt: Option<ProfileAttempt>,
     context: Context,
-    target: ResolvedTarget,
-    converged_target: ResolvedTarget,
+    target: Arc<ResolvedTarget>,
+    converged_target: Arc<ResolvedTarget>,
     input_restart_required: bool,
     active: Vec<ActiveLeaf>,
     watch_plan: WatchPlan,
@@ -880,7 +892,7 @@ impl Controller {
         }
     }
 
-    async fn install(&self, context: Context, target: ResolvedTarget) -> Result<WatchPlan> {
+    async fn install(&self, context: Context, target: Arc<ResolvedTarget>) -> Result<WatchPlan> {
         let candidate = target.candidate.clone();
         let limits = self.limits.clone();
         let watch_plan = self
@@ -920,12 +932,15 @@ impl Controller {
         candidate: BoundTarget,
     ) -> rsi_meta::Result<()> {
         let mut active = Vec::with_capacity(candidate.target.leaves.len());
-        let target = candidate.target.clone();
         let watch_plan = self
-            .install(context, target.clone())
+            .install(context, candidate.target.clone())
             .await
             .map_err(|error| MetaError::Activation(error.to_string()))?;
-        let failure = self.converge_once(&mut active, candidate, true).await.err();
+        let failure = self
+            .converge_once(&mut active, &candidate, true)
+            .await
+            .err();
+        let target = candidate.target;
         match failure {
             Some(error) => {
                 self.complete_partial(1, target, active, watch_plan, false, error);
@@ -1003,10 +1018,12 @@ impl Controller {
             input.resolver.as_ref(),
             &previous_target.bindings,
         ))?;
-        if matches!(
-            health,
-            ProfileHealth::Converged | ProfileHealth::RestartRequired
-        ) && semantic_equal(&previous_target, &candidate.target)
+        let unchanged = semantic_equal(&previous_target, &candidate.target);
+        if unchanged
+            && matches!(
+                health,
+                ProfileHealth::Converged | ProfileHealth::RestartRequired
+            )
         {
             let status = self.complete_unchanged(candidate.target, watch_plan, replacement);
             return Ok(if status.health() == ProfileHealth::RestartRequired {
@@ -1023,32 +1040,16 @@ impl Controller {
         let rollback = replacement
             .then(|| self.prepare_rollback(&context))
             .transpose()?;
-        let candidate_target = candidate.target.clone();
-        let acknowledge_restart =
-            replacement || !semantic_equal(&previous_target, &candidate_target);
-        // Replacement failure retains the previous complete input, so its
-        // watcher must retain that input's sources as well. A file reload still
-        // watches the candidate sources, allowing the operator to repair them.
-        let rollback_watch = if replacement {
-            self.state
-                .lock()
-                .expect("Profile state poisoned")
-                .as_ref()
-                .expect("checked active state")
-                .watch_plan
-                .clone()
-        } else {
-            watch_plan.clone()
-        };
+        let acknowledge_restart = replacement || !unchanged;
         let mut active = self.begin_convergence(&candidate.target);
         match self
-            .converge_once(&mut active, candidate, !replacement)
+            .converge_once(&mut active, &candidate, !replacement)
             .await
         {
-            Ok(target) => {
+            Ok(()) => {
                 let status = self.complete_applied(
                     revision,
-                    target,
+                    candidate.target,
                     active,
                     watch_plan,
                     acknowledge_restart,
@@ -1060,22 +1061,15 @@ impl Controller {
                 let Some(rollback) = rollback else {
                     return Ok(self.complete_partial(
                         revision,
-                        candidate_target,
+                        candidate.target,
                         active,
                         watch_plan,
                         acknowledge_restart,
                         error,
                     ));
                 };
-                self.recover_failed_convergence(
-                    revision,
-                    candidate_target,
-                    active,
-                    rollback,
-                    rollback_watch,
-                    error,
-                )
-                .await
+                self.recover_failed_convergence(revision, candidate.target, active, rollback, error)
+                    .await
             }
         }
     }
@@ -1083,16 +1077,18 @@ impl Controller {
     async fn recover_failed_convergence(
         &self,
         revision: u64,
-        candidate_target: ResolvedTarget,
+        candidate_target: Arc<ResolvedTarget>,
         mut active: Vec<ActiveLeaf>,
         rollback: RollbackTarget,
-        watch_plan: WatchPlan,
         error: ConvergenceFailure,
     ) -> Result<ReloadOutcome> {
         let error_kind = error.kind;
         let error = bound_message(error.message, self.limits.maximum_diagnostic_bytes);
-        match self.converge_once(&mut active, rollback.bound, false).await {
-            Ok(_) => {
+        match self
+            .converge_once(&mut active, &rollback.bound, false)
+            .await
+        {
+            Ok(()) => {
                 // Compensation restores the prior bindings and health. Preserve
                 // converged_target: a failed candidate never becomes a completed target.
                 let status = {
@@ -1103,7 +1099,7 @@ impl Controller {
                     state.health = rollback.health;
                     state.diagnostic = rollback.diagnostic;
                     state.active = active;
-                    state.watch_plan = watch_plan;
+                    state.watch_plan = rollback.watch_plan;
                     state.watcher = self.watcher_health(&state.watch_plan);
                     self.publish_locked_state(state)
                 };
@@ -1122,7 +1118,7 @@ impl Controller {
                     candidate_target,
                     active,
                     error.clone(),
-                    watch_plan,
+                    rollback.watch_plan,
                 );
                 Ok(ReloadOutcome::Degraded {
                     status,
@@ -1159,7 +1155,7 @@ impl Controller {
             })?
     }
 
-    fn reload_base(&self) -> Result<(u64, ProfileHealth, Context, ResolvedTarget)> {
+    fn reload_base(&self) -> Result<(u64, ProfileHealth, Context, Arc<ResolvedTarget>)> {
         let mut state = self.state.lock().expect("Profile state poisoned");
         let state = state.as_mut().ok_or(ProfileError::Stopped)?;
         let revision = state
@@ -1170,23 +1166,32 @@ impl Controller {
         // Failed compensation can leave members absent from the accepted target.
         // Reordering must address their occupied Runtime positions, not new ones.
         for leaf in &state.active {
-            previous
-                .bindings
-                .positions
-                .insert(leaf.resolved.candidate.id().clone(), leaf.position.clone());
+            let id = leaf.resolved.candidate.id();
+            if previous.bindings.positions.get(id) != Some(&leaf.position) {
+                Arc::make_mut(&mut previous)
+                    .bindings
+                    .positions
+                    .insert(id.clone(), leaf.position.clone());
+            }
         }
         self.refresh_members(state);
         Ok((revision, state.health, state.context.clone(), previous))
     }
 
     fn prepare_rollback(&self, context: &Context) -> Result<RollbackTarget> {
-        let (previous, desired, health, diagnostic) = {
+        let (previous, desired, health, diagnostic, watch_plan) = {
             let state = self.state.lock().expect("Profile state poisoned");
             let state = state.as_ref().expect("checked active state");
-            let mut previous = state.converged_target.clone();
-            previous.leaves.clear();
-            previous.bindings.positions.clear();
-            previous.bindings.effective.clear();
+            let prior = &state.converged_target;
+            let mut previous = ResolvedTarget {
+                candidate: prior.candidate.clone(),
+                leaves: Vec::with_capacity(state.active.len()),
+                status: prior.status.clone(),
+                bindings: BindingSnapshot {
+                    namespace: prior.bindings.namespace.clone(),
+                    ..BindingSnapshot::default()
+                },
+            };
             for leaf in &state.active {
                 if matches!(
                     leaf.changes.borrow().state,
@@ -1209,6 +1214,7 @@ impl Controller {
                 state.target.clone(),
                 state.health,
                 state.diagnostic.clone(),
+                state.watch_plan.clone(),
             )
         };
         let leaves = previous
@@ -1228,12 +1234,13 @@ impl Controller {
             .collect::<Result<Vec<_>>>()?;
         let bound = BoundTarget {
             parent: context.clone(),
-            target: previous,
+            target: Arc::new(previous),
             leaves,
         };
         Ok(RollbackTarget {
             bound,
             desired,
+            watch_plan,
             health,
             diagnostic,
         })
@@ -1242,27 +1249,25 @@ impl Controller {
     async fn converge_once(
         &self,
         active: &mut Vec<ActiveLeaf>,
-        candidate: BoundTarget,
+        candidate: &BoundTarget,
         keep_successful: bool,
-    ) -> std::result::Result<ResolvedTarget, ConvergenceFailure> {
+    ) -> std::result::Result<(), ConvergenceFailure> {
         let mut failure = None;
-        let wanted = candidate
-            .target
-            .leaves
-            .iter()
-            .enumerate()
-            .map(|(index, leaf)| (leaf.candidate.id(), index))
-            .collect::<BTreeMap<_, _>>();
+        let wanted = if active.is_empty() {
+            BTreeMap::new()
+        } else {
+            candidate
+                .target
+                .leaves
+                .iter()
+                .enumerate()
+                .map(|(index, leaf)| (leaf.candidate.id(), index))
+                .collect()
+        };
         for index in (0..active.len()).rev() {
             let retained = wanted
                 .get(active[index].resolved.candidate.id())
-                .is_some_and(|next| {
-                    keep_leaf(
-                        &active[index],
-                        &candidate.target.leaves[*next],
-                        &candidate.leaves[*next],
-                    )
-                });
+                .is_some_and(|&next| candidate.keeps(&active[index], next));
             if retained {
                 continue;
             }
@@ -1283,7 +1288,7 @@ impl Controller {
                 failure.get_or_insert(error);
             }
         }
-        publish_order(&candidate)?;
+        publish_order(candidate)?;
         active.sort_by_key(|leaf| wanted[leaf.resolved.candidate.id()]);
         for leaf in active.iter_mut() {
             debug_assert_eq!(
@@ -1315,11 +1320,12 @@ impl Controller {
                 }
                 Err(error) => return Err(error.into()),
             };
-            let state = handle.snapshot().state;
+            let changes = handle.subscribe();
+            let diagnostic = settled_failure(resolved.candidate.id(), &changes.borrow().state);
             active.insert(
                 position,
                 ActiveLeaf {
-                    changes: handle.subscribe(),
+                    changes,
                     position: candidate.target.bindings.positions[resolved.candidate.id()].clone(),
                     resolved: resolved.clone(),
                     handle,
@@ -1327,9 +1333,7 @@ impl Controller {
                 },
             );
             position += 1;
-            if let Some(diagnostic) =
-                settled_failure(candidate.target.leaves[index].candidate.id(), &state)
-            {
+            if let Some(diagnostic) = diagnostic {
                 let error = ConvergenceFailure {
                     kind: ProfileFailureKind::Apply,
                     message: diagnostic,
@@ -1342,11 +1346,11 @@ impl Controller {
         }
         match failure {
             Some(error) => Err(error),
-            None => Ok(candidate.target),
+            None => Ok(()),
         }
     }
 
-    fn begin_convergence(&self, target: &ResolvedTarget) -> Vec<ActiveLeaf> {
+    fn begin_convergence(&self, target: &Arc<ResolvedTarget>) -> Vec<ActiveLeaf> {
         let mut state = self.state.lock().expect("Profile state poisoned");
         let state = state.as_mut().expect("checked active state");
         state.health = ProfileHealth::Converging;
@@ -1358,7 +1362,7 @@ impl Controller {
 
     fn complete_unchanged(
         &self,
-        target: ResolvedTarget,
+        target: Arc<ResolvedTarget>,
         watch_plan: WatchPlan,
         replacement: bool,
     ) -> ProfileStatus {
@@ -1382,7 +1386,7 @@ impl Controller {
 
     fn complete_restart(
         &self,
-        target: ResolvedTarget,
+        target: Arc<ResolvedTarget>,
         watch_plan: WatchPlan,
         replacement: bool,
     ) -> ProfileStatus {
@@ -1402,7 +1406,7 @@ impl Controller {
     fn complete_applied(
         &self,
         revision: u64,
-        target: ResolvedTarget,
+        target: Arc<ResolvedTarget>,
         active: Vec<ActiveLeaf>,
         watch_plan: WatchPlan,
         acknowledge_restart: bool,
@@ -1433,7 +1437,7 @@ impl Controller {
     fn complete_partial(
         &self,
         revision: u64,
-        target: ResolvedTarget,
+        target: Arc<ResolvedTarget>,
         active: Vec<ActiveLeaf>,
         watch_plan: WatchPlan,
         acknowledge_restart: bool,
@@ -1459,7 +1463,7 @@ impl Controller {
     fn complete_degraded(
         &self,
         revision: u64,
-        target: ResolvedTarget,
+        target: Arc<ResolvedTarget>,
         active: Vec<ActiveLeaf>,
         diagnostic: String,
         watch_plan: WatchPlan,
@@ -2044,7 +2048,7 @@ fn bind_resolved_target(
     target.bindings = snapshot;
     Ok(BoundTarget {
         parent: base.clone(),
-        target,
+        target: Arc::new(target),
         leaves,
     })
 }
@@ -2058,15 +2062,6 @@ fn publish_order(target: &BoundTarget) -> Result<()> {
         .collect::<Vec<_>>();
     target.parent.reorder_children(&positions)?;
     Ok(())
-}
-
-fn keep_leaf(active: &ActiveLeaf, resolved: &ResolvedLeaf, bound: &BoundLeaf) -> bool {
-    resolved_leaf_equal(&active.resolved, resolved)
-        && active.bindings == bound.bindings
-        && matches!(
-            active.changes.borrow().state,
-            FiberState::Active | FiberState::Pending(_) | FiberState::Loading
-        )
 }
 
 fn semantic_equal(left: &ResolvedTarget, right: &ResolvedTarget) -> bool {
@@ -2344,15 +2339,11 @@ mod tests {
         active.dispose().await;
         // Pin the observation-lag interleaving: compensation captures stale health,
         // but excludes the already disposed member from its usable target.
-        let (context, desired, watch_plan) = {
+        let (context, desired) = {
             let mut state = control.state.lock().unwrap();
             let state = state.as_mut().unwrap();
             state.health = ProfileHealth::Converged;
-            (
-                state.context.clone(),
-                state.target.clone(),
-                state.watch_plan.clone(),
-            )
+            (state.context.clone(), state.target.clone())
         };
         let rollback = control.prepare_rollback(&context).unwrap();
         assert_eq!(rollback.health, ProfileHealth::Converged);
@@ -2362,7 +2353,6 @@ mod tests {
                 desired,
                 vec![],
                 rollback,
-                watch_plan,
                 ConvergenceFailure {
                     kind: ProfileFailureKind::Apply,
                     message: "candidate failed".into(),

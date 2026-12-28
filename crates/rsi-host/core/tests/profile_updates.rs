@@ -328,6 +328,7 @@ async fn failed_input_replacement_keeps_watching_the_previous_input() {
     let original = Leaf::new("original");
     let first = host(&original, "1", UpdateMode::Replayable, false);
     let running = Running::start_program(&first, ProfileProgram::from_file(&source)).await;
+    let previous = running.control.status();
     let failed = Leaf::new("candidate");
     failed.fail.store(true, Ordering::SeqCst);
     let candidate = host(&failed, "2", UpdateMode::Replayable, false);
@@ -344,6 +345,8 @@ async fn failed_input_replacement_keeps_watching_the_previous_input() {
         .await
         .unwrap();
     assert!(matches!(outcome, ReloadOutcome::RolledBack { .. }));
+    assert!(std::ptr::eq(outcome.status().target(), previous.target()));
+    assert_eq!(outcome.status().source_digest(), previous.source_digest());
     assert_eq!(running.updater.input_revision(), 1);
     let mut changes = running.control.subscribe();
     std::fs::remove_file(&candidate_source).unwrap();
