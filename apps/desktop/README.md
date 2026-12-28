@@ -127,7 +127,10 @@ Cancelling Save As opens no source. Pick Local Files uses the native chooser
 and returns the same metadata as a native file drop. Download publishes without replacing
 a name, adding a numeric suffix on collision. On a Linux desktop with
 no configured Downloads location, it uses `Downloads` under the user's home.
-Save As flushes the staged data before replacing only the chosen destination. Drag offers a private copy using GTK or Windows OLE.
+Save As flushes the staged data before replacing only the chosen destination. Drag uses GTK or Windows OLE. Rust streams into an exclusive file in a private
+temporary directory and offers it only after the complete copy is ready.
+GTK's selected action can outlive Escape. A failed drag cancels the offer
+even if the receiver had selected Copy.
 The local device summary uses `; ` between its named fields. System details
 can be added to a feedback note for review before submission.
 

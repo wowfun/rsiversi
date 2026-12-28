@@ -247,14 +247,12 @@ pub(super) async fn source(
     Ok(response)
 }
 
-pub(super) async fn stage(
-    directory: &std::path::Path,
+pub(super) async fn stream(
+    handle: std::fs::File,
     mut response: reqwest::Response,
     stop: &CancellationToken,
-) -> Result<tempfile::NamedTempFile, String> {
+) -> Result<std::fs::File, String> {
     use tokio::io::AsyncWriteExt as _;
-    let temp = tempfile::NamedTempFile::new_in(directory).map_err(crate::error)?;
-    let (handle, path) = temp.into_parts();
     let mut writer = tokio::fs::File::from_std(handle);
     // The HTTP driver rejects an incomplete Content-Length before EOF.
     loop {
@@ -269,10 +267,7 @@ pub(super) async fn stage(
         writer.write_all(&chunk).await.map_err(crate::error)?;
     }
     writer.flush().await.map_err(crate::error)?;
-    Ok(tempfile::NamedTempFile::from_parts(
-        writer.into_std().await,
-        path,
-    ))
+    Ok(writer.into_std().await)
 }
 
 pub(super) async fn save_file(
@@ -320,7 +315,12 @@ async fn publish(
             .await
             .map_err(crate::error)?;
     }
-    let file = stage(directory, source.await?, stop).await?;
+    let response = source.await?;
+    let (handle, temp_path) = tempfile::NamedTempFile::new_in(directory)
+        .map_err(crate::error)?
+        .into_parts();
+    let file =
+        tempfile::NamedTempFile::from_parts(stream(handle, response, stop).await?, temp_path);
     let path = match mode {
         FileSaveMode::SaveAs => tokio::task::spawn_blocking(move || {
             file.as_file().sync_data()?;

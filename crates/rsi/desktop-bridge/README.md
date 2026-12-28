@@ -92,7 +92,9 @@ Neither operation accepts a source URL, local input path or bytes. Save
 uses the Downloads directory and an unused name. Save As uses only the
 system dialog selection. The result is `{status:"saved",path}` or
 `{status:"cancelled",path:null}`. Drag offers only a private staged copy.
-A successful handoff retains it up to one minute or Desktop exit.
+Drag returns `false` and releases staging on cancellation or rejection.
+A successful handoff returns `true` and retains the copy up to one minute
+or Desktop exit so the receiver can open it.
 `pick_local_files` returns selected files as native drop entries, or an empty
 list on cancellation. The native owner chooses all filesystem destinations.
 `device_info` returns named local platform fields separated by `; ` on request.

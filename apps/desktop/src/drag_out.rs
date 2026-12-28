@@ -10,7 +10,7 @@ async fn stage(
     name: &str,
     response: reqwest::Response,
     stop: &tokio_util::sync::CancellationToken,
-) -> Result<tempfile::TempDir, String> {
+) -> Result<(tempfile::TempDir, PathBuf), String> {
     let mut builder = tempfile::Builder::new();
     builder.prefix("rsi-drag-");
     #[cfg(unix)]
@@ -19,11 +19,20 @@ async fn stage(
         builder.permissions(std::fs::Permissions::from_mode(0o700));
     }
     let dir = builder.tempdir().map_err(crate::error)?;
-    crate::save::stage(dir.path(), response, stop)
-        .await?
-        .persist_noclobber(dir.path().join(name))
+    let mut file = std::fs::OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        file.mode(0o600);
+    }
+    let path = dir.path().join(name);
+    let handle = file
+        .write(true)
+        .create_new(true)
+        .open(&path)
         .map_err(crate::error)?;
-    Ok(dir)
+    crate::save::stream(handle, response, stop).await?;
+    Ok((dir, path))
 }
 
 pub(super) async fn start(
@@ -42,8 +51,7 @@ pub(super) async fn start(
     let permit = STAGING
         .try_acquire_many(charge)
         .map_err(|_| "Native drag staging area is full")?;
-    let dir = stage(name, response, &owner.stop).await?;
-    let path = dir.path().join(name);
+    let (dir, path) = stage(name, response, &owner.stop).await?;
     let (completed, result) = oneshot::channel();
     offer(view, path, completed)?;
     let delivered = tokio::select! {
@@ -102,20 +110,36 @@ fn offer(view: &Webview, path: PathBuf, done: Completion) -> Result<(), String> 
             let _ = done.send(Err("GTK could not start the drag".into()));
             return;
         };
-        let supply = widget.connect_drag_data_get(move |_, _, selection, _, _| {
-            selection.set_uris(&[url.as_str()]);
+        let offered = context.clone();
+        let supply = widget.connect_drag_data_get(move |_, drag, selection, _, _| {
+            if drag == &offered {
+                selection.set_uris(&[url.as_str()]);
+            }
+        });
+        // GTK keeps the last negotiated action even when Escape cancels the drop.
+        let failed = Rc::new(Cell::new(false));
+        let rejected = failed.clone();
+        let tracked = context.clone();
+        let failure = widget.connect_drag_failed(move |_, drag, _| {
+            if drag == &tracked {
+                rejected.set(true);
+            }
+            gtk::glib::Propagation::Proceed
         });
         let handler = Rc::new(Cell::new(None));
         let end = handler.clone();
-        let finish = Cell::new(Some((done, supply)));
+        let finish = Cell::new(Some((done, supply, failure)));
         handler.set(Some(widget.connect_drag_end(move |source, drag| {
             if drag != &context {
                 return;
             }
-            let (done, supply) = finish.take().expect("one drag completion");
+            let (done, supply, failure) = finish.take().expect("one drag completion");
             source.disconnect(supply);
+            source.disconnect(failure);
             source.disconnect(end.take().expect("connected drag end"));
-            let _ = done.send(Ok(drag.selected_action().contains(gdk::DragAction::COPY)));
+            let _ = done.send(Ok(
+                !failed.get() && drag.selected_action().contains(gdk::DragAction::COPY)
+            ));
         })));
     })
     .map_err(crate::error)
@@ -180,7 +204,7 @@ async fn mid_drag_replacement_keeps_the_private_copy_until_release() {
     let response = reqwest::Response::from(tauri::http::Response::new(reqwest::Body::from(
         std::fs::read(&file).unwrap(),
     )));
-    let dir = stage(
+    let (dir, path) = stage(
         "drag.txt",
         response,
         &tokio_util::sync::CancellationToken::new(),
@@ -189,11 +213,13 @@ async fn mid_drag_replacement_keeps_the_private_copy_until_release() {
     .unwrap();
     std::fs::remove_file(&file).unwrap();
     std::fs::write(&file, b"replacement").unwrap();
-    let path = dir.path().join("drag.txt");
+    assert_eq!(path, dir.path().join("drag.txt"));
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     assert_eq!(std::fs::read(&path).unwrap(), b"test\0data");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o077, 0);
         assert_eq!(
             dir.path().metadata().unwrap().permissions().mode() & 0o077,
             0
