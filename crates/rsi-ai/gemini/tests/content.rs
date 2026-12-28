@@ -67,6 +67,59 @@ async fn a_server_stop_and_a_malformed_function_call_have_distinct_failure_facts
     }
 }
 
+#[tokio::test]
+async fn repeated_and_missing_call_ids_cannot_overwrite_another_signature() {
+    let event = json!({"candidates":[{"content":{"parts":[
+        {"functionCall":{"name":"lookup","id":"gemini-test-2"},"thoughtSignature":"first"},
+        {"text":"","functionCall":{"name":"lookup","id":"same"},"thoughtSignature":"second"},
+        {"functionCall":{"name":"lookup","id":"same"},"thoughtSignature":"third"},
+        {"functionCall":{"name":"lookup","id":""}},
+        {"functionCall":{"name":"lookup"},"thoughtSignature":""}
+    ]},"finishReason":"STOP"}]});
+    let mut assembler = rsi_ai_protocol::LanguageAssembler::new();
+    for event in decode(event).await.unwrap() {
+        assembler.push(&event).unwrap();
+    }
+    let output = assembler.finish().unwrap();
+    let ids = output
+        .content
+        .iter()
+        .map(|block| {
+            let ContentBlock::ToolCall(call) = block else {
+                panic!("expected a function")
+            };
+            call.id.as_str()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(ids.len(), 5);
+    assert_eq!(ids[..2], ["gemini-test-2", "same"]);
+    assert_eq!(
+        ids.iter().collect::<std::collections::BTreeSet<_>>().len(),
+        5
+    );
+    let replay = output.replay.unwrap();
+    assert_eq!(replay.value().as_object().unwrap().len(), 3);
+    for (id, expected) in ids.iter().zip(["first", "second", "third"]) {
+        assert_eq!(replay.value()[*id], expected);
+    }
+}
+
+#[tokio::test]
+async fn an_incomplete_tool_response_carries_no_replay_authority() {
+    let events = decode(json!({"candidates":[{"content":{"parts":[
+        {"functionCall":{"name":"lookup"},"thoughtSignature":"private"}
+    ]},"finishReason":"MAX_TOKENS"}]}))
+    .await
+    .unwrap();
+    assert!(matches!(
+        events.last(),
+        Some(LanguageEvent::Finished {
+            reason: FinishReason::MaxTokens,
+            replay: None
+        })
+    ));
+}
+
 fn router() -> Router {
     Router::new()
         .route("/v1beta/models",get(|headers:HeaderMap,uri:Uri| async move {
@@ -93,6 +146,7 @@ fn router() -> Router {
             }
             if body["contents"].as_array().unwrap().len()==1 {
                 assert_eq!(body["tools"][0]["functionDeclarations"][0]["name"],"lookup");
+                assert_eq!(body["generationConfig"]["thinkingConfig"],json!({"thinkingLevel":"XHIGH","includeThoughts":true}));
                 assert_eq!(body["toolConfig"]["functionCallingConfig"]["mode"],"AUTO");
                 return r#"data: {"candidates":[{"content":{"parts":[{"text":"private","thought":true}]}}]}
 
@@ -135,7 +189,14 @@ async fn fixture() -> (
             LanguageModelLimits::new(128_000, 4096, 8192).unwrap(),
         )]),
         BTreeMap::new(),
-        BTreeMap::new(),
+        BTreeMap::from([(
+            "g-3.0".into(),
+            rsi_ai_protocol::ReasoningEffortProfile::new(
+                vec![rsi_ai_protocol::ReasoningEffortId::new("xhigh").unwrap()],
+                None,
+            )
+            .unwrap(),
+        )]),
         BTreeMap::new(),
         BTreeMap::new(),
     )
@@ -215,6 +276,11 @@ async fn only_the_bound_live_tool_sequence_receives_function_signatures() {
         ..Default::default()
     };
     let with_tools = LanguageRequest::new(messages("find"))
+        .unwrap()
+        .with_settings(
+            rsi_ai_protocol::LanguageSettings::default()
+                .with_reasoning_effort(rsi_ai_protocol::ReasoningEffortId::new("xhigh").unwrap()),
+        )
         .unwrap()
         .with_tools(
             vec![ToolDefinition::new("lookup", "Lookup", json!({"type":"object"})).unwrap()],

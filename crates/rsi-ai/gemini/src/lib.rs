@@ -246,9 +246,7 @@ async fn contents(
                     content,
                     is_error,
                 } => {
-                    let name = calls.remove(call_id).ok_or_else(|| {
-                        invalid_request_error("Gemini result has no preceding call")
-                    })?;
+                    let name = calls.remove(call_id).expect("validated call/result pair");
                     let mut wire =
                         json!({"functionResponse":{"name":name,"id":call_id,"response":{}}});
                     wire["functionResponse"]["response"]
@@ -361,13 +359,31 @@ struct Usage {
     thoughts: Option<u64>,
 }
 
+fn function_id(
+    proposed: Option<String>,
+    request: &str,
+    index: u32,
+    calls: &Map<String, Value>,
+) -> String {
+    if let Some(id) = proposed.filter(|id| !id.is_empty() && !calls.contains_key(id)) {
+        return id;
+    }
+    let mut serial = u64::from(index);
+    loop {
+        let id = format!("gemini-{request}-{serial}");
+        if !calls.contains_key(&id) {
+            return id;
+        }
+        serial += 1;
+    }
+}
+
 fn generate(mut stream: SseStream, call_id: String) -> LanguageAdapterStream {
     Box::pin(try_stream! {
         let mut index = 0;
         let mut open = None;
         let mut signatures = Map::new();
         let mut signature_bytes = 0;
-        let mut tools = false;
         let mut usage = None;
         let mut finish = None;
         while let Some(data) = stream.next().await {
@@ -386,24 +402,30 @@ fn generate(mut stream: SseStream, call_id: String) -> LanguageAdapterStream {
             if finish.is_some() { Err(protocol("Gemini content after completion"))?; }
             if let Some(content) = candidate.content {
                 for part in content.parts {
-                    if let Some(text) = part.text {
-                        if text.is_empty() { continue; }
+                    let has_text = part.text.is_some();
+                    if let Some(text) = part.text.filter(|text| !text.is_empty()) {
                         if open != Some(part.thought) {
                             if open.is_some() {yield Event::ContentFinished {index}; index+=1;}
                             open = Some(part.thought);
                             yield Event::ContentStarted {index,content:if part.thought {ContentStart::Reasoning} else {ContentStart::Text}};
                         }
                         yield Event::ContentDelta {index,delta:if part.thought {ContentDelta::Reasoning(text)} else {ContentDelta::Text(text)}};
-                    } else if let Some(call) = part.function_call {
+                    }
+                    if let Some(call) = part.function_call {
                         if open.take().is_some() {yield Event::ContentFinished {index}; index+=1;}
-                        let id = call.id.unwrap_or_else(|| format!("gemini-{call_id}-{index}"));
-                        if let Some(signature) = part.thought_signature {
+                        let id = function_id(call.id, &call_id, index, &signatures);
+                        if signatures.len() >= rsi_ai_protocol::MAX_CONTENT_BLOCKS || id.len() > rsi_ai_protocol::MAX_ID_BYTES {
+                            Err(protocol("oversized Gemini function identities"))?;
+                        }
+                        let signature = if let Some(signature) = part.thought_signature.filter(|s| !s.is_empty()) {
                             signature_bytes += signature.len();
                             if signature_bytes > rsi_ai_protocol::MAX_EXTENSION_BYTES {
                                 Err(protocol("oversized Gemini signatures"))?;
                             }
-                            signatures.insert(id.clone(), Value::String(signature));
-                        }
+                            Value::String(signature)
+                        } else { Value::Null };
+                        // Unsigned calls also reserve their IDs until the response is complete.
+                        signatures.insert(id.clone(), signature);
                         let args = match call.args {
                             Some(args @ Value::Object(_)) => args.to_string(),
                             None => "{}".to_owned(),
@@ -413,13 +435,12 @@ fn generate(mut stream: SseStream, call_id: String) -> LanguageAdapterStream {
                         yield Event::ContentDelta {index,delta:ContentDelta::ToolArguments(args)};
                         yield Event::ContentFinished {index};
                         index+=1;
-                        tools=true;
-                    } else { Err(protocol("unsupported Gemini response part"))?; }
+                    } else if !has_text { Err(protocol("unsupported Gemini response part"))?; }
                 }
             }
             if let Some(reason) = candidate.finish_reason {
                 finish = Some(match reason.as_str() {
-                    "STOP" if tools => FinishReason::ToolCalls,
+                    "STOP" if !signatures.is_empty() => FinishReason::ToolCalls,
                     "STOP" => FinishReason::Stop,
                     "MAX_TOKENS" => FinishReason::MaxTokens,
                     "SAFETY"|"RECITATION"|"BLOCKLIST"|"PROHIBITED_CONTENT"|"SPII" => FinishReason::ContentFilter,
@@ -436,7 +457,8 @@ fn generate(mut stream: SseStream, call_id: String) -> LanguageAdapterStream {
                 counts.thoughts).map_err(|_| protocol("invalid Gemini usage"))?;
             yield Event::Usage {usage};
         }
-        let replay = if signatures.is_empty() {None} else {
+        signatures.retain(|_, value| !value.is_null());
+        let replay = if reason != FinishReason::ToolCalls || signatures.is_empty() {None} else {
             Some(ProviderExtension::new(SIGNATURES,1,Value::Object(signatures)).map_err(|_| protocol("invalid Gemini signatures"))?)
         };
         yield Event::Finished {reason,replay};
