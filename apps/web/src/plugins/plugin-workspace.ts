@@ -547,6 +547,18 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     labelConnectorsButton();
   }, {signal});
   const customList = element("div","","rsi-mine-entries");
+  customList.addEventListener("click", event => {
+    if (!(event.target instanceof Element)) return;
+    const control = event.target.closest("button");
+    const id = control?.parentElement?.dataset.server;
+    if (!control || !id) return;
+    if (control.getAttribute("role") === "switch") {
+      void connectors?.toggle(id,control);
+    } else {
+      openSubView("connectors",control);
+      connectors?.show(id);
+    }
+  }, {signal});
   connectorsGroup.append(extraConnectors, connectorsMoreBtn, customList);
 
   function labelConnectorsButton() {
@@ -694,13 +706,11 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
       const {row, button:btn} = addEntry(customList, icon(doc, "plugin-artwork-default"), server.id);
       row.dataset.server = server.id;
       btn.dataset.auxRow = server.id;
-      btn.onclick = () => {openSubView("connectors",btn);connectors?.show(server.id);};
       const sw = element("button", "", "rsi-settings-switch");
       sw.type = "button";
       sw.setAttribute("role", "switch");
       sw.setAttribute("aria-checked",String(server.enabled));
       sw.setAttribute("aria-label",server.id);
-      sw.onclick = () => connectors!.toggle(server.id,sw);
       btn.after(sw);
       if (active === server.id && activeSubView === "connectors") syncRailSelection(btn);
       if (focused === server.id) (focusedSwitch ? sw : btn).focus();

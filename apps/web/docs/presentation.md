@@ -3007,7 +3007,9 @@ connection actions. Custom server rows show a real enable switch and open an
 HTTP or local stdio editor. The Host supplies each caller's available transports.
 Enabling a server from the list changes only its accepted enable setting.
 Keep the list switch focused and retain unsaved editor fields, including an
-unfinished new server. A confirmation shows the actual executable, cwd and
+unfinished new server. A replaced server row cannot reopen its editor or
+toggle the server, even when its replacement has the same ID.
+A confirmation shows the actual executable, cwd and
 argv before a launch, including when the editor is closed on a phone.
 Cancel restores the previous switch state and returns focus without saving.
 The owner can [scan known configurations](runtime.md#mcp-server-files), inspect

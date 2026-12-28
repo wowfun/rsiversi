@@ -151,6 +151,8 @@ itself negotiates the service connection.
   optional file containing the full output.
   Reload the newer value before saving the timeout against it.
   The MCP shortcut and Connectors must share the same server editor.
+  Keep the previous server row across a settings save. Activating its
+  retired controls must preserve the new draft and the stored version.
   Check the Installed search label and Add MCP server touch targets, then
   open the empty editor from the Connectors group on a phone.
   Verify that disabled connectors do not suppress the empty-filter message.

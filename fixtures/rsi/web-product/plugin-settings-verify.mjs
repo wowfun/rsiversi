@@ -447,12 +447,14 @@ async function exercise(locale) {
   await probe.click();
   await servers.getByRole('status').filter({hasText:/Found 1 tools|找到 1 个工具/}).waitFor();
   assert(requests > applied);
+  const row = shortcuts.locator('[data-server="example"]');
+  const previousServer = await row.elementHandle();
   await input('tool').check();
   await submit();
   await servers.getByRole('status').filter({hasText:/Server settings applied|已应用服务器设置/}).waitFor();
-  assert((await serverSettings(page)).servers[0].tools.includes('read_example'));
+  const latest = await serverSettings(page);
+  assert(latest.servers[0].tools.includes('read_example'));
   phase = locale + ' Installed server switches preserve the editor draft';
-  const row = shortcuts.locator('[data-server="example"]');
   const serverToggle = row.getByRole('switch');
   const quickAdd = shortcuts.locator('[data-action=add-mcp-server]');
   const target = await serverToggle.boundingBox();
@@ -460,6 +462,16 @@ async function exercise(locale) {
   assert(target.width >= 44 && target.height >= 44 &&
     target.y >= bounds.y && target.y + target.height <= bounds.y + bounds.height);
   await input('url').fill(origin + '/unsaved');
+  assert(await previousServer.evaluate(node => {
+    if (node.isConnected) return false;
+    node.querySelector('.rsi-mine-entry-btn').click();
+    const toggle = node.querySelector('[role=switch]');
+    toggle.click();
+    return !toggle.hasAttribute('aria-disabled');
+  }), 'A retired switch cannot start a save');
+  await previousServer.dispose();
+  assert.equal(await input('url').inputValue(),origin + '/unsaved');
+  assert.deepEqual((await serverSettings(page)).version,latest.version);
   await serverToggle.press('Space');
   await waitUntil(async () => await serverToggle.getAttribute('aria-checked') === 'false', 'disabled from list');
   assert(await serverToggle.evaluate(node => node === document.activeElement));
