@@ -1727,7 +1727,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "settings.models.keyUnknown": "Key status unknown",
     "settings.models.keyUnavailable": "Key store unavailable",
     "settings.models.keyPlaceholder": "Enter your API key",
-    "settings.models.keyPlaceholderFallback": "Leave blank to use env as auth ({hint})",
+    "settings.models.keyPlaceholderFallback": "{hint} if blank",
     "settings.models.keyReplacementPlaceholder": "Enter a new API key",
     "settings.models.keyReplace": "Replace API key",
     "settings.models.keyClear": "Clear API key",

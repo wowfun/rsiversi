@@ -1722,7 +1722,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "settings.models.keyUnknown": "密钥状态未知",
     "settings.models.keyUnavailable": "密钥存储不可用",
     "settings.models.keyPlaceholder": "输入 API 密钥",
-    "settings.models.keyPlaceholderFallback": "留空使用环境认证（{hint}）",
+    "settings.models.keyPlaceholderFallback": "留空使用 {hint}",
     "settings.models.keyReplacementPlaceholder": "输入新的 API 密钥",
     "settings.models.keyReplace": "更换 API 密钥",
     "settings.models.keyClear": "清除 API 密钥",

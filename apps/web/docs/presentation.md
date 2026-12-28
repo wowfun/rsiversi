@@ -2897,7 +2897,11 @@ current credential. Whitespace-only input, quoted keys, pasted environment
 assignments and keys outside the [provider input contract](../../../crates/rsi/configuration-api/README.md)
 show a field error before any discovery or write, including a deployment write.
 Padded keys such as `ABCD==` remain valid. An environment
-fallback identifies the variable and cannot be cleared here. A removal receipt
+fallback identifies the variable and cannot be cleared here. The empty
+editable field and status name the same Host-reported variable, including for
+named slots. Only offer that fallback when the Host detected it. When the
+default slot is missing a key, the warning explains how to set the family's
+conventional variable. Keep its name readable on a phone. A removal receipt
 distinguishes an already absent key from a deletion.
 
 While teamwork is enabled the model button identifies the mode through

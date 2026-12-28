@@ -319,8 +319,19 @@ test("the first Models editor shares the pending page status read and leaves fai
   assert.ok(panel.querySelector('[data-section="provider-editor"]') === editorBeforeStatus);
   assert.deepEqual(checks,[address]);
   assert.equal(panel.querySelector("#rsi-prov-key-hint").textContent,"");
+  assert.doesNotMatch(panel.querySelector("#rsi-prov-secret").placeholder,/DEEPSEEK_API_KEY/);
   const discovery = () => panel.querySelector('[data-action="discover-models"]');
   assert.ok(discovery().hidden);
+  setup.store.setState(s => ({...s,credentialByKey:{"deepseek:default":{
+    availability:{kind:"missing"},editable:true,
+  }}}));
+  assert.match(panel.querySelector("#rsi-prov-key-hint").textContent,/DEEPSEEK_API_KEY/);
+  assert.doesNotMatch(panel.querySelector("#rsi-prov-secret").placeholder,/DEEPSEEK_API_KEY/);
+  setup.store.setState(s => ({...s,credentialByKey:{"deepseek:default":{
+    availability:{kind:"configured",source:{kind:"environment",variable:"HOST_KEY"}},editable:true,
+  }}}));
+  assert.match(panel.querySelector("#rsi-prov-key-hint").textContent,/HOST_KEY/);
+  assert.match(panel.querySelector("#rsi-prov-secret").placeholder,/HOST_KEY/);
   const changeSlot = value => {
     const slot = panel.querySelector("#rsi-prov-slot");
     slot.value = value;
@@ -333,10 +344,12 @@ test("the first Models editor shares the pending page status read and leaves fai
   personal.resolve([{availability:{kind:"configured",source:{kind:"environment",variable:"MY_KEY"}},editable:true}]);
   await new Promise(setImmediate);
   assert.match(panel.querySelector("#rsi-prov-key-hint").textContent,/MY_KEY/);
+  assert.match(panel.querySelector("#rsi-prov-secret").placeholder,/MY_KEY/);
   assert.ok(!discovery().hidden);
   assert.deepEqual(checks,[address,[{provider:"deepseek",slot:"personal"}]]);
   changeSlot("other");
   assert.ok(discovery().hidden);
+  assert.doesNotMatch(panel.querySelector("#rsi-prov-secret").placeholder,/MY_KEY|HOST_KEY|DEEPSEEK_API_KEY/);
   const previous = signal;
   changeSlot("new");
   assert.equal(previous.aborted,true);

@@ -55,6 +55,7 @@ try {
   const model = index => editor.locator('#rsi-model-id-' + index);
   const context = index => editor.locator('#rsi-model-ctx-' + index);
   await discover.waitFor();
+  assert.match(await secret.getAttribute('placeholder'), /DEEPSEEK_API_KEY/);
   const named = await rsiApi(page,protocols.configuration,'provider-credentials','set',3,'mutation',
     {provider:'deepseek',slot:'named',secret:'fixture-list'});
   assert.equal(named.status,200);
@@ -63,6 +64,7 @@ try {
   await slot.press('Tab');
   await editor.locator('#rsi-prov-key-hint').filter({hasText:'empty'}).waitFor();
   assert(await discover.isHidden());
+  assert.doesNotMatch(await secret.getAttribute('placeholder'), /DEEPSEEK_API_KEY/);
   const help = editor.getByRole('button',{name:'Authentication details'});
   await help.scrollIntoViewIfNeeded();
   const box = await help.boundingBox();

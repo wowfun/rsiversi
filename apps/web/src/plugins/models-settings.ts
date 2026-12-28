@@ -869,8 +869,7 @@ export function createModelsSettingsController(
       keyFieldWrap.append(keyHeading, keyControlHost, keyHintEl);
 
       let keyEvents: AbortController | undefined;
-      let keyModeRendered: "display" | "locked" | "input" | null = null;
-      let keySyncVisual: (() => void) | undefined;
+      let mountedKey: "display" | "locked" | (() => void) | undefined;
       lifetime.signal.addEventListener("abort", () => keyEvents?.abort(), { once: true });
 
       const renderKeyWidget = (focusTarget?: "input" | "replace") => {
@@ -881,11 +880,8 @@ export function createModelsSettingsController(
         const stored = hasStoredFileOrKeyringKey(status);
 
         // Status hint below field
-        const defaultEnvHint = d.slot === "default" ? DEFAULT_KEY[d.provider] : "";
-        const emptyKeyPlaceholder = () =>
-          defaultEnvHint
-            ? t("settings.models.keyPlaceholderFallback", { hint: defaultEnvHint })
-            : t("settings.models.keyPlaceholder");
+        const environment = available?.kind === "configured" && available.source.kind === "environment"
+          ? available.source.variable : undefined;
         let hintText = "";
         let hintClass = "rsi-models-hint";
         const invalid = secretInput.hasAttribute("aria-invalid");
@@ -901,15 +897,15 @@ export function createModelsSettingsController(
           hintClass = "rsi-models-notice";
         } else if (stored && secretInput.value) {
           hintText = t("settings.models.keyReplacementPending");
-        } else if (available?.kind === "configured" && available.source.kind === "environment") {
-          hintText = t("settings.models.keyFallbackDetected", { hint: available.source.variable });
+        } else if (environment) {
+          hintText = t("settings.models.keyFallbackDetected", { hint: environment });
           hintClass = "rsi-models-saved-notice";
         } else if (available?.kind === "unavailable") {
           hintText = t("settings.models.keyUnavailable");
           hintClass = "rsi-models-notice";
         } else if (available?.kind === "missing" && !secretInput.value.trim()) {
-          if (defaultEnvHint) {
-            hintText = t("settings.models.keyFallbackMissingEnv", { hint: defaultEnvHint });
+          if (d.slot === "default") {
+            hintText = t("settings.models.keyFallbackMissingEnv", { hint: DEFAULT_KEY[d.provider] });
             hintClass = "rsi-models-notice";
           } else {
             hintText = t("settings.models.keyFallbackMissing", { slot: d.slot });
@@ -925,28 +921,26 @@ export function createModelsSettingsController(
         keyHintEl.hidden = !hintText;
 
         const displayMode = readOnlyKey ? "locked" : "display";
-        if (wantDisplay && keyModeRendered === displayMode) return;
-        // Fast in-place update when already mounted in input mode (avoids DOM churn / focus loss).
-        if (!wantDisplay && keyModeRendered === "input" && keySyncVisual) {
+        if (wantDisplay && mountedKey === displayMode) return;
+        if (!wantDisplay) {
           secretInput.disabled = readOnlyKey || busy;
-          secretInput.placeholder = readOnlyKey
-            ? t("settings.models.keyReadOnly")
-            : stored && !d.pendingKeyRemoval
-              ? t("settings.models.keyReplacementPlaceholder")
-              : emptyKeyPlaceholder();
-          keySyncVisual();
-          if (focusTarget === "input") queueMicrotask(() => secretInput.focus());
-          return;
+          secretInput.placeholder = readOnlyKey ? t("settings.models.keyReadOnly")
+            : stored && !d.pendingKeyRemoval ? t("settings.models.keyReplacementPlaceholder")
+            : environment ? t("settings.models.keyPlaceholderFallback", {hint: environment})
+            : t("settings.models.keyPlaceholder");
+          if (typeof mountedKey === "function") {
+            mountedKey();
+            if (focusTarget === "input") queueMicrotask(() => secretInput.focus());
+            return;
+          }
         }
 
         keyEvents?.abort();
         keyEvents = new AbortController();
         const kListeners = { signal: keyEvents.signal };
         keyControlHost.replaceChildren();
-        keySyncVisual = undefined;
-
         if (wantDisplay) {
-          keyModeRendered = displayMode;
+          mountedKey = displayMode;
           keyLabelEl.removeAttribute("for");
           const displayRow = doc.createElement("div");
           displayRow.className = "rsi-models-key-display";
@@ -994,7 +988,6 @@ export function createModelsSettingsController(
           return;
         }
 
-        keyModeRendered = "input";
         keyLabelEl.htmlFor = "rsi-prov-secret";
         // Editable password input with inline reveal button
         const keyWrap = doc.createElement("div");
@@ -1017,14 +1010,7 @@ export function createModelsSettingsController(
             toggleBtn.replaceChildren(icon(doc, nextEyeIcon));
           }
         };
-        keySyncVisual = syncSecretVisual;
-
-        secretInput.disabled = readOnlyKey || busy;
-        secretInput.placeholder = readOnlyKey
-          ? t("settings.models.keyReadOnly")
-          : stored && !d.pendingKeyRemoval
-            ? t("settings.models.keyReplacementPlaceholder")
-            : emptyKeyPlaceholder();
+        mountedKey = syncSecretVisual;
 
         const toggleBtn = doc.createElement("button");
         toggleBtn.type = "button";
