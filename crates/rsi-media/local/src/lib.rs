@@ -153,12 +153,11 @@ impl PluginFactory for LocalMediaBackendFactory {
     }
 
     async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {
-        require_native_platform().map_err(|error| MetaError::Activation(error.to_string()))?;
-        let config = plan.take_state::<LocalMediaConfig>()?;
-        let root = config.root;
-        let setup_root = root.clone();
+        let LocalMediaConfig { root } = plan.take_state::<LocalMediaConfig>()?;
+        #[cfg(not(any(unix, windows)))]
+        let _ = root;
         #[cfg(any(unix, windows))]
-        let store = tokio::task::spawn_blocking(move || platform::Store::open(&setup_root))
+        let store = tokio::task::spawn_blocking(move || platform::Store::open(&root))
             .await
             .map_err(|error| MetaError::Activation(error.to_string()))?
             .map_err(|error| MetaError::Activation(error.to_string()))?;

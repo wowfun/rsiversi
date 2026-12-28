@@ -4,6 +4,71 @@ use sha2::{Digest, Sha256};
 use std::fs;
 
 #[tokio::test]
+async fn direct_writer_rejects_invalid_limits_before_creating_any_directory() {
+    use rsi_media_local::{LocalAttachmentWriter, LocalAttachmentWriterConfig};
+    use rsi_media_protocol::{
+        MAXIMUM_FILE_ATTACHMENT_OBJECTS, MAXIMUM_FILE_ATTACHMENT_STORE_BYTES,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("new");
+    for (maximum_store_bytes, maximum_objects) in [
+        (Some(0), None),
+        (None, Some(0)),
+        (Some(MAXIMUM_FILE_ATTACHMENT_STORE_BYTES + 1), None),
+        (None, Some(MAXIMUM_FILE_ATTACHMENT_OBJECTS + 1)),
+    ] {
+        let opened = LocalAttachmentWriter::open_with_limits(LocalAttachmentWriterConfig {
+            root: root.clone(),
+            maximum_store_bytes,
+            maximum_objects,
+        })
+        .await;
+        assert!(matches!(opened, Err(MediaError::InvalidInput(_))));
+        assert!(!root.exists());
+    }
+}
+
+#[tokio::test]
+async fn invalid_attachment_roots_leave_the_unresolved_prefix_alone() {
+    let directory = tempfile::tempdir().unwrap();
+    let prefix = directory.path().join("absent");
+    let root = prefix.join("..").join("attachments");
+    assert!(
+        rsi_media_local::LocalAttachmentWriter::open(root.clone())
+            .await
+            .is_err()
+    );
+    assert!(!prefix.exists());
+    assert!(!directory.path().join("attachments").exists());
+    let runtime = rsi_meta::Runtime::default();
+    let reader = runtime
+        .root()
+        .apply(
+            rsi_meta::ResolvedFactory::linked(
+                "files-invalid",
+                "test",
+                rsi_meta::UpdateMode::RestartRequired,
+                std::sync::Arc::new(rsi_media_local::LocalAttachmentReaderFactory),
+            ),
+            serde_json::json!({"root": root}),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        reader.snapshot().state,
+        rsi_meta::FiberState::Failed(_)
+    ));
+    assert!(
+        runtime
+            .root()
+            .lookup_local::<rsi_media_protocol::FileReadContract>()
+            .is_none()
+    );
+    assert!(!prefix.exists());
+    assert!(!directory.path().join("attachments").exists());
+}
+
+#[tokio::test]
 async fn file_reader_plugin_creates_and_shares_one_publisher_namespace() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().join("attachments");

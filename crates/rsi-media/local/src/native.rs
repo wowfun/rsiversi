@@ -147,6 +147,17 @@ pub(super) fn io_error(error: io::Error) -> MediaError {
     }
 }
 
+pub(super) fn acquire_root(path: &Path, create: bool) -> Result<(PathBuf, native::Directory)> {
+    let root = native::resolve_absolute_root_alias(path, create).map_err(io_error)?;
+    let directory = if create {
+        native::create_absolute_directory_no_follow(&root)
+    } else {
+        native::open_absolute_directory_no_follow(&root)
+    }
+    .map_err(io_error)?;
+    Ok((root, directory))
+}
+
 pub(super) fn create_directory(
     parent: &native::Directory,
     name: &std::ffi::OsStr,

@@ -52,8 +52,7 @@ impl PluginFactory for LocalAttachmentReaderFactory {
     async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {
         let config = plan.take_state::<AttachmentConfig>()?;
         let reader = tokio::task::spawn_blocking(move || {
-            std::fs::create_dir_all(&config.root).map_err(super::native::io_error)?;
-            LocalAttachmentReader::open_directory(&config.root).map(Arc::new)
+            LocalAttachmentReader::open_directory(&config.root, true).map(Arc::new)
         })
         .await
         .map_err(|error| MetaError::Activation(error.to_string()))?
@@ -79,16 +78,13 @@ impl PluginFactory for LocalAttachmentReaderFactory {
 impl LocalAttachmentReader {
     /// Opens an existing explicit root without following internal directory links.
     pub async fn open(root: PathBuf) -> Result<Self> {
-        tokio::task::spawn_blocking(move || Self::open_directory(&root))
+        tokio::task::spawn_blocking(move || Self::open_directory(&root, false))
             .await
             .map_err(|error| super::join_error(&error))?
     }
 
-    fn open_directory(root: &Path) -> Result<Self> {
-        let root =
-            native::resolve_absolute_root_alias(root, false).map_err(super::native::io_error)?;
-        let directory =
-            native::open_absolute_directory_no_follow(&root).map_err(super::native::io_error)?;
+    fn open_directory(root: &Path, create: bool) -> Result<Self> {
+        let (root, directory) = super::native::acquire_root(root, create)?;
         Ok(Self {
             root,
             directory: Arc::new(directory),

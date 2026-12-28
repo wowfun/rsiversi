@@ -24,8 +24,7 @@ pub(super) fn make_private(directory: &native::Directory) -> Result<()> {
 
 impl Store {
     pub(super) fn open(root: &Path) -> Result<Self> {
-        let path = native::resolve_absolute_root_alias(root, true).map_err(io_error)?;
-        let root = native::create_absolute_directory_no_follow(&path).map_err(io_error)?;
+        let (_, root) = super::native::acquire_root(root, true)?;
         Ok(Self {
             objects: directory(&root, "objects")?,
             ancestry_synced: std::sync::atomic::AtomicBool::new(false),

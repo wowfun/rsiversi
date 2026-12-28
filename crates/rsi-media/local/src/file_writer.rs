@@ -41,6 +41,26 @@ pub struct LocalAttachmentWriterConfig {
     pub maximum_objects: Option<usize>,
 }
 
+impl LocalAttachmentWriterConfig {
+    fn validate(&self) -> std::result::Result<(), String> {
+        if !self.root.is_absolute() {
+            return Err("attachment writer root must be absolute".into());
+        }
+        if self
+            .maximum_store_bytes
+            .is_some_and(|bytes| !(1..=MAXIMUM_FILE_ATTACHMENT_STORE_BYTES).contains(&bytes))
+            || self
+                .maximum_objects
+                .is_some_and(|count| !(1..=MAXIMUM_FILE_ATTACHMENT_OBJECTS).contains(&count))
+        {
+            return Err(
+                "attachment writer limits must be positive and within protocol ceilings".into(),
+            );
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Default)]
 struct StoreUsage {
     generation: u64,
@@ -83,24 +103,7 @@ impl PluginFactory for LocalAttachmentWriterFactory {
     fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
         let config: LocalAttachmentWriterConfig = LocalAttachmentWriterConfig::deserialize(desired)
             .map_err(|e| MetaError::InvalidInput(e.to_string()))?;
-        if !config.root.is_absolute() {
-            return Err(MetaError::InvalidInput(
-                "attachment writer root must be absolute".into(),
-            ));
-        }
-        if config.maximum_store_bytes == Some(0)
-            || config
-                .maximum_store_bytes
-                .is_some_and(|b| b > MAXIMUM_FILE_ATTACHMENT_STORE_BYTES)
-            || config.maximum_objects == Some(0)
-            || config
-                .maximum_objects
-                .is_some_and(|n| n > MAXIMUM_FILE_ATTACHMENT_OBJECTS)
-        {
-            return Err(MetaError::InvalidInput(
-                "attachment writer limits exceed protocol ceilings".into(),
-            ));
-        }
+        config.validate().map_err(MetaError::InvalidInput)?;
         let retained = config.root.as_os_str().len() + 64;
         Ok(PreparedActivation::unchanged_with_state(config, retained))
     }
@@ -140,17 +143,14 @@ impl LocalAttachmentWriter {
 
     /// Opens with explicit quota overrides (bounded by protocol maxima) for deterministic tests.
     pub async fn open_with_limits(config: LocalAttachmentWriterConfig) -> Result<Self> {
+        config.validate().map_err(MediaError::InvalidInput)?;
         tokio::task::spawn_blocking(move || Self::open_sync(&config))
             .await
             .map_err(|e| super::join_error(&e))?
     }
 
     fn open_sync(config: &LocalAttachmentWriterConfig) -> Result<Self> {
-        std::fs::create_dir_all(&config.root).map_err(super::native::io_error)?;
-        let root = native::resolve_absolute_root_alias(&config.root, false)
-            .map_err(super::native::io_error)?;
-        let root_dir =
-            native::open_absolute_directory_no_follow(&root).map_err(super::native::io_error)?;
+        let (_, root_dir) = super::native::acquire_root(&config.root, true)?;
         let files_dir = super::native::create_directory(&root_dir, "files".as_ref())?;
         let staging_dir = super::native::create_directory(&root_dir, ".staging".as_ref())?;
         #[cfg(unix)]

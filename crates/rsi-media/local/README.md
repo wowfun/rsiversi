@@ -6,6 +6,10 @@ read-only `LocalAttachmentReader`, and provides `FileReadContract` and
 `PublishedImagesContract`. Uploaders publish
 into that same namespace; the reader never republishes objects or repairs their
 permissions. Consumers resolve it when admitting a file or preparing a model call.
+Writer opens and reader activation create missing directories through the
+same no-follow root walk as the object backend. Invalid path components
+must fail before any prefix is created. Direct writers and factory-prepared
+writers require the same absolute root and positive, protocol-bounded quotas.
 
 Normalized images occupy `objects/<first two digest characters>/<digest>` as
 exact raster bytes. The publisher owns image admission and normalization. The
