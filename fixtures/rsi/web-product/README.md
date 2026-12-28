@@ -438,7 +438,10 @@ session paths in the [paired visual and operation checks](../parity-bench/README
     sending the key or deployment. Saved and pending key masks stay the same size.
     The browser interaction check refreshes the catalog while a provider
     input has a selection. New display names and reasoning levels must reach
-    the default controls without replacing the focused editor.
+    the default controls without replacing the focused editor. Refresh the
+    provider page at the same revision and verify focus and selection.
+    Changing key availability must update the badge and provider card
+    contribution while leaving the editor mounted.
     A cancelled deletion cannot dismiss another dialog or send any writes.
     A stale deletion from a separate granted device leaves a stored named
     key intact. A current deletion clears only an exclusive stored key.
@@ -468,7 +471,7 @@ session paths in the [paired visual and operation checks](../parity-bench/README
     Check the API key input's text inset on both sides before typing.
     Keep a dismissed picker's Update list control. Activating it must leave
     the current editor and a newly added blank row intact.
-    The browser regression refreshes provider status during a pending
+    The browser regression advances the provider revision during a pending
     listing. The rebuilt mode selector must unlock when that request settles.
   - `provider-quota-verify.mjs` exercises a local HTTP 402 turn, the quota notice and dismissal. It checks that one redacted status request covers the distinct credential slots, then checks explicit account reads, stale deployments, unsuccessful reads and exact reported zero with an isolated server. Passing `--live` and the explicit live fixture environment instead requests a saved DeepSeek balance. Only the status is retained in live evidence.
   - `export-verify.mjs`: Authenticated `session/export/2/stream` conversation export downloads.

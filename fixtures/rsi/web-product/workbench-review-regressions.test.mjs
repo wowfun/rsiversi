@@ -9465,10 +9465,27 @@ async function checkProviderSlots(context, origin, locale) {
     await page.evaluate(() => window.__E2E__.controller.setup.refreshConfiguredModels());
     assert.deepEqual(await facts(),[1,0,false,true,true,true,true]);
     assert(await extra.evaluate(el=>el===document.activeElement));
+    await page.evaluate(() => window.__E2E__.controller.setup.refreshProviderSettings());
+    assert.deepEqual(await facts(),[1,0,false,true,true,true,true]);
+    assert(await extra.evaluate(el=>el===document.activeElement));
+    assert(await card.locator('.rsi-models-cred-dot.is-configured').isVisible());
+    const keyInput=page.locator("#rsi-prov-secret");
+    await page.evaluate(()=>{
+      const store=window.__E2E__.controller.setup.store;
+      store.setState(s=>({...s,credentialByKey:{"deepseek:default":{
+        availability:{kind:"configured",source:{kind:"environment",variable:"TEST_REFRESH_KEY"}},editable:false,
+      }}}));
+    });
+    assert.deepEqual(await facts(),[1,0,false,true,true,true,true]);
+    assert(await keyInput.isDisabled());
+    assert.match(await card.locator('.rsi-models-cred-dot.is-configured').getAttribute('aria-label'),/TEST_REFRESH_KEY/);
     await page.evaluate(()=>{
       window.__E2E__.controller.setup.store.setState(s=>({...s,credentialByKey:{}}));
     });
     assert.deepEqual(await facts(),[2,1,false,true,true,true,false]);
+    assert(await before.evaluate(el=>el.isConnected),'Key changes must leave the editor mounted');
+    assert.equal(await card.locator('.rsi-models-cred-dot.is-configured').count(),0);
+    assert(await keyInput.isEnabled());
     assert.equal(await note.inputValue(),"remember");
     await extra.focus();
     await page.evaluate(()=>window.__E2E__.dropExtra());
@@ -10580,7 +10597,9 @@ async function checkProviderProtocols(context, origin, locale) {
     });
     await builtIn.locator('[data-action="discover-models"]').click();
     const prior=await customTab.elementHandle();
-    await page.evaluate(()=>window.__E2E__.controller.setup.store.setState(s=>({...s,credentialByKey:{...s.credentialByKey}})));
+    await page.evaluate(()=>window.__E2E__.controller.setup.store.setState(s=>({
+      ...s,providersSnapshot:{...s.providersSnapshot,desired_revision:"2",applying:true},
+    })));
     assert(!await prior.evaluate(el=>el.isConnected));
     assert(await customTab.isDisabled());
     await page.evaluate(()=>window.__E2E__.listing.resolve([]));
@@ -10733,6 +10752,18 @@ async function checkProviderLifetime(context, origin, locale) {
       retained:true,draft:["test-draft",2,7],label:"deepseek-prod / Reasoner",
       efforts:["","medium","high"],selected:"high",
     });
+    const refreshed = await name.evaluate(async field => {
+      const env = window.__E2E__;
+      const from = env.rpcLog.length;
+      await env.controller.setup.refreshProviderSettings();
+      const calls = env.rpcLog.slice(from);
+      return [
+        calls.filter(call => call.path.includes("providers/read/1")).length,
+        calls.filter(call => call.path.includes("provider-credentials/status/3")).length,
+        field === document.activeElement,field.value,field.selectionStart,field.selectionEnd,
+      ];
+    });
+    assert.deepEqual(refreshed,[1,1,true,"test-draft",2,7]);
     const slot=page.locator("#rsi-prov-slot");
     const keyHint=page.locator('[data-section="provider-editor"] .rsi-models-field').first().locator("p");
     const checks=()=>page.evaluate(()=>window.__E2E__.rpcLog.filter(c=>c.path.includes("provider-credentials/status/3")).length);
@@ -10791,7 +10822,9 @@ async function checkProviderLifetime(context, origin, locale) {
     await replace.click();
     const refresh=await secret.evaluate(input=>{
       const store=window.__E2E__.controller.setup.store;
-      store.setState(s=>({...s,credentialByKey:{...s.credentialByKey}}));
+      const editor=input.closest('[data-section="provider-editor"]');
+      store.setState(s=>({...s,providersSnapshot:{...s.providersSnapshot,desired_revision:"2",applied_revision:"2"}}));
+      if (editor.isConnected) throw Error("A newer provider revision must replace stale controls");
       return {same:input===document.getElementById("rsi-prov-secret"),retained:!input.isConnected&&!!input.value};
     });
     assert.equal(await secret.inputValue(),"fixture-only");

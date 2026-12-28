@@ -2755,7 +2755,11 @@ teamwork removes the previous Session's indicator.
 The Models page owns its setup updates while mounted. Catalog labels and
 reasoning levels update the default model controls in place. They leave the
 provider editor, its keyboard focus and text selection, and any provider
-card contributions intact. The model picker and default model setting retain each catalog row's exact
+card contributions intact. Refresh the provider list and key statuses on
+each visit. Keep the editor mounted while its desired and applied revisions,
+application state and access stay the same. A key status change updates its
+badge and relevant key controls. Refresh a provider card contribution only
+when its configured status changes. The model picker and default model setting retain each catalog row's exact
 deployment and model. Both identifiers can contain slashes. A spaced slash
 separates them in the displayed route. Model IDs in the editor accept the AI
 protocol's 1–255 non-whitespace printable ASCII characters.

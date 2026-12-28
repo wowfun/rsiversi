@@ -113,6 +113,32 @@ function hasStoredFileOrKeyringKey(status?: CredentialStatusWire): boolean {
   );
 }
 
+function sameProviderPage(a: SetupModelState["providersSnapshot"], b: SetupModelState["providersSnapshot"]): boolean {
+  // The desired revision identifies the deployment document. Application may still advance.
+  if (!a || !b) return a === b;
+  return a.desired_revision === b.desired_revision && a.applied_revision === b.applied_revision &&
+    a.applying === b.applying && a.diagnostic === b.diagnostic;
+}
+
+function credentialBadge(doc: Document, availability?: CredentialStatusWire["availability"]) {
+  if (!availability) return;
+  const dot = doc.createElement("span");
+  if (availability.kind === "configured") {
+    dot.className = "rsi-models-cred-dot is-configured";
+    dot.setAttribute("role", "img");
+    const label = t("settings.models.keyConfigured");
+    dot.title = availability.source.kind === "environment" ? `${label} (${availability.source.variable})` : label;
+    dot.setAttribute("aria-label", dot.title);
+    return dot;
+  }
+  const missing = doc.createElement("span");
+  missing.className = "rsi-models-cred-missing";
+  dot.className = "rsi-models-cred-dot is-missing";
+  dot.setAttribute("aria-hidden", "true");
+  missing.append(dot, t(availability.kind === "missing" ? "settings.models.keyMissing" : "settings.models.keyUnavailable"));
+  return missing;
+}
+
 function isExclusiveCredential(
   deployments: readonly ManagedProviderWire[],
   target: ManagedProviderWire,
@@ -240,6 +266,7 @@ export function createModelsSettingsController(
   let liveEditor: {
     owner: ProviderEditorDraft;
     renderKeyWidget: () => void;
+    checkKey: () => void;
     renderModelRows: () => void;
     syncDiscoveryUi: () => void;
     discoverBtn: HTMLButtonElement;
@@ -641,7 +668,7 @@ export function createModelsSettingsController(
     liveAddModeSync = null;
     const lifetime = new AbortController();
     const listeners = { signal: lifetime.signal };
-    const setupSnap = controller.setup.store.getSnapshot();
+    let setupSnap = controller.setup.store.getSnapshot();
     const deployments = setupSnap.providersSnapshot?.deployments ?? [];
     const revision = setupSnap.providersSnapshot?.desired_revision;
     const firstSetup = deployments.length === 0 && !setupSnap.defaultModel;
@@ -839,7 +866,7 @@ export function createModelsSettingsController(
       keyFieldWrap.append(keyLabelEl, keyControlHost, keyHintEl);
 
       let keyEvents: AbortController | undefined;
-      let keyModeRendered: "display" | "input" | null = null;
+      let keyModeRendered: "display" | "locked" | "input" | null = null;
       let keySyncVisual: (() => void) | undefined;
       lifetime.signal.addEventListener("abort", () => keyEvents?.abort(), { once: true });
 
@@ -895,6 +922,8 @@ export function createModelsSettingsController(
         keyHintEl.textContent = hintText;
         keyHintEl.hidden = !hintText;
 
+        const displayMode = readOnlyKey ? "locked" : "display";
+        if (wantDisplay && keyModeRendered === displayMode) return;
         // Fast in-place update when already mounted in input mode (avoids DOM churn / focus loss).
         if (!wantDisplay && keyModeRendered === "input" && keySyncVisual) {
           secretInput.disabled = readOnlyKey || busy;
@@ -915,7 +944,7 @@ export function createModelsSettingsController(
         keySyncVisual = undefined;
 
         if (wantDisplay) {
-          keyModeRendered = "display";
+          keyModeRendered = displayMode;
           keyLabelEl.removeAttribute("for");
           const displayRow = doc.createElement("div");
           displayRow.className = "rsi-models-key-display";
@@ -1418,6 +1447,7 @@ export function createModelsSettingsController(
       liveEditor = {
         owner: d,
         renderKeyWidget,
+        checkKey,
         renderModelRows: () => renderModelRows(),
         syncDiscoveryUi: () => updateDiscoverState?.(),
         discoverBtn,
@@ -1637,7 +1667,10 @@ export function createModelsSettingsController(
     const cards: {
       card: HTMLElement;
       entry: ManagedProviderWire;
-      keyConfigured: boolean;
+      identity: HTMLElement;
+      key: string;
+      availability?: CredentialStatusWire["availability"];
+      badge?: HTMLElement;
       outlet?: SlotOutletController;
     }[] = [];
 
@@ -1667,8 +1700,7 @@ export function createModelsSettingsController(
     } else {
       for (const entry of deployments) {
         const depName = entry.config.deployment;
-        const slot = providerSlot(entry);
-        const credStatus = setupSnap.credentialByKey[credentialMapKey(entry.provider, slot)];
+        const key = credentialMapKey(entry.provider, providerSlot(entry));
         const open =
           setupSnap.allowed &&
           !addOpen &&
@@ -1708,32 +1740,6 @@ export function createModelsSettingsController(
           endpointEl.textContent = endpointUrl;
           endpointEl.title = endpointUrl;
           identity.append(endpointEl);
-        }
-
-        const avail = credStatus?.availability;
-        const keyConfigured = avail?.kind === "configured";
-        if (keyConfigured) {
-          const dot = doc.createElement("span");
-          dot.className = "rsi-models-cred-dot is-configured";
-          dot.setAttribute("role", "img");
-          const label =
-            avail.source.kind === "environment"
-              ? `${t("settings.models.keyConfigured")} (${avail.source.variable})`
-              : t("settings.models.keyConfigured");
-          dot.setAttribute("aria-label", label);
-          dot.title = label;
-          identity.append(dot);
-        } else if (avail?.kind === "missing" || avail?.kind === "unavailable") {
-          const missing = doc.createElement("span");
-          missing.className = "rsi-models-cred-missing";
-          const dot = doc.createElement("span");
-          dot.className = "rsi-models-cred-dot is-missing";
-          dot.setAttribute("aria-hidden", "true");
-          missing.append(
-            dot,
-            t(avail.kind === "missing" ? "settings.models.keyMissing" : "settings.models.keyUnavailable"),
-          );
-          identity.append(missing);
         }
 
         const tail = doc.createElement("div");
@@ -1811,7 +1817,7 @@ export function createModelsSettingsController(
           delBtn.addEventListener("click", () => {
             savedDeployment = null;
             const removesCred =
-              hasWritableStoredKey(credStatus) && isExclusiveCredential(deployments, entry);
+              hasWritableStoredKey(setupSnap.credentialByKey[key]) && isExclusiveCredential(deployments, entry);
             openDeleteDialog(entry, revision, removesCred, delBtn);
           }, listeners);
           actions.append(delBtn);
@@ -1822,7 +1828,7 @@ export function createModelsSettingsController(
         rowHead.append(identity, tail);
         li.append(rowHead);
 
-        cards.push({ card: li, entry, keyConfigured });
+        cards.push({ card: li, entry, identity, key });
 
         if (open && rowDraft) {
           const activeRowDraft = rowDraft;
@@ -1865,18 +1871,36 @@ export function createModelsSettingsController(
       else opts.focusSelectedTab();
     };
     const syncCards = createSlotRefresh(() => {
-      if (!extras) return;
-      const items = slots.contributionsFor(extras.name);
+      const items = extras && slots.contributionsFor(extras.name);
       for (const row of cards) {
-        const { entry, card, keyConfigured, outlet } = row;
+        const { entry, card, outlet } = row;
+        const availability = setupSnap.credentialByKey[row.key]?.availability;
+        const keyConfigured = availability?.kind === "configured";
+        const changed = keyConfigured !== (row.availability?.kind === "configured");
+        if (row.availability !== availability) {
+          row.availability = availability;
+          row.badge?.remove();
+          row.badge = credentialBadge(doc, availability);
+          if (row.badge) row.identity.append(row.badge);
+        }
+        if (!extras) continue;
         const entryKey = PROVIDER_OWNER_BY_KIND[entry.provider];
-        if (!items.some(item => item.key === entryKey)) {
+        if (!items?.some(item => item.key === entryKey)) {
           if (!outlet) continue;
           if (outlet.element.contains(doc.activeElement)) focusCard(card);
           delete row.outlet;
           outlet.dispose();
           outlet.element.remove();
-        } else if (!outlet) {
+        } else if (!outlet || changed) {
+          const props = {
+            provider: { id: entry.config.deployment, kind: entry.provider },
+            configured: true,
+            keyConfigured,
+          };
+          if (outlet) {
+            outlet.update({props});
+            continue;
+          }
           const area = doc.createElement("div");
           const editorChild = card.querySelector('[data-section="provider-editor"]');
           if (editorChild) editorChild.before(area);
@@ -1884,17 +1908,13 @@ export function createModelsSettingsController(
           row.outlet = extras.mountOutlet(area, {
             entryKey,
             focusOnRemoval: () => focusCard(card),
-            props: {
-              provider: { id: entry.config.deployment, kind: entry.provider },
-              configured: true,
-              keyConfigured,
-            },
+            props,
           });
         }
       }
     });
-    const unsubscribeCards = cards.length ? slots.subscribe("settings.models.provider-card", syncCards) : undefined;
-    if (unsubscribeCards && slots.contributionsFor("settings.models.provider-card").length) syncCards();
+    const unsubscribeCards = cards.length && extras ? slots.subscribe(extras.name, syncCards) : undefined;
+    if (cards.length) syncCards();
 
     // Add provider block (full-width dashed button or dual-mode SegmentedControl card)
     if (setupSnap.allowed && revision !== undefined) {
@@ -2124,13 +2144,22 @@ export function createModelsSettingsController(
     const stopSetup = controller.setup.store.subscribe(() => {
       if (lifetime.signal.aborted) return;
       const next = controller.setup.store.getSnapshot();
-      if (next.allowed !== setupSnap.allowed || next.loading !== setupSnap.loading ||
+      if (next.allowed !== setupSnap.allowed || (!next.allowed && next.loading !== setupSnap.loading) ||
           next.busyOperation !== setupSnap.busyOperation || next.lastDiagnostic !== setupSnap.lastDiagnostic ||
-          next.providersSnapshot !== setupSnap.providersSnapshot || next.credentialByKey !== setupSnap.credentialByKey ||
+          !sameProviderPage(next.providersSnapshot, setupSnap.providersSnapshot) ||
           next.receipts !== setupSnap.receipts || Boolean(next.configuredModels.length) !== Boolean(syncDefault) ||
           firstSetup !== (deployments.length === 0 && !next.defaultModel)) {
-        opts.rerender();
-      } else syncDefault?.(next);
+        return opts.rerender();
+      }
+      const previous = setupSnap;
+      setupSnap = next;
+      syncDefault?.(next);
+      if (previous.credentialByKey !== next.credentialByKey) {
+        syncCards();
+        liveEditor?.renderKeyWidget();
+        liveEditor?.syncDiscoveryUi();
+      }
+      if (previous.loading && !next.loading) liveEditor?.checkKey();
     });
 
     return (leaving: boolean) => {

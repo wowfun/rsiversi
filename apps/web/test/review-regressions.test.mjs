@@ -311,10 +311,12 @@ test("the first Models editor shares the pending page status read and leaves fai
   await new Promise(setImmediate);
   const address = [{provider:"deepseek",slot:"default"}];
   assert.ok(panel.querySelector("#rsi-prov-secret"));
+  const editorBeforeStatus = panel.querySelector('[data-section="provider-editor"]');
+  assert.ok(editorBeforeStatus);
   assert.deepEqual(checks,[address]);
   pending.reject(Error("offline"));
   await page;
-  rerender();
+  assert.ok(panel.querySelector('[data-section="provider-editor"]') === editorBeforeStatus);
   assert.deepEqual(checks,[address]);
   assert.equal(panel.querySelector("#rsi-prov-key-hint").textContent,"");
   const changeSlot = value => {
