@@ -2703,6 +2703,7 @@ Object.assign(window.__E2E__, {
     await checkInspectorPeers(context, serverOrigin, locale);
     await checkCommandResult(context, serverOrigin, locale);
     await checkHistoryDocuments(context, serverOrigin, locale);
+    await checkDeferredReview(context, serverOrigin);
     await checkRecordedEdits(context, serverOrigin, locale);
     await checkChatNodes(context, serverOrigin, locale);
     await checkSelectionActions(context, serverOrigin, locale);
@@ -4838,10 +4839,13 @@ Object.assign(window.__E2E__, {
     assert.equal(await beforeColumn.count(), 1);
     assert.equal(await afterColumn.count(), 1);
     await beforeColumn.focus();
+    await beforeColumn.evaluate(column => {
+      column.addEventListener("scrollend", () => { window.__E2E__.diffScrolled = true; }, {once:true});
+    });
     await page.keyboard.press("ArrowRight");
     await page.waitForFunction(() => {
       const [left, right] = document.querySelectorAll("[data-diff-side]");
-      return left.scrollLeft > 0 && left.scrollLeft === right.scrollLeft;
+      return window.__E2E__.diffScrolled && left.scrollLeft > 0 && left.scrollLeft === right.scrollLeft;
     });
     await scrollPatch(beforeColumn, 112, 220);
     const [oldPos, newPos] = await columnPositions();
@@ -21071,6 +21075,51 @@ async function checkHistoryDocuments(context, origin, locale) {
     await page.locator('#rsi-inspector').waitFor({state:'hidden'});
     assert.equal(await page.locator('[data-close-document-tab]').count(), 0);
   } finally { await page.close(); }
+}
+
+async function checkDeferredReview(context, origin) {
+  const page = await context.newPage();
+  let resume;
+  const pending = new Promise(resolve => { resume = resolve; });
+  try {
+    await page.route('**/plugins/review-lines.js*', async route => {
+      await pending;
+      await route.continue();
+    });
+    await page.setViewportSize({width:1960,height:860});
+    await openWorkbench(page, origin);
+    await page.evaluate(() => {
+      const env = window.__E2E__;
+      env.reviewSummary = {turn:"changed"};
+      env.app.dock.selectRightTab({kind:"builtin", tab:"guide"});
+      env.app.dock.openInSplit({kind:"builtin", tab:"review"});
+    });
+    const pane = page.locator("#rsi-inspector-secondary");
+    const file = pane.locator('[data-review-control="file"]');
+    await file.selectOption("two.txt");
+    await page.waitForFunction(() => {
+      const state = window.__E2E__.controller.store.getSnapshot();
+      return state.reviewFile === "two.txt" && state.reviewStatus === "ready";
+    });
+    await file.focus();
+    await pane.evaluate(element => {
+      const env = window.__E2E__;
+      env.reviewDraws = 0;
+      new MutationObserver(records => {
+        for (const {addedNodes} of records) {
+          for (const node of addedNodes) if (node.querySelector?.(".rsi-diff-toolbar")) env.reviewDraws++;
+        }
+      }).observe(element, {childList:true});
+    });
+    resume();
+    await pane.locator(".rsi-diff-add").filter({hasText:"+++ two.txt"}).waitFor();
+    assert.equal(await page.evaluate(() => window.__E2E__.reviewDraws), 1);
+    assert.equal(await file.inputValue(), "two.txt");
+    assert.equal(await file.evaluate(node => node === document.activeElement), true);
+  } finally {
+    resume();
+    await page.close();
+  }
 }
 
 async function checkRecordedEdits(context, origin, locale) {

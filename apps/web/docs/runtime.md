@@ -30,6 +30,10 @@ without opening or downloading either view.
 The Files navigator and diff renderer load on first use. The tab host owns
 pending focus and line requests during the import. Closing or replacing
 a tab discards its pending mount before it can start a watch or move focus.
+Review loads its renderer in parallel with the comparison. One completion
+draws the latest selected file in the mounted native pane. A renderer
+failure keeps file selection available and recommends reloading the page.
+Pending, expired, or failed comparison requests still offer Refresh.
 Each mounted preview applies theme changes to its own active renderer.
 Every bundled shell, stylesheet, worker and lazy chunk links its Source Map v3
 by relative basename `sha256-<64 lowercase hex digits>.map` in the same

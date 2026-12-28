@@ -142,15 +142,6 @@ function loadTrajectoryViewModule() {
   }));
 }
 
-let reviewLinesModCache: typeof import("./review-lines.ts") | undefined;
-let reviewLinesModPromise: Promise<typeof import("./review-lines.ts")> | undefined;
-function loadReviewLinesModule() {
-  return (reviewLinesModPromise ??= import("./review-lines.ts").then(mod => {
-    reviewLinesModCache = mod;
-    return mod;
-  }));
-}
-
 let sessionSurfacesModCache: typeof import("./session-surfaces-view.ts") | undefined;
 let sessionSurfacesModPromise: Promise<typeof import("./session-surfaces-view.ts")> | undefined;
 function loadSessionSurfacesModule() {
@@ -2478,7 +2469,6 @@ export function mountWorkbenchApp(
 
   function prepareReviewOpen(tab: RightDockTab, explicit: boolean): boolean {
     if (tab.kind !== "builtin" || tab.tab !== "review") return false;
-    void loadReviewLinesModule();
     if (!explicit && controller.store.getSnapshot().reviewStatus !== "idle") return false;
     if (
       slots.contributionsFor("sidebar.right.pane.tab").length ||
@@ -2487,6 +2477,7 @@ export function mountWorkbenchApp(
     ) {
       return false;
     }
+    loadReviewLinesModule();
     void controller.loadDiffReview();
     return true;
   }
@@ -2494,7 +2485,7 @@ export function mountWorkbenchApp(
   function activateInspectorTab(tab: RightDockTab, explicit: boolean) {
     if (tab.kind !== "builtin" || rightbar?.covered || primaryHost()?.custom) return;
     if (tab.tab === "review") {
-      void loadReviewLinesModule();
+      loadReviewLinesModule();
       if (explicit || controller.store.getSnapshot().reviewStatus === "idle") void controller.loadDiffReview();
     }
   }
@@ -4833,6 +4824,24 @@ export function mountWorkbenchApp(
 
   const reviewView: ReviewView = {mode:"unified", page:1};
 
+  type ReviewRenderer = typeof import("./review-lines.ts").renderReviewLines;
+  let reviewRenderer: ReviewRenderer | "loading" | "failed" | undefined;
+  let renderMountedReview: ((state: WorkbenchModelState) => void) | undefined;
+
+  function loadReviewLinesModule() {
+    if (reviewRenderer) return;
+    reviewRenderer = "loading";
+    void import("./review-lines.ts").then(
+      mod => complete(mod.renderReviewLines),
+      () => complete("failed"),
+    );
+    function complete(result: ReviewRenderer | "failed") {
+      reviewRenderer = result;
+      const state = controller.store.getSnapshot();
+      if (state.reviewStatus === "ready" && state.reviewHunks.length) renderMountedReview?.(state);
+    }
+  }
+
   let clearReviewHighlights: (() => void) | undefined;
   let reviewActions: (() => void) | undefined;
   function releaseReview() {
@@ -4899,23 +4908,16 @@ export function mountWorkbenchApp(
       empty.textContent = t(!review ? "review.none" : review.changed_files === 0 ? "review.empty" : "review.noHunks");
       content.appendChild(empty);
     } else if (state.reviewHunks.length) {
-      if (reviewLinesModCache) {
-        clearReviewHighlights = reviewLinesModCache.renderReviewLines(content, state.reviewHunks, reviewView, state.reviewFile ?? undefined, fileControls);
-      } else {
-        if (fileControls) content.prepend(fileControls);
-        void loadReviewLinesModule().then(() => {
-          if (workbenchDisposed || !content.isConnected) return;
-          const latest = controller.store.getSnapshot();
-          if (content.classList.contains("rsi-dock-secondary")) {
-            content.replaceChildren();
-            renderReviewResult(content, latest);
-          } else {
-            const closeBtn = rightAside.querySelector<HTMLElement>('[data-action="close-inspector"]');
-            if (closeBtn) renderReviewPane(content, closeBtn, latest);
-          }
-        });
+      loadReviewLinesModule();
+      if (typeof reviewRenderer === "function") {
+        clearReviewHighlights = reviewRenderer(content, state.reviewHunks, reviewView, state.reviewFile ?? undefined, fileControls);
+        return;
       }
-      return;
+      const notice = doc.createElement("p");
+      notice.setAttribute("role", "status");
+      notice.textContent = reviewRenderer === "failed"
+        ? t("nav.panelLoadFailed", {name:t("dock.review")}) : t("review.loading");
+      content.append(notice);
     }
     if (fileControls) content.prepend(fileControls);
   }
@@ -5473,8 +5475,13 @@ export function mountWorkbenchApp(
         content.textContent = t("files.session");
       }
     } else if (activeBuiltinTab === "review") {
-      renderReviewPane(content, closeBtn, state);
-      entryHost.controls = {tab:"review",dispose:releaseReview};
+      if (reviewRenderer === "failed") reviewRenderer = undefined;
+      renderMountedReview = next => renderReviewPane(content, closeBtn, next);
+      renderMountedReview(state);
+      entryHost.controls = {tab:"review", dispose() {
+        renderMountedReview = undefined;
+        releaseReview();
+      }};
     } else {
       const { activeSessionId: sessionId } = state;
       observationsFor(sessionId);
@@ -5841,10 +5848,7 @@ export function mountWorkbenchApp(
             previousInteraction !== interactionKey)) stackOutlet?.update();
       }
     }
-    const dockSnapshot = dock.store.getSnapshot();
-    const reviewTab = dockSnapshot.openTabs.find(tab => tab.kind === "builtin" && tab.tab === "review");
-    const reviewHost = reviewTab && tabHosts.get(reviewTab);
-    if (historyOpened && reviewHost && !reviewHost.custom) void controller.loadDiffReview();
+    if (historyOpened && renderMountedReview) void controller.loadDiffReview();
     if (!sessionChanged && (next.connected !== prevModel.connected || historyOpened)) {
       for (const [,host] of tabHosts.entries()) host.controls?.syncFiles?.();
     }
@@ -5864,8 +5868,8 @@ export function mountWorkbenchApp(
     if (workspaceChanged) releaseBrowsers();
     if (sessionChanged || workspaceChanged) {
       renderRightDock();
-    } else if (reviewChanged && reviewHost?.content && !reviewHost.custom && dockTabs) {
-      renderReviewPane(reviewHost.content,dockTabs.closeBtn,next);
+    } else if (reviewChanged) {
+      renderMountedReview?.(next);
     }
     if (next.terminalCatalog !== prevModel.terminalCatalog || next.terminalTabs !== prevModel.terminalTabs) {
       if (!sessionChanged && (next.terminalTabs.length !== prevModel.terminalTabs.length ||
