@@ -1078,9 +1078,9 @@ struct CompileState<'a> {
     root_source: Option<&'a [u8]>,
     watch_sources: bool,
     tree: Vec<TreeNode>,
-    instance_ids: HashSet<String>,
-    node_count: usize,
-    live_config_bytes: std::cell::Cell<usize>,
+    instance_ids: HashSet<Cow<'a, str>>,
+    remaining_nodes: usize,
+    live_config_bytes: usize,
     expression_engine: std::cell::OnceCell<Engine>,
     source_fingerprints: BTreeMap<PathBuf, [u8; 32]>,
     #[cfg(not(target_family = "wasm"))]
@@ -1088,7 +1088,7 @@ struct CompileState<'a> {
     source_paths: BTreeMap<PathBuf, PathBuf>,
     include_stack: Vec<PathBuf>,
     source_bytes: usize,
-    steps: usize,
+    remaining_steps: usize,
 }
 
 fn source_hasher(environment: &ProfileEnvironment) -> Sha256 {
@@ -1268,8 +1268,8 @@ impl<'a> CompileState<'a> {
             watch_sources,
             tree: Vec::new(),
             instance_ids: HashSet::new(),
-            node_count: 0,
-            live_config_bytes: std::cell::Cell::new(0),
+            remaining_nodes: compiler.limits.maximum_nodes,
+            live_config_bytes: 0,
             expression_engine: std::cell::OnceCell::new(),
             source_fingerprints: BTreeMap::new(),
             #[cfg(not(target_family = "wasm"))]
@@ -1277,7 +1277,7 @@ impl<'a> CompileState<'a> {
             source_paths: BTreeMap::new(),
             include_stack: Vec::new(),
             source_bytes: 0,
-            steps: 0,
+            remaining_steps: compiler.limits.maximum_steps,
         })
     }
 
@@ -1440,8 +1440,8 @@ impl<'a> CompileState<'a> {
         let base = canonical.parent().ok_or_else(|| ProfileError::Source {
             message: "required source has no parent directory".to_owned(),
         })?;
+        self.admit_steps(document.steps.len())?;
         for step in document.steps {
-            self.charge_step()?;
             self.execute_step(step, base, depth, digest.as_deref_mut())?;
         }
         let popped = self.include_stack.pop();
@@ -1472,43 +1472,47 @@ impl<'a> CompileState<'a> {
                 self.execute_source(&path, depth + 1, digest)
             }
             RawStep::Group(raw) => {
-                let node = self.compile_group(raw)?;
-                self.execute_node(TreeNode::Group(node))
+                self.admit_nodes(1)?;
+                let node = self.compile_group(raw, 1)?;
+                self.tree.push(TreeNode::Group(node));
+                Ok(())
             }
             RawStep::Plugin(raw) => {
+                self.admit_nodes(1)?;
                 let node = self.compile_plugin(raw)?;
-                self.execute_node(TreeNode::Plugin(node))
+                self.tree.push(TreeNode::Plugin(node));
+                Ok(())
             }
             RawStep::Patch(raw) => self.execute_patch(raw),
         }
     }
 
-    fn execute_document(&mut self, document: &Profile) -> Result<()> {
+    fn execute_document(&mut self, document: &'a Profile) -> Result<()> {
+        self.admit_steps(document.entries.len() + document.steps.len())?;
+        self.admit_nodes(document.entries.len())?;
+        self.tree.reserve(document.entries.len());
         for entry in &document.entries {
-            self.charge_step()?;
             let node = self.compile_public_entry(entry)?;
-            self.execute_node(node)?;
+            self.tree.push(node);
         }
         for step in &document.steps {
-            self.charge_step()?;
-            self.execute_public_step(step)?;
+            match step {
+                ProfileStep::Node(node) => {
+                    self.admit_nodes(1)?;
+                    let node = self.compile_public_node(node, 1)?;
+                    self.tree.push(node);
+                }
+                ProfileStep::Patch(patch) => self.execute_public_patch(patch)?,
+            }
         }
         Ok(())
     }
 
-    fn execute_public_step(&mut self, step: &ProfileStep) -> Result<()> {
-        match step {
-            ProfileStep::Node(node) => {
-                let node = self.compile_public_node(node)?;
-                self.execute_node(node)
-            }
-            ProfileStep::Patch(patch) => self.execute_public_patch(patch),
-        }
-    }
-
-    fn compile_public_entry(&self, entry: &ProfileEntry) -> Result<TreeNode> {
-        self.validate_identifier("instance", entry.id().as_str())?;
-        self.validate_identifier("plugin", entry.plugin().as_str())?;
+    fn compile_public_entry(&mut self, entry: &'a ProfileEntry) -> Result<TreeNode> {
+        self.register(
+            Cow::Borrowed(entry.id().as_str()),
+            Some(entry.plugin().as_str()),
+        )?;
         Ok(TreeNode::Plugin(PluginNode {
             entry: entry.clone(),
             enabled: true,
@@ -1516,101 +1520,41 @@ impl<'a> CompileState<'a> {
         }))
     }
 
-    fn compile_public_node(&self, node: &ProfileNode) -> Result<TreeNode> {
-        enum Frame<'a> {
-            Visit(&'a ProfileNode, usize),
-            Finish {
-                id: &'a str,
-                enabled: bool,
-                isolation: &'a IsolationSpec,
-                children: usize,
-            },
-        }
-
-        let mut frames = vec![Frame::Visit(node, 1)];
-        let mut compiled = Vec::new();
-        let mut failure = None;
-        while let Some(frame) = frames.pop() {
-            match frame {
-                Frame::Visit(ProfileNode::Plugin(entry), _) => {
-                    if failure.is_none() {
-                        match self.compile_public_entry(entry) {
-                            Ok(node) => compiled.push(node),
-                            Err(error) => failure = Some(error),
-                        }
-                    }
-                }
-                Frame::Visit(ProfileNode::Group(group), depth) => {
-                    if failure.is_none() {
-                        let result = (|| {
-                            if depth > self.compiler.limits.maximum_group_depth {
-                                return Err(ProfileError::CapacityExceeded {
-                                    resource: "group depth",
-                                    maximum: self.compiler.limits.maximum_group_depth,
-                                });
-                            }
-                            self.validate_identifier("group", &group.id)?;
-                            validate_isolation(&group.isolation, self)
-                        })();
-                        if let Err(error) = result {
-                            failure = Some(error);
-                        } else {
-                            frames.push(Frame::Finish {
-                                id: &group.id,
-                                enabled: group.enabled,
-                                isolation: &group.isolation,
-                                children: group.children.len(),
-                            });
-                        }
-                    }
-                    frames.extend(
-                        group
-                            .children
-                            .iter()
-                            .rev()
-                            .map(|child| Frame::Visit(child, depth.saturating_add(1))),
-                    );
-                }
-                Frame::Finish {
-                    id,
-                    enabled,
-                    isolation,
+    fn compile_public_node(&mut self, node: &'a ProfileNode, depth: usize) -> Result<TreeNode> {
+        match node {
+            ProfileNode::Plugin(entry) => self.compile_public_entry(entry),
+            ProfileNode::Group(group) => {
+                self.register_group(Cow::Borrowed(&group.id), depth)?;
+                validate_isolation(&group.isolation, self)?;
+                let children = self.compile_public_children(&group.children, depth + 1)?;
+                Ok(TreeNode::Group(GroupNode {
+                    id: group.id.clone(),
+                    enabled: group.enabled,
+                    isolation: group.isolation.clone(),
                     children,
-                } => {
-                    if failure.is_none() {
-                        let start = compiled
-                            .len()
-                            .checked_sub(children)
-                            .expect("compiled child count matches group frame");
-                        let children = compiled.split_off(start);
-                        compiled.push(TreeNode::Group(GroupNode {
-                            id: id.to_owned(),
-                            enabled,
-                            isolation: isolation.clone(),
-                            children,
-                        }));
-                    }
-                }
+                }))
             }
         }
-        if let Some(error) = failure {
-            return Err(error);
-        }
-        compiled.pop().ok_or_else(|| {
-            ProfileError::InvalidProgram("Profile node compilation produced no node".to_owned())
-        })
     }
 
-    fn execute_public_patch(&mut self, patch: &ProfilePatch) -> Result<()> {
+    fn compile_public_children(
+        &mut self,
+        nodes: &'a [ProfileNode],
+        depth: usize,
+    ) -> Result<Vec<TreeNode>> {
+        self.admit_nodes(nodes.len())?;
+        let mut children = Vec::with_capacity(nodes.len());
+        for node in nodes {
+            children.push(self.compile_public_node(node, depth)?);
+        }
+        Ok(children)
+    }
+
+    fn execute_public_patch(&mut self, patch: &'a ProfilePatch) -> Result<()> {
         let (target, operation) = match patch {
             ProfilePatch::Append { target, nodes } => (
                 target.as_str(),
-                CompiledPatch::Append(
-                    nodes
-                        .iter()
-                        .map(|node| self.compile_public_node(node))
-                        .collect::<Result<Vec<_>>>()?,
-                ),
+                CompiledPatch::Append(self.compile_public_children(nodes, 1)?),
             ),
             ProfilePatch::ReplaceConfig { target, config } => (
                 target.as_str(),
@@ -1627,106 +1571,37 @@ impl<'a> CompileState<'a> {
                 (target.as_str(), CompiledPatch::Isolation(isolation.clone()))
             }
         };
+        self.validate_identifier("patch target", target)?;
         self.apply_compiled_patch(target, operation)
     }
 
-    fn compile_group(&self, raw: RawGroup) -> Result<GroupNode> {
-        enum Frame {
-            Visit(RawNode, usize),
-            Finish {
-                id: String,
-                enabled: bool,
-                isolation: IsolationSpec,
-                children: usize,
-            },
-        }
-
-        let mut frames = vec![Frame::Visit(RawNode::Group(raw), 1)];
-        let mut compiled = Vec::new();
-        let mut failure = None;
-        while let Some(frame) = frames.pop() {
-            match frame {
-                Frame::Visit(RawNode::Plugin(plugin), _) => {
-                    if failure.is_none() {
-                        match self.compile_plugin(plugin) {
-                            Ok(plugin) => compiled.push(TreeNode::Plugin(plugin)),
-                            Err(error) => failure = Some(error),
-                        }
-                    }
-                }
-                Frame::Visit(RawNode::Group(group), depth) => {
-                    let RawGroup {
-                        id,
-                        enabled,
-                        enabled_rhai,
-                        isolation,
-                        nodes,
-                    } = group;
-                    if failure.is_none() {
-                        let result = (|| {
-                            if depth > self.compiler.limits.maximum_group_depth {
-                                return Err(ProfileError::CapacityExceeded {
-                                    resource: "group depth",
-                                    maximum: self.compiler.limits.maximum_group_depth,
-                                });
-                            }
-                            self.validate_identifier("group", &id)?;
-                            let enabled =
-                                self.evaluate_enabled(&id, enabled, enabled_rhai.as_deref())?;
-                            let isolation = isolation.unwrap_or_default().validate(self)?;
-                            Ok((enabled, isolation))
-                        })();
-                        match result {
-                            Ok((enabled, isolation)) => frames.push(Frame::Finish {
-                                id,
-                                enabled,
-                                isolation,
-                                children: nodes.len(),
-                            }),
-                            Err(error) => failure = Some(error),
-                        }
-                    }
-                    frames.extend(
-                        nodes
-                            .into_iter()
-                            .rev()
-                            .map(|node| Frame::Visit(node, depth.saturating_add(1))),
-                    );
-                }
-                Frame::Finish {
-                    id,
-                    enabled,
-                    isolation,
-                    children,
-                } => {
-                    if failure.is_none() {
-                        let start = compiled
-                            .len()
-                            .checked_sub(children)
-                            .expect("compiled child count matches group frame");
-                        let children = compiled.split_off(start);
-                        compiled.push(TreeNode::Group(GroupNode {
-                            id,
-                            enabled,
-                            isolation,
-                            children,
-                        }));
-                    }
-                }
-            }
-        }
-        match (failure, compiled.pop()) {
-            (Some(error), _) => Err(error),
-            (None, Some(TreeNode::Group(group))) => Ok(group),
-            (None, Some(TreeNode::Plugin(_)) | None) => Err(ProfileError::InvalidProgram(
-                "Profile group compilation produced no group".to_owned(),
-            )),
-        }
+    fn compile_group(&mut self, raw: RawGroup, depth: usize) -> Result<GroupNode> {
+        self.register_group(Cow::Owned(raw.id.clone()), depth)?;
+        let enabled = self.evaluate_enabled(&raw.id, raw.enabled, raw.enabled_rhai.as_deref())?;
+        let isolation = raw.isolation.unwrap_or_default().validate(self)?;
+        let children = self.compile_children(raw.nodes, depth + 1)?;
+        Ok(GroupNode {
+            id: raw.id,
+            enabled,
+            isolation,
+            children,
+        })
     }
 
-    fn compile_plugin(&self, raw: RawPlugin) -> Result<PluginNode> {
-        self.validate_identifier("instance", &raw.id)?;
-        self.validate_identifier("plugin", &raw.plugin)?;
+    fn compile_children(&mut self, nodes: Vec<RawNode>, depth: usize) -> Result<Vec<TreeNode>> {
+        self.admit_nodes(nodes.len())?;
+        let mut children = Vec::with_capacity(nodes.len());
+        for node in nodes {
+            children.push(match node {
+                RawNode::Group(group) => TreeNode::Group(self.compile_group(group, depth)?),
+                RawNode::Plugin(plugin) => TreeNode::Plugin(self.compile_plugin(plugin)?),
+            });
+        }
+        Ok(children)
+    }
+
+    fn compile_plugin(&mut self, raw: RawPlugin) -> Result<PluginNode> {
+        self.register(Cow::Owned(raw.id.clone()), Some(&raw.plugin))?;
         let enabled = self.evaluate_enabled(&raw.id, raw.enabled, raw.enabled_rhai.as_deref())?;
         let config = self.config_value(
             &raw.id,
@@ -1734,18 +1609,11 @@ impl<'a> CompileState<'a> {
             raw.config_rhai.as_deref(),
             raw.config_json.as_deref(),
         )?;
-        let config = config.unwrap_or(Value::Null);
         Ok(PluginNode {
             config_bytes: self.retain_config(&config)?,
             entry: ProfileEntry::new(raw.id, raw.plugin, config),
             enabled,
         })
-    }
-
-    fn execute_node(&mut self, node: TreeNode) -> Result<()> {
-        self.register_nodes(std::slice::from_ref(&node))?;
-        self.tree.push(node);
-        Ok(())
     }
 
     fn execute_patch(&mut self, raw: RawPatch) -> Result<()> {
@@ -1760,98 +1628,41 @@ impl<'a> CompileState<'a> {
             append,
         } = raw;
         self.validate_identifier("patch target", &target)?;
-        if enabled.is_some() && enabled_rhai.is_some() {
-            return Err(ProfileError::InvalidProgram(format!(
-                "patch `{target}` sets both enabled and enabled_rhai"
-            )));
-        }
-        let operation_count =
-            usize::from(config.is_some() || config_rhai.is_some() || config_json.is_some())
-                + usize::from(enabled.is_some() || enabled_rhai.is_some())
-                + usize::from(isolation.is_some())
-                + usize::from(append.is_some());
-        if operation_count != 1 {
-            return Err(ProfileError::InvalidProgram(format!(
-                "patch `{target}` must declare exactly one operation"
-            )));
-        }
-        let config = self.config_value(
-            &target,
-            config,
-            config_rhai.as_deref(),
-            config_json.as_deref(),
-        )?;
-        let isolation = isolation.map(|value| value.validate(self)).transpose()?;
-        let append = append
-            .map(|nodes| {
-                nodes
-                    .into_iter()
-                    .map(|node| match node {
-                        RawNode::Group(group) => self.compile_group(group).map(TreeNode::Group),
-                        RawNode::Plugin(plugin) => {
-                            self.compile_plugin(plugin).map(TreeNode::Plugin)
-                        }
-                    })
-                    .collect::<Result<Vec<_>>>()
-            })
-            .transpose()?;
-        let enabled = match (enabled, enabled_rhai.as_deref()) {
-            (Some(enabled), None) => Some(enabled),
-            (None, Some(expression)) => {
-                Some(self.evaluate::<bool>(&target, "enabled", expression)?)
+        let has_config = config.is_some() || config_rhai.is_some() || config_json.is_some();
+        let has_enabled = enabled.is_some() || enabled_rhai.is_some();
+        let operation = match (has_config, has_enabled, isolation, append) {
+            (true, false, None, None) => {
+                let value = self.config_value(
+                    &target,
+                    config,
+                    config_rhai.as_deref(),
+                    config_json.as_deref(),
+                )?;
+                CompiledPatch::Config {
+                    bytes: self.retain_config(&value)?,
+                    value,
+                }
             }
-            (None, None) => None,
-            (Some(_), Some(_)) => unreachable!("mutual exclusion checked above"),
-        };
-        let operation = if let Some(config) = config {
-            CompiledPatch::Config {
-                bytes: self.retain_config(&config)?,
-                value: config,
+            (false, true, None, None) => CompiledPatch::Enabled(self.evaluate_enabled(
+                &target,
+                enabled,
+                enabled_rhai.as_deref(),
+            )?),
+            (false, false, Some(spec), None) => CompiledPatch::Isolation(spec.validate(self)?),
+            (false, false, None, Some(nodes)) => {
+                CompiledPatch::Append(self.compile_children(nodes, 1)?)
             }
-        } else if let Some(enabled) = enabled {
-            CompiledPatch::Enabled(enabled)
-        } else if let Some(isolation) = isolation {
-            CompiledPatch::Isolation(isolation)
-        } else {
-            CompiledPatch::Append(append.expect("one patch operation was validated"))
+            _ => {
+                return Err(ProfileError::InvalidProgram(format!(
+                    "patch `{target}` must declare exactly one operation"
+                )));
+            }
         };
         self.apply_compiled_patch(&target, operation)
     }
 
     fn apply_compiled_patch(&mut self, target: &str, operation: CompiledPatch) -> Result<()> {
-        self.validate_identifier("patch target", target)?;
-        if let CompiledPatch::Append(nodes) = &operation {
-            match find_node(&self.tree, target) {
-                Some((TreeNode::Group(_), depth)) => {
-                    let mut pending = vec![(nodes.as_slice(), depth + 1)];
-                    while let Some((children, depth)) = pending.pop() {
-                        for child in children {
-                            if let TreeNode::Group(group) = child {
-                                if depth > self.compiler.limits.maximum_group_depth {
-                                    return Err(ProfileError::CapacityExceeded {
-                                        resource: "group depth",
-                                        maximum: self.compiler.limits.maximum_group_depth,
-                                    });
-                                }
-                                pending.push((&group.children, depth + 1));
-                            }
-                        }
-                    }
-                    self.register_nodes(nodes)?;
-                }
-                Some((TreeNode::Plugin(_), _)) => {
-                    return Err(ProfileError::InvalidProgram(format!(
-                        "plugin patch `{target}` has a group-only operation"
-                    )));
-                }
-                None => {
-                    return Err(ProfileError::MissingPatchTarget {
-                        target: target.to_owned(),
-                    });
-                }
-            }
-        }
-        let node = find_node_mut(&mut self.tree, target).ok_or_else(|| {
+        let (node, depth) = find_node_mut(&mut self.tree, target).ok_or_else(|| {
             ProfileError::MissingPatchTarget {
                 target: target.to_owned(),
             }
@@ -1870,8 +1681,7 @@ impl<'a> CompileState<'a> {
         match node {
             TreeNode::Plugin(plugin) => match operation {
                 CompiledPatch::Config { value, bytes } => {
-                    self.live_config_bytes
-                        .set(self.live_config_bytes.get() - plugin.config_bytes);
+                    self.live_config_bytes -= plugin.config_bytes;
                     plugin.entry.replace_config(value);
                     plugin.config_bytes = bytes;
                 }
@@ -1890,7 +1700,14 @@ impl<'a> CompileState<'a> {
                 }
                 CompiledPatch::Enabled(enabled) => group.enabled = enabled,
                 CompiledPatch::Isolation(isolation) => group.isolation = isolation,
-                CompiledPatch::Append(nodes) => group.children.extend(nodes),
+                CompiledPatch::Append(nodes) => {
+                    check_append_depth(
+                        &nodes,
+                        depth + 1,
+                        self.compiler.limits.maximum_group_depth,
+                    )?;
+                    group.children.extend(nodes);
+                }
             },
         }
         Ok(())
@@ -1902,16 +1719,13 @@ impl<'a> CompileState<'a> {
         literal: Option<bool>,
         expression: Option<&str>,
     ) -> Result<bool> {
-        if literal.is_some() && expression.is_some() {
-            return Err(ProfileError::InvalidProgram(format!(
-                "node `{id}` sets both enabled and enabled_rhai"
-            )));
-        }
         match (literal, expression) {
             (Some(value), None) => Ok(value),
             (None, Some(expression)) => self.evaluate::<bool>(id, "enabled", expression),
             (None, None) => Ok(true),
-            (Some(_), Some(_)) => unreachable!("mutual exclusion checked above"),
+            (Some(_), Some(_)) => Err(ProfileError::InvalidProgram(format!(
+                "node `{id}` sets both enabled and enabled_rhai"
+            ))),
         }
     }
 
@@ -1921,41 +1735,33 @@ impl<'a> CompileState<'a> {
         literal: Option<toml::Value>,
         expression: Option<&str>,
         json: Option<&str>,
-    ) -> Result<Option<Value>> {
-        if usize::from(literal.is_some())
-            + usize::from(expression.is_some())
-            + usize::from(json.is_some())
-            > 1
-        {
-            return Err(ProfileError::InvalidProgram(format!(
-                "node `{id}` declares multiple configuration forms"
-            )));
-        }
-        let value = if let Some(value) = literal {
-            toml_to_json(value, "config")?
-        } else if let Some(expression) = expression {
-            self.evaluate_config(id, expression)?
-        } else if let Some(json) = json {
-            rsi_counters::observe!(Budgets);
-            if json.len() > self.compiler.limits.maximum_config_bytes {
-                return Err(ProfileError::CapacityExceeded {
-                    resource: "literal JSON bytes",
-                    maximum: self.compiler.limits.maximum_config_bytes,
-                });
+    ) -> Result<Value> {
+        match (literal, expression, json) {
+            (None, None, None) => Ok(Value::Null),
+            (Some(value), None, None) => toml_to_json(value, "config"),
+            (None, Some(expression), None) => self.evaluate_config(id, expression),
+            (None, None, Some(json)) => {
+                rsi_counters::observe!(Budgets);
+                if json.len() > self.compiler.limits.maximum_config_bytes {
+                    return Err(ProfileError::CapacityExceeded {
+                        resource: "literal JSON bytes",
+                        maximum: self.compiler.limits.maximum_config_bytes,
+                    });
+                }
+                rsi_counters::observe!(Serialization);
+                serde_json::from_str(json).map_err(|_| {
+                    ProfileError::InvalidProgram(format!("node `{id}` has invalid literal JSON"))
+                })
             }
-            rsi_counters::observe!(Serialization);
-            serde_json::from_str(json).map_err(|_| {
-                ProfileError::InvalidProgram(format!("node `{id}` has invalid literal JSON"))
-            })?
-        } else {
-            return Ok(None);
-        };
-        Ok(Some(value))
+            _ => Err(ProfileError::InvalidProgram(format!(
+                "node `{id}` declares multiple configuration forms"
+            ))),
+        }
     }
 
-    fn retain_config(&self, value: &Value) -> Result<usize> {
+    fn retain_config(&mut self, value: &Value) -> Result<usize> {
         let maximum = self.compiler.limits.maximum_config_bytes;
-        let live = self.live_config_bytes.get();
+        let live = self.live_config_bytes;
         rsi_counters::observe!(Budgets);
         let limit = maximum.min(2 * maximum - live);
         let bytes = if let Some(bytes) = fixed_json_encoding(value) {
@@ -1978,7 +1784,7 @@ impl<'a> CompileState<'a> {
                 }
             }
         })?;
-        self.live_config_bytes.set(live + bytes);
+        self.live_config_bytes = live + bytes;
         Ok(bytes)
     }
 
@@ -2028,6 +1834,7 @@ impl<'a> CompileState<'a> {
     }
 
     fn validate_identifier(&self, kind: &'static str, value: &str) -> Result<()> {
+        rsi_counters::observe!(Budgets);
         if value.is_empty() || value.len() > self.compiler.limits.maximum_identifier_bytes {
             Err(ProfileError::InvalidProgram(format!(
                 "{kind} identifier must contain 1..={} bytes",
@@ -2038,64 +1845,70 @@ impl<'a> CompileState<'a> {
         }
     }
 
-    fn charge_identifier(&self, kind: &'static str, value: &str) -> Result<()> {
-        self.validate_identifier(kind, value)
-    }
-
-    fn charge_step(&mut self) -> Result<()> {
-        self.steps = self
-            .steps
-            .checked_add(1)
-            .ok_or(ProfileError::CapacityExceeded {
-                resource: "Profile steps",
-                maximum: self.compiler.limits.maximum_steps,
-            })?;
-        if self.steps > self.compiler.limits.maximum_steps {
-            return Err(ProfileError::CapacityExceeded {
-                resource: "Profile steps",
-                maximum: self.compiler.limits.maximum_steps,
-            });
+    fn admit_steps(&mut self, count: usize) -> Result<()> {
+        if count != 0 {
+            rsi_counters::observe!(Budgets);
+            self.remaining_steps =
+                self.remaining_steps
+                    .checked_sub(count)
+                    .ok_or(ProfileError::CapacityExceeded {
+                        resource: "Profile steps",
+                        maximum: self.compiler.limits.maximum_steps,
+                    })?;
         }
         Ok(())
     }
 
-    fn register_nodes(&mut self, nodes: &[TreeNode]) -> Result<()> {
-        let additional = total_nodes(nodes);
-        let projected =
-            self.node_count
-                .checked_add(additional)
-                .ok_or(ProfileError::CapacityExceeded {
-                    resource: "Profile nodes",
-                    maximum: self.compiler.limits.maximum_nodes,
-                })?;
-        if projected > self.compiler.limits.maximum_nodes {
+    fn admit_nodes(&mut self, count: usize) -> Result<()> {
+        if count != 0 {
+            rsi_counters::observe!(Budgets);
+            self.remaining_nodes =
+                self.remaining_nodes
+                    .checked_sub(count)
+                    .ok_or(ProfileError::CapacityExceeded {
+                        resource: "Profile nodes",
+                        maximum: self.compiler.limits.maximum_nodes,
+                    })?;
+            self.instance_ids.reserve(count);
+        }
+        Ok(())
+    }
+
+    fn register_group(&mut self, id: Cow<'a, str>, depth: usize) -> Result<()> {
+        rsi_counters::observe!(Budgets);
+        if depth > self.compiler.limits.maximum_group_depth {
             return Err(ProfileError::CapacityExceeded {
-                resource: "Profile nodes",
-                maximum: self.compiler.limits.maximum_nodes,
+                resource: "group depth",
+                maximum: self.compiler.limits.maximum_group_depth,
             });
         }
-        visit_nodes(nodes, &mut |node| {
-            if self.instance_ids.insert(node.id().to_owned()) {
-                if let Some(origins) = &mut self.origins {
-                    origins.nodes.insert(
-                        node.id().to_owned(),
-                        NodeOrigin {
-                            declared_by: self.current_layer,
-                            config_from: matches!(node, TreeNode::Plugin(_))
-                                .then_some(self.current_layer),
-                            enabled_from: self.current_layer,
-                            disabled_by: None,
-                        },
-                    );
-                }
-                Ok(())
-            } else {
-                Err(ProfileError::DuplicateInstance {
-                    id: node.id().to_owned(),
-                })
-            }
-        })?;
-        self.node_count = projected;
+        self.register(id, None)
+    }
+
+    fn register(&mut self, id: Cow<'a, str>, plugin: Option<&str>) -> Result<()> {
+        if let Some(plugin) = plugin {
+            self.validate_identifier("instance", &id)?;
+            self.validate_identifier("plugin", plugin)?;
+        } else {
+            self.validate_identifier("group", &id)?;
+        }
+        if let Some(origins) = &mut self.origins {
+            origins.nodes.insert(
+                id.to_string(),
+                NodeOrigin {
+                    declared_by: self.current_layer,
+                    config_from: plugin.map(|_| self.current_layer),
+                    enabled_from: self.current_layer,
+                    disabled_by: None,
+                },
+            );
+        }
+        rsi_counters::observe!(Verification);
+        if let Some(duplicate) = self.instance_ids.replace(id) {
+            return Err(ProfileError::DuplicateInstance {
+                id: duplicate.into_owned(),
+            });
+        }
         Ok(())
     }
 
@@ -2110,7 +1923,7 @@ impl<'a> CompileState<'a> {
         }
         for fragment in program.linked.iter() {
             self.enter_layer(|| ProfileLayer::Fragment(fragment.id().to_owned()));
-            self.charge_identifier("fragment", fragment.id())?;
+            self.validate_identifier("fragment", fragment.id())?;
             self.execute_document(&fragment.0.document)?;
             if let Some(digest) = digest.as_deref_mut() {
                 hash_fragment(digest, fragment);
@@ -2139,9 +1952,9 @@ impl<'a> CompileState<'a> {
                 }
             }
         }
+        self.admit_steps(program.launch_patches.len())?;
         for (index, patch) in program.launch_patches.iter().enumerate() {
             self.enter_layer(|| ProfileLayer::LaunchPatch(index));
-            self.charge_step()?;
             self.execute_public_patch(patch)?;
             if let Some(digest) = digest.as_deref_mut() {
                 hash_patch(digest, patch);
@@ -2150,6 +1963,7 @@ impl<'a> CompileState<'a> {
         let mut isolation_bindings = 0_usize;
         visit_nodes(&self.tree, &mut |node| {
             if let TreeNode::Group(group) = node {
+                rsi_counters::observe!(Budgets);
                 isolation_bindings = isolation_bindings.saturating_add(group.isolation.len());
                 if isolation_bindings > self.compiler.limits.maximum_isolation_bindings {
                     return Err(ProfileError::CapacityExceeded {
@@ -2160,7 +1974,8 @@ impl<'a> CompileState<'a> {
             }
             Ok(())
         })?;
-        if self.live_config_bytes.get() > self.compiler.limits.maximum_config_bytes {
+        rsi_counters::observe!(Budgets);
+        if self.live_config_bytes > self.compiler.limits.maximum_config_bytes {
             return Err(ProfileError::CapacityExceeded {
                 resource: "resolved config bytes",
                 maximum: self.compiler.limits.maximum_config_bytes,
@@ -2378,32 +2193,34 @@ fn visit_enabled<'a>(
     Ok(())
 }
 
-fn find_node_mut<'a>(nodes: &'a mut [TreeNode], target: &str) -> Option<&'a mut TreeNode> {
-    for node in nodes {
-        if node.id() == target {
-            return Some(node);
-        }
-        if let TreeNode::Group(group) = node
-            && let Some(found) = find_node_mut(&mut group.children, target)
-        {
-            return Some(found);
-        }
-    }
-    None
-}
-
-fn find_node<'a>(nodes: &'a [TreeNode], target: &str) -> Option<(&'a TreeNode, usize)> {
+fn find_node_mut<'a>(nodes: &'a mut [TreeNode], target: &str) -> Option<(&'a mut TreeNode, usize)> {
     for node in nodes {
         if node.id() == target {
             return Some((node, 1));
         }
         if let TreeNode::Group(group) = node
-            && let Some((found, depth)) = find_node(&group.children, target)
+            && let Some((found, depth)) = find_node_mut(&mut group.children, target)
         {
             return Some((found, depth + 1));
         }
     }
     None
+}
+
+fn check_append_depth(nodes: &[TreeNode], depth: usize, maximum: usize) -> Result<()> {
+    for node in nodes {
+        if let TreeNode::Group(group) = node {
+            rsi_counters::observe!(Budgets);
+            if depth > maximum {
+                return Err(ProfileError::CapacityExceeded {
+                    resource: "group depth",
+                    maximum,
+                });
+            }
+            check_append_depth(&group.children, depth + 1, maximum)?;
+        }
+    }
+    Ok(())
 }
 
 fn expression_engine(limits: &ProfileLimits) -> Engine {
@@ -2452,17 +2269,6 @@ fn visit_nodes(
         }
     }
     Ok(())
-}
-
-fn total_nodes(nodes: &[TreeNode]) -> usize {
-    nodes.iter().map(count_nodes).sum()
-}
-
-fn count_nodes(node: &TreeNode) -> usize {
-    match node {
-        TreeNode::Plugin(_) => 1,
-        TreeNode::Group(group) => 1 + total_nodes(&group.children),
-    }
 }
 
 fn has_duplicates(values: &[String]) -> bool {

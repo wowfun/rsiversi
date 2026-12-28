@@ -589,6 +589,121 @@ fn linked_program_root_and_launch_patches_execute_left_to_right() {
 }
 
 #[test]
+fn oversized_groups_and_appends_fail_before_the_first_child_is_evaluated() {
+    let child = |id| ProfileNode::Plugin(ProfileEntry::new(id, "test", json!("oversized")));
+    for append in [false, true] {
+        let mut nodes = vec![child("one"), child("two")];
+        let root = ProfileGroup::new(
+            "parent",
+            if append {
+                vec![]
+            } else {
+                std::mem::take(&mut nodes)
+            },
+        );
+        let mut steps = vec![ProfileStep::Node(ProfileNode::Group(root))];
+        if append {
+            steps.push(ProfileStep::Patch(ProfilePatch::Append {
+                target: "parent".into(),
+                nodes,
+            }));
+        }
+        let compiler = ProfileCompiler::new(
+            ProfileEnvironment::without_paths("linux", BTreeMap::new()).unwrap(),
+            ProfileLimits {
+                maximum_nodes: 2,
+                maximum_config_bytes: 4,
+                ..ProfileLimits::default()
+            },
+        );
+        assert!(matches!(
+            compiler.compile(&ProfileProgram::from_profile(Profile::program(steps))),
+            Err(ProfileError::CapacityExceeded {
+                resource: "Profile nodes",
+                maximum: 2
+            })
+        ));
+    }
+}
+
+#[test]
+fn document_steps_share_one_allowance_with_includes_and_launch_patches() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("app.toml");
+    std::fs::write(
+        &file,
+        "format=1\n[[steps]]\nkind='include'\npath='included.toml'",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("included.toml"),
+        "format=1\n[[steps]]\nkind='plugin'\nid='second'\nplugin='test'",
+    )
+    .unwrap();
+    let program = ProfileProgram::from_file(file)
+        .with_linked_fragments(vec![ProfileFragment::new(
+            "base",
+            [ProfileEntry::new("first", "test", Value::Null)],
+        )])
+        .with_launch_patches(vec![ProfilePatch::SetEnabled {
+            target: "first".into(),
+            enabled: false,
+        }]);
+    let compile = |maximum_steps| {
+        ProfileCompiler::new(
+            environment(dir.path()),
+            ProfileLimits {
+                maximum_steps,
+                ..ProfileLimits::default()
+            },
+        )
+        .compile(&program)
+    };
+    assert_eq!(compile(4).unwrap().leaves()[0].id().as_str(), "second");
+    assert!(matches!(
+        compile(3),
+        Err(ProfileError::CapacityExceeded {
+            resource: "Profile steps",
+            maximum: 3
+        })
+    ));
+}
+
+#[test]
+fn nested_group_widths_preserve_later_sibling_reservations() {
+    let build = |maximum_nodes| {
+        let child = |id| ProfileNode::Plugin(ProfileEntry::new(id, "test", Value::Null));
+        let root = ProfileNode::Group(ProfileGroup::new(
+            "parent",
+            [
+                ProfileNode::Group(ProfileGroup::new("nested", [child("inside")])),
+                child("sibling"),
+            ],
+        ));
+        ProfileCompiler::new(
+            ProfileEnvironment::without_paths("linux", BTreeMap::new()).unwrap(),
+            ProfileLimits {
+                maximum_nodes,
+                ..ProfileLimits::default()
+            },
+        )
+        .compile(&ProfileProgram::from_profile(Profile::program([
+            ProfileStep::Node(root),
+        ])))
+    };
+    assert!(matches!(
+        build(3),
+        Err(ProfileError::CapacityExceeded {
+            resource: "Profile nodes",
+            maximum: 3
+        })
+    ));
+    let candidate = build(4).unwrap();
+    assert_eq!(candidate.leaves()[0].groups(), ["parent", "nested"]);
+    assert_eq!(candidate.leaves()[1].groups(), ["parent"]);
+}
+
+#[test]
 fn maximum_flat_profile_compiles_at_the_bounded_node_limit() {
     let temp = tempfile::tempdir().unwrap();
     let limits = ProfileLimits::default();

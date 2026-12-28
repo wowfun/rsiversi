@@ -117,7 +117,12 @@ and fingerprints remain available across lease gaps, so reacquisition detects
 changes made while observation was disabled. A live input replacement preserves
 the same policy authority.
 
-Nodes are declarative groups or plugin leaves. `InstanceId` is unique across
+Nodes are declarative groups or plugin leaves. Before compiling a list of
+children, the compiler admits its full width against the remaining node
+limit. An oversized list fails before its configurations or expressions
+are evaluated. Each parent is admitted before its children. The compiler
+borrows programmatic IDs and owns IDs from transient documents.
+`InstanceId` is unique across
 the complete tree; one `PluginId` may appear at several leaves. Groups own
 enabled state and exact Local, event, and Portable isolation declarations for
 their descendants. Each lane accepts a fresh contract key string or

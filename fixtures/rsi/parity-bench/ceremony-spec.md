@@ -72,7 +72,10 @@ budget work only when its owner traverses the definitions. Reusing a successful
 admission is free. Charge an identity and the digest used to compute it at
 their respective sites. Reading an already computed identity is free.
 When a Profile parses a document, charge the structured decode and schema
-admission. Do not charge each field access as a separate parse.
+admission. Do not charge each field access as a separate parse. For typed
+programs and parsed documents, count a step or node batch once where its
+length is admitted. Count the identity check where a node enters the
+unique instance set and the identifier byte limits where they are applied.
 Desktop is a separate time and memory comparison. Electron main and preload
 realms are outside these Web workloads.
 

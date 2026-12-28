@@ -242,7 +242,8 @@ remain in product tests; the scope crate does not invent generic policy tests.
 
 `rsi-meta-profile` tests the ordered linked/file/include/launch program, strict
 JSON-compatible TOML, pure frozen Rhai environment, global identities, patch
-operation whitelist, source depth/count/byte bounds, one rebuild-wide Rhai
+operation whitelist, early rejection of oversized groups and appends,
+source depth/count/byte bounds, one rebuild-wide Rhai
 operation budget, and redacted diagnostics.
 Control tests cross real Runtime Fibers for preflight before mutation and
 [ordered per-leaf preparation](../profile/README.md),
