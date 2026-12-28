@@ -1840,9 +1840,13 @@ make the field, Close, archive selector, disclosures and actions at least
 44 CSS pixels high. Restoring it refreshes
 the current query and the directory when reopened.
 
-When a message matches a visible title, show the excerpt in the same row. The
-Session button keeps a pointer press and keyboard focus even when the
-displayed title changes during a search.
+When a message matches a visible title, show the excerpt in the same row.
+Give the title the full row width until a disclosure is present. Leave
+space for it once, keeping the title and disclosure targets separate.
+Moving focus between a result, its disclosure and the continuation
+action keeps the full target visible between the field and archive filter.
+The Session button keeps a pointer press and keyboard focus even when
+the displayed title changes during a search.
 Other message results follow the title page. Changing the title page keeps
 its message results available below the new titles. The whole message
 row opens the match, except when selecting text

@@ -10772,7 +10772,15 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 }
 .rsi-history-title-skeleton > div > span:first-child { width: 65%; height: 16px; }
 .rsi-history-title-skeleton > div > span:last-child { width: 90%; height: 13px; }
-.rsi-history-results { flex: 1 1 auto; overflow: auto; min-height: 0; overflow-wrap: anywhere; padding: 2px 0; }
+.rsi-history-results {
+  flex: 1 1 auto;
+  overflow: auto;
+  min-height: 0;
+  overflow-wrap: anywhere;
+  padding: 2px 0;
+  /* Keep a 44 px target between the focus insets on short screens. */
+  scroll-padding-block: min(44px, 50% - 22px);
+}
 .rsi-history-results p[role="status"] { margin: 6px 8px; color: var(--rsi-text-muted); font-size: 13px; }
 .rsi-history-results p[role="status"]:empty { margin: 0; }
 .rsi-history-results footer button { color: var(--rsi-accent-ink); font-size: 13px; }
@@ -10797,9 +10805,11 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   display: block;
   padding: 0;
   min-height: 20px;
-  padding-inline-end: 24px;
   border-radius: 0;
   background: transparent;
+}
+@media not (pointer: coarse) {
+  .rsi-history-results [data-history="messages"] > div:has(> details) > .rsi-btn { width: calc(100% - 24px); }
 }
 @media (pointer: coarse) {
   .rsi-history-search { padding-top: 6px; }
@@ -10814,7 +10824,7 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
     min-height: 44px;
     min-width: 44px;
   }
-  .rsi-history-results [data-history="messages"] > div:has(summary) { padding-inline-end: 44px; }
+  .rsi-history-results [data-history="messages"] > div:has(> details) { padding-inline-end: 48px; }
 }
 .rsi-history-results [data-history="messages"] p {
   font-size: 12px;

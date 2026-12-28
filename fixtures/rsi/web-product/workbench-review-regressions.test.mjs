@@ -3055,7 +3055,7 @@ const mockMux = {
       let cancelled=false;
       queueMicrotask(()=>{
         if(cancelled) return;
-        handlers.onItem({type:"matches",labels:paging ? {sess_b:{title:"Indexed session",archived:false}} : {},
+        handlers.onItem({type:"matches",labels:paging ? {sess_b:{title:"Indexed session for review",archived:false}} : {},
           matches:[{label:"/repo/b",scope:{workspace:wsB,conversation:paging
             ? {kind:"native",id:"sess_b"} : {kind:"external",id:"External conversation"}},
             hit:{preview:second?"second page":"indexed excerpt"}, highlights:second?[{start:7,end:11}]:[]}],
@@ -3525,11 +3525,18 @@ Object.assign(window.__E2E__, {
       await historyQuery.press('Enter');
       await history.getByRole('button', {name:locale === 'en' ? 'More results' : '更多结果'}).tap();
       await touchTargets(history.locator('summary, footer button'), 2);
-      await touchPage.setViewportSize({width:320, height:370});
-      for (const item of [history.locator('footer button'), history.locator('summary')]) {
-        await item.focus();
-        await touchTargets(item, 1);
-        await checkSearchControls(history);
+      assert(await history.locator('[data-history=messages] button[data-session-id=sess_b]').evaluate(button => {
+        const summary = button.parentElement.querySelector('summary');
+        return button.scrollWidth <= button.clientWidth &&
+          button.getBoundingClientRect().right <= summary.getBoundingClientRect().left;
+      }), 'The title must fit beside its disclosure without sharing the touch target');
+      for (const height of [370, 300]) {
+        await touchPage.setViewportSize({width:320, height});
+        for (const item of [history.locator('footer button'), history.locator('summary')]) {
+          await item.focus();
+          await touchTargets(item, 1);
+          await checkSearchControls(history);
+        }
       }
       await touchPage.setViewportSize({width:390, height:844});
       await history.locator('[data-action=close-search]').tap();
@@ -6759,7 +6766,7 @@ Object.assign(window.__E2E__, {
     const grouped = search.locator('[data-history="messages"] > div');
     assert.equal(await grouped.count(), 1);
     assert.equal(await grouped.locator('button[data-session-id="sess_b"]').count(), 1);
-    assert.equal(await grouped.locator('button[data-session-id="sess_b"]').textContent(), 'Indexed session');
+    assert.equal(await grouped.locator('button[data-session-id="sess_b"]').textContent(), 'Indexed session for review');
     assert.deepEqual(await grouped.locator('p').allTextContents(), ['indexed excerpt','second page']);
     assert(await grouped.locator('p').last().isHidden());
     await grouped.locator('summary').click();
