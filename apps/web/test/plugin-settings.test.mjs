@@ -297,8 +297,8 @@ test("subagent settings saves default_model and allowed_models and resets them c
       if (path.endsWith("/models/list/1/read")) {
         return {
           models: [
-            { deployment: "lab/vendor", model: "chat" },
             { deployment: "lab", model: "vendor/chat" },
+            { deployment: "lab/vendor", model: "chat" },
           ],
           has_more: false,
         };
@@ -342,7 +342,7 @@ test("subagent settings saves default_model and allowed_models and resets them c
   const saveBtn = host.find(el => el.type === "submit");
 
   const options = defaultSelect.findAll(el => el.tagName === "OPTION");
-  assert.deepEqual(options.map(opt => opt.value),["","lab/vendor / chat","lab / vendor/chat"]);
+  assert.deepEqual(options.map(opt => opt.value),["","lab / vendor/chat","lab/vendor / chat"]);
   defaultSelect.value = "lab/vendor / chat";
   defaultSelect.dispatchEvent({ type: "change" });
   policySelect.value = "allowlist";
@@ -350,7 +350,7 @@ test("subagent settings saves default_model and allowed_models and resets them c
   // Empty allowlist must block save.
   assert.equal(saveBtn.disabled, true);
 
-  assert.equal(defaultSelect.selectedOptions[0],options[1]);
+  assert.equal(defaultSelect.selectedOptions[0],options[2]);
   const allowed = () => host.find(el => el.dataset.subagentModel === "lab / vendor/chat");
   const old = allowed();
   assert.ok(old);
@@ -377,7 +377,7 @@ test("subagent settings saves default_model and allowed_models and resets them c
   form.dispatchEvent({ type: "submit" });
   await flush();
 
-  assert.equal(defaultSelect.selectedOptions[0],options[1]);
+  assert.equal(defaultSelect.selectedOptions[0],options[2]);
   assert.deepEqual(state.default_model, { deployment: "lab/vendor", model: "chat" });
   assert.deepEqual(state.allowed_models, [{ deployment: "lab", model: "vendor/chat" }]);
   assert.equal(host.find(el => el.dataset.overriddenField === "default_model").hidden, false);

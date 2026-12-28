@@ -1,6 +1,8 @@
 import { t } from "../kernel/i18n.ts";
 import { icon } from "../primitives/icon.ts";
 import {
+  isModelDisplayName,
+  isModelIdentifier,
   providerSlot,
   type DiscoveryRequestWire,
   type CredentialStatusWire,
@@ -537,7 +539,7 @@ export function buildValidatedProviderDefinition(
     const row = d.rows[idx]!;
     const id = row.id.trim();
     if (!id) continue;
-    if (!/^[!-~]{1,255}$/.test(id)) {
+    if (!isModelIdentifier(id)) {
       return { error: t("settings.models.modelInvalid"), section: "models", rowIndex: idx };
     }
     if (Object.hasOwn(languageModels, id)) {
@@ -547,7 +549,7 @@ export function buildValidatedProviderDefinition(
 
     const displayName = row.name.trim();
     if (displayName) {
-      if (new TextEncoder().encode(displayName).length > 256 || /[\x00-\x1f\x7f-\x9f]/.test(displayName)) {
+      if (!isModelDisplayName(displayName)) {
         return { error: t("settings.models.modelNameInvalid"), section: "models", rowIndex: idx };
       }
       modelNames[id] = displayName;

@@ -2102,8 +2102,8 @@ const mockMux = {
     if (path.includes("models/list/1")) {
       return {
         models: [
-          { deployment: "deepseek-prod", model: "deepseek-reasoner" },
           { deployment: "deepseek-prod", model: "deepseek-chat" },
+          { deployment: "deepseek-prod", model: "deepseek-reasoner" },
           { deployment: "lab", model: "vendor/chat:v1" },
           { deployment: "lab/vendor", model: "chat:v1" },
         ],

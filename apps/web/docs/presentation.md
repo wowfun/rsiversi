@@ -2549,7 +2549,12 @@ prefix narrows suggestions to its immediate children. A bare name searches
 the workspace. The service owns [ranking and exclusions](../../../crates/rsi/session-files/README.md).
 
 The composer reads selectable models, defaults and configuration access at startup.
-Model enumeration follows the Host's exclusive cursor through its final page.
+The browser follows the exclusive cursor through the final
+[model catalog page](../../../crates/rsi-ai/models-api/README.md).
+It checks strict route order and the display names for each page before
+publishing choices. A failed refresh preserves the previous choices and
+labels together. A later model description can supply a valid label for
+its route. An invalid label leaves the existing name in place.
 Subagent settings reuse the loaded catalog or share the current read. Leaving
 Subagent settings cancels only a read that page started. A newer Models refresh
 retires either kind of read before older routes can replace the active choices

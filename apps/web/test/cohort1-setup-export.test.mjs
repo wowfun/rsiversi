@@ -360,6 +360,39 @@ test("model choices follow the last catalog page and obsolete reads cannot repla
   assert.equal(calls,18);
 });
 
+test("an invalid catalog page cannot replace earlier choices or relabel a route on another page", async () => {
+  const models = Array.from({length:256}, (_, i) => ({deployment:"lab", model:String(i).padStart(3,"0")}));
+  const first = {models, has_more:true};
+  const route = {deployment:"lab/vendor", model:"chat"};
+  const last = {models:[route], has_more:false};
+  const label = "龙".repeat(85) + "!";
+  let pages = [{...last, display_names:{"lab/vendor":{chat:label}}}];
+  const setup = new SetupController({async call() { return pages.shift(); }});
+  await setup.refreshConfiguredModels();
+  const previous = setup.store.getSnapshot();
+  assert.equal(previous.modelDisplayNames["lab/vendor / chat"],label);
+  for (const invalid of [
+    [first, {...last, models:[models.at(-1)]}],
+    [first, {...last, display_names:{lab:{"000":"Wrong page"}}}],
+    [{...last, models:[route, models[0]]}],
+    [{...last, models:[route, route]}],
+    [{...last, models:[{deployment:"lab", model:"vendor / chat"}]}],
+    [{...last, models:[{deployment:"lab", model:"m".repeat(256)}]}],
+    [{...last, display_names:{"lab/vendor":{}}}],
+    [{...last, display_names:{"lab/vendor":{chat:label+"!"}}}],
+    [{...last, display_names:{"lab/vendor":{chat:"Bad\nlabel"}}}],
+  ]) {
+    pages = invalid;
+    await assert.rejects(setup.refreshConfiguredModels(), /catalog/);
+    const current = setup.store.getSnapshot();
+    assert.equal(current.configuredModels,previous.configuredModels);
+    assert.equal(current.modelDisplayNames,previous.modelDisplayNames);
+  }
+  pages = [{model:route, profile:{context_window_tokens:8192}, display_name:"Bad\nlabel"}];
+  await setup.describeModel(route);
+  assert.equal(setup.store.getSnapshot().modelDisplayNames,previous.modelDisplayNames);
+});
+
 test("a description from an old catalog cannot publish or retire the new request for the same route", async () => {
   const route = {deployment:"lab",model:"chat"};
   const pending = [];

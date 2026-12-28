@@ -1,6 +1,7 @@
 import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
 import { systemPresetText, t } from "../kernel/i18n.ts";
 import { createStore } from "../kernel/store.ts";
+import { utf8Bytes } from "../kernel/utf8.ts";
 import { CONFIG_API, MODELS_API, SETTINGS_API } from "../kernel/wire-contracts.ts";
 
 export { CONFIG_API, MODELS_API, SETTINGS_API };
@@ -57,6 +58,25 @@ type AgentDefaults = SettingsVersionWire & {value: {
 export interface ModelRefWire {
   deployment: string;
   model: string;
+}
+
+export function isModelIdentifier(value: unknown): value is string {
+  return typeof value === "string" && /^[!-~]{1,255}$/.test(value);
+}
+
+export function isModelRef(value: unknown): value is ModelRefWire {
+  const route = value as Partial<ModelRefWire> | null;
+  return isModelIdentifier(route?.deployment) && isModelIdentifier(route?.model);
+}
+
+export function isModelDisplayName(value: unknown): value is string {
+  return typeof value === "string" && utf8Bytes(value, 256) <= 256 &&
+    value.trim() !== "" && !/[\x00-\x1f\x7f-\x9f]/.test(value);
+}
+
+function catalogLabelEntries(value: unknown): [string, unknown][] {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw Error("Invalid model catalog labels.");
+  return Object.entries(value);
 }
 
 export interface ModelSelectionWire {
@@ -321,8 +341,7 @@ export function modelDisplayName(
   displayNames: Readonly<Record<string, string>>,
   ref: ModelRefWire,
 ): string {
-  const custom = displayNames[modelRouteKey(ref)];
-  return typeof custom === "string" && custom.trim() ? custom : ref.model;
+  return displayNames[modelRouteKey(ref)] ?? ref.model;
 }
 
 export function providerSlot({config}: ManagedProviderWire): string {
@@ -415,41 +434,41 @@ export class SetupController {
     let after: ModelRefWire | null = null;
     try {
       for (;;) {
-        const page = await this.mux.call<{
-          models: ModelRefWire[];
-          has_more: boolean;
-          display_names?: Record<string, Record<string, string>>;
-        }>(
+        const page: {
+          models: unknown;
+          has_more: unknown;
+          display_names?: unknown;
+        } = await this.mux.call(
           `/api/v2/${MODELS_API}/models/list/1/read`, { after, limit: 256 }, signal,
         );
         if (signal.aborted) return;
-        if (!Array.isArray(page.models) || page.models.length > 256 || typeof page.has_more !== "boolean" ||
+        if (!Array.isArray(page?.models) || page.models.length > 256 || typeof page.has_more !== "boolean" ||
             (page.has_more && page.models.length !== 256)) {
           throw Error("Invalid model catalog page.");
         }
+        const listed = page.display_names === undefined ? undefined : new Set<string>();
         for (const route of page.models) {
-          if (typeof route?.deployment !== "string" || typeof route.model !== "string") {
-            throw Error("Invalid model catalog route.");
+          if (!isModelRef(route)) throw Error("Invalid model catalog route.");
+          if (after && (route.deployment < after.deployment ||
+              (route.deployment === after.deployment && route.model <= after.model))) {
+            throw Error("Model catalog cursor did not advance.");
           }
+          listed?.add(modelRouteKey(route));
           routes.push(route);
+          after = route;
         }
-        if (page.display_names && typeof page.display_names === "object") {
-          for (const [dep, entries] of Object.entries(page.display_names)) {
-            if (!entries || typeof entries !== "object") continue;
-            for (const [modelId, name] of Object.entries(entries)) {
-              if (typeof name === "string" && name.trim()) {
-                displayNames[modelRouteKey({ deployment: dep, model: modelId })] = name;
-              }
+        if (listed) {
+          for (const [deployment, entries] of catalogLabelEntries(page.display_names)) {
+            const names = catalogLabelEntries(entries);
+            if (!names.length) throw Error("Empty model catalog label group.");
+            for (const [model, name] of names) {
+              const key = modelRouteKey({deployment, model});
+              if (!listed.has(key) || !isModelDisplayName(name)) throw Error("Invalid model catalog label.");
+              displayNames[key] = name;
             }
           }
         }
         if (!page.has_more) break;
-        const next: ModelRefWire = page.models[page.models.length - 1]!;
-        if (after && (next.deployment < after.deployment ||
-            (next.deployment === after.deployment && next.model <= after.model))) {
-          throw Error("Model catalog cursor did not advance.");
-        }
-        after = next;
       }
     } catch (error) {
       if (!signal.aborted) throw error;
@@ -472,15 +491,12 @@ export class SetupController {
 
   rememberDescription(description: LanguageModelDescriptionWire): void {
     const key = modelRouteKey(description.model);
-    const prev = this.#descriptions.get(key);
+    if (this.#descriptions.get(key) === description) return;
     this.#descriptions.set(key, description);
     if (this.#descriptions.size > 128) this.#descriptions.delete(this.#descriptions.keys().next().value!);
-    const name = typeof description.display_name === "string" && description.display_name.trim()
-      ? description.display_name
-      : undefined;
-    if (prev === description) return;
+    const name = description.display_name;
     this.store.setState(s => {
-      const modelDisplayNames = name && s.modelDisplayNames[key] !== name
+      const modelDisplayNames = name !== s.modelDisplayNames[key] && isModelDisplayName(name)
         ? { ...s.modelDisplayNames, [key]: name }
         : s.modelDisplayNames;
       return { ...s, latestDescription: description, modelDisplayNames };
@@ -520,8 +536,7 @@ export class SetupController {
     const previous = this.store.getSnapshot().agentSettingsVersion;
     if (previous?.scope_id === scope_id && previous.revision >= revision) return;
     const model = value.default_model;
-    const defaultModel = model && typeof model.deployment === "string" && typeof model.model === "string"
-      ? model : null;
+    const defaultModel = isModelRef(model) ? model : null;
     this.store.setState(s => ({
       ...s,
       agentSettingsVersion: {scope_id, revision},

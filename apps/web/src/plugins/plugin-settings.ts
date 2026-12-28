@@ -5,7 +5,7 @@ import type { SlotRegistry } from "../kernel/slots.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 import { t } from "../kernel/i18n.ts";
 import { LocalDiagnostics, type MuxClient } from "../kernel/mux-client.ts";
-import { modelRouteKey, type ModelRefWire } from "../models/setup-store.ts";
+import { isModelRef, modelRouteKey, type ModelRefWire } from "../models/setup-store.ts";
 import { modelOption, selectedModel } from "./model-option.ts";
 import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
 import {
@@ -97,13 +97,6 @@ type Fields = Record<string, FieldValue | undefined>;
 type AllowPolicy = "inherit" | "disallow" | "allowlist";
 
 type ModelCheckbox = HTMLInputElement & {route: ModelRefWire};
-
-function isModelRef(value: unknown): value is ModelRefWire {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const candidate = value as Partial<ModelRefWire>;
-  return typeof candidate.deployment === "string" && candidate.deployment.length > 0 &&
-    typeof candidate.model === "string" && candidate.model.length > 0;
-}
 
 function readAllowedList(value: unknown): ModelRefWire[] | undefined {
   if (!Array.isArray(value)) return undefined;
