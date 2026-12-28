@@ -14221,8 +14221,7 @@ button.rsi-history-notice { cursor: pointer; }
   .rsi-panel-head-chevron { opacity: 1; }
   .rsi-session-panel[data-mode="overlay"] { padding-block: 0; }
   .rsi-session-panel[data-mode="overlay"] [data-panel-section="environment"] {
-    padding-block: 0 8px;
-    & .rsi-session-environment .rsi-session-folder { min-height: 22px; padding-block: 1px; }
+    padding-block: 0 2px;
   }
 }
 [data-section-collapsed] > .rsi-panel-heading .rsi-panel-head-chevron { opacity: 1; transform: rotate(-90deg); }
@@ -14336,14 +14335,17 @@ button.rsi-history-notice { cursor: pointer; }
   display: grid;
   gap: 4px;
   margin: 0;
-  padding: 0 0 0 16px;
-  list-style: disc;
+  padding: 0;
+  list-style: none;
   font-size: 13px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   user-select: text;
   -webkit-user-select: text;
 }
+.rsi-session-paths li { display: flex; align-items: center; gap: 4px; }
+.rsi-session-paths li span { flex: 1; min-width: 0; }
+.rsi-session-paths li button { width: 28px; height: 28px; flex: none; padding: 0; }
 .rsi-session-folder.child {
   position: relative;
   padding-left: 34px;
@@ -14424,6 +14426,10 @@ button.rsi-history-notice { cursor: pointer; }
 }
 .rsi-session-details { padding: 6px 6px 4px; }
 @media (pointer: coarse) {
+  .rsi-session-environment > [data-action="edit-workspace"] {
+    align-content: start;
+    padding-block-start: 6px;
+  }
   .rsi-session-environment > button,
   .rsi-session-details button:is([data-action], [data-fold-mode]) {
     min-width: 44px;

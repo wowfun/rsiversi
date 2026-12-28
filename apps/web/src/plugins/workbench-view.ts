@@ -728,7 +728,7 @@ export function mountWorkbenchApp(
     doc,
     slots,
     panelSlots: composition.handles,
-    editWorkspace,
+    editWorkspace, copyText, resolveFolderReveal,
     onSelectSubagent(agent) {
       openAgent({agent,root:controller.store.getSnapshot().activeSessionId!,tree:panelDetails!.subagents!.byParent});
     },
@@ -1511,6 +1511,15 @@ export function mountWorkbenchApp(
       },
     }));
   }
+  async function revealFolder(path: string) {
+    const errorKey = await localLauncher.launch(path);
+    if (errorKey) controller.store.setState(s => ({ ...s, lastError: t(errorKey) }));
+  }
+  async function resolveFolderReveal() {
+    await localLauncher.load();
+    return localLauncher.state.getSnapshot().apps.some(app => app.category === "file_manager")
+      ? revealFolder : undefined;
+  }
   function editWorkspace(ws: WorkspaceItem) {
     void import("./workspace-dialogs.ts").then(m => m.openEditWorkspace(shell, controller, ws, isCompositionKey,
       pickFolder => openWorkspacePicker(shell, controller, {location:ws.location, sshName:ws.sshName, pickFolder}, bridge, slots,
@@ -1527,15 +1536,8 @@ export function mountWorkbenchApp(
       editWorkspace,
       deleteWorkspace: (ws, displayTitle) => { void import("./workspace-dialogs.ts").then(m => m.openDeleteWorkspace(shell, controller, ws, displayTitle)); },
       archiveWorkspace,
-      canRevealWorkspace: async ws => {
-        if (ws.location.kind !== "local") return false;
-        await localLauncher.load();
-        return localLauncher.state.getSnapshot().apps.some(app => app.category === "file_manager");
-      },
-      revealWorkspace: async ws => {
-        const errorKey = await localLauncher.launch(ws.path);
-        if (errorKey) controller.store.setState(s => ({ ...s, lastError: t(errorKey) }));
-      },
+      canRevealWorkspace: async ws => ws.location.kind === "local" && !!(await resolveFolderReveal()),
+      revealWorkspace: ws => revealFolder(ws.path),
     });
   const REORDER_MIME = "application/x-rsi-session-reorder";
   workspaceBrowser.root.addEventListener("dragstart",event=>{

@@ -3,15 +3,18 @@ import { icon } from "./icon.ts";
 
 export type CopyText = (text: string) => Promise<void>;
 
-export function copyButton(doc: Document, kind: "message" | "code" | "source", read: () => string, write: CopyText) {
+export function copyButton(doc: Document, kind: "message" | "code" | "source" | "path", read: () => string, write: CopyText) {
   const button = doc.createElement("button");
   button.type = "button";
   const code = kind === "code";
   button.className = code ? "rsi-btn-ghost rsi-copy-code"
-    : kind === "source" ? "rsi-copy-source" : "rsi-message-action rsi-copy-message";
+    : kind === "source" ? "rsi-copy-source"
+    : kind === "path" ? "rsi-btn-ghost" : "rsi-message-action rsi-copy-message";
+  if (kind === "path") button.dataset.action = "copy-path";
   if (kind === "message") button.dataset.messageAction = "copy";
   function show(result?: "copied" | "failed") {
     const label = result === "copied" ? t("message.copied") : result === "failed" ? t("message.copyFailed")
+      : kind === "path" ? t("nav.hover.copyPath", {path:read()})
       : t(code ? "message.copyCode" : kind === "source" ? "files.copyText" : "message.copy");
     if (code) button.textContent = label;
     else {

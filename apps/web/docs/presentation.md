@@ -3792,7 +3792,9 @@ can supply the panel body. The built-in details action and its meter give
 way to that body while it is visible. Panel buttons provide at least
 44 by 44 pixels on touch screens. Keep the Environment heading visible
 above the workspace and folder in a touch overlay. The two lines share
-one details button beside Edit workspace. On touch screens the heading and
+one details button beside Edit workspace. Align the edit icon with the
+workspace name even where its touch area is taller than the name row.
+On touch screens the heading and
 activity controls provide their own vertical spacing. Keep the divider below
 the Environment rows and omit extra space above and below the panel. The Session island groups the
 panel toggle with the Jobs shortcut while
@@ -3826,7 +3828,13 @@ workspace coordinates or its attached history. If the working folder
 or location is unavailable then, Details takes the place of the folder
 row and omits the unknown path. Both open compact Session
 details with the execution target when known, current permission
-preset, context usage, Tools & MCP and a segmented Work details switcher. The
+preset, context usage, Tools & MCP and a segmented Work details switcher.
+Show each complete, selectable folder path there with its own Copy path action.
+A directory refresh with unchanged paths preserves keyboard focus. When a
+change replaces a focused path, return focus to the details button.
+Offer Reveal in file manager only for local folders when the Host offers a
+file manager. Use the existing directory launcher and do not change the preferred
+application. The
 context meter beneath the composer opens a floating breakdown anchored
 to its button. Opening the meter leaves the Session panel and its subscriptions
 alone. Escape restores focus to the meter. Outside clicks, loss of the

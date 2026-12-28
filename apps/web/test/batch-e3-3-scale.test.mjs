@@ -1834,6 +1834,7 @@ test("SessionPanel.setFoldMode updates buttons in-place preserving element ident
   const panelCtrl = createSessionPanel({
     doc, slots:new SlotRegistry(),
     storage: null,
+    resolveFolderReveal: async () => undefined,
     onSelectFoldMode: mode => selected.push(mode),
   });
   doc.body.append(panelCtrl.toggleButton, panelCtrl.panel);

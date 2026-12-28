@@ -791,12 +791,41 @@ test("reading-width #6: reopen persistence, blank/trajectory exclusion, and whee
 // 2. SessionPanel & Context Usage Meter
 // =========================================================================
 
+test("SessionPanel: late directory actions stay with their original local folder list", async () => {
+  const { doc } = createFakeDoc();
+  const offers = [];
+  const panel = createSessionPanel({
+    doc, slots:new SlotRegistry(), storage:null,
+    resolveFolderReveal: () => new Promise(resolve => offers.push(resolve)),
+  });
+  panel.resize(1400, 760);
+  const show = (sessionId, cwd) => {
+    panel.update({
+      sessionId, viewMode:"chat", cwd, location:{kind:"local"}, activeSessionRunning:false,
+      foldMode:"standard", workspacePluginCount:0, telemetry:null,
+    });
+    panel.panel.querySelector('[data-action="session-details"]').click();
+  };
+  show("first", "/old");
+  show("next", "/new");
+  assert.equal(offers.length, 2);
+  offers[0](() => assert.fail("stale folder launch"));
+  await Promise.resolve();
+  const reveal = () => panel.panel.querySelector('[data-action="reveal-path"]');
+  assert.equal(reveal(), null);
+  offers[1](undefined);
+  await Promise.resolve();
+  assert.equal(reveal(), null);
+  panel.dispose();
+});
+
 test("SessionPanel: details cancel pending MCP reads across sessions and dismissals", async () => {
   setLocale("en");
   const { doc } = createFakeDoc();
   const requests = [];
   const panel = createSessionPanel({
     doc, slots:new SlotRegistry(), storage:null,
+    resolveFolderReveal: async () => undefined,
     readMcpSummary: signal => new Promise(resolve => requests.push({signal, resolve})),
   });
   panel.resize(1400, 760);

@@ -15002,6 +15002,11 @@ async function checkRemoteEnvironment(context, origin, locale) {
     assert.match(await folder.getAttribute('aria-label'), /[/]repo[/]a[/]packages.*SSH build/);
     assert.equal(await panel.locator("[data-action=edit-workspace]").count(),0);
     assert.equal(await panel.locator(".rsi-session-paths li").textContent(), "/repo/a/packages");
+    assert.equal(await panel.locator("[data-action=reveal-path]").count(), 0);
+    assert.equal(await panel.locator("[data-action=copy-path]").count(), 1);
+    await page.evaluate(() => { window.__E2E__.bridge.copyText = async text => { window.__copied = text; }; });
+    await panel.locator("[data-action=copy-path]").click();
+    assert.equal(await page.evaluate(() => window.__copied), "/repo/a/packages");
     assert.equal(await page.evaluate(() => window.__E2E__.controller.localSessionWorkspace), undefined);
     const changed = await folder.evaluate(button => {
       const {store} = window.__E2E__.controller;
@@ -24002,6 +24007,11 @@ async function checkTeamBoard(context, origin, locale) {
     assert.equal(await panel.locator(".rsi-session-folder.child.last .rsi-session-folder-parent").textContent(),"/tmp");
     const edit=panel.getByRole("button",{name:locale==="en"?"Edit workspace…":"编辑工作区…"});
     assert.match(await edit.getAttribute("aria-label"), /Repo A/);
+    const offset = await edit.evaluate(el => {
+      const center = node => { const box = node.getBoundingClientRect(); return box.y + box.height / 2; };
+      return Math.abs(center(el.querySelector("svg")) - center(el.parentElement.querySelector(".rsi-session-folder bdi")));
+    });
+    assert(offset < 2, `Workspace settings icon is ${offset}px from the workspace name`);
     await page.evaluate(() => {
       const checks = window.__E2E__.folderChecks = [];
       window.__E2E__.controller.checkWorkspaceFolders = (_id, folders) =>
@@ -24118,9 +24128,25 @@ async function checkTeamBoard(context, origin, locale) {
     if (await page.evaluate(() => matchMedia("(pointer: coarse)").matches)) await trigger.tap();
     else await trigger.press("Enter");
     assert.deepEqual(await paths.allTextContents(), ["/repo/a", ...duplicateNames]);
+    await page.evaluate(() => { window.__E2E__.bridge.copyText = async text => { window.__copied = text; }; });
+    const copy = paths.last().locator("[data-action=copy-path]");
+    await copy.press("Enter");
+    assert.equal(await page.evaluate(() => window.__copied), "/design/docs");
+    await changeFolders(duplicateNames);
+    assert(await copy.evaluate(el => el === document.activeElement),
+      "refreshing the workspace list keeps focus on the same folder");
+    const reveal = paths.nth(1).locator("[data-action=reveal-path]");
+    await reveal.click();
+    await reveal.focus();
+    assert.deepEqual(await page.evaluate(() => {
+      const {finishReveal,rpcLog} = window.__E2E__;
+      finishReveal(true);
+      return rpcLog.filter(call => call.path.endsWith('/directory-picker/reveal/1/mutation')).map(call => call.req);
+    }), ["/site/docs"]);
     assert(!await children.first().isVisible());
     const longPath = "C:\\work\\" + "表".repeat(88) + "\\docs";
     await changeFolders([longPath]);
+    assert(await trigger.evaluate(el => el === document.activeElement));
     assert.deepEqual(await paths.allTextContents(), ["/repo/a", longPath]);
     assert(await paths.last().evaluate(path => {
       const row = path.parentElement;

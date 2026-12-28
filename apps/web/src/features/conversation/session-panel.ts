@@ -7,6 +7,7 @@ import { createSharedTasks } from "./shared-tasks.ts";
 import { createSessionActivity, type ActivitySlots } from "./session-activity.ts";
 import { localeStore, sandboxLabels, t } from "../../kernel/i18n.ts";
 import { icon } from "../../primitives/icon.ts";
+import { copyButton, type CopyText } from "../../primitives/copy-button.ts";
 import { directoryLabel } from "../../primitives/path-label.ts";
 import type { SlotAuthorityHandle, SlotRegistry } from "../../kernel/slots.ts";
 import { slotList } from "../../plugins/slot-list.ts";
@@ -85,6 +86,8 @@ export interface SessionPanelOptions {
     "conversation.session.panel.activity.icon"?: SlotAuthorityHandle;
   };
   editWorkspace: (workspace: WorkspaceItem) => void;
+  copyText: CopyText;
+  resolveFolderReveal(): Promise<((path: string) => Promise<void>) | undefined>;
   onSelectSubagent: (agent: Subagent) => void;
   onInspectSubagent?: (agent: Subagent) => void;
   onSelectFoldMode: (mode: TranscriptViewMode) => void;
@@ -269,7 +272,6 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   folder.addEventListener("click", toggleDetails);
   const extras = doc.createElement("div");
   extras.className = "rsi-session-folders";
-  let renderedExtras: readonly string[] | undefined;
   const paths = doc.createElement("ul");
   paths.className = "rsi-session-paths";
   const details = doc.createElement("div");
@@ -491,22 +493,44 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     paths.replaceChildren();
     if (!cwd || !location) return;
     paths.setAttribute("aria-label", t("workspace.folders"));
-    const addPath = (path: string) => {
-      const text = doc.createElement("li");
+    const folders = workspace?.extraPaths.length ? [cwd, ...workspace.extraPaths] : [cwd];
+    for (const path of folders) {
+      const row = doc.createElement("li");
+      const text = doc.createElement("span");
       text.dir = "ltr";
       text.textContent = path;
-      paths.append(text);
-    };
-    addPath(cwd);
-    workspace?.extraPaths.forEach(addPath);
+      row.append(text, copyButton(doc, "path", () => path, options.copyText));
+      paths.append(row);
+    }
+    if (location.kind !== "local") return;
+    const first = paths.firstChild;
+    void options.resolveFolderReveal().then(reveal => {
+      if (!reveal || paths.firstChild !== first) return;
+      folders.forEach((path, index) => {
+        const button = doc.createElement("button");
+        button.type = "button";
+        button.dataset.action = "reveal-path";
+        button.className = "rsi-btn-ghost";
+        button.title = t("openIn.reveal");
+        button.setAttribute("aria-label", button.title + " · " + path);
+        button.append(icon(doc, "folder"));
+        button.onclick = () => reveal(path);
+        paths.children[index]!.append(button);
+      });
+    });
   }
 
-  function renderEnvironment() {
+  function renderEnvironment(previous?: SessionPanelViewData) {
     const {cwd, location} = lastData;
     const workspace = cwd && location ? lastData.workspace : undefined;
     const extraPaths = workspace?.extraPaths;
-    if (extraPaths !== renderedExtras) {
-      renderedExtras = extraPaths;
+    const prior = previous?.cwd && previous.location ? previous.workspace : undefined;
+    const samePaths = previous && cwd === previous.cwd && (extraPaths === prior?.extraPaths ||
+      (extraPaths && extraPaths.length === prior?.extraPaths.length &&
+        extraPaths.every((path, index) => path === prior.extraPaths[index])));
+    if (samePaths && workspace?.path === prior?.path &&
+        workspace?.name === prior?.name && workspace?.sshName === prior?.sshName) return;
+    if (!samePaths) {
       extras.replaceChildren();
       extraPaths?.forEach((path, index) => {
         const child = doc.createElement("div");
@@ -515,8 +539,11 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
         child.append(icon(doc, "folder"), folderLabel(path));
         extras.append(child);
       });
+      if (!details.hidden) {
+        if (paths.contains(doc.activeElement)) folder.focus({preventScroll:true});
+        showPaths();
+      }
     }
-    if (!details.hidden) showPaths();
     heading.title.textContent = t("sessionPanel.environment");
     if (workspace) {
       const label = displayWorkspaceName(workspace);
@@ -774,7 +801,8 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       if (viewChanged || previous.activeSessionRunning !== data.activeSessionRunning ||
           previous.waitingForInput !== data.waitingForInput || previous.details !== data.details) updateIndicators();
       if (!hasNativeBody()) return;
-      if (viewChanged || previous.cwd !== data.cwd || previous.workspace !== data.workspace || environmentChanged) renderEnvironment();
+      if (viewChanged || environmentChanged) renderEnvironment();
+      else if (previous.cwd !== data.cwd || previous.workspace !== data.workspace) renderEnvironment(previous);
       if (viewChanged || previous.details?.subagents !== data.details?.subagents) renderActivities();
     },
     dispose() {
