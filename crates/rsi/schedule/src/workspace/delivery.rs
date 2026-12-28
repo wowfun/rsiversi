@@ -1,5 +1,5 @@
 //! Reserve before creating a destination. The inbox is the acknowledgment.
-use super::{Ceiling, Suspension, Task};
+use super::{Ceiling, SandboxMode, Suspension, Task};
 use crate::{
     DomainRequestId, ScheduleController, ScheduleService, SessionId, StoreError,
     delivery::{matches_delivery, schedule_attribution},
@@ -8,9 +8,10 @@ use crate::{
 use rsi_agent_session_protocol::{
     ApprovalPromptPolicy, MessageDelivery, SessionHeader, SessionPermission,
 };
+use rsi_api_protocol::{ApiError, CallOrigin, Result as ApiResult};
 use rsi_session_protocol::{
-    AgentSettingsContract, CreateSession, SessionContract, SessionInput, SubmissionOrigin,
-    SubmitInput,
+    AgentSettingsContract, CreateSession, SessionContract, SessionError, SessionInput,
+    SessionReadContract, SubmissionOrigin, SubmitInput,
 };
 use rsi_workspace_protocol::{
     WorkspaceError, WorkspaceId, WorkspaceRecord, WorkspaceRegistryContract,
@@ -28,10 +29,7 @@ impl Suspension {
 }
 
 impl ScheduleService {
-    pub(super) async fn require_workspace(
-        &self,
-        id: &WorkspaceId,
-    ) -> Result<WorkspaceRecord, Suspension> {
+    async fn require_workspace(&self, id: &WorkspaceId) -> Result<WorkspaceRecord, Suspension> {
         self.inner
             .context
             .lookup_local::<WorkspaceRegistryContract>()
@@ -43,55 +41,80 @@ impl ScheduleService {
                 _ => Suspension::DeliveryFailed,
             })
     }
-    async fn current_permission(&self, header: &SessionHeader) -> Result<Ceiling, Suspension> {
+    fn limits(
+        header: &SessionHeader,
+        selection: Option<SessionPermission>,
+    ) -> Result<(SandboxMode, ApprovalPromptPolicy), Suspension> {
         if header.execution_owner().is_some() || header.protection().is_some() {
             return Err(Suspension::PermissionChanged);
         }
+        Ok(match selection {
+            Some(permission) => (permission.sandbox, permission.approval),
+            None => (
+                header.settings().sandbox(),
+                header.settings().approval_prompt_policy(),
+            ),
+        })
+    }
+    async fn delivery_permission(
+        &self,
+        id: &SessionId,
+    ) -> Result<Option<SessionPermission>, Suspension> {
         let states = self
             .inner
             .store
-            .read_domain_states(header.session_id(), None, Some(SessionPermission::DOMAIN))
+            .read_domain_states(id, None, Some(SessionPermission::DOMAIN))
             .await
             .map_err(|_| Suspension::DeliveryFailed)?;
-        let selection = states
+        states
             .states
             .first()
             .map(|view| SessionPermission::from_snapshot(&view.snapshot))
             .transpose()
-            .map_err(|_| Suspension::DeliveryFailed)?
-            .flatten();
-        Ok(Ceiling {
-            sandbox: selection
-                .as_ref()
-                .map_or(header.settings().sandbox(), |v| v.sandbox),
-            approval: selection.map_or(header.settings().approval_prompt_policy(), |v| v.approval),
-            preset: Some(header.agent_preset_id().clone()),
-        })
+            .map(Option::flatten)
+            .map_err(|_| Suspension::DeliveryFailed)
     }
-    pub(super) async fn freeze(&self, session: Option<&SessionId>) -> Result<Ceiling, String> {
+    pub(super) async fn freeze(
+        &self,
+        origin: &CallOrigin,
+        session: Option<&SessionId>,
+    ) -> ApiResult<Ceiling> {
         let settings = self
             .inner
             .context
             .lookup_local::<AgentSettingsContract>()
-            .ok_or("Agent settings unavailable")?
+            .ok_or(ApiError::Unavailable)?
             .current()
-            .map_err(display)?;
+            .map_err(|error| ApiError::Backend(display(error)))?;
         let mut ceiling = Ceiling {
             sandbox: settings.sandbox(),
             approval: settings.approval_prompt_policy(),
             preset: None,
         };
         if let Some(session) = session {
-            let header = self.inner.store.header(session).await.map_err(display)?;
-            let creator = self
-                .current_permission(&header)
+            let (lease, selection) = self
+                .inner
+                .context
+                .lookup_local::<SessionReadContract>()
+                .ok_or(ApiError::Unavailable)?
+                .acquire_with_permission(origin.clone(), session)
                 .await
-                .map_err(Suspension::message)?;
-            ceiling.sandbox = SessionPermission::narrower_sandbox(ceiling.sandbox, creator.sandbox);
-            if creator.approval == ApprovalPromptPolicy::Never {
+                .map_err(|error| match error {
+                    SessionError::Api(error) => error,
+                    SessionError::NotFound(_) | SessionError::Invalid(_) => {
+                        ApiError::Invalid("Creator session is unavailable".into())
+                    }
+                    SessionError::Capacity => ApiError::Capacity,
+                    SessionError::ShuttingDown => ApiError::ShuttingDown,
+                    _ => ApiError::Unavailable,
+                })?;
+            let (sandbox, approval) = Self::limits(lease.header(), selection)
+                .map_err(|reason| ApiError::Invalid(reason.message().into()))?;
+            ceiling.sandbox = SessionPermission::narrower_sandbox(ceiling.sandbox, sandbox);
+            if approval == ApprovalPromptPolicy::Never {
                 ceiling.approval = ApprovalPromptPolicy::Never;
             }
-            ceiling.preset = creator.preset;
+            ceiling.preset = Some(lease.header().agent_preset_id().clone());
         }
         Ok(ceiling)
     }
@@ -136,21 +159,15 @@ impl ScheduleService {
         }
         .map_err(|_| DeliveryFailed)?;
         let header = target.header().await.map_err(|_| DeliveryFailed)?;
-        if header.coordinates() != &workspace.coordinates
-            || header.protection().is_some()
-            || header.execution_owner().is_some()
-        {
+        if header.coordinates() != &workspace.coordinates {
             return Err(PermissionChanged);
         }
-        let (sandbox, approval) = if create {
-            (
-                header.settings().sandbox(),
-                header.settings().approval_prompt_policy(),
-            )
+        let selection = if create {
+            None
         } else {
-            let selected = self.current_permission(&header).await?;
-            (selected.sandbox, selected.approval)
+            self.delivery_permission(id).await?
         };
+        let (sandbox, approval) = Self::limits(&header, selection)?;
         if task.ceiling.approval == ApprovalPromptPolicy::Never
             && approval != ApprovalPromptPolicy::Never
         {
@@ -201,7 +218,7 @@ impl ScheduleService {
             let mut task = (*current).clone();
             if task.pending.is_none() {
                 task.reserve(now, false)?;
-                workspace.save(task.clone()).await?;
+                workspace.save(task.clone()).await.map_err(display)?;
                 task.revision += 1;
             }
             task
@@ -224,7 +241,7 @@ impl ScheduleService {
             }
         }
         let _guard = workspace.writer.lock().await;
-        workspace.save(task).await?;
+        workspace.save(task).await.map_err(display)?;
         Ok(())
     }
 }

@@ -1,6 +1,6 @@
 use super::Result;
 use async_trait::async_trait;
-use rsi_agent_session_protocol::{SessionHeader, SessionId};
+use rsi_agent_session_protocol::{SessionHeader, SessionId, SessionPermission};
 use std::fmt;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
@@ -108,6 +108,17 @@ pub trait SessionReads: fmt::Debug + Send + Sync + 'static {
         origin: rsi_api_protocol::CallOrigin,
         session_id: &SessionId,
     ) -> Result<SessionReadLease>;
+
+    /// Read the current permission alongside its Header. No selection means Header defaults.
+    async fn acquire_with_permission(
+        &self,
+        _origin: rsi_api_protocol::CallOrigin,
+        _session_id: &SessionId,
+    ) -> Result<(SessionReadLease, Option<SessionPermission>)> {
+        Err(crate::SessionError::Api(
+            rsi_api_protocol::ApiError::Unavailable,
+        ))
+    }
 
     /// Grant a regular-file read at this exact host and relative path.
     async fn acquire_file(

@@ -457,6 +457,12 @@ pub trait DefaultWorkspacePolicy: Send + Sync {
 /// Trusted authenticated ingress; a scoped view retains its caller, never a serialized grant.
 #[async_trait]
 pub trait WorkspaceIngress: fmt::Debug + Send + Sync + 'static {
+    /// Retain the caller's location permission through an operation on an exact registration.
+    async fn admit_use(
+        &self,
+        origin: &rsi_api_protocol::CallOrigin,
+        id: &WorkspaceId,
+    ) -> Result<Box<dyn Send + Sync>>;
     /// Subscribes to committed registration revisions before reading a caller-scoped baseline.
     fn directory_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
         None

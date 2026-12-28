@@ -52,14 +52,19 @@ fn next_generation() -> Result<u64> {
 
 /// Owned admission retained through an accepted operation's actual completion.
 pub struct ExecutionOperation {
-    _permit: Box<dyn Any + Send + Sync>,
+    permit: Box<dyn Send + Sync>,
 }
 impl ExecutionOperation {
     /// Retains a trusted grant owner's permit without exposing its implementation.
     pub fn new<T: Send + Sync + 'static>(permit: T) -> Self {
         Self {
-            _permit: Box::new(permit),
+            permit: Box::new(permit),
         }
+    }
+    /// Pass the retained guard through an in-process contract without an execution dependency.
+    #[must_use]
+    pub fn into_guard(self) -> Box<dyn Send + Sync> {
+        self.permit
     }
 }
 impl fmt::Debug for ExecutionOperation {

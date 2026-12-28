@@ -205,11 +205,7 @@ impl PluginFactory for ScheduleApiFactory {
                         let history = history.clone();
                         async move {
                             history.authorize(&context)?;
-                            let task = history
-                                .inner
-                                .workspace
-                                .get(&request.id)
-                                .map_err(ApiError::Invalid)?;
+                            let task = history.inner.workspace.get(&request.id)?;
                             Ok(Ok::<_, Never>(SavedHistory(task)))
                         }
                     }),
@@ -222,10 +218,9 @@ impl PluginFactory for ScheduleApiFactory {
                         let edit = edit.clone();
                         async move {
                             edit.authorize(&context)?;
-                            edit.change(request)
+                            edit.change(&context.origin, request)
                                 .await
                                 .map(Ok::<_, Never>)
-                                .map_err(ApiError::Invalid)
                         }
                     }),
                 )

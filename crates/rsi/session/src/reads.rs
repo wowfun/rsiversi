@@ -16,6 +16,14 @@ impl SessionReads for LocalSessionService {
         Ok(lease)
     }
 
+    async fn acquire_with_permission(
+        &self,
+        origin: CallOrigin,
+        session_id: &SessionId,
+    ) -> Result<(SessionReadLease, Option<SessionPermission>)> {
+        self.workspace_lease(origin, session_id, true).await
+    }
+
     async fn acquire_for_workspace_write(
         &self,
         origin: CallOrigin,

@@ -12,6 +12,7 @@ use std::sync::{
 #[derive(Debug, Default)]
 pub struct Resolver {
     pub ssh_use: AtomicBool,
+    pub permits: Arc<()>,
 }
 impl ExecutionResolver for Resolver {
     fn visibility(
@@ -34,7 +35,7 @@ impl ExecutionResolver for Resolver {
         {
             return Err(ApiError::Unauthorized);
         }
-        Ok(ExecutionOperation::new(()))
+        Ok(ExecutionOperation::new(Arc::clone(&self.permits)))
     }
     fn lease(
         &self,

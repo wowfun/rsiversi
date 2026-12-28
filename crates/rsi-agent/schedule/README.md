@@ -30,6 +30,8 @@ ordinary `rsi.schedule.change` Session command. It accepts one of two actions.
   weekdays are the same cadence. A changed rule starts at the controller's
   current clock reading. A relative delay is measured from that reading.
   An edit with no effective change is rejected without publishing a revision.
+  The shared reminder editor distinguishes a title change or pause from
+  changes to future delivery. The latter include resuming a paused rule.
 
 Absent or null on creation, `new_session_interval_secs` selects the linked
 Session. A whole number from 60 through 604800 selects a fresh independent

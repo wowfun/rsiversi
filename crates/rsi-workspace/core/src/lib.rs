@@ -200,13 +200,7 @@ impl WorkspaceRegistry for Service {
     }
     async fn get(&self, id: &WorkspaceId) -> Result<WorkspaceRecord> {
         let state = self.state.read().await;
-        self.ensure_available()?;
-        let record = state
-            .records
-            .get(id)
-            .map(|(_, record)| record)
-            .ok_or_else(|| WorkspaceError::Unknown(id.clone()))?;
-        let _permit = self.admit(record.coordinates.location())?;
+        let (record, _permit) = self.admitted_record(&state, &self.origin, id)?;
         Ok(record.clone())
     }
 
@@ -916,9 +910,37 @@ impl Service {
             .admit(&self.origin, location)
             .map_err(WorkspaceError::Api)
     }
+
+    fn admitted_record<'a>(
+        &self,
+        state: &'a RegistryData,
+        origin: &CallOrigin,
+        id: &WorkspaceId,
+    ) -> Result<(&'a WorkspaceRecord, ExecutionOperation)> {
+        self.ensure_available()?;
+        let (_, record) = state
+            .records
+            .get(id)
+            .ok_or_else(|| WorkspaceError::Unknown(id.clone()))?;
+        let permit = self
+            .resolver
+            .admit(origin, record.coordinates.location())
+            .map_err(WorkspaceError::Api)?;
+        Ok((record, permit))
+    }
 }
 #[async_trait]
 impl WorkspaceIngress for Service {
+    async fn admit_use(
+        &self,
+        origin: &CallOrigin,
+        id: &WorkspaceId,
+    ) -> Result<Box<dyn Send + Sync>> {
+        let state = self.state.read().await;
+        let (_, permit) = self.admitted_record(&state, origin, id)?;
+        Ok(permit.into_guard())
+    }
+
     async fn initialize_default(
         &self,
         origin: CallOrigin,

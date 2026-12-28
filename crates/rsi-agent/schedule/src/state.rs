@@ -309,7 +309,9 @@ pub struct ReminderEdit {
 pub enum ReminderChange {
     /// The supplied values match the committed reminder.
     Unchanged,
-    /// At least one setting changed, with the same instruction.
+    /// Only the title changed or an enabled reminder was paused.
+    TitleOrPause,
+    /// The calendar, delivery interval or resumed state changed.
     Updated,
     /// The old instruction can be retained by the delivery history owner.
     ReplacedPrompt(String),
@@ -345,6 +347,9 @@ impl Reminder {
             .map(|rule| rule.resolve_for(now_ms, Some(self)))
             .transpose()?
             .filter(|(due, recurrence)| *due != self.due_ms || *recurrence != self.recurrence);
+        let delivery_changed = timing.is_some()
+            || active == Some(true)
+            || new_session_interval_secs != self.new_session_interval_secs;
         if let Some((due, recurrence)) = timing {
             self.anchor_ms = due;
             self.due_ms = due;
@@ -365,7 +370,8 @@ impl Reminder {
         }
         Ok(match text {
             Some(text) => ReminderChange::ReplacedPrompt(std::mem::replace(&mut self.prompt, text)),
-            None => ReminderChange::Updated,
+            None if delivery_changed => ReminderChange::Updated,
+            None => ReminderChange::TitleOrPause,
         })
     }
 

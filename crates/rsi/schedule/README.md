@@ -87,9 +87,24 @@ on creation. It creates the destination on first use, then reuses it.
 `new` allocates a fresh pair for each delivery. Both freeze the creation
 sandbox and approval ceilings, require an unprotected root and preserve
 the selected Workspace ID. An optional creator Session narrows these
-ceilings and supplies its preset. A protected or delegated creator cannot
-create an unprotected destination. Delivery intersects the frozen sandbox
-with current destination permission and refuses a weaker approval policy.
+ceilings and supplies its preset. The caller must have current read access
+to that Session, independently of destination access. The Session owner
+supplies its selection even before the first Turn. A missing creator
+rejects the request. Unavailable policy data prevents creation.
+A protected or delegated creator cannot create an unprotected
+destination. Delivery intersects the frozen sandbox with current
+destination permission and refuses a weaker approval policy.
+
+Creating, retargeting, running, resuming or changing future instructions or
+timing also requires the caller's current Use grant for the destination.
+The [Workspace ingress](../../rsi-workspace/protocol/README.md) admits the
+exact registration and the Schedule owner retains its guard through publication.
+Editing only the title or pausing must preserve a suspension. After
+registration or grant loss the Host owner can still read history. When
+no delivery is pending the owner can also pause or remove the task or
+retarget it to an authorized registration. Host delivery of
+previously admitted work retains its original execution identity and ceilings.
+No caller credential or grant is stored in a task.
 
 A pending record binds one UTC occurrence and message to a destination
 before Session submission. Each retry checks the canonical Store inbox.
@@ -106,6 +121,9 @@ single saved value and trimming releases unreferenced instructions.
 Reads and observations use the storage domain snapshot without file I/O.
 
 The managed Host browser and local operator use `rsi-schedule` v2.
+Mutation replies distinguish a rejected input or grant from an unknown
+storage outcome. After an uncertain creation, inspect the current catalog
+before submitting again.
 `schedule/observe/2` supplies the current task list on subscription and
 after changes. A snapshot covers every change through its publication
 revision. A batch or burst while a reader is busy produces one fresh list,

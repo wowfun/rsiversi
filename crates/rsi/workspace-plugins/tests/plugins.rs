@@ -192,6 +192,14 @@ struct StubWorkspaceIngress {
 
 #[async_trait::async_trait]
 impl WorkspaceIngress for StubWorkspaceIngress {
+    async fn admit_use(
+        &self,
+        _: &CallOrigin,
+        _: &WorkspaceId,
+    ) -> rsi_workspace_protocol::Result<Box<dyn Send + Sync>> {
+        Err(WorkspaceError::Api(ApiError::Unauthorized))
+    }
+
     async fn initialize_default(
         &self,
         _: CallOrigin,

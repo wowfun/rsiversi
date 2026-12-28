@@ -1595,6 +1595,7 @@ async fn scoped_registry_filters_before_paging_and_seed_budget_and_rechecks_revo
         }
     );
     for result in [
+        ingress.admit_use(&device, &remote.id).await.map(drop),
         scoped.get(&remote.id).await.map(|_| ()),
         scoped
             .find(&rsi_workspace_protocol::WorkspaceKey::from_coordinates(
@@ -1624,6 +1625,8 @@ async fn scoped_registry_filters_before_paging_and_seed_budget_and_rechecks_revo
         assert_eq!(result, Err(WorkspaceError::Api(ApiError::Unauthorized)));
     }
     resolver.ssh_use.store(true, Ordering::SeqCst);
+    let admitted = ingress.admit_use(&device, &remote.id).await.unwrap();
+    assert_eq!(Arc::strong_count(&resolver.permits), 2);
     assert_eq!(scoped.get(&remote.id).await.unwrap(), remote);
     assert!(
         matches!(
@@ -1646,6 +1649,13 @@ async fn scoped_registry_filters_before_paging_and_seed_budget_and_rechecks_revo
     let second = scoped.list(first.next, 1).await.unwrap();
     assert_ne!(first.records[0].id, second.records[0].id);
     resolver.ssh_use.store(false, Ordering::SeqCst);
+    assert!(matches!(
+        ingress.admit_use(&device, &remote.id).await,
+        Err(WorkspaceError::Api(ApiError::Unauthorized))
+    ));
+    assert_eq!(Arc::strong_count(&resolver.permits), 2);
+    drop(admitted);
+    assert_eq!(Arc::strong_count(&resolver.permits), 1);
     assert_eq!(
         scoped.get(&remote.id).await,
         Err(WorkspaceError::Api(ApiError::Unauthorized))

@@ -1592,10 +1592,12 @@ async fn new_session_delivery_recovers_one_attempt_across_three_process_exits() 
     provider.abort();
 }
 
-async fn configure_read_only_fresh_task(handle: &Arc<dyn SessionHandle>) -> DomainRequestId {
+async fn select_read_only(
+    handle: &Arc<dyn SessionHandle>,
+) -> rsi_agent_session_protocol::CommandRevision {
     use rsi_agent_session_protocol::SessionPermission;
     let revision = handle.prepare_application_commands(Some(0)).await.unwrap();
-    let selected = handle
+    handle
         .execute_command(SessionCommandInvocation {
             command: ContributionId::new(SessionPermission::COMMAND).unwrap(),
             request_id: DomainRequestId::new("restrict-source").unwrap(),
@@ -1603,11 +1605,16 @@ async fn configure_read_only_fresh_task(handle: &Arc<dyn SessionHandle>) -> Doma
             arguments: CommandArguments::new(json!("read-only")).unwrap(),
         })
         .await
-        .unwrap();
+        .unwrap()
+        .revision()
+}
+
+async fn configure_read_only_fresh_task(handle: &Arc<dyn SessionHandle>) -> DomainRequestId {
+    let selected = select_read_only(handle).await;
     let created = handle
         .execute_command(command(
             "fresh-task",
-            selected.revision(),
+            selected,
             json!({
                 "action":"create","prompt":"Check deployment","rule":{"kind":"after","delay_ms":1},
             }),
@@ -1651,6 +1658,26 @@ async fn configure_read_only_fresh_task(handle: &Arc<dyn SessionHandle>) -> Doma
     rule.id
 }
 
+async fn assert_read_only_delivery(
+    service: &dyn SessionService,
+    target: &rsi_agent_schedule::ReminderDelivery,
+) {
+    let handle = service
+        .attach(target.target_session_id.as_ref().unwrap())
+        .await
+        .unwrap();
+    let receipt = handle.message_status(&target.message_id).await.unwrap();
+    let message = handle
+        .read_message(&target.message_id, receipt.accepted_control_seq)
+        .await
+        .unwrap();
+    assert_eq!(
+        message.options.sandbox,
+        Some(rsi_sandbox::SandboxMode::ReadOnly)
+    );
+    wait_message_terminal(&handle, &receipt).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn manual_fresh_delivery_keeps_permissions_and_history_until_confirmed_cleanup() {
     let app = Router::new().route(
@@ -1681,20 +1708,7 @@ async fn manual_fresh_delivery_keeps_permissions_and_history_until_confirmed_cle
     let automatic = next_settlement(&mut changes, 1).await;
     assert!(automatic.reminders[0].consumed);
     let target = automatic.reminders[0].last_delivery.as_ref().unwrap();
-    let first = service
-        .attach(target.target_session_id.as_ref().unwrap())
-        .await
-        .unwrap();
-    let receipt = first.message_status(&target.message_id).await.unwrap();
-    let message = first
-        .read_message(&target.message_id, receipt.accepted_control_seq)
-        .await
-        .unwrap();
-    assert_eq!(
-        message.options.sandbox,
-        Some(rsi_sandbox::SandboxMode::ReadOnly)
-    );
-    wait_message_terminal(&first, &receipt).await;
+    assert_read_only_delivery(service.as_ref(), target).await;
     assert!(service.run_scheduled_task(task.clone()).await.is_err());
     clock.advance(75_000);
     assert!(service.run_scheduled_task(task.clone()).await.unwrap());
@@ -1739,7 +1753,7 @@ async fn manual_fresh_delivery_keeps_permissions_and_history_until_confirmed_cle
         service.list_recent(None, 4).await.unwrap().sessions.len(),
         3
     );
-    drop((handle, first, second, service));
+    drop((handle, second, service));
     assert!(running.shutdown().await.is_clean());
     provider.abort();
 }
@@ -1905,6 +1919,54 @@ async fn create_workspace_task(
             .is_empty()
     );
     task
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_workspace_task_can_freeze_only_an_available_creator_session() {
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(|_: Bytes| async { response(None) }),
+    );
+    let (fixture, provider, clock) = clock_fixture(app).await;
+    let running = boot_with_clock(&fixture, clock.clone()).await;
+    let workspace = running
+        .workspace_registry()
+        .unwrap()
+        .get_or_create(&fixture.workspace)
+        .await
+        .unwrap();
+    let request = json!({
+        "action":"create", "title":"Review", "prompt":"Read the changes",
+        "target":"new_once", "workspace_id":workspace.id,
+        "rule":{"kind":"after","delay_ms":60_000}, "creator_session_id":"author"
+    });
+    assert!(matches!(
+        try_workspace_change(&running, request.clone()).await,
+        Err(rsi_api_protocol::ApiError::Invalid(_))
+    ));
+    let creator = create(&running, &fixture, "author").await;
+    select_read_only(&creator).await;
+    let mut forged = request.clone();
+    forged["ceiling"] = json!({"sandbox":"full_access"});
+    assert!(try_workspace_change(&running, forged).await.is_err());
+    assert_eq!(workspace_change(&running, request).await["revision"], 1);
+    let mut stream = workspace_stream(&running).await;
+    assert_eq!(
+        workspace_update(&mut stream, |_| true)
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    drop(creator);
+    clock.advance(60_000);
+    let mut rows = workspace_update(&mut stream, workspace_idle).await;
+    let target = serde_json::from_value(rows[0]["last_delivery"].take()).unwrap();
+    assert_read_only_delivery(running.session_service().unwrap().as_ref(), &target).await;
+    drop(stream);
+    assert!(running.shutdown().await.is_clean());
+    provider.abort();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2096,9 +2158,31 @@ async fn a_deleted_workspace_suspends_its_schedule_without_creating_a_destinatio
             .sessions
             .is_empty()
     );
+    let paused = workspace_change(
+        &running,
+        json!({
+            "action":"edit","id":id,"revision":rows[0]["revision"],
+            "patch":{"title":"Retired destination", "active":false}
+        }),
+    )
+    .await;
+    let revision = &paused["revision"];
+    let rows = workspace_update(&mut stream, |rows| rows[0]["revision"] == *revision).await;
+    assert_eq!(rows[0]["suspended"], "workspace_not_found");
+    assert_eq!(rows[0]["reminder"]["active"], false);
+    for change in [
+        json!({"action":"edit","id":id,"revision":revision,"patch":{"active":true}}),
+        json!({"action":"edit","id":id,"revision":revision,"patch":{"prompt":"New work"}}),
+        json!({"action":"run","id":id,"revision":revision}),
+    ] {
+        assert!(matches!(
+            try_workspace_change(&running, change).await,
+            Err(rsi_api_protocol::ApiError::Invalid(_))
+        ));
+    }
     workspace_change(
         &running,
-        json!({"action":"delete","id":id,"revision":rows[0]["revision"]}),
+        json!({"action":"delete","id":id,"revision":revision}),
     )
     .await;
     workspace_update(&mut stream, |rows| rows == &json!([])).await;

@@ -236,6 +236,10 @@ async fn commit_result_loss_and_invalid_registration_reply_stay_unknown_without_
 
 #[async_trait]
 impl WorkspaceIngress for Provider {
+    async fn admit_use(&self, _: &CallOrigin, _: &WorkspaceId) -> Result<Box<dyn Send + Sync>> {
+        Err(WorkspaceError::Api(ApiError::Unauthorized))
+    }
+
     async fn initialize_default(
         &self,
         _: CallOrigin,

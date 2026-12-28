@@ -640,6 +640,11 @@ filesystem work. The lease establishes
 current Session correlation and lifetime, not API authentication, model Tool
 policy or permission to promote file content into instructions.
 
+For work that needs the current policy, `SessionReads::acquire_with_permission`
+returns the authorized Header lease with the same Session's draft selection
+or committed permission. An absent selection uses the Header defaults.
+Providers without this capability must decline the read.
+
 For operator file changes, `SessionReads::acquire_for_workspace_write`
 returns a lease only when the current Session policy permits workspace writes.
 A read-only provider returns no lease. Draft selections and the latest

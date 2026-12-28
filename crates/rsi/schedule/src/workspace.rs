@@ -8,10 +8,13 @@ use rsi_agent_schedule::{
     ReminderEdit, ScheduleRule,
 };
 use rsi_agent_session_protocol::{AgentPresetId, ApprovalPromptPolicy};
+use rsi_api_protocol::{ApiError, CallOrigin, Result as ApiResult};
 use rsi_meta::LocalContract;
 use rsi_sandbox::SandboxMode;
-use rsi_storage_domain::{Domain, DomainFacilityContract, DomainSpec, Schema, Table};
-use rsi_workspace_protocol::WorkspaceId;
+use rsi_storage_domain::{
+    Domain, DomainFacilityContract, DomainSpec, Schema, Table, storage_error,
+};
+use rsi_workspace_protocol::{WorkspaceError, WorkspaceId, WorkspaceIngressContract};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -113,17 +116,21 @@ pub(super) struct Observed {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct NewTask {
+    workspace_id: WorkspaceId,
+    target: Target,
+    title: String,
+    prompt: String,
+    rule: ScheduleRule,
+    creator_session_id: Option<SessionId>,
+    new_session_interval_secs: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Change {
-    Create {
-        workspace_id: WorkspaceId,
-        target: Target,
-        title: String,
-        prompt: String,
-        rule: ScheduleRule,
-        creator_session_id: Option<SessionId>,
-        new_session_interval_secs: Option<u32>,
-    },
+    Create(NewTask),
     Edit {
         id: DomainRequestId,
         revision: u64,
@@ -188,6 +195,39 @@ fn destination() -> Result<(SessionId, MessageId), String> {
         SessionId::new(format!("task-{token}")).map_err(display)?,
         MessageId::new(format!("first-{token}")).map_err(display)?,
     ))
+}
+
+impl NewTask {
+    fn schedule(self, ceiling: Ceiling, now: u64) -> ApiResult<Task> {
+        let id = DomainRequestId::new(format!("task-{}", token().map_err(ApiError::Backend)?))
+            .map_err(|error| ApiError::Backend(display(error)))?;
+        let interval = match self.target {
+            Target::New => Some(self.new_session_interval_secs.unwrap_or(60)),
+            Target::NewOnce if self.new_session_interval_secs.is_none() => None,
+            Target::NewOnce => {
+                return Err(ApiError::Invalid(
+                    "A reused Session has no creation interval".into(),
+                ));
+            }
+        };
+        let reminder = Reminder::new(id, Some(self.title), self.prompt, self.rule, now, interval)
+            .map_err(ApiError::Invalid)?;
+        let (reserved_session_id, first_delivery_message_id) =
+            destination().map_err(ApiError::Backend)?;
+        Ok(Task {
+            revision: 0,
+            workspace_id: self.workspace_id,
+            target: self.target,
+            reminder,
+            reserved_session_id,
+            first_delivery_message_id,
+            ceiling,
+            pending: None,
+            suspended: None,
+            records: Vec::new(),
+            prompts: Vec::new(),
+        })
+    }
 }
 
 impl Task {
@@ -308,9 +348,34 @@ impl Task {
         }
     }
 
-    fn edit(&mut self, mut patch: ReminderEdit, now: u64) -> Result<bool, String> {
+    // The caller must admit the resulting destination before publishing a delivery change.
+    fn edit(
+        &mut self,
+        target: Option<Target>,
+        workspace_id: Option<WorkspaceId>,
+        mut patch: ReminderEdit,
+        now: u64,
+    ) -> Result<bool, String> {
         if self.pending.is_some() {
             return Err("A scheduled delivery is pending".into());
+        }
+        let retarget = target.is_some_and(|t| t != self.target)
+            || workspace_id
+                .as_ref()
+                .is_some_and(|id| id != &self.workspace_id);
+        if retarget {
+            if let Some(id) = workspace_id {
+                self.workspace_id = id;
+            }
+            if let Some(t) = target {
+                self.target = t;
+            }
+            (self.reserved_session_id, self.first_delivery_message_id) = destination()?;
+            self.reminder.new_session_interval_secs = if self.target == Target::New {
+                Some(self.reminder.new_session_interval_secs.unwrap_or(60))
+            } else {
+                None
+            };
         }
         if self.target == Target::NewOnce && patch.new_session_interval_secs.is_some() {
             return Err("The Session interval applies only to a new Session per delivery".into());
@@ -319,8 +384,12 @@ impl Task {
             .new_session_interval_secs
             .or(self.reminder.new_session_interval_secs);
         let change = self.reminder.apply(patch, now)?;
-        if matches!(change, ReminderChange::Unchanged) {
-            return Ok(false);
+        if !retarget {
+            match change {
+                ReminderChange::Unchanged => return Err("No reminder changes".into()),
+                ReminderChange::TitleOrPause => return Ok(false),
+                ReminderChange::Updated | ReminderChange::ReplacedPrompt(_) => {}
+            }
         }
         if let ReminderChange::ReplacedPrompt(text) = change {
             let mut referenced = false;
@@ -480,29 +549,25 @@ impl WorkspaceSchedules {
             .map(|(id, at)| (id.clone(), at))
     }
 
-    pub(super) fn get(&self, id: &DomainRequestId) -> Result<Arc<Task>, String> {
+    pub(super) fn get(&self, id: &DomainRequestId) -> ApiResult<Arc<Task>> {
         self.table
             .get(id.as_str())
-            .map_err(display)?
-            .ok_or_else(|| "Unknown Workspace schedule".into())
+            .map_err(storage_error)?
+            .ok_or_else(|| ApiError::Invalid("Unknown Workspace schedule".into()))
     }
-    pub(super) fn observed(
-        &self,
-        id: &DomainRequestId,
-        revision: u64,
-    ) -> Result<Arc<Task>, String> {
+    pub(super) fn observed(&self, id: &DomainRequestId, revision: u64) -> ApiResult<Arc<Task>> {
         let task = self.get(id)?;
-        task.check_revision(revision)?;
+        task.check_revision(revision).map_err(ApiError::Invalid)?;
         Ok(task)
     }
-    async fn save(&self, mut task: Task) -> Result<ChangeReceipt, String> {
+    async fn save(&self, mut task: Task) -> ApiResult<ChangeReceipt> {
         let id = task.reminder.id.clone();
-        task.revision = task
-            .revision
-            .checked_add(1)
-            .ok_or("Schedule revision exhausted")?;
+        task.revision = task.revision.checked_add(1).ok_or(ApiError::Capacity)?;
         let revision = task.revision;
-        self.table.put(id.as_str(), task).await.map_err(display)?;
+        self.table
+            .put(id.as_str(), task)
+            .await
+            .map_err(storage_error)?;
         Ok(ChangeReceipt {
             id: Some(id),
             revision: Some(revision),
@@ -512,45 +577,6 @@ impl WorkspaceSchedules {
 }
 
 impl ScheduleService {
-    async fn edit_workspace_task(
-        &self,
-        task: &mut Task,
-        target: Option<Target>,
-        workspace_id: Option<WorkspaceId>,
-        patch: ReminderEdit,
-        now: u64,
-    ) -> Result<(), String> {
-        let retarget = target.is_some_and(|t| t != task.target)
-            || workspace_id
-                .as_ref()
-                .is_some_and(|wid| wid != &task.workspace_id);
-        if retarget {
-            if task.pending.is_some() || task.reminder.consumed {
-                return Err("Cannot retarget a pending or ended task".into());
-            }
-            if let Some(wid) = workspace_id {
-                self.require_workspace(&wid)
-                    .await
-                    .map_err(Suspension::message)?;
-                task.workspace_id = wid;
-            }
-            if let Some(t) = target {
-                task.target = t;
-            }
-            (task.reserved_session_id, task.first_delivery_message_id) = destination()?;
-            task.reminder.new_session_interval_secs = if task.target == Target::New {
-                Some(task.reminder.new_session_interval_secs.unwrap_or(60))
-            } else {
-                None
-            };
-            task.suspended = None;
-        }
-        let edited = task.edit(patch, now)?;
-        if !retarget && !edited {
-            return Err("No reminder changes".into());
-        }
-        Ok(())
-    }
     fn request_delivery(&self, task: &mut Task, now: u64) -> Result<(), String> {
         if task.running(&self.inner.delivery_holds.borrow())
             || self.archived(&task.reserved_session_id)
@@ -583,51 +609,44 @@ impl ScheduleService {
         Ok(())
     }
 
-    pub(super) async fn change(&self, change: Change) -> Result<ChangeReceipt, String> {
+    async fn admit_workspace_use(
+        &self,
+        origin: &CallOrigin,
+        destination: &WorkspaceId,
+    ) -> ApiResult<Box<dyn Send + Sync>> {
+        self.inner
+            .context
+            .lookup_local::<WorkspaceIngressContract>()
+            .ok_or(ApiError::Unavailable)?
+            .admit_use(origin, destination)
+            .await
+            .map_err(|error| match error {
+                WorkspaceError::Api(error) => error,
+                WorkspaceError::Unknown(_) => {
+                    ApiError::Invalid(Suspension::WorkspaceNotFound.message().into())
+                }
+                _ => ApiError::Unavailable,
+            })
+    }
+
+    pub(super) async fn change(
+        &self,
+        origin: &CallOrigin,
+        change: Change,
+    ) -> ApiResult<ChangeReceipt> {
         let workspace = &self.inner.workspace;
         // Creation assigns a fresh identity and cannot race a revisioned write.
         let _guard = match change {
-            Change::Create { .. } => None,
+            Change::Create(_) => None,
             _ => Some(workspace.writer.lock().await),
         };
         let now = self.inner.clock.now_ms();
-        let task = match change {
-            Change::Create {
-                workspace_id,
-                target,
-                title,
-                prompt,
-                rule,
-                creator_session_id,
-                new_session_interval_secs,
-            } => {
-                self.require_workspace(&workspace_id)
-                    .await
-                    .map_err(Suspension::message)?;
-                let ceiling = self.freeze(creator_session_id.as_ref()).await?;
-                let id = DomainRequestId::new(format!("task-{}", token()?)).map_err(display)?;
-                let interval = match target {
-                    Target::New => Some(new_session_interval_secs.unwrap_or(60)),
-                    Target::NewOnce if new_session_interval_secs.is_none() => None,
-                    Target::NewOnce => {
-                        return Err("A reused Session has no creation interval".into());
-                    }
-                };
-                let reminder = Reminder::new(id, Some(title), prompt, rule, now, interval)?;
-                let (reserved_session_id, first_delivery_message_id) = destination()?;
-                Task {
-                    revision: 0,
-                    workspace_id,
-                    target,
-                    reminder,
-                    reserved_session_id,
-                    first_delivery_message_id,
-                    ceiling,
-                    pending: None,
-                    suspended: None,
-                    records: Vec::new(),
-                    prompts: Vec::new(),
-                }
+        let (task, changes_delivery) = match change {
+            Change::Create(request) => {
+                let ceiling = self
+                    .freeze(origin, request.creator_session_id.as_ref())
+                    .await?;
+                (request.schedule(ceiling, now)?, true)
             }
             Change::Edit {
                 id,
@@ -637,20 +656,26 @@ impl ScheduleService {
                 workspace_id,
             } => {
                 let mut task = (*workspace.observed(&id, revision)?).clone();
-                self.edit_workspace_task(&mut task, target, workspace_id, patch, now)
-                    .await?;
-                task
+                let changes_delivery = task
+                    .edit(target, workspace_id, patch, now)
+                    .map_err(ApiError::Invalid)?;
+                (task, changes_delivery)
             }
             Change::Run { id, revision } => {
                 let mut task = (*workspace.observed(&id, revision)?).clone();
-                self.request_delivery(&mut task, now)?;
-                task
+                self.request_delivery(&mut task, now)
+                    .map_err(ApiError::Invalid)?;
+                (task, true)
             }
             Change::Delete { id, revision } => {
                 if workspace.observed(&id, revision)?.pending.is_some() {
-                    return Err("A scheduled delivery is pending".into());
+                    return Err(ApiError::Invalid("A scheduled delivery is pending".into()));
                 }
-                workspace.table.delete(id.as_str()).await.map_err(display)?;
+                workspace
+                    .table
+                    .delete(id.as_str())
+                    .await
+                    .map_err(storage_error)?;
                 self.inner.changed.notify_one();
                 return Ok(ChangeReceipt {
                     id: Some(id),
@@ -659,18 +684,23 @@ impl ScheduleService {
                 });
             }
             Change::ClearEnded { tasks } => {
-                self.check_ended(&tasks)?;
+                self.check_ended(&tasks).map_err(ApiError::Invalid)?;
                 let deleted = workspace
                     .table
                     .delete_many(tasks.iter().map(|row| row.id.as_str()))
                     .await
-                    .map_err(display)?;
+                    .map_err(storage_error)?;
                 return Ok(ChangeReceipt {
                     id: None,
                     revision: None,
                     deleted,
                 });
             }
+        };
+        let _permission = if changes_delivery {
+            Some(self.admit_workspace_use(origin, &task.workspace_id).await?)
+        } else {
+            None
         };
         let reply = workspace.save(task).await?;
         self.inner.changed.notify_one();
@@ -710,6 +740,86 @@ fn sample() -> Task {
 }
 
 #[cfg(test)]
+#[test]
+fn only_effective_delivery_changes_need_fresh_admission() {
+    let mut task = sample();
+    let suspended = Some(Suspension::PermissionChanged);
+    task.suspended = suspended;
+    let ceiling = task.ceiling.clone();
+    let previous = task.reserved_session_id.clone();
+    let title_only = ReminderEdit {
+        prompt: Some(task.reminder.prompt.clone()),
+        title: Some("New title".into()),
+        rule: Some(ScheduleRule::Every {
+            interval_ms: 60_000,
+        }),
+        active: Some(true),
+        ..Default::default()
+    };
+    assert!(
+        !task
+            .edit(
+                Some(task.target),
+                Some(task.workspace_id.clone()),
+                title_only,
+                2_000
+            )
+            .unwrap()
+    );
+    let active = |value| ReminderEdit {
+        active: Some(value),
+        ..Default::default()
+    };
+    assert!(!task.edit(None, None, active(false), 2_000).unwrap());
+    assert_eq!(task.suspended, suspended);
+    assert!(task.edit(None, None, active(true), 2_000).unwrap());
+    assert_eq!(task.suspended, None);
+    for patch in [
+        ReminderEdit {
+            prompt: Some("New task".into()),
+            ..active(false)
+        },
+        ReminderEdit {
+            rule: Some(ScheduleRule::Every {
+                interval_ms: 90_000,
+            }),
+            ..Default::default()
+        },
+    ] {
+        assert!(task.edit(None, None, patch, 2_000).unwrap());
+    }
+    assert_eq!(task.reserved_session_id, previous);
+    assert!(
+        task.edit(Some(Target::New), None, ReminderEdit::default(), 2_000)
+            .unwrap()
+    );
+    assert!(
+        task.edit(
+            None,
+            None,
+            ReminderEdit {
+                new_session_interval_secs: Some(120),
+                ..Default::default()
+            },
+            2_000
+        )
+        .unwrap()
+    );
+    assert!(
+        task.edit(
+            None,
+            Some(WorkspaceId::from_bytes([4; 32])),
+            ReminderEdit::default(),
+            2_000
+        )
+        .unwrap()
+    );
+    assert_ne!(task.reserved_session_id, previous);
+    assert_eq!(task.ceiling, ceiling);
+    task.validate("check").unwrap();
+}
+
+#[cfg(test)]
 rsi_persistence_testkit::payload_contract!(
     persistence_workspace_schedules,
     Task,
@@ -725,6 +835,8 @@ rsi_persistence_testkit::payload_contract!(
         states.push(task.clone());
         task.confirm(61_010).unwrap();
         task.edit(
+            None,
+            None,
             ReminderEdit {
                 prompt: Some("Publish report".to_owned()),
                 ..Default::default()
@@ -755,6 +867,8 @@ fn repeated_instructions_share_one_saved_prompt_and_trim_releases_unused_text() 
     };
     let edit = |task: &mut Task, text: &str| {
         task.edit(
+            None,
+            None,
             ReminderEdit {
                 prompt: Some(text.into()),
                 ..Default::default()

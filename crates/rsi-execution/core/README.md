@@ -6,6 +6,8 @@ requested location. Consumers pass that lease through their runtime ownership;
 they cannot reconstruct it from durable coordinates or an approval display.
 Bounded metadata reads use the same live admission without requiring a connection;
 viewing an authorized offline history never reconnects a machine implicitly.
+An admitted operation can pass its opaque guard to another in-process owner.
+The guard retains the original permit until dropped and cannot start new work.
 Metadata enumeration receives one admitted location selection. The selection is
 bounded correlation data, while its separate owned operation retains all current
 grant gates through the finite query. Consumers filter Store indexes before

@@ -29,6 +29,10 @@ Deleting and re-registering the same directory creates a new identity, so an old
 identity cannot address the replacement. Exact `get` reads by registration ID;
 `find` reads by `WorkspaceKey` and returns an optional current registration.
 Both operations authorize the record's location without filesystem access.
+For a native operation targeting a registration, `WorkspaceIngress::admit_use`
+checks the authenticated caller at its current execution location and returns
+only an opaque guard. The caller retains that guard through settlement.
+No path, connection or transferable execution authority is returned.
 
 After durable deletion the native registry notifies the mounted registration
 cleanup service by retired ID. Repeating the deletion may finish outstanding
