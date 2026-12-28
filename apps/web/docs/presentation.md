@@ -328,7 +328,8 @@ leaving native Chat or switching Session clears it. It adds no history row.
 In Chat, adjacent Markdown source lines use one line break. Blank lines
 separate paragraphs. A raw HTML tag at the start of a line introduces
 literal source on that line, without activating embedded Markdown links.
-The default reply has a 24px line height and 16px between paragraphs.
+The default reply has a 24px line height. A new paragraph adds 16px
+of separation without changing the preceding paragraph's style.
 Touch layouts give message actions a 44px target and reduce adjacent
 spacing. The virtual list uses the same gap as the displayed rows.
 

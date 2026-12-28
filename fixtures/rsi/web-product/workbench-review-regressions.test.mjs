@@ -18543,6 +18543,14 @@ async function checkStreamingMarkdown(page) {
         !separator.previousElementSibling.querySelector('[data-entry-id="parent"]')) {
       throw Error("Inherited entries must precede their labelled separator");
     }
+    const first = show("First").firstElementChild;
+    const margin = getComputedStyle(first).marginBottom;
+    const second = show("First\n\nSecond").lastElementChild;
+    const gap = second.getBoundingClientRect().top - first.getBoundingClientRect().bottom;
+    if (second.previousElementSibling !== first || Math.abs(gap - 16) > 0.01 || margin !== getComputedStyle(first).marginBottom) {
+      throw Error("Appended paragraph changed its predecessor or gap: " +
+        JSON.stringify({margin, after:getComputedStyle(first).marginBottom, gap}));
+    }
     const initial = show(prefix);
     const controls = new MutationObserver(() => {});
     for (const element of document.querySelectorAll('[data-action="earlier-history"], .rsi-inherited-divider, .rsi-trajectory-filter')) {
