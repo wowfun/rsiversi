@@ -20868,6 +20868,14 @@ async function checkRecordedEdits(context, origin, locale) {
     const progress = dock.locator(".rsi-todo-progress");
     assert(!(await progress.textContent()).includes("0"));
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'todo-expanded-'+locale+'.png')});
+    await page.emulateMedia({contrast:"more"});
+    const surface = await dock.evaluate(el => {
+      const style = getComputedStyle(el);
+      return {fill:style.backgroundColor, blur:style.backdropFilter};
+    });
+    assert.match(surface.fill, /^rgb\(/, "increased contrast requires a solid checklist");
+    assert.equal(surface.blur, "none");
+    await page.emulateMedia({contrast:"no-preference"});
     const edits = page.locator('.rsi-changed-files[data-turn-id=t]');
     await edits.waitFor();
     assert.equal(await edits.locator(".rsi-edited-file").count(),4);

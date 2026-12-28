@@ -3562,16 +3562,15 @@ html[data-input-modality="keyboard"] .rsi-child-composer-card:has(textarea:focus
   inset: 0;
   z-index: -1;
   border-radius: inherit;
-  background: var(--rsi-surface);
   pointer-events: none;
 }
+:is(.rsi-panel-choices, .rsi-directory-options) > .rsi-menu-material,
+.rsi-todo-dock { background: var(--rsi-surface); }
 @supports (backdrop-filter: blur(1px)) {
   @media (prefers-reduced-transparency: no-preference) and (prefers-contrast: no-preference) {
-    :is(.rsi-footer-menu, .rsi-inspector-choices, .rsi-view-choices, .rsi-context-menu):popover-open {
-      background: var(--rsi-menu-surface);
-      backdrop-filter: blur(40px) saturate(150%);
-    }
-    :is(.rsi-panel-choices, .rsi-directory-options) > .rsi-menu-material {
+    :is(.rsi-footer-menu, .rsi-inspector-choices, .rsi-view-choices, .rsi-context-menu):popover-open,
+    :is(.rsi-panel-choices, .rsi-directory-options) > .rsi-menu-material,
+    .rsi-todo-dock {
       background: var(--rsi-menu-surface);
       backdrop-filter: blur(40px) saturate(150%);
     }
@@ -11521,8 +11520,6 @@ button.rsi-history-notice { cursor: pointer; }
   margin-block-end: 6px;
   overflow: hidden;
   --rsi-elevation-stroke-color: var(--rsi-border-l1);
-  background: var(--rsi-menu-surface);
-  backdrop-filter: blur(40px) saturate(150%);
   box-shadow: var(--rsi-elevation-panel);
   border-radius: 16px;
   color: var(--rsi-text-muted);

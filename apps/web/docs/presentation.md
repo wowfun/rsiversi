@@ -3601,7 +3601,9 @@ Close the turn with its recorded file changes, linked deliverables and
 plan when present. Keep a current checklist near the draft, with the
 active task visible while folded and progress by status when expanded.
 Keep counts readable in compact panes, wrapping when necessary. The
-summary has a 44-pixel touch target. The list scrolls separately.
+summary has a 44-pixel touch target. The list scrolls separately. The
+checklist uses the menu surface, including its opaque fallback for increased
+contrast, reduced transparency or missing filter support.
 Keep the native plan control in the composer action row. The owner’s
 exit action shows a close glyph on hover or keyboard focus, with `/plan off`
 in the tooltip. A reopened plan retains that control. Use the reading
