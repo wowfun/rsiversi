@@ -320,10 +320,10 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     const tile = element("span", "", "rsi-mine-entry-icon");
     const label = element("span", title, "rsi-mine-entry-label");
     tile.append(artwork);
-    entry.append(tile, label);
     const arrow = icon(doc, "chevron-right");
     arrow.classList.add("rsi-mine-entry-chevron");
-    row.append(entry, arrow);
+    entry.append(tile, label, arrow);
+    row.append(entry);
     parent.append(row);
     return {row, button:entry, label};
   }

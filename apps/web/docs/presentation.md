@@ -2864,7 +2864,9 @@ view of a clean profile. Use the sparkle icon for official enhancements.
 Filtering inside the left rail matches names, summaries, package IDs, and English setting keys locally without
 fetching Host data. The padded search label focuses the field. On touch devices
 the search label and the Add MCP server action each provide at least 44 × 44
-CSS pixels of hit area. While filtering, collapsed entries in an enabled group
+CSS pixels of hit area. On phones the chevron belongs to the row button,
+so tapping the arrow opens the same detail as tapping the label. Keep the
+server switch a separate target. While filtering, collapsed entries in an enabled group
 participate and disabled groups contribute no matches. Tab follows the displayed
 order. A keyboard-focused settings entry shows its summary below the name.
 Back restores focus to the originating row, or to search if the row was

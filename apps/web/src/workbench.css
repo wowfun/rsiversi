@@ -12303,12 +12303,10 @@ button.rsi-history-notice { cursor: pointer; }
 .rsi-mine-entries { display: contents; }
 .rsi-mine-entry-chevron {
   display: none;
-  flex: none;
-  width: 14px;
-  height: 14px;
-  margin-inline-end: 6px;
-  color: var(--rsi-text-caption);
-  stroke-width: 1.25;
+  grid-column: 3;
+  width: 16px;
+  height: 16px;
+  color: var(--rsi-text-tertiary);
 }
 .rsi-mine-more-btn {
   display: inline-flex;

@@ -107,6 +107,17 @@ async function exercise(locale) {
     const box = row.getBoundingClientRect();
     return box.bottom <= innerHeight && row.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
   }), 'Connectors should be visible on first opening Plugins');
+  phase = locale + ' phone entry chevron';
+  const arrow = shortcuts.locator('.rsi-mine-entry-row:has([data-settings-page=titles]) .rsi-mine-entry-chevron');
+  const arrowBox = await arrow.boundingBox();
+  assert(await arrow.evaluate((node,box) =>
+    document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)
+      ?.closest('button')?.dataset.settingsPage === 'titles',arrowBox),
+    'A precise click on the chevron should reach the row button');
+  await page.touchscreen.tap(arrowBox.x + arrowBox.width / 2, arrowBox.y + arrowBox.height / 2);
+  assert.equal(await detail.count(),1,'Tapping a visible row chevron should open its detail');
+  assert.equal(await detail.getAttribute('data-plugin-settings'),'titles');
+  await back();
   for (const key of ['auto-review','timeline','translation']) {
     await search.fill(key);
     await search.press('Enter');
