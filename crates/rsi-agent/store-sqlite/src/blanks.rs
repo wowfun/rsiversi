@@ -568,7 +568,18 @@ impl BlankStore {
             .state
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        transaction.commit()?;
+        // Keep the connection available until both views agree. An error
+        // from COMMIT can follow publication. Each ID was newly inserted by
+        // this transaction, so any one of them proves the atomic promotion.
+        if let Err(error) = transaction.execute_batch("COMMIT") {
+            if transaction.is_autocommit()
+                && let Some(id) = promoted.first()
+                && let Ok(true) = transaction.query_row(IN_CATALOG, [id.as_str()], |row| row.get(0))
+            {
+                state.remove_promoted(promoted);
+            }
+            return Err(error);
+        }
         Ok(state.remove_promoted(promoted))
     }
 
@@ -1247,6 +1258,49 @@ mod tests {
         // Mixed listing merges SQLite (id1) and blank unit (id2) cleanly.
         let mixed = reopened.list_sessions(None, 10).await.unwrap();
         assert_eq!(mixed.sessions, vec![id1, id2]);
+    }
+
+    #[tokio::test]
+    async fn failed_promotion_commit_exposes_only_the_catalog_outcome() {
+        for published in [false, true] {
+            let root = private_tempdir();
+            let (_, records) = MemoryBlankUnit::new();
+            let open = || {
+                SqliteStore::open_with_blanks(
+                    root.path(),
+                    MemoryBlankUnit::open_from(records.clone()),
+                )
+                .unwrap()
+            };
+            let store = open();
+            let header = test_header("uncertain-promotion");
+            let id = header.session_id().clone();
+            store.save_blank(header.clone(), None).await.unwrap();
+            if published {
+                crate::tests::fail_commit_notification(&store);
+            } else {
+                crate::tests::refuse_commit(&store);
+            }
+            let error = store
+                .append(AppendBatch {
+                    session_id: id.clone(),
+                    expected_seq: 0,
+                    header: Some(header),
+                    facts: vec![test_fact(1).into()],
+                })
+                .await
+                .unwrap_err();
+            assert!(matches!(error, StoreError::Io(_)), "{error:?}");
+            let current = store.read_facts(&id, 0, 1, 1 << 20).await.unwrap();
+            assert_eq!(current.facts.len(), usize::from(published));
+            assert_eq!(store.inner.blanks.contains(&id), !published);
+            drop(store);
+            let reopened = open();
+            assert_eq!(
+                reopened.read_facts(&id, 0, 1, 1 << 20).await.unwrap().facts,
+                current.facts
+            );
+        }
     }
 
     #[tokio::test]

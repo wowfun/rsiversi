@@ -133,6 +133,36 @@ impl SqliteStore {
     }
 }
 
+// SQLite invokes its WAL hook after committing, but propagates hook errors
+// back to the caller of COMMIT.
+pub(crate) fn fail_commit_notification(store: &SqliteStore) {
+    let mut slot = store.test_catalog().writer.lock().unwrap();
+    let mut armed = true;
+    slot.connection
+        .as_mut()
+        .unwrap()
+        .wal_hook(Some(move |_: &mut rusqlite::hooks::Wal, _| {
+            if std::mem::take(&mut armed) {
+                return Err(rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_IOERR_WRITE),
+                    Some("injected WAL notification failure".into()),
+                ));
+            }
+            Ok(())
+        }))
+        .unwrap();
+}
+
+pub(crate) fn refuse_commit(store: &SqliteStore) {
+    let mut slot = store.test_catalog().writer.lock().unwrap();
+    let mut armed = true;
+    slot.connection
+        .as_mut()
+        .unwrap()
+        .commit_hook(Some(move || std::mem::take(&mut armed)))
+        .unwrap();
+}
+
 #[cfg(any(unix, windows))]
 #[test]
 fn offline_operations_preserve_an_unmaterialized_store() {

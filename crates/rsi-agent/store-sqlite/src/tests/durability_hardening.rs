@@ -400,26 +400,6 @@ async fn failed_rollback_keeps_recovery_intent_and_never_pads_missing_log_bytes(
     }
 }
 
-// SQLite invokes its WAL hook after committing, but propagates hook errors
-// back to the caller of COMMIT.
-fn fail_commit_notification(store: &SqliteStore) {
-    let mut slot = store.test_catalog().writer.lock().unwrap();
-    let mut armed = true;
-    slot.connection
-        .as_mut()
-        .unwrap()
-        .wal_hook(Some(move |_: &mut rusqlite::hooks::Wal, _| {
-            if std::mem::take(&mut armed) {
-                return Err(rusqlite::Error::SqliteFailure(
-                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_IOERR_WRITE),
-                    Some("injected WAL notification failure".into()),
-                ));
-            }
-            Ok(())
-        }))
-        .unwrap();
-}
-
 #[tokio::test]
 async fn commit_notification_error_preserves_a_published_log_extension() {
     let root = private_tempdir();
@@ -460,48 +440,61 @@ async fn commit_notification_error_preserves_a_published_log_extension() {
 }
 
 #[tokio::test]
-async fn commit_notification_error_preserves_a_published_checkpoint() {
-    let root = private_tempdir();
-    let store = SqliteStore::open(root.path()).unwrap();
-    let id = seed_session(&store, "checkpoint-commit-error").await;
-    write_test_checkpoint(&store, &id, b"old").await;
-    fail_commit_notification(&store);
-    let error = store
-        .write_context_checkpoint(WriteContextCheckpoint {
-            session_id: id.clone(),
-            expected_durable_seq: 1,
-            checkpoint: StoredContextCheckpoint {
-                header_fingerprint: test_header(id.as_str()).fingerprint().to_owned(),
-                through_seq: 1,
-                bytes: rsi_api_protocol::ByteBudget::default()
-                    .copy(b"new")
-                    .unwrap(),
-            },
-        })
-        .await
-        .unwrap_err();
-    assert!(matches!(error, StoreError::Io(_)), "{error:?}");
-    drop(store);
-    let generation = {
-        let db = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
-        crate::catalog_records::read_live_session_meta(&db, &id)
+async fn checkpoint_commit_errors_preserve_only_the_published_generation() {
+    for published in [false, true] {
+        let root = private_tempdir();
+        let store = SqliteStore::open(root.path()).unwrap();
+        let id = seed_session(&store, "checkpoint-commit-error").await;
+        write_test_checkpoint(&store, &id, b"old").await;
+        if published {
+            fail_commit_notification(&store);
+        } else {
+            refuse_commit(&store);
+        }
+        let error = store
+            .write_context_checkpoint(WriteContextCheckpoint {
+                session_id: id.clone(),
+                expected_durable_seq: 1,
+                checkpoint: StoredContextCheckpoint {
+                    header_fingerprint: test_header(id.as_str()).fingerprint().to_owned(),
+                    through_seq: 1,
+                    bytes: rsi_api_protocol::ByteBudget::default()
+                        .copy(b"new")
+                        .unwrap(),
+                },
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(error, StoreError::Io(_)), "{error:?}");
+        drop(store);
+        let generation = {
+            let db = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
+            crate::catalog_records::read_live_session_meta(&db, &id)
+                .unwrap()
+                .ck
+                .unwrap()
+                .generation
+        };
+        assert_eq!(generation, if published { 2 } else { 1 });
+        assert_eq!(
+            session_checkpoint_path(root.path(), &id, 2).exists(),
+            published
+        );
+        let reopened = SqliteStore::open(root.path()).unwrap();
+        let checkpoint = reopened
+            .read_context_checkpoint(&id, rsi_api_protocol::ByteBudget::default().into())
+            .await
             .unwrap()
-            .ck
-            .unwrap()
-            .generation
-    };
-    assert_eq!(generation, 2);
-    assert!(session_checkpoint_path(root.path(), &id, generation).exists());
-    let reopened = SqliteStore::open(root.path()).unwrap();
-    let checkpoint = reopened
-        .read_context_checkpoint(&id, rsi_api_protocol::ByteBudget::default().into())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(checkpoint.bytes.as_bytes(), b"new");
-    drop(reopened);
-    SqliteStore::verify(root.path()).unwrap();
+            .unwrap();
+        assert_eq!(
+            checkpoint.bytes.as_bytes(),
+            if published { b"new" } else { b"old" }
+        );
+        drop(reopened);
+        SqliteStore::verify(root.path()).unwrap();
+    }
 }
+
 #[tokio::test]
 async fn refused_catalog_commit_recovers_only_the_previously_published_log() {
     let root = private_tempdir();
@@ -511,15 +504,7 @@ async fn refused_catalog_commit_recovers_only_the_previously_published_log() {
     seed_sealed_history(&store, header).await;
     let path = session_log_path(root.path(), &id);
     let previous = std::fs::read(&path).unwrap();
-    {
-        let mut slot = store.test_catalog().writer.lock().unwrap();
-        let mut armed = true;
-        slot.connection
-            .as_mut()
-            .unwrap()
-            .commit_hook(Some(move || std::mem::take(&mut armed)))
-            .unwrap();
-    }
+    refuse_commit(&store);
     let turn = TurnId::new("turn-1").unwrap();
     store
         .append(AppendBatch {

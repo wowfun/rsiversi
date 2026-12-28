@@ -189,7 +189,10 @@ the stub. The transaction borrows candidate identities from the request,
 including fork ancestry. Only compact matches enter the promotion set.
 An identity reached through multiple branches is inserted once. An aborted
 promotion leaves the compact entry available. Promotions commit and retire
-the in-memory entries under the same compact-store write lock. No such lock is needed to commit an ordinary
+the in-memory entries under the same compact-store write lock. If SQLite
+reports an error after commit, an autocommit lookup under that lock can
+confirm the atomic promotion. Confirmed catalog rows then take precedence
+over compact stubs on live reads as well as reopen. No such lock is needed to commit an ordinary
 catalog write. Access, activity and history selections take one compact view
 across the start of their SQLite read snapshot. A selection answered entirely
 by compact entries uses no catalog reader. History releases the view before
