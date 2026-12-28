@@ -1139,8 +1139,10 @@ code, signal or explicit missing exit code once on a failed foreground
 command's disclosure row. Its terminal banner retains the run-state dot.
 Promoted, spilled and background receipts without a foreground outcome
 stay statusless. The open running command previews its current output.
-A long completed block folds its middle while preserving the first and
-last lines and full Copy content.
+The command and its output follow Code font and Code font size in Settings
+for both foreground tools and background jobs. Font changes keep an open
+output stream attached. A long completed block folds its middle while
+preserving the first and last lines and full Copy content.
 A collapsed file read names the path from its result. Byte reads use the recorded page
 heading, including its byte range. Expanding either read shows the returned
 page. Searches keep their coverage notes, patch results

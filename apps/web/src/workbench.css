@@ -2668,14 +2668,11 @@ html[data-input-modality="keyboard"] .rsi-file-nav-header input[type="search"]:f
   grid-column: 1 / -1;
   margin: 2px 6px 12px;
   padding: 0;
-  --rsi-terminal-command-whitespace: pre-wrap;
   --rsi-terminal-line-whitespace: pre-wrap;
   --rsi-terminal-output-max-height: 288px;
 }
 .rsi-job-output [data-terminal] {
   --rsi-terminal-gutter: 12px;
-  --rsi-terminal-line-height: 18px;
-  --rsi-terminal-card-font: 11px / 16px var(--rsi-code-font);
   margin: 0;
   border: 0.5px solid var(--rsi-border-l1);
 }
@@ -2690,7 +2687,7 @@ html[data-input-modality="keyboard"] .rsi-file-nav-header input[type="search"]:f
 .rsi-terminal-card {
   --rsi-terminal-radius: var(--rsi-radius-lg);
   --rsi-terminal-line-height: 22px;
-  --rsi-terminal-card-font: var(--rsi-code-font-size, 12px) / 22px var(--rsi-code-font);
+  --rsi-terminal-card-font: var(--rsi-code-font-size) / var(--rsi-terminal-line-height) var(--rsi-code-font);
   --rsi-terminal-gutter: 30px;
   --rsi-terminal-bg: light-dark(#f9fafb, #1b1b1c);
   position: relative;
@@ -2702,11 +2699,12 @@ html[data-input-modality="keyboard"] .rsi-file-nav-header input[type="search"]:f
   color: var(--rsi-text);
   overflow: hidden;
 }
-.rsi-tool-terminal {
-  --rsi-terminal-line-height: 18px;
-  --rsi-terminal-card-font: 11px / 18px var(--rsi-code-font);
-  --rsi-terminal-output-max-height: 224px;
+.rsi-tool-terminal, .rsi-job-output [data-terminal] {
+  --rsi-terminal-line-height: max(18px, var(--rsi-code-font-size) + 5px);
   --rsi-terminal-command-whitespace: pre-wrap;
+}
+.rsi-tool-terminal {
+  --rsi-terminal-output-max-height: 224px;
   margin: 4px 5px 0 4px;
   border: 0.5px solid var(--rsi-border-l1);
 }
@@ -2737,7 +2735,6 @@ html[data-input-modality="keyboard"] .rsi-file-nav-header input[type="search"]:f
   align-items: baseline;
   gap: 8px;
   min-width: 0;
-  line-height: var(--rsi-terminal-line-height);
 }
 .rsi-terminal-dot {
   position: absolute;
@@ -2853,7 +2850,6 @@ html[data-input-modality="keyboard"] .rsi-file-nav-header input[type="search"]:f
   max-block-size: none;
   background: transparent;
   font: inherit;
-  line-height: var(--rsi-terminal-line-height);
   white-space: var(--rsi-terminal-line-whitespace, pre);
   overflow-wrap: anywhere;
   user-select: text;

@@ -17488,6 +17488,25 @@ async function checkWorkspaceDockStyle(page, locale) {
   }
 }
 
+async function checkTerminalCodeFont(terminal) {
+  const samples = await terminal.evaluate(async card => {
+    const {preferences} = window.__E2E__.controller;
+    const previous = preferences.store.getSnapshot().appearance.code_font_size;
+    const rows = [card.querySelector(".rsi-terminal-command"),card.querySelector(".rsi-terminal-stream")];
+    const snapshots = [];
+    for (const size of [16,10]) {
+      await preferences.save("appearance","code_font_size",size);
+      snapshots.push(rows.map(row => {
+        const style = getComputedStyle(row);
+        return row.isConnected && parseFloat(style.lineHeight) > size && style.fontSize;
+      }));
+    }
+    await preferences.save("appearance","code_font_size",previous);
+    return snapshots;
+  });
+  assert.deepEqual(samples,[["16px","16px"],["10px","10px"]]);
+}
+
 async function checkToolResults(page, locale) {
   const previous = await page.evaluate(() => {
     const {store} = window.__E2E__.controller;
@@ -17659,6 +17678,8 @@ async function checkToolResults(page, locale) {
     }),{kind:"foreground",turn_id:"checks",effect_id:"command-1"});
     await shellRow.locator('[data-terminal-output]').filter({hasText:"2 suites passed"}).waitFor();
     assert.match(await shellRow.innerText(),/warning/);
+    await checkTerminalCodeFont(shellRow.locator("[data-terminal]"));
+    assert.equal(await previewCount(),1);
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'command-live-'+locale+'.png')});
     await command.press('Space');
     await shellRow.locator('[data-terminal]').waitFor({state:'detached'});
@@ -23791,6 +23812,7 @@ async function checkPanelJobs(context, origin, locale) {
     });
     assert.equal(await region.locator('pre').textContent(),'ready\nwarnings: 0');
     assert.equal(await region.locator('pre span').first().textContent(),'ready');
+    await checkTerminalCodeFont(region.locator("[data-terminal]"));
     if (process.env.RSI_WEB_REPORT) await panel.screenshot({path:join(process.env.RSI_WEB_REPORT,'jobs-'+locale+'.png')});
     const retained = await heading.elementHandle();
     const same = () => page.evaluate(() => {
