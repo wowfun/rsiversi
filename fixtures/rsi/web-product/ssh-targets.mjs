@@ -272,16 +272,36 @@ try {
   const heading = id => page.locator(`[data-action="toggle-workspace"][data-workspace-id="${id}"]`);
   const remoteVisible = () => recent?.some(row => row.session === sessionId);
   await heading(remoteId).waitFor();
-  // A file preview can use an unpublished draft. Enroll it without starting a model turn.
-  await submitSessionPrompt(page, sessionId, 'Remote directory verification', 'next_step');
-  await waitUntil(remoteVisible, 'initial remote Session');
   const composer = page.locator('[data-composer-input]').first();
   const draft = 'Keep this edit with the authorized conversation';
   const row = page.locator(`#rsi-navigation [data-session-id="${sessionId}"]`);
   const search = page.locator('[data-action="search-history"]');
   const result = page.locator(`search.rsi-history-search [data-session-id="${sessionId}"]`);
-  await row.waitFor();
+  const newSession = async id => {
+    await heading(id).hover();
+    await page.locator(`[data-action="new-workspace-session"][data-workspace-id="${id}"]`).click();
+    await page.locator(`[data-action="select-workspace"][aria-current="true"][data-workspace-id="${id}"]`).waitFor();
+  };
   await composer.fill(draft);
+  await newSession(localId);
+  await row.waitFor({state:'detached'});
+  await search.click();
+  await result.waitFor();
+  grant(false);
+  await heading(remoteId).waitFor({state:'detached'});
+  await result.waitFor({state:'detached'});
+  await page.locator('[data-action="close-search"]').click();
+  grant(true);
+  await heading(remoteId).waitFor();
+  assert.equal(await composer.evaluate(el => el.value), '');
+  await newSession(remoteId);
+  await page.waitForFunction(expected => document.querySelector('[data-composer-input]')?.value === expected, draft);
+  checks.push('an inactive private SSH draft leaves Search on withdrawal and resumes only on authorized return');
+
+  // Enroll the draft without starting a model turn.
+  await submitSessionPrompt(page, sessionId, 'Remote directory verification', 'next_step');
+  await waitUntil(remoteVisible, 'initial remote Session');
+  await row.waitFor();
   grant(false);
   await heading(remoteId).waitFor({state:'detached'});
   await waitUntil(() => !remoteVisible(), 'remote Session disappeared');

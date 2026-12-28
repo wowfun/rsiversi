@@ -175,7 +175,11 @@ export function createHistorySearch(
       return {item, title:conversationTitle(title, draftKind).toLowerCase(), path:cwd.toLowerCase(), id:sessionId.toLowerCase()};
     });
   }
-  let sessions = controller.store.getSnapshot().sessions;
+  const privateRemote = (item: SessionSummaryItem) =>
+    item.draftKind === "local" && item.workspaceCoordinates?.location.kind === "ssh";
+  let sourceSessions: SessionSummaryItem[] | undefined;
+  let sessions: SessionSummaryItem[] = [];
+  let hasRemoteDrafts = false;
   let publication = controller.directorySnapshot;
   let composing = false;
   let index: ReturnType<typeof indexSessions> | undefined;
@@ -280,9 +284,20 @@ export function createHistorySearch(
     rows.clear();
     const snapshot = controller.store.getSnapshot();
     canRestore = snapshot.canArchive;
-    const currentSessions = snapshot.sessions;
-    if (sessions !== currentSessions) {
-      sessions = currentSessions;
+    const foldersChanged = cachedWsSource !== snapshot.workspaces;
+    if (foldersChanged || !cachedWsMap || !cachedWsPathMap) {
+      cachedWsSource = snapshot.workspaces;
+      const list = snapshot.workspaces ?? [];
+      cachedWsMap = workspaceLabels(list);
+      cachedWsPathMap = new Map(list.map(ws => [ws.path.replace(/[\\/]+$/, ""), cachedWsMap!.get(ws.id)?.name ?? ws.name]));
+    }
+    const wsMap = cachedWsMap;
+    const wsPathMap = cachedWsPathMap;
+    if (sourceSessions !== snapshot.sessions || (hasRemoteDrafts && foldersChanged)) {
+      sourceSessions = snapshot.sessions;
+      hasRemoteDrafts = sourceSessions.some(privateRemote);
+      sessions = hasRemoteDrafts ? sourceSessions.filter(item =>
+        !privateRemote(item) || item.workspaceId && wsMap.has(item.workspaceId)) : sourceSessions;
       index = undefined;
     }
     let found: Row[] = [];
@@ -310,18 +325,9 @@ export function createHistorySearch(
         clearTitles();
         start = offset;
       }
-      const snap = controller.store.getSnapshot();
-      const wsList = snap.workspaces ?? [];
-      const activeId = snap.activeSessionId;
+      const activeId = controller.store.getSnapshot().activeSessionId;
       const end = Math.min(start + 32, found.length);
       let position = 0;
-      if (cachedWsSource !== wsList || !cachedWsMap || !cachedWsPathMap) {
-        cachedWsSource = wsList;
-        cachedWsMap = workspaceLabels(wsList);
-        cachedWsPathMap = new Map(wsList.map(ws => [ws.path.replace(/[\\/]+$/, ""), cachedWsMap!.get(ws.id)?.name ?? ws.name]));
-      }
-      const wsMap = cachedWsMap;
-      const wsPathMap = cachedWsPathMap;
       for (let i = start; i < end; ++i) {
         const item = found[i]!;
         const id = item.sessionId;
@@ -639,7 +645,9 @@ export function createHistorySearch(
     input.focus({preventScroll:true});
   }
   function syncDirectory() {
-    if (!controller.directorySnapshot || publication === controller.directorySnapshot) return;
+    const next = controller.directorySnapshot;
+    if ((!next || publication === next) &&
+        (!hasRemoteDrafts || cachedWsSource === controller.store.getSnapshot().workspaces)) return;
     const restoreFocus = scroll.contains(doc.activeElement);
     filterRecent(composing ? "composing" : "typing");
     if (restoreFocus) input.focus({preventScroll:true});

@@ -1215,7 +1215,7 @@ test("a new authorized directory retires prior search results without interrupti
     controller.store.setState({sessions:[]});
     controller.directorySnapshot = {revision:"7"};
     search.syncDirectory();
-    assert.equal(row(),null);
+    assert.ok(!row());
     assert.equal(doc.activeElement,input);
     assert.equal(input.value,"Remote");
     assert(streams[0].stopped);
@@ -1225,6 +1225,35 @@ test("a new authorized directory retires prior search results without interrupti
     search.syncDirectory();
     assert.equal(form.getAttribute("aria-busy"),null);
     assert.equal(streams.length,1);
+  } finally {
+    search.dispose();
+    globalThis.window = previous;
+  }
+});
+
+test("private SSH drafts follow their exact workspace grant even without a Session publication", () => {
+  const {doc, win} = createFakeEnv();
+  const previous = globalThis.window;
+  globalThis.window = win;
+  const remote = {id:"one",name:"Workspace",location:{kind:"ssh",target:"target"},path:"/remote"};
+  const local = {...remote,id:"two",location:{kind:"local"}};
+  const sessions = [remote,local].map(({id,path,location})=>({
+    sessionId:id,workspaceId:id,workspaceCoordinates:{location,path},title:null,
+    draftKind:"local",cwd:path,isFork:true,
+  }));
+  const controller = {directorySnapshot:{revision:"12"}, store:createStore({sessions,workspaces:[remote,local]})};
+  const search = createHistorySearch(doc,controller,() => {},historyDirectory());
+  doc.body.append(search.element);
+  try {
+    const row = id => search.element.querySelector(`[data-session-id='${id}']`);
+    assert.ok(row("one"));
+    controller.store.setState({sessions,workspaces:[local]});
+    search.syncDirectory();
+    assert.ok(!row("one"),"unavailable SSH draft should leave the results");
+    assert.ok(row("two"));
+    controller.store.setState({sessions,workspaces:[remote,local]});
+    search.syncDirectory();
+    assert.ok(row("one"));
   } finally {
     search.dispose();
     globalThis.window = previous;

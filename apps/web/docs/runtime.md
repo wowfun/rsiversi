@@ -571,6 +571,9 @@ serve pagination, explicit refresh and clients without a live transport.
 The sidebar ties cached archives and open search results to the current
 authorized first-page publication. Refresh the current search when this
 page changes, preserving the input, scope and any ongoing IME composition.
+The Host directory omits unpublished drafts. Show an unpublished SSH draft
+in search while its exact workspace is in the authorized inventory.
+Removing it from results preserves the draft for an authorized return.
 For open conversations outside that page, only an explicit null in the
 authorized exact lookup confirms that the target was removed or became
 inaccessible. Close that conversation and its panels, keeping unsent
