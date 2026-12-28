@@ -2717,11 +2717,19 @@ Object.assign(window.__E2E__, {
       await nav.locator('[data-action=search-history]').tap();
       const history = nav.locator('search.rsi-history-search');
       await touchTargets(history.locator('[role=searchbox], [data-action=close-search], select'), 3);
+      await checkSearchControls(history);
       const historyQuery = history.getByRole('searchbox');
       await historyQuery.fill('paged query');
       await historyQuery.press('Enter');
       await history.getByRole('button', {name:locale === 'en' ? 'More results' : '更多结果'}).tap();
       await touchTargets(history.locator('summary, footer button'), 2);
+      await touchPage.setViewportSize({width:320, height:370});
+      for (const item of [history.locator('footer button'), history.locator('summary')]) {
+        await item.focus();
+        await touchTargets(item, 1);
+        await checkSearchControls(history);
+      }
+      await touchPage.setViewportSize({width:390, height:844});
       await history.locator('[data-action=close-search]').tap();
       await nav.locator('[data-action=footer-menu]').tap();
       await touchTargets(nav.locator('.rsi-footer-menu button'), 2);
@@ -7639,6 +7647,19 @@ async function checkConnectorTabs(context, origin, locale) {
   }
 }
 
+async function checkSearchControls(search) {
+  assert(await search.getByRole("combobox").evaluate(el => {
+    const box = el.getBoundingClientRect();
+    return document.elementFromPoint(box.left + box.width / 2, box.bottom - 2) === el;
+  }), "the archive filter must be reachable before scrolling through results");
+  assert(await search.locator("[data-action=close-search]").evaluate(el => {
+    const target = el.getBoundingClientRect();
+    const icon = el.querySelector("svg").getBoundingClientRect();
+    return Math.abs(target.left + target.right - icon.left - icon.right) < 2 &&
+      Math.abs(target.top + target.bottom - icon.top - icon.bottom) < 2;
+  }), "the close glyph must be centered on its target");
+}
+
 async function checkHistoryArchive(context, origin, locale) {
   const page = await context.newPage();
   try {
@@ -7691,12 +7712,21 @@ async function checkHistoryArchive(context, origin, locale) {
     const filter = search.getByRole("combobox");
     const ids = () => search.locator("[data-session-id]").evaluateAll(rows => rows.map(row => row.dataset.sessionId));
     await page.locator('[data-action="search-history"]:visible').first().click();
+    await checkSearchControls(search);
+    const viewport = page.locator('.rsi-sidebar-scroll');
+    assert.equal(await viewport.evaluate(el => el.scrollTop), 0);
     await query.fill("match");
     await query.press("Enter");
     assert.deepEqual(await ids(), ["live"]);
+    await query.hover();
+    await page.mouse.wheel(0, 400);
+    await page.waitForFunction(() => document.querySelector('.rsi-sidebar-scroll').scrollTop > 0);
+    const fieldPosition = await query.boundingBox();
     await filter.selectOption("only");
     assert.equal(await query.inputValue(),"match");
     assert.deepEqual(await ids(), ["older"]);
+    assert.deepEqual(await query.boundingBox(), fieldPosition);
+    await checkSearchControls(search);
     await query.press("Escape");
     await page.locator('[data-action="session-view-options"]').click();
     assert.equal(await page.locator('[data-action="filter-only-archived"]').getAttribute("aria-checked"), "true");

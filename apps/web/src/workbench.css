@@ -10448,10 +10448,8 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 }
 .rsi-history-results [data-history="messages"] > div:focus-within { background-color: var(--rsi-hover-bg); }
 .rsi-sidebar-scroll[data-search] > .rsi-sidebar-directory {
-  flex: 1 0 auto;
-  height: auto;
-  display: flex;
-  flex-direction: column;
+  flex: none;
+  height: 100cqh;
 }
 .rsi-history-results button.rsi-search-result-row,
 .rsi-history-results [data-history="messages"] > div {
@@ -10496,10 +10494,9 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   flex: none;
   display: flex;
   align-items: center;
-  gap: 6px;
   height: 32px;
   margin: 0 4px;
-  padding: 0 4px 0 8px;
+  padding-inline: 8px 4px;
   background: transparent;
   border: 0.5px solid var(--rsi-border-l4);
   border-radius: 12px;
@@ -10516,25 +10513,26 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   flex: 1;
   min-width: 0;
 }
-.rsi-history-search .rsi-search-field { padding-inline: 10px 2px; }
-.rsi-history-search .rsi-search-field input { margin-inline-start: -2px; padding: 0 2px 2px; }
+/* Keep the first result and the archive selector in reach on short screens. */
+.rsi-history-search .rsi-search-field { scroll-margin-block: 6px 100px; }
+.rsi-history-search .rsi-search-field input { padding: 0 2px 2px; }
 .rsi-search-field input:focus { outline: none; }
 @media (pointer: coarse) {
   .rsi-search-field input { font-size: 16px; }
   .rsi-history-search .rsi-search-field input { padding-block: 1px; }
 }
-.rsi-search-field .rsi-icon { width: 12px; height: 12px; flex: none; }
-.rsi-search-field > .rsi-icon { width: 12px; height: 12px; color: var(--rsi-text-caption); }
-.rsi-search-field button { width: 24px; height: 24px; margin-inline-end: -4px; display: grid; place-items: center; padding: 0; color: var(--rsi-text-muted); }
+.rsi-search-field > .rsi-icon { width: 12px; height: 12px; flex: none; margin-inline-end: 6px; color: var(--rsi-text-muted); }
+.rsi-search-field button { width: 24px; height: 24px; justify-content: center; padding: 0; color: var(--rsi-text-muted); }
+.rsi-search-field button .rsi-icon { width: 14px; height: 14px; }
 .rsi-history-controls {
+  position: sticky;
+  bottom: 0;
   flex: none;
   min-width: 0;
   min-height: 28px;
-  margin-inline: 4px;
-  padding-inline: 4px;
+  padding-inline: 8px;
   border: none;
-  border-radius: var(--rsi-radius-md);
-  background: transparent;
+  background: var(--rsi-sidebar);
   cursor: pointer;
   font: inherit;
   color: var(--rsi-text-muted);

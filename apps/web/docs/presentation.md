@@ -1496,11 +1496,13 @@ reader partway through history leaves the position alone. The
 Search opens in place of the directory in the left sidebar. Its launcher and
 keyboard shortcut expand a collapsed rail or open the compact drawer. Repeating
 the shortcut focuses the existing search. A wide workbench keeps the selected
-conversation visible and usable. Results scroll between a fixed search field
-and archive selector. Enter submits the query. Closing the sidebar releases the
-search, including pending requests. Opening search scrolls the full search
-area into view. Search text and results stay in memory
-only while search is open.
+conversation visible and usable. Opening search reveals its field and archive
+selector without hiding panel shortcuts that already fit. The close icon
+stays centered inside its full hit area. Scrolling moves the shortcuts away
+before the results, keeping the archive selector visible. The search section
+fills the sidebar viewport even with no matches, so refining a query preserves
+the field's position. Enter submits the query. Closing the sidebar releases
+search text, results and pending requests.
 An empty search shows the loaded directory in order. Typing filters recent
 conversation titles and paths locally. Saved title matches merge into that
 order by session identity when Navigation returns them. An empty first

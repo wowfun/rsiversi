@@ -629,7 +629,7 @@ export function createHistorySearch(
   });
   filterRecent();
   function focus() {
-    element.scrollIntoView({block:"nearest"});
+    field.scrollIntoView({block:"nearest"});
     input.focus({preventScroll:true});
   }
   return { element, scroll, focus, dismiss: () => { cancel(); close(false); }, dispose() { cancel(); conceal(); } };
