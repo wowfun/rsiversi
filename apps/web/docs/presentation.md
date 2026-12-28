@@ -131,9 +131,13 @@ composer hints. When changing themes, update the card and caption together. The 
 default shell and choosing a different one. Its title aligns with the
 chooser on a 20-pixel line. Each control owns its full hit area and focus
 ring. Browser and More tools share the final row from 320 pixels wide. Choosing
-a card replaces Start unless the user has pinned it. Replacing an unpinned
-Start closes its old split or floating pane. If the only tab left in the
-strip closes or floats, the collapsed strip uses Start, returning it from
+a card replaces Start unless the user has pinned it. A destination chosen
+from the secondary pane opens in that pane, preserving the primary view.
+Keyboard focus follows the destination. If it is already the primary
+tab, reveal that tab and close the unpinned Start pane. A pinned Start
+remains available in the strip. Replacing a floating Start opens the
+destination in the dock and dismisses that unpinned float. If the only
+tab left in the strip closes or floats, the collapsed strip uses Start, returning it from
 a floating pane if needed. The tab context menu
 offers Close, Close Other Tabs and Close Tabs to the Right alongside plugin
 menu items. Context menu actions, including plugin actions, have a minimum

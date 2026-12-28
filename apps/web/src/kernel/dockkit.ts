@@ -243,7 +243,10 @@ function place(s: DockLayoutState, tab: RightDockTab, options: OpenTabOptions = 
   const floating = s.floating.length ? without(s.floating,item => item.tab === tab || item.tab === retired) : s.floating;
   let rightTab = tab;
   let secondaryTab = s.secondaryTab === tab || s.secondaryTab === retired ? null : s.secondaryTab;
-  if (options.split && !s.isCompactViewport && s.rightOpen) {
+  if (options.replaceGuide && s.secondaryTab && isGuideTab(s.secondaryTab) && tab !== s.rightTab) {
+    rightTab = s.rightTab;
+    secondaryTab = tab;
+  } else if (options.split && !s.isCompactViewport && s.rightOpen) {
     const primary = tab === s.rightTab ? dockedTabs(s).find(other => other !== tab) : s.rightTab;
     if (primary) {
       rightTab = primary;

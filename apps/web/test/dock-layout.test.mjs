@@ -233,17 +233,45 @@ test("floating and split Start return to one place when their pane changes", t =
       dock = createDockStore();
       dock.selectSession("root");
     }
+    let browser;
     if (action === "float") dock.floatTab(files);
     else if (action === "close") dock.closeTab(files);
-    else dock.openBrowserTab({replaceGuide:true});
+    else browser = {kind:"browser", id:dock.openBrowserTab({replaceGuide:true})};
     const state = dock.store.getSnapshot();
-    const replacing = action.startsWith("replace");
-    assert.equal(state.rightOpen,replacing);
-    assert.equal(state.secondaryTab,null);
+    assert.equal(state.rightOpen,!!browser);
+    const inSplit = action === "replaceSplit";
     assert.deepEqual(state.floating.map(frame => frame.tab),action === "float" ? [files] : []);
-    assert.deepEqual(state.openTabs,action === "close" ? [guide] : [files,replacing ? state.rightTab : guide]);
-    assert.equal(state.rightTab,state.openTabs.at(-1));
-    if (replacing) assert.equal(state.rightTab.kind,"browser");
+    assert.deepEqual(state.openTabs,action === "close" ? [guide] : [files,browser ?? guide]);
+    assert.equal(state.rightTab,inSplit ? state.openTabs[0] : state.openTabs.at(-1));
+    assert.equal(state.secondaryTab,inSplit ? state.openTabs[1] : null);
+  }
+});
+
+test("secondary Start preserves the primary view, pinned tab and restored split", t => {
+  storage(t);
+  for (const pinned of [false,true]) {
+    const dock = createDockStore();
+    const session = pinned ? "pinned" : "unpinned";
+    dock.selectSession(session);
+    dock.selectRightTab(files);
+    dock.openInSplit(guide);
+    if (pinned) dock.pinGuide();
+    dock.selectRightTab(review,{replaceGuide:true});
+    const restored = createDockStore();
+    restored.selectSession(session);
+    for (const {store} of [dock,restored]) {
+      const state = store.getSnapshot();
+      assert.deepEqual(state.openTabs,pinned ? [files,guide,review] : [files,review]);
+      assert.equal(state.rightTab,state.openTabs[0]);
+      assert.equal(state.secondaryTab,state.openTabs.at(-1));
+      assert.equal(state.guidePinned,pinned);
+    }
+    dock.openInSplit(guide);
+    dock.selectRightTab(files,{replaceGuide:true});
+    const state = dock.store.getSnapshot();
+    assert.equal(state.rightTab,state.openTabs[0]);
+    assert.deepEqual(state.secondaryTab,pinned ? guide : null);
+    assert.deepEqual(state.openTabs,pinned ? [files,guide,review] : [files,review]);
   }
 });
 

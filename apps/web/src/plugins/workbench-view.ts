@@ -4576,10 +4576,12 @@ export function mountWorkbenchApp(
   }
 
   function selectInspectorTab(tab: RightDockTab, keyboard = true, options?: { replaceGuide?: boolean }) {
-    const reviewStarted = prepareReviewOpen(tab, true);
+    const reviewStarted = !options?.replaceGuide && prepareReviewOpen(tab, true);
     dock.selectRightTab(tab, options);
-    if (keyboard) doc.getElementById("rsi-inspector-selected")?.focus();
-    if (!reviewStarted) activateInspectorTab(tab, true);
+    const secondary = dock.store.getSnapshot().secondaryTab;
+    const inSplit = secondary && rightDockTabEquals(secondary,tab);
+    if (keyboard) doc.getElementById(inSplit ? "rsi-inspector-secondary-selected" : "rsi-inspector-selected")?.focus();
+    if (!reviewStarted && !inSplit) activateInspectorTab(tab, true);
   }
 
   let selectedShell: string | undefined;
@@ -4616,8 +4618,9 @@ export function mountWorkbenchApp(
 
   function openBrowser(options?: { replaceGuide?: boolean }) {
     const id = dock.openBrowserTab(options);
-    const {rightTab} = dock.store.getSnapshot();
-    if (rightTab.kind === "browser" && rightTab.id === id) return tabHosts.get(rightTab)?.controls;
+    const {rightTab,secondaryTab} = dock.store.getSnapshot();
+    const tab = secondaryTab?.kind === "browser" && secondaryTab.id === id ? secondaryTab : rightTab;
+    if (tab.kind === "browser" && tab.id === id) return tabHosts.get(tab)?.controls;
   }
 
   function addBrowserTab(options?: { replaceGuide?: boolean }) {

@@ -12699,13 +12699,26 @@ async function checkInspectorPeers(context, origin, locale) {
       dock.selectRightTab({kind:"builtin",tab:"review"});
       dock.toggleSplit();
       dock.autoOpenPluginTab("ext.notes:scratchpad");
-      dock.store.setState(s=>({...s,openTabs:[{kind:"builtin",tab:"files"},...s.openTabs]}));
       dock.toggleFullscreen();
     });
     const input=page.locator('.rsi-dock-secondary input[type="search"]');
     await input.fill("note");
     assert.equal(await page.locator('.rsi-dock-header [data-action="close-inspector"]:visible').count(),1);
-    await page.locator("#rsi-e2e-dock-input").fill("Keep this");
+    const draft=page.locator("#rsi-inspector-content #rsi-e2e-dock-input");
+    await draft.fill("Keep this");
+    const add=page.locator(".rsi-dock-secondary-header [data-dock-action=add-tab]");
+    const start=page.locator("#rsi-inspector-secondary.rsi-inspector-start");
+    await add.press("Enter");
+    await start.locator("[data-guide=browser]").press("Enter");
+    const address=page.locator("#rsi-inspector-secondary .rsi-browser-address");
+    await address.waitFor();
+    assert(await address.evaluate(el=>document.activeElement===el));
+    assert.equal(await draft.inputValue(),"Keep this");
+    await add.press("Enter");
+    await start.locator("[data-guide=files]").press("Enter");
+    assert(await page.locator("#rsi-inspector-secondary-selected").evaluate(el=>document.activeElement===el));
+    assert.equal(await input.inputValue(),"note");
+    assert.equal(await draft.inputValue(),"Keep this");
     await input.focus();
     const observed=await page.evaluate(async()=>{
       const env=window.__E2E__;
