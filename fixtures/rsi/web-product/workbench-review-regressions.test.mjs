@@ -25781,7 +25781,19 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     assert.equal(await field("frequency").inputValue(),"once");
     assert.equal(await field("date").inputValue(),"2030-01-15");
     assert.equal(await field("time").inputValue(),"00:25");
+    assert.equal(await editor.locator('[name=minutes],[name=day],[name=expression],[name=rrule],.rsi-rule-week').count(),0);
+    await field("frequency").selectOption("monthly");
     assert.equal(await field("day").inputValue(),"15");
+    await field("day").fill("19");
+    await field("frequency").selectOption("interval");
+    assert.equal(await editor.locator('[name=day],.rsi-schedule-picker').count(),0);
+    await field("minutes").fill("90");
+    await field("frequency").selectOption("monthly");
+    assert.equal(await field("day").inputValue(),"19");
+    await field("frequency").selectOption("interval");
+    assert.equal(await field("minutes").inputValue(),"90");
+    await field("frequency").selectOption("once");
+    assert.equal(await field("date").inputValue(),"2030-01-15");
     await action("pick-date").click();
     await editor.locator(".rsi-schedule-calendar").waitFor();
     const weekdayLabels=locale==="en" ? ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"]
@@ -26117,13 +26129,17 @@ async function checkScheduleDelivery(context, origin, locale) {
     await action("select-reminder").click();
     const editor = page.locator("aside .rsi-schedule-editor");
     const gap = editor.locator("[name=gap]");
-    assert(await gap.isHidden());
+    assert.equal(await gap.count(),0);
     await editor.locator("[name=delivery]").selectOption("new");
     assert.equal(await gap.inputValue(),"60");
     await gap.fill("59");
     await action("save-reminder").click();
     assert(await gap.evaluate(el=>el.validity.rangeUnderflow));
     await gap.fill("120");
+    await editor.locator("[name=delivery]").selectOption("linked");
+    assert.equal(await gap.count(),0);
+    await editor.locator("[name=delivery]").selectOption("new");
+    assert.equal(await gap.inputValue(),"120");
     await shot("edit");
     await page.setViewportSize({width:390,height:844});
     await shot("edit-phone");

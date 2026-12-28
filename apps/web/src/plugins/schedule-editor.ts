@@ -226,81 +226,94 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
     };
   }
 
-  const gap=field("input","gap");
-  gap.type="number"; gap.min="60"; gap.max="604800"; gap.value=String(initial.gap);
   const frequency=field("select","frequency");
+  const frequencyRow=frequency.parentElement!;
   for (const kind of ["once","interval","daily","weekly","weekdays","monthly","cron","rrule"]) option(frequency,kind,t("schedule."+kind));
-  frequency.value=initial.frequency==="weekly" && initial.mask===31 ? "weekdays" : initial.frequency;
-  const date=field("input","date","dateOnly");
-  date.value=initial.date;
-  schedulePicker(date,"date");
-  const interval=field("input","minutes");
-  interval.type="number"; interval.min="1"; interval.step="any"; interval.value=String(initial.interval);
-  const week=doc.createElement("div");
-  week.className="rsi-rule-week";
-  week.setAttribute("role","group");
-  week.setAttribute("aria-label",t("schedule.week"));
-  let mask=initial.mask;
-  function loadWeekdays() {
+  const edited={...initial};
+  frequency.value=edited.frequency==="weekly" && edited.mask===31 ? "weekdays" : edited.frequency;
+  function weekdays() {
+    const week=doc.createElement("div");
+    week.className="rsi-rule-week";
+    week.setAttribute("role","group");
+    week.setAttribute("aria-label",t("schedule.week"));
     for (const [n, name] of scheduleWeekdays().names.entries()) {
       const day=button("weekday", name);
-      day.setAttribute("aria-pressed",String(!!(mask & 1<<n)));
+      day.setAttribute("aria-pressed",String(!!(edited.mask & 1<<n)));
       day.onclick=()=>{
-        mask^=1<<n;
-        day.setAttribute("aria-pressed",String(!!(mask & 1<<n)));
-        frequency.value=mask===31 ? "weekdays" : "weekly";
+        edited.mask^=1<<n;
+        day.setAttribute("aria-pressed",String(!!(edited.mask & 1<<n)));
+        frequency.value=edited.mask===31 ? "weekdays" : "weekly";
         changed();
       };
       week.append(day);
     }
+    rows.append(week);
   }
-  rows.append(week);
-  const monthly=field("input","day");
-  monthly.type="number"; monthly.min="1"; monthly.max="31"; monthly.value=String(initial.day);
-  const time=field("input","time");
-  time.value=initial.time;
-  schedulePicker(time,"time");
-  const expression=field("input","expression");
-  expression.spellcheck=false;
-  expression.value=initial.expression;
-  const rrule=field("textarea","rrule");
-  rrule.rows=4; rrule.spellcheck=false; rrule.value=initial.rrule;
-  rrule.placeholder="DTSTART:20270101T090000Z\nRRULE:FREQ=MONTHLY;BYDAY=1MO";
-  const zone=field("input","zone");
-  zone.value=initial.zone;
-  schedulePicker(zone,"zone");
 
-  function show(input: HTMLInputElement|HTMLSelectElement|HTMLTextAreaElement, visible:boolean) {
-    input.closest<HTMLElement>(".rsi-rule-row")!.hidden=input.disabled=!visible;
+  function timedInput(key:"date"|"time"|"zone"|"expression") {
+    const input=field("input",key,key==="date"?"dateOnly":key);
+    input.value=edited[key];
+    input.oninput=()=>{edited[key]=input.value;};
+    if (key==="expression") input.spellcheck=false;
+    else schedulePicker(input,key);
   }
-  function reveal() {
-    const kind=frequency.value;
-    const showDestination=delivery.value==="linked";
-    if (destination) {
-      if (showDestination && !destination.length) loadConversations(destination);
-      show(destination,showDestination);
+  function numberInput(key:"gap"|"interval"|"day",min:number,max?:number) {
+    const input=field("input",key==="interval"?"minutes":key);
+    input.type="number";
+    input.min=String(min);
+    if (max!==undefined) input.max=String(max);
+    else input.step="any";
+    input.valueAsNumber=edited[key];
+    input.oninput=()=>{edited[key]=input.valueAsNumber;};
+    return input;
+  }
+  function mountTiming() {
+    while (frequencyRow.nextElementSibling) frequencyRow.nextElementSibling.remove();
+    const kind=frequency.value==="weekdays" ? "weekly" : frequency.value;
+    edited.frequency=kind;
+    if (kind==="rrule") {
+      const rule=field("textarea","rrule");
+      rule.rows=4;
+      rule.spellcheck=false;
+      rule.value=edited.rrule;
+      rule.oninput=()=>{edited.rrule=rule.value;};
+      rule.placeholder="DTSTART:20270101T090000Z\nRRULE:FREQ=MONTHLY;BYDAY=1MO";
+      return;
     }
-    if (workspaceField) workspaceField.row.hidden=workspaceField.folder.disabled=showDestination;
-    show(gap,delivery.value==="new");
-    show(date,kind==="once");
-    show(interval,kind==="interval");
-    week.hidden=kind!=="weekly" && kind!=="weekdays";
-    if (!week.hidden && !week.childElementCount) loadWeekdays();
-    show(monthly,kind==="monthly");
-    show(time,["once","daily","weekly","weekdays","monthly"].includes(kind));
-    show(expression,kind==="cron");
-    show(rrule,kind==="rrule");
-    show(zone,!time.disabled || !expression.disabled);
+    if (kind==="interval") {
+      numberInput("interval",1);
+      return;
+    }
+    if (kind==="monthly") numberInput("day",1,31);
+    if (kind==="weekly") weekdays();
+    if (kind==="once") timedInput("date");
+    timedInput(kind==="cron"?"expression":"time");
+    timedInput("zone");
   }
 
-  function values():Fields {
-    return {
-      title:title.value,task:prompt.value,target:delivery.value as Destination,
-      session:linked ?? destination?.value ?? "",workspace:workspaceField?.folder.value ?? "",
-      frequency:frequency.value==="weekdays" ? "weekly" : frequency.value,date:date.value,time:time.value,zone:zone.value,
-      mask,day:monthly.valueAsNumber,interval:interval.valueAsNumber,gap:gap.valueAsNumber,
-      expression:expression.value,rrule:rrule.value,
-    };
+  let gapRow:HTMLElement|undefined;
+  function showDestination() {
+    const existing=delivery.value==="linked";
+    if (destination) {
+      if (existing && !destination.length) loadConversations(destination);
+      destination.parentElement!.hidden=destination.disabled=!existing;
+    }
+    if (workspaceField) workspaceField.row.hidden=workspaceField.folder.disabled=existing;
+    if (delivery.value!=="new") {
+      gapRow?.remove();
+      gapRow=undefined;
+    } else if (!gapRow) {
+      gapRow=numberInput("gap",60,604800).parentElement!;
+      frequencyRow.before(gapRow);
+    }
+  }
+
+  function readFields() {
+    edited.title=title.value;
+    edited.task=prompt.value;
+    edited.target=delivery.value as Destination;
+    edited.session=linked ?? destination?.value ?? "";
+    edited.workspace=workspaceField?.folder.value ?? "";
   }
   const notice=doc.createElement("p");
   notice.setAttribute("role","status");
@@ -324,7 +337,7 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
     notice.after(check);
   }
 
-  function refresh(current=values()) {
+  function refresh(current=edited) {
     const busy=!!draft?.saving;
     const retry=draft?.retry;
     const unavailable=current.target!=="linked" && workspaceField?.folder.selectedOptions[0]?.disabled;
@@ -351,17 +364,16 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
     save.disabled=discard.disabled || !available || !retry && missing;
   }
   function changed(event?:Event) {
-    if (event?.target===frequency && frequency.value==="weekdays") {
-      mask=31;
-      week.replaceChildren();
-    }
-    if (event?.target===frequency || event?.target===delivery) reveal();
-    const current=values();
-    const unchanged=entry && (!workspace || current.workspace===original.workspace) &&
-      !changes(original,current);
-    draft=unchanged?undefined:{values:current,original,entry};
+    if (event?.target===frequency) {
+      if (frequency.value==="weekdays") edited.mask=31;
+      mountTiming();
+    } else if (event?.target===delivery) showDestination();
+    readFields();
+    const unchanged=entry && (!workspace || edited.workspace===original.workspace) &&
+      !changes(original,edited);
+    draft=unchanged?undefined:{values:edited,original,entry};
     source.retain(draft);
-    refresh(current);
+    refresh();
   }
   discard.onclick=source.discard;
   form.oninput=changed;
@@ -371,7 +383,7 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
     if(!draft || save.disabled) return;
     const submitted=draft;
     const current=submitted.values;
-    if(current.frequency==="weekly" && !mask) {
+    if(current.frequency==="weekly" && !current.mask) {
       submitted.failure={message:t("schedule.noWeekdays")};
       refresh(current);
       return;
@@ -406,7 +418,9 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
     }
     source.settled(submitted,id);
   };
-  reveal();
+  showDestination();
+  mountTiming();
+  readFields();
   refresh();
   return {form,focus(){
       const target=check?.disabled ? notice : check ?? (draft?.retry ? save : title);

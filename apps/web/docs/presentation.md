@@ -2500,6 +2500,9 @@ or exact retry keeps its original destination, displaying the Session ID
 when that Session is absent.
 The editor provides date, clock and time-zone pickers, intervals,
 weekday selection, monthly dates, five-field Cron and two-line RRULE.
+Only the chosen cadence and delivery mode mount timing controls.
+Switching either keeps the draft's other timing choices, without
+submitting inactive values.
 Delivery and repeat selectors reserve room for their localized options,
 wrapping below the field label when the two cannot fit side by side.
 The date picker opens on the staged day and marks today independently.
