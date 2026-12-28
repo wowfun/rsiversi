@@ -115,7 +115,18 @@ export function mountTerminalPane(
   reconnect.className = "rsi-btn";
   reconnect.dataset.action = "terminal-reconnect";
   reconnect.textContent = t("terminal.reconnect");
-  reconnect.onclick = () => controller.reconnectTerminal(key);
+  async function restore() {
+    reconnect.disabled = true;
+    if (!await controller.loadTerminalTabs() && root.isConnected && !controller.getActiveTerminalScreen(key)) {
+      recovery.hidden = false;
+      reconnect.hidden = false;
+      reconnect.disabled = false;
+    }
+  }
+  reconnect.onclick = () => {
+    if (controller.getActiveTerminalScreen(key)) controller.reconnectTerminal(key);
+    else void restore();
+  };
   const find = doc.createElement("button");
   find.type = "button";
   find.className = "rsi-btn-ghost";
@@ -328,6 +339,7 @@ export function mountTerminalPane(
   root.addEventListener("focusin", () => controller.selectTerminalTab(key));
 
   sync();
+  if (!controller.getActiveTerminalScreen(key)) void restore();
 
   return {
     statusButton:statusBtn,

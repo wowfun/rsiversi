@@ -5856,6 +5856,7 @@ export function mountWorkbenchApp(
       renderMountedReview?.(next);
     }
     if (next.terminalCatalog !== prevModel.terminalCatalog || next.terminalTabs !== prevModel.terminalTabs) {
+      const prior = dock.store.getSnapshot();
       if (!sessionChanged && (next.terminalTabs.length !== prevModel.terminalTabs.length ||
           next.terminalCatalog !== prevModel.terminalCatalog)) {
         const opened = next.terminalTabs.find(tab => tab.key === controller.activeTerminalKey && tab.agentControlled &&
@@ -5863,7 +5864,7 @@ export function mountWorkbenchApp(
         dock.syncTerminalTabs(next.terminalTabs.map(tab => tab.key),opened?.key);
       }
       const layout = dock.store.getSnapshot();
-      if (next.terminalTabs !== prevModel.terminalTabs && next.terminalTabs.length === prevModel.terminalTabs.length) {
+      if (next.terminalTabs !== prevModel.terminalTabs && layout === prior) {
         dockTabs?.update(layout);
         secondaryHeader?.update(layout);
       }

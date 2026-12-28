@@ -300,10 +300,12 @@ Input-to-paint uses two animation frames, not a claim about physical display sca
 
 `--terminals` uses WebDriver keyboard input on the WebView's VT100 screen
 and its Dockkit tab. It checks exact file bytes, renames a running shell,
-switches Session, reattaches read-only and verifies the original screen
-before taking control. A second write uses state from that same shell.
+switches Session, reattaches read-only and verifies the saved title and
+original screen before taking control. A second write uses state from that
+same shell.
 After `exit 7`, the terminal must show the status and disable input.
-The scenario must emit `terminal.json` and close the terminal. This checks
+Closing the final tab dismisses the inspector. A remaining tab keeps it
+open. The scenario must emit `terminal.json` and close the terminal. This checks
 WebKitGTK and the local PTY. Input backpressure and receipt replay have
 separate [PTY tests](../../../crates/rsi-pty/core/README.md).
 

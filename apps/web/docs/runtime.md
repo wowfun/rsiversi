@@ -764,8 +764,11 @@ Concurrent requests to open the initial shell share the creation request.
 Explicit new tabs receive independent creation keys.
 Existing bindings attach by Host terminal ID and follow their new snapshot
 and cursor. A failed catalog read or attach never implies an empty Session.
-Leaving a Session detaches the renderer and releases observation. Closing
-a shell retires its creation key. Terminal identities, controller epochs,
+Leaving a Session detaches the renderer and releases observation. Returning
+to an in-memory layout mounts its visible terminals from one shared catalog
+read. A failed read offers **Reconnect**. Restoration can attach existing
+shells but cannot create one or take control. Closing a shell retires its
+creation key. Terminal identities, controller epochs,
 input and output stay out of browser storage.
 When a document leaves without entering the back/forward cache, it sends
 detach for each live attachment while the connection is still available.

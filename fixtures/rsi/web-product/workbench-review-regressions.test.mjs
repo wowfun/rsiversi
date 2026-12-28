@@ -576,6 +576,47 @@ async function checkTerminalLoading(context, origin, locale) {
     }
     assert.equal(await opening, false);
     assert.deepEqual(await writes(), [], "leaving during a download must not mutate either Session");
+
+    await page.unroute(routePattern);
+    await openWorkbench(page, origin);
+    const badge = await provideBoundTerminal(page);
+    await page.locator('[data-action=close-inspector]').first().click();
+    await page.evaluate(async () => {
+      const {controller} = window.__E2E__;
+      await controller.selectSession("sess_b");
+      const mux = controller.mux;
+      const call = mux.call.bind(mux);
+      window.catalogTargets = [];
+      mux.call = async (path, req, ...rest) => {
+        if (path.endsWith("/session/terminal-shells/1/read")) {
+          window.catalogTargets.push(req.target);
+          if (window.catalogTargets.length === 1) throw new Error("Catalog temporarily unavailable");
+        }
+        return call(path, req, ...rest);
+      };
+      await controller.selectSession("sess_a");
+    });
+    assert.deepEqual(await page.evaluate(() => window.catalogTargets), [], "a closed inspector stays idle");
+    await page.locator('[data-action=open-inspector]').click();
+    await page.locator('[data-action="terminal-reconnect"]').click();
+    await badge.waitFor();
+    await page.locator('.rsi-terminal-view[data-read-only=true]').waitFor();
+    assert.equal(await page.locator('[data-terminal-tab=executor] .rsi-dock-tab-label').innerText(), "Build");
+    assert.deepEqual(await writes(), ["attach", "detach", "attach"],
+      "restoration and retry only attach the existing shell without takeover");
+    assert.deepEqual(await page.evaluate(() => window.catalogTargets), ["sess_a","sess_a"]);
+
+    await page.locator('[data-action=close-inspector]').first().click();
+    await page.evaluate(async () => {
+      const env = window.__E2E__;
+      await env.controller.selectSession("sess_b");
+      env.agentShell = null;
+      await env.controller.selectSession("sess_a");
+    });
+    await page.locator('[data-action=open-inspector]').click();
+    await page.waitForFunction(() => !!window.__E2E__.controller.store.getSnapshot().terminalCatalog);
+    assert.equal(await page.locator('[data-terminal-tab]').count(), 0, "a retired shell drops out of the saved layout");
+    assert.deepEqual(await writes(), ["attach","detach","attach","detach"]);
     assert.deepEqual(errors, []);
   } finally {
     await page.close();

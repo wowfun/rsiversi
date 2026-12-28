@@ -57,6 +57,7 @@ def verify(script, click, enter, chord, until, screenshot, workspace, report, se
                          [session_id]))
     assert open_terminal() == key, 'returning to the Session created another shell'
     until(lambda: authority() == 'Read-only')
+    assert script('return document.querySelector("[data-terminal-tab].is-active .rsi-dock-tab-label").textContent') == 'Shell probe'
     until(lambda: screen_contains('screen-kept'))
     screenshot('terminal-read-only.png')
     click('[data-action="takeover-terminal"]')
@@ -68,9 +69,13 @@ def verify(script, click, enter, chord, until, screenshot, workspace, report, se
     assert script("""return document.querySelector('.rsi-terminal-view').dataset.readOnly === 'true' &&
         document.querySelector('[data-action="takeover-terminal"]').hidden""")
     screenshot('terminal-exited.png')
+    last_tab = script('return document.querySelectorAll("#rsi-inspector [data-dock-strip-tab]").length === 1')
     click('[data-action="close-terminal"]')
     until(lambda: script('return !document.querySelector("[data-terminal-tab]")'))
-    click('[data-action="close-inspector"]')
+    if last_tab:
+        assert script('return document.querySelector("#rsi-inspector").hidden')
+    else:
+        click('[data-action="close-inspector"]')
     (report / 'terminal.json').write_text(json.dumps({
         'bytes': output.stat().st_size, 'sameTab': True, 'renamed': True,
         'snapshot': True, 'readOnly': True, 'takeover': True, 'exitCode': 7, 'closed': True,
