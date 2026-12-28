@@ -3693,6 +3693,9 @@ Object.assign(window.__E2E__, {
       await action('save-reminder').click();
       await editor.getByText('Reminder receipt unavailable').waitFor();
       assert(await task.isDisabled());
+      const heldDestination = editor.locator('[name="destination"]');
+      assert.equal(await heldDestination.inputValue(), 'sess_b');
+      assert.deepEqual(await heldDestination.locator('option').evaluateAll(items => items.map(item => item.value)), ['sess_b']);
       await action('save-reminder').click();
       await editor.waitFor({state:'detached'});
       const [first, retryRequest] = (await savedChanges()).slice(-2);
@@ -22884,8 +22887,21 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     await field("task").fill("Send status");
     assert.equal(await field("delivery").inputValue(),"new_once");
     assert.equal(await field("destination").locator("option").count(),0);
+    await page.evaluate(()=>window.__E2E__.controller.store.setState(s=>({...s,sessions:[
+      ...s.sessions,{...s.sessions[0],sessionId:"old-destination",title:"Temporary destination",archived:false,draftKind:undefined},
+    ]})));
     await field("delivery").selectOption("linked");
-    assert(await field("destination").locator("option").count()>0);
+    await field("destination").selectOption("old-destination");
+    await action("close-reminder").click();
+    await page.evaluate(()=>window.__E2E__.controller.store.setState(s=>({...s,
+      sessions:s.sessions.filter(item=>item.sessionId!=="old-destination"),
+    })));
+    await action("reminder-options").click();
+    await action("manual-reminder").click();
+    assert.equal(await field("destination").inputValue(),"","a missing destination must not silently select another Session");
+    assert(await action("save-reminder").isDisabled());
+    await field("destination").selectOption("sess_a");
+    assert(await action("save-reminder").isEnabled());
     await field("delivery").selectOption("new_once");
     assert.equal(await field("frequency").inputValue(),"once");
     assert.equal(await field("date").inputValue(),"2030-01-15");

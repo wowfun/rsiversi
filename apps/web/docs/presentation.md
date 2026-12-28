@@ -2206,6 +2206,10 @@ conversation exists. The Workspace picker preserves the current draft.
 Destination options use the sidebar's Workspace labels, including the SSH
 host and shortest distinguishing folder suffix. Registering another
 Workspace updates those labels and selects the returned Workspace ID.
+When a draft reopens and its chosen conversation is absent from the list,
+leave the choice empty until the user picks a destination. A pending save
+or exact retry keeps its original destination, displaying the Session ID
+when that Session is absent.
 The editor provides date, clock and time-zone pickers, intervals,
 weekday selection, monthly dates, five-field Cron and two-line RRULE.
 The date picker opens on the staged day and marks today independently.

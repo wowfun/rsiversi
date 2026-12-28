@@ -162,9 +162,10 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
   const destination=field("select","destination");
   function loadConversations() {
     const {sessions}=controller.store.getSnapshot();
-    if (linked) {
-      const current=sessions.find(item=>item.sessionId===linked);
-      option(destination,linked,conversationTitle(current?.title || current?.cwd || linked));
+    const fixed=linked ?? source.draft?.retry?.target ?? (source.draft?.saving ? initial.session : undefined);
+    if (fixed) {
+      const current=sessions.find(item=>item.sessionId===fixed);
+      option(destination,fixed,conversationTitle(current?.title || current?.cwd || fixed));
       return;
     }
     const conversations=new Map<string,string>();
@@ -175,7 +176,10 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
       const id=group.position.session_id;
       if (!group.archived && !conversations.has(id)) conversations.set(id,group.reminders[0]?.rule.title ?? id);
     }
-    for (const [id,label] of conversations) option(destination,id,conversationTitle(label)).selected=id===initial.session;
+    const selected=conversations.has(initial.session) ? initial.session : "";
+    if (!selected) option(destination,"",t("schedule.noSession")).disabled=true;
+    for (const [id,label] of conversations) option(destination,id,conversationTitle(label));
+    destination.value=selected;
   }
 
   const folder=field("select","workspace");
