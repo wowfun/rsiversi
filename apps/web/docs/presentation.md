@@ -672,8 +672,9 @@ model and effort stay in its accessible name. The model setup action retains
 its visible label. No extra model request is made to populate the caption.
 
 The same scroll area contains the conversation and composer in blank and
-active sessions. The header stays above the scroll area. In Chat the
-composer stays at the bottom with a 36px fade. Its height reserves space
+active sessions. The header stays above the scroll area. Vertical scrolling
+stops at the ends of the conversation without bouncing or scrolling the
+enclosing page. In Chat the composer stays at the bottom with a 36px fade. Its height reserves space
 for the Session panel, turn navigation, keyboard scrolling and a floating
 Jump to latest control. The control appears above the composer when the
 reader leaves the end. New output follows an end-aligned reader without

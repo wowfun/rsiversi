@@ -4671,6 +4671,7 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
   flex-direction: column;
   margin-inline-end: 2px;
   overflow: hidden auto;
+  overscroll-behavior-y: none;
   overflow-anchor: none;
   scrollbar-gutter: stable;
 }

@@ -18072,6 +18072,7 @@ async function checkConversationScroll(context, origin, locale) {
       const el = document.querySelector("[data-conversation-scroll]");
       return el.scrollHeight > el.clientHeight && el.scrollHeight - el.clientHeight - el.scrollTop <= 1;
     });
+    assert.equal(await reader.evaluate(el => getComputedStyle(el).overscrollBehaviorY), "none");
     const running = page.locator(".rsi-chat-running");
     const setRunning = activeSessionRunning => page.evaluate(activeSessionRunning =>
       window.__E2E__.controller.store.setState(s => ({...s, activeSessionRunning})), activeSessionRunning);
