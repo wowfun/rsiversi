@@ -2985,7 +2985,10 @@ test("review file paging keeps the chosen capture and pending reads return immed
   await controller.selectSession("source");
   await controller.loadDiffReview();
   const slow = controller.loadDiffReview({kind:"select",path:"second"});
-  await controller.loadDiffReview({kind:"page",direction:"next"});
+  assert.equal(controller.store.getSnapshot().reviewStatus,"loading");
+  const next = controller.loadDiffReview({kind:"page",direction:"next"});
+  assert.equal(controller.store.getSnapshot().reviewStatus,"loading");
+  await next;
   resolveSlow({kind:"diff",text:"@@ -0,0 +1 @@\n+stale\n",has_more:false});
   await slow;
   const current = controller.store.getSnapshot();
@@ -3001,6 +3004,7 @@ test("review file paging keeps the chosen capture and pending reads return immed
   const {reviewHunks, reviewFiles} = controller.store.getSnapshot();
   const cancelled = controller.loadDiffReview({kind:"select",path:"second"});
   controller.cancelPendingReview();
+  assert.equal(controller.store.getSnapshot().reviewStatus,"ready");
   resolveSlow({kind:"diff",text:"@@ -0,0 +1 @@\n+stale\n",has_more:false});
   await cancelled;
   assert.equal(controller.store.getSnapshot().reviewHunks, reviewHunks);

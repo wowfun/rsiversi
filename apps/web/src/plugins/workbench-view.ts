@@ -4920,7 +4920,7 @@ export function mountWorkbenchApp(
     content.replaceChildren();
     closeBtn.dataset.reviewControl = "close";
     let fileControls: HTMLElement | undefined;
-    if (state.reviewFiles.length > 0) {
+    if (state.reviewStatus === "ready" && state.reviewFiles.length > 0) {
       const controls = doc.createElement("div");
       controls.className = "rsi-review-files";
       const fileSelect = doc.createElement("select");
@@ -4978,6 +4978,7 @@ export function mountWorkbenchApp(
       const control = focusedReview === "close" ? closeBtn :
         content.querySelector<HTMLElement>(`[data-review-control="${CSS.escape(focusedReview)}"]`)
         ?? content.querySelector<HTMLElement>('[data-review-control="loading"]')
+        ?? content.querySelector<HTMLElement>('[data-review-control="file"]')
         ?? content.querySelector<HTMLElement>("[data-review-control]") ?? closeBtn;
       control.focus({preventScroll:true});
     }

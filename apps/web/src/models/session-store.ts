@@ -4126,7 +4126,10 @@ export class WorkbenchController {
   cancelPendingReview() {
     this.#abortReviewRead();
     const state = this.store.getSnapshot();
-    if (state.reviewStatus === "pending" || state.reviewStatus === "loading") {
+    if (state.reviewStatus === "loading" && state.reviewPage) {
+      // Moving within a capture keeps the previous page available on cancellation.
+      this.store.setState({...state, reviewStatus:"ready"});
+    } else if (state.reviewStatus === "pending" || state.reviewStatus === "loading") {
       this.store.setState({...state, reviewStatus:"idle", reviewPage:undefined, reviewTurn:undefined, reviewFile:null});
     }
   }
@@ -4185,6 +4188,9 @@ export class WorkbenchController {
       if (page.changed_files === 0) {
         if (!read.signal.aborted) this.store.setState(s => ({...s, ...empty, reviewStatus:"ready", reviewPage:page}));
         return;
+      }
+      if (current && (action.kind === "page" || (action.kind === "select" && action.path !== snap.reviewFile))) {
+        this.store.setState(s => ({...s, reviewStatus:"loading"}));
       }
       if (page !== current) {
         const list = await call<{kind:"expired"} | {kind:"files"; has_more:boolean; files:ReviewChangedFile[]}>(

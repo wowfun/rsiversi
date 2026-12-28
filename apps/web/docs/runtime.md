@@ -699,6 +699,9 @@ comparison clears the previous capture before awaiting the Host. A failed read
 keeps the requested Turn selected for retry and cannot show another Turn's
 files or patch.
 The changed-file picker and its page controls retain the selected comparison.
+While a replacement page or patch loads, remove the previous file's actions
+and patch from view. Canceling that selection keeps the last complete page
+and its cursor. A stale response cannot replace it.
 Opening a file from a session action resolves the current comparison, including
 when that file also appeared in an earlier one. An explicit reopen always
 asks the Host for the authorized latest summary. If the same completed
