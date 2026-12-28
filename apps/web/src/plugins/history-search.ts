@@ -296,7 +296,7 @@ export function createHistorySearch(
     let start = 0;
     let next: object | null = null;
     const archived = archivedFilter === "show" ? null : archivedFilter === "only";
-    const withMessages = !!query && mode !== "composing";
+    const merging = mode !== "composing" && (!!query || archivedFilter !== "default");
     function page(focusRow?: string, offset = start) {
       const focused = focusRow ?? (recent.contains(doc.activeElement) ? (doc.activeElement as HTMLElement).dataset.sessionId : undefined);
       if (offset !== start) {
@@ -347,8 +347,8 @@ export function createHistorySearch(
         if (wsHint) row.dataset.workspaceHint = wsHint;
         else delete row.dataset.workspaceHint;
         if (!previous) {
-          if (withMessages || item.archived) {
-            // Give a potential excerpt its final row now. Even moveBefore cancels a held click.
+          if (merging || item.archived) {
+            // Leave room for a late excerpt or restore control. Moving a button cancels a held click.
             recentRows.set(id, row);
             const group = doc.createElement("div");
             const card = doc.createElement("div");
@@ -384,6 +384,8 @@ export function createHistorySearch(
         canRestore = matches.can_archive;
         if (matches.entries.length) {
           if (!positions) {
+            // An empty query initially borrows the active directory. Only the search owns these edits.
+            if (found === sessions) found = sessions.slice();
             positions = new Map();
             for (let i = 0; i < found.length; ++i) positions.set(found[i]!.sessionId, i);
           }

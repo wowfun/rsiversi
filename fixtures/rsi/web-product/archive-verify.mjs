@@ -260,6 +260,9 @@ try {
       const searchbox = search.getByRole('searchbox');
       const result = search.locator(`[data-session-id="${session}"]`);
       assert.equal(await scope.inputValue(), 'show');
+      await result.filter({hasText:title}).waitFor();
+      await scope.selectOption('default');
+      assert.equal(await result.count(),0,"Hide archived removes the result from the empty search");
       await scope.selectOption('only');
       await result.filter({hasText:title}).waitFor();
       await searchbox.fill('hold this turn');

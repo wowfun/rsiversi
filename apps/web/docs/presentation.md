@@ -1606,6 +1606,9 @@ a second directory behind the search. Hide archived, All conversations
 and Archived only apply to titles and streamed message matches. External
 records and Sessions without known archive membership appear in Hide archived
 and All conversations. Archived only requires a known archived Session.
+Opening All conversations with an empty query shows recent rows immediately.
+Saved title updates and archived results belong to the search. They leave
+the active directory, including its draft and live activity state, untouched.
 Use the first match’s current Navigation label for the entire group.
 An archived result offers Unarchive when allowed. On touch screens,
 make the field, Close, archive selector, disclosures and actions at least

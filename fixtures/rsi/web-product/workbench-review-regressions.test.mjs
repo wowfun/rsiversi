@@ -8181,6 +8181,13 @@ async function checkHistoryArchive(context, origin, locale) {
         if (path.endsWith("/navigation/query/6/read") && request.filter.archived === true) {
           return {entries:[],next:null,can_archive:true};
         }
+        if (path.endsWith("/navigation/query/6/read") && request.filter.archived === null && !request.filter.query) {
+          await new Promise(resolve=>{window.releaseMergedTitles=resolve;});
+          return {entries:[
+            {session:"sess_a",path:"/repo/a",metadata:{title:"A newer title",archived:false}},
+            {session:"older",path:"/repo/a",metadata:{title:"Earlier",archived}},
+          ],next:null,can_archive:true};
+        }
         return call(path, request, signal);
       };
       const subscribe = controller.mux.subscribe.bind(controller.mux);
@@ -8218,8 +8225,22 @@ async function checkHistoryArchive(context, origin, locale) {
     await page.locator('[data-action="session-view-options"]').click();
     assert.equal(await page.locator('[data-action="filter-only-archived"]').getAttribute("aria-checked"), "true");
     await page.locator('[data-action="filter-show-archived"]').click();
+    const activeRows = await page.evaluate(() => {
+      const sessions = window.__E2E__.controller.store.getSnapshot().sessions;
+      return Object.freeze(sessions).map(item=>[item.sessionId,item.title]);
+    });
     await page.locator('[data-action="search-history"]:visible').first().click();
     assert.equal(await filter.inputValue(), "show");
+    const original = search.locator('[data-session-id="sess_a"]');
+    await original.focus();
+    const activeButton = await original.elementHandle();
+    await page.evaluate(()=>window.releaseMergedTitles());
+    await search.locator("form:not([aria-busy])").waitFor();
+    assert.deepEqual(await page.evaluate(() => window.__E2E__.controller.store.getSnapshot().sessions
+      .map(item=>[item.sessionId,item.title])),activeRows);
+    assert.equal(await original.textContent(),"A newer title");
+    assert((await ids()).includes("older"));
+    assert(await activeButton.evaluate(el=>el===document.activeElement),"a late title update keeps the original button focused");
     await query.fill("match");
     await query.press("Enter");
     assert.deepEqual(await ids(), ["older","live"]);
