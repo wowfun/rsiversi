@@ -167,24 +167,23 @@ export async function checkActionCards(context, origin, locale, compact) {
         await button(page, 'more-panels').click();
         await page.locator('[data-panel-pin="tasks"]').click();
       }
-      if (slot !== 'sidebar-right') {
-        await button(first,'open-page').click();
-        await view.waitFor();
-        await page.evaluate(() => window.__E2E__.controller.selectSession('sess_a'));
-        await view.waitFor({state:'detached'});
-        assert.equal(await global.count(),0);
-        assert.equal(await tab.count(),0);
-        await page.evaluate(() => window.__E2E__.controller.selectSession('cards'));
-        await button(first,'open-page').waitFor();
-        if (slot === 'sidebar-left') assert.equal(await global.count(),1);
-        else if (!compact) assert.equal(await tab.count(),1);
-      }
+      await button(first,'open-page').click();
+      await view.waitFor();
+      await page.evaluate(() => window.__E2E__.controller.selectSession('sess_a'));
+      await view.waitFor({state:'detached'});
+      assert.ok((await panes()).includes('main'), 'switching sessions restores the conversation');
+      assert.equal(await global.count(),0);
+      assert.equal(await tab.count(),0);
+      await page.evaluate(() => window.__E2E__.controller.selectSession('cards'));
+      await button(first,'open-page').waitFor();
+      if (slot === 'sidebar-left') assert.equal(await global.count(),1);
+      else if (slot === 'page' && !compact) assert.equal(await tab.count(),1);
       await button(first,'undo-card').click();
       await button(first,'create-page').waitFor();
       assert.equal(await global.count(),0);
       assert.equal(await tab.count(),0);
     }
-    assert.equal(await page.evaluate(() => window.__E2E__.reads),4);
+    assert.equal(await page.evaluate(() => window.__E2E__.reads),5);
     await button(second,'review-plugin').press('Enter');
     const dialog = page.locator('.rsi-market-review');
     await dialog.waitFor();

@@ -28,7 +28,7 @@ export function mountPresetSettingsSection(
   const doc = host.ownerDocument;
   const pending = new AbortController();
   const heading = doc.createElement("h3");
-  heading.className = "rsi-settings-title";
+  heading.className = "rsi-settings-title rsi-preset-title";
   heading.textContent = t("preset.settings");
   const intro = doc.createElement("p");
   intro.className = "rsi-preset-intro";

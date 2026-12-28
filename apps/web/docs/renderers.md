@@ -1200,7 +1200,8 @@ their embedded Web release version at row order 101. Builds without a
 version omit that row. Built-in headings and cards appear when a row
 renders content and disappear when their last row becomes empty. The
 first nonempty row can arrive after mounting, at any position. Text and
-element content both count.
+element content both count. Check the group's own item wrappers for
+content. A nested control or a neighboring group cannot supply a row.
 Contributions mount while General is visible. Adding or removing a peer
 preserves the other controls, focus and unsaved input. When the removed
 row or group owned focus, it returns to the selected Settings tab.

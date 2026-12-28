@@ -25,7 +25,9 @@ export function createActionCards(panes: HTMLElement, controller: WorkbenchContr
   let sidebar: HTMLElement | undefined;
 
   function closePage() {
-    sidebar?.remove();
+    if (!sidebar) return;
+    sidebar.remove();
+    panes.classList.remove("has-action-page");
     sidebar = undefined;
   }
 
@@ -68,8 +70,11 @@ export function createActionCards(panes: HTMLElement, controller: WorkbenchContr
     renderSafeMarkdown(body, content, copyCode);
     view.append(body);
     host.append(view);
+    if (slot === "sidebar-right") {
+      sidebar = view;
+      panes.classList.add("has-action-page");
+    }
     focus.focus();
-    if (slot === "sidebar-right") sidebar = view;
     return () => view.remove();
   }
 

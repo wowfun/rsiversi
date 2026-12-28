@@ -1350,8 +1350,11 @@ write or submit another prompt by proposing a card.
 The user can dismiss any proposal, including an unavailable action.
 `create_personalized_page` offers a right sidebar, Session tab, global page
 or a written placement request. A simple page renders the proposal's Markdown
-without executing code. Right sidebar temporarily replaces the inspector and
-fills the workbench on compact screens. A Session tab opens beside Chat or in
+without executing code. A page in the right sidebar temporarily replaces
+the inspector and fills the workbench on compact screens. The pane
+container uses this layout only while the page is open. Closing the
+page or switching Sessions restores the surrounding panes.
+A Session tab opens beside Chat or in
 More views. A global page opens from the left sidebar alongside Plugins and
 Automation tasks. Escape returns to the conversation and the Open page button
 when available. A written request is editable before sending.
@@ -2728,6 +2731,8 @@ in an expandable result. Expanding a result preserves the current scroll
 position and unrelated transcript updates preserve its open state.
 
 Linux and Windows Desktop place a 40-pixel application menu row above the workbench.
+The shell uses its menu layout to reserve that space. Updating a conversation
+or changing a preference does not require checking for a menu in the document.
 Its sidebar toggle stays in place when navigation opens or closes. When the
 sidebar closes, its New Session button moves beside the toggle, ahead of the
 menu headings. A viewport change that keeps the button in the row preserves
@@ -3286,7 +3291,9 @@ its contents. On coarse pointers the navigation buttons provide at least
 pixels between them. The Settings header
 also keeps 44 CSS pixel targets on touch devices.
 General offers [shared preferences](../../../crates/rsi/client-preferences/README.md)
-for coding views, Chat suggestions and link opening. With Coding Tools off,
+for coding views, Chat suggestions and link opening. A preference with
+descriptive text keeps its row layout as the text or locale changes.
+With Coding Tools off,
 Chat hides Trajectory and file change summaries. Files, approvals and original
 messages remain accessible. A window with the sidebar browser enabled can
 choose where to open HTTP(S) links in Chat. An ordinary click or keyboard

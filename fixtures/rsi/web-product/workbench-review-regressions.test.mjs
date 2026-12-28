@@ -22438,6 +22438,7 @@ async function checkDesktopMenus(context, origin, locale, platform) {
     },platform);
     await openWorkbench(page, origin);
     assert.equal(await page.locator('.rsi-window-bar').count(), 1, platform + ' Desktop offers application and editing commands');
+    assert.equal((await page.locator('.rsi-window-bar').boundingBox()).height, 40);
     await checkModelMenuPlacement(page, locale, platform);
     const bar = page.getByRole('menubar');
     const application = bar.getByRole('menuitem',{name:en?'Application':'应用',exact:true});

@@ -258,7 +258,7 @@ export function mountWorkbenchApp(
   let settingsOpener: "configure-models" | "model-options" | "open-settings" | "application-menu" | HTMLElement = "open-settings";
 
   const shell = doc.createElement("div");
-  shell.className = "rsi-workbench";
+  shell.className = windowMenu ? "rsi-workbench has-window-menu" : "rsi-workbench";
 
   const drawerScrim = doc.createElement("div");
   drawerScrim.className = "rsi-drawer-scrim";
