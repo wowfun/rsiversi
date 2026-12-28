@@ -561,7 +561,7 @@ export function createModelsSettingsController(
 
       const idSpan = doc.createElement("span");
       idSpan.className = "rsi-models-candidate-id";
-      const candidateName = typeof candidate.name === "string" ? candidate.name.trim() : "";
+      const candidateName = candidate.name?.trim();
       idSpan.title = candidateName || candidate.id;
       idSpan.textContent = candidate.id;
       rowLabel.append(cbWrap, idSpan);

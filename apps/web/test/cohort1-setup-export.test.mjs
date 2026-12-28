@@ -20,7 +20,7 @@ import {
 } from "../src/models/session-store.ts";
 import { observeSession } from "../src/models/session-observations.ts";
 import {
-  removeProviderDeployment, saveCredential, saveProviderDeployment, unsetCredential,
+  discoverModels, readProviderQuota, removeProviderDeployment, saveCredential, saveProviderDeployment, unsetCredential,
 } from "../src/models/provider-actions.ts";
 import {
   CONFIG_API,
@@ -359,6 +359,41 @@ test("removing a key that is already absent reports no deletion", async () => {
   assert.equal(await unsetCredential(setup, "openai","work"),true);
   assert.deepEqual(setup.store.getSnapshot().receipts[0].message,
     ["settings.models.keyAbsent", {slot:"openai/work"}]);
+});
+
+test("provider discovery admits one complete listing with distinct IDs and usable metadata", async () => {
+  const request = {provider:"gemini",endpoint:"https://example.invalid",slot:"lab"};
+  const signal = new AbortController().signal;
+  const list = (models, echo = request) => discoverModels(
+    new SetupController({async call() { return {request:echo,models}; }}), request, "", signal,
+  );
+  const candidates = Array.from({length:4096},(_,i) => ({id:String(i)}));
+  candidates[0] = {id:"__proto__",name:"全".repeat(85),context_window_tokens:0xffff_ffff,max_output_tokens:0xffff_ffff};
+  candidates[1] = {id:"m".repeat(255),name:null,context_window_tokens:null,max_output_tokens:null};
+  assert.deepEqual(await list(candidates),candidates);
+  assert.deepEqual(await list([]),[]);
+  await assert.rejects(list(candidates,{...request,slot:"other"}));
+  const bare = {id:"bare"};
+  for (const models of [
+    null, {}, [null], [...candidates,bare], [bare,bare], [{id:"bad id"}], [{id:"x",name:1}],
+    [{id:"x",name:"全".repeat(86)}], [{id:"x",name:"bad\tname"}], [{id:"x",max_output_tokens:0}],
+    [{id:"x",context_window_tokens:1.5}], [{id:"x",max_output_tokens:2**32}],
+    [bare,{id:"x",context_window_tokens:1,max_output_tokens:2}],
+  ]) await assert.rejects(list(models));
+});
+
+test("provider quota preserves signed decimals and requires an explicit sufficiency decision", async () => {
+  const read = value => readProviderQuota(new SetupController({async call() { return value; }}),
+    "lab", "3", new AbortController().signal);
+  const balance = {unit:"CNY",remaining:"-0.0100"};
+  const snapshot = {status:"available",sufficient:false,balances:[balance,{unit:"USD",remaining:"0"}]};
+  assert.deepEqual(await read(snapshot), snapshot);
+  for (const status of ["unavailable","unsupported","expired"]) assert.deepEqual(await read({status}),{status});
+  for (const patch of [
+    {status:"unknown"}, {sufficient:"false"}, {balances:[]}, {balances:[null]},
+    {balances:[balance,{unit:"",remaining:"5"}]}, {balances:[{unit:"USD",remaining:0}]},
+    {balances:[{unit:"USD",remaining:"1e4"}]},
+  ]) assert.deepEqual(await read({...snapshot,...patch}),{status:"unavailable"});
 });
 
 test("invalid provider lists leave the previous page and credential addresses intact", async () => {

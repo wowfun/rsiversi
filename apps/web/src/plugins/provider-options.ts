@@ -1,4 +1,5 @@
 import { t } from "../kernel/i18n.ts";
+import { isTokenCapacity } from "../models/provider-actions.ts";
 import { icon } from "../primitives/icon.ts";
 import {
   isManagedDeploymentName,
@@ -50,10 +51,7 @@ export function parseCapacity(text: string): number | null {
   const scaled = Number(match[1]) * scale;
   const rounded = Math.round(scaled);
   const value = Math.abs(scaled - rounded) < 1e-6 ? rounded : scaled;
-  if (!Number.isInteger(value) || value <= 0 || value > 0xffff_ffff) {
-    return Number.NaN;
-  }
-  return value;
+  return isTokenCapacity(value) ? value : Number.NaN;
 }
 
 export function formatCapacity(value: number | null | undefined): string {

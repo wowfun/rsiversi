@@ -2283,6 +2283,7 @@ const mockMux = {
     if (path.includes("providers/discover/2")) {
       return {request:req.request, models:await window.__E2E__.listing.promise};
     }
+    if (path.includes("providers/quota/1")) return window.__E2E__.balance;
     if (path.includes("providers/read/1")) {
       const revision = window.__E2E__.providerRevision ?? "1";
       return {
@@ -11079,6 +11080,16 @@ async function checkProviderProtocols(context, origin, locale) {
     const defaultRoute = page.locator("#rsi-default-route");
     await defaultRoute.press("Tab");
     assert.equal(await page.locator("#rsi-default-effort").evaluate(el=>getComputedStyle(el).outlineStyle),"solid");
+    const quota = page.locator('[data-action="check-quota"]');
+    const readBalance = async sufficient => {
+      await page.evaluate(sufficient=>{window.__E2E__.balance={
+        status:"available",sufficient,balances:[{unit:"CNY",remaining:"-0.0100"}],
+      };},sufficient);
+      await quota.click();
+      return page.locator(".rsi-models-quota-status").innerText();
+    };
+    assert.match(await readBalance("false"),/Balance unavailable|暂时无法查询余额/);
+    assert.equal(await readBalance(false), locale==="en" ? "Insufficient funds · -0.0100 CNY" : "余额不足 · -0.0100 CNY");
     await page.locator('[data-action="add-provider"]').click();
     const builtIn = page.locator("#rsi-add-mode-catalog-panel");
     for (const [kind, endpoint] of [
@@ -11090,8 +11101,14 @@ async function checkProviderProtocols(context, origin, locale) {
       assert.equal(await builtIn.locator("#rsi-prov-path").count(),0);
     }
     const customTab = page.locator('[data-action="add-custom-route"]');
+    const discover = builtIn.locator('[data-action="discover-models"]');
+    await page.evaluate(()=>{window.__E2E__.listing={promise:Promise.resolve([{id:"same"},{id:"same"}])};});
+    await discover.click();
+    assert.equal(await page.locator(".rsi-models-candidate").count(),0);
+    assert.match(await builtIn.locator('.rsi-models-error[role="status"]:visible').innerText(),/Could not list|查询模型失败/);
+    assert.equal(await builtIn.locator("#rsi-prov-family").inputValue(),"gemini");
     await page.evaluate(()=>{window.__E2E__.listing=Promise.withResolvers();});
-    await builtIn.locator('[data-action="discover-models"]').click();
+    await discover.click();
     const prior=await customTab.elementHandle();
     await page.evaluate(()=>window.__E2E__.controller.setup.store.setState(s=>({
       ...s,providersSnapshot:{...s.providersSnapshot,desired_revision:"2",applying:true},

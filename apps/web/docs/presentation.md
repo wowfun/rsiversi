@@ -2971,8 +2971,11 @@ Fetch available models in the Models section header reads a single listing for
 the open editor, endpoint and key name. An entered key is used once without
 persisting it, and changing endpoint, key or editor, leaving Models or closing
 Settings retires any open picker and cancels a pending read. Other settings
-remain usable. An empty listing and an unsuccessful request report inline under
-the Models heading and leave manual entry available. Returned models open in a
+remain usable. Check the [configuration discovery reply](../../../crates/rsi/configuration-api/README.md#managed-models)
+before opening the picker. An invalid candidate or repeated ID makes the
+whole listing unusable. Empty, invalid and unsuccessful listings report
+inline under the Models heading and leave the draft, retry and manual entry
+available. Returned models open in a
 native modal checklist with search and select-all/deselect-all for visible
 matches. Search and selection keep the same checkbox controls. Only the
 current picker's confirmation creates model drafts. Dismissing the picker
@@ -2993,7 +2996,9 @@ and gives text fields and selectors at least 44px of height. Its saved
 providers and account readings remain visible through model row edits.
 
 Check balance in Models requests a one-time account reading for a saved
-provider. Only a reported balance can show a numeric amount. Unsupported
+provider. A balance requires the provider's explicit decision on sufficiency
+and at least one decimal amount with its unit. Show the original decimal
+text. An incomplete or malformed reading reports balance unavailable. Unsupported
 providers, unavailable results and rejected keys have distinct messages.
 Closing the editor or leaving Models discards account readings. They do
 not enter preferences, transcripts or exports.

@@ -1,16 +1,23 @@
 import { MuxCallError } from "../kernel/mux-client.ts";
 import {
-  credentialMapKey, providerSlot, providerSnapshot, type DiscoveredModelWire, type DiscoveryRequestWire,
+  credentialMapKey, isModelDisplayName, isModelIdentifier, providerSlot, providerSnapshot,
+  type DiscoveredModelWire, type DiscoveryRequestWire,
   type ManagedProviderWire, type ProviderKind, type ProviderQuota, type ProvidersSnapshotWire,
   type SetupController, type SetupMessage,
 } from "./setup-store.ts";
 
-export function readProviderQuota(
+export async function readProviderQuota(
   setup: SetupController, deployment: string, expected_revision: string, signal: AbortSignal,
-) {
-  return setup.providerCall<ProviderQuota>(
+): Promise<ProviderQuota> {
+  const reading = await setup.providerCall<ProviderQuota | null>(
     "providers/quota/1/read", { deployment, expected_revision }, signal,
   );
+  if (reading?.status === "unsupported" || reading?.status === "expired") return {status:reading.status};
+  if (reading?.status === "available" && typeof reading.sufficient === "boolean" &&
+      Array.isArray(reading.balances) && reading.balances.length && reading.balances.every(balance =>
+        typeof balance?.unit === "string" && balance.unit.trim() !== "" &&
+        typeof balance.remaining === "string" && /^-?\d+(?:\.\d+)?$/.test(balance.remaining))) return reading;
+  return {status:"unavailable"};
 }
 
 export function saveCredential(
@@ -60,24 +67,40 @@ async function writeCredential(
   }
 }
 
+export function isTokenCapacity(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value > 0 && value <= 0xffff_ffff;
+}
+
+function isDiscoveryList(value: unknown): value is DiscoveredModelWire[] {
+  if (!Array.isArray(value) || value.length > 4096) return false;
+  const seen = new Set<string>();
+  for (const model of value) {
+    if (!isModelIdentifier(model?.id) || seen.has(model.id) ||
+        (model.name != null && !isModelDisplayName(model.name))) return false;
+    const {context_window_tokens:context, max_output_tokens:output} = model;
+    if ((context != null && !isTokenCapacity(context)) || (output != null && !isTokenCapacity(output)) ||
+        (context != null && output != null && output > context)) return false;
+    seen.add(model.id);
+  }
+  return true;
+}
+
 export async function discoverModels(
   setup: SetupController,
   request: DiscoveryRequestWire,
   transientSecret: string,
   signal: AbortSignal,
 ): Promise<DiscoveredModelWire[]> {
-  const reply = await setup.providerCall<{
-    request: DiscoveryRequestWire;
-    models: DiscoveredModelWire[];
-  }>("providers/discover/2/read", {
+  const reply = await setup.providerCall<{request?: DiscoveryRequestWire; models?: unknown} | null>("providers/discover/2/read", {
     request, secret: transientSecret || undefined,
   }, signal);
   if (
-    reply.request.provider !== request.provider ||
+    reply?.request?.provider !== request.provider ||
     reply.request.endpoint !== request.endpoint ||
-    reply.request.slot !== request.slot
+    reply.request.slot !== request.slot ||
+    !isDiscoveryList(reply.models)
   ) {
-    throw new Error("Discovery reply mismatched the requested provider endpoint.");
+    throw new Error("Invalid provider discovery reply.");
   }
   return reply.models;
 }
