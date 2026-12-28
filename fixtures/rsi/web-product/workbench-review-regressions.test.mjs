@@ -331,12 +331,26 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
     assert.equal(await disabled.count(),2);
     await find.fill("absent");
     assert.equal(await disabled.count(),2);
-    await find.fill("let");
+    const compose = value => find.evaluate((input, value) => {
+      input.value = value;
+      input.dispatchEvent(new InputEvent("input",{bubbles:true,isComposing:true,data:value}));
+    },value);
+    await find.dispatchEvent("compositionstart");
+    await compose("le");
+    assert.equal(await disabled.count(),2,"preedit preserves the last search");
+    await compose("let");
+    await find.dispatchEvent("compositionend",{data:"let"});
     assert.equal(await disabled.count(),0);
     assert.equal(await left.locator("output").textContent(),"1 / 10000+");
     assert(await find.evaluate(()=>CSS.highlights.get("source-match").priority > CSS.highlights.get("rsi-tok-cmt").priority));
     await find.press("Shift+Enter");
     assert.equal(await left.locator("output").textContent(),"10005 / 10000+");
+    await find.dispatchEvent("compositionstart");
+    await compose("lett");
+    await compose("let");
+    await find.dispatchEvent("compositionend",{data:""});
+    await find.dispatchEvent("input");
+    assert.equal(await left.locator("output").textContent(),"10005 / 10000+","cancel preserves the match");
     assert.equal(await find.evaluate(()=>[...CSS.highlights.get("source-match")][0].startContainer.parentElement.dataset.line),"10006");
     await left.locator(".source-find button").nth(2).click();
     await find.fill("var\\nconst");

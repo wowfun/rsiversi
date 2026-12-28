@@ -994,7 +994,10 @@ and enforce the complete client composition contract:
     invocation so an intervening watch update cannot direct them to
     discarded text. Each isolated HTML document owns its own Find key.
     Source controls disappear when the reader changes mode.
-    Find handles case-sensitive, whole-word and regex options. A Uint32Array holds
+    Find handles case-sensitive, whole-word and regex options. Search
+    committed input once, including when an input method finishes without
+    a trailing input event. Preedit and cancellation keep the current match.
+    A Uint32Array holds
     at most 10,001 UTF-16 offset pairs, never more pairs than the file has
     code units. Scan up to that prefix and label larger sets 10,000+.
     Keep the first match available for wraparound. Beyond the prefix,

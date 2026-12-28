@@ -234,14 +234,16 @@ export function mountSource(stage, text, lang, strings, createHighlights, {bar, 
     status.setAttribute("aria-live","polite");
     const search = createSourceSearch(text);
     const options = {case:false,word:false,re:false};
+    let query = "";
     function find(direction) {
       clear();
       let match;
       if (direction === undefined) {
+        query = input.value;
         try {
-          match = search.search(input.value,options);
+          match = search.search(query,options);
           input.removeAttribute("aria-invalid");
-          if (!match) status.textContent = input.value ? strings.noMatches : "";
+          if (!match) status.textContent = query ? strings.noMatches : "";
         } catch {
           input.setAttribute("aria-invalid","true");
           status.textContent = strings.invalidRegex;
@@ -273,7 +275,11 @@ export function mountSource(stage, text, lang, strings, createHighlights, {bar, 
       const view = stage.getBoundingClientRect();
       if (bounds.left < view.left || bounds.right > view.right) stage.scrollLeft += bounds.left - view.left - 60;
     }
-    input.oninput = event => { if (!event.isComposing) find(); };
+    function commit(event) {
+      if (!event.isComposing && input.value !== query) find();
+    }
+    input.addEventListener("input",commit);
+    input.addEventListener("compositionend",commit);
     form.onsubmit = e => e.preventDefault();
     form.onkeydown = event => {
       if (event.isComposing) return;
