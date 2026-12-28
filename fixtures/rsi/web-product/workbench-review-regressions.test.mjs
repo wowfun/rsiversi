@@ -9102,12 +9102,12 @@ async function checkAuxiliaryMasks(context, origin) {
 }
 
 async function checkReviewHighlights(page) {
-  const {colors, gutters, fit} = await page.evaluate(async () => {
+  const {colors, gutters, fit, jump} = await page.evaluate(async () => {
     const {renderPatch} = await import("/document/assets/plugins/review-lines.js");
     const host = document.createElement("div");
     host.style.cssText = "width:320px;--rsi-code-font-size:16px";
     document.body.append(host);
-    const close = renderPatch(host, [
+    let close = renderPatch(host, [
       "--- a/notes.ts", "+++ b/notes.ts",
       "@@ -1,2 +3,2 @@", " /* shared", "-const before", "+const after",
       "@@ -15,4 +15,4 @@", " const visible", "-/* old", "+// new",
@@ -9146,7 +9146,26 @@ async function checkReviewHighlights(page) {
       fit.push(numberFits());
       host.querySelector('[data-review-tool="wrap"]').click();
       fit.push(numberFits());
-      return {colors:[unified, split, highlights()], gutters, fit};
+      const colors = [unified, split, highlights()];
+      close();
+      host.replaceChildren();
+      host.style.cssText += ";position:fixed;inset:0;display:flex;flex-direction:column;height:180px";
+      close = renderPatch(host, "@@ -1,80 +1,80 @@\n" + " const pad = 1;\n".repeat(80) +
+        "@@ -100 +100 @@\n-same old\n+same new\n", "large.ts.patch");
+      const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const tail = host.querySelector(".rsi-diff-add");
+      const body = host.querySelector("[data-diff-view]");
+      const height = body.scrollHeight;
+      await frame();
+      const before = changes("new");
+      const selection = getSelection();
+      selection.selectAllChildren(tail);
+      tail.scrollIntoView({block:"end"});
+      await frame();
+      const jump = {before, after:changes("new"), text:selection.toString(),
+        stable:body.scrollTop > 0 && body.scrollHeight === height && tail.isConnected};
+      selection.removeAllRanges();
+      return {colors, gutters, fit, jump};
     } finally { close(); host.remove(); }
   });
   const expectedComments = ["const after","const before","const previous","const shared"];
@@ -9157,6 +9176,8 @@ async function checkReviewHighlights(page) {
     "Only shared context needs both line numbers in Unified");
   assert.deepEqual(colors,[expected,expected,expected],
     "Keep syntax local to each hunk and mark only the changed part of a replacement");
+  assert.deepEqual(jump,{before:[],after:["new"],text:"+same new",stable:true},
+    "A jump colors the newly visible hunk without replacing or resizing its content");
 }
 
 async function checkReviewRows(context, origin, locale) {

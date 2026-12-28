@@ -131,38 +131,77 @@ export function* pageBlocks(hunks: ParsedDiffHunk[], first: Cursor, split: boole
   }
 }
 
-interface HighlightTarget {
+const openingRows = 64;
+
+interface HighlightBlock {
   textNode: Text;
-  text: string;
-  offset: number;
+  lines: ParsedDiffHunk["lines"];
+  row: number;
+  end: number;
+  peer?: number;
+  peerEnd: number;
   side: "old" | "new" | "both";
-  compare?: string;
   first: boolean;
 }
 
-function highlightPage(targets: HighlightTarget[], lang: string) {
+function highlightPage(targets: HighlightBlock[], pending: Map<Element, HighlightBlock[]>, lang: string) {
   const marks = createCodeHighlights();
   const old: ChunkCarryState = {}, updated: ChunkCarryState = {};
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let i = 0;
-  function paint() {
-    const end = Math.min(targets.length, i === 0 ? 64 : i + 320);
-    for (; i < end; i++) {
-      const {textNode, text, offset, side, compare, first} = targets[i]!;
-      if (first) old.end = updated.end = undefined;
-      // Unified displays shared context once. Scan it again only if an edit left the two sides in different states.
-      const same = side === "both" && old.end === updated.end;
-      marks.paint(textNode, text, offset, lang, side === "new" ? updated : old);
-      if (same) updated.end = old.end;
-      else if (side === "both") marks.scan(text, lang, updated);
-      else if (compare !== undefined) marks.compare(textNode, text, offset, compare, side);
+  let observer: IntersectionObserver | undefined;
+  if (pending.size) {
+    observer = new IntersectionObserver((entries, watcher) => {
+      for (const {target, isIntersecting} of entries) {
+        if (!isIntersecting) continue;
+        const batch = pending.get(target);
+        if (!batch) continue;
+        pending.delete(target);
+        watcher.unobserve(target);
+        targets.push(...batch);
+      }
+      if (timer === undefined && targets.length) paint();
+    });
+    for (const host of pending.keys()) observer.observe(host);
+  }
+  // Each line starts with one sign or space. Adjacent lines share one text node and a newline.
+  let i = 0, offset = 1;
+  function paint(remaining = openingRows) {
+    for (; i < targets.length && remaining > 0; remaining--) {
+      const block = targets[i]!;
+      const {textNode, lines, side} = block;
+      if (offset === 1) {
+        textNode.parentElement!.classList.add("rsi-diff-colored");
+        if (block.first) old.end = updated.end = undefined;
+      }
+      const text = lines[block.row++]!.text;
+      if (lang !== "text") {
+        const same = side === "both" && old.end === updated.end;
+        marks.paint(textNode, text, offset, lang, side === "new" ? updated : old);
+        if (same) updated.end = old.end;
+        else if (side === "both") marks.scan(text, lang, updated);
+      }
+      if (side !== "both" && block.peer !== undefined && block.peer < block.peerEnd) {
+        marks.compare(textNode, text, offset, lines[block.peer++]!.text, side);
+      }
+      if (block.row < block.end) offset += text.length + 2;
+      else {
+        i++;
+        offset = 1;
+      }
     }
-    if (i < targets.length) timer = setTimeout(paint, 0);
-    // The mounted cleanup shares this closure. Only the registered ranges need to survive.
-    else targets.length = 0;
+    if (i < targets.length) timer = setTimeout(paint, 0, 320);
+    else {
+      timer = undefined;
+      targets.length = i = 0;
+    }
   }
   paint();
-  return () => { clearTimeout(timer); marks.clear(); };
+  return () => {
+    observer?.disconnect();
+    pending.clear();
+    clearTimeout(timer);
+    marks.clear();
+  };
 }
 
 function followScroll(left: HTMLElement, right: HTMLElement) {
@@ -244,8 +283,10 @@ export function renderReviewLines(
   function paint(page: number): void {
     clearHighlights?.();
     const contents = doc.createDocumentFragment();
-    const highlightTargets: HighlightTarget[] = [];
-    let first = true;
+    const immediate: HighlightBlock[] = [];
+    const pending = new Map<Element, HighlightBlock[]>();
+    let highlightTargets = immediate;
+    let first = true, scheduledRows = 0;
 
     function cell({hunk, compare, compareEnd = Infinity, left, right}: Block, start: number | null, side: "old" | "new", offset: number, count: number) {
       const el = doc.createElement("div");
@@ -258,7 +299,6 @@ export function renderReviewLines(
       const kind = lines[start]!.kind;
       el.className = `rsi-diff-line rsi-diff-${kind}${split ? " rsi-diff-cell" : ""}`;
       const prefix = kind === "add" ? "+" : kind === "del" ? "-" : kind === "context" ? " " : "";
-      const textNode = doc.createTextNode("");
       const number = (split ? side === "old" : kind === "del") ? "oldLine" : "newLine";
       const both = !split && (kind === "context" || kind === "meta");
       let numbers = "";
@@ -275,19 +315,20 @@ export function renderReviewLines(
         }
         numbers += line[number] ?? "";
         if (both) oldNumbers += line.oldLine ?? "";
-        text += prefix;
-        const peer = partner != null && partner + i < compareEnd ? lines[partner + i]!.text : undefined;
-        if (kind !== "meta" && (lang !== "text" || peer !== undefined)) {
-          highlightTargets.push({textNode, text:line.text, offset:text.length, first,
-            side:split ? side : kind === "context" ? "both" : kind === "add" ? "new" : "old",
-            compare:peer});
-          first = false;
-        }
-        text += line.text;
+        text += prefix + line.text;
+      }
+      const textNode = doc.createTextNode(text);
+      const peer = partner == null ? undefined : partner + offset;
+      const rows = lang !== "text" ? count : peer === undefined ? 0 : Math.min(count, compareEnd - peer);
+      if (kind !== "meta" && rows > 0) {
+        scheduledRows += rows;
+        highlightTargets.push({textNode, lines, row:start + offset, end:start + offset + rows,
+          peer, peerEnd:compareEnd, first,
+          side:split ? side : kind === "context" ? "both" : kind === "add" ? "new" : "old"});
+        first = false;
       }
       if (numbers || oldNumbers) el.dataset.ln = numbers;
       if (oldNumbers) el.dataset.lnOld = oldNumbers;
-      textNode.data = text;
       el.append(textNode);
       return el;
     }
@@ -300,6 +341,13 @@ export function renderReviewLines(
       pane.setAttribute("aria-label", t(side === "left" ? "review.before" : "review.after"));
       contents.append(pane);
       return pane;
+    }
+
+    function deferredHunk(parent: ParentNode) {
+      const host = doc.createElement("div");
+      host.className = "rsi-diff-hunk";
+      parent.append(host);
+      return host;
     }
 
     function section(parent: ParentNode, hunk: ParsedDiffHunk) {
@@ -319,7 +367,8 @@ export function renderReviewLines(
     const left = columns ? column("left") : undefined;
     const right = columns ? column("right") : undefined;
     if (left && right) followScroll(left, right);
-    const before = left ?? contents;
+    let before: ParentNode = left ?? contents;
+    let after: ParentNode = right ?? contents;
     let active: ParsedDiffHunk | undefined;
     let lastLine = 0;
     for (const block of pageBlocks(hunks, layout[page - 1]!, split)) {
@@ -328,21 +377,29 @@ export function renderReviewLines(
         active = hunk;
         lastLine = Math.max(lastLine, hunk.oldStart + hunk.oldLines - 1, hunk.newStart + hunk.newLines - 1);
         first = true;
+        if (scheduledRows >= openingRows) {
+          // A jump can land inside a hunk with its header well above the viewport.
+          const group = deferredHunk(left ?? contents);
+          before = group;
+          after = right ? deferredHunk(right) : group;
+          highlightTargets = [];
+          pending.set(group, highlightTargets);
+        }
         section(before, hunk);
-        if (right) section(right, hunk);
+        if (right) section(after, hunk);
       }
       // A wrapped pair needs one shared grid row. Fixed-height runs can share a text node.
       const count = view.wrap ? 1 : block.count;
       const start = split ? block.left : block.left ?? block.right;
       for (let offset = 0; offset < block.count; offset += count) {
         before.append(cell(block, start, "old", offset, count));
-        if (split) (right ?? contents).append(cell(block, block.right, "new", offset, count));
+        if (split) after.append(cell(block, block.right, "new", offset, count));
       }
     }
     body.style.setProperty("--rsi-diff-digits", String(lastLine).length + "ch");
     body.replaceChildren(contents);
     if (body.parentElement) body.scrollTop = body.scrollLeft = container.scrollTop = 0;
-    clearHighlights = highlightPage(highlightTargets, lang);
+    clearHighlights = highlightPage(immediate, pending, lang);
   }
 
   splitBtn.onclick = () => {

@@ -958,9 +958,12 @@ units display as plain text. Within each displayed hunk, track multiline
 comments and strings separately for the old and new files. Shared context
 advances both. Unified shows that context once in the old file's colors.
 Omitted lines between hunks can change either file's syntax, so start
-fresh at the next hunk. Discard the input list after highlighting. Only
-the mounted review owns its ranges. Closing or replacing it cancels
-unfinished highlighting and removes those ranges from the document.
+fresh at the next hunk. Mount the whole page of selectable text and
+line numbers immediately. Highlight the opening rows first, then color
+later hunks as they come into view, including on a direct jump. Discard
+processed inputs. Highlighting must preserve selection, line width and
+scroll position. Closing or replacing a review cancels unfinished work
+and removes only that review's ranges from the document.
 A replacement pairs removed and added rows in order within a single
 edit. Surplus rows never borrow a match from another edit, including
 when a page starts inside a replacement. A partial replacement marks

@@ -4906,12 +4906,12 @@ button[data-ref-chip]:hover { text-decoration: underline; }
   overflow-wrap: anywhere;
 }
 .rsi-math-display { display: block; padding: 8px; overflow-x: auto; }
-.code-line::highlight(rsi-tok-add), .rsi-diff-line::highlight(rsi-tok-add), code::highlight(rsi-tok-add),
+.code-line::highlight(rsi-tok-add), .rsi-diff-colored::highlight(rsi-tok-add), code::highlight(rsi-tok-add),
 rsi-code-block pre::highlight(rsi-md-add), rsi-code-block code::highlight(rsi-md-add) {
   color: light-dark(#126c3d, #65df99);
   background-color: light-dark(#108a3e12, #55b87919);
 }
-.code-line::highlight(rsi-tok-del), .rsi-diff-line::highlight(rsi-tok-del), code::highlight(rsi-tok-del),
+.code-line::highlight(rsi-tok-del), .rsi-diff-colored::highlight(rsi-tok-del), code::highlight(rsi-tok-del),
 rsi-code-block pre::highlight(rsi-md-del), rsi-code-block code::highlight(rsi-md-del) {
   color: light-dark(#a62c3f, #ff99a4);
   background-color: light-dark(#c30b2410, #d84c6321);
@@ -6933,7 +6933,7 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
   position: relative;
   padding-inline-start: calc(var(--rsi-diff-column) + 1.5ch);
 }
-[data-diff-view="unified"] > .rsi-diff-line[data-ln] {
+[data-diff-view="unified"] .rsi-diff-line[data-ln] {
   padding-inline-start: calc(2 * var(--rsi-diff-column) + 1.2ch);
 }
 .rsi-diff-line[data-ln]::before,
@@ -6955,10 +6955,10 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
   background: var(--rsi-diff-gutter, transparent);
   box-shadow: inset 3px 0 0 var(--rsi-diff-marker, transparent);
 }
-[data-diff-view="unified"] > .rsi-diff-line[data-ln]::before {
+[data-diff-view="unified"] .rsi-diff-line[data-ln]::before {
   width: calc(2 * var(--rsi-diff-column));
 }
-[data-diff-view="unified"] > .rsi-diff-del[data-ln]::before {
+[data-diff-view="unified"] .rsi-diff-del[data-ln]::before {
   padding-inline-end: calc(var(--rsi-diff-column) + 1ch);
 }
 .rsi-diff-line[data-ln-old]::after {
@@ -7005,7 +7005,14 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
   overscroll-behavior: contain;
 }
 [data-diff-side] + [data-diff-side] { border-inline-start: 1px solid var(--rsi-border); }
-.rsi-diff-line + .rsi-diff-header, .rsi-diff-cell + .rsi-diff-header { margin-block-start: 8px; }
+:is(.rsi-diff-line, .rsi-diff-cell, .rsi-diff-hunk) + :is(.rsi-diff-header, .rsi-diff-hunk) {
+  margin-block-start: 8px;
+}
+[data-diff-view="split"].is-wrapped .rsi-diff-hunk {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+}
 .rsi-diff-cell { line-height: 22px; }
 .rsi-diff-empty {
   background: var(--rsi-surface-muted);
