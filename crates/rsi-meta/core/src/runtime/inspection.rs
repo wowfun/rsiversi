@@ -227,41 +227,39 @@ impl Runtime {
                 "inspection page limits are out of bounds".into(),
             ));
         }
-        self.check_inspection_owner(scope)?;
-        let (revision, terminal, total_fibers, more, fibers) = {
-            let state = self.inner.state.lock().expect("runtime state poisoned");
-            let belongs =
-                |fiber: &Fiber| scope.is_none_or(|owner| belongs_to(fiber, owner, &state));
-            let total = if scope.is_none() {
-                state.fibers.len()
-            } else {
-                state.fibers.values().filter(|fiber| belongs(fiber)).count()
-            };
-            let lower = request.after.map_or(Unbounded, Excluded);
-            let mut selected = state
+        let state = self.inner.state.lock().expect("runtime state poisoned");
+        let (total_fibers, more, fibers, owner) = if let Some(scope) = scope {
+            let owner = state
                 .fibers
-                .range((lower, Unbounded))
-                .map(|(_, fiber)| fiber)
-                .filter(|fiber| belongs(fiber));
-            let fibers = selected
+                .get(&scope.fiber)
+                .ok_or(MetaError::StaleContext {
+                    fiber: scope.fiber,
+                    generation: scope.generation,
+                })?;
+            check_inspection_owner(owner, scope)?;
+            let (total, more, page) = scoped_page(&state, scope, request);
+            (total, more, page, Some((scope, Arc::clone(owner))))
+        } else {
+            let lower = request.after.map_or(Unbounded, Excluded);
+            let mut selected = state.fibers.range((lower, Unbounded));
+            let page = selected
                 .by_ref()
                 .take(request.maximum_fibers)
-                .cloned()
-                .collect::<Vec<_>>();
-            (
-                *state.revision.borrow(),
-                self.inner.terminal.get().is_some(),
-                total,
-                selected.next().is_some(),
-                fibers,
-            )
+                .map(|(_, fiber)| Arc::clone(fiber))
+                .collect();
+            (state.fibers.len(), selected.next().is_some(), page, None)
         };
+        let revision = *state.revision.borrow();
+        let terminal = self.inner.terminal.get().is_some();
+        drop(state);
         let next_after = more.then(|| fibers.last().expect("nonempty bounded page").id);
         let fibers = fibers
             .iter()
             .map(|fiber| inspect_fiber(fiber, request.maximum_items, self))
             .collect();
-        self.check_inspection_owner(scope)?;
+        if let Some((scope, owner)) = owner {
+            check_inspection_owner(&owner, scope)?;
+        }
         Ok(RuntimeInspection {
             revision,
             shutting_down: self.inner.shutting_down.load(Ordering::Acquire),
@@ -270,30 +268,6 @@ impl Runtime {
             next_after,
             fibers,
             resources: scope.is_none().then(|| self.resource_snapshot()),
-        })
-    }
-
-    fn check_inspection_owner(&self, owner: Option<Owner>) -> Result<()> {
-        let Some(owner) = owner else {
-            return Ok(());
-        };
-        let fiber = self
-            .inner
-            .state
-            .lock()
-            .expect("runtime state poisoned")
-            .fibers
-            .get(&owner.fiber)
-            .cloned();
-        if fiber.is_some_and(|fiber| {
-            let data = fiber.data.lock().expect("fiber data poisoned");
-            data.generation == owner.generation && !data.disposed
-        }) {
-            return Ok(());
-        }
-        Err(MetaError::StaleContext {
-            fiber: owner.fiber,
-            generation: owner.generation,
         })
     }
 }
@@ -305,21 +279,44 @@ impl Context {
     }
 }
 
-fn belongs_to(fiber: &Fiber, scope: Owner, state: &RuntimeState) -> bool {
-    if fiber.id == scope.fiber {
-        return true;
+fn check_inspection_owner(fiber: &Fiber, owner: Owner) -> Result<()> {
+    let data = fiber.data.lock().expect("fiber data poisoned");
+    if data.generation == owner.generation && !data.disposed {
+        Ok(())
+    } else {
+        Err(MetaError::StaleContext {
+            fiber: owner.fiber,
+            generation: owner.generation,
+        })
     }
-    let mut owner = fiber.parent;
-    while let Some(parent) = owner {
-        if parent.fiber == scope.fiber {
-            return parent.generation == scope.generation;
+}
+
+fn scoped_page(
+    state: &RuntimeState,
+    scope: Owner,
+    request: InspectionRequest,
+) -> (usize, bool, Vec<Arc<Fiber>>) {
+    // IDs increase at admission. Every candidate's parent has already been visited.
+    let mut descendants = Vec::new();
+    let mut page = Vec::new();
+    let mut more = false;
+    for (&id, fiber) in state.fibers.range(scope.fiber..) {
+        if id != scope.fiber {
+            let Some(parent) = fiber.parent else { continue };
+            if parent != scope && descendants.binary_search(&parent.fiber).is_err() {
+                continue;
+            }
+            descendants.push(id);
         }
-        owner = state
-            .fibers
-            .get(&parent.fiber)
-            .and_then(|fiber| fiber.parent);
+        if request.after.is_none_or(|after| id > after) {
+            if page.len() < request.maximum_fibers {
+                page.push(Arc::clone(fiber));
+            } else {
+                more = true;
+            }
+        }
     }
-    false
+    (descendants.len() + 1, more, page)
 }
 
 fn inspect_fiber(fiber: &Arc<Fiber>, maximum: usize, runtime: &Runtime) -> InspectedFiber {

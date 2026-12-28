@@ -228,8 +228,13 @@ inspection includes the existing global resource snapshot.
 Inspection accepts at most 64 Fibers and 128 items per Fiber collection. Each
 collection reports its total as well as its retained prefix. An exclusive Fiber
 ID cursor pages membership in ID order; clients use the captured order paths for
-contribution order. Registry membership is captured under its lock, Fiber data
-outside that lock, and effect/order observations outside Fiber locks. This is an
+contribution order. Capture membership once under the registry lock. Scoped
+inspection verifies the owner generation at capture and again before returning.
+Each child has a higher ID than its parent, so a single forward pass can decide
+membership from the direct parent and count the entire subtree even past a page
+boundary. Only the owner and selected page retain Fiber references after
+capture. Read page data outside the registry lock and observe effects and order
+outside Fiber locks. This is an
 operational observation across those boundaries, not a transactional graph or a
 proof of cleanup quiescence. Callers own retention of returned pages. Bounded
 identifiers and provenance remain observable metadata, not secret storage.

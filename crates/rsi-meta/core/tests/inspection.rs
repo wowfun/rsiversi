@@ -167,6 +167,19 @@ async fn inspection_scope_cost() {
                 parent = contexts.lock().unwrap().last().unwrap().clone();
             }
         }
+        #[cfg(feature = "parity-counters")]
+        {
+            let request = InspectionRequest {
+                after: Some(rsi_meta::FiberId(u64::MAX)),
+                ..InspectionRequest::default()
+            };
+            rsi_counters::snapshot(true);
+            let empty = scope.inspect(request).unwrap();
+            let locks = rsi_counters::snapshot(true)[rsi_counters::Category::Locking as usize];
+            assert!(empty.fibers.is_empty());
+            assert_eq!(empty.total_fibers, 256);
+            assert_eq!(locks, 3, "one membership capture and two generation checks");
+        }
         for scoped in [false, true] {
             let started = std::time::Instant::now();
             for _ in 0..100 {
@@ -191,6 +204,7 @@ async fn inspection_scope_cost() {
             );
         }
         assert!(runtime.shutdown().await.is_complete());
+        assert_eq!(runtime.resource_snapshot().fibers.current, 0);
     }
 }
 
@@ -395,6 +409,30 @@ async fn context_inspection_scopes_membership_tracks_order_and_fences_retirement
     assert_eq!(reordered.fibers[2].id, second.id());
     assert!(reordered.fibers[1].order > reordered.fibers[2].order);
     assert_eq!(page.fibers[1].generation, reordered.fibers[1].generation);
+    let first_scope = contexts.lock().unwrap()[2].clone();
+    let grandchild = first_scope
+        .apply(node(Role::Parent, &contexts), Value::Null)
+        .await
+        .unwrap();
+    let next = scope
+        .inspect(InspectionRequest {
+            after: Some(first.id()),
+            maximum_fibers: 1,
+            ..InspectionRequest::default()
+        })
+        .unwrap();
+    assert_eq!(next.total_fibers, 4);
+    assert_eq!(next.next_after, Some(second.id()));
+    let tail = scope
+        .inspect(InspectionRequest {
+            after: next.next_after,
+            ..InspectionRequest::default()
+        })
+        .unwrap();
+    assert_eq!(tail.total_fibers, 4);
+    assert_eq!(tail.fibers.len(), 1);
+    assert_eq!(tail.fibers[0].id, grandchild.id());
+    assert_eq!(tail.next_after, None);
     assert!(parent.dispose().await.is_clean());
     assert!(matches!(
         scope.inspect(InspectionRequest::default()),
