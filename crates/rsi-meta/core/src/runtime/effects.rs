@@ -541,15 +541,12 @@ impl EffectHandle {
     /// Once this future is first polled, the cleanup driver remains
     /// Runtime-owned if the caller drops the future.
     pub async fn dispose(&self) -> CleanupReport {
-        self.runtime.try_start_effect_disposal(&self.record);
+        self.start_disposal();
         self.record.run.join().await
     }
 
-    pub(crate) async fn try_dispose_explicit(&self) -> Option<CleanupReport> {
-        if !self.runtime.try_start_effect_disposal(&self.record) {
-            return None;
-        }
-        Some(self.record.run.join().await)
+    pub(super) fn start_disposal(&self) -> bool {
+        self.runtime.try_start_effect_disposal(&self.record)
     }
 }
 

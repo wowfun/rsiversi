@@ -1,7 +1,7 @@
 #![allow(clippy::wildcard_imports)] // This is one implementation partition of runtime.
 
 use super::composition_order::OrderView;
-use super::ownership::RegistrationRemoval;
+use super::ownership::{RegistrationRemoval, RemovalAction};
 use super::*;
 use crate::Waterfall;
 use crate::local_events::LocalEventBindings;
@@ -176,7 +176,6 @@ impl Runtime {
         let owner = context.owner.ok_or_else(|| {
             MetaError::InvalidInput("the root context cannot own a Local listener".to_owned())
         })?;
-        let executor = self.owner_fiber(owner)?.executor.clone();
         let id = EventListenerId(
             self.inner
                 .next_listener
@@ -192,28 +191,17 @@ impl Runtime {
             "remove Local event listener".to_owned(),
             self.inner.limits.payloads.maximum_diagnostic_bytes,
         );
-        let removal = RegistrationRemoval::new(self, owner, id, cleanup_label.clone());
+        let removal = RegistrationRemoval::new(
+            self,
+            owner,
+            RemovalAction::Listener(id),
+            cleanup_label.clone(),
+        );
         let ownership = context.own_registration(&removal, cleanup_label)?;
-        // The registry must not retain a strong Runtime through the dynamic
-        // effect handle; otherwise Runtime -> binding -> once closure -> Runtime
-        // forms a last-owner cycle even when the public listener handle drops.
-        let once_ownership = ownership.registry_clone();
-        let once_executor = executor.clone();
-        let claim_once: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || {
-            let Some(claim) = once_ownership.begin_once_claim() else {
-                return false;
-            };
-            once_executor.spawn_detached(async move {
-                claim.finish().await;
-            });
-            true
-        });
-        let binding = Arc::new(LocalEventBinding::new(
-            id,
-            handler,
-            options.once,
-            claim_once,
-        ));
+        // Only once listeners need a removal claim. Its weak Runtime link
+        // prevents a registry -> binding -> effect -> Runtime cycle.
+        let once = options.once.then(|| Box::new(ownership.registry_clone()));
+        let binding = Arc::new(LocalEventBinding::new(id, handler, once));
         let slot = LocalEventSlot {
             event: TypeId::of::<E>(),
             isolation: context
@@ -240,7 +228,7 @@ impl Runtime {
             )
         });
         if let Err(error) = publication {
-            ownership.rollback_failed_publication(&executor);
+            ownership.retire();
             return Err(error);
         }
         Ok(LocalEventHandle { id, ownership })

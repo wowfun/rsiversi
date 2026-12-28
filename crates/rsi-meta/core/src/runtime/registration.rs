@@ -1,4 +1,4 @@
-use super::ownership::{RegistrationEffect, RegistrationRemoval};
+use super::ownership::{RegistrationEffect, RegistrationRemoval, RemovalAction};
 use super::{ChildPosition, CleanupReport, Context, MetaError, RegistrationOwnership, Result};
 use std::fmt;
 use std::sync::Arc;
@@ -40,7 +40,6 @@ impl RegistrationPosition {
 #[derive(Debug)]
 pub struct RegistrationLease {
     ownership: RegistrationOwnership,
-    execution: crate::Execution,
 }
 impl RegistrationLease {
     /// Closes this contribution and joins the same cleanup as generation retirement.
@@ -51,7 +50,7 @@ impl RegistrationLease {
 }
 impl Drop for RegistrationLease {
     fn drop(&mut self) {
-        self.ownership.retire_registration(&self.execution);
+        self.ownership.retire();
     }
 }
 
@@ -138,13 +137,17 @@ impl RegistrationContext {
             + 1;
         let label = label.into();
         runtime.validate_effect_label(&label)?;
-        let removal = RegistrationRemoval::for_local(runtime, owner, label.clone(), Box::new(undo));
+        let removal = RegistrationRemoval::new(
+            runtime,
+            owner,
+            RemovalAction::Local(Box::new(undo)),
+            label.clone(),
+        );
         let ownership = self.context.own_registration(&removal, label)?;
         // The returned lease can be retained by a Runtime-owned plugin object:
         // it must not close a structural strong Runtime cycle.
         let lease = RegistrationLease {
             ownership: ownership.registry_clone(),
-            execution: runtime.execution().clone(),
         };
         let result = removal.publish(|| {
             self.context.registration_position()?;

@@ -23,47 +23,38 @@ impl RegistrationRemoval {
     }
 
     pub(in crate::runtime) fn start(&self) -> bool {
-        let won = {
+        if !self.is_admitting() {
+            return false;
+        }
+        let action = {
             let mut state = self
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if state.started {
-                false
-            } else {
-                state.started = true;
-                self.admitting.store(false, Ordering::Release);
-                true
-            }
+            let Some(action) = state.action.take() else {
+                return false;
+            };
+            self.admitting.store(false, Ordering::Release);
+            action
         };
-        if !won {
-            return false;
-        }
         let runtime = self.runtime.upgrade().map(|inner| Runtime { inner });
-        let result =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &self.action {
-                RemovalAction::Listener(id) => Ok(runtime
-                    .as_ref()
-                    .is_some_and(|runtime| runtime.remove_local_listener_entry(self.owner, *id))),
-                RemovalAction::Local(undo) => {
-                    let undo = undo
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .take();
-                    undo.map_or(Ok(false), |undo| undo().map(|()| true))
-                }
-            }))
-            .map_err(|payload| {
-                if drop_catching_unwind(payload) {
-                    "Local registration removal and panic payload destruction panicked".to_owned()
-                } else {
-                    "Local registration removal panicked".to_owned()
-                }
-            })
-            .and_then(std::convert::identity)
-            .map_err(|error| {
-                crate::runtime::diagnostics::bound_owned(error, self.maximum_diagnostic_bytes)
-            });
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match action {
+            RemovalAction::Listener(id) => Ok(runtime
+                .as_ref()
+                .is_some_and(|runtime| runtime.remove_local_listener_entry(self.owner, id))),
+            RemovalAction::Local(undo) => undo().map(|()| true),
+        }))
+        .map_err(|payload| {
+            if drop_catching_unwind(payload) {
+                "Local registration removal and panic payload destruction panicked".to_owned()
+            } else {
+                "Local registration removal panicked".to_owned()
+            }
+        })
+        .and_then(std::convert::identity)
+        .map_err(|error| {
+            crate::runtime::diagnostics::bound_owned(error, self.maximum_diagnostic_bytes)
+        });
         let detached_failure = {
             let mut state = self
                 .state

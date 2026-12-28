@@ -672,6 +672,54 @@ async fn once_listener_is_claimed_exactly_once_across_concurrent_dispatches() {
 }
 
 #[tokio::test]
+async fn disposal_and_retirement_prevent_captured_once_claims_without_revoking_ordinary_snapshots()
+{
+    let runtime = Runtime::default();
+    let capture = Arc::new(Mutex::new(None));
+    let owner = runtime
+        .root()
+        .apply(
+            crate::resolved(Arc::new(CaptureContext(Arc::clone(&capture)))),
+            Value::Null,
+        )
+        .await
+        .unwrap();
+    let context = capture.lock().unwrap().clone().unwrap();
+    let listen = |once| {
+        let count = Arc::new(AtomicUsize::new(0));
+        let listener = context
+            .on_parallel::<ParallelWork, _>(
+                Arc::new(CountParallel(count.clone())),
+                LocalEventOptions {
+                    prepend: false,
+                    once,
+                },
+            )
+            .unwrap();
+        (listener, count)
+    };
+    let (removed, removed_count) = listen(true);
+    let (_retired, retired_count) = listen(true);
+    let (ordinary, ordinary_count) = listen(false);
+    let dispatch = runtime
+        .root()
+        .dispatch_local::<ParallelWork>(Arc::new(tokio::sync::Barrier::new(1)))
+        .unwrap();
+    assert!(removed.dispose().await.is_clean());
+    assert!(ordinary.dispose().await.is_clean());
+    assert!(owner.dispose().await.is_clean());
+    dispatch.await.unwrap();
+    assert!(runtime.shutdown().await.is_clean());
+    let resources = runtime.resource_snapshot();
+    assert_eq!(resources.listeners.current, 0);
+    assert_eq!(resources.effects.current, 0);
+    assert_eq!(
+        [removed_count, retired_count, ordinary_count].map(|count| count.load(Ordering::Acquire)),
+        [0, 0, 1]
+    );
+}
+
+#[tokio::test]
 async fn unpolled_parallel_dispatch_does_not_consume_a_once_listener() {
     let runtime = Runtime::default();
     let capture = Arc::new(Mutex::new(None));

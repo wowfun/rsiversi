@@ -6,7 +6,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::EventListenerId;
-use crate::runtime::{Runtime, contain_panic_result, drop_catching_unwind};
+use crate::runtime::{RegistrationOwnership, Runtime, contain_panic_result, drop_catching_unwind};
 
 /// Maximum [`Parallel`] callback futures polled at once by one dispatch.
 pub const MAXIMUM_PARALLEL_EVENT_CALLBACKS: usize = 64;
@@ -161,22 +161,19 @@ pub trait LocalEventMode<E: LocalEvent>: sealed::Sealed + Send + Sync + 'static 
 pub struct LocalEventBinding {
     id: EventListenerId,
     handler: Box<dyn Any + Send + Sync>,
-    once: bool,
-    claim_once: Arc<dyn Fn() -> bool + Send + Sync>,
+    once: Option<Box<RegistrationOwnership>>,
 }
 
 impl LocalEventBinding {
     pub(crate) fn new<H: ?Sized + Send + Sync + 'static>(
         id: EventListenerId,
         handler: Arc<H>,
-        once: bool,
-        claim_once: Arc<dyn Fn() -> bool + Send + Sync>,
+        once: Option<Box<RegistrationOwnership>>,
     ) -> Self {
         Self {
             id,
             handler: Box::new(handler),
             once,
-            claim_once,
         }
     }
 
@@ -188,7 +185,9 @@ impl LocalEventBinding {
     }
 
     fn claim(&self) -> bool {
-        !self.once || (self.claim_once)()
+        self.once
+            .as_deref()
+            .is_none_or(RegistrationOwnership::retire)
     }
 }
 
@@ -197,7 +196,7 @@ impl fmt::Debug for LocalEventBinding {
         formatter
             .debug_struct("LocalEventBinding")
             .field("id", &self.id)
-            .field("once", &self.once)
+            .field("once", &self.once.is_some())
             .finish_non_exhaustive()
     }
 }

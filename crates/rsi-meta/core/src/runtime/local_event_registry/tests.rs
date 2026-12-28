@@ -10,14 +10,12 @@ async fn membership_cache_reuses_arcs_and_keeps_captured_order_after_reorder_and
     let first = Arc::new(LocalEventBinding::new(
         EventListenerId(1),
         Arc::new(()),
-        false,
-        Arc::new(|| true),
+        None,
     ));
     let second = Arc::new(LocalEventBinding::new(
         EventListenerId(2),
         Arc::new(()),
-        false,
-        Arc::new(|| true),
+        None,
     ));
     listeners.insert(EventListenerId(2), second.clone(), b.clone(), false);
     listeners.insert(EventListenerId(1), first.clone(), a.clone(), false);

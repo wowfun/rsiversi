@@ -200,6 +200,10 @@ replacement/veto. Synchronous and asynchronous listener panics prove the same
 documented ordinary safe-Rust propagation rather than an implicit Runtime
 containment boundary. Cancelling a saturated Parallel dispatch proves once
 listeners outside its polling window remain eligible for a later dispatch.
+A captured but unpolled dispatch skips a once listener disposed or retired
+before polling. Compare with an ordinary listener in the same snapshot.
+Setup registration needs no separate Fiber lookup to obtain an executor.
+Dropping an explicitly disposed registration does not reacquire its lock.
 Clone counters prove that asynchronous broadcasts and queries do not copy their
 input. Non-Clone inputs and suspended callbacks prove borrowing across `await`,
 snapshot retention after listener disposal, and input release on cancellation.

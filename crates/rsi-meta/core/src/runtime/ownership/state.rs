@@ -1,14 +1,12 @@
 use super::super::{CleanupReport, EffectHandle, EffectRecord, OwnedEffect, Runtime, RuntimeInner};
 use super::RegistrationRemoval;
 use std::fmt;
-use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Weak};
 
 #[derive(Clone)]
 pub(crate) struct RegistrationOwnership {
     pub(in crate::runtime) removal: Arc<RegistrationRemoval>,
     pub(super) effect: RegistrationEffect,
-    pub(super) once_claimed: Arc<AtomicBool>,
 }
 
 #[derive(Clone)]
@@ -47,24 +45,27 @@ impl RegistrationOwnership {
         removal: Arc<RegistrationRemoval>,
         effect: RegistrationEffect,
     ) -> Self {
-        Self {
-            removal,
-            effect,
-            once_claimed: Arc::new(AtomicBool::new(false)),
-        }
+        Self { removal, effect }
     }
 
-    pub(in crate::runtime) fn retire_registration(&self, executor: &crate::Execution) {
-        self.removal.start();
+    /// Only the registration that started removal may invoke a once listener.
+    /// Cleanup continues under the effect owner without a separate waiter.
+    pub(crate) fn retire(&self) -> bool {
+        if !self.removal.start() {
+            return false;
+        }
         match &self.effect {
-            RegistrationEffect::RegistryDynamic(effect) => {
-                if let Some(effect) = effect.upgrade() {
-                    executor.spawn_detached(async move {
-                        effect.dispose().await;
-                    });
-                }
+            RegistrationEffect::Setup(effect) => {
+                let Some(_retention) = effect.detach() else {
+                    return false;
+                };
+                self.removal.claim_detached_report();
+                true
             }
-            _ => self.rollback_failed_publication(executor),
+            RegistrationEffect::Dynamic(effect) => effect.start_disposal(),
+            RegistrationEffect::RegistryDynamic(effect) => effect
+                .upgrade()
+                .is_some_and(|effect| effect.start_disposal()),
         }
     }
 
@@ -81,7 +82,6 @@ impl RegistrationOwnership {
         Self {
             removal: Arc::clone(&self.removal),
             effect,
-            once_claimed: Arc::clone(&self.once_claimed),
         }
     }
 
@@ -112,28 +112,6 @@ impl RegistrationOwnership {
                 };
                 let removed = self.removal.join().await.unwrap_or(false);
                 (report, removed)
-            }
-        }
-    }
-
-    pub(in crate::runtime) fn rollback_failed_publication(&self, executor: &crate::Execution) {
-        match &self.effect {
-            RegistrationEffect::Setup(effect) => {
-                let retention = effect.detach();
-                if retention.is_some() {
-                    self.removal.claim_detached_report();
-                }
-                self.removal.start();
-                drop(retention);
-            }
-            RegistrationEffect::Dynamic(_) => {
-                let ownership = self.clone();
-                executor.spawn_detached(async move {
-                    ownership.dispose().await;
-                });
-            }
-            RegistrationEffect::RegistryDynamic(_) => {
-                self.removal.start();
             }
         }
     }

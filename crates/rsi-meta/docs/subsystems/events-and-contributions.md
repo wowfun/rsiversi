@@ -24,7 +24,14 @@ selection, or global bypass. An ordinary binding already present in the
 snapshot remains eligible for that dispatch if its handle is concurrently
 disposed; disposal removes it from future snapshots. A once binding still
 requires its exact atomic claim and cannot run twice across concurrent
-dispatches.
+dispatches. The claim must start the binding's removal. Explicit disposal
+or owner retirement that has already removed the binding prevents even a
+previously captured dispatch from claiming it. Ordinary listeners carry
+no claim state. Claiming, dropping a registration lease or rolling back
+a failed publication starts cleanup directly. The effect owner drives
+that cleanup even when no caller waits for its report. The publication
+guard also owns the exact removal action. Its winner takes the action,
+closes admission and releases the guard before running any undo.
 
 The registry orders listeners by their owning composition position, then by
 registration order within that exact position. The prepend lane precedes append

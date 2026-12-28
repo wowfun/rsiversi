@@ -1,16 +1,31 @@
 #![cfg(feature = "parity-counters")]
 
 use async_trait::async_trait;
-use rsi_meta::{ActivationPlan, Context, PluginFactory, PreparedActivation, Result, Runtime};
+use rsi_meta::{
+    ActivationPlan, Context, Emit, EmitEventHandler, LocalEvent, LocalEventOptions, PluginFactory,
+    PreparedActivation, Result, Runtime,
+};
 use serde_json::Value;
 use std::sync::{Arc, Mutex, OnceLock};
 
 #[path = "support/resolver.rs"]
 mod resolver;
 
+#[derive(Debug)]
+struct Tick;
+impl LocalEvent for Tick {
+    const KEY: &'static str = "test.tick";
+    type Value = ();
+    type Error = std::convert::Infallible;
+    type Mode = Emit;
+}
+impl EmitEventHandler<Tick> for Tick {
+    fn handle(&self, (): &()) {}
+}
+
 #[derive(Debug, Default)]
 struct Plugin {
-    observed: OnceLock<(Context, u64)>,
+    observed: OnceLock<(Context, u64, u64)>,
     log: Arc<Mutex<Vec<&'static str>>>,
 }
 
@@ -37,7 +52,11 @@ impl PluginFactory for Plugin {
                 })
             }),
         )?;
-        self.observed.set((context.clone(), locks())).unwrap();
+        let setup = locks();
+        context.on_emit::<Tick, _>(Arc::new(Tick), LocalEventOptions::default())?;
+        self.observed
+            .set((context.clone(), setup, locks()))
+            .unwrap();
         Ok(())
     }
 }
@@ -51,7 +70,7 @@ async fn setup_append_and_active_admission_each_visit_their_owner_once() {
         .apply(resolver::resolved(plugin.clone()), Value::Null)
         .await
         .unwrap();
-    let (context, setup) = plugin.observed.get().unwrap();
+    let (context, setup, listener) = plugin.observed.get().unwrap();
     locks();
     let mut effect = context.begin_effect("active").unwrap();
     let active = locks();
@@ -68,6 +87,17 @@ async fn setup_append_and_active_admission_each_visit_their_owner_once() {
         )
         .unwrap();
     effect.commit().unwrap();
+    let (position, lease) = context
+        .registration_context()
+        .unwrap()
+        .register("entry", || Ok(()), Ok)
+        .unwrap();
+    assert!(position.is_admitting());
+    assert!(lease.dispose().await.is_clean());
+    assert!(!position.is_admitting());
+    locks();
+    drop(lease);
+    let retired = locks();
     assert!(fiber.dispose().await.is_clean());
     assert!(runtime.shutdown().await.is_clean());
     assert_eq!(*plugin.log.lock().unwrap(), ["dynamic", "setup"]);
@@ -75,4 +105,10 @@ async fn setup_append_and_active_admission_each_visit_their_owner_once() {
     assert_eq!(runtime.resource_snapshot().effect_transactions.current, 0);
     // Append holds the record. Dynamic begin visits the registry and Fiber.
     assert_eq!((*setup, active), (1, 2));
+    assert_eq!(retired, 0, "dropping an already disposed registration");
+    assert_eq!(runtime.resource_snapshot().listeners.current, 0);
+    assert_eq!(
+        *listener, 4,
+        "one setup append, publication and registry/Fiber pair"
+    );
 }

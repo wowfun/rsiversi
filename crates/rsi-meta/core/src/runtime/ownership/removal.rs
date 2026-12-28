@@ -7,9 +7,9 @@ use std::sync::{Arc, Weak};
 use tokio::sync::Notify;
 
 type LocalUndo = Box<dyn FnOnce() -> std::result::Result<(), String> + Send>;
-enum RemovalAction {
+pub(in crate::runtime) enum RemovalAction {
     Listener(EventListenerId),
-    Local(Mutex<Option<LocalUndo>>),
+    Local(LocalUndo),
 }
 
 type RemovalResult = std::result::Result<bool, String>;
@@ -19,7 +19,7 @@ mod start;
 
 #[derive(Default)]
 struct RemovalState {
-    started: bool,
+    action: Option<RemovalAction>,
     detached_report: bool,
     report_retained: bool,
     result: Option<RemovalResult>,
@@ -28,7 +28,6 @@ struct RemovalState {
 pub(crate) struct RegistrationRemoval {
     runtime: Weak<RuntimeInner>,
     owner: Owner,
-    action: RemovalAction,
     admitting: AtomicBool,
     cleanup_label: String,
     maximum_diagnostic_entries: usize,
@@ -45,37 +44,20 @@ impl RegistrationRemoval {
     pub(in crate::runtime) fn new(
         runtime: &Runtime,
         owner: Owner,
-        id: EventListenerId,
+        action: RemovalAction,
         cleanup_label: String,
     ) -> Arc<Self> {
         Arc::new(Self {
             runtime: Arc::downgrade(&runtime.inner),
             owner,
-            action: RemovalAction::Listener(id),
             admitting: AtomicBool::new(true),
             cleanup_label,
             maximum_diagnostic_entries: runtime.inner.limits.payloads.maximum_diagnostic_entries,
             maximum_diagnostic_bytes: runtime.inner.limits.payloads.maximum_diagnostic_bytes,
-            state: Mutex::new(RemovalState::default()),
-            complete: Notify::new(),
-        })
-    }
-
-    pub(in crate::runtime) fn for_local(
-        runtime: &Runtime,
-        owner: Owner,
-        cleanup_label: String,
-        undo: LocalUndo,
-    ) -> Arc<Self> {
-        Arc::new(Self {
-            runtime: Arc::downgrade(&runtime.inner),
-            owner,
-            action: RemovalAction::Local(Mutex::new(Some(undo))),
-            admitting: AtomicBool::new(true),
-            cleanup_label,
-            maximum_diagnostic_entries: runtime.inner.limits.payloads.maximum_diagnostic_entries,
-            maximum_diagnostic_bytes: runtime.inner.limits.payloads.maximum_diagnostic_bytes,
-            state: Mutex::new(RemovalState::default()),
+            state: Mutex::new(RemovalState {
+                action: Some(action),
+                ..RemovalState::default()
+            }),
             complete: Notify::new(),
         })
     }
@@ -96,7 +78,7 @@ impl RegistrationRemoval {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.started {
+        if state.action.is_none() {
             return Err(MetaError::StaleContext {
                 fiber: self.owner.fiber,
                 generation: self.owner.generation,

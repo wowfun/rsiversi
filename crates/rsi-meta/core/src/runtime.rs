@@ -63,7 +63,7 @@ use capabilities::GenerationCapabilitySet;
 pub(crate) use capabilities::{CapabilityEntry, CapabilityUse};
 pub(crate) use effects::CallbackLease;
 pub use effects::{CallerEffect, EffectHandle, EffectTxn};
-use effects::{EffectRecord, EffectRetention, GenerationBudget, OwnedEffect};
+use effects::{EffectRecord, GenerationBudget, OwnedEffect};
 pub use limits::{
     DeadlineLimits, ExecutionLimits, MAXIMUM_JSON_DEPTH, MAXIMUM_OPERATION_DEADLINE,
     MAXIMUM_WATERFALL_LISTENERS_PER_SLOT, PayloadLimits, ResourceUsageSnapshot, RuntimeLimits,
