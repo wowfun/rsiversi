@@ -306,7 +306,7 @@ test("the first Models editor shares the pending page status read and leaves fai
   const editor = createModelsSettingsController(doc, {setup}, new SlotRegistry(), {}, {
     rerender, focusSelectedTab() {}, dialogHost:() => root,
   });
-  setup.store.subscribe(rerender);
+  rerender();
   const page = setup.refreshProviderSettings();
   await new Promise(setImmediate);
   const address = [{provider:"deepseek",slot:"default"}];
@@ -336,6 +336,9 @@ test("the first Models editor shares the pending page status read and leaves fai
   assert.equal(previous.aborted,true);
   dispose(true);
   assert.equal(signal.aborted,true);
+  panel.replaceChildren();
+  setup.store.setState(s => ({...s,receipts:[]}));
+  assert.equal(panel.childElementCount,0);
 });
 
 function mountFirstSetup({doc, root}) {
@@ -454,22 +457,16 @@ test("finding #27: refused provider save re-enables Models editor and resets App
   const slots = new SlotRegistry();
   const controller = { setup };
   let disposeRender;
-  const modelsCtrl = createModelsSettingsController(doc, controller, slots, {}, {
-    rerender: () => {
-      disposeRender?.(false);
-      panel.replaceChildren();
-      disposeRender = modelsCtrl.render(panel);
-    },
-    focusSelectedTab: () => {},
-    dialogHost: () => dialogHost,
-  });
-
   const rerender = () => {
     disposeRender?.(false);
     panel.replaceChildren();
     disposeRender = modelsCtrl.render(panel);
   };
-  setup.store.subscribe(() => rerender());
+  const modelsCtrl = createModelsSettingsController(doc, controller, slots, {}, {
+    rerender,
+    focusSelectedTab: () => {},
+    dialogHost: () => dialogHost,
+  });
   rerender();
 
   // Open Edit on deepseek, then click Apply — host refuses.
@@ -551,7 +548,6 @@ test("findings #28 and #30: discovery survives store rebuilds, unlocks tabs, kee
     focusSelectedTab: () => {},
     dialogHost: () => dialogHost,
   });
-  setup.store.subscribe(() => rerender());
   rerender();
 
   // Open Add provider card (Catalog mode) and click Discover.

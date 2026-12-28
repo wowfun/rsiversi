@@ -425,6 +425,9 @@ session paths in the [paired visual and operation checks](../parity-bench/README
     The browser interaction check also tries a malformed paste before both
     discovery and save. Both actions must focus the invalid key field without
     sending the key or deployment. Saved and pending key masks stay the same size.
+    The browser interaction check refreshes the catalog while a provider
+    input has a selection. New display names and reasoning levels must reach
+    the default controls without replacing the focused editor.
     A cancelled deletion cannot dismiss another dialog or send any writes.
     A stale deletion from a separate granted device leaves a stored named
     key intact. A current deletion clears only an exclusive stored key.

@@ -521,6 +521,6 @@ export function createSettingsDialogController(
         break;
       }
     },
-    rerender(tab?: string) { if (view && (!tab || tab === activeTab.id)) rerender(); },
+    rerender,
   };
 }

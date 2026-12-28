@@ -9238,6 +9238,10 @@ async function checkProviderSlots(context, origin, locale) {
         p.provider.id==="deepseek-prod"&&p.provider.kind==="deepseek",p.configured,p.keyConfigured];
     });
     assert.deepEqual(await facts(),[1,0,false,true,true,true,true]);
+    await extra.focus();
+    await page.evaluate(() => window.__E2E__.controller.setup.refreshConfiguredModels());
+    assert.deepEqual(await facts(),[1,0,false,true,true,true,true]);
+    assert(await extra.evaluate(el=>el===document.activeElement));
     await page.evaluate(()=>{
       window.__E2E__.controller.setup.store.setState(s=>({...s,credentialByKey:{}}));
     });
@@ -10426,6 +10430,28 @@ async function checkProviderLifetime(context, origin, locale) {
     const secret=page.locator("#rsi-prov-secret");
     const name=page.locator("#rsi-prov-deployment");
     await name.fill("test-draft");
+    const catalogUpdate = await name.evaluate(async field => {
+      const {setup} = window.__E2E__.controller;
+      const row = field.closest('[data-section="provider-editor"]');
+      const route = document.querySelector('[data-setting="default-model"]');
+      const effort = document.querySelector('[data-setting="default-effort"]');
+      field.setSelectionRange(2,7);
+      await setup.refreshConfiguredModels();
+      const current = await setup.describeModel(setup.store.getSnapshot().defaultModel);
+      setup.rememberDescription({...current,display_name:"Reasoner",profile:{
+        ...current.profile,reasoning_efforts:{supported:["medium","high"],default:"high"},
+      }});
+      return {
+        retained:row.isConnected && field === document.activeElement && route.isConnected && effort.isConnected,
+        draft:[field.value,field.selectionStart,field.selectionEnd],
+        label:route.selectedOptions[0].textContent,
+        efforts:[...effort.options].map(option=>option.value), selected:effort.value,
+      };
+    });
+    assert.deepEqual(catalogUpdate,{
+      retained:true,draft:["test-draft",2,7],label:"deepseek-prod / Reasoner",
+      efforts:["","medium","high"],selected:"high",
+    });
     const slot=page.locator("#rsi-prov-slot");
     const keyHint=page.locator('[data-section="provider-editor"] .rsi-models-field').first().locator("p");
     const checks=()=>page.evaluate(()=>window.__E2E__.rpcLog.filter(c=>c.path.includes("provider-credentials/status/3")).length);

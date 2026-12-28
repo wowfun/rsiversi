@@ -2694,7 +2694,10 @@ its accessible description and a team glyph. The glyph remains visible
 when the caption no longer fits. Switching the Session or disabling
 teamwork removes the previous Session's indicator.
 
-The model picker and default model setting retain each catalog row's exact
+The Models page owns its setup updates while mounted. Catalog labels and
+reasoning levels update the default model controls in place. They leave the
+provider editor, its keyboard focus and text selection, and any provider
+card contributions intact. The model picker and default model setting retain each catalog row's exact
 deployment and model. Both identifiers can contain slashes. A spaced slash
 separates them in the displayed route. Model IDs in the editor accept the AI
 protocol's 1–255 non-whitespace printable ASCII characters.

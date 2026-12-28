@@ -15,6 +15,8 @@ import {
   type DiscoveredModelWire,
   type ManagedProviderWire,
   type ProviderKind,
+  type SetupController,
+  type SetupModelState,
 } from "../models/setup-store.ts";
 import {
   DEFAULT_ENDPOINT_BY_KIND,
@@ -122,6 +124,74 @@ function isExclusiveCredential(
       other.provider !== target.provider ||
       providerSlot(other) !== targetSlot,
   );
+}
+
+function mountDefaultModel(section: HTMLElement, setup: SetupController, signal: AbortSignal) {
+  const doc = section.ownerDocument;
+  const card = doc.createElement("div");
+  card.className = "rsi-models-row-card rsi-models-default-card";
+  const pair = doc.createElement("div");
+  pair.className = "rsi-models-field-pair";
+  function selector(name: string, id: string, label: string, empty: string) {
+    const control = doc.createElement("select");
+    control.className = "rsi-models-input rsi-models-select";
+    control.dataset.setting = name;
+    const placeholder = doc.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = t(empty);
+    control.append(placeholder);
+    pair.append(makeField(doc, id, t(label), control));
+    return control;
+  }
+  const route = selector("default-model", "rsi-default-route", "settings.models.defaultRoute", "settings.models.selectDefault");
+  const effort = selector("default-effort", "rsi-default-effort", "composer.effort.label", "composer.effort.default");
+  card.append(pair);
+  section.append(card);
+  route.addEventListener("change", () => {
+    if (!route.disabled) void setup.setDefaultConversationModel(selectedModel(route), null);
+  }, {signal});
+  effort.addEventListener("change", () => {
+    const current = setup.store.getSnapshot().defaultModel;
+    if (current && !effort.disabled) void setup.setDefaultConversationModel(current, effort.value || null);
+  }, {signal});
+
+  let previous: SetupModelState | undefined;
+  let levels: readonly string[] | undefined;
+  return (next: SetupModelState) => {
+    const model = next.defaultModel;
+    const key = model ? modelRouteKey(model) : "";
+    const catalogChanged = previous?.configuredModels !== next.configuredModels;
+    const routesChanged = catalogChanged || previous?.modelDisplayNames !== next.modelDisplayNames;
+    if (routesChanged) {
+      route.replaceChildren(route.options[0]!);
+      for (const item of next.configuredModels) {
+        route.append(modelOption(doc, item, modelDisplayName(next.modelDisplayNames, item)));
+      }
+    }
+    if (routesChanged || previous?.defaultModel !== model) {
+      route.value = key;
+      if (route.selectedIndex < 0) route.selectedIndex = 0;
+    }
+    const description = setup.cachedDescription(key);
+    if (!description && model && (catalogChanged || previous?.defaultModel !== model)) void setup.describeModel(model);
+    const supported = description?.profile?.reasoning_efforts?.supported;
+    if (levels !== supported) {
+      effort.replaceChildren(effort.options[0]!);
+      for (const level of supported ?? []) {
+        const option = doc.createElement("option");
+        option.value = option.textContent = level;
+        effort.append(option);
+      }
+    }
+    if (levels !== supported || previous?.defaultReasoningEffort !== next.defaultReasoningEffort) {
+      effort.value = next.defaultReasoningEffort ?? "";
+      if (effort.selectedIndex < 0) effort.selectedIndex = 0;
+    }
+    route.disabled = !next.allowed || !next.agentSettingsVersion || Boolean(next.busyOperation);
+    effort.disabled = route.disabled || !model;
+    levels = supported;
+    previous = next;
+  };
 }
 
 export interface ModelsSettingsController {
@@ -666,72 +736,9 @@ export function createModelsSettingsController(
       section.append(topErr);
     }
 
-    // Default conversation model card (when configured models exist)
-    if (setupSnap.configuredModels.length > 0) {
-      const defCard = doc.createElement("div");
-      defCard.className = "rsi-models-row-card rsi-models-default-card";
-
-      const routeSelect = doc.createElement("select");
-      routeSelect.className = "rsi-models-input rsi-models-select";
-      routeSelect.dataset.setting = "default-model";
-      routeSelect.disabled = !setupSnap.allowed || !setupSnap.agentSettingsVersion || Boolean(setupSnap.busyOperation);
-
-      const currentDefaultKey = setupSnap.defaultModel ? modelRouteKey(setupSnap.defaultModel) : "";
-      const emptyOpt = doc.createElement("option");
-      emptyOpt.value = "";
-      emptyOpt.textContent = t("settings.models.selectDefault");
-      emptyOpt.selected = !currentDefaultKey;
-      routeSelect.append(emptyOpt);
-
-      for (const m of setupSnap.configuredModels) {
-        const opt = modelOption(doc, m, modelDisplayName(setupSnap.modelDisplayNames, m));
-        opt.selected = opt.value === currentDefaultKey;
-        routeSelect.append(opt);
-      }
-
-      const activeDesc = controller.setup.cachedDescription(currentDefaultKey);
-      if (!activeDesc && setupSnap.defaultModel) {
-        void controller.setup.describeModel(setupSnap.defaultModel);
-      }
-      const supportedEfforts = activeDesc?.profile?.reasoning_efforts?.supported ?? [];
-
-      const effortSelect = doc.createElement("select");
-      effortSelect.className = "rsi-models-input rsi-models-select";
-      effortSelect.dataset.setting = "default-effort";
-      effortSelect.disabled = routeSelect.disabled || !setupSnap.defaultModel;
-      const defEffOpt = doc.createElement("option");
-      defEffOpt.value = "";
-      defEffOpt.textContent = t("composer.effort.default");
-      defEffOpt.selected = !setupSnap.defaultReasoningEffort;
-      effortSelect.append(defEffOpt);
-      for (const eff of supportedEfforts) {
-        const opt = doc.createElement("option");
-        opt.value = eff;
-        opt.textContent = eff;
-        opt.selected = setupSnap.defaultReasoningEffort === eff;
-        effortSelect.append(opt);
-      }
-
-      if (!routeSelect.disabled) routeSelect.addEventListener("change", () => {
-        void controller.setup.setDefaultConversationModel(selectedModel(routeSelect), null);
-      }, listeners);
-      if (!effortSelect.disabled) effortSelect.addEventListener("change", () => {
-        if (!setupSnap.defaultModel) return;
-        void controller.setup.setDefaultConversationModel(
-          setupSnap.defaultModel,
-          effortSelect.value || null,
-        );
-      }, listeners);
-
-      const pair = doc.createElement("div");
-      pair.className = "rsi-models-field-pair";
-      pair.append(
-        makeField(doc, "rsi-default-route", t("settings.models.defaultRoute"), routeSelect),
-        makeField(doc, "rsi-default-effort", t("composer.effort.label"), effortSelect),
-      );
-      defCard.append(pair);
-      section.append(defCard);
-    }
+    const syncDefault = setupSnap.configuredModels.length
+      ? mountDefaultModel(section, controller.setup, lifetime.signal) : undefined;
+    syncDefault?.(setupSnap);
 
     const switchProviderOnDraft = (
       d: ProviderEditorDraft,
@@ -2109,7 +2116,20 @@ export function createModelsSettingsController(
 
     panel.append(section);
 
+    const stopSetup = controller.setup.store.subscribe(() => {
+      if (lifetime.signal.aborted) return;
+      const next = controller.setup.store.getSnapshot();
+      if (next.allowed !== setupSnap.allowed || next.loading !== setupSnap.loading ||
+          next.busyOperation !== setupSnap.busyOperation || next.lastDiagnostic !== setupSnap.lastDiagnostic ||
+          next.providersSnapshot !== setupSnap.providersSnapshot || next.credentialByKey !== setupSnap.credentialByKey ||
+          next.receipts !== setupSnap.receipts || Boolean(next.configuredModels.length) !== Boolean(syncDefault) ||
+          firstSetup !== (deployments.length === 0 && !next.defaultModel)) {
+        opts.rerender();
+      } else syncDefault?.(next);
+    });
+
     return (leaving: boolean) => {
+      stopSetup();
       livePanel = null;
       liveEditor = null;
       liveAddModeSync = null;
