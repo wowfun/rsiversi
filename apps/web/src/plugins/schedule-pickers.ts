@@ -1,6 +1,18 @@
 import { localeStore, t } from "../kernel/i18n.ts";
 import { icon } from "../primitives/icon.ts";
 
+let week: { language: string; names: readonly string[]; separator: string } | undefined;
+
+export function scheduleWeekdays() {
+  const language = localeStore.getSnapshot();
+  if (week?.language === language) return week;
+  const weekday = new Intl.DateTimeFormat(language, {weekday:"short", timeZone:"UTC"});
+  // The rule's low bit is Monday. Start at a Monday regardless of the browser zone.
+  const names = Array.from({length:7}, (_, index) => weekday.format(Date.UTC(2024, 0, 1 + index)));
+  week = {language, names, separator: language === "zh-CN" ? "、" : ", "};
+  return week;
+}
+
 /** Position within the visible workbench, including the narrow-screen drawer. */
 export function placeSchedulePopover(trigger: HTMLElement, popover: HTMLElement) {
   const rect = trigger.getBoundingClientRect();
@@ -133,11 +145,10 @@ export function schedulePicker(input: HTMLInputElement, kind: "date" | "time" | 
     bar.append(step(-1),title,step(1));
     const grid = doc.createElement("div");
     grid.className = "rsi-schedule-calendar";
-    const weekday = new Intl.DateTimeFormat(language,{weekday:"short"});
     const label = new Intl.DateTimeFormat(language,{dateStyle:"full"});
-    for (let n = 0; n < 7; n++) {
+    for (const name of scheduleWeekdays().names) {
       const day = doc.createElement("span");
-      day.textContent = weekday.format(new Date(2024, 0, 1 + n));
+      day.textContent = name;
       grid.append(day);
     }
     const last = new Date(year, month + 1, 0).getDate();

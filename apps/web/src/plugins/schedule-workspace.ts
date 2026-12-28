@@ -4,7 +4,7 @@ import type { SlotRegistry } from "../kernel/slots.ts";
 import { selectStore } from "../kernel/store.ts";
 import { scheduleEditor, reminderCommand, workspaceSchedule, type Draft } from "./schedule-editor.ts";
 import { orderedTasks, reflectCatalog, type TaskEntry as Entry, type ScheduleLink, type ReminderDelivery, type ScheduleGroup, type WorkspaceTask } from "../models/schedule.ts";
-import { placeSchedulePopover } from "./schedule-pickers.ts";
+import { placeSchedulePopover, scheduleWeekdays } from "./schedule-pickers.ts";
 import { SESSION_API, type WorkbenchController } from "../models/session-store.ts";
 import { schedulePresets } from "./schedule-presets.ts";
 import { icon } from "../primitives/icon.ts";
@@ -386,9 +386,14 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     else if (recurrence.kind === "once") cadence = t("schedule.once");
     else if(recurrence.kind==="rrule") cadence=recurrence.rrule.split("\n")[1]?.replace(/^RRULE:/,"")??t("schedule.rrule");
     else if(recurrence.kind==="weekly" || recurrence.kind==="monthly") {
-      const label=recurrence.kind==="monthly"? t("schedule.monthly")+" · "+recurrence.day :
-        recurrence.weekdays_mask===127?t("schedule.daily"):recurrence.weekdays_mask===31?t("schedule.weekdays"):
-        Array.from({length:7},(_,n)=>n).filter(n=>recurrence.weekdays_mask&1<<n).map(n=>new Date(2024,0,n+1).toLocaleDateString(localeStore.getSnapshot(),{weekday:"short"})).join(", ");
+      let label: string;
+      if (recurrence.kind==="monthly") label=t("schedule.monthly")+" · "+recurrence.day;
+      else if (recurrence.weekdays_mask===127) label=t("schedule.daily");
+      else if (recurrence.weekdays_mask===31) label=t("schedule.weekdays");
+      else {
+        const {names, separator}=scheduleWeekdays();
+        label=names.filter((_,n)=>recurrence.weekdays_mask & 1<<n).join(separator);
+      }
       cadence=label+" · "+recurrence.time+" · "+recurrence.time_zone;
     }
     else {

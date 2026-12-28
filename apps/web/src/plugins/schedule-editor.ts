@@ -1,11 +1,11 @@
 import type { Reminder, TaskEntry, Timing, ScheduleGroup } from "../models/schedule.ts";
-import { localeStore, t } from "../kernel/i18n.ts";
+import { t } from "../kernel/i18n.ts";
 import { randomHex } from "../kernel/mux-client.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";
 import { SCHEDULE_API } from "../kernel/wire-contracts.ts";
 import { uncertainCommandOutcome, type CommandInput, type WorkbenchController } from "../models/session-store.ts";
 import { icon } from "../primitives/icon.ts";
-import { schedulePicker, localParts } from "./schedule-pickers.ts";
+import { schedulePicker, scheduleWeekdays, localParts } from "./schedule-pickers.ts";
 
 export const workspaceSchedule = `/api/v2/${SCHEDULE_API}/schedule/`;
 
@@ -225,9 +225,8 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
   week.setAttribute("aria-label",t("schedule.week"));
   let mask=initial.mask;
   function loadWeekdays() {
-    const weekday=new Intl.DateTimeFormat(localeStore.getSnapshot(),{weekday:"short"});
-    for (let n=0;n<7;n++) {
-      const day=button("weekday",weekday.format(new Date(2024,0,n+1)));
+    for (const [n, name] of scheduleWeekdays().names.entries()) {
+      const day=button("weekday", name);
       day.setAttribute("aria-pressed",String(!!(mask & 1<<n)));
       day.onclick=()=>{
         mask^=1<<n;

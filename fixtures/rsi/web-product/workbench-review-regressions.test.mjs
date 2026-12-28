@@ -22761,6 +22761,9 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     assert.equal(await field("day").inputValue(),"15");
     await action("pick-date").click();
     await editor.locator(".rsi-schedule-calendar").waitFor();
+    const weekdayLabels=locale==="en" ? ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"]
+      : ["周一","周二","周三","周四","周五","周六","周日"];
+    assert.deepEqual(await editor.locator(".rsi-schedule-calendar > span").allTextContents(),weekdayLabels);
     await shot("calendar");
     await page.keyboard.press("ArrowRight");
     await page.keyboard.press("Enter");
@@ -22778,6 +22781,7 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     await search.press("Enter");
     assert.equal(await field("zone").inputValue(),"America/New_York");
     await field("frequency").selectOption("weekly");
+    assert.deepEqual(await editor.locator(".rsi-rule-week button").allTextContents(),weekdayLabels);
     await editor.locator(".rsi-rule-week button").last().click();
     await shot("weekly");
     await page.evaluate(()=>{window.holdWorkspaceSave=true;});
@@ -22789,6 +22793,8 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     assert.equal(await field("destination").locator("option").count(),0);
     const first=await page.evaluate(()=>window.workspaceChanges[0]);
     assert.deepEqual(first.rule,{kind:"weekly",weekdays_mask:66,time:"12:15",time_zone:"America/New_York"});
+    const label=await page.locator('[data-task-id="task-1"]').innerText();
+    assert(label.includes(locale==="en" ? "Tue, Sun" : "周二、周日"),label);
     const command=action=>page.locator('#rsi-reminder-detail [data-action="'+action+'"]');
     await field("title").focus();
     assert.equal(await page.evaluate(()=>window.replayWorkspaceCatalog()),0,"repeated task snapshots must not rewrite the panel");
