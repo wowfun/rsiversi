@@ -10357,13 +10357,32 @@ async function checkClientServices(context, origin, locale) {
     await label.fill("Uncommitted draft");
     const after = await page.evaluate(async () => {
       const env = window.__E2E__, old = env.contexts[0], input = document.activeElement;
+      const host = document.createElement("div");
+      const edits = [];
+      old.schemaForm.mount(host,{
+        schema:{type:"object",properties:{
+          count:{type:"integer",minimum:0.5,maximum:2.5},
+          note:{type:"string"},
+        }},
+        value:{},onChange:(path,value)=>edits.push([path,value]),
+      });
+      const [count,note] = host.querySelectorAll("input");
+      for (const value of [0,0.5,1,1.5,2,2.5,3]) {
+        count.valueAsNumber=value;
+        count.dispatchEvent(new Event("change"));
+      }
+      old.signal.addEventListener("abort",()=>{
+        note.value="retiring";
+        note.dispatchEvent(new Event("change"));
+      });
       await env.replaceRenderer("b");
       input.dispatchEvent(new Event("change", {bubbles:true}));
+      note.dispatchEvent(new Event("change"));
       old.settingsNavigation.open({section:"models"});
       old.pluginNavigation.openList();
-      return [input.isConnected,env.changes,old.signal.aborted];
+      return [input.isConnected,env.changes,old.signal.aborted,host.childElementCount,edits];
     });
-    assert.deepEqual(after, [false,changes,true]);
+    assert.deepEqual(after, [false,changes,true,0,[[["count"],1],[["count"],2]]]);
     assert.equal(await label.inputValue(),"Initial");
     await page.evaluate(() => window.__E2E__.contexts[1].pluginNavigation.openItem("shell"));
     await page.locator('[data-plugin-settings="shell"]').waitFor();

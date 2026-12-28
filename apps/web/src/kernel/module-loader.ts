@@ -567,7 +567,7 @@ export class GovernedModuleLoader {
       deviceInfo: {getClientInfo: () => signal.aborted ? undefined : getClientInfo()},
       schemaForm: {
         mount(host, options) {
-          return signal.aborted ? () => {} : track(mountSchemaForm(host, options));
+          return signal.aborted ? () => {} : track(mountSchemaForm(host, options, signal));
         },
       },
       pluginId,

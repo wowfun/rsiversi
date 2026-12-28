@@ -10,7 +10,7 @@ function record(value: unknown): value is Record<string, unknown> {
 }
 
 /** A local, scalar subset of JSON Schema. Assemble off-document so a rejected form never partly mounts. */
-export function mountSchemaForm(host: HTMLElement, options: SchemaFormOptions) {
+export function mountSchemaForm(host: HTMLElement, options: SchemaFormOptions, generation: AbortSignal) {
   const doc = host.ownerDocument;
   let count = 0;
   let active = true;
@@ -76,15 +76,18 @@ export function mountSchemaForm(host: HTMLElement, options: SchemaFormOptions) {
             read = () => control.value;
             break;
           case "number":
-          case "integer":
+          case "integer": {
+            const integer = item.type === "integer";
             control.type = "number";
             control.className = "rsi-input";
-            control.step = item.type === "integer" ? "1" : "any";
-            if (typeof item.minimum === "number") control.min = String(item.minimum);
-            if (typeof item.maximum === "number") control.max = String(item.maximum);
+            control.step = integer ? "1" : "any";
+            // The browser uses the minimum as the starting point for step validation.
+            if (typeof item.minimum === "number") control.min = String(integer ? Math.ceil(item.minimum) : item.minimum);
+            if (typeof item.maximum === "number") control.max = String(integer ? Math.floor(item.maximum) : item.maximum);
             if (typeof saved === "number") control.valueAsNumber = saved;
             read = () => control.value === "" ? undefined : control.valueAsNumber;
             break;
+          }
           case "boolean":
             control.type = "checkbox";
             control.checked = saved === true;
@@ -98,7 +101,9 @@ export function mountSchemaForm(host: HTMLElement, options: SchemaFormOptions) {
       input.required = item.type !== "boolean" && Array.isArray(required) && required.includes(name);
       input.disabled = item.readOnly === true;
       input.onchange = () => {
-        if (active && !input.matches(":disabled") && input.reportValidity()) options.onChange(key, read());
+        if (active && !generation.aborted && !input.matches(":disabled") && input.reportValidity()) {
+          options.onChange(key, read());
+        }
       };
       label.append(caption, input);
       if (typeof item.description === "string") {

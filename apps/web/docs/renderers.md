@@ -44,9 +44,12 @@ are rejected before placement. There is no external schema resolution.
 Titles, descriptions and choices are text. Each committed valid change calls
 `onChange(path, value)` with a property path and a scalar, or `undefined` for
 an empty optional number. Required fields, bounds and string lengths use
-the control's validity feedback. A form has no storage or RPC authority.
-Its owner saves through the applicable Host contract. Disposal removes
-the form and its callbacks.
+the control's validity feedback. An integer field accepts only whole
+numbers within the bounds, including when a bound is fractional.
+A form has no storage or RPC authority. Its owner saves through the
+applicable Host contract. Disposal removes the form and deactivates its
+callbacks. Aborting a generation also stops changes immediately, including
+those dispatched by a module's abort listeners before disposal finishes.
 
 Retiring a module invalidates all four services and releases its mounted
 forms. None of them is available to a `sandbox_esm` frame.
