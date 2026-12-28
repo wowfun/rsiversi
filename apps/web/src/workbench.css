@@ -10119,13 +10119,14 @@ select.rsi-models-input {
 }
 .rsi-preset-document.is-source .rsi-preset-body { position: relative; display: flex; min-height: 48px; }
 .rsi-preset-body pre {
+  --rsi-scrollbar-thumb: var(--rsi-scrollbar-bg-l2);
+  --rsi-scrollbar-thumb-hover: var(--rsi-scrollbar-hover-l2);
   flex: 1; min-width: 0; box-sizing: content-box; overflow: auto; overscroll-behavior: contain;
   border: 0.5px solid var(--rsi-border-l4); border-radius: var(--rsi-radius-lg);
   background: var(--rsi-surface-layer-2);
   margin: 0; padding: 12px; white-space: pre; tab-size: 2; font: 12.5px / 1.5 var(--rsi-code-font);
   color: var(--rsi-text-muted); max-height: min(60vh, 560px); outline-offset: -2px;
 }
-.rsi-preset-body pre:not(:hover) { --rsi-scrollbar-thumb: transparent; }
 .rsi-preset-document header .rsi-btn-ghost {
   display: grid; place-items: center; padding: 0; flex: none; width: 28px; height: 28px; min-height: 28px; border-radius: var(--rsi-radius-sm);
   color: var(--rsi-text-muted);

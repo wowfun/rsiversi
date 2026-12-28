@@ -91,9 +91,16 @@ try {
     return button.matches(':focus-visible') && target.width >= 44 && target.height >= 44 && ring >= title.right + 4;
   }), 'Keyboard focus on the touch target must clear the preset heading');
   await first.capture('readonly-narrow');
-  await first.page.setViewportSize({width:1440,height:900});
+  await first.page.mouse.move(0,0);
   await first.page.keyboard.press('Tab');
   assert(await readonly.evaluate(b => b === document.activeElement));
+  assert(await readonly.evaluate(source => {
+    const thumb = node => getComputedStyle(node).getPropertyValue('--rsi-scrollbar-thumb');
+    return thumb(source) === thumb(source.closest('dialog.rsi-modal'));
+  }), 'Keyboard readers keep the Settings scrollbar without hovering the source');
+  await first.page.keyboard.press('ArrowRight');
+  await first.page.waitForFunction(() => document.querySelector('.rsi-preset-document pre').scrollLeft > 0);
+  await first.page.setViewportSize({width:1440,height:900});
   await first.page.keyboard.press('End');
   await readonly.evaluate(element => {
     if (element.scrollHeight <= element.clientHeight) throw new Error('Expected a scrollable preset');

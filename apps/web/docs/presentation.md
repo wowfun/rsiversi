@@ -786,6 +786,9 @@ source in parallel. The trigger indicates pending work and ignores repeat
 activation. Show the populated dialog only if the trigger still has focus
 in the active section. Read-only sources offer selectable TOML and a user copy.
 The source is a keyboard-scrollable region named by the dialog heading.
+Keep the literal line breaks. When a line extends beyond the available
+width, arrow keys pan the source independently of Settings. Both axes
+use the Settings scrollbar colors even without a hovering pointer.
 The read-only view puts initial focus on Close beside Make a copy.
 The header Close button remains available when the
 footer turns into a copy form. Its ring stays clear of the heading even
