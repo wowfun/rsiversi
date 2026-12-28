@@ -3302,6 +3302,7 @@ Object.assign(window.__E2E__, {
     await checkCommandResult(context, serverOrigin, locale);
     await checkHistoryDocuments(context, serverOrigin, locale);
     await checkDeferredReview(context, serverOrigin);
+    await checkReopenReview(context, serverOrigin);
     await checkRecordedEdits(context, serverOrigin, locale);
     await checkChatNodes(context, serverOrigin, locale);
     await checkSelectionActions(context, serverOrigin, locale);
@@ -22623,6 +22624,64 @@ async function checkHistoryDocuments(context, origin, locale) {
     await page.locator('[data-close-document-tab="plan-4"]').click();
     await page.locator('#rsi-inspector').waitFor({state:'hidden'});
     assert.equal(await page.locator('[data-close-document-tab]').count(), 0);
+  } finally { await page.close(); }
+}
+
+async function checkReopenReview(context, origin) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:1960,height:860});
+    await openWorkbench(page,origin);
+    await page.evaluate(async () => {
+      const {controller,app:{dock}} = window.__E2E__;
+      dock.selectRightTab({kind:"builtin",tab:"review"});
+      await controller.loadDiffReview();
+      const read = controller.mux.call.bind(controller.mux);
+      controller.mux.call = async (path,req,signal) => {
+        if (path.includes("/workspace_review/latest/")) await window.__E2E__.resumeLatest.promise;
+        return read(path,req,signal);
+      };
+    });
+    await page.locator("#rsi-inspector .rsi-diff-add").first().waitFor();
+    for (const split of [false, true]) {
+      await page.evaluate(secondary => {
+        const env = window.__E2E__, {dock} = env.app;
+        dock.closeTab({kind:"builtin",tab:"review"});
+        const start = {kind:"builtin",tab:"guide"};
+        if (secondary) {
+          env.slots.forGeneration("other-pane@1","other-pane").register({
+            id:"other",slot:"sidebar.right.pane.tab",key:"files",render(host){host.textContent="Files";}
+          });
+          dock.selectRightTab({kind:"builtin",tab:"tasks"});
+          dock.openInSplit(start);
+        } else dock.selectRightTab(start);
+        env.resumeLatest = Promise.withResolvers();
+        const from = env.rpcLog.length;
+        let stale = false;
+        const observe = new MutationObserver(records => {
+          for (const record of records) for (const node of record.removedNodes) {
+            if (node.hasAttribute?.("data-diff-view") || node.querySelector?.("[data-diff-view]")) stale = true;
+          }
+        });
+        observe.observe(document.querySelector(".rsi-pane-right"), {childList:true, subtree:true});
+        env.inspectLoad = () => {
+          observe.disconnect();
+          const reads = env.rpcLog.slice(from).filter(r => r.path.includes("/workspace_review/")).map(r => r.req.operation);
+          return {stale, reads};
+        };
+      },split);
+      const pane = page.locator(split ? "#rsi-inspector-secondary" : "#rsi-inspector");
+      await pane.locator('[data-guide="more"]').press("Enter");
+      await page.locator('.rsi-context-menu:popover-open [data-menu-action="review"]').press("Enter");
+      await pane.locator('[data-review-control="loading"]').waitFor();
+      assert.equal(await pane.locator('[data-diff-view]').count(),0);
+      const tab = page.locator(split ? "#rsi-inspector-secondary-selected" : "#rsi-inspector-selected");
+      assert(await tab.evaluate(node => document.activeElement === node));
+      await page.evaluate(() => window.__E2E__.resumeLatest.resolve());
+      await pane.locator(".rsi-diff-add").first().waitFor();
+      assert.deepEqual(await page.evaluate(() => window.__E2E__.inspectLoad()),{stale:false, reads:["latest"]},
+        "Start must authorize Review once, before rendering the completed patch");
+    }
   } finally { await page.close(); }
 }
 

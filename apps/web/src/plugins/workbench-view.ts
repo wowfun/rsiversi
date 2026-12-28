@@ -2436,7 +2436,7 @@ export function mountWorkbenchApp(
     if (tab.kind !== "builtin" || tab.tab !== "review") return false;
     if (!explicit && controller.store.getSnapshot().reviewStatus !== "idle") return false;
     if (
-      slots.contributionsFor("sidebar.right.pane.tab").length ||
+      slots.contributionsFor("sidebar.right.pane.tab").some(item => item.key === inspectorKey(tab)) ||
       slots.contributionsFor("rightbar").length ||
       slots.contributionsFor("rightbar.session").length
     ) {
@@ -4505,7 +4505,9 @@ export function mountWorkbenchApp(
   }
 
   function selectInspectorTab(tab: RightDockTab, keyboard = true, options?: { replaceGuide?: boolean }) {
-    const reviewStarted = !options?.replaceGuide && prepareReviewOpen(tab, true);
+    // A choice from secondary Start is activated by the split transition below.
+    const peer = options?.replaceGuide && dock.store.getSnapshot().secondaryTab;
+    const reviewStarted = !(peer && isGuideTab(peer)) && prepareReviewOpen(tab, true);
     dock.selectRightTab(tab, options);
     const {rightTab,secondaryTab} = dock.store.getSnapshot();
     const inSplit = secondaryTab && rightDockTabEquals(secondaryTab,tab);
@@ -5937,12 +5939,14 @@ export function mountWorkbenchApp(
     if (tabsChanged || primaryChanged || splitChanged || compactChanged || next.guidePinned !== previous.guidePinned ||
         next.fullscreen !== previous.fullscreen || next.eagerTab !== previous.eagerTab ||
         (floatChanged && next.floating.length !== previous.floating.length)) {
+      const secondary = splitChanged && next.secondaryTab;
+      const reviewStarted = secondary && prepareReviewOpen(secondary, true);
       syncInspectorPanes(next);
       if (primaryChanged || splitChanged ||
           (orderChanged && next.openTabs.indexOf(next.rightTab) !== previous.openTabs.indexOf(next.rightTab))) {
         revealSelectedTab();
       }
-      if (splitChanged && next.secondaryTab) activateInspectorTab(next.secondaryTab, true);
+      if (secondary && !reviewStarted) activateInspectorTab(secondary, true);
     } else if (floatChanged) {
       for (const {tab,rect} of next.floating) {
         const host = tabHosts.get(tab);

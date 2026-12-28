@@ -912,7 +912,9 @@ focus to the opener. Reselecting the active inspector tab keeps its contents
 and selection. The workbench remembers
 the Review layout and Wrap setting for its lifetime, including when
 selecting a different file. Retain the visible diff page until the
-loaded hunks change. Reopening hides the old patch during authorization.
+loaded hunks change. On an explicit reopen, request the authorized
+comparison before mounting the patch or focusing a tab, including Start
+in either pane. Show only the loading status until the Host responds.
 When the same parsed patch returns, its page and line index survive.
 Review keeps source text selectable and line numbers visible
 even when highlighting is unavailable. Lines longer than 1,000 UTF-16 code
