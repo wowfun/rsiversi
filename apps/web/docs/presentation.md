@@ -2506,6 +2506,9 @@ Switching either keeps the draft's other timing choices, without
 submitting inactive values.
 Delivery and repeat selectors reserve room for their localized options,
 wrapping below the field label when the two cannot fit side by side.
+The time-zone picker reserves more room than the compact date and
+clock fields. It wraps below its label on narrow screens so the
+region and city stay legible together.
 The date picker opens on the staged day and marks today independently.
 Left and Right move one day. Up and Down move by a visible row.
 Within a month, focus moves between existing buttons. Month buttons

@@ -3669,6 +3669,11 @@ Object.assign(window.__E2E__, {
           return width >= intrinsic;
         }), 'delivery and repeat options fit their native selectors');
       }
+      const zone = rules.locator('[name=zone]');
+      await zone.fill('America/New_York');
+      await zone.blur();
+      assert(await zone.evaluate(input => input.scrollWidth <= input.clientWidth),
+        'a phone shows the full time zone beside its picker');
       const dateField = rules.locator('[name=date]');
       const openDate = rules.locator('[data-action=pick-date]');
       await dateField.fill('2032-01-31');
