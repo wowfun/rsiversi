@@ -26,7 +26,6 @@ rsi-process = { path = "../../rsi-process/core" }
 rsi-sandbox = { path = "../../rsi-sandbox/core" }
 base64.workspace = true
 rsi-browser = { path = "../browser" }
-rsi-media = { path = "../../rsi-media/core" }
 rsi-files-native-fs = { path = "../../rsi-files/native-fs" }
 rsi-meta = { path = "../../rsi-meta/core" }
 rsi-session-protocol = { path = "../session-protocol" }

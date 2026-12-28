@@ -990,7 +990,7 @@ async fn prepare_visual_fixture() {
                 dialogs_dismissed: 0,
                 evidence_error: None,
             },
-            vec![png],
+            vec![rsi_browser::CheckScreenshot::from_png(&png).unwrap()],
             now,
         )
         .unwrap();

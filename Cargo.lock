@@ -6566,7 +6566,6 @@ dependencies = [
  "rsi-deploy-check-api",
  "rsi-files-native-fs",
  "rsi-goal",
- "rsi-media",
  "rsi-meta",
  "rsi-process",
  "rsi-sandbox",

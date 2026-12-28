@@ -13,6 +13,38 @@ use tokio::{
 };
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
+/// Canonical viewport evidence. Only the PNG decoder can construct the payload.
+pub struct CheckScreenshot(Vec<u8>);
+
+impl CheckScreenshot {
+    pub const MAXIMUM_BYTES: usize = 512 * 1024;
+    pub const MAXIMUM_COUNT: usize = 4;
+
+    /// Normalizes untrusted screenshot bytes on the caller's blocking worker.
+    ///
+    /// # Errors
+    /// Rejects malformed or oversized PNGs.
+    pub fn from_png(source: &[u8]) -> Result<Self, String> {
+        rsi_media::normalize_artifact_png(source, 1280 * 720, Self::MAXIMUM_BYTES as u64)
+            .map(Self)
+            .map_err(|error| error.to_string())
+    }
+}
+
+impl AsRef<[u8]> for CheckScreenshot {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl fmt::Debug for CheckScreenshot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CheckScreenshot")
+            .field("bytes", &self.0.len())
+            .finish()
+    }
+}
+
 const FRAME: usize = 8 * 1024 * 1024;
 const WORKER: &str = include_str!("../runtime/worker.mjs");
 const FRAME_READER: &str = include_str!("../runtime/frame-reader.mjs");
@@ -1132,7 +1164,10 @@ impl BrowserSession {
     }
     /// # Errors
     /// Rejects invalid predicates or failed and retired browser exchanges.
-    pub async fn check(&self, spec: CheckSpec) -> Result<(CheckResult, Vec<Vec<u8>>), String> {
+    pub async fn check(
+        &self,
+        spec: CheckSpec,
+    ) -> Result<(CheckResult, Vec<CheckScreenshot>), String> {
         spec.validate()?;
         let mut reader = self.commands.lock().await;
         scoped_command(
@@ -1150,7 +1185,7 @@ impl BrowserSession {
                     let packet = reader.recv().await.ok_or("runtime disconnected")??;
                     match packet["kind"].as_str() {
                         Some("artifact") => {
-                            if artifacts.len() >= 4 {
+                            if artifacts.len() >= CheckScreenshot::MAXIMUM_COUNT {
                                 return Err("screenshot count exceeds bound".into());
                             }
                             let raw = STANDARD
@@ -1161,8 +1196,7 @@ impl BrowserSession {
                                 .tasks
                                 .spawn_blocking(move || {
                                     let _capacity = capacity;
-                                    rsi_media::normalize_artifact_png(&raw, 1280 * 720, 512 * 1024)
-                                        .map_err(|e| e.to_string())
+                                    CheckScreenshot::from_png(&raw)
                                 })
                                 .await
                                 .map_err(|_| "screenshot worker failed")??;
@@ -1298,7 +1332,11 @@ fn validate_session_result(policy: &RuntimePolicy, result: &Value) -> Result<(),
 }
 
 // An unfinished exchange cannot share its response channel with a successor.
-fn filter_evidence(policy: &BrowserPolicy, result: &mut CheckResult, artifacts: &mut Vec<Vec<u8>>) {
+fn filter_evidence(
+    policy: &BrowserPolicy,
+    result: &mut CheckResult,
+    artifacts: &mut Vec<CheckScreenshot>,
+) {
     if result.outcome == CheckOutcome::PolicyBlocked || policy.navigate(&result.final_url).is_err()
     {
         result.outcome = CheckOutcome::PolicyBlocked;
@@ -1854,7 +1892,7 @@ mod tests {
             dialogs_dismissed: 0,
             evidence_error: None,
         };
-        let mut images = vec![vec![1, 2, 3]];
+        let mut images = vec![CheckScreenshot::from_png(&hex::decode("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c63f8cfc0f01f00050001ff89993d1d0000000049454e44ae426082").unwrap()).unwrap()];
         filter_evidence(&policy, &mut result, &mut images);
         assert_eq!(result.outcome, CheckOutcome::PolicyBlocked);
         assert_eq!(result.final_url, "https://preview.example/escaped/");

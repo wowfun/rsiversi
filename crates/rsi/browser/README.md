@@ -83,8 +83,9 @@ window. Disappearing nodes are rechecked; byte limits, operation deadlines and
 action-freshness checks remain independent of this visibility filter.
 Exploration exposes only fixed navigate and text observation wrappers. Raw MCP
 catalogs are never exposed. The checker accepts up to four viewport screenshots as user evidence. It
-checks the count before decoding and retains the [canonical PNG buffer](../../rsi-media/README.md)
-up to 512 KiB per screenshot. No screenshot base64 enters durable Agent facts.
+checks the count before decoding. `CheckScreenshot` owns the
+[canonical PNG buffer](../../rsi-media/README.md) up to 512 KiB per screenshot.
+Only normalization constructs this type, so settlement can use its bytes directly. No screenshot base64 enters durable Agent facts.
 Checker operations share a 110-second budget, including evidence capture,
 inside the Rust two-minute exchange deadline. Navigation and subsequent text
 share one 20-second budget inside their 25-second exchange deadline.

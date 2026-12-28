@@ -14,7 +14,9 @@ pub use plugin::{
     SessionBrowserFactory,
 };
 pub use protocol::*;
-pub use runtime::{BrowserSession, ExplorationBrowser, NativeRuntime, OpenError, RuntimeConfig};
+pub use runtime::{
+    BrowserSession, CheckScreenshot, ExplorationBrowser, NativeRuntime, OpenError, RuntimeConfig,
+};
 pub use session::{
     BrowserBinding, SessionAuthority, SessionBrowser, SessionOperation, SessionResult,
 };

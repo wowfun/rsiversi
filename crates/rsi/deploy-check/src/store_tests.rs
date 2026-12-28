@@ -998,21 +998,37 @@ async fn claim_retires_expired_heads_before_selecting_fresh_work() {
 }
 
 #[tokio::test]
+async fn a_verdict_without_screenshots_never_reads_the_artifact_table() {
+    let directory = crate::test_directory();
+    let ledger = Ledger::open(&directory.path().join("ledger"), NOW).unwrap();
+    let id = admit(&ledger, 1, NOW).await.unwrap().attempt_id;
+    ledger.claim(NOW).unwrap().unwrap();
+    // Shadow only this connection's read path. A PNG inventory would fail to prepare.
+    ledger
+        .connection
+        .lock()
+        .unwrap()
+        .execute_batch("CREATE TEMP TABLE artifacts(no_evidence)")
+        .unwrap();
+    let settled = ledger.settle(id, failed(), vec![], NOW).unwrap();
+    assert_eq!(settled.state, AttemptState::Failed);
+}
+
+#[tokio::test]
 async fn invalid_png_is_rejected_before_settlement_without_fencing_reads() {
     let directory = crate::test_directory();
     let ledger = Ledger::open(&directory.path().join("ledger"), NOW).unwrap();
     let receipt = admit(&ledger, 1, NOW).await.unwrap();
     ledger.claim(NOW).unwrap().unwrap();
-    let result = ledger.settle(
-        receipt.attempt_id,
-        failed(),
-        vec![b"\x89PNG\r\n\x1a\n".to_vec()],
-        NOW,
-    );
-    assert!(
-        matches!(result, Err(AdmissionError::Invalid(_))),
-        "{result:?}"
-    );
+    let rejected = rsi_browser::CheckScreenshot::from_png(b"\x89PNG\r\n\x1a\n");
+    assert!(rejected.is_err());
+    let too_many = (0..5)
+        .map(|_| rsi_browser::CheckScreenshot::from_png(&image_png()).unwrap())
+        .collect();
+    assert!(matches!(
+        ledger.settle(receipt.attempt_id, failed(), too_many, NOW),
+        Err(AdmissionError::Invalid(_))
+    ));
     assert!(ledger.available());
     assert_eq!(
         ledger.get(receipt.attempt_id).unwrap().state,
@@ -1160,16 +1176,25 @@ async fn invalid_clock_values_neither_advance_the_floor_nor_delete_history() {
     assert_eq!(floor, NOW - 7 * DAY);
 }
 
+pub(crate) fn image_png() -> Vec<u8> {
+    hex::decode("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c63f8cfc0f01f00050001ff89993d1d0000000049454e44ae426082").unwrap()
+}
+
 #[tokio::test]
 async fn valid_noncanonical_png_is_normalized_before_commit_and_survives_readback() {
     let directory = crate::test_directory();
     let ledger = Ledger::open(&directory.path().join("ledger"), NOW).unwrap();
     let receipt = admit(&ledger, 1, NOW).await.unwrap();
     ledger.claim(NOW).unwrap().unwrap();
-    let mut input = hex::decode("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c63f8cfc0f01f00050001ff89993d1d0000000049454e44ae426082").unwrap();
+    let mut input = image_png();
     input.extend_from_slice(b"trailing noncanonical bytes");
     ledger
-        .settle(receipt.attempt_id, failed(), vec![input.clone()], NOW)
+        .settle(
+            receipt.attempt_id,
+            failed(),
+            vec![rsi_browser::CheckScreenshot::from_png(&input).unwrap()],
+            NOW,
+        )
         .unwrap();
     let stored = ledger.artifact(receipt.attempt_id, 0).unwrap();
     assert_ne!(stored, input);

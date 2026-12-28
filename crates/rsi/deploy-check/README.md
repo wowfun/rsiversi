@@ -106,8 +106,10 @@ Poisoned live-attempt bookkeeping also fences the Ledger. Teardown recovers the
 retained entries to cancel and remove them without panicking again.
 Artifact reads bound the SQLite blob before allocation and revalidate canonical
 PNG pixels and bytes against [Media normalization](../../rsi-media/README.md) of the borrowed blob. Corrupt durable evidence fences this Automation owner.
-Settlement normalizes and validates every screenshot before the transaction, so
-rejected external PNGs neither commit a verdict nor fence healthy storage.
+Settlement accepts [admitted checker screenshots](../browser/README.md).
+A rejected external PNG cannot commit a verdict or fence healthy storage.
+Only a settlement adding screenshots measures the stored PNG bytes.
+It admits the new bytes and records the verdict in the same transaction.
 Failure to durably settle an admitted execution fences storage and rejects new
 admissions. It never releases durable execution accounting by assuming effects
 ended; restart recovery disarms those interrupted rows without replay.

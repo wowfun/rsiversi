@@ -542,50 +542,41 @@ impl Ledger {
         })
     }
     /// # Errors
-    /// Rejects invalid verdicts and PNGs, capacity, stale state or failed durable settlement.
+    /// Rejects invalid verdicts, evidence counts, capacity, stale state or failed durable settlement.
     pub fn settle(
         &self,
         id: u64,
         result: rsi_browser::CheckResult,
-        artifacts: Vec<Vec<u8>>,
+        artifacts: Vec<rsi_browser::CheckScreenshot>,
         now_ms: u64,
     ) -> Result<Attempt> {
         crate::protocol::timestamp(now_ms).map_err(invalid)?;
         result.validate().map_err(invalid)?;
-        if artifacts.len() > 4
+        if artifacts.len() > rsi_browser::CheckScreenshot::MAXIMUM_COUNT
             || (result.outcome == rsi_browser::CheckOutcome::PolicyBlocked && !artifacts.is_empty())
         {
             return Err(invalid("invalid bounded screenshot evidence"));
         }
-        let artifacts = artifacts
-            .into_iter()
-            .map(|png| {
-                if png.len() > 512 * 1024 {
-                    return Err(invalid("screenshot exceeds byte bound"));
-                }
-                rsi_media::normalize_artifact_png(&png, 1280 * 720, 512 * 1024).map_err(invalid)
-            })
-            .collect::<Result<Vec<_>>>()?;
         self.transact(|tx| {
             let mut a = read(tx, id)?;
             if a.state != AttemptState::Running {
                 return Err(AdmissionError::Conflict);
             }
-            let total: i64 = tx
-                .query_row(
-                    "SELECT coalesce(sum(length(png)),0) FROM artifacts",
-                    [],
-                    |r| r.get(0),
-                )
-                .map_err(invalid)?;
-            if total
-                + artifacts
+            if !artifacts.is_empty() {
+                let incoming = artifacts
                     .iter()
-                    .map(|a| i64::try_from(a.len()).unwrap_or(i64::MAX))
-                    .sum::<i64>()
-                > 1024 * 1024 * 1024
-            {
-                return Err(AdmissionError::Capacity);
+                    .map(|image| image.as_ref().len())
+                    .sum::<usize>();
+                let total: u64 = tx
+                    .query_row(
+                        "SELECT coalesce(sum(length(png)),0) FROM artifacts",
+                        [],
+                        |row| row_number(row, 0),
+                    )
+                    .map_err(invalid)?;
+                if total + incoming as u64 > 1024 * 1024 * 1024 {
+                    return Err(AdmissionError::Capacity);
+                }
             }
             a.state = match result.outcome {
                 rsi_browser::CheckOutcome::Pass => AttemptState::Passed,
@@ -595,10 +586,15 @@ impl Ledger {
             };
             a.result = Some(result);
             save(tx, &a)?;
-            for (ordinal, png) in artifacts.iter().enumerate() {
+            for (ordinal, png) in artifacts.into_iter().enumerate() {
                 tx.execute(
                     "INSERT INTO artifacts VALUES(?1,?2,?3,?4)",
-                    params![SqlU64(id), SqlU64(ordinal as u64), SqlU64(now_ms), png],
+                    params![
+                        SqlU64(id),
+                        SqlU64(ordinal as u64),
+                        SqlU64(now_ms),
+                        png.as_ref()
+                    ],
                 )
                 .map_err(invalid)?;
             }
@@ -846,16 +842,20 @@ impl Ledger {
             .lock()
             .map_err(|_| AdmissionError::Unavailable)?
             .query_row(
-                "SELECT substr(png,1,524289) FROM artifacts WHERE attempt=?1 AND ordinal=?2",
-                params![SqlU64(id), SqlU64(u64::from(ordinal))],
+                "SELECT substr(png,1,?3) FROM artifacts WHERE attempt=?1 AND ordinal=?2",
+                params![
+                    SqlU64(id),
+                    SqlU64(u64::from(ordinal)),
+                    SqlU64(rsi_browser::CheckScreenshot::MAXIMUM_BYTES as u64 + 1)
+                ],
                 |r| r.get(0),
             )
             .optional()
             .map_err(invalid)?
             .ok_or(AdmissionError::NotFound)?;
-        let valid = png.len() <= 512 * 1024
-            && rsi_media::normalize_artifact_png(&png, 1280 * 720, 512 * 1024)
-                .is_ok_and(|canonical| canonical == png);
+        let valid = png.len() <= rsi_browser::CheckScreenshot::MAXIMUM_BYTES
+            && rsi_browser::CheckScreenshot::from_png(&png)
+                .is_ok_and(|canonical| canonical.as_ref() == png);
         if !valid {
             self.fenced.store(true, Ordering::Release);
             return Err(AdmissionError::Corrupt);
