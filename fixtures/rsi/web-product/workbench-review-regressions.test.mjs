@@ -1303,6 +1303,7 @@ async function checkPreviewRace(browser, origin, locale) {
     assert.equal(await pre.evaluate(node=>node.parentElement.scrollTop),offset);
     await refresh("after slow edit",true);
     await frame.waitFor({state:"hidden"});
+    assert.equal(await frame.evaluate(el=>el.getClientRects().length),0,"a reset reader occupies no layout box");
     await page.evaluate(()=>window.__E2E__.finishRead());
     await untilRevision("after slow edit");
     assert(await pre.evaluate(focused), "return keyboard focus after loading");
@@ -1591,6 +1592,9 @@ async function checkPreviewDeadline(browser, origin, locale, stall) {
   if (stall !== 'watch') {
     const route = await blocked.promise;
     assert.equal(await reads(), 1);
+    if (useFrame) assert(await page.locator(".rsi-file-viewer iframe").evaluate(frame =>
+      frame.hidden && frame.offsetWidth > 0 && getComputedStyle(frame).visibility === "hidden"),
+      "an unready renderer receives layout without becoming visible");
     if (stall === 'renderer') {
       await route.fulfill({status:503,contentType:"text/html",body:"<p>Renderer offline</p>"});
       const frame = page.frameLocator('.rsi-file-preview iframe');

@@ -2274,16 +2274,14 @@ html[data-input-modality="keyboard"] .rsi-file-nav-header input[type="search"]:f
 .rsi-file-viewer iframe,
 .rsi-file-viewer .rsi-inline-preview { display: flex; flex-direction: column; flex: 1; min-height: 0; width: 100%; border: 0; }
 .rsi-file-viewer iframe { display: block; }
-.rsi-file-viewer[hidden],
-.rsi-file-viewer iframe[hidden],
-.rsi-file-viewer .rsi-inline-preview[hidden] {
+.rsi-file-viewer[hidden]:has(> iframe),
+.rsi-file-viewer > iframe[hidden] {
   display: block !important;
   visibility: hidden;
   position: absolute;
   inset: 0;
   overflow: hidden;
   pointer-events: none;
-  border: 0;
 }
 .rsi-inline-preview {
   --canvas-bg: light-dark(#eceff4, #12151a);
