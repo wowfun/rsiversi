@@ -1,7 +1,7 @@
 import type { MarkedToken, Token, Tokens } from "marked";
 import type { AppendCursor } from "../models/model-live.ts";
 import { fileLocation, workspaceLink } from "../features/files/file-path.ts";
-import { copyButton, type CopyText } from "../features/conversation/copy-button.ts";
+import { copyButton, type CopyText } from "../primitives/copy-button.ts";
 import { failedImageLabel } from "../features/conversation/image-lightbox.ts";
 import { icon } from "../primitives/icon.ts";
 import { t } from "../kernel/i18n.ts";

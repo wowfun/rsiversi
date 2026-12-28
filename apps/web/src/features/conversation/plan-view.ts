@@ -2,7 +2,7 @@ import type { InspectorDocument } from "../../kernel/dockkit.ts";
 import { t } from "../../kernel/i18n.ts";
 import type { ConversationEntry, WorkbenchController } from "../../models/session-store.ts";
 import { renderSafeMarkdown, type MarkdownFiles } from "../../plugins/markdown.ts";
-import type { CopyText } from "./copy-button.ts";
+import type { CopyText } from "../../primitives/copy-button.ts";
 
 type HistoryDocument = Exclude<InspectorDocument, {type:"file"}>;
 type Source = Pick<Extract<HistoryDocument,{seq:number}>,"type" | "seq">;

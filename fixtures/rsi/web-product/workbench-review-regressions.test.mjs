@@ -17506,6 +17506,43 @@ async function checkWorkspaceDockStyle(page, locale) {
   }
 }
 
+async function checkTerminalCopy(terminal, expected, locale) {
+  const page = terminal.page();
+  const button = terminal.locator(".rsi-terminal-copy");
+  await page.evaluate(() => {
+    const {bridge} = window.__E2E__;
+    const clipboard = Object.getOwnPropertyDescriptor(navigator,"clipboard");
+    const write = bridge.copyText;
+    const probe = window.__terminalCopy = {attempts:[], restore() {
+      bridge.copyText = write;
+      if (clipboard) Object.defineProperty(navigator,"clipboard",clipboard);
+      else delete navigator.clipboard;
+      delete window.__terminalCopy;
+    }};
+    Object.defineProperty(navigator,"clipboard",{configurable:true,value:{
+      async writeText() { throw new Error("unexpected browser write"); },
+    }});
+    bridge.copyText = text => {
+      probe.attempts.push(text);
+      probe.current = Promise.withResolvers();
+      return probe.current.promise;
+    };
+  });
+  try {
+    await button.press("Enter");
+    await button.press("Enter");
+    assert.equal(await button.textContent(),locale === "en" ? "Copy" : "复制");
+    assert.deepEqual(await page.evaluate(() => window.__terminalCopy.attempts),[expected]);
+    await page.evaluate(() => window.__terminalCopy.current.reject(new Error("denied")));
+    assert.equal(await button.textContent(),locale === "en" ? "Copy failed" : "复制失败");
+    await button.press("Enter");
+    await page.evaluate(() => window.__terminalCopy.current.resolve());
+    assert.deepEqual(await page.evaluate(() => window.__terminalCopy.attempts),[expected,expected]);
+    assert.equal(await button.textContent(),locale === "en" ? "Copied" : "已复制");
+    assert(await button.evaluate(el => el === document.activeElement));
+  } finally { await page.evaluate(() => window.__terminalCopy.restore()); }
+}
+
 async function checkTerminalCodeFont(terminal) {
   const samples = await terminal.evaluate(async card => {
     const {preferences} = window.__E2E__.controller;
@@ -17581,6 +17618,8 @@ async function checkToolResults(page, locale) {
     assert.match(await details(0).locator('.rsi-exit-code').innerText(), /2/);
     assert.match(await shell.innerText(), zh ? /标准错误 已截断/ : /Standard error was truncated/);
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'tool-output-'+locale+'.png')});
+    await checkTerminalCopy(shell.locator("[data-terminal]"),
+      "\x1b[32mcompiled\x1b[0m 2 files\x1b]52;c;hidden\x07\nmissing export",locale);
     await page.evaluate(() => {
       const state = window.__toolProbe = {mounts:0, disposals:0};
       state.remove = window.__E2E__.app.slots.forGeneration('terminal@1','terminal').register({
@@ -23834,6 +23873,7 @@ async function checkPanelJobs(context, origin, locale) {
     assert.equal(await region.locator('pre span').first().textContent(),'ready');
     await checkTerminalCodeFont(region.locator("[data-terminal]"));
     if (process.env.RSI_WEB_REPORT) await panel.screenshot({path:join(process.env.RSI_WEB_REPORT,'jobs-'+locale+'.png')});
+    await checkTerminalCopy(region.locator("[data-terminal]"),command,locale);
     const output = region.locator('[data-terminal-output]');
     const lines = Array.from({length:40},(_,i) => 'test case ' + i).join('\n');
     const sample = (error) => page.evaluate(({lines,error}) => {
@@ -23858,7 +23898,7 @@ async function checkPanelJobs(context, origin, locale) {
     await page.keyboard.press('End');
     await page.waitForFunction(() => {
       const el = document.querySelector('.rsi-job-output [data-terminal-output]');
-      return el.scrollTop > 0 && el.scrollHeight - el.clientHeight - el.scrollTop < 2;
+      return el.scrollTop > 0 && Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop) < .5;
     });
     const top = await output.evaluate(el => {
       const text = el.querySelector('pre span').firstChild;

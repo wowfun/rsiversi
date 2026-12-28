@@ -5,6 +5,7 @@ import { observeJobOutput } from "../features/conversation/job-output.ts";
 import { activityStatusIcon, ACTIVE_ROW_LIMIT, createPanelDetails, panelHeading } from "../features/conversation/panel-activity.ts";
 import { durationLabel } from "../primitives/duration.ts";
 import { icon } from "../primitives/icon.ts";
+import type { CopyText } from "../primitives/copy-button.ts";
 import { createTerminalBlock } from "../primitives/terminal-block.ts";
 import { SESSION_API } from "../models/session-store.ts";
 
@@ -19,7 +20,7 @@ type Row = {
   stop?: HTMLButtonElement;
 };
 
-function openOutput(row: Row, mux: MuxClient, target: string) {
+function openOutput(row: Row, mux: MuxClient, target: string, copy: CopyText) {
   const doc = row.node.ownerDocument;
   const panel = doc.createElement("div");
   panel.className = "rsi-job-output";
@@ -30,7 +31,7 @@ function openOutput(row: Row, mux: MuxClient, target: string) {
   const terminal = createTerminalBlock(doc, {
     command: row.job.name,
     running: isActiveJob(row.job.status),
-    jobPreview: true,
+    jobPreview: true, copy,
   });
   panel.append(notice, terminal.element);
   row.node.append(panel);
@@ -44,7 +45,7 @@ function openOutput(row: Row, mux: MuxClient, target: string) {
   };
 }
 
-export function createBackgroundJobs(doc: Document, mux: MuxClient, roster: SessionObservations, onPanelToggle: () => void) {
+export function createBackgroundJobs(doc: Document, mux: MuxClient, roster: SessionObservations, copy: CopyText, onPanelToggle: () => void) {
   const { target } = roster;
   const region = doc.createElement("section");
   region.className = "rsi-tasks-section";
@@ -136,7 +137,7 @@ export function createBackgroundJobs(doc: Document, mux: MuxClient, roster: Sess
           collapse();
           if (!closing) {
             selected = created;
-            closeOutput = openOutput(created, mux, target);
+            closeOutput = openOutput(created, mux, target, copy);
           }
         };
       } else heading.tabIndex = 0;

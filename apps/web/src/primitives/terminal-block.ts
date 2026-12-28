@@ -1,5 +1,6 @@
 import { t } from "../kernel/i18n.ts";
 import { appendAnsiRun, visitAnsi } from "./ansi.ts";
+import { bindCopyFeedback, type CopyText } from "./copy-button.ts";
 
 export interface TerminalBlockOptions {
   command: string;
@@ -11,13 +12,13 @@ export interface TerminalBlockOptions {
   running?: boolean | undefined;
   background?: boolean | undefined;
   jobPreview?: boolean;
+  copy?: CopyText;
   className?: string | undefined;
 }
 
 export interface TerminalBlockHandle {
   readonly element: HTMLElement;
-  update(patch: Partial<Omit<TerminalBlockOptions,"className" | "jobPreview">>): void;
-  hasVisibleOutput(): boolean;
+  update(patch: Partial<Omit<TerminalBlockOptions,"className" | "jobPreview" | "copy">>): void;
   dispose(): void;
 }
 
@@ -102,10 +103,8 @@ export function createTerminalPreview(doc: Document, command: string) {
 }
 
 export function createTerminalBlock(doc: Document, initial: TerminalBlockOptions): TerminalBlockHandle {
-  const jobPreview = initial.jobPreview;
+  const {jobPreview,copy} = initial;
   let state = initial;
-  let copyTimer: ReturnType<typeof setTimeout> | undefined;
-  let copied = false;
   let visibleOutput = false;
   const {root,header} = frame(doc,state.className);
   const prompt = doc.createElement("div");
@@ -114,18 +113,12 @@ export function createTerminalBlock(doc: Document, initial: TerminalBlockOptions
   const copyBtn = doc.createElement("button");
   copyBtn.type = "button";
   copyBtn.className = "rsi-terminal-copy";
-  copyBtn.addEventListener("click", () => {
-    const payload = jobPreview ? state.command : [state.stdout, state.stderr].filter(Boolean).join("\n");
-    void doc.defaultView?.navigator?.clipboard?.writeText?.(payload)?.catch(() => {});
-    copied = true;
-    copyBtn.textContent = t("terminal.copied");
-    if (copyTimer !== undefined) clearTimeout(copyTimer);
-    copyTimer = setTimeout(() => {
-      copied = false;
-      copyTimer = undefined;
-      if (copyBtn.isConnected) copyBtn.textContent = t("terminal.copy");
-    }, 1500);
-  });
+  const releaseCopy = copy && bindCopyFeedback(copyBtn,
+    () => jobPreview ? state.command : [state.stdout, state.stderr].filter(Boolean).join("\n"),
+    copy, result => {
+      copyBtn.textContent = t(result === "copied" ? "terminal.copied" :
+        result === "failed" ? "message.copyFailed" : "terminal.copy");
+    });
 
   header.append(prompt);
 
@@ -209,10 +202,12 @@ export function createTerminalBlock(doc: Document, initial: TerminalBlockOptions
         state.background === previous.background) return;
     if (running) root.dataset.running = "";
     else delete root.dataset.running;
-    const showCopy = jobPreview || (!background && !running && visibleOutput);
+    const showCopy = copy && (jobPreview || (!background && !running && visibleOutput));
     if (showCopy) {
-      copyBtn.textContent = t(copied ? "terminal.copied" : "terminal.copy");
-      if (copyBtn.parentNode !== header) header.append(copyBtn);
+      if (copyBtn.parentNode !== header) {
+        copyBtn.textContent = t("terminal.copy");
+        header.append(copyBtn);
+      }
     } else if (copyBtn.parentNode === header) {
       copyBtn.remove();
     }
@@ -244,10 +239,6 @@ export function createTerminalBlock(doc: Document, initial: TerminalBlockOptions
       state = { ...state, ...patch };
       render(previous);
     },
-    hasVisibleOutput: () => visibleOutput,
-    dispose() {
-      if (copyTimer !== undefined) clearTimeout(copyTimer);
-      copyTimer = undefined;
-    },
+    dispose() { releaseCopy?.(); },
   };
 }

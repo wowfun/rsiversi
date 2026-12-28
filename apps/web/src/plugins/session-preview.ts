@@ -1,4 +1,4 @@
-import { bindCopyFeedback, type CopyText } from "../features/conversation/copy-button.ts";
+import { bindCopyFeedback, type CopyText } from "../primitives/copy-button.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";
 import { attentionDisplay, type AttentionStore } from "../models/attention-store.ts";

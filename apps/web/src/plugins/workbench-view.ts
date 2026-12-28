@@ -5,7 +5,7 @@ import type { ScheduleLink } from "../models/schedule.ts";
 import { appendEntry, flatEntries, type EntryList } from "../models/conversation-entries.ts";
 import type { LedgerEntry } from "../features/conversation/trajectory-request.ts";
 import type { createTrajectoryView } from "../features/conversation/trajectory-view.ts";
-import { copyButton } from "../features/conversation/copy-button.ts";
+import { copyButton } from "../primitives/copy-button.ts";
 import { createUsageControls } from "../features/conversation/usage-controls.ts";
 import { workspacePathHex } from "../features/files/file-path.ts";
 import { createFileActions, fileMentions, renderPresentedFiles, type PresentedFilesView } from "../features/conversation/presented-files.ts";
@@ -238,6 +238,7 @@ export function mountWorkbenchApp(
     return host;
   }
   const bridge = options?.bridge ?? new DesktopBridgeClient();
+  const copyText = (text: string) => bridge.copyText(text);
   controller.attachDesktopBridge(bridge);
   slots.setActiveSession(controller.store.getSnapshot().activeSessionId);
   const browserOrigin = typeof location !== "undefined" ? location.origin : undefined;
@@ -2652,7 +2653,7 @@ export function mountWorkbenchApp(
     if (tasksHost || !host) sessionPanel.showJobs();
     if (!observations || !host) return;
     if (!jobList) {
-      jobList = createBackgroundJobs(doc, controller.mux, observations, () => syncJobList(true));
+      jobList = createBackgroundJobs(doc, controller.mux, observations, copyText, () => syncJobList(true));
       refresh = true;
     }
     if (refresh) jobList.refresh();
@@ -3202,7 +3203,6 @@ export function mountWorkbenchApp(
     showReasoning?: boolean;
     renderedLocale?: string;
   };
-  const copyText = (text: string) => bridge.copyText(text);
   const actionCards = createActionCards(panes, controller, copyText, {
     slots, openView: id => views?.open(id), openPanel:panels.open, closePanel: () => showConversation(true),
   }, () => openPanel("plugins"), text => {
@@ -3434,6 +3434,7 @@ export function mountWorkbenchApp(
       const liveTarget = entry.toolPhase === "running" && !row.inherited && controller.store.getSnapshot().activeSessionId;
       const toolArgs = [doc, entry, {
         owner: composition.handles["tool.call.toolview"],
+        copy: copyText,
         files: row.inherited || !codingTools ? undefined : markdownFiles,
         imageView: composition.handles["tool.call.images"],
         baseline: entry.toolName === "todo_write" && !row.inherited

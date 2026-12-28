@@ -1,5 +1,5 @@
-import { t } from "../../kernel/i18n.ts";
-import { icon } from "../../primitives/icon.ts";
+import { t } from "../kernel/i18n.ts";
+import { icon } from "./icon.ts";
 
 export type CopyText = (text: string) => Promise<void>;
 
@@ -53,4 +53,8 @@ export function bindCopyFeedback(button: HTMLButtonElement, read: () => string |
     show(result);
     reset = setTimeout(restore, 1000);
   });
+  return () => {
+    pending = undefined;
+    if (reset !== undefined) clearTimeout(reset);
+  };
 }

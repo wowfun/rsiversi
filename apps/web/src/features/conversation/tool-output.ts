@@ -5,6 +5,7 @@ import { collectPresentedFiles } from "./presented-files.ts";
 import { workspacePathText, workspaceRelative } from "../files/file-path.ts";
 import { activityIcon, inspectButton, toolActivity } from "./tool-activity.ts";
 import { recordedCode } from "../../primitives/syntax-highlight.ts";
+import type { CopyText } from "../../primitives/copy-button.ts";
 import { createTerminalBlock, type TerminalBlockHandle } from "../../primitives/terminal-block.ts";
 import type { Todo } from "../../models/session-observations.ts";
 import { renderTodoResult } from "../composer/todo-dock.ts";
@@ -133,7 +134,8 @@ type RecordedImage = {id:string; mime:string; width:number; height:number; bytes
 export function renderToolOutput(
   doc: Document,
   entry: Pick<ConversationEntry, "toolName" | "toolMeta" | "toolResult" | "isError" | "text">,
-  {gallery,baseline,onOpenSubagent,sessionCwd,onTerminal,files,commandFailed}: {
+  {gallery,baseline,onOpenSubagent,sessionCwd,onTerminal,files,commandFailed,copy}: {
+    copy?: CopyText;
     gallery?: (parent: HTMLElement, images: RecordedImage[]) => void;
     baseline?: () => Todo[] | null | undefined;
     onOpenSubagent?: OpenSubagentFromTool;
@@ -207,6 +209,7 @@ export function renderToolOutput(
       const stderr = record(value?.stderr);
       if (!value || !stdout || !stderr) break;
       const term = createTerminalBlock(doc, {
+        copy,
         command: entry.toolMeta?.command ?? "",
         cwd: resolveShellCwd(entry.toolMeta?.workdir, sessionCwd),
         stdout: typeof stdout.text === "string" ? stdout.text : undefined,
@@ -498,12 +501,13 @@ interface DisclosureOptions {
   readIntent?: (signal: AbortSignal) => Promise<Record<string, unknown> | undefined>;
   onInspect?: () => void;
   live?: {mux:MuxClient; target:string};
+  copy?: CopyText;
 }
 
 export function createToolDisclosure(
   doc: Document,
   entry: ConversationEntry,
-  {owner,files,imageView,baseline,onOpenSubagent,getCwd,readIntent,onInspect,live,sourceTitle}: DisclosureOptions = {},
+  {owner,files,imageView,baseline,onOpenSubagent,getCwd,readIntent,onInspect,live,sourceTitle,copy}: DisclosureOptions = {},
 ) {
   const element = doc.createElement("details");
   element.className = "rsi-tool-result";
@@ -671,13 +675,13 @@ export function createToolDisclosure(
       if (outlet || output.childNodes.length) return;
       const cwd = getCwd?.();
       const presentation = {
-        baseline, onOpenSubagent, sessionCwd:cwd, files, commandFailed:!!(status || entry.isError),
+        baseline, onOpenSubagent, sessionCwd:cwd, files, copy, commandFailed:!!(status || entry.isError),
         onTerminal(handle: TerminalBlockHandle) { terminalHandle = handle; },
       };
       if (phase === "running") {
         if (isShellTool) {
           terminalHandle = createTerminalBlock(doc, {command:meta?.command ?? "", cwd:resolveShellCwd(meta?.workdir,cwd),
-            running:true, className:"rsi-tool-terminal"});
+            running:true, copy, className:"rsi-tool-terminal"});
           output.append(terminalHandle.element);
           if (live && entry.turnId && entry.effectId && !meta?.background) {
             const notice = doc.createElement("p");

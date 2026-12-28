@@ -1243,8 +1243,10 @@ its own settlement is read, including when a later fact is already durable.
 Receiving a commit marker alone preserves the mounted reply.
 Each settled answer offers copy, positive and negative feedback, and a fork
 when it belongs to a Turn. Copy preserves the answer's Markdown source.
-Message and code copy buttons confirm the clipboard write in place for
-one second or indicate that it failed. Both outcomes leave the button
+Message, code and terminal copy buttons confirm the clipboard write in
+place for one second or indicate that it failed. A terminal card uses the
+same clipboard route as the rest of its window, including in side
+conversations and the Jobs drawer. Both outcomes leave the button
 focused when invoked by keyboard. A repeated click during the same write
 does not send it again. A streaming code block copies the text visible at
 each new click, including changes made while an earlier write was pending.

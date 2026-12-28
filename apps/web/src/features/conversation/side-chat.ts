@@ -18,7 +18,7 @@ import { assembleConversationTurns, projectFoldedChatItems, type TurnTail } from
 import { workDisclosures } from "./work-disclosure.ts";
 import { renderNotice, renderTurnTrigger, turnTrigger } from "./recorded-notice.ts";
 import { createToolDisclosure } from "./tool-output.ts";
-import { copyButton } from "./copy-button.ts";
+import { copyButton } from "../../primitives/copy-button.ts";
 import { syncStopPermission } from "./running-status.ts";
 import type { createArchiveAction } from "../../plugins/archive-session.ts";
 
@@ -341,7 +341,7 @@ function mountHistory(
     if (turnTrigger(entry)) row.append(renderTurnTrigger(doc, entry, inherited ? undefined : view));
     else if (entry.notice) renderNotice(row, entry, inherited ? undefined : view);
     else if (entry.role === "tool") {
-      const tool = createToolDisclosure(doc, entry);
+      const tool = createToolDisclosure(doc, entry, {copy});
       row.append(tool.element);
       tool.setMounted(true);
       tools.set(row, tool);

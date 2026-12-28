@@ -1,4 +1,4 @@
-import type { CopyText } from "../features/conversation/copy-button.ts";
+import type { CopyText } from "../primitives/copy-button.ts";
 import { reviewPackage } from "./plugin-controls.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";

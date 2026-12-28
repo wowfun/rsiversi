@@ -1,7 +1,7 @@
 import { imageThumbnail } from "../features/conversation/image-lightbox.ts";
 import type { AppendCursor } from "../models/model-live.ts";
 import { streamMarkdown } from "./markdown.ts";
-import type { CopyText } from "../features/conversation/copy-button.ts";
+import type { CopyText } from "../primitives/copy-button.ts";
 import { workspaceToast } from "./archive-session.ts";
 import { icon } from "../primitives/icon.ts";
 import { renderUserContent } from "../features/composer/quote-preview.ts";

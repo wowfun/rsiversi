@@ -1,4 +1,4 @@
-import type { CopyText } from "../features/conversation/copy-button.ts";
+import type { CopyText } from "../primitives/copy-button.ts";
 import { t } from "../kernel/i18n.ts";
 import { createSlotRefresh, type SlotRegistry } from "../kernel/slots.ts";
 import { conversationTitle } from "../models/navigation.ts";

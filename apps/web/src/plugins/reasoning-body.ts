@@ -1,4 +1,4 @@
-import type { CopyText } from "../features/conversation/copy-button.ts";
+import type { CopyText } from "../primitives/copy-button.ts";
 import type { MessageRow } from "../features/conversation/message-slots.ts";
 import { reasoningPreview } from "../features/conversation/process-folding.ts";
 import { t } from "../kernel/i18n.ts";

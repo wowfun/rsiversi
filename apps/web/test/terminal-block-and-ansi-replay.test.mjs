@@ -165,9 +165,11 @@ test("ANSI line-local column replay handles CR, BS, CSI K, tabs, combining marks
 
   // Invisible-only escapes count as empty
   const term = createTerminalBlock(mockDoc(),{command:"test", stdout:"\x1b[0m\x1b]0;title\x07\r\x1b[2K"});
-  assert.equal(term.hasVisibleOutput(),false);
+  assert.equal(term.element.find(n => n.dataset.terminalOutput === ""),null);
+  assert.equal(term.element.find(n => n.className === "rsi-terminal-empty").textContent,"No output");
   term.update({stdout:"\x1b[32mok\x1b[0m"});
-  assert.equal(term.hasVisibleOutput(),true);
+  assert.equal(term.element.find(n => n.dataset.terminalOutput === "").textContent,"ok");
+  assert.equal(term.element.find(n => n.className === "rsi-terminal-empty"),null);
 });
 
 test("TerminalBlock and Bash tool disclosure omit zero exit badge and hydrate shell command", async () => {
@@ -178,6 +180,7 @@ test("TerminalBlock and Bash tool disclosure omit zero exit badge and hydrate sh
 
   const clean = createTerminalBlock(doc, {
     command: "printf 'ok\\n'",
+    copy: async () => {},
     cwd: "/work/default-workspace",
     stdout: "ok\n",
   });
@@ -293,22 +296,57 @@ test("jobs preserve every sampled line and retain the unchanged channel on oppos
   job.update({stdout:"again",stderr:"warning"});
   assert.equal(output.childNodes[1],second);
   job.update({stdout:"",stderr:""});
-  assert.equal(job.hasVisibleOutput(),false);
+  assert.equal(output.parentNode,null);
+  assert.equal(job.element.find(n=>n.className === "rsi-terminal-empty").textContent,"No output");
 });
 
 test("terminal copy keeps the raw completed output or the job command", async () => {
   const doc = mockDoc();
   const writes = [];
-  doc.defaultView = {navigator:{clipboard:{async writeText(text) { writes.push(text); }}}};
+  const copy = async text => { writes.push(text); };
   const command = "do work";
   const stdout = "\x1b[33mnote\x1b[0m\n";
   const stderr = "error";
   for (const jobPreview of [false,true]) {
-    const terminal = createTerminalBlock(doc,{command,stdout,stderr,jobPreview});
+    const terminal = createTerminalBlock(doc,{command,stdout,stderr,jobPreview,copy});
     await terminal.element.find(n=>n.className === "rsi-terminal-copy").listeners.get("click")[0]();
     terminal.dispose();
   }
   assert.deepEqual(writes,[stdout+"\n"+stderr,command]);
+});
+
+test("terminal copy waits for the writer, rejects duplicate clicks and releases late feedback", async ctx => {
+  ctx.mock.timers.enable({apis:["setTimeout"]});
+  const doc = mockDoc();
+  const writes = [];
+  const copy = () => {
+    const write = Promise.withResolvers();
+    writes.push(write);
+    return write.promise;
+  };
+  const terminal = createTerminalBlock(doc,{command:"test",stdout:"answer",copy});
+  const button = terminal.element.find(n=>n.className === "rsi-terminal-copy");
+  button.isConnected = true;
+  const click = button.listeners.get("click")[0];
+  const first = click();
+  await click();
+  assert.equal(writes.length,1);
+  assert.equal(button.textContent,"Copy");
+  writes[0].reject(new Error("denied"));
+  await first;
+  assert.equal(button.textContent,"Copy failed");
+  const retry = click();
+  assert.equal(button.textContent,"Copy");
+  writes[1].resolve();
+  await retry;
+  assert.equal(button.textContent,"Copied");
+  ctx.mock.timers.tick(1000);
+  assert.equal(button.textContent,"Copy");
+  const last = click();
+  terminal.dispose();
+  writes[2].resolve();
+  await last;
+  assert.equal(button.textContent,"Copy");
 });
 
 test("agent count excludes the recorded root and does not assume an unmarked first row is the root", () => {
