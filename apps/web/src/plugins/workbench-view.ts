@@ -16,7 +16,7 @@ import { createTodoDock, previousTodos } from "../features/composer/todo-dock.ts
 import { mountHistoryDocument, planCard, writtenPlan, type OpenHistory } from "../features/conversation/plan-view.ts";
 import { createTabHostPool } from "../kernel/tab-host.ts";
 import { createInspectorTabs, inspectorKey, inspectorTabTitle, mountInspectorStart, renameTerminalTitle } from "./inspector-tabs.ts";
-import { createInteractionCards } from "./interaction-cards.ts";
+import { createInteractionCards, questionTakesComposer } from "./interaction-cards.ts";
 import { createSettingsLauncher, settingsOnboarding } from "./settings-launcher.ts";
 import { singleRootSlot } from "./single-root-slot.ts";
 import { createDesktopMenu } from "./desktop-menu.ts";
@@ -4437,7 +4437,7 @@ export function mountWorkbenchApp(
   }
 
   function syncQuestionTakeover(state: WorkbenchModelState) {
-    const questionTakeover = Boolean(state.questions.length && !state.questions[0]?.review);
+    const questionTakeover = questionTakesComposer(state.questions);
     if (composerCard.hidden === questionTakeover) return;
     composerCard.hidden = questionTakeover;
     if (questionTakeover) closeComposerOverlays();

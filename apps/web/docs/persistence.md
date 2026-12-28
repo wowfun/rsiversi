@@ -17,8 +17,10 @@ in `sessionStorage["rsi.questions.v1/<session>"]` to survive reload. A draft
 must match the Host epoch, device, Session, Turn, request and prompt count.
 Drafts keep entered text and multiple-choice option positions, never the
 suggestion list or prompt. Saving reads and replaces only that Session’s edited
-answers. A blank answer set, successful submission or request retirement removes its entry. Signing
-out clears these keys. Closing the tab ends rescue. Closed reviews never
+answers. Keep unfinished edits when a pane closes or reconnects. An
+authoritative withdrawal must discard them, including edits in a focused
+field. A blank answer set or successful submission also removes the entry.
+Signing out clears these keys. Closing the tab ends rescue. Closed reviews never
 enter storage.
 
 The origin-private file `rsi-shortcuts.json` stores changed command bindings

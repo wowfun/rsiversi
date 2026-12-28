@@ -7,7 +7,7 @@ import { modelDisplayName, modelRouteKey, type ModelRefWire } from "../../models
 import { createSearchableModelPicker } from "../composer/model-selection.ts";
 import { icon } from "../../primitives/icon.ts";
 import { createAttachmentRow } from "../../plugins/attachment-row.ts";
-import { createInteractionCards } from "../../plugins/interaction-cards.ts";
+import { createInteractionCards, questionTakesComposer } from "../../plugins/interaction-cards.ts";
 import { renderSafeMarkdown } from "../../plugins/markdown.ts";
 import { formatTimestampClock } from "../../plugins/message-clock.ts";
 import { messageFeedbackActions } from "../../plugins/message-feedback.ts";
@@ -42,7 +42,8 @@ function mountComposer(doc: Document, controller: WorkbenchController, view: Ses
   const card = doc.createElement("div");
   card.className = "rsi-child-composer-card";
   const input = doc.createElement("textarea");
-  input.placeholder = t("childChat.prompt");
+  const delegated = !!view.parentSessionId;
+  input.placeholder = t(delegated ? "childChat.prompt" : "sideChat.prompt");
   input.setAttribute("aria-label", input.placeholder);
   input.rows = 1;
   input.value = draft.text;
@@ -71,7 +72,8 @@ function mountComposer(doc: Document, controller: WorkbenchController, view: Ses
   menu.className = "rsi-model-menu rsi-child-model-menu";
   menu.popover = "auto";
   model.popoverTargetElement = menu;
-  const reset = action(doc, t("childChat.model"));
+  const defaultModel = t(delegated ? "childChat.model" : "sideChat.model");
+  const reset = action(doc, defaultModel);
   reset.onclick = () => choose(null);
   menu.append(reset);
   const cancel = action(doc, t("composer.cancel"));
@@ -105,7 +107,7 @@ function mountComposer(doc: Document, controller: WorkbenchController, view: Ses
     }
     const {lastTerminalTurn,activeSessionRunning} = view.store.getSnapshot();
     const settled = lastTerminalTurn ?? null;
-    if (activeSessionRunning || terminal === settled) return;
+    if (activeSessionRunning || form.hidden || terminal === settled) return;
     reading?.abort();
     terminal = settled;
     const request = reading = new AbortController();
@@ -127,8 +129,8 @@ function mountComposer(doc: Document, controller: WorkbenchController, view: Ses
   function showModel() {
     const choice = draft.messageModel ?? meter?.model;
     modelText.textContent = choice
-      ? modelDisplayName(controller.setup.store.getSnapshot().modelDisplayNames, choice) : t("childChat.modelShort");
-    model.title = choice ? modelRouteKey(choice) : t("childChat.model");
+      ? modelDisplayName(controller.setup.store.getSnapshot().modelDisplayNames, choice) : t(delegated ? "childChat.modelShort" : "sideChat.modelShort");
+    model.title = choice ? modelRouteKey(choice) : defaultModel;
   }
   function render() {
     const busy = !!draft.submitting;
@@ -210,16 +212,26 @@ function mountComposer(doc: Document, controller: WorkbenchController, view: Ses
     void view.send().finally(render);
     render();
   };
+  function takeOver(active:boolean, header:HTMLElement) {
+    if (form.hidden === active) return;
+    if (active) {
+      if (picker) menu.hidePopover();
+      statistics.release(form);
+      header.append(cancel);
+    } else right.prepend(cancel);
+    form.hidden = active;
+  }
   const unwatchMedia = draft.media.subscribe(() => { attachments.update(); updateSubmit(); });
   const unwatchSetup = controller.setup.store.subscribe(render);
   showReadings();
   render();
-  return {form, render, refreshMeter, showReadings, dispose() {
+  return {form, input, takeOver, render, refreshMeter, showReadings, dispose() {
     reading?.abort();
     statistics.release(form);
     unwatchMedia();
     unwatchSetup();
     if (picker) menu.hidePopover();
+    if (form.hidden) cancel.remove();
     form.remove();
   }};
 }
@@ -234,7 +246,7 @@ function mountHistory(
   const region = doc.createElement("section");
   region.className = "rsi-child-chat";
   region.dataset.sidebarChat = view.targetSessionId;
-  region.setAttribute("aria-label", t("childChat.title"));
+  region.setAttribute("aria-label", t(view.parentSessionId ? "childChat.title" : "sideChat.title"));
   const earlier = action(doc, t("childChat.earlier"));
   earlier.setAttribute("aria-label", earlier.title = t("history.earlier"));
   earlier.className = "rsi-btn";
@@ -453,7 +465,9 @@ function mountHistory(
       live.textContent = liveEntries.length > 1 ? liveEntries.map(entry => entry.text || entry.reasoning).join("\n")
         : liveEntries[0]?.text || liveEntries[0]?.reasoning || "";
     }
-    if (snap.approvals !== previous?.approvals || snap.questions !== previous.questions) cards.render();
+    const questionsChanged = snap.questions !== previous?.questions;
+    const answering = questionsChanged && composer?.form.hidden && interactions.contains(doc.activeElement);
+    if (snap.approvals !== previous?.approvals || questionsChanged) cards.render();
     if (changed || lastError !== previous?.lastError || loadingEarlierHistory !== previous?.loadingEarlierHistory) {
       earlier.hidden = snap.earlierHistoryBefore === null;
       earlier.disabled = loadingEarlierHistory;
@@ -470,7 +484,14 @@ function mountHistory(
         composer = undefined;
       }
     }
-    if (visible && (snap.lastTerminalTurn !== previous?.lastTerminalTurn ||
+    if (composer && questionsChanged) {
+      const asking = questionTakesComposer(snap.questions);
+      const editing = composer.form.contains(doc.activeElement);
+      composer.takeOver(asking,header);
+      if (asking && editing) interactions.querySelector<HTMLFormElement>("form[data-question-id]")?.focus({preventScroll:true});
+      else if (!asking && answering) composer.input.focus({preventScroll:true});
+    }
+    if (visible && (questionsChanged || snap.lastTerminalTurn !== previous?.lastTerminalTurn ||
         snap.activeSessionRunning !== previous?.activeSessionRunning || historyLoaded !== previous?.historyLoaded)) {
       composer?.refreshMeter(true);
     }

@@ -2380,8 +2380,13 @@ sources such as system prompts stay in the full conversation's work details
 and Trajectory. The side pane offers earlier messages and an explicit refresh
 when paginated, after an error or when using the lineage tree. If refresh
 cannot reopen the child,
-the pane clears its previous rows and cursor. Replacing a child presentation
-keeps loaded pages. If the outgoing presentation had focus, it returns
+the pane clears its previous rows and cursor. An ordinary question in a
+second root Session temporarily takes the place of that pane's reply
+editor and readings. Keep its draft, attachments and model choice. Leave
+focus in another pane alone. While a Turn is running, keep Stop beside
+Refresh during takeover. Keep Submit reachable beside an answer error
+when the phone keyboard is open. Replacing a child presentation keeps loaded
+pages. If the outgoing presentation had focus, it returns
 to Refresh when available and otherwise to the history. On touch screens
 the actions within this pane have a 44 pixel minimum target. Keep paging
 and refresh beside the lineage controls on phones. The concise paging label
@@ -2403,14 +2408,16 @@ feedback on its own settled answers as the main conversation. Its rating,
 form, acknowledgement and restored focus belong to that pane.
 
 An activation-owned subagent or a root opened beside another conversation
-supports follow-up messages. Its side composer offers file attachments and a
+supports follow-up messages. Name an independent root as a side
+conversation in the region label, prompt and model controls. Reserve
+agent wording for delegated children. The side composer offers file attachments and a
 model override for one message. The override uses the main composer's
 grouped model list, search threshold, selected checkmark and keyboard
 navigation. It opens in a bounded popover so the message, send button and
 conversation stay in place. A pending override remains visible and clearable
 even if the catalog becomes empty. Without an override the button shows
 the side Session’s current model when available, and otherwise identifies
-the agent’s model choice generically. Its footer offers the same activity,
+whose model will be used. Its footer offers the same activity,
 usage and context breakdowns when the Host supplies complete readings.
 Each pane owns its controls and dismissal focus. Hiding it closes both
 Session and Turn breakdowns. A delayed footer reading leaves an open Turn

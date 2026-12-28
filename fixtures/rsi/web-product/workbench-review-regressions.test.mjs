@@ -2755,6 +2755,7 @@ Object.assign(window.__E2E__, {
     await checkWorkspacePicker(context, serverOrigin, locale);
     await checkActivityFold(context, serverOrigin, locale);
     await checkChildFollowUp(context, serverOrigin, locale);
+    await checkSideRootQuestion(context,serverOrigin,locale);
     await checkReopenChildSplit(context, serverOrigin, locale);
     await checkSideMeterVisibility(context, serverOrigin);
     await checkActivityDetails(context, serverOrigin, locale);
@@ -2842,6 +2843,7 @@ Object.assign(window.__E2E__, {
       await checkPickerSeats(touch, serverOrigin, locale);
       await checkModelExtensions(touch, serverOrigin, locale);
       await checkChildFollowUp(touch,serverOrigin,locale,true);
+      await checkSideRootQuestion(touch,serverOrigin,locale,true);
       await checkTeamBoard(touch,serverOrigin,locale);
       await checkWorkspaceActions(touch, serverOrigin, locale);
       await checkHeroOptions(touch, serverOrigin, locale);
@@ -21955,6 +21957,106 @@ async function checkReopenChildSplit(context, origin, locale) {
   } finally { await page.close(); }
 }
 
+async function checkSideRootQuestion(context, origin, locale, compact = false) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize(compact ? {width:320,height:400} : {width:1440,height:900});
+    await openWorkbench(page,origin);
+    const main = page.locator("[data-composer-input]");
+    const pane = page.locator('[data-sidebar-chat="usage-fixture"]');
+    const editor = pane.locator(".rsi-child-composer");
+    const input = editor.locator("textarea");
+    const card = pane.locator("form[data-question-id]");
+    const answer = card.locator("textarea");
+    const saved = () => page.evaluate(() => sessionStorage.getItem("rsi.questions.v1/usage-fixture"));
+    const open = async () => {
+      await page.evaluate(() => window.__E2E__.app.dock.openChatTab({id:"usage-fixture",title:"Draft release"}));
+      await input.waitFor();
+    };
+    const publish = async (active = true) => {
+      await page.evaluate(active => {
+        const live = [...window.__E2E__.streams.values()].find(s => s.path.endsWith("/session/surface-observe/9/stream") &&
+          s.req.input.sources === 7 && s.req.target === "usage-fixture");
+        const target = live.req.target;
+        const request = {id:"side-question",turn_id:"turn",session_id:target,questions:[
+          {id:"release",prompt:"Which release notes should the workspace include?",options:["All","Stable only"],multi_select:false},
+        ]};
+        if (active) live.handlers.onItem({target,source:"history",body:{kind:"fact",
+          fact:{seq:17,body:{type:"message_turn_accepted",turn_id:request.turn_id}}}});
+        live.handlers.onItem({target,source:"interactions",body:{approvals:[],questions:active?[{deadline_ms:Date.now()+30000,request}]:[]}});
+      },active);
+      await card.waitFor({state:active?"visible":"detached"});
+    };
+    await main.fill("Parent draft");
+    await open();
+    assert.equal(await pane.getAttribute("aria-label"), locale === "en" ? "Side conversation" : "旁侧对话");
+    assert.equal(await input.getAttribute("aria-label"), locale === "en" ? "Reply in this conversation" : "在此对话中回复");
+    await input.fill("Side draft");
+    await publish();
+    assert(await editor.isHidden());
+    assert(await card.evaluate(el => el === document.activeElement));
+    const stop = pane.getByRole("button",{name:locale==="en"?"Stop":"停止",exact:true});
+    assert(await stop.isVisible());
+    if (compact) await page.setViewportSize({width:320,height:260});
+    await answer.focus();
+    await page.keyboard.insertText("Draft reply · 柔和");
+    await publish();
+    assert(await answer.evaluate(el => el === document.activeElement));
+    if (process.env.RSI_WEB_REPORT) await pane.screenshot({path:join(process.env.RSI_WEB_REPORT,
+      "side-question-" + locale + "-" + (compact?"touch":"wide") + ".png")});
+    const reachable = () => card.locator("button[type=submit]:enabled").evaluate(el => {
+      const {x,y,width,height} = el.getBoundingClientRect();
+      return y >= 0 && y+height <= innerHeight && height >= 44 && width >= 44 &&
+        el.contains(document.elementFromPoint(x+width/2,y+height/2));
+    });
+    if (compact) {
+      assert(await reachable());
+      await pane.getByRole("button",{name:locale==="en"?"Refresh":"刷新",exact:true}).evaluate(el => el.click());
+      await input.waitFor();
+    } else {
+      const field = await answer.elementHandle();
+      await page.evaluate(() => window.__E2E__.app.dock.selectRightTab({kind:"builtin",tab:"guide"}));
+      await pane.waitFor({state:"hidden"});
+      await page.evaluate(() => window.__E2E__.app.dock.selectRightTab({kind:"chat",id:"usage-fixture"}));
+      await card.waitFor();
+      assert(await field.evaluate(el => el.isConnected && el.value === "Draft reply · 柔和"));
+      await answer.press("End");
+      await page.keyboard.insertText("!");
+      await page.evaluate(() => window.__E2E__.app.dock.closeChatTabs("usage-fixture"));
+      await pane.waitFor({state:"detached"});
+      await open();
+      await main.focus();
+    }
+    assert.equal(await input.inputValue(),"Side draft");
+    await publish();
+    if (!compact) assert(await main.evaluate(el => el === document.activeElement));
+    assert.equal(await answer.inputValue(),compact ? "Draft reply · 柔和" : "Draft reply · 柔和!");
+    await answer.focus();
+    await page.keyboard.insertText("withdrawn");
+    await publish(false);
+    assert.equal(await saved(),null);
+    assert(await input.evaluate(el => el === document.activeElement));
+    assert.equal(await main.evaluate(el => el.value),"Parent draft");
+    await publish();
+    assert.equal(await answer.inputValue(),"");
+    await answer.fill("Verified");
+    await answer.press("Enter");
+    if (compact) {
+      await page.evaluate(() => window.__E2E__.settleReview("reject"));
+      assert(await reachable());
+      assert.equal(await answer.inputValue(),"Verified");
+      await card.locator("button[type=submit]").tap();
+    }
+    await page.evaluate(() => window.__E2E__.settleReview(true));
+    await card.waitFor({state:"detached"});
+    const attempt = {target:"usage-fixture",input:{id:"side-question",answer:{answers:["Verified"]}}};
+    assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog
+      .filter(c => c.path.includes("/session/answer-question/")).map(c => c.req)),
+      compact ? [attempt,attempt] : [attempt]);
+    assert.equal(await saved(),null);
+  } finally { await page.close(); }
+}
+
 async function checkChildFollowUp(context, origin, locale, compact = false) {
   const page = await context.newPage();
   try {
@@ -21987,6 +22089,7 @@ async function checkChildFollowUp(context, origin, locale, compact = false) {
       await tree.locator('[data-agent-id="' + id + '"]').press("Enter");
     };
     assert(await input.evaluate(el => el.placeholder === el.getAttribute("aria-label")));
+    assert.equal(await input.getAttribute("aria-label"),locale === "en" ? "Follow up with this agent" : "向这个智能体追问");
     const meter = editor.locator('[data-composer-stat=usage] button');
     await meter.waitFor();
     assert.match(await meter.getAttribute("aria-label"),/50 tok/);

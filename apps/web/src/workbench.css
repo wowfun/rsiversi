@@ -3244,6 +3244,19 @@ small.rsi-turn-trigger-head { cursor: default; }
 }
 .rsi-child-chat > [role="status"] { margin: 0; padding: 8px 16px; font-size: 13px; color: var(--rsi-text-muted); }
 .rsi-side-interactions { max-height: 48%; overflow: auto; margin: 8px 16px; }
+.rsi-side-interactions:has(> form[data-question-id]) {
+  max-height: none;
+  overflow: visible;
+  margin-inline: clamp(0px, (100% - 320px) / 2, 16px);
+}
+@media (height < 360px) {
+  .rsi-child-chat:has(> .rsi-side-interactions > form[data-question-id]) {
+    & > :is(.rsi-child-history-actions, .rsi-child-history) { padding-block: 0; }
+    & > .rsi-child-history { flex-basis: 0; }
+    & > [role="status"] { padding-block: 2px; }
+    & > .rsi-side-interactions { display: grid; min-height: 0; margin-block: 0; }
+  }
+}
 .rsi-child-live { white-space: pre-wrap; }
 .rsi-child-composer-card:focus-within { --rsi-elevation-stroke-color: var(--rsi-border-l4); }
 html[data-input-modality="keyboard"] .rsi-child-composer-card:has(textarea:focus-visible) { outline: var(--rsi-focus-ring-width) solid var(--rsi-focus-ring); }
@@ -3336,9 +3349,8 @@ html[data-input-modality="keyboard"] .rsi-child-composer-card:has(textarea:focus
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
   height: 28px;
-  padding: 0;
+  padding: 0 7px;
   border-radius: var(--rsi-radius-sm);
   color: var(--rsi-text-tertiary);
 }

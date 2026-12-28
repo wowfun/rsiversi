@@ -165,10 +165,15 @@ function approvalCard(doc: Document, controller: WorkbenchController | SessionVi
   return {element:card, label};
 }
 
+export function questionTakesComposer(questions: readonly PendingQuestionItem[]) {
+  return !!questions[0] && !questions[0].review;
+}
+
 function questionCard(doc: Document, controller: WorkbenchController | SessionViewController, session: string, question: PendingQuestionItem) {
   const form = doc.createElement("form");
   form.className = "rsi-interaction-card";
   form.dataset.questionId = question.id;
+  form.tabIndex = -1;
   const controls = doc.createElement("fieldset");
   controls.className = "rsi-review-controls";
   form.append(controls);
@@ -300,6 +305,10 @@ function questionCard(doc: Document, controller: WorkbenchController | SessionVi
   function save() {
     if (!dirty) return;
     dirty = false;
+    // Removing a focused field can fire change after the Host withdrew its request.
+    const current = controller.store.getSnapshot();
+    if (current.historyLoaded && current.activeSessionId === session &&
+        !current.questions.some(q => !q.review && q.turn_id === question.turn_id && q.id === question.id)) return;
     const selected = question.questions.some(item => item.multi_select) ? fields.map(f => f.selected()) : undefined;
     controller.questionDrafts.save(session,question,page,fields.map(f => f.input.value),selected);
   }
@@ -360,7 +369,7 @@ function questionCard(doc: Document, controller: WorkbenchController | SessionVi
     element:form, label,
     release() {
       doc.defaultView?.removeEventListener("pagehide",save);
-      if (controller.store.getSnapshot().activeSessionId !== session) save();
+      save();
     },
   };
 }
