@@ -57,12 +57,18 @@ function makeMiniDoc() {
   };
 }
 
-test("FileTypeIcon covers all 48 CodeFileTypes, 11 traditional types, Flutter context, and Object.prototype safety", () => {
+test("FileTypeIcon covers all 48 CodeFileTypes, 11 traditional types, Flutter context, and Object.prototype safety", async () => {
   assert.equal(CODE_FILE_TYPES.length, 48);
   assert.equal(Object.keys(CODE_FILE_ARTWORK).length, 48);
   assert.equal(CODE_FILE_ICON_ID_TOKEN, "__RSI_CODE_ICON_INSTANCE__");
 
   const doc = makeMiniDoc();
+  const initial = createFileTypeIcon(doc, { path: "source.ts" });
+  assert.equal(initial.getAttribute("viewBox"), "0 0 28 28");
+  assert.ok(initial.children.length > 0);
+  await new Promise(setImmediate);
+  assert.equal(initial.getAttribute("viewBox"), "0 0 20 20");
+  assert.equal(initial.innerHTML.replaceAll(/rsi-code-icon-\d+/g, CODE_FILE_ICON_ID_TOKEN), CODE_FILE_ARTWORK.typescript);
   const ids = new Set();
   for (const type of CODE_FILE_TYPES) {
     assert.equal(isCodeFileType(type), true);
@@ -70,6 +76,8 @@ test("FileTypeIcon covers all 48 CodeFileTypes, 11 traditional types, Flutter co
     const el = createFileTypeIcon(doc, { kind: type, size: 16 });
     assert.equal(el.getAttribute("data-file-type"), type);
     assert.equal(el.getAttribute("aria-hidden"), "true");
+    assert.ok(el.innerHTML.length > 20);
+    assert.equal(el.getAttribute("viewBox"), "0 0 20 20");
     assert.equal(el.innerHTML.includes(CODE_FILE_ICON_ID_TOKEN), false);
     const match = /rsi-code-icon-\d+/.exec(el.innerHTML);
     if (match) {

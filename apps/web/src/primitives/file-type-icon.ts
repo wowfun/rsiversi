@@ -6,20 +6,8 @@ import {
   type FileTypeProjectContext,
 } from "./code-file-types.ts";
 
-let codeArtworkCache: Record<CodeFileType, string> | undefined;
-let codeIconIdToken = "__RSI_CODE_ICON_ID__";
-let codeArtworkLoad: Promise<void> | undefined;
-
-function ensureCodeArtwork(): Promise<void> {
-  return (codeArtworkLoad ??= import("./code-file-icon-artwork.ts").then(mod => {
-    codeArtworkCache = mod.CODE_FILE_ARTWORK;
-    codeIconIdToken = mod.CODE_FILE_ICON_ID_TOKEN;
-  }));
-}
-
-if (typeof window === "undefined") {
-  void ensureCodeArtwork();
-}
+type CodeArtwork = typeof import("./code-file-icon-artwork.ts");
+let artwork: CodeArtwork | Promise<CodeArtwork | null> | null | undefined;
 
 export { CODE_FILE_TYPES, isCodeFileType, isLinkCodeExtension, type CodeFileType, type FileTypeProjectContext } from "./code-file-types.ts";
 
@@ -149,30 +137,19 @@ function svgPath(doc: Document, d: string, attrs: Record<string, string>): SVGPa
   return path;
 }
 
-function createTraditionalGlyph(
-  doc: Document,
-  type: TraditionalFileType,
-  size: number,
-  className?: string,
-): SVGSVGElement {
-  const svg = doc.createElementNS(NS, "svg");
-  svg.setAttribute("width", String(size));
-  svg.setAttribute("height", String(size));
+function drawTraditionalGlyph(doc: Document, svg: SVGSVGElement, type: TraditionalFileType) {
   svg.setAttribute("viewBox", "0 0 28 28");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("aria-hidden", "true");
-  svg.setAttribute("data-file-type", type);
-  svg.setAttribute("class", ["rsi-file-type-icon", `rsi-file-type-${type}`, className].filter(Boolean).join(" "));
 
   if (type === "folder") {
     svg.append(svgPath(doc, FOLDER_BODY, { fill: "currentColor" }));
     const g = doc.createElementNS(NS, "g");
+    g.setAttribute("fill", "none");
     g.setAttribute("color", "var(--rsi-static-neutral-00)");
     g.setAttribute("data-file-type-mark", "");
     g.setAttribute("transform", FOLDER_MARK_TRANSFORM);
     g.append(svgPath(doc, "M6.31445 13.0693H21.6893", { stroke: "currentColor", "stroke-width": "2.38" }));
     svg.append(g);
-    return svg;
+    return;
   }
 
   svg.append(svgPath(doc, FILE_BODY, { fill: "currentColor" }));
@@ -180,9 +157,10 @@ function createTraditionalGlyph(
     ? { fill: "var(--rsi-static-neutral-400)" }
     : { fill: "var(--rsi-static-neutral-00)", "fill-opacity": ".7" }));
 
-  if (type === "other") return svg;
+  if (type === "other") return;
 
   const g = doc.createElementNS(NS, "g");
+  g.setAttribute("fill", "none");
   g.setAttribute("color", "var(--rsi-static-neutral-00)");
   g.setAttribute("data-file-type-mark", "");
 
@@ -231,36 +209,41 @@ function createTraditionalGlyph(
       break;
   }
   svg.append(g);
-  return svg;
+}
+
+function drawCodeGlyph(svg: SVGSVGElement, type: CodeFileType, source: CodeArtwork) {
+  svg.setAttribute("viewBox", "0 0 20 20");
+  // Static artwork uses per-instance gradient and clip-path IDs.
+  svg.innerHTML = source.CODE_FILE_ARTWORK[type].replaceAll(
+    source.CODE_FILE_ICON_ID_TOKEN, `rsi-code-icon-${nextCodeIconInstance++}`,
+  );
 }
 
 export function createFileTypeIcon(doc: Document, options: FileTypeIconOptions): SVGSVGElement {
-  const size = options.size ?? 20;
-  const resolvedType = "path" in options
-    ? classifyFileType(options.path, options.context)
-    : options.kind;
-  if (!isCodeFileType(resolvedType)) {
-    return createTraditionalGlyph(doc, resolvedType, size, options.className);
-  }
+  const size = String(options.size ?? 20);
+  const type = "path" in options ? classifyFileType(options.path, options.context) : options.kind;
+  const code = isCodeFileType(type);
   const svg = doc.createElementNS(NS, "svg");
-  svg.setAttribute("width", String(size));
-  svg.setAttribute("height", String(size));
-  svg.setAttribute("viewBox", "0 0 20 20");
+  svg.setAttribute("width", size);
+  svg.setAttribute("height", size);
   svg.setAttribute("aria-hidden", "true");
-  svg.setAttribute("data-file-type", resolvedType);
-  svg.setAttribute("class", ["rsi-file-type-icon", options.className].filter(Boolean).join(" "));
-  const instanceId = `rsi-code-icon-${nextCodeIconInstance++}`;
-  if (codeArtworkCache) {
-    // Static compile-time artwork table with per-instance gradient/clipPath IDs.
-    svg.innerHTML = codeArtworkCache[resolvedType].replaceAll(codeIconIdToken, instanceId);
+  svg.setAttribute("data-file-type", type);
+  const base = `rsi-file-type-icon rsi-file-type-${code ? "code" : type}`;
+  svg.setAttribute("class", options.className ? `${base} ${options.className}` : base);
+  if (!code) {
+    drawTraditionalGlyph(doc, svg, type);
     return svg;
   }
-  const fallback = createTraditionalGlyph(doc, "code", size, options.className);
-  svg.replaceChildren(...Array.from(fallback.childNodes));
-  void ensureCodeArtwork().then(() => {
-    if (codeArtworkCache) {
-      svg.innerHTML = codeArtworkCache[resolvedType].replaceAll(codeIconIdToken, instanceId);
-    }
-  });
+  if (artwork === undefined) {
+    artwork = import("./code-file-icon-artwork.ts").then(
+      mod => (artwork = mod),
+      () => (artwork = null),
+    );
+  }
+  if (artwork instanceof Promise) {
+    drawTraditionalGlyph(doc, svg, "code");
+    void artwork.then(source => { if (source) drawCodeGlyph(svg, type, source); });
+  } else if (artwork) drawCodeGlyph(svg, type, artwork);
+  else drawTraditionalGlyph(doc, svg, "code");
   return svg;
 }

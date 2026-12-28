@@ -13021,6 +13021,14 @@ async function checkInspectorTitles(context, origin, locale) {
     assert(await browser.evaluate(el=>document.activeElement===el));
     assert.deepEqual(await inspect(),[["Live Scratchpad",true,true],["Documents",false,false],["Examples",false,true]]);
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"captions-"+locale+".png")});
+    const errors=[];
+    page.on("pageerror",error=>errors.push(error.message));
+    let attempts=0;
+    await page.route("**/primitives/code-file-icon-artwork.js*", route=>{
+      attempts++;
+      return route.abort();
+    });
+    const failed=page.waitForEvent("requestfailed", request=>request.url().includes("code-file-icon-artwork"));
     const labels = await page.evaluate(()=>{
       const {dock}=window.__E2E__.app;
       let reads=0;
@@ -13043,10 +13051,16 @@ async function checkInspectorTitles(context, origin, locale) {
       controls.disconnect();
       dock.closeTab({kind:"document",id:"file-b"});
       const single=first.getAttribute("aria-label");
-      dock.closeTab({kind:"document",id:"file-a"});
       return {paired,type,updates,single};
     });
     assert.deepEqual(labels,{paired:"a/x.ts",type:"typescript",updates:[0,0],single:"x.ts"});
+    await failed;
+    const glyph=page.locator('[data-dock-strip-tab="document:file-a"] .rsi-dock-tab-icon');
+    await glyph.locator("[data-file-type-mark]").waitFor();
+    assert.equal(await glyph.getAttribute("viewBox"),"0 0 28 28");
+    await page.evaluate(()=>window.__E2E__.app.dock.closeTab({kind:"document",id:"file-a"}));
+    assert.equal(attempts,1);
+    assert.deepEqual(errors,[]);
     assert(await browser.evaluate(el=>document.activeElement===el));
     await page.evaluate(()=>{
       const {dock}=window.__E2E__.app;

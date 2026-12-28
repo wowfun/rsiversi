@@ -66,7 +66,9 @@ It decodes character references consistently from the first render. Only
 a complete formula in settled content imports the separate KaTeX module,
 external HTTP links lazily import the site-glyph chunk, and browser documents
 lazily import the multi-gradient code-file artwork table on first code-file
-icon render.
+icon render. Each code icon starts with a complete built-in glyph. The
+same SVG receives its language artwork when available. A failed optional
+import leaves the built-in glyph visible for the page lifetime.
 There is no formula preload, stylesheet, font download or network fallback.
 The browser renders MathML. Untrusted Markdown and TeX never supply HTML,
 script, CSS or navigation authority. Local links enter the selected
