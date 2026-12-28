@@ -7,7 +7,6 @@ use rsi_media_protocol::{
     MediaId, MediaRef, StoredMedia,
 };
 use serde::{Deserialize, Serialize};
-use sha2::{Digest as _, Sha256};
 
 #[derive(Clone, Copy, Debug)]
 /// Owner-defined operations for explicit capability discovery.
@@ -210,7 +209,7 @@ pub(crate) fn validate_body(
 ) -> rsi_media_protocol::Result<()> {
     if stored.reference != *reference
         || stored.bytes.len() as u64 != reference.bytes
-        || hex::encode(Sha256::digest(&stored.bytes)) != reference.id.as_str()
+        || !reference.id.matches_bytes(&stored.bytes)
     {
         return Err(MediaError::Corrupt(
             "Media body differs from exact reference".into(),

@@ -91,6 +91,9 @@ a file against a retained buffer is a comparison. Reading against a digest
 also starts a hash. A fresh directory inventory or an alias count incurs
 a counting pass. A reused digest incurs neither a quota scan nor a new
 object charge. Observe an image file stamp even on a cache hit.
+Opening a raster decoder, encoding a PNG and encoding a hexadecimal digest
+are separate encoding operations. Count the digest calculation under hashing.
+A header probe on the same decoder incurs no second decoder open.
 Desktop is a separate time and memory comparison. Electron main and preload
 realms are outside these Web workloads.
 

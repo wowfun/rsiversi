@@ -11,6 +11,8 @@ parity-counters = ["rsi-counters/enabled", "rsi-api-protocol/parity-counters"]
 schema = ["dep:schemars", "rsi-api-protocol/schema"]
 
 [dependencies]
+hex.workspace = true
+sha2.workspace = true
 rsi-counters.workspace = true
 schemars = { workspace = true, optional = true }
 rsi-api-protocol = { path = "../../rsi-api/protocol" }

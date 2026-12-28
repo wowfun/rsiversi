@@ -4296,13 +4296,12 @@ version = "0.0.1"
 dependencies = [
  "async-trait",
  "bytes",
- "hex",
  "image",
+ "rsi-counters",
  "rsi-media-protocol",
  "rsi-meta",
  "serde",
  "serde_json",
- "sha2",
  "tokio",
 ]
 
@@ -4313,13 +4312,11 @@ dependencies = [
  "async-trait",
  "bytes",
  "futures-util",
- "hex",
  "rsi-api-protocol",
  "rsi-media-protocol",
  "rsi-meta",
  "serde",
  "serde_json",
- "sha2",
 ]
 
 [[package]]
@@ -4328,7 +4325,6 @@ version = "0.0.1"
 dependencies = [
  "async-trait",
  "bytes",
- "hex",
  "image",
  "rsi-api-protocol",
  "rsi-counters",
@@ -4347,10 +4343,12 @@ version = "0.0.1"
 dependencies = [
  "async-trait",
  "bytes",
+ "hex",
  "rsi-api-protocol",
  "rsi-counters",
  "rsi-meta-contract",
  "serde",
+ "sha2",
  "thiserror 2.0.21",
 ]
 

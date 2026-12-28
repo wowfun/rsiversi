@@ -6,18 +6,17 @@
 
 use async_trait::async_trait;
 use image::codecs::png::PngEncoder;
-use image::{ColorType, ImageDecoder, ImageEncoder, ImageReader};
+use image::{ColorType, ImageDecoder, ImageEncoder, ImageFormat, ImageReader};
 use rsi_media_protocol::{
-    MAXIMUM_IMAGE_INPUT_BYTES, MAXIMUM_IMAGE_PIXELS, Media, MediaBackend, MediaBackendContract,
-    MediaBody, MediaContract, MediaDescriptor, MediaError, MediaId, MediaKind, MediaRead,
-    MediaReadContract, MediaRef, Result, StoredMedia,
+    ImageImportOptions, MAXIMUM_IMAGE_DIMENSION, MAXIMUM_IMAGE_INPUT_BYTES, MAXIMUM_IMAGE_PIXELS,
+    Media, MediaBackend, MediaBackendContract, MediaBody, MediaContract, MediaDescriptor,
+    MediaError, MediaId, MediaKind, MediaRead, MediaReadContract, MediaRef, Result, StoredMedia,
 };
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::io::{self, Cursor, Write};
 use std::sync::Arc;
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 /// Absolute number of codec imports admitted concurrently by one Media generation.
 pub const MAXIMUM_CONCURRENT_MEDIA_IMPORTS: usize = 32;
@@ -84,6 +83,8 @@ impl Default for MediaConfig {
 
 impl MediaConfig {
     fn validate(&self) -> Result<()> {
+        rsi_counters::observe!(Verification);
+        rsi_counters::observe!(Budgets);
         if self.maximum_input_bytes == 0 || self.maximum_input_bytes > MAXIMUM_IMAGE_INPUT_BYTES {
             return Err(MediaError::InvalidInput(format!(
                 "maximum_input_bytes must be within 1..={MAXIMUM_IMAGE_INPUT_BYTES}"
@@ -156,54 +157,34 @@ impl Media for Service {
     async fn import_image_with_options(
         &self,
         source: bytes::Bytes,
-        options: rsi_media_protocol::ImageImportOptions,
+        options: ImageImportOptions,
     ) -> Result<MediaRef> {
         options.validate()?;
+        rsi_counters::observe!(Budgets);
         if source.is_empty() || source.len() > self.config.maximum_input_bytes {
             return Err(MediaError::InvalidInput(format!(
                 "source image length must be within 1..={} bytes",
                 self.config.maximum_input_bytes
             )));
         }
-        let maximum_pixels = self.config.maximum_pixels;
-        let source_permits = u32::try_from(source.len())
-            .map_err(|_| MediaError::InvalidInput("source image length is unsupported".into()))?;
+        let source_permits = u32::try_from(source.len()).expect("bounded encoded source");
+        rsi_counters::observe!(Budgets);
         let source_permit = Arc::clone(&self.source_admission)
             .try_acquire_many_owned(source_permits)
             .map_err(|_| MediaError::AdmissionFull("source-byte gate is saturated".into()))?;
+        rsi_counters::observe!(Budgets);
         let permit = Arc::clone(&self.import_admission)
             .acquire_owned()
             .await
-            .map_err(|_| MediaError::Codec("Media import admission is closed".into()))?;
-        let (source, working_bytes, permit, source_permit) =
-            tokio::task::spawn_blocking(move || {
-                let working_bytes =
-                    probe_image(&source, maximum_pixels, options.source_mime.as_deref())?;
-                Ok::<_, MediaError>((source, working_bytes, permit, source_permit))
-            })
-            .await
-            .map_err(|error| MediaError::Codec(format!("codec probe task failed: {error}")))??;
-        if working_bytes > self.config.maximum_inflight_decode_bytes {
-            return Err(MediaError::InvalidInput(format!(
-                "decode working set exceeds the configured {}-byte admission ceiling",
-                self.config.maximum_inflight_decode_bytes
-            )));
-        }
-        let decode_permits = u32::try_from(working_bytes).map_err(|_| {
-            MediaError::InvalidInput("decode admission weight is unsupported".into())
-        })?;
-        let decode_permit = Arc::clone(&self.decode_admission)
-            .acquire_many_owned(decode_permits)
-            .await
-            .map_err(|_| MediaError::Codec("Media decode-byte admission is closed".into()))?;
-        let stored = tokio::task::spawn_blocking(move || {
-            let _count_permit = permit;
-            let _source_permit = source_permit;
-            let _decode_permit = decode_permit;
-            normalize(source, maximum_pixels, options.maximum_output_bytes)
-        })
-        .await
-        .map_err(|error| MediaError::Codec(format!("codec task failed: {error}")))??;
+            .expect("the import gate remains open");
+        let stored = decode_import(
+            source,
+            options,
+            &self.config,
+            &self.decode_admission,
+            [permit, source_permit],
+        )
+        .await?;
         let reference = stored.reference.clone();
         self.backend.put(stored).await?;
         Ok(reference)
@@ -212,6 +193,7 @@ impl Media for Service {
     async fn read(&self, reference: &MediaRef) -> Result<StoredMedia> {
         reference.validate()?;
         let stored = self.get(&reference.id).await?;
+        rsi_counters::observe!(Verification);
         if stored.reference != *reference {
             return Err(MediaError::Corrupt(
                 "stored metadata does not match requested reference".into(),
@@ -230,6 +212,7 @@ impl MediaRead for Service {
             ));
         }
         let stored = self.get(descriptor.id()).await?;
+        rsi_counters::observe!(Verification);
         let dimensions_match = descriptor.dimensions().is_none_or(|(width, height)| {
             stored.reference.width == width && stored.reference.height == height
         });
@@ -258,14 +241,14 @@ impl PluginFactory for MediaFactory {
         let config = if desired.is_null() {
             MediaConfig::default()
         } else {
-            serde_json::from_value(desired.clone())
+            rsi_counters::observe!(Serialization, MediaConfig::deserialize(desired))
                 .map_err(|error| MetaError::InvalidInput(error.to_string()))?
         };
         config
             .validate()
             .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
         Ok(PreparedActivation::with_state(
-            serde_json::to_value(&config)
+            rsi_counters::observe!(Serialization, serde_json::to_value(&config))
                 .map_err(|error| MetaError::InvalidInput(error.to_string()))?,
             config,
             std::mem::size_of::<MediaConfig>(),
@@ -312,10 +295,11 @@ impl PluginFactory for MediaFactory {
 /// Normalizes bounded transient evidence without publishing any Media reference.
 /// The caller owns persistence and lifetime of the returned canonical PNG bytes.
 pub fn normalize_artifact_png(
-    source: bytes::Bytes,
+    source: &[u8],
     maximum_pixels: u64,
     maximum_output_bytes: u64,
-) -> Result<bytes::Bytes> {
+) -> Result<Vec<u8>> {
+    rsi_counters::observe!(Budgets);
     if source.is_empty()
         || source.len() > 4 * 1024 * 1024
         || maximum_pixels == 0
@@ -327,30 +311,98 @@ pub fn normalize_artifact_png(
             "transient screenshot exceeds bounds".into(),
         ));
     }
-    probe_image(&source, maximum_pixels, Some("image/png"))?;
-    normalize(source, maximum_pixels, maximum_output_bytes).map(|stored| stored.bytes)
+    let (decoder, _, _) = probe_image(source, maximum_pixels, Some("image/png"))?;
+    canonical_png(decoder, maximum_output_bytes).map(|(bytes, _, _)| bytes)
 }
 
-fn normalize(
+enum Decode {
+    Ready(StoredMedia),
+    Waiting {
+        source: bytes::Bytes,
+        format: ImageFormat,
+        weight: u32,
+        permits: [OwnedSemaphorePermit; 2],
+    },
+}
+
+async fn decode_import(
     source: bytes::Bytes,
-    maximum_pixels: u64,
-    maximum_output_bytes: u64,
+    options: ImageImportOptions,
+    config: &MediaConfig,
+    admission: &Arc<Semaphore>,
+    permits: [OwnedSemaphorePermit; 2],
 ) -> Result<StoredMedia> {
-    let reader = ImageReader::new(Cursor::new(source))
-        .with_guessed_format()
-        .map_err(|error| MediaError::Codec(error.to_string()))?;
-    let mut decoder = reader
-        .into_decoder()
-        .map_err(|error| MediaError::Codec(error.to_string()))?;
-    let (width, height) = decoder.dimensions();
-    let pixels = u64::from(width)
-        .checked_mul(u64::from(height))
-        .ok_or_else(|| MediaError::InvalidInput("image dimensions overflow".into()))?;
-    if width == 0 || height == 0 || pixels > maximum_pixels {
-        return Err(MediaError::InvalidInput(format!(
-            "decoded image exceeds the {maximum_pixels}-pixel limit"
-        )));
+    let gate = Arc::clone(admission);
+    let maximum_pixels = config.maximum_pixels;
+    let ceiling = config.maximum_inflight_decode_bytes;
+    let limit = options.maximum_output_bytes;
+    let initial = tokio::task::spawn_blocking(move || {
+        let (decoder, format, pixels) =
+            probe_image(&source, maximum_pixels, options.source_mime.as_deref())?;
+        let weight = decode_weight(decoder.total_bytes(), pixels, ceiling)?;
+        rsi_counters::observe!(Budgets);
+        if let Ok(_decode) = gate.try_acquire_many(weight) {
+            let _permits = permits;
+            return normalize(decoder, limit).map(Decode::Ready);
+        }
+        // The decoder is thread-local. Keep the admitted source and format across the wait.
+        drop(decoder);
+        Ok(Decode::Waiting {
+            source,
+            format,
+            weight,
+            permits,
+        })
+    })
+    .await
+    .map_err(|error| codec_task_error(&error))??;
+    match initial {
+        Decode::Ready(media) => Ok(media),
+        Decode::Waiting {
+            source,
+            format,
+            weight,
+            permits,
+        } => {
+            rsi_counters::observe!(Budgets);
+            let decode = Arc::clone(admission)
+                .acquire_many_owned(weight)
+                .await
+                .expect("the decode gate remains open");
+            tokio::task::spawn_blocking(move || {
+                let _held = (permits, decode);
+                let decoder = open_decoder(&source, format)?;
+                normalize(decoder, limit)
+            })
+            .await
+            .map_err(|error| codec_task_error(&error))?
+        }
     }
+}
+
+fn codec_task_error(error: &tokio::task::JoinError) -> MediaError {
+    MediaError::Codec(format!("codec task failed: {error}"))
+}
+
+fn normalize(decoder: impl ImageDecoder, limit: u64) -> Result<StoredMedia> {
+    let (bytes, width, height) = canonical_png(decoder, limit)?;
+    let reference = MediaRef {
+        id: MediaId::of_bytes(&bytes),
+        mime: "image/png".into(),
+        bytes: bytes.len() as u64,
+        width,
+        height,
+    };
+    Ok(StoredMedia {
+        reference,
+        bytes: bytes.into(),
+    })
+}
+
+fn canonical_png(
+    mut decoder: impl ImageDecoder,
+    maximum_output_bytes: u64,
+) -> Result<(Vec<u8>, u32, u32)> {
     let orientation = decoder
         .orientation()
         .map_err(|error| MediaError::Codec(error.to_string()))?;
@@ -359,10 +411,9 @@ fn normalize(
     image.apply_orientation(orientation);
     let image = image.into_rgba8();
     let (width, height) = image.dimensions();
-    let maximum_bytes = usize::try_from(maximum_output_bytes).map_err(|_| {
-        MediaError::InvalidInput("canonical image byte bound is unsupported".into())
-    })?;
+    let maximum_bytes = usize::try_from(maximum_output_bytes).expect("bounded canonical image");
     let mut output = BoundedWriter::new(maximum_bytes);
+    rsi_counters::observe!(Encoding);
     if let Err(error) = PngEncoder::new(&mut output).write_image(
         image.as_raw(),
         width,
@@ -376,76 +427,61 @@ fn normalize(
         }
         return Err(MediaError::Codec(error.to_string()));
     }
-    let bytes = output.into_inner();
-    if bytes.is_empty() {
-        return Err(MediaError::InvalidInput(
-            "canonical image bytes are out of bounds".into(),
-        ));
-    }
-    let id = MediaId::new(hex::encode(Sha256::digest(&bytes)))?;
-    let reference = MediaRef {
-        id,
-        mime: "image/png".into(),
-        bytes: u64::try_from(bytes.len())
-            .map_err(|_| MediaError::InvalidInput("image length overflow".into()))?,
-        width,
-        height,
-    };
-    reference.validate()?;
-    Ok(StoredMedia {
-        reference,
-        bytes: bytes.into(),
-    })
+    Ok((output.into_inner(), width, height))
 }
 
-fn probe_image(source: &[u8], maximum_pixels: u64, source_mime: Option<&str>) -> Result<usize> {
-    let reader = ImageReader::new(Cursor::new(source))
-        .with_guessed_format()
-        .map_err(|error| MediaError::Codec(error.to_string()))?;
+fn open_decoder(source: &[u8], format: ImageFormat) -> Result<impl ImageDecoder + '_> {
+    rsi_counters::observe!(Encoding);
+    ImageReader::with_format(Cursor::new(source), format)
+        .into_decoder()
+        .map_err(|error| MediaError::Codec(error.to_string()))
+}
+
+fn probe_image<'a>(
+    source: &'a [u8],
+    maximum_pixels: u64,
+    source_mime: Option<&str>,
+) -> Result<(impl ImageDecoder + use<'a>, ImageFormat, u64)> {
+    rsi_counters::observe!(Verification);
+    let format = image::guess_format(source);
     if source_mime.is_some_and(|mime| {
-        reader
-            .format()
-            .is_none_or(|format| format.to_mime_type() != mime)
+        format
+            .as_ref()
+            .ok()
+            .is_none_or(|fmt| fmt.to_mime_type() != mime)
     }) {
         return Err(MediaError::InvalidInput(
             "source image MIME differs from decoded format".into(),
         ));
     }
-    let decoder = reader
-        .into_decoder()
-        .map_err(|error| MediaError::Codec(error.to_string()))?;
+    let format = format.map_err(|error| MediaError::Codec(error.to_string()))?;
+    let decoder = open_decoder(source, format)?;
     let (width, height) = decoder.dimensions();
-    let pixels = u64::from(width)
-        .checked_mul(u64::from(height))
-        .ok_or_else(|| MediaError::InvalidInput("image dimensions overflow".into()))?;
-    if width == 0 || height == 0 || pixels > maximum_pixels {
+    rsi_counters::observe!(Budgets);
+    let pixels = u64::from(width) * u64::from(height);
+    if width > MAXIMUM_IMAGE_DIMENSION || height > MAXIMUM_IMAGE_DIMENSION {
+        return Err(MediaError::InvalidInput(
+            "MediaRef dimensions are out of bounds".into(),
+        ));
+    }
+    if pixels == 0 || pixels > maximum_pixels {
         return Err(MediaError::InvalidInput(format!(
             "decoded image exceeds the {maximum_pixels}-pixel limit"
         )));
     }
-    visible_decode_bytes(decoder.total_bytes(), pixels)
+    Ok((decoder, format, pixels))
 }
 
-fn visible_decode_bytes(decoded_bytes: u64, pixels: u64) -> Result<usize> {
-    let rgba_bytes = pixels
-        .checked_mul(4)
-        .ok_or_else(|| MediaError::InvalidInput("RGBA image length overflow".into()))?;
-    let working = decoded_bytes
-        .checked_mul(2)
-        .and_then(|twice| {
-            decoded_bytes
-                .checked_add(rgba_bytes)
-                .map(|sum| twice.max(sum))
-        })
-        .ok_or_else(|| MediaError::InvalidInput("decode working-set weight overflow".into()))?;
-    let working = usize::try_from(working)
-        .map_err(|_| MediaError::InvalidInput("decode working-set weight is unsupported".into()))?;
-    if working == 0 || working > MAXIMUM_INFLIGHT_DECODE_BYTES {
+fn decode_weight(decoded_bytes: u64, pixels: u64, ceiling: usize) -> Result<u32> {
+    rsi_counters::observe!(Budgets);
+    // The pixel count is admitted. Saturation of a codec-reported size always exceeds the gate.
+    let working = decoded_bytes.saturating_add(decoded_bytes.max(4 * pixels));
+    if working > ceiling as u64 {
         return Err(MediaError::InvalidInput(format!(
-            "decode working set exceeds {MAXIMUM_INFLIGHT_DECODE_BYTES} bytes"
+            "decode working set exceeds the configured {ceiling}-byte admission ceiling"
         )));
     }
-    Ok(working)
+    Ok(u32::try_from(working).expect("bounded codec working set"))
 }
 
 #[derive(Debug)]
@@ -475,7 +511,8 @@ impl BoundedWriter {
 
 impl Write for BoundedWriter {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        let remaining = self.maximum_bytes.saturating_sub(self.bytes.len());
+        rsi_counters::observe!(Budgets);
+        let remaining = self.maximum_bytes - self.bytes.len();
         if buffer.len() > remaining {
             self.exceeded = true;
             return Err(io::Error::other(
@@ -495,7 +532,7 @@ impl Write for BoundedWriter {
 mod tests {
     use super::{
         BoundedWriter, MAXIMUM_INFLIGHT_DECODE_BYTES, MAXIMUM_VISIBLE_MEDIA_IMPORT_BYTES,
-        visible_decode_bytes,
+        decode_weight,
     };
     use std::io::Write as _;
 
@@ -509,12 +546,80 @@ mod tests {
     }
 
     #[test]
+    fn contended_decode_yields_the_worker_and_retains_permits_until_cancel_or_finish() {
+        tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap()
+            .block_on(async {
+                use std::{future::poll_fn, io::Cursor, sync::Arc, task::Poll};
+                use tokio::sync::Semaphore;
+                let mut png = Cursor::new(Vec::new());
+                image::RgbaImage::new(1, 1)
+                    .write_to(&mut png, image::ImageFormat::Png)
+                    .unwrap();
+                let source = bytes::Bytes::from(png.into_inner());
+                let budget = Arc::new(Semaphore::new(8));
+                let calls = Arc::new(Semaphore::new(1));
+                let inputs = Arc::new(Semaphore::new(source.len()));
+                let config = super::MediaConfig::default();
+                for cancel in [true, false] {
+                    let held = budget.acquire_many(8).await.unwrap();
+                    let count = Arc::clone(&calls).try_acquire_owned().unwrap();
+                    let bytes = Arc::clone(&inputs)
+                        .try_acquire_many_owned(u32::try_from(source.len()).unwrap())
+                        .unwrap();
+                    let mut import = Box::pin(super::decode_import(
+                        source.clone(),
+                        super::ImageImportOptions::default(),
+                        &config,
+                        &budget,
+                        [count, bytes],
+                    ));
+                    poll_fn(|cx| {
+                        assert!(import.as_mut().poll(cx).is_pending());
+                        Poll::Ready(())
+                    })
+                    .await;
+                    // The only codec worker can run another job despite the full decode gate.
+                    tokio::task::spawn_blocking(|| ()).await.unwrap();
+                    poll_fn(|cx| {
+                        assert!(import.as_mut().poll(cx).is_pending());
+                        Poll::Ready(())
+                    })
+                    .await;
+                    assert_eq!(calls.available_permits(), 0);
+                    assert_eq!(inputs.available_permits(), 0);
+                    if cancel {
+                        drop(import);
+                        drop(held);
+                    } else {
+                        drop(held);
+                        let stored = import.await.unwrap();
+                        assert!(stored.reference.id.matches_bytes(&stored.bytes));
+                        assert_eq!(
+                            stored.bytes,
+                            super::normalize_artifact_png(&source, 1, 1024).unwrap()
+                        );
+                    }
+                    assert_eq!(budget.available_permits(), 8);
+                    assert_eq!(calls.available_permits(), 1);
+                    assert_eq!(inputs.available_permits(), source.len());
+                }
+            });
+    }
+
+    #[test]
     fn weighted_decode_admission_accepts_the_exact_current_codec_ceiling() {
         assert_eq!(
-            visible_decode_bytes(800_000_000, 100_000_000).unwrap(),
+            decode_weight(800_000_000, 100_000_000, MAXIMUM_INFLIGHT_DECODE_BYTES).unwrap()
+                as usize,
             MAXIMUM_INFLIGHT_DECODE_BYTES
         );
-        assert!(visible_decode_bytes(800_000_001, 100_000_000).is_err());
+        assert!(decode_weight(800_000_001, 100_000_000, MAXIMUM_INFLIGHT_DECODE_BYTES).is_err());
+        assert!(decode_weight(u64::MAX, 1, MAXIMUM_INFLIGHT_DECODE_BYTES).is_err());
+        assert_eq!(decode_weight(2, 2, 10).unwrap(), 10);
+        assert!(decode_weight(2, 2, 9).is_err());
         assert_eq!(MAXIMUM_VISIBLE_MEDIA_IMPORT_BYTES, 1_868_435_456);
     }
 }

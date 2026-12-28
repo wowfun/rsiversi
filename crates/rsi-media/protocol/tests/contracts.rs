@@ -106,3 +106,16 @@ fn occurrence_metadata_preserves_publisher_names_and_bounds_source_dimensions() 
         assert!(from_value::<ImagePresentation>(invalid).is_err());
     }
 }
+
+#[test]
+fn typed_sha256_identity_matches_only_the_exact_digest() {
+    let digest = [0xbb; 32];
+    let id = MediaId::from_sha256(digest);
+    assert_eq!(id.as_str(), "bb".repeat(32));
+    assert!(id.matches_sha256(digest));
+    let mut different = digest;
+    different[31] ^= 1;
+    assert!(!id.matches_sha256(different));
+    assert_eq!(MediaId::new(id.as_str()).unwrap(), id);
+    assert!(MediaId::new(id.as_str().to_uppercase()).is_err());
+}

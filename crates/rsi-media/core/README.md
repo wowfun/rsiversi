@@ -15,9 +15,16 @@ reader. Its verified encoded bytes and MIME type flow directly to the caller.
 Codec work runs on Tokio's blocking pool. Cancellation may stop waiting but
 cannot preempt an already-running safe-Rust codec call; no durable publication
 occurs until canonicalization completes. A configured generation-local
-admission ceiling is acquired before a codec task is created, and its permit is
-owned by that task until the codec body actually settles even if the requesting
-future is dropped.
+admission ceiling is acquired before a codec task is created. An import
+uses the same decoder for header admission and normalization when the
+working set fits immediately. Under contention it releases the decoder and
+waits for capacity asynchronously, retaining the same immutable source,
+format, count and source permits. The next worker reopens that format.
+Workers hold their permits until their codec work settles even if the
+requesting future is dropped.
+
+Transient PNG evidence goes through the same header and raster checks.
+It requires no publication identity or hash.
 
 Admission has two byte dimensions in addition to call count. Encoded sources
 use a non-queuing 256 MiB generation gate so waiting callers cannot make the

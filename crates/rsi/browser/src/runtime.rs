@@ -1150,32 +1150,27 @@ impl BrowserSession {
                     let packet = reader.recv().await.ok_or("runtime disconnected")??;
                     match packet["kind"].as_str() {
                         Some("artifact") => {
-                            let raw = STANDARD
-                                .decode(packet["png"].as_str().ok_or("missing screenshot")?)
-                                .map_err(|_| "invalid screenshot encoding")?;
                             if artifacts.len() >= 4 {
                                 return Err("screenshot count exceeds bound".into());
                             }
+                            let raw = STANDARD
+                                .decode(packet["png"].as_str().ok_or("missing screenshot")?)
+                                .map_err(|_| "invalid screenshot encoding")?;
                             let capacity = self.permit.clone();
                             let png = self
                                 .tasks
                                 .spawn_blocking(move || {
                                     let _capacity = capacity;
-                                    rsi_media::normalize_artifact_png(
-                                        raw.into(),
-                                        1280 * 720,
-                                        512 * 1024,
-                                    )
-                                    .map_err(|e| e.to_string())
+                                    rsi_media::normalize_artifact_png(&raw, 1280 * 720, 512 * 1024)
+                                        .map_err(|e| e.to_string())
                                 })
                                 .await
                                 .map_err(|_| "screenshot worker failed")??;
-                            artifacts.push(png.to_vec());
+                            artifacts.push(png);
                         }
                         Some("checked") => {
-                            let mut result: CheckResult =
-                                serde_json::from_value(packet["result"].clone())
-                                    .map_err(|e| e.to_string())?;
+                            let mut result = CheckResult::deserialize(&packet["result"])
+                                .map_err(|e| e.to_string())?;
                             filter_evidence(self.policy.preview()?, &mut result, &mut artifacts);
                             result.validate()?;
                             return Ok((result, artifacts));

@@ -7202,14 +7202,13 @@ version = "0.0.1"
 dependencies = [
  "async-trait",
  "bytes",
- "hex",
  "image",
+ "rsi-counters",
  "rsi-media-protocol",
  "rsi-media-testkit",
  "rsi-meta",
  "serde",
  "serde_json",
- "sha2",
  "tokio",
 ]
 
@@ -7220,7 +7219,6 @@ dependencies = [
  "async-trait",
  "bytes",
  "futures-util",
- "hex",
  "image",
  "rsi-api",
  "rsi-api-protocol",
@@ -7230,7 +7228,6 @@ dependencies = [
  "rsi-meta",
  "serde",
  "serde_json",
- "sha2",
  "tempfile",
  "tokio",
 ]
@@ -7263,12 +7260,14 @@ version = "0.0.1"
 dependencies = [
  "async-trait",
  "bytes",
+ "hex",
  "rsi-api-protocol",
  "rsi-counters",
  "rsi-meta-contract",
  "schemars 1.2.2",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror 2.0.20",
 ]
 
@@ -7278,11 +7277,9 @@ version = "0.0.1"
 dependencies = [
  "async-trait",
  "bytes",
- "hex",
  "rsi-media-protocol",
  "rsi-meta",
  "serde_json",
- "sha2",
  "tokio",
 ]
 

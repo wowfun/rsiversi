@@ -1858,10 +1858,12 @@ version = "0.0.1"
 dependencies = [
  "async-trait",
  "bytes",
+ "hex",
  "rsi-api-protocol",
  "rsi-counters",
  "rsi-meta-contract",
  "serde",
+ "sha2",
  "thiserror",
 ]
 

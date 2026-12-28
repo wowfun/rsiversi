@@ -563,9 +563,7 @@ impl Ledger {
                 if png.len() > 512 * 1024 {
                     return Err(invalid("screenshot exceeds byte bound"));
                 }
-                rsi_media::normalize_artifact_png(png.into(), 1280 * 720, 512 * 1024)
-                    .map(|canonical| canonical.to_vec())
-                    .map_err(invalid)
+                rsi_media::normalize_artifact_png(&png, 1280 * 720, 512 * 1024).map_err(invalid)
             })
             .collect::<Result<Vec<_>>>()?;
         self.transact(|tx| {
@@ -856,8 +854,8 @@ impl Ledger {
             .map_err(invalid)?
             .ok_or(AdmissionError::NotFound)?;
         let valid = png.len() <= 512 * 1024
-            && rsi_media::normalize_artifact_png(png.clone().into(), 1280 * 720, 512 * 1024)
-                .is_ok_and(|canonical| canonical.as_ref() == png.as_slice());
+            && rsi_media::normalize_artifact_png(&png, 1280 * 720, 512 * 1024)
+                .is_ok_and(|canonical| canonical == png);
         if !valid {
             self.fenced.store(true, Ordering::Release);
             return Err(AdmissionError::Corrupt);

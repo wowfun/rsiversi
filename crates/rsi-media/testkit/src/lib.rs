@@ -10,7 +10,6 @@ use rsi_media_protocol::{
 };
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use serde_json::Value;
-use sha2::{Digest as _, Sha256};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -63,12 +62,12 @@ fn objects_get(
 
 fn validate_stored_media(media: &StoredMedia) -> Result<()> {
     media.reference.validate()?;
-    if u64::try_from(media.bytes.len()).ok() != Some(media.reference.bytes) {
+    if media.bytes.len() as u64 != media.reference.bytes {
         return Err(MediaError::Corrupt(
             "media bytes do not match their declared length".into(),
         ));
     }
-    if hex::encode(Sha256::digest(&media.bytes)) != media.reference.id.as_str() {
+    if !media.reference.id.matches_bytes(&media.bytes) {
         return Err(MediaError::Corrupt(
             "media bytes do not match their SHA-256 identity".into(),
         ));

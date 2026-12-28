@@ -105,7 +105,7 @@ removes its reservation and fences the Ledger rather than assuming convergence.
 Poisoned live-attempt bookkeeping also fences the Ledger. Teardown recovers the
 retained entries to cancel and remove them without panicking again.
 Artifact reads bound the SQLite blob before allocation and revalidate canonical
-PNG pixels and bytes. Corrupt durable evidence fences this Automation owner.
+PNG pixels and bytes against [Media normalization](../../rsi-media/README.md) of the borrowed blob. Corrupt durable evidence fences this Automation owner.
 Settlement normalizes and validates every screenshot before the transaction, so
 rejected external PNGs neither commit a verdict nor fence healthy storage.
 Failure to durably settle an admitted execution fences storage and rejects new

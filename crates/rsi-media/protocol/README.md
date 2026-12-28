@@ -16,6 +16,11 @@ admits the portable leaf name on construction or deserialization. Publishing
 moves that name into the reference without another scan. Implementations may
 share a publisher's immutable namespace without copying objects into another store.
 
+`MediaId` owns SHA-256 calculation for complete buffers and admits external
+lowercase hexadecimal identities. A SHA-256 result
+from the canonical bytes supplies the identity directly. A reader compares
+its own digest with the admitted identity without allocating a second string.
+
 `StoredMedia` intentionally redacts byte contents from Debug output. Backends
 must verify that bytes match the reference identity before returning them.
 Source images and returned bodies use immutable shared `bytes::Bytes`. Clones

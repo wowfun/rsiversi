@@ -140,9 +140,7 @@ impl MediaObjectReader for LocalAttachmentReader {
                 .map_err(|error| MediaError::Io(error.to_string()))?
                 .into_bytes();
             rsi_counters::observe!(Verification);
-            rsi_counters::observe!(Hashing);
-            rsi_counters::observe!(Encoding);
-            if hex::encode(Sha256::digest(&bytes)) != id.as_str() {
+            if !id.matches_bytes(&bytes) {
                 return Err(MediaError::Corrupt(
                     "image bytes do not match their published identity".into(),
                 ));
@@ -241,9 +239,11 @@ fn verify_bytes(
     buffered: Option<&[u8]>,
     cancelled: impl Fn() -> bool,
 ) -> Result<()> {
-    let mut digest = buffered
-        .is_none()
-        .then(|| rsi_counters::observe!(Hashing, Sha256::new()));
+    let mut digest = if buffered.is_none() {
+        Some(rsi_counters::observe!(Hashing, Sha256::new()))
+    } else {
+        None
+    };
     let mut expected = buffered.unwrap_or_default();
     // One extra byte detects growth without following an unbounded producer.
     rsi_counters::observe!(Budgets);
@@ -268,10 +268,7 @@ fn verify_bytes(
         }
     }
     if source.limit() != 1
-        || digest.is_some_and(|digest| {
-            rsi_counters::observe!(Encoding, hex::encode(digest.finalize()))
-                != reference.id().as_str()
-        })
+        || digest.is_some_and(|digest| !reference.id().matches_sha256(digest.finalize().into()))
     {
         return Err(mismatch());
     }

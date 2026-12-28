@@ -410,10 +410,7 @@ impl Upload {
         mut sync: impl FnMut(&native::Directory) -> std::io::Result<()>,
     ) -> Result<FileRef> {
         let digest = std::mem::take(&mut self.digest).chain_update(&self.buffer);
-        let id = MediaId::new(rsi_counters::observe!(
-            Encoding,
-            hex::encode(digest.finalize())
-        ))?;
+        let id = MediaId::from_sha256(digest.finalize().into());
         let file_ref = FileRef::from_upload(id, options, written)?;
         let (directory, shard) = if self.file.is_none()
             && let Some((shard, Some(directory))) = self.store.directories(&file_ref)?

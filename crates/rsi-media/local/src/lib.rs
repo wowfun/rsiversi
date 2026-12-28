@@ -12,6 +12,7 @@ use rsi_media_protocol::{
 };
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 #[cfg(test)]
@@ -297,10 +298,7 @@ fn publication_unknown() -> MediaError {
 
 fn verify_digest(media: &StoredMedia) -> Result<()> {
     rsi_counters::observe!(Verification);
-    rsi_counters::observe!(Hashing);
-    rsi_counters::observe!(Encoding);
-    let digest = hex::encode(Sha256::digest(&media.bytes));
-    if digest != media.reference.id.as_str() {
+    if !media.reference.id.matches_bytes(&media.bytes) {
         return Err(MediaError::Corrupt(
             "media bytes do not match their SHA-256 identity".into(),
         ));

@@ -249,6 +249,28 @@ impl<'de> Deserialize<'de> for MediaId {
 }
 
 impl MediaId {
+    /// Computes the identity of the complete canonical payload.
+    pub fn of_bytes(bytes: &[u8]) -> Self {
+        Self::from_sha256(digest(bytes))
+    }
+
+    /// Encodes an already computed digest, including a completed streaming hash.
+    pub fn from_sha256(digest: [u8; 32]) -> Self {
+        Self(rsi_counters::observe!(Encoding, hex::encode(digest)))
+    }
+
+    /// Checks a complete canonical payload against this identity.
+    pub fn matches_bytes(&self, bytes: &[u8]) -> bool {
+        self.matches_sha256(digest(bytes))
+    }
+
+    /// Compares a completed digest without constructing another owned identity.
+    pub fn matches_sha256(&self, digest: [u8; 32]) -> bool {
+        let mut encoded = [0; 64];
+        rsi_counters::observe!(Encoding, hex::encode_to_slice(digest, &mut encoded)).is_ok()
+            && encoded == self.0.as_bytes()
+    }
+
     /// Validates an exact lowercase SHA-256 string.
     pub fn new(value: impl Into<String>) -> Result<Self> {
         let value = value.into();
@@ -269,6 +291,11 @@ impl MediaId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+fn digest(bytes: &[u8]) -> [u8; 32] {
+    use sha2::{Digest as _, Sha256};
+    rsi_counters::observe!(Hashing, Sha256::digest(bytes)).into()
 }
 
 impl fmt::Display for MediaId {
