@@ -81,27 +81,36 @@ function approvalCard(doc: Document, controller: WorkbenchController | SessionVi
       } else return;
       delete options[key];
     }
-    const args = review.arguments;
-    if ((tool === "bash" || tool === "pwsh") && args && typeof args === "object" &&
-        "command" in args && typeof args.command === "string") {
+    const args = review.arguments && typeof review.arguments === "object"
+      ? review.arguments as Record<string, unknown> : undefined;
+    if ((tool === "bash" || tool === "pwsh") && typeof args?.command === "string") {
       const {command,...options} = args;
       code("approval.command",createTerminalPreview(doc,command));
       shellTime(options,"foreground_wait_ms","approval.foregroundWait");
       shellTime(options,"hard_execution_limit_ms","approval.executionLimit");
       extra(options);
-    } else if (tool === "apply_patch" && args && typeof args === "object" &&
-        "patch" in args && typeof args.patch === "string") {
+    } else if (tool === "run_code" && typeof args?.code === "string") {
+      const {code:source,...options} = args;
+      if (typeof options.description === "string") {
+        row("approval.description").textContent = options.description;
+        delete options.description;
+      }
+      code("trajectory.code",recordedCode(doc,source,"ts"));
+      extra(options);
+    } else if (tool === "read" && typeof args?.path === "string") {
+      const {path,...options} = args;
+      row("approval.path").textContent = JSON.stringify(path);
+      extra(options);
+    } else if (tool === "apply_patch" && typeof args?.patch === "string") {
       const {patch,...options} = args;
       code("approval.patch",recordedCode(doc,patch,"diff"));
       extra(options);
-    } else if (tool === "edit" && args && typeof args === "object" &&
-        "old_string" in args && typeof args.old_string === "string" &&
-        "new_string" in args && typeof args.new_string === "string") {
+    } else if (tool === "edit" && typeof args?.old_string === "string" && typeof args.new_string === "string") {
       const {old_string,new_string,...options} = args;
       extra(options);
       literal("approval.remove",old_string);
       literal("approval.insert",new_string);
-    } else literal("approval.arguments",JSON.stringify(args,null,2));
+    } else literal("approval.arguments",JSON.stringify(review.arguments,null,2));
     card.append(details);
     if (review.sandbox === "danger-full-access") {
       const warning = doc.createElement("aside");
@@ -555,7 +564,9 @@ export function createInteractionCards(
         kind:"approval",owner:approval.subject.session_id,id:approval.id,
       }));
       const el = card.element;
-      const title = tool ? t("approval.runTool", {tool}) : approval.action;
+      const title = tool === "run_code" ? `${t("tool.activity.program")} (run_code)`
+        : tool === "read" ? `${t("tool.activity.read")} (read)`
+        : tool ? t("approval.runTool", {tool}) : approval.action;
       if (el.firstChild!.textContent !== title) {
         el.firstChild!.textContent = title;
         el.lastElementChild!.setAttribute("aria-label", title);

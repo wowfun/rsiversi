@@ -62,7 +62,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     const facts = async () => (await readSessionHistory(page, sessionId)).facts.map(fact => fact.body ?? fact);
     const card = page.locator('.rsi-interaction-card[data-approval-id]');
     const approval = card.locator('[data-action="approve-tool"]');
-    const nested = card.filter({hasText: /"path":\s*"ptc\.txt"/});
+    const nested = card.filter({has:page.locator('[data-label="approval.path"] + dd', {hasText:/^"ptc\.txt"$/})});
     const allowRead = nested.locator('[data-action="approve-tool"]');
     async function start(prompt) {
       assert.deepEqual(await nativePrograms(service), [], 'no idle Node processes');
@@ -132,6 +132,10 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     await page.reload();
     await waitForWorkbench(page);
     await openWorkspaceSession(page, workspace, sessionId);
+    assert.equal(await card.locator('[data-label="approval.description"] + dd').textContent(), 'Count the input lines');
+    assert.equal(await card.locator('pre').textContent(),
+      "const data = await tools.read({path:'ptc.txt'}); const rows: number = data.value.total_lines; ({total: rows * 21})");
+    await page.screenshot({path:join(folder,'program-approval.png')});
     await approval.click();
     await nested.waitFor();
     const id = await nested.getAttribute('data-approval-id');

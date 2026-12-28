@@ -1445,6 +1445,11 @@ and quotes intact. Separate the foreground wait from the execution limit.
 Use whole seconds when exact and milliseconds otherwise. An unset limit
 allows the command to run until exit or cancellation. Keep every additional
 argument or unrecognized timing value visible as literal JSON.
+For `run_code`, separate the program description from the literal TypeScript
+source. For `read`, show the prepared path as a quoted string so whitespace
+and control characters stay unambiguous. Keep the tool name beside the
+localized action in both cases. These previews never execute a program or
+fetch the file.
 Patch previews distinguish removals and additions. Replacement previews
 show the two supplied strings in order, with no read of the working tree.
 Show any remaining tool arguments as JSON. For requests with full access,

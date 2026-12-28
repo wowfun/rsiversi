@@ -1211,6 +1211,8 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "approval.foregroundWait": "前台等待时间",
     "approval.executionLimit": "执行时限",
     "approval.untilExit": "直到命令退出或被取消",
+    "approval.description": "描述",
+    "approval.path": "文件路径",
     "approval.command": "命令",
     "approval.patch": "补丁",
     "approval.remove": "删除",

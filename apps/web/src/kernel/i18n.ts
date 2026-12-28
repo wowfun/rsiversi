@@ -1216,6 +1216,8 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "approval.foregroundWait": "Foreground wait",
     "approval.executionLimit": "Execution limit",
     "approval.untilExit": "Until exit or cancellation",
+    "approval.description": "Description",
+    "approval.path": "File path",
     "approval.command": "Command",
     "approval.patch": "Patch",
     "approval.remove": "Remove",
