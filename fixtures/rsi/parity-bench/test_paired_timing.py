@@ -8,8 +8,11 @@ from paired_evidence import paired_timing, residuals
 
 
 class PairedTimingTest(unittest.TestCase):
-    def test_paired_transitions_require_matching_host_results_for_every_round(self):
+    def test_paired_features_require_matching_results_for_every_round(self):
         for name, checks in (
+            ("cold-boot", ["Default workspace"] * 5),
+            ("attachment-upload", [f"upload-{n}.png" for n in range(5)]),
+            ("sidebar-browser", [f"BROWSER_PAGE_ROUND_{n}-15" for n in range(5)]),
             ("settings-and-plugins", [{"timeout_ms": 46000 + n * 1000} for n in range(5)]),
             ("schedule-crud", [{"target": "new_once", "once": True, "remaining": 0}] * 5),
         ):
@@ -22,9 +25,10 @@ class PairedTimingTest(unittest.TestCase):
                 self.assertTrue(paired_workload.evaluate_report(name, runs)["passed"])
                 runs["native"]["checks"] = checks[:-1] + [{"unexpected": True}]
                 self.assertFalse(paired_workload.evaluate_report(name, runs)["passed"])
-                for run in runs.values():
-                    run["checks"] = checks[1:]
-                self.assertFalse(paired_workload.evaluate_report(name, runs)["passed"])
+                for missing in (checks[1:], [None] * 5):
+                    for run in runs.values():
+                        run["checks"] = missing
+                    self.assertFalse(paired_workload.evaluate_report(name, runs)["passed"])
 
     def test_each_product_must_supply_the_workloads_complete_measured_sample(self):
         for count, target in ((3, 50), (5, 10), (7, 10), (9, 10)):
@@ -61,13 +65,13 @@ class PairedTimingTest(unittest.TestCase):
         paired_runs = {
             "native": {
                 "browser": "HeadlessChrome/148.0",
-                "work_equivalent": True,
+                "checks": ["result"] * 5,
                 "samples_ms": [208.5] * 5,
                 "floor_samples_ms": [184.1] * 5,
             },
             "reference": {
                 "browser": "HeadlessChrome/148.0",
-                "work_equivalent": True,
+                "checks": ["result"] * 5,
                 "samples_ms": [432.3] * 5,
                 "floor_samples_ms": [159.6] * 5,
             },

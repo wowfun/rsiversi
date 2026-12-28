@@ -93,7 +93,7 @@ function runNavigationSequence(page, addrSelector, steps) {
           window.removeEventListener('message', onMsg);
           obs?.disconnect();
           clearTimeout(timer);
-          resolve({ elapsed: performance.now() - start, headingMatched });
+          resolve(performance.now() - start);
         };
         const onMsg = msgEvent => {
           const frame = knownFrame?.isConnected ? knownFrame : document.querySelector(selector);
@@ -132,13 +132,8 @@ function runNavigationSequence(page, addrSelector, steps) {
 
     return (async () => {
       let total = 0;
-      let allMatched = true;
-      for (const step of steps) {
-        const { elapsed, headingMatched } = await navigateOne(step);
-        total += elapsed;
-        allMatched &&= headingMatched;
-      }
-      return { total, allMatched };
+      for (const step of steps) total += await navigateOne(step);
+      return total;
     })();
   }, { addrSel: addrSelector, steps });
 }
@@ -203,33 +198,27 @@ try {
     });
   });
   const samples = [];
-  let equivalent = true;
-  let lastExpected = '';
+  const checks = [];
+  const frame = page.locator(native ? 'iframe.rsi-browser-frame' : 'iframe[data-sidebar-browser-frame="iframe"]').first().contentFrame();
+  const blankFrame = floor.locator('#rsi-floor-iframe').contentFrame();
   for (let round = 0; round < ROUNDS; round++) {
     const steps = [];
     for (let step = 0; step < STEPS_PER_ROUND; step++) {
       const id = `${round}-${step}`;
       const expected = `BROWSER_PAGE_ROUND_${id}`;
-      lastExpected = expected;
       steps.push({ url: `${pageOrigin}/page-${id}`, expected });
     }
-    const { total, allMatched } = await runNavigationSequence(page, addrSelector, steps);
-    assert.equal(allMatched, true);
+    const total = await runNavigationSequence(page, addrSelector, steps);
+    const heading = await frame.locator('h1').textContent();
+    assert.equal(heading, steps.at(-1).expected);
     const blank = await runNavigationSequence(floor, '#rsi-floor-addr', steps);
-    assert.equal(blank.allMatched, true);
+    assert.equal(await blankFrame.locator('h1').textContent(), heading);
     if (round >= WARMUP) {
       samples.push(total);
-      floorSamples.push(blank.total);
-      equivalent &&= allMatched;
+      floorSamples.push(blank);
+      checks.push(heading);
     }
   }
-  const frameLocator = native
-    ? page.locator('iframe.rsi-browser-frame').first().contentFrame()
-    : page.locator('iframe[data-sidebar-browser-frame="iframe"]').first().contentFrame();
-  const finalHeading = await frameLocator.locator('h1').textContent();
-  assert.equal(finalHeading, lastExpected);
-  assert.equal(await floor.locator('#rsi-floor-iframe').contentFrame().locator('h1').textContent(), lastExpected);
-  equivalent &&= finalHeading === lastExpected;
 
   await writeFile(
     join(report, 'result.json'),
@@ -239,7 +228,7 @@ try {
         browser: browser.version(),
         samples_ms: samples,
         floor_samples_ms: floorSamples,
-        work_equivalent: equivalent,
+        checks,
       },
       null,
       2,

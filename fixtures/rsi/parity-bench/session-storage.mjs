@@ -18,9 +18,7 @@ import { enableTeam, openHistorySearch, showDiffReview, showPanel } from './conv
 import { configureReferenceWorkspace, launchShell, readReferenceMarket, referenceMarketBundle } from './shell-process.mjs';
 import {
   measureConversationOpen,
-  measureConversationOpenFloor,
   measureTrajectorySwitch,
-  measureTrajectorySwitchFloor,
   nativeHistory,
   referenceHistory,
   verifyChatBoundaries,
@@ -73,15 +71,12 @@ async function captureConversation(page) {
 async function timeConversation(page, row, ready, readPage) {
   const last = prompts.at(-1);
   const samples = measureOpen
-    ? { open_ms: await measureConversationOpen(page, row, 'Reviewed: ' + last, ready) }
-    : { switch_ms: await measureTrajectorySwitch(page, last, product, row) };
+    ? await measureConversationOpen(page, row, 'Reviewed: ' + last, ready)
+    : await measureTrajectorySwitch(page, last, product, row);
   await captureConversation(page);
   await verifyChatBoundaries(page, product, prompts);
   const verified = await verifyStoredTurns(prompts, readPage);
-  const floor_samples_ms = measureOpen
-    ? await measureConversationOpenFloor(page, 'Reviewed: ' + last, assets)
-    : await measureTrajectorySwitchFloor(page, last, assets);
-  return { ...samples, floor_samples_ms, ...verified };
+  return { ...samples, ...verified };
 }
 
 async function resizeSidebar(page) {
@@ -356,8 +351,10 @@ async function referenceCorpus(page) {
 
 const browser = await chromium.launch(launchBrowserOptions());
 try {
-  const page = await browser.newPage({ ignoreHTTPSErrors: true, locale: 'en', viewport: { width: 1440, height: 900 } });
+  const context = await browser.newContext({ ignoreHTTPSErrors: true, locale: 'en', viewport: { width: 1440, height: 900 } });
+  const page = await context.newPage();
   const evidence = product === 'native' ? await nativeCorpus(page) : await referenceCorpus(page);
+  await context.close();
   if (product === 'native' && measureBlank) {
     evidence.recovery = await verifyRecovery(browser, binary, assets, join(report, 'recovery'),
       root => JSON.parse(execFileSync(process.env.RSI_STORAGE_PYTHON, [sampler, product, root, 'inventory'], {encoding:'utf8'})));

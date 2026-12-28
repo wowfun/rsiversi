@@ -16,12 +16,9 @@ def evaluate_report(name, runs, *, target_ratio=FEATURE_RATIO, platform=None):
         rounds,
         target_ratio,
     )
-    if name in ("settings-and-plugins", "schedule-crud"):
-        observed = runs["reference"].get("checks")
-        complete = isinstance(observed, list) and len(observed) == rounds
-        equivalent = {"reference": complete, "native": complete and runs["native"].get("checks") == observed}
-    else:
-        equivalent = {product: run.get("work_equivalent") is True for product, run in runs.items()}
+    observed = runs["reference"].get("checks")
+    complete = isinstance(observed, list) and len(observed) == rounds and all(observed)
+    equivalent = {"reference": complete, "native": complete and runs["native"].get("checks") == observed}
     report = {
         "workload": name.replace("-", "_"),
         "platform": platform or sys.platform,

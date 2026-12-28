@@ -37,7 +37,10 @@ floors. A reference residual at or below three times its noise fails as
 `measurement_unstable`. The native residual must meet its absolute ceiling
 and either fit within its measured noise or meet the speed or memory ratio.
 Raw samples and signed residuals remain visible. A missing or invalid sample
-cannot establish a pass.
+cannot establish a pass. Pair each repeated interaction with its own
+blank sample in the same round. The blank measures the browser, transport
+and automation needed to reach the same endpoint. Application storage,
+rendering and protocol processing stay in the product measurement.
 
 Run `python fixtures/rsi/parity-bench/run.py` from either platform with Node
 and the browser dependencies installed for the Web product fixture. The runner
@@ -471,7 +474,10 @@ running. The report compares the medians of seven opens against the 10×
 feature target, reporting raw and bare-loopback-history-mount-floor-adjusted
 (`blank_adjusted`) ratios, and records each sample separately. Provider calls during setup
 include each product's own history maintenance. Opening history must issue zero
-provider calls.
+provider calls. The blank click fetches only the last answer over loopback
+and displays it in an empty page. Both checks use the same text visibility
+and hit test. No database, simulated metadata reads or product styles
+contribute to the blank.
 
 For both timed views each sample must leave the seeded conversation selected.
 After the last sample the driver uses Chat's earlier-history action to reach
@@ -492,6 +498,7 @@ products use the same viewport and sample points. Chat must show the last
 answer before each switch. The switch must make zero provider requests.
 The report retains the individual timings and compares raw and
 in-page-tab-paint-floor-adjusted (`blank_adjusted`) medians against 10×.
+The blank tab reveals one seeded row and uses the same frame and hit test.
 
 Use `--cold-workflow` with the same release inputs to measure cold product
 and browser launch, launch-link authentication, opening a saved conversation,
@@ -755,13 +762,17 @@ Use `--cold-boot`, `--sidebar-browser`, `--attachment-upload`,
 `--settings-and-plugins`, and `--schedule-crud` to measure five additional
 paired workloads on the same local disk-backed filesystem (`10×` median ratio
 over five positive measured samples after warm-up, with work-equivalence
-verified on both products):
+verified on both products). Both products must return the same observed
+result for each of the five measured rounds. Each driver checks the
+result before recording its workspace label, final frame heading, attachment
+name or saved Host values.
 
 - `--cold-boot` launches a fresh isolated Host per round against a reused
   Chromium browser, opens a clean context to the launch URL and times from Host
   spawn until the workbench composer and New Session control are actionable,
   reporting raw and bare-browser-context/loopback-shell-floor-adjusted
-  (`blank_adjusted`) `10×` ratios.
+  (`blank_adjusted`) `10×` ratios. Each product context is followed by
+  a fresh blank context in the same browser.
 - `--sidebar-browser` opens the right-sidebar Browser tab on both products and
   navigates across a 16-page sequence of distinct local loopback HTML pages
   per round, timing in-page from each address entry and form submission until the
@@ -772,12 +783,15 @@ verified on both products):
   sixteen addresses and verifies each corresponding frame. The blank
   performs no artificial storage operations.
 - `--attachment-upload` seeds a conversation on both products and attaches
-  distinct deterministic PNG images in the composer across rounds, timing
-  in-page from the file input `change` event until the uploaded attachment
-  preview settles, verifying the filename, removing each attachment between
-  rounds, and reporting raw and bare-file-upload-floor-adjusted
-  (`blank_adjusted`, including loopback upload, durable file-and-directory
-  sync, and blob image preview settlement) `10×` ratios.
+  one distinct deterministic PNG per round. Each browser receives the same
+  four warm-up images and the same five measured images. In-page timing
+  starts at the file input `change` event and ends when the uploaded
+  attachment preview settles. Check the filename and remove the attachment
+  between rounds. Report raw and bare-file-upload-floor-adjusted
+  (`blank_adjusted`) `10×` ratios. Each blank immediately uploads that same
+  file to a loopback receiver, verifies the transferred size and lays out
+  its filename and local preview. Product timing includes any disk writes
+  and syncs.
 - `--settings-and-plugins` measures two in-page transitions per round.
   Switch to Models in Settings and wait for its add-provider action or
   initial provider editor. Save a distinct valid Shell timeout in Plugins

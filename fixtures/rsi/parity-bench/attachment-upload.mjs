@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { link, mkdir, open as openFile, rm, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
@@ -25,60 +24,79 @@ const WARMUP = 4;
 const SAMPLES = 5;
 const ROUNDS = WARMUP + SAMPLES;
 
-const SUB = 5;
-
-await mkdir(report, { recursive: true });
-const stagedFiles = [];
-for (let round = 0; round < ROUNDS; round++) {
-  const group = [];
-  for (let sub = 0; sub < SUB; sub++) {
-    const filename = `upload-${round}-${sub}.png`;
-    const filePath = join(home, filename);
-    await writeFile(filePath, png(128, 128, [(30 + round * 25 + sub * 7) & 255, (110 + sub * 19) & 255, 180, 255]));
-    group.push({ filename, filePath });
+const receiver = createServer(async (request, response) => {
+  if (request.method === 'POST') {
+    let bytes = 0;
+    for await (const chunk of request) bytes += chunk.length;
+    response.end(String(bytes));
+  } else {
+    response.writeHead(200, {'content-type':'text/html'});
+    response.end('<!doctype html><input type="file"><div></div><button disabled>Send</button>');
   }
-  stagedFiles.push(group);
+});
+
+async function prepareBlank(page) {
+  await page.goto('http://127.0.0.1:' + receiver.address().port + '/');
+  await page.evaluate(() => {
+    const input = document.querySelector('input');
+    const chip = document.querySelector('div');
+    const send = document.querySelector('button');
+    input.onchange = async () => {
+      const file = input.files[0];
+      const response = await fetch('/', {method:'POST', body:file});
+      if (Number(await response.text()) !== file.size) throw Error('Incomplete loopback upload');
+      const preview = new Image(32, 32);
+      preview.src = URL.createObjectURL(file);
+      const remove = document.createElement('button');
+      remove.ariaLabel = 'Remove ' + file.name;
+      remove.textContent = '×';
+      remove.onclick = () => {
+        URL.revokeObjectURL(preview.src);
+        chip.replaceChildren();
+        send.disabled = true;
+      };
+      chip.append(preview, file.name, remove);
+      send.disabled = false;
+    };
+  });
 }
 
-function armUploadTimer(page, isNative, filename) {
-  return page.evaluate(({ isNative, filename }) => {
-    window.__uploadSample = new Promise((resolve, reject) => {
-      const onChange = () => {
+async function sample(page, filePath, filename, blank = false) {
+  const chooser = !blank && native ? await openComposerFileChooser(page) : null;
+  const remove = (blank || !native ? '' : '.rsi-file-card.rsi-chip[data-file-id] ') +
+    'button[aria-label^="Remove "][aria-label$=" ' + filename + '"]';
+  const send = blank ? 'body > button' : native ? '[data-action="send-prompt"]' : 'button[aria-label="Send message"]';
+  await page.evaluate(({remove, send}) => {
+    window.uploadSample = new Promise((resolve, reject) => {
+      window.addEventListener('change', event => {
         const start = performance.now();
-        let resolved = false;
-        const settled = () => {
-          if (isNative) {
-            const card = document.querySelector('.rsi-file-card.rsi-chip[data-file-id]');
-            return Boolean(card && !document.querySelector('.rsi-file-card progress') && card.getBoundingClientRect().width > 0);
-          }
-          const remove = [...document.querySelectorAll('button')].find(
-            b => /remove/i.test(b.getAttribute('aria-label') ?? '') && (b.getAttribute('aria-label') ?? '').includes(filename),
-          );
-          if (!remove || remove.getBoundingClientRect().width <= 0) return false;
-          const busy = document.querySelector('[aria-busy="true"], [role="progressbar"]');
-          const send = [...document.querySelectorAll('button')].find(b => b.getAttribute('aria-label') === 'Send message');
-          return !busy && (!send || !send.disabled);
-        };
-        const check = () => {
-          if (resolved || !settled()) return;
-          resolved = true;
+        const file = event.target.files[0].name;
+        const observer = new MutationObserver(() => {
+          const button = document.querySelector(remove);
+          if (!button || !document.querySelector(send + ':enabled') || !button.getBoundingClientRect().width) return;
           clearTimeout(timer);
           observer.disconnect();
-          resolve(performance.now() - start);
-        };
-        const observer = new MutationObserver(check);
+          resolve({elapsed:performance.now() - start, file});
+        });
         const timer = setTimeout(() => {
           observer.disconnect();
-          reject(Error(`attachment upload timed out for ${filename}`));
+          reject(Error('Attachment did not settle for ' + file));
         }, 30_000);
-        observer.observe(document.body, { subtree: true, childList: true, attributes: true });
-        check();
-      };
-      window.addEventListener('change', onChange, { capture: true, once: true });
+        observer.observe(document.body, {subtree:true, childList:true, attributes:true});
+      }, {capture:true, once:true});
     });
-  }, { isNative, filename });
+  }, {remove, send});
+  if (chooser) await chooser.setFiles(filePath);
+  else await page.locator('input[type="file"]:enabled').last().setInputFiles(filePath);
+  const result = await page.evaluate(() => window.uploadSample);
+  assert.equal(result.file, filename);
+  const button = page.locator(remove);
+  await button.click();
+  await button.waitFor({state:'detached'});
+  return result;
 }
 
+await mkdir(report, {recursive:true});
 let service;
 let provider;
 let shell;
@@ -112,165 +130,26 @@ try {
     await page.getByRole('button', { name: 'Stop generating', exact: true }).waitFor({ state: 'hidden' });
   }
 
+  receiver.listen(0, '127.0.0.1');
+  await once(receiver, 'listening');
+  const blank = await context.newPage();
+  await prepareBlank(blank);
+  const checks = [];
   const samples = [];
-  let equivalent = true;
-  let floorStep = 0;
-  for (let round = 0; round < ROUNDS; round++) {
-    const subCount = native && round >= WARMUP ? SUB : 1;
-    const subSamples = [];
-    let roundOk = true;
-    for (let sub = 0; sub < subCount; sub++) {
-      const { filename, filePath } = stagedFiles[round][sub];
-      if (native) {
-        const chooser = await openComposerFileChooser(page);
-        await armUploadTimer(page, true, filename);
-        await chooser.setFiles(filePath);
-        const elapsed = await page.evaluate(() => window.__uploadSample);
-        const card = page.locator('.rsi-file-card.rsi-chip[data-file-id]').first();
-        const removeBtn = card.locator('.rsi-chip-remove');
-        const aria = await removeBtn.getAttribute('aria-label');
-        const ok = Boolean(aria && aria.includes(filename));
-        subSamples.push(elapsed);
-        roundOk &&= ok;
-        assert(ok, `native attachment missing ${filename}`);
-        await removeBtn.click();
-        await card.waitFor({ state: 'detached' });
-      } else {
-        const input = page.locator('input[type="file"]:not([disabled])').last();
-        await armUploadTimer(page, false, filename);
-        await input.setInputFiles(filePath);
-        const elapsed = await page.evaluate(() => window.__uploadSample);
-        const removeBtn = page.getByRole('button', { name: new RegExp(`Remove.*${filename}`, 'i') }).first();
-        const ok = await removeBtn.isVisible();
-        subSamples.push(elapsed);
-        roundOk &&= ok;
-        assert(ok, `reference attachment missing ${filename}`);
-        await removeBtn.click();
-        await removeBtn.waitFor({ state: 'detached' });
-      }
-    }
-    if (round >= WARMUP) {
-      subSamples.sort((a, b) => a - b);
-      samples.push(subSamples[Math.floor(subSamples.length / 2)]);
-      equivalent &&= roundOk;
-    }
-  }
-  const floorCasRoot = join(home, 'floor-cas');
-  await mkdir(floorCasRoot, { recursive: true });
-  let floorSeq = 0;
-  const floorServer = createServer(async (req, res) => {
-    if (req.method === 'GET' && req.url === '/') {
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-      res.end('<!doctype html><html lang="en"><head><meta charset="utf-8"></head><body></body></html>');
-      return;
-    }
-    const chunks = [];
-    for await (const chunk of req) chunks.push(chunk);
-    const body = Buffer.concat(chunks);
-    const seq = ++floorSeq;
-    const digestHex = createHash('sha256').update(body).update(String(seq)).digest('hex');
-    const shardDir = join(floorCasRoot, digestHex.slice(0, 2));
-    const digestDir = join(shardDir, digestHex);
-    const tmp = join(floorCasRoot, `staging-${seq}.tmp`);
-    const dest = join(digestDir, `upload-${seq}.png`);
-    const fh = await openFile(tmp, 'w');
-    try {
-      await fh.writeFile(body);
-      await fh.datasync();
-    } finally {
-      await fh.close();
-    }
-    await mkdir(digestDir, { recursive: true });
-    await link(tmp, dest);
-    for (const dirPath of [digestDir, shardDir]) {
-      const dirFh = await openFile(dirPath, 'r');
-      try {
-        await dirFh.sync();
-      } finally {
-        await dirFh.close();
-      }
-    }
-    await unlink(tmp).catch(() => {});
-    res.writeHead(200, { 'content-type': 'application/json' });
-    res.end('{"ok":true}');
-  });
-  floorServer.on('connection', sock => sock.setNoDelay(true));
-  floorServer.listen(0, '127.0.0.1');
-  await once(floorServer, 'listening');
-  const floorOrigin = `http://127.0.0.1:${floorServer.address().port}`;
   const floorSamples = [];
-  try {
-    await page.goto(`${floorOrigin}/`, { waitUntil: 'domcontentloaded' });
-    await page.evaluate(() => {
-      const input = document.createElement('input');
-      input.type = 'file';
-      input.id = 'rsi-floor-file-input';
-      const chipHost = document.createElement('div');
-      chipHost.id = 'rsi-floor-chip-host';
-      input.addEventListener('change', async () => {
-        const file = input.files?.[0];
-        if (!file) return;
-        await fetch('/__bench_floor_upload', { method: 'POST', body: file });
-        const url = URL.createObjectURL(file);
-        const chip = document.createElement('span');
-        chip.id = 'rsi-floor-chip';
-        const img = document.createElement('img');
-        img.src = url;
-        const rm = document.createElement('button');
-        rm.type = 'button';
-        rm.setAttribute('aria-label', `Remove ${file.name}`);
-        rm.textContent = '×';
-        chip.append(img, file.name, rm);
-        chipHost.replaceChildren(chip);
-        input.dataset.settled = String(Number(input.dataset.settled || '0') + 1);
-      });
-      document.body.append(input, chipHost);
-    });
-    for (let round = 0; round < ROUNDS; round++) {
-      const subCount = round >= WARMUP ? SUB : 1;
-      const subSamples = [];
-      for (let sub = 0; sub < subCount; sub++) {
-        const { filePath } = stagedFiles[round][sub];
-        const expected = String(++floorStep);
-        await page.evaluate(exp => {
-          const inp = document.getElementById('rsi-floor-file-input');
-          if (inp) inp.value = '';
-          window.__floorUploadSample = new Promise((resolve, reject) => {
-            window.addEventListener('change', () => {
-              const start = performance.now();
-              let resolved = false;
-              const timer = setTimeout(() => {
-                observer.disconnect();
-                reject(Error(`floor upload timed out at round ${exp}`));
-              }, 15_000);
-              const check = () => {
-                if (resolved) return;
-                const chip = document.getElementById('rsi-floor-chip');
-                if (document.getElementById('rsi-floor-file-input')?.dataset.settled !== exp) return;
-                if (!chip || chip.getBoundingClientRect().width <= 0) return;
-                resolved = true;
-                clearTimeout(timer);
-                observer.disconnect();
-                resolve(performance.now() - start);
-              };
-              const observer = new MutationObserver(check);
-              observer.observe(document.body, { subtree: true, childList: true, attributes: true });
-              check();
-            }, { capture: true, once: true });
-          });
-        }, expected);
-        await page.locator('#rsi-floor-file-input').setInputFiles(filePath);
-        subSamples.push(await page.evaluate(() => window.__floorUploadSample));
-      }
-      if (round >= WARMUP) {
-        subSamples.sort((a, b) => a - b);
-        floorSamples.push(subSamples[Math.floor(subSamples.length / 2)]);
-      }
+  for (let round = 0; round < ROUNDS; round++) {
+    const filename = `upload-${round}.png`;
+    const filePath = join(home, filename);
+    await writeFile(filePath, png(128, 128, [30 + round * 25, 110, 180, 255]));
+    await page.bringToFront();
+    const result = await sample(page, filePath, filename);
+    await blank.bringToFront();
+    const floor = await sample(blank, filePath, filename, true);
+    if (round >= WARMUP) {
+      samples.push(result.elapsed);
+      floorSamples.push(floor.elapsed);
+      checks.push(result.file);
     }
-  } finally {
-    floorServer.closeAllConnections?.();
-    floorServer.close();
-    await rm(floorCasRoot, { recursive: true, force: true }).catch(() => {});
   }
   await writeFile(
     join(report, 'result.json'),
@@ -280,7 +159,7 @@ try {
         browser: browser.version(),
         samples_ms: samples,
         floor_samples_ms: floorSamples,
-        work_equivalent: equivalent,
+        checks,
       },
       null,
       2,
@@ -290,5 +169,5 @@ try {
   failure = error;
   throw error;
 } finally {
-  await finishFixture(failure, () => browser?.close(), () => shell?.close(), () => provider?.close(), () => service?.close());
+  await finishFixture(failure, () => receiver.close(), () => browser?.close(), () => shell?.close(), () => provider?.close(), () => service?.close());
 }
