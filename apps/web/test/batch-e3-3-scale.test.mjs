@@ -982,7 +982,13 @@ test("history renders the current native label with its first excerpt without an
     assert.equal(rows[1].querySelector("summary").textContent, "+1");
     assert.deepEqual(Array.from(rows[1].querySelectorAll("p"), child => child.textContent),
       ["match 1", "match 4"]);
-    rows[1].children[0].click();
+    rows[1].dispatchEvent({type:"click",target:rows[1].querySelector("summary")});
+    rows[1].dispatchEvent({type:"click",target:rows[1].children[0]});
+    doc.getSelection = () => ({isCollapsed:false});
+    rows[1].dispatchEvent({type:"click",target:rows[1].querySelector("p")});
+    assert.equal(selected, undefined);
+    doc.getSelection = () => null;
+    rows[1].click();
     assert.equal(selected.sessionId, "older");
     assert.equal(selected.title, "Saved title");
     assert.equal(selected.archived, true);
@@ -996,6 +1002,97 @@ test("history renders the current native label with its first excerpt without an
   } finally {
     search.dispose();
     globalThis.window = prevWindow;
+  }
+});
+
+test("history promotes the same focused title button and never leaves a duplicate activation target", async () => {
+  const {doc, win} = createFakeEnv();
+  const previous = globalThis.window;
+  globalThis.window = win;
+  const titles = Promise.withResolvers();
+  let body, selected;
+  const search = createHistorySearch(doc, {
+    store: createStore({sessions:[{sessionId:"one",title:"Find local",cwd:"/ws"}]}),
+    searchConversations: () => titles.promise,
+    mux: {subscribe(_path, _input, handlers) {body = handlers; return () => {};}},
+    selectSession: item => { selected = item; },
+  }, () => {});
+  try {
+    const form = search.element.querySelector("form");
+    search.element.querySelector("input[role='searchbox']").value = "find";
+    form.dispatchEvent({type:"submit"});
+    const target = form.querySelector("[data-session-id='one']");
+    const originalRow = target.parentElement;
+    target.focus();
+    titles.resolve({entries:[
+      {session:"one",metadata:{title:"Find saved"},path:"/ws"},
+      ...Array.from({length:32}, (_, i) => ({session:"id"+i,metadata:{title:"Find "+i},path:"/ws"})),
+    ],next:null});
+    await titles.promise;
+    assert.ok(form.querySelector("[data-session-id='one']") === target);
+    body.onItem({type:"matches", labels:{one:{title:"Find current",archived:true}}, matches:[{
+      scope:{conversation:{kind:"native",id:"one"}}, hit:{preview:"Find text"}, highlights:[], label:"/ws",
+    }]});
+    body.onItem({type:"done",progress:{discovery_complete:true,pending_sources:0}});
+    assert.equal(form.querySelectorAll("[data-session-id='one']").length, 1);
+    assert.ok(form.querySelector("[data-history='messages']").contains(target));
+    assert.ok(target.parentElement === originalRow);
+    assert.ok(doc.activeElement === target);
+    assert.equal(target.textContent, "Find current");
+    form.querySelector("[data-action='more-conversations']").click();
+    assert.ok(doc.activeElement === form.querySelector("[data-session-id='id31']"));
+    assert.ok(form.querySelector("[data-history='messages']").contains(target));
+    assert.equal(form.querySelectorAll("[data-session-id='one']").length, 1);
+    target.click();
+    assert.deepEqual(selected, {sessionId:"one",title:"Find current",archived:true});
+  } finally {
+    search.dispose();
+    globalThis.window = previous;
+  }
+});
+
+test("history keeps the strongest phrase in view and scans secrets before shortening a preview", () => {
+  const {doc, win} = createFakeEnv();
+  const previous = globalThis.window;
+  globalThis.window = win;
+  const context = "🔥" + "字".repeat(15);
+  const preview = "blue x sky " + "旁".repeat(25) + context + "blue - sky in view";
+  const secret = "gh" + "p_" + "q".repeat(36);
+  const matches = [preview, secret + " blue sky"].map((text, i) => ({
+    label: "/repo",
+    scope: {conversation: {kind:"native", id:String(i)}},
+    hit: {preview:text},
+    highlights: Array.from(text.matchAll(/blue|sky/g), ({index, 0:word}) => ({start:index,end:index+word.length})),
+  }));
+  const search = createHistorySearch(doc, {
+    store: createStore({sessions: []}),
+    searchConversations: async () => ({entries:[],next:null}),
+    mux: { subscribe(_path, _input, handlers) {
+      handlers.onItem({type:"matches", matches, labels:{
+        0:{title:"Blue sky over BLUE",archived:false}, 1:{title:"İ blue sky",archived:false},
+      }});
+      handlers.onItem({type:"done",progress:{discovery_complete:true,pending_sources:0}});
+      return () => {};
+    }},
+  }, () => {});
+  try {
+    search.element.querySelector("input[role='searchbox']").value = '"blue" sky';
+    search.element.querySelector("form").dispatchEvent({type:"submit"});
+    const [plain, masked] = search.element.querySelector("[data-history='messages']").children;
+    const marks = el => Array.from(el.querySelectorAll("mark"), m => m.textContent);
+    const excerpt = plain.querySelector("p");
+    assert.equal(excerpt.textContent, "…" + context + "blue - sky in view");
+    assert.deepEqual(marks(excerpt), ["blue","sky"]);
+    assert.deepEqual(marks(plain.querySelector("button")), ["Blue","sky","BLUE"]);
+    assert.equal(masked.querySelector("button").textContent, "İ blue sky");
+    assert.deepEqual(marks(masked.querySelector("button")), ["blue","sky"]);
+    const redacted = masked.querySelector("p");
+    assert.ok(redacted.querySelector(".rsi-mask-toggle"));
+    assert.ok(!redacted.textContent.includes("q".repeat(9)));
+    assert.deepEqual(marks(redacted), ["blue","sky"]);
+  } finally {
+    search.dispose();
+    globalThis.window = previous;
   }
 });
 
@@ -1031,23 +1128,51 @@ test("history waits for the saved titles and message scan before announcing no m
     }
     submit("saved");
     finishBody();
+    assert.equal(form.getAttribute("aria-busy"), "true");
     assert.equal(status.textContent, "");
     assert.equal(loading.hidden, false);
     await finishTitles([{session:"saved", path:"/ws", metadata:{title:"Saved one"}}]);
+    assert.equal(form.hasAttribute("aria-busy"), false);
     assert.equal(recent.querySelector("button").textContent, "Saved one");
     assert.equal(status.textContent, "");
     assert.equal(loading.hidden, true);
     submit("empty");
     await finishTitles();
+    assert.equal(form.getAttribute("aria-busy"), "true");
     assert.equal(status.textContent, "");
     assert.equal(loading.hidden, false);
     finishBody();
+    assert.equal(form.hasAttribute("aria-busy"), false);
     assert.equal(status.textContent, t("history.none"));
     assert.equal(loading.hidden, true);
     submit("still indexing");
+    body.onItem({type:"matches",labels:{one:{title:"Still indexing",archived:false}},matches:[{
+      scope:{conversation:{kind:"native",id:"one"}},hit:{preview:"Still indexing"},highlights:[],label:"/ws",
+    }]});
     finishBody(false);
-    await finishTitles();
+    await finishTitles([{session:"one",path:"/ws",metadata:{title:"Still indexing"}}]);
+    const one = "[data-session-id='one']";
+    assert.equal(form.querySelectorAll(one).length, 1);
+    assert.equal(recent.querySelector(one), null);
     assert.equal(status.textContent, t("history.partial"));
+    form.querySelector("[data-action='index-history']").click();
+    assert.equal(form.getAttribute("aria-busy"), "true");
+    assert.equal(recent.querySelector(one).textContent, "Still indexing");
+    finishBody();
+    assert.equal(form.hasAttribute("aria-busy"), false);
+    assert.equal(status.textContent, "");
+    submit("stale");
+    await finishTitles([{session:"one",path:"/ws",metadata:{title:"Stale title match"}}]);
+    body.onItem({type:"matches",labels:{one:{title:"Stream label",archived:false}},matches:[{
+      scope:{conversation:{kind:"native",id:"one"}},hit:{preview:"Stale text"},highlights:[],label:"/ws",
+    }]});
+    body.onItem({type:"done",progress:{discovery_complete:true,pending_sources:0},next:{after:"64"}});
+    assert.equal(recent.querySelector(one).textContent, "Stream label");
+    form.querySelector("footer").querySelector("button").click();
+    body.onItem({type:"stale",reason:"Results changed"});
+    assert.equal(status.textContent, "Results changed");
+    assert.equal(recent.querySelector(one)?.textContent, "Stale title match");
+    assert.equal(form.querySelector("[data-history='messages']").childElementCount, 0);
     submit("offline");
     body.onError(new Error("Host unavailable"));
     await finishTitles();
@@ -1175,7 +1300,7 @@ test("live history starts alongside title search and resumes result or discovery
     input.value = "Session One";
     input.dispatchEvent({ type: "input", isComposing: false });
     const recent = dialog.querySelector("[data-history='recent']");
-    const local = recent.children[0];
+    const local = recent.querySelector("button");
     const scroll = recent.parentElement;
     scroll.scrollTop = 73;
     local.focus();
@@ -1183,7 +1308,7 @@ test("live history starts alongside title search and resumes result or discovery
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(scroll.scrollTop, 73, "debounced body search preserves the local reading position");
     assert.deepEqual(titleSearchCalls, ["session one"]);
-    assert.ok(recent.children[0] === local && doc.activeElement === local,
+    assert.ok(recent.querySelector("button") === local && doc.activeElement === local,
       "an empty title scan must preserve the focused local result");
 
     input.value = "BODY_ONLY_TOKEN_42";

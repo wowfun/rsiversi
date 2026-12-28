@@ -5662,11 +5662,12 @@ Object.assign(window.__E2E__, {
       el.dispatchEvent(new CompositionEvent('compositionend', {bubbles:true}));
     });
     await page.waitForFunction(() => typeof window.__E2E__.releaseTitleSearch === 'function');
-    await search.locator('form:not([aria-busy]) [data-history="messages"] p').waitFor();
+    await search.locator('form[aria-busy="true"] [data-history="messages"] p').waitFor();
     assert.equal(await search.locator('.rsi-history-title-skeleton').isVisible(), true);
     await query.fill('older');
     await search.getByRole('button', {name:'Older pinned conversation'}).waitFor({timeout:3000});
-    await search.locator('.rsi-history-title-skeleton').waitFor({state:'hidden'});
+    await search.locator('form:not([aria-busy])').waitFor();
+    assert.equal(await search.locator('.rsi-history-title-skeleton').isVisible(), false);
     assert.equal(await search.getByText('Missing pin').count(), 0);
     await search.locator('[data-action="more-conversations"]').click();
     await search.getByRole('button', {name:'Older saved conversation'}).waitFor();
@@ -7438,14 +7439,25 @@ async function checkMaskedSessionTitle(context, origin, locale) {
       const { controller } = window.__E2E__;
       controller.store.setState(s => ({...s, sessions: s.sessions.map(item =>
         item.sessionId === s.activeSessionId ? {...item, title} : item)}));
+      controller.searchConversations = () => new Promise(resolve => {
+        window.__E2E__.releaseSaved = () => resolve({
+          entries:[{session:"sess_a",path:"/repo/a",metadata:{title:title+" updated"}}],next:null,
+        });
+      });
       const subscribe = controller.mux.subscribe.bind(controller.mux);
       controller.mux.subscribe = (path, body, handlers) => {
         if (!path.includes("/history/search-stream/")) return subscribe(path, body, handlers);
-        handlers.onItem({type:"matches",labels:{sess_a:{title,archived:false}},matches:[{
-          scope:{conversation:{kind:"native",id:"sess_a"}},
-          hit:{preview:"History excerpt"},highlights:[],label:"/repo/a",
-        }]});
-        handlers.onItem({type:"done",progress:{discovery_complete:true,pending_sources:0}});
+        window.__E2E__.releaseMessages = () => {
+          delete window.__E2E__.releaseMessages;
+          const previews = ["History x details " + "前".repeat(35) + "History – details", title];
+          const matches = previews.map(preview => ({
+            scope:{conversation:{kind:"native",id:"sess_a"}},hit:{preview},label:"/repo/a",
+            highlights:Array.from(preview.matchAll(/History|details/g),
+              ({index,0:word}) => ({start:index,end:index+word.length})),
+          }));
+          handlers.onItem({type:"matches",labels:{sess_a:{title,archived:false}},matches});
+          handlers.onItem({type:"done",progress:{discovery_complete:true,pending_sources:0}});
+        };
         return () => {};
       };
     }, title);
@@ -7478,17 +7490,63 @@ async function checkMaskedSessionTitle(context, origin, locale) {
     assert.ok(await edit.evaluate((el, original) => el.value === original, title));
     await edit.press("Escape");
     assert.deepEqual(await exposed(), []);
-    await page.locator('[data-action="search-history"]:visible').first().click();
     const search = page.locator("search.rsi-history-search");
     const recent = search.locator('[data-history=recent] [data-session-id="sess_a"]');
-    assert.ok((await recent.innerText()).includes(masked));
-    await search.getByRole("searchbox").fill("History");
-    const result = search.locator('[data-history=messages] [data-session-id="sess_a"]');
-    await result.waitFor({timeout:3000});
-    assert.equal(await result.innerText(), masked);
-    assert.equal(await result.locator("button").count(), 0);
+    async function searchTitle() {
+      await page.locator('[data-action="search-history"]:visible').first().click();
+      assert.ok((await recent.innerText()).includes(masked));
+      await search.getByRole("searchbox").fill("History details");
+      await page.waitForFunction(() => Boolean(window.__E2E__.releaseMessages));
+    }
+    // Press each line while the title and the workspace hint are replaced.
+    for (const line of [16, 36]) {
+      await searchTitle();
+      const pressed = await recent.elementHandle();
+      const area = await recent.boundingBox();
+      await page.mouse.move(area.x + 48, area.y + line);
+      await page.mouse.down();
+      await page.evaluate(() => window.__E2E__.releaseSaved());
+      assert.ok(await recent.evaluate((el, pressed) => el === pressed && el === document.activeElement, pressed));
+      assert.equal(await recent.textContent(), masked+" updated");
+      await page.evaluate(() => window.__E2E__.releaseMessages());
+      const result = search.locator('[data-history=messages] [data-session-id="sess_a"]');
+      await result.waitFor({timeout:3000});
+      assert.ok(await result.evaluate((el, pressed) => el === pressed && el === document.activeElement, pressed));
+      assert.equal(await search.locator('[data-session-id="sess_a"]').count(), 1);
+      assert.equal(await search.locator("form").getAttribute("aria-busy"), null);
+      assert.equal(await result.innerText(), masked);
+      if (line === 16) {
+        assert.deepEqual(await result.locator("mark").allTextContents(), ["History","details"]);
+        assert.equal(await result.locator("button").count(), 0);
+        const preview = search.locator('[data-history=messages] p').first();
+        assert.ok((await preview.textContent()).startsWith("…"));
+        assert.ok(await preview.evaluate(el => {
+          const marks = [...el.querySelectorAll("mark")];
+          return marks.length === 2 && marks.every(mark =>
+            mark.getBoundingClientRect().bottom <= el.getBoundingClientRect().bottom + 1);
+        }));
+        assert.equal(await search.locator('[data-history=messages] details .rsi-mask-toggle').count(), 1);
+        assert.deepEqual(await exposed(), []);
+        if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"masked-search-"+locale+".png")});
+      }
+      await pressed.dispose();
+      await page.mouse.up();
+      await search.waitFor({state:"detached",timeout:3000});
+    }
+
+    await searchTitle();
+    await page.evaluate(() => {
+      window.__E2E__.releaseMessages();
+      window.__E2E__.releaseSaved();
+    });
+    const other = search.locator('[data-history=messages] details');
+    await other.locator("summary").click();
+    const toggle = other.locator(".rsi-mask-toggle");
+    for (const expected of ["true","false"]) {
+      await toggle.locator("svg").click({timeout:3000});
+      assert.equal(await toggle.getAttribute("aria-pressed",{timeout:3000}), expected);
+    }
     assert.deepEqual(await exposed(), []);
-    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"masked-search-"+locale+".png")});
   } finally { await page.close(); }
 }
 

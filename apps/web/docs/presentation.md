@@ -1490,18 +1490,31 @@ already in progress. Enter returns from an opened original to that query.
 Changing the query starts at the top. Starting the body search or appending
 another page keeps the user's position in the results. Asking the Host to
 index more starts a fresh result list.
-Results appear as each source responds. Keep the loading indicator until both
-the first saved-title page and the message scan have settled. Show the empty
+Results appear as each source responds. The form stays busy and shows its
+loading indicator until both the saved-title page and the message scan settle.
+This includes pagination and continuing an interrupted index. Show the empty
 state only if both searches finished with no matches or errors. A partial
-scan keeps its progress notice and continuation action.
-The archive filter limits the view to archived title matches. Streamed
-message results appear below local and saved conversation titles. Once a
-message matches, its excerpt takes the place of the duplicate title entry
-unless that entry still has focus. The last term supports prefix matches.
-Use inline highlights for each matched term in titles and excerpts. Plain
-text highlights use the server's UTF-16 spans. Credentials stay masked.
-Native hits share one conversation
-button across pages in order of first match. Show the first matching excerpt
+scan keeps its progress notice and continuation action. A failed or stale
+message stream discards its excerpts and labels. Independently matched
+conversation titles remain available.
+The archive filter limits the view to archived title matches. When a
+message matches a visible title, show the excerpt in the same row. The
+Session button keeps a pointer press and keyboard focus even when the
+displayed title changes during a search.
+Other message results follow the title page. Changing the title page keeps
+its message results available below the new titles. The whole message
+row opens the match, except when selecting text
+or operating its disclosure and credential controls. The last term supports
+prefix matches.
+Highlight each literal query term wherever it occurs in a title. Quotation
+marks and whitespace separate terms. A fuzzy match alone adds no highlight.
+Use the Host's UTF-16 spans for message excerpts. In the two visible lines,
+favor the longest group of matches separated by at most three punctuation
+or whitespace characters. Keep up to 16 UTF-16 units before that phrase,
+preserve whole code points and show an ellipsis for an omitted prefix.
+Scan the complete preview for credentials before shortening it. Previews
+with a credential retain the full masked rendering and its reveal controls.
+Native hits share one conversation button across pages. Show the first matching excerpt
 under its title. Keep subsequent excerpts in a single disclosure in result order
 so long conversations cannot crowd out other hits. External hits open different original
 records and keep separate buttons. The first match includes its current native label from

@@ -43,15 +43,49 @@ function mark(host: HTMLElement, text: string, ranges: readonly Highlight[], off
   if (cursor < text.length) host.append(text.slice(cursor));
 }
 
-function markTitle(button: HTMLButtonElement, title: string, query: string) {
-  const start = query ? title.toLowerCase().indexOf(query) : -1;
-  if (start < 0) {
+function markTitle(button: HTMLButtonElement, title: string, terms: readonly string[] | null) {
+  let ranges: Highlight[] | undefined;
+  if (terms) {
+    const folded = title.toLowerCase();
+    // Case conversion can expand a character and shift subsequent offsets.
+    const text = folded.length === title.length ? folded : title;
+    for (const term of terms) {
+      for (let at = text.indexOf(term); at >= 0; at = text.indexOf(term, at + 1)) {
+        (ranges ??= []).push({ start: at, end: at + term.length });
+      }
+    }
+    if (terms.length > 1) ranges?.sort((a, b) => a.start - b.start || b.end - a.end);
+  }
+  if (!ranges) {
     button.textContent = title;
     return;
   }
   const label = button.ownerDocument.createElement("span");
-  mark(label, title, [{ start, end: start + query.length }]);
+  mark(label, title, ranges);
   button.replaceChildren(label);
+}
+
+/** Leave one short line of context before the strongest phrase in a two-line excerpt. */
+function excerptOffset(text: string, ranges: readonly Highlight[]) {
+  const lead = 16;
+  if (!ranges.length || ranges[ranges.length - 1]!.start <= lead) return 0;
+  let anchor = 0, best = 0, start = 0, length = 0, end = 0;
+  for (const span of ranges) {
+    if (!length || span.start - end > 3 || /[\p{L}\p{N}\p{M}_]/u.test(text.slice(end, span.start))) {
+      start = span.start;
+      length = 0;
+    }
+    length += span.end - span.start;
+    if (length > best) {
+      best = length;
+      anchor = start;
+    }
+    end = span.end;
+  }
+  if (anchor <= lead) return 0;
+  const offset = anchor - lead;
+  const unit = text.charCodeAt(offset);
+  return unit >= 0xdc00 && unit <= 0xdfff ? offset - 1 : offset;
 }
 
 export function createHistorySearch(doc: Document, controller: WorkbenchController, close: (selected: boolean) => void) {
@@ -63,7 +97,7 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
     el.className = "rsi-btn";
     el.type = "button";
     el.textContent = text;
-    el.addEventListener("click", action);
+    el.onclick = action;
     return el;
   }
   const form = doc.createElement("form");
@@ -131,12 +165,18 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
   let cachedWsPathMap: Map<string, string> | undefined;
   let titleTimer: number | undefined;
   let searchingTitles = false;
+  let searchingMessages = false;
   let pending: AbortController | undefined;
   let stopStream: (() => void) | undefined;
   let trigger: (() => void) | undefined;
-  const rows = new Map<string, { row: HTMLElement; activate: () => void }>();
+  const rows = new Map<string, HTMLElement>();
   const recentRows = new Map<string, HTMLButtonElement>();
   let currentQuery = "";
+
+  function clearTitles() {
+    recentRows.clear();
+    if (recent.childElementCount) recent.replaceChildren();
+  }
 
   function select(item: ConversationLabel | string) {
     cancel();
@@ -149,7 +189,9 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
     titleTimer = undefined;
     trigger = undefined;
     searchingTitles = false;
+    searchingMessages = false;
     titleSkeleton.hidden = true;
+    form.removeAttribute("aria-busy");
     pending?.abort();
     pending = undefined;
     stopStream?.();
@@ -160,8 +202,15 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
     return (pending ??= new AbortController()).signal;
   }
 
+  function loading() {
+    if (!titleSkeleton.hidden) return;
+    form.setAttribute("aria-busy", "true");
+    titleSkeleton.hidden = false;
+  }
+
   function settleResults() {
-    if (searchingTitles || form.hasAttribute("aria-busy")) return;
+    if (searchingTitles || searchingMessages) return;
+    form.removeAttribute("aria-busy");
     titleSkeleton.hidden = true;
     if (!status.textContent && !recent.childElementCount && !results.childElementCount) {
       status.textContent = t(archived.checked ? "archive.empty" : "history.none");
@@ -173,6 +222,7 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
     cancel();
     currentQuery = input.value.trim();
     const query = currentQuery.toLowerCase();
+    const terms = query.match(/[^"\s]+/gu);
     rows.clear();
     const nextPlaceholder = t(archived.checked ? "archive.query" : "nav.searchPlaceholder");
     if (input.placeholder !== nextPlaceholder) {
@@ -194,18 +244,27 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
       } else found = sessions;
     }
     if (recent.hidden) recent.hidden = false;
+    clearTitles();
     let positions: Map<string, number> | undefined;
     let start = 0;
+    let visibleStart = 0;
     let next: object | null = null;
     let canRestore = false;
+    const withMessages = !!query && mode !== "composing" && !archived.checked;
     function page(focusRow?: string) {
       const focused = focusRow ?? (recent.contains(doc.activeElement) ? (doc.activeElement as HTMLElement).dataset.sessionId : undefined);
+      if (visibleStart !== start) {
+        for (const group of recent.children) {
+          if ((group as HTMLElement).dataset.history === "messages") results.append(group.firstElementChild!);
+        }
+        clearTitles();
+        visibleStart = start;
+      }
       const snap = controller.store.getSnapshot();
       const wsList = snap.workspaces ?? [];
       const activeId = snap.activeSessionId;
       const end = Math.min(start + 32, found.length);
-      recentRows.clear();
-      recent.replaceChildren();
+      let position = 0;
       if (cachedWsSource !== wsList || !cachedWsMap || !cachedWsPathMap) {
         cachedWsSource = wsList;
         cachedWsMap = workspaceLabels(wsList);
@@ -216,11 +275,18 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
       for (let i = start; i < end; ++i) {
         const item = found[i]!;
         const id = item.sessionId;
+        const message = rows.get(id);
+        if (message) {
+          if (message.parentElement !== results) position++;
+          continue;
+        }
         const title = conversationTitle(item.title, item.draftKind);
-        const row = button("", () => select(item));
-        markTitle(row, title, query);
-        recentRows.set(id, row);
-        row.hidden = rows.has(id);
+        const before = recent.children[position++] ?? null;
+        const previous = recentRows.get(id);
+        const activate = () => select(item);
+        const row = previous ?? button("", activate);
+        if (previous) row.onclick = activate;
+        if (!previous || row.textContent !== title) markTitle(row, title, terms);
         row.className = "rsi-btn rsi-search-result-row" + (id === activeId ? " is-active" : "");
         row.dataset.sessionId = id;
         row.title = item.cwd;
@@ -231,6 +297,7 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
           || (normCwd.endsWith("/default-workspace") || normCwd.endsWith("\\default-workspace") ? t("workspace.default") : "")
           || (normCwd ? normCwd.split(/[\\/]/).pop() || normCwd : "");
         if (wsHint) row.dataset.workspaceHint = wsHint;
+        else delete row.dataset.workspaceHint;
         if (archived.checked && canRestore) {
           const line = doc.createElement("div");
           line.className = "rsi-archive-result";
@@ -252,10 +319,21 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
           });
           restore.setAttribute("aria-label", `${t("archive.restore")} · ${title}`);
           line.append(row, restore);
-          recent.append(line);
-        } else recent.append(row);
-        if (id === focused) row.focus();
+          recent.insertBefore(line, before);
+        } else if (!previous) {
+          if (withMessages) {
+            // Give a potential excerpt its final row now. Even moveBefore cancels a held click.
+            recentRows.set(id, row);
+            const group = doc.createElement("div");
+            const card = doc.createElement("div");
+            card.append(row);
+            group.append(card);
+            recent.insertBefore(group, before);
+          } else recent.insertBefore(row, before);
+        }
+        if (id === focused && doc.activeElement !== row) row.focus();
       }
+      while (recent.childElementCount > position) recent.lastElementChild!.remove();
       if (start) recent.append(button(t("workspace.back"), () => { start -= 32; page(found[start]?.sessionId); }));
       if (found.length > start + 32 || next) {
         const more = button(t("history.moreTitles"), () => {
@@ -269,7 +347,7 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
     async function searchTitles(after: object | null) {
       const signal = requestSignal();
       searchingTitles = true;
-      if (!after && archived.checked) titleSkeleton.hidden = false;
+      loading();
       try {
         const matches = await controller.searchConversations(query, after, signal, archived.checked);
         if (signal.aborted || (!archived.checked && !after && !matches.entries.length && !matches.next)) return;
@@ -309,7 +387,6 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
       }
     }
     page();
-    if (form.hasAttribute("aria-busy")) form.removeAttribute("aria-busy");
     if (results.childElementCount) clearResults();
     if (actions.childElementCount) actions.replaceChildren();
     if (status.textContent) status.textContent = "";
@@ -318,13 +395,13 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
       if (archived.checked) void searchTitles(null);
       return;
     }
-    titleSkeleton.hidden = false;
+    loading();
     trigger = () => {
       window.clearTimeout(titleTimer);
       titleTimer = undefined;
       trigger = undefined;
       void searchTitles(null);
-      if (!archived.checked) search();
+      if (!archived.checked) search(terms, page);
     };
     if (mode === "submit") trigger();
     else titleTimer = window.setTimeout(trigger, 150);
@@ -358,42 +435,46 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
     finally { if (!signal.aborted) form.removeAttribute("aria-busy"); }
   }
 
-  function search(page?: {after: object} | {continuation: string | null}) {
+  function search(terms: readonly string[] | null, refreshTitles: () => void, page?: {after: object} | {continuation: string | null}) {
     const query = currentQuery;
-    if (!query || form.hasAttribute("aria-busy")) return;
+    if (!query || searchingMessages) return;
+    searchingMessages = true;
     const after = page && "after" in page ? page.after : null;
     const continuation = page && "continuation" in page ? page.continuation : null;
     const signal = requestSignal();
+    function discardMatches() {
+      clearResults();
+      if (rows.size) {
+        rows.clear();
+        clearTitles();
+        refreshTitles();
+      }
+    }
     if (page) {
       if (!after) {
         scroll.scrollTop = 0;
-        clearResults();
-        for (const candidate of recentRows.values()) candidate.hidden = false;
-        rows.clear();
+        discardMatches();
       }
       actions.replaceChildren();
-      titleSkeleton.hidden = false;
+      loading();
       status.textContent = "";
     }
-    form.setAttribute("aria-busy", "true");
     let complete = false;
     function finish() {
       complete = true;
-      form.removeAttribute("aria-busy");
+      searchingMessages = false;
       settleResults();
     }
     function fail(error: unknown) {
       if (signal.aborted || complete) return;
-      rows.clear();
-      clearResults();
+      discardMatches();
       failure(signal, error);
       finish();
     }
     function add(match: Match, labels: MatchLabels) {
       const {id, kind} = match.scope.conversation;
-      let result = kind === "native" ? rows.get(id) : undefined;
-      if (!result) {
-        const row = doc.createElement("div");
+      let row = kind === "native" ? rows.get(id) : undefined;
+      if (!row) {
         let label: ConversationLabel | undefined;
         if (kind === "native") {
           const current = Object.hasOwn(labels, id) ? labels[id] : undefined;
@@ -401,29 +482,44 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
             : sessions.find(item => item.sessionId === id);
         }
         const activate = kind === "native" ? () => select(label ?? id) : () => void readOriginal(match);
-        const open = button(id, activate);
+        const candidate = kind === "native" ? recentRows.get(id) : undefined;
+        const open = candidate ?? button(id, activate);
+        if (candidate) {
+          recentRows.delete(id);
+          row = open.parentElement!;
+          row.parentElement!.dataset.history = "messages";
+          open.className = "rsi-btn";
+          open.onclick = activate;
+          delete open.dataset.workspaceHint;
+        } else {
+          row = doc.createElement("div");
+          row.append(open);
+          results.append(row);
+        }
         open.title = match.label;
-        result = {row, activate};
+        // Identify the control before a credential toggle replaces its own icon.
+        row.addEventListener("click", event => {
+          if ((event.target as Element).closest("button, summary") || doc.getSelection()?.isCollapsed === false) return;
+          activate();
+        }, true);
         if (kind === "native") {
           open.dataset.sessionId = id;
-          rows.set(id, result);
+          rows.set(id, row);
           if (id === controller.store.getSnapshot().activeSessionId) row.className = "is-active";
-          if (label) markTitle(open, conversationTitle(label.title, label.draftKind), query.toLowerCase());
-          const candidate = recentRows.get(id);
-          if (candidate && candidate !== doc.activeElement) candidate.hidden = true;
+          if (label) {
+            const title = conversationTitle(label.title, label.draftKind);
+            if (!candidate || open.textContent !== title) markTitle(open, title, terms);
+          }
         }
-        row.append(open);
-        results.append(row);
       }
-      const {row, activate} = result;
       const excerpt = doc.createElement("p");
-      mask(excerpt, match.hit.preview, undefined, (host, kind, part, offset) => {
-        if (kind === "text") mark(host, part, match.highlights, offset);
+      mask(excerpt, match.hit.preview, undefined, (host, kind, part, offset, source) => {
+        if (kind !== "text") return;
+        // Keep the complete masked preview whenever the scanner found a credential.
+        const skip = part.length === source.length ? excerptOffset(part, match.highlights) : 0;
+        if (skip) host.append("…");
+        mark(host, part.slice(skip), match.highlights, offset + skip);
         return undefined;
-      });
-      excerpt.addEventListener("click", event => {
-        if ((event.target as Element).closest("button") || doc.getSelection()?.isCollapsed === false) return;
-        activate();
       });
       if (row.children.length < 2) {
         row.append(excerpt);
@@ -455,10 +551,10 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
           }
           const {progress, next} = frame;
           const partial = !progress.discovery_complete || progress.pending_sources > 0 || progress.metadata_unavailable || progress.capacity_limited;
-          if (next) actions.append(button(t("history.more"), () => search({after:next})));
+          if (next) actions.append(button(t("history.more"), () => search(terms, refreshTitles, {after:next})));
           if (partial) {
             status.textContent = t("history.partial");
-            const more = button(t("history.index"), () => search({continuation:progress.continuation}));
+            const more = button(t("history.index"), () => search(terms, refreshTitles, {continuation:progress.continuation}));
             more.dataset.action = "index-history";
             actions.append(more);
           }

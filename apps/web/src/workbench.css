@@ -10535,7 +10535,9 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   text-decoration-skip-ink: none;
   text-underline-offset: -.92em;
 }
-.rsi-history-results .rsi-search-result-row[hidden] { display: none; }
+/* Both title marks and workspace hints may disappear while the button is pressed. */
+.rsi-history-results button[data-session-id] > span,
+.rsi-history-results .rsi-search-result-row::after { pointer-events: none; }
 .rsi-history-results .rsi-search-result-row > span {
   white-space: nowrap;
   text-overflow: ellipsis;
