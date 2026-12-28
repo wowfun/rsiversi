@@ -11,8 +11,6 @@ pub use attempt::{
     ProfileAttempt, ProfileAttemptOrigin, ProfileAttemptOutcome, ProfileFailureKind,
 };
 use bindings::{BindingSnapshot, EffectiveBindings, Namespace};
-use futures_util::FutureExt as _;
-use futures_util::stream::{FuturesUnordered, StreamExt as _};
 use updates::Command;
 pub use updates::{ProfileInput, ProfileUpdateHandle, ProfileUpdateTicket};
 #[cfg(not(target_family = "wasm"))]
@@ -52,7 +50,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 #[cfg(not(target_family = "wasm"))]
 use std::time::Duration;
-use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc, watch};
+#[cfg(not(target_family = "wasm"))]
+use tokio::sync::Notify;
+use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 #[cfg(not(target_family = "wasm"))]
@@ -799,6 +799,7 @@ impl BoundLeaf {
 
 #[derive(Debug)]
 struct ActiveLeaf {
+    changes: watch::Receiver<rsi_meta::FiberSnapshot>,
     resolved: ResolvedLeaf,
     handle: FiberHandle,
     position: rsi_meta::ChildPosition,
@@ -819,7 +820,6 @@ struct Controller {
     state: Mutex<Option<ControllerState>>,
     reload_lock: AsyncMutex<()>,
     status_tx: watch::Sender<ProfileStatus>,
-    membership_changed: Notify,
     #[cfg(not(target_family = "wasm"))]
     dirty: AtomicBool,
     #[cfg(not(target_family = "wasm"))]
@@ -876,7 +876,6 @@ impl Controller {
             state: Mutex::new(None),
             reload_lock: AsyncMutex::new(()),
             status_tx,
-            membership_changed: Notify::new(),
             #[cfg(not(target_family = "wasm"))]
             dirty: AtomicBool::new(false),
             #[cfg(not(target_family = "wasm"))]
@@ -945,7 +944,7 @@ impl Controller {
     }
 
     fn status(&self) -> ProfileStatus {
-        self.refresh_observed(false)
+        self.refresh_observed()
             .unwrap_or_else(|| self.status_tx.borrow().clone())
     }
 
@@ -1110,7 +1109,6 @@ impl Controller {
                     state.watcher = self.watcher_health(&state.watch_plan);
                     self.publish_locked_state(state)
                 };
-                self.membership_changed.notify_one();
                 Ok(ReloadOutcome::RolledBack {
                     status,
                     error,
@@ -1164,8 +1162,8 @@ impl Controller {
     }
 
     fn reload_base(&self) -> Result<(u64, ProfileHealth, Context, ResolvedTarget)> {
-        let state = self.state.lock().expect("Profile state poisoned");
-        let state = state.as_ref().ok_or(ProfileError::Stopped)?;
+        let mut state = self.state.lock().expect("Profile state poisoned");
+        let state = state.as_mut().ok_or(ProfileError::Stopped)?;
         let revision = state
             .revision
             .checked_add(1)
@@ -1179,16 +1177,8 @@ impl Controller {
                 .positions
                 .insert(leaf.resolved.candidate.id().clone(), leaf.position.clone());
         }
-        Ok((
-            revision,
-            if matches!(state.changes.has_changed(), Ok(true)) {
-                status_from_state(state, self.limits.maximum_diagnostic_bytes).health
-            } else {
-                state.health
-            },
-            state.context.clone(),
-            previous,
-        ))
+        self.refresh_members(state);
+        Ok((revision, state.health, state.context.clone(), previous))
     }
 
     fn prepare_rollback(&self, context: &Context) -> Result<RollbackTarget> {
@@ -1200,9 +1190,10 @@ impl Controller {
             previous.bindings.positions.clear();
             previous.bindings.effective.clear();
             for leaf in &state.active {
-                if settled_failure(leaf.resolved.candidate.id(), &leaf.handle.snapshot().state)
-                    .is_some()
-                {
+                if matches!(
+                    leaf.changes.borrow().state,
+                    FiberState::Failed(_) | FiberState::Disposed
+                ) {
                     continue;
                 }
                 previous.leaves.push(leaf.resolved.clone());
@@ -1326,6 +1317,7 @@ impl Controller {
             active.insert(
                 position,
                 ActiveLeaf {
+                    changes: handle.subscribe(),
                     position: candidate.target.bindings.positions[resolved.candidate.id()].clone(),
                     resolved: resolved.clone(),
                     handle,
@@ -1414,30 +1406,26 @@ impl Controller {
         acknowledge_restart: bool,
         failure: Option<&str>,
     ) -> ProfileStatus {
-        let status = {
-            let mut state = self.state.lock().expect("Profile state poisoned");
-            let state = state.as_mut().expect("checked active state");
-            state.revision = revision;
-            if acknowledge_restart {
-                state.input_restart_required = false;
-            }
-            state.health = if failure.is_some() {
-                ProfileHealth::Degraded
-            } else if state.input_restart_required {
-                ProfileHealth::RestartRequired
-            } else {
-                ProfileHealth::Converged
-            };
-            state.target = target.clone();
-            state.converged_target = target;
-            state.active = active;
-            state.watch_plan = watch_plan;
-            state.watcher = self.watcher_health(&state.watch_plan);
-            state.diagnostic = failure.map(str::to_owned);
-            self.publish_locked_state(state)
+        let mut state = self.state.lock().expect("Profile state poisoned");
+        let state = state.as_mut().expect("checked active state");
+        state.revision = revision;
+        if acknowledge_restart {
+            state.input_restart_required = false;
+        }
+        state.health = if failure.is_some() {
+            ProfileHealth::Degraded
+        } else if state.input_restart_required {
+            ProfileHealth::RestartRequired
+        } else {
+            ProfileHealth::Converged
         };
-        self.membership_changed.notify_one();
-        status
+        state.target = target.clone();
+        state.converged_target = target;
+        state.active = active;
+        state.watch_plan = watch_plan;
+        state.watcher = self.watcher_health(&state.watch_plan);
+        state.diagnostic = failure.map(str::to_owned);
+        self.publish_locked_state(state)
     }
 
     fn complete_partial(
@@ -1474,20 +1462,16 @@ impl Controller {
         diagnostic: String,
         watch_plan: WatchPlan,
     ) -> ProfileStatus {
-        let status = {
-            let mut state = self.state.lock().expect("Profile state poisoned");
-            let state = state.as_mut().expect("checked active state");
-            state.revision = revision;
-            state.health = ProfileHealth::Degraded;
-            state.target = target;
-            state.active = active;
-            state.diagnostic = Some(diagnostic);
-            state.watch_plan = watch_plan;
-            state.watcher = self.watcher_health(&state.watch_plan);
-            self.publish_locked_state(state)
-        };
-        self.membership_changed.notify_one();
-        status
+        let mut state = self.state.lock().expect("Profile state poisoned");
+        let state = state.as_mut().expect("checked active state");
+        state.revision = revision;
+        state.health = ProfileHealth::Degraded;
+        state.target = target;
+        state.active = active;
+        state.diagnostic = Some(diagnostic);
+        state.watch_plan = watch_plan;
+        state.watcher = self.watcher_health(&state.watch_plan);
+        self.publish_locked_state(state)
     }
 
     fn publish_preflight_error(&self, error: &ProfileError) {
@@ -1531,21 +1515,27 @@ impl Controller {
         false
     }
 
-    fn refresh_observed(&self, from_watcher: bool) -> Option<ProfileStatus> {
+    fn refresh_observed(&self) -> Option<ProfileStatus> {
         let mut state = self.state.lock().expect("Profile state poisoned");
-        let state = state.as_mut()?;
-        // A child watch may wake before the corresponding Runtime invalidation.
+        self.refresh_members(state.as_mut()?)
+    }
+
+    fn refresh_members(&self, state: &mut ControllerState) -> Option<ProfileStatus> {
         if state.health == ProfileHealth::Converging
-            || (!from_watcher && !matches!(state.changes.has_changed(), Ok(true)))
+            || !matches!(state.changes.has_changed(), Ok(true))
         {
             return None;
         }
-        Some(self.publish_locked_state(state))
+        // A runtime publication can concern an unrelated service or sibling.
+        state.changes.revision();
+        state
+            .active
+            .iter()
+            .any(|leaf| matches!(leaf.changes.has_changed(), Ok(true)))
+            .then(|| self.publish_locked_state(state))
     }
 
     fn publish_locked_state(&self, state: &mut ControllerState) -> ProfileStatus {
-        // A change during collection must remain visible to the next reader.
-        state.changes.revision();
         let status = status_from_state(state, self.limits.maximum_diagnostic_bytes);
         state.health = status.health;
         state.diagnostic.clone_from(&status.diagnostic);
@@ -1707,46 +1697,17 @@ impl Controller {
         }
     }
 
-    async fn refresh_loop(self: &Arc<Self>, mut stop: watch::Receiver<bool>) {
+    async fn refresh_loop(
+        &self,
+        mut changes: rsi_meta::RuntimeChanges,
+        mut stop: watch::Receiver<bool>,
+    ) {
         loop {
-            let receivers = self
-                .state
-                .lock()
-                .expect("Profile state poisoned")
-                .as_ref()
-                .map(|state| {
-                    state
-                        .active
-                        .iter()
-                        .map(|entry| entry.handle.subscribe())
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
-            let _ = self.refresh_observed(true);
-            let mut subscriptions = receivers
-                .into_iter()
-                .map(next_child_change)
-                .collect::<FuturesUnordered<_>>();
-            loop {
-                tokio::select! { biased;
-                    stop_change = stop.changed() => {
-                        if stop_change.is_err() || *stop.borrow() { return; }
-                    }
-                    () = self.membership_changed.notified() => break,
-                    changed = subscriptions.next(), if !subscriptions.is_empty() => {
-                        if let Some((receiver, open)) = changed {
-                            let mut ready = vec![(receiver, open)];
-                            // Removed subscriptions cannot contribute twice to this batch.
-                            while let Some(Some(change)) = subscriptions.next().now_or_never() {
-                                ready.push(change);
-                            }
-                            let _ = self.refresh_observed(true);
-                            for (receiver, open) in ready {
-                                if open { subscriptions.push(next_child_change(receiver)); }
-                            }
-                            tokio::task::yield_now().await;
-                        }
-                    }
+            tokio::select! { biased;
+                _ = stop.changed() => return,
+                change = changes.changed() => {
+                    if change.is_err() { return; }
+                    self.refresh_observed();
                 }
             }
         }
@@ -1919,6 +1880,7 @@ impl PluginFactory for ProfileFactory {
             .context()
             .provide_local::<ProfileControlContract>(service)?;
 
+        let changes = plan.context().runtime().subscribe();
         control
             .start_initial(plan.context().clone(), candidate)
             .await?;
@@ -1954,7 +1916,7 @@ impl PluginFactory for ProfileFactory {
         handles.push(control.execution.spawn({
             let control = Arc::clone(&control);
             let stop = tasks.stop.subscribe();
-            async move { control.refresh_loop(stop).await }
+            async move { control.refresh_loop(changes, stop).await }
         }));
         *tasks.handles.lock().expect("Profile task owner poisoned") = Some(handles);
         Ok(())
@@ -2095,7 +2057,7 @@ fn keep_leaf(active: &ActiveLeaf, resolved: &ResolvedLeaf, bound: &BoundLeaf) ->
     resolved_leaf_equal(&active.resolved, resolved)
         && active.bindings == bound.bindings
         && matches!(
-            active.handle.snapshot().state,
+            active.changes.borrow().state,
             FiberState::Active | FiberState::Pending(_) | FiberState::Loading
         )
 }
@@ -2165,9 +2127,9 @@ fn settled_failure(instance: &rsi_meta::InstanceId, state: &FiberState) -> Optio
     }
 }
 
-fn redacted_instance_state(state: FiberState) -> ProfileInstanceState {
+fn redacted_instance_state(state: &FiberState) -> ProfileInstanceState {
     match state {
-        FiberState::Pending(report) => ProfileInstanceState::Pending(report),
+        FiberState::Pending(report) => ProfileInstanceState::Pending(report.clone()),
         FiberState::Loading => ProfileInstanceState::Loading,
         FiberState::Active => ProfileInstanceState::Active,
         FiberState::Failed(_) => ProfileInstanceState::Failed,
@@ -2176,7 +2138,10 @@ fn redacted_instance_state(state: FiberState) -> ProfileInstanceState {
     }
 }
 
-fn status_from_state(state: &ControllerState, maximum_diagnostic_bytes: usize) -> ProfileStatus {
+fn status_from_state(
+    state: &mut ControllerState,
+    maximum_diagnostic_bytes: usize,
+) -> ProfileStatus {
     let mut failure = (state.active.len() != state.converged_target.leaves.len())
         .then(|| "accepted Profile has unavailable members".to_owned());
     let mut status = ProfileStatus {
@@ -2187,16 +2152,16 @@ fn status_from_state(state: &ControllerState, maximum_diagnostic_bytes: usize) -
         target: state.target.status.clone(),
         observed: state
             .active
-            .iter()
+            .iter_mut()
             .map(|entry| {
-                let snapshot = entry.handle.snapshot();
+                let snapshot = entry.changes.borrow_and_update();
                 if failure.is_none() {
                     failure = settled_failure(entry.resolved.candidate.id(), &snapshot.state);
                 }
                 ProfileInstanceStatus {
                     id: entry.resolved.candidate.id().clone(),
-                    factory: snapshot.factory,
-                    state: redacted_instance_state(snapshot.state),
+                    factory: snapshot.factory.clone(),
+                    state: redacted_instance_state(&snapshot.state),
                 }
             })
             .collect(),
@@ -2245,13 +2210,6 @@ fn stopped_status() -> ProfileStatus {
         diagnostic: None,
         last_attempt: None,
     }
-}
-
-async fn next_child_change(
-    mut receiver: watch::Receiver<rsi_meta::FiberSnapshot>,
-) -> (watch::Receiver<rsi_meta::FiberSnapshot>, bool) {
-    let open = receiver.changed().await.is_ok();
-    (receiver, open)
 }
 
 #[cfg(test)]
@@ -2466,7 +2424,7 @@ mod tests {
         let instance = InstanceId::new("child");
         let runtime_state = FiberState::Failed("plugin diagnostic".to_owned());
 
-        let state = redacted_instance_state(runtime_state.clone());
+        let state = redacted_instance_state(&runtime_state);
         let diagnostic = settled_failure(&instance, &runtime_state).unwrap();
 
         assert_eq!(state, ProfileInstanceState::Failed);

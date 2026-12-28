@@ -1,18 +1,47 @@
 //! The process counter is shared, so keep this lifecycle in a separate test binary.
 #![cfg(feature = "parity-counters")]
 
+use async_trait::async_trait;
 use rsi_host::{HostBuilder, ProfileProgram, WatcherHealth};
+use rsi_meta::{
+    ActivationPlan, ConfigValue, Context, LocalContract, PluginFactory, PreparedActivation,
+    UpdateMode,
+};
 use rsi_meta_profile::{ProfileBundle, ProfileLimits};
 use std::collections::BTreeMap;
+use std::sync::{Arc, OnceLock};
+
+#[derive(Debug, Default)]
+struct Probe(OnceLock<Context>);
+
+impl LocalContract for Probe {
+    const KEY: &'static str = "observations.probe";
+    type Service = ();
+}
+
+#[async_trait]
+impl PluginFactory for Probe {
+    fn prepare(&self, _: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
+        Ok(PreparedActivation::unchanged())
+    }
+
+    async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
+        self.0.set(plan.context().clone()).unwrap();
+        Ok(())
+    }
+}
 
 #[tokio::test]
 async fn host_and_profile_work_reaches_the_application_counters() {
-    let host = HostBuilder::without_paths("worker")
-        .execution(rsi_meta::Execution::native(
-            tokio::runtime::Handle::current(),
-        ))
-        .build()
+    let mut builder = HostBuilder::without_paths("worker").execution(rsi_meta::Execution::native(
+        tokio::runtime::Handle::current(),
+    ));
+    let probe = Arc::new(Probe::default());
+    builder.register_local_contract::<Probe>().unwrap();
+    builder
+        .register_linked("probe", "1", UpdateMode::Replayable, probe.clone())
         .unwrap();
+    let host = builder.build().unwrap();
     rsi_counters::snapshot(true);
     let identity = host.composition_digest().unwrap();
     let composition = rsi_counters::snapshot(true);
@@ -21,16 +50,42 @@ async fn host_and_profile_work_reaches_the_application_counters() {
     let program = ProfileProgram::from_bundle(
         ProfileBundle::new(
             "root.toml",
-            BTreeMap::from([("root.toml".into(), b"format = 1".to_vec())]),
+            BTreeMap::from([(
+                "root.toml".into(),
+                br#"format = 1
+[[steps]]
+kind = "plugin"
+id = "probe"
+plugin = "probe"
+"#
+                .to_vec(),
+            )]),
             &ProfileLimits::default(),
         )
         .unwrap(),
     );
     rsi_counters::snapshot(true);
     let running = host.start_program(program).await.unwrap();
-    assert_eq!(running.profile_status().watcher(), WatcherHealth::Inactive);
-    assert!(running.shutdown().await.is_clean());
+    let status = running.profile_status();
     let [locks, identities, digests, codecs, _, checks, _, budgets] = rsi_counters::snapshot(true);
+    assert_eq!(status.watcher(), WatcherHealth::Inactive);
+    assert_eq!(status.observed().len(), 1);
+
+    let changes = running.subscribe_profile();
+    let supply = probe
+        .0
+        .get()
+        .unwrap()
+        .provide_local::<Probe>(Arc::new(()))
+        .unwrap();
+    rsi_counters::snapshot(true);
+    let observed = running.profile_status();
+    let reads = rsi_counters::snapshot(true)[rsi_counters::Category::Locking as usize];
+    assert!(supply.dispose().await.is_clean());
+    assert!(!changes.has_changed().unwrap());
+    assert!(running.shutdown().await.is_clean());
+    assert_eq!(status, observed);
+    assert_eq!(reads, 1, "only the controller should be read");
     // A Host composition and its Profile source each have a distinct identity.
     assert_eq!((composition[1], composition[2]), (2, 2));
     assert!(locks > 0 && identities > 0 && digests > 0);

@@ -8,7 +8,6 @@ publish = false
 
 [dependencies]
 async-trait.workspace = true
-futures-util.workspace = true
 rhai.workspace = true
 rsi-counters.workspace = true
 rsi-meta = { path = "../core" }

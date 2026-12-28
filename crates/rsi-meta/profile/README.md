@@ -17,10 +17,13 @@ Reading live status returns the snapshot produced by that observation. During
 convergence it returns the last published status. Reading unchanged observations
 retains their revision and leaves subscribers asleep.
 
-Child lifecycle observation drains the currently ready subscription batch before
-publishing one aggregate snapshot. It rearms each child once after publication and
-yields between batches, with stop and membership changes taking precedence.
-Each membership observation samples each active child once. A watcher
+The controller listens for coalesced Runtime changes. A change outside the
+current membership leaves the published observation intact, without locking
+any child. A changed member triggers one aggregate observation of the current
+membership. Updates during that observation remain visible to the next reader.
+Each observation reads each active child's published lifecycle and acknowledges
+that exact publication together. Deciding which children to keep or restore
+only reads that lifecycle and never acknowledges a status update. A watcher
 policy update changes the watcher field alone. Immutable target metadata is
 shared for the resolved target's lifetime. The ordered tree, enabled leaves,
 resolved targets and active leaves share immutable entries. A replacement changes
