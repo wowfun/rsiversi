@@ -263,7 +263,6 @@ struct ResolvedBindings {
 }
 
 struct GenerationData {
-    generation: FiberGeneration,
     attempt_id: u64,
     bindings: BTreeMap<ServiceKey, Arc<ProviderBinding>>,
     local_bindings: BTreeMap<TypeId, Arc<LocalBinding>>,
@@ -277,7 +276,7 @@ struct GenerationData {
     local_listeners: BTreeMap<EventListenerId, LocalListener>,
     children: Vec<Arc<Fiber>>,
     retired_owned_report: CleanupReport,
-    cleanup: Arc<SharedRun<CleanupReport>>,
+    registration_closed: Option<Arc<AtomicBool>>,
     cleanup_phase: Option<CleanupPhase>,
     capabilities: Arc<GenerationCapabilitySet>,
     lease: Arc<AdmissionLease>,
@@ -297,7 +296,6 @@ struct StagedLocalService {
 
 struct ClaimedCleanup {
     retirement: Option<CancellationToken>,
-    generation: FiberGeneration,
     services: Vec<(ServiceSlot, Arc<ProviderBinding>)>,
     local_services: Vec<(LocalSlot, Arc<LocalBinding>)>,
     has_listeners: bool,

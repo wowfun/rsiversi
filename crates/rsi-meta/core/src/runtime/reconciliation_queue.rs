@@ -264,16 +264,6 @@ impl Runtime {
         }
     }
 
-    pub(super) async fn with_reconciliation_slot<F, T>(&self, operation: F) -> T
-    where
-        F: std::future::Future<Output = T>,
-    {
-        let permit = self.inner.resources.reconciliations.acquire().await;
-        RECONCILIATION_SLOT
-            .scope(std::cell::RefCell::new(Some(permit)), operation)
-            .await
-    }
-
     pub(super) fn request_appearances_locked<'a>(
         state: &mut RuntimeState,
         services: impl IntoIterator<Item = &'a ServiceSlot>,
@@ -390,9 +380,12 @@ impl Runtime {
 
     async fn run_scheduled_transition(&self, fiber: Arc<Fiber>) -> Arc<Fiber> {
         let transition = contain_panic_result(
-            std::panic::AssertUnwindSafe(self.drive_transition(&fiber))
-                .catch_unwind()
-                .await,
+            std::panic::AssertUnwindSafe(RECONCILIATION_SLOT.scope(
+                std::cell::RefCell::new(Some(self.inner.resources.reconciliations.acquire().await)),
+                self.drive_transition(&fiber),
+            ))
+            .catch_unwind()
+            .await,
         );
         if transition.is_err() {
             self.mark_terminal_owned(format!(
@@ -421,10 +414,9 @@ impl Runtime {
 
     async fn drive_transition(&self, fiber: &Arc<Fiber>) {
         if fiber.disposal_started() {
-            self.run_scheduled_disposal(Arc::clone(fiber)).await;
+            self.run_scheduled_disposal(fiber).await;
         } else {
-            self.with_reconciliation_slot(self.reconcile_fiber(Arc::clone(fiber)))
-                .await;
+            self.reconcile_fiber(fiber).await;
         }
     }
 

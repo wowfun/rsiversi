@@ -3,33 +3,40 @@
 use super::*;
 
 impl Runtime {
-    #[allow(clippy::too_many_lines)] // Activation, rollback, and publication are one generation transaction.
     pub(super) async fn activate_generation(&self, fiber: &Arc<Fiber>, resolved: ResolvedBindings) {
+        let maximum = self.inner.limits.payloads.maximum_diagnostic_bytes;
+        let error = match self.try_activate_generation(fiber, resolved).await {
+            Ok(()) => return,
+            Err(error) => diagnostics::bound_formatted(format_args!("{error}"), maximum),
+        };
+        let cleanup = self.cleanup_generation(fiber).await;
+        let message = if cleanup.is_clean() {
+            error
+        } else {
+            diagnostics::bound_formatted(
+                format_args!(
+                    "{error}; activation rollback failed: {:?}",
+                    cleanup.failures
+                ),
+                maximum,
+            )
+        };
+        fiber.set_state(FiberState::Failed(message));
+    }
+
+    #[allow(clippy::too_many_lines)] // The same attempt owns installation, callback and publication.
+    async fn try_activate_generation(
+        &self,
+        fiber: &Arc<Fiber>,
+        resolved: ResolvedBindings,
+    ) -> Result<()> {
         let ResolvedBindings {
             attempt: resolved_attempt,
             bindings,
             local_bindings,
         } = resolved;
-        let generation = match self.next_generation_id() {
-            Ok(generation) => generation,
-            Err(error) => {
-                fiber.set_state(FiberState::Failed(diagnostics::bound_formatted(
-                    format_args!("{error}"),
-                    self.inner.limits.payloads.maximum_diagnostic_bytes,
-                )));
-                return;
-            }
-        };
-        let activation_lineage = match self.next_call_id() {
-            Ok(lineage) => lineage,
-            Err(error) => {
-                fiber.set_state(FiberState::Failed(diagnostics::bound_formatted(
-                    format_args!("{error}"),
-                    self.inner.limits.payloads.maximum_diagnostic_bytes,
-                )));
-                return;
-            }
-        };
+        let generation = self.next_generation_id()?;
+        let activation_lineage = self.next_call_id()?;
         let activation_cancellation = CancellationToken::new();
         let resolved_bindings = bindings.clone();
         let resolved_local_bindings = local_bindings.clone();
@@ -64,7 +71,6 @@ impl Runtime {
                     data.generation = generation;
                     data.state = FiberState::Loading;
                     let mut active = GenerationData {
-                        generation,
                         attempt_id,
                         bindings,
                         local_bindings,
@@ -85,7 +91,7 @@ impl Runtime {
                         local_listeners: BTreeMap::new(),
                         children: Vec::new(),
                         retired_owned_report: CleanupReport::default(),
-                        cleanup: Arc::default(),
+                        registration_closed: None,
                         cleanup_phase: None,
                         capabilities: GenerationCapabilitySet::new(),
                         lease: Arc::new(AdmissionLease::default()),
@@ -130,30 +136,9 @@ impl Runtime {
             // fence it. Coalesce a fresh pass explicitly; installation must
             // never rely on notification timing alone.
             self.retry_reconciliation(fiber.id);
-            return;
+            return Ok(());
         };
-        let mut activation_transaction = match activation {
-            Ok(transaction) => transaction,
-            Err(error) => {
-                let cleanup = self.rollback_loading(fiber).await;
-                let error = if cleanup.is_clean() {
-                    diagnostics::bound_formatted(
-                        format_args!("activation transaction failed: {error}"),
-                        self.inner.limits.payloads.maximum_diagnostic_bytes,
-                    )
-                } else {
-                    diagnostics::bound_formatted(
-                        format_args!(
-                            "activation transaction failed: {error}; rollback failed: {:?}",
-                            cleanup.failures
-                        ),
-                        self.inner.limits.payloads.maximum_diagnostic_bytes,
-                    )
-                };
-                fiber.set_state(FiberState::Failed(error));
-                return;
-            }
-        };
+        let mut activation_transaction = activation?;
         // This oldest record belongs to the complete generation, not to the
         // activation stack frame. If plugin code unwinds, outer generation
         // rollback must dispose children and later effects before this root.
@@ -205,52 +190,11 @@ impl Runtime {
         // future and opaque-state destruction.
         drop(config);
         drop(factory);
-        let maximum = self.inner.limits.payloads.maximum_diagnostic_bytes;
-        let activation_error = match result {
-            Ok(()) => None,
-            Err(error) => Some(diagnostics::bound_formatted(
-                format_args!("{error}"),
-                maximum,
-            )),
-        };
-        if let Some(error) = activation_error {
-            // Close setup without starting an independent cleanup driver.
-            // Generation rollback owns the one reverse-ordered transaction and
-            // its complete report.
+        if let Err(error) = result {
             activation_transaction.close_for_runtime_rollback();
-            let cleanup = self.rollback_loading(fiber).await;
-            let error = if cleanup.is_clean() {
-                error
-            } else {
-                diagnostics::bound_formatted(
-                    format_args!(
-                        "{error}; activation rollback failed: {:?}",
-                        cleanup.failures
-                    ),
-                    maximum,
-                )
-            };
-            fiber.set_state(FiberState::Failed(error));
-            return;
+            return Err(error);
         }
-
-        if let Err(error) =
-            self.publish_generation(fiber, generation, target_revision, activation_transaction)
-        {
-            let cleanup = self.rollback_loading(fiber).await;
-            let error = if cleanup.is_clean() {
-                diagnostics::bound_formatted(format_args!("{error}"), maximum)
-            } else {
-                diagnostics::bound_formatted(
-                    format_args!(
-                        "{error}; publication rollback failed: {:?}",
-                        cleanup.failures
-                    ),
-                    maximum,
-                )
-            };
-            fiber.set_state(FiberState::Failed(error));
-        }
+        self.publish_generation(fiber, generation, target_revision, activation_transaction)
     }
 
     fn publish_generation(

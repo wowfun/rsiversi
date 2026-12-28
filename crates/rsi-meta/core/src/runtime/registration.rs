@@ -126,7 +126,7 @@ impl RegistrationContext {
             RemovalAction::Local(rsi_counters::Mutex::new(Some(Box::new(undo)))),
             label.clone(),
         );
-        let (position, retirement, effect) = {
+        let (position, closed, effect) = {
             let mut data = owner.live_on(&fiber)?;
             let position = data
                 .position
@@ -144,7 +144,8 @@ impl RegistrationContext {
             } else {
                 return Err(owner.stale());
             };
-            (position, Arc::clone(&active.cleanup), effect)
+            let closed = active.registration_closed.get_or_insert_default();
+            (position, Arc::clone(closed), effect)
         };
         let lease = RegistrationLease {
             ownership: RegistrationOwnership::new(Arc::clone(&removal), effect),
@@ -153,7 +154,7 @@ impl RegistrationContext {
             runtime.ensure_admitting()?;
             // The exact generation claims cleanup under the Fiber lock before Unloading.
             rsi_counters::observe!(Verification);
-            if retirement.started.load(Ordering::Acquire) {
+            if closed.load(Ordering::Acquire) {
                 return Err(owner.stale());
             }
             publish(RegistrationPosition {

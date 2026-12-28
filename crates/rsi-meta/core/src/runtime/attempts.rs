@@ -55,48 +55,34 @@ enum Reconcile {
 }
 
 impl Runtime {
-    pub(super) fn reconcile_fiber(&self, fiber: Arc<Fiber>) -> BoxFuture<'static, ()> {
-        let runtime = self.clone();
-        Box::pin(async move {
-            let reconciliation = contain_panic_result(
-                std::panic::AssertUnwindSafe(runtime.reconcile_fiber_inner(&fiber))
+    pub(super) async fn reconcile_fiber(&self, fiber: &Arc<Fiber>) {
+        let reconciliation = contain_panic_result(
+            std::panic::AssertUnwindSafe(self.reconcile_fiber_inner(fiber))
+                .catch_unwind()
+                .await,
+        );
+        if reconciliation.is_err() {
+            let cleanup = contain_panic_result(
+                std::panic::AssertUnwindSafe(self.cleanup_generation(fiber))
                     .catch_unwind()
                     .await,
             );
-            if reconciliation.is_err() {
-                let published = fiber
-                    .data
-                    .lock()
-                    .expect("fiber state poisoned")
-                    .active
-                    .as_ref()
-                    .is_some_and(|active| active.published);
-                let cleanup = contain_panic_result(if published {
-                    std::panic::AssertUnwindSafe(runtime.unload_generation(&fiber))
-                        .catch_unwind()
-                        .await
-                } else {
-                    std::panic::AssertUnwindSafe(runtime.rollback_loading(&fiber))
-                        .catch_unwind()
-                        .await
-                });
-                let maximum = runtime.inner.limits.payloads.maximum_diagnostic_bytes;
-                let message = match cleanup {
-                    Ok(report) if report.is_clean() => "plugin activation panicked".to_owned(),
-                    Ok(report) => diagnostics::bound_formatted(
-                        format_args!(
-                            "plugin activation panicked; cleanup also failed: {:?}",
-                            report.failures
-                        ),
-                        maximum,
+            let maximum = self.inner.limits.payloads.maximum_diagnostic_bytes;
+            let message = match cleanup {
+                Ok(report) if report.is_clean() => "plugin activation panicked".to_owned(),
+                Ok(report) => diagnostics::bound_formatted(
+                    format_args!(
+                        "plugin activation panicked; cleanup also failed: {:?}",
+                        report.failures
                     ),
-                    Err(_) => "plugin activation and cleanup panicked".to_owned(),
-                };
-                fiber.set_state(FiberState::Failed(diagnostics::bound_owned(
-                    message, maximum,
-                )));
-            }
-        })
+                    maximum,
+                ),
+                Err(_) => "plugin activation and cleanup panicked".to_owned(),
+            };
+            fiber.set_state(FiberState::Failed(diagnostics::bound_owned(
+                message, maximum,
+            )));
+        }
     }
 
     async fn reconcile_fiber_inner(&self, fiber: &Arc<Fiber>) {
@@ -131,7 +117,7 @@ impl Runtime {
             };
 
             // The staged attempt owns its reservations before the old generation retires.
-            let cleanup = self.unload_generation(fiber).await;
+            let cleanup = self.cleanup_generation(fiber).await;
             if !cleanup.is_clean() {
                 fiber.set_state(FiberState::Failed(diagnostics::bound_formatted(
                     format_args!("{operation} cleanup failed: {:?}", cleanup.failures),
@@ -428,7 +414,7 @@ impl Runtime {
             return;
         }
 
-        let cleanup = self.unload_generation(fiber).await;
+        let cleanup = self.cleanup_generation(fiber).await;
         let error = if cleanup.is_clean() {
             preparation_error
         } else {

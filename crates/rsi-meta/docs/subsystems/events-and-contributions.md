@@ -31,7 +31,9 @@ no claim state. Claiming, dropping a registration lease or rolling back
 a failed publication starts cleanup directly. The effect owner drives
 that cleanup even when no caller waits for its report. For a listener the
 registry guard serializes publication and removal. For other Local
-registrations the publication guard owns the exact undo. The winner closes
+registrations the publication guard owns the exact undo. Publications share
+one generation fence from the first registration. It closes under the owner
+guard when retirement starts. The winner closes
 admission and releases the guard before destroying handlers or running user
 code. A once claim succeeds only if it withdrew the listener. This includes
 the interval between generation withdrawal and its later effect cleanup.
@@ -46,7 +48,9 @@ membership/order reuses the same sorted snapshot. Exact-handle removal remains
 indexed by listener identity. Each generation owns the slot and reservation
 for each listener. Retirement withdraws its remaining listeners as one
 registry change after service withdrawal. All callbacks and final handler
-destructors run outside registry and generation guards.
+destructors run outside registry and generation guards. Bulk listener
+withdrawal releases the scheduler to settle dependents while final handler
+destructors run.
 
 `Context::child_position` reserves an opaque stable identity for one direct
 child. `with_child_position` derives a Context selecting that identity for apply.

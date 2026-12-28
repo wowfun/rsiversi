@@ -83,126 +83,92 @@ impl Fiber {
 }
 
 impl Runtime {
-    pub(super) async fn rollback_loading(&self, fiber: &Arc<Fiber>) -> CleanupReport {
-        self.cleanup_generation(fiber).await
-    }
-
-    pub(super) async fn unload_generation(&self, fiber: &Arc<Fiber>) -> CleanupReport {
-        self.cleanup_generation(fiber).await
-    }
-
-    fn cleanup_generation(&self, fiber: &Arc<Fiber>) -> BoxFuture<'static, CleanupReport> {
-        let runtime = self.clone();
-        let fiber = Arc::clone(fiber);
-        Box::pin(async move {
-            let (run, claimed) = {
-                let mut data = fiber.data.lock().expect("fiber state poisoned");
-                let Some(active) = data.active.as_mut() else {
-                    return CleanupReport::default();
-                };
-                let run = Arc::clone(&active.cleanup);
-                let claimed = run.try_start().then(|| ClaimedCleanup {
-                    retirement: active.retirement.take(),
-                    generation: active.generation,
-                    services: active
-                        .services
-                        .iter()
-                        .map(|(slot, service)| (slot.clone(), Arc::clone(&service.binding)))
-                        .collect::<Vec<_>>(),
-                    local_services: active
-                        .local_services
-                        .iter()
-                        .map(|(slot, service)| (*slot, Arc::clone(&service.binding)))
-                        .collect::<Vec<_>>(),
-                    has_listeners: !active.local_listeners.is_empty(),
-                    capabilities: Arc::clone(&active.capabilities),
-                    lease: Arc::clone(&active.lease),
-                    children: std::mem::take(&mut active.children),
-                    retired_owned_report: std::mem::take(&mut active.retired_owned_report),
-                    effects: {
-                        let effects = std::mem::take(&mut active.effects);
-                        for effect in effects.values() {
-                            // Taking the table excludes new disposers. Only an
-                            // open transaction can still race its owner's commit.
-                            if effect.is_open() {
-                                effect.try_claim();
-                            }
-                        }
-                        effects
-                    },
-                });
-                if claimed.is_some() {
-                    active.cleanup_phase = Some(CleanupPhase::Withdrawing);
-                    data.state = FiberState::Unloading;
-                    fiber.publish_snapshot(&data);
-                }
-                (run, claimed)
+    pub(super) async fn cleanup_generation(&self, fiber: &Arc<Fiber>) -> CleanupReport {
+        // The scheduler keeps the only transition claim until this cleanup returns.
+        let claimed = {
+            let mut data = fiber.data.lock().expect("fiber state poisoned");
+            let Some(active) = data.active.as_mut() else {
+                return CleanupReport::default();
             };
-            if let Some(claimed) = claimed {
-                runtime.spawn_claimed_cleanup(Arc::clone(&fiber), Arc::clone(&run), claimed);
+            if let Some(closed) = active.registration_closed.take() {
+                closed.store(true, Ordering::Release);
             }
-            runtime.yield_reconciliation_slot(run.join()).await
-        })
-    }
-
-    fn spawn_claimed_cleanup(
-        &self,
-        fiber: Arc<Fiber>,
-        run: Arc<SharedRun<CleanupReport>>,
-        claimed: ClaimedCleanup,
-    ) {
-        let generation = claimed.generation;
-        let cleanup_usage = self
+            let claimed = ClaimedCleanup {
+                retirement: active.retirement.take(),
+                services: active
+                    .services
+                    .iter()
+                    .map(|(slot, service)| (slot.clone(), Arc::clone(&service.binding)))
+                    .collect::<Vec<_>>(),
+                local_services: active
+                    .local_services
+                    .iter()
+                    .map(|(slot, service)| (*slot, Arc::clone(&service.binding)))
+                    .collect::<Vec<_>>(),
+                has_listeners: !active.local_listeners.is_empty(),
+                capabilities: Arc::clone(&active.capabilities),
+                lease: Arc::clone(&active.lease),
+                children: std::mem::take(&mut active.children),
+                retired_owned_report: std::mem::take(&mut active.retired_owned_report),
+                effects: {
+                    let effects = std::mem::take(&mut active.effects);
+                    for effect in effects.values() {
+                        // Taking the table excludes new disposers. Only an
+                        // open transaction can still race its owner's commit.
+                        if effect.is_open() {
+                            effect.try_claim();
+                        }
+                    }
+                    effects
+                },
+            };
+            active.cleanup_phase = Some(CleanupPhase::Withdrawing);
+            data.state = FiberState::Unloading;
+            fiber.publish_snapshot(&data);
+            claimed
+        };
+        let _usage = self
             .inner
             .resources
             .cleanup_runs
             .try_reserve(1)
             .expect("one cleanup run per registered Fiber fits the Fiber limit");
-        let runtime = self.clone();
-        self.execution().spawn_detached(async move {
-            let cleanup = contain_panic_result(
-                std::panic::AssertUnwindSafe(runtime.with_reconciliation_slot(
-                    runtime.run_claimed_cleanup(Arc::clone(&fiber), claimed),
-                ))
+        let result = contain_panic_result(
+            std::panic::AssertUnwindSafe(self.run_claimed_cleanup(fiber, claimed))
                 .catch_unwind()
                 .await,
-            );
-            let report = cleanup.unwrap_or_else(|_| {
-                let mut data = fiber.data.lock().expect("fiber state poisoned");
-                if data
-                    .active
-                    .as_ref()
-                    .is_some_and(|active| active.generation == generation)
-                {
-                    data.active = None;
-                }
-                drop(data);
-                // A panic outside the per-effect boundary cannot prove that
-                // every publication was withdrawn, so fail closed.
-                runtime.mark_terminal_owned("runtime cleanup driver panicked");
-                let mut report = CleanupReport::default();
-                report.push_bounded(
-                    format!("fiber {} cleanup", fiber.id.0),
-                    "cleanup run panicked",
-                    runtime.inner.limits.payloads.maximum_diagnostic_entries,
-                    runtime.inner.limits.payloads.maximum_diagnostic_bytes,
-                );
-                report
-            });
-            // Waiters observe completion only after unfinished-run usage drops.
-            drop(cleanup_usage);
-            run.finish(report);
-        });
+        );
+        let retired = fiber
+            .data
+            .lock()
+            .expect("fiber state poisoned")
+            .active
+            .take();
+        let drop_failed = drop_catching_unwind(retired);
+        let mut report = match result {
+            Ok(report) if !drop_failed => return report,
+            Ok(report) => report,
+            Err(_) => CleanupReport::default(),
+        };
+        // A panic outside the per-effect boundary cannot prove that
+        // every publication was withdrawn.
+        self.mark_terminal_owned("runtime cleanup driver panicked");
+        report.push_bounded(
+            format!("fiber {} cleanup", fiber.id.0),
+            "cleanup run panicked",
+            self.inner.limits.payloads.maximum_diagnostic_entries,
+            self.inner.limits.payloads.maximum_diagnostic_bytes,
+        );
+        report
     }
 
     async fn run_claimed_cleanup(
         &self,
-        fiber: Arc<Fiber>,
+        fiber: &Arc<Fiber>,
         claimed: ClaimedCleanup,
     ) -> CleanupReport {
         let ClaimedCleanup {
             retirement,
-            generation,
             services,
             local_services,
             has_listeners,
@@ -221,11 +187,16 @@ impl Runtime {
         let reconciliation =
             self.withdraw_generation_services(&services, &local_services, Some(fiber.id));
         if has_listeners {
-            // Handler destructors may wait on dependents that need this slot.
-            self.yield_reconciliation_slot(async {
-                self.withdraw_local_listeners(&fiber);
-            })
-            .await;
+            // Final handler destructors can block on dependents. The worker
+            // must remain able to poll them during withdrawal.
+            let owner = Arc::clone(fiber);
+            let runtime = self.clone();
+            let withdrawal = self.execution().spawn(async move {
+                runtime.withdraw_local_listeners(&owner);
+            });
+            self.yield_reconciliation_slot(withdrawal)
+                .await
+                .expect("listener withdrawal task failed");
         }
         if !reconciliation.is_empty() {
             fiber.set_cleanup_phase(CleanupPhase::WaitingForDependents);
@@ -258,14 +229,6 @@ impl Runtime {
             lease.close();
             capabilities.revoke().await;
             lease.wait_drained().await;
-            let mut data = fiber.data.lock().expect("fiber state poisoned");
-            if data
-                .active
-                .as_ref()
-                .is_some_and(|active| active.generation == generation)
-            {
-                data.active = None;
-            }
         })
         .await;
         report
@@ -325,16 +288,14 @@ impl Runtime {
         fiber.disposal.join().await.report
     }
 
-    pub(super) async fn run_scheduled_disposal(&self, fiber: Arc<Fiber>) {
+    pub(super) async fn run_scheduled_disposal(&self, fiber: &Arc<Fiber>) {
         if fiber.disposal.result.get().is_some() {
             return;
         }
         let result = contain_panic_result(
-            std::panic::AssertUnwindSafe(
-                self.with_reconciliation_slot(self.dispose_fiber_owned(Arc::clone(&fiber))),
-            )
-            .catch_unwind()
-            .await,
+            std::panic::AssertUnwindSafe(self.dispose_fiber_owned(fiber))
+                .catch_unwind()
+                .await,
         );
         let result = result.map_or_else(
             |_| {
@@ -362,9 +323,9 @@ impl Runtime {
         fiber.disposal.finish(result);
     }
 
-    async fn dispose_fiber_owned(&self, fiber: Arc<Fiber>) -> CleanupReport {
+    async fn dispose_fiber_owned(&self, fiber: &Arc<Fiber>) -> CleanupReport {
         let id = fiber.id;
-        let report = self.unload_generation(&fiber).await;
+        let report = self.cleanup_generation(fiber).await;
         let retired = {
             let mut state = self.inner.state.lock().expect("runtime state poisoned");
             state.fibers.remove(&id);

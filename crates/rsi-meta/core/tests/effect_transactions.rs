@@ -847,9 +847,11 @@ async fn retirement_drives_all_owned_effects_without_additional_tasks() {
         assert!(runtime.shutdown().await.is_clean());
         tasks
     }
-    assert_eq!(
-        retire(&["first", "second", "third"]).await,
-        retire(&[]).await
+    let passive = retire(&[]).await;
+    assert_eq!(retire(&["first", "second", "third"]).await, passive);
+    assert!(
+        passive <= 1,
+        "one worker can own the entire transition, got {passive} tasks"
     );
 }
 
