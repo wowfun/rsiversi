@@ -1,4 +1,5 @@
 import type { SlotRegistry } from "../kernel/slots.ts";
+import { pluginControls } from "./plugin-controls.ts";
 import { t } from "../kernel/i18n.ts";
 import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
 import { CONFIG_API, SETTINGS_API, type SettingsVersionWire } from "../models/setup-store.ts";
@@ -63,39 +64,6 @@ export function settingsError(error: unknown) {
     }
   }
   return t("pluginSettings.failed");
-}
-
-export function pluginControls(doc: Document) {
-  function element<K extends keyof HTMLElementTagNameMap>(tag: K, text = "", style = "") {
-    const node = doc.createElement(tag);
-    if (text) node.textContent = text;
-    if (style) node.className = style;
-    return node;
-  }
-  function button(label: string, onClick: () => void, style = "") {
-    const node = element("button", label, "rsi-btn " + style);
-    node.type = "button";
-    node.addEventListener("click", () => {
-      if (node.isConnected) onClick();
-    });
-    return node;
-  }
-  function field(name: string, label: string, type = "text") {
-    const row = element("label");
-    const input = element("input");
-    input.type = type;
-    input.name = name;
-    if (type === "checkbox") {
-      row.className = "rsi-plugin-toggle";
-      row.append(input, label);
-    } else {
-      row.className = "rsi-plugin-field";
-      input.className = "rsi-input";
-      row.append(element("span", label), input);
-    }
-    return {row, input};
-  }
-  return {element, button, field};
 }
 
 export interface CredentialStatus {

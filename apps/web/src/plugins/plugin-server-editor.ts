@@ -1,6 +1,6 @@
 import { t } from "../kernel/i18n.ts";
+import { pluginControls } from "./plugin-controls.ts";
 import type { Environment, HttpServer, Server, StdioServer } from "../models/mcp-servers.ts";
-import { pluginControls } from "./plugin-configuration.ts";
 
 export function confirmStdio(panel: HTMLElement, server: StdioServer, signal: AbortSignal) {
   const {element, button} = pluginControls(panel.ownerDocument);

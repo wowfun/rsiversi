@@ -1,7 +1,8 @@
 import { t } from "../kernel/i18n.ts";
+import { pluginControls } from "./plugin-controls.ts";
 import type { MuxClient } from "../kernel/mux-client.ts";
 import { mcp, type Scan, type Server } from "../models/mcp-servers.ts";
-import { pluginControls, settingsError } from "./plugin-configuration.ts";
+import { settingsError } from "./plugin-configuration.ts";
 
 const tools = {codex:"Codex",claude_code:"Claude Code",kimi_code:"Kimi Code",zcode:"ZCode",antigravity:"Antigravity"};
 const absolute = (value:string) => /^(?:\/|[a-z]:[\\/]|\\\\)/i.test(value);

@@ -118,32 +118,7 @@ import type { SandboxFramePool } from "../kernel/plugin-sandbox-host.ts";
 import { SlotRegistry, type RegisteredSlotContribution, type SlotName, type SlotOutletController } from "../kernel/slots.ts";
 import { openWorkspacePicker } from "./workspace-picker.ts";
 
-let pluginWorkspaceModulePromise: Promise<typeof import("./plugin-workspace.ts")> | undefined;
-function loadPluginWorkspaceModule() {
-  return (pluginWorkspaceModulePromise ??= import("./plugin-workspace.ts"));
-}
-
-let scheduleWorkspaceModulePromise: Promise<typeof import("./schedule-workspace.ts")> | undefined;
-function loadScheduleWorkspaceModule() {
-  return (scheduleWorkspaceModulePromise ??= import("./schedule-workspace.ts"));
-}
-
-let serviceExtensionsModulePromise: Promise<typeof import("./service-extensions.ts")> | undefined;
-function loadServiceExtensionsModule() {
-  return (serviceExtensionsModulePromise ??= import("./service-extensions.ts"));
-}
-
 let filesModule: typeof import("./workspace-files.ts") | undefined;
-
-let sidebarBrowserModulePromise: Promise<typeof import("../features/sidebar-browser/sidebar-browser.ts")> | undefined;
-function loadSidebarBrowserModule() {
-  return (sidebarBrowserModulePromise ??= import("../features/sidebar-browser/sidebar-browser.ts"));
-}
-
-let terminalPaneModulePromise: Promise<typeof import("../features/terminal/terminal-pane.ts")> | undefined;
-function loadTerminalPaneModule() {
-  return (terminalPaneModulePromise ??= import("../features/terminal/terminal-pane.ts"));
-}
 
 let toolOutputModCache: typeof import("../features/conversation/tool-output.ts") | undefined;
 let toolOutputModPromise: Promise<typeof import("../features/conversation/tool-output.ts")> | undefined;
@@ -174,11 +149,6 @@ function loadReviewLinesModule() {
     reviewLinesModCache = mod;
     return mod;
   }));
-}
-
-let sideChatModPromise: Promise<typeof import("../features/conversation/side-chat.ts")> | undefined;
-function loadSideChatModule() {
-  return (sideChatModPromise ??= import("../features/conversation/side-chat.ts"));
 }
 
 let sessionSurfacesModCache: typeof import("./session-surfaces-view.ts") | undefined;
@@ -718,20 +688,17 @@ export function mountWorkbenchApp(
   });
 
   let realSideChat: ReturnType<typeof createSideChat> | undefined;
-  let realSideChatPromise: Promise<ReturnType<typeof createSideChat> | undefined> | undefined;
-  const ensureSideChat = () => {
-    if (realSideChat) return Promise.resolve(realSideChat);
-    return (realSideChatPromise ??= loadSideChatModule().then(mod => {
-      if (workbenchDisposed) return undefined;
-      return (realSideChat ??= mod.createSideChat(
-        controller, slots, dock, composition.handles["sidebar.chat.conversation"], text => {
-          quotePreview.addQuote(text);
-          if (dock.store.getSnapshot().isCompactViewport) dock.toggleRight();
-          promptInput.focus();
-        }, attachmentThumbnail,
-      ));
-    }));
-  };
+  async function ensureSideChat() {
+    const {createSideChat} = await import("../features/conversation/side-chat.ts");
+    if (workbenchDisposed) return;
+    return realSideChat ??= createSideChat(
+      controller, slots, dock, composition.handles["sidebar.chat.conversation"], text => {
+        quotePreview.addQuote(text);
+        if (dock.store.getSnapshot().isCompactViewport) dock.toggleRight();
+        promptInput.focus();
+      }, attachmentThumbnail,
+    );
+  }
   const sideChat = {
     open(...args: Parameters<ReturnType<typeof createSideChat>["open"]>) {
       if (realSideChat) {
@@ -1829,14 +1796,14 @@ export function mountWorkbenchApp(
     if (typeof kind !== "string") {
       resolved = mountPluginPanel(slots, panelArea, toggle, kind, close);
     } else if (kind === "plugins") {
-      void loadPluginWorkspaceModule().then(({ mountPluginWorkspace }) => {
+      void import("./plugin-workspace.ts").then(({ mountPluginWorkspace }) => {
         if (disposed || activePanel !== proxy) return;
         resolved = mountPluginWorkspace(panelArea, controller, toggle, close, slots, composition.handles);
         if (pending && !pending.signal?.aborted) resolved.navigate?.(pending.target, pending.signal);
         pending = undefined;
       });
     } else {
-      void loadScheduleWorkspaceModule().then(({ mountScheduleWorkspace }) => {
+      void import("./schedule-workspace.ts").then(({ mountScheduleWorkspace }) => {
         if (disposed || activePanel !== proxy) return;
         resolved = mountScheduleWorkspace(panelArea, controller, slots, toggle, close, startDraftWith, id => {
           showConversation();
@@ -2932,7 +2899,7 @@ export function mountWorkbenchApp(
         },
       };
       extensions = handle;
-      void loadServiceExtensionsModule().then(({ openServiceExtensions }) => {
+      void import("./service-extensions.ts").then(({ openServiceExtensions }) => {
         if (cancelled || extensions !== handle) return;
         dialog = openServiceExtensions(shell, controller.mux, activeSessionId, () => {
           if (extensions === handle) extensions = undefined;
@@ -5375,7 +5342,7 @@ export function mountWorkbenchApp(
             resolvedHandle?.dispose();
           },
         };
-        void loadSidebarBrowserModule().then(({ mountSidebarBrowserPane }) => {
+        void import("../features/sidebar-browser/sidebar-browser.ts").then(({ mountSidebarBrowserPane }) => {
           if (browserDisposed || workbenchDisposed) return;
           resolvedHandle = mountSidebarBrowserPane({
             container: host,
@@ -5452,7 +5419,7 @@ export function mountWorkbenchApp(
         dispose() { disposed = true; pane?.dispose(); },
       };
       if (!state.terminalTabs.some(tab => tab.key === key)) void controller.loadTerminalTabs();
-      void loadTerminalPaneModule().then(({mountTerminalPane}) => {
+      void import("../features/terminal/terminal-pane.ts").then(({mountTerminalPane}) => {
         if (disposed) return;
         pane = mountTerminalPane(content, controller, key);
         positionHost(dockState.rightTab,entryHost,dock.store.getSnapshot());

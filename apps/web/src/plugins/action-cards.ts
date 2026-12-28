@@ -1,11 +1,11 @@
 import type { CopyText } from "../features/conversation/copy-button.ts";
+import { reviewPackage } from "./plugin-controls.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";
 import { ACTION_CARDS, ActionDecisions, CardIssue, PAGE_SLOTS, type PageSlot, type PluginReceipt } from "../models/action-decisions.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
 import { packageOffer, selectedDigest } from "../models/package-market.ts";
 import { icon } from "../primitives/icon.ts";
-import { reviewPackage } from "./plugin-market.ts";
 import type { ActionCard } from "../features/conversation/action-cards.ts";
 import { renderSafeMarkdown } from "./markdown.ts";
 

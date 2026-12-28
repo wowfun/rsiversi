@@ -1,9 +1,9 @@
 import { t } from "../kernel/i18n.ts";
+import { pluginControls, reviewPackage } from "./plugin-controls.ts";
 import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
 import { mcp, type HttpServer } from "../models/mcp-servers.ts";
 import { packageOffer, installPackage } from "../models/package-market.ts";
-import { reviewPackage } from "./plugin-market.ts";
-import { pluginControls, settingsError, type CredentialStatus } from "./plugin-configuration.ts";
+import { settingsError, type CredentialStatus } from "./plugin-configuration.ts";
 
 interface Attempt { server: string; request_nonce: string }
 type Outcome = "connected" | "denied" | "changed" | "revoked" | "expired" | "cancelled" | "unavailable";

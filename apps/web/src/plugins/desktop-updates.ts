@@ -1,4 +1,5 @@
 import type { DesktopRelease } from "../kernel/desktop-bridge.ts";
+import { reviewPackage } from "./plugin-controls.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
 import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
 import { installPackage, marketCall, selectedDigest, type Offer, type Selection, type Source } from "../models/package-market.ts";
@@ -89,7 +90,6 @@ export function desktopUpdates(mux: MuxClient, greeting: Promise<DesktopRelease 
     if (!offer) return;
     const {item,listing} = offer;
     try {
-      const {reviewPackage} = await import("./plugin-market.ts");
       if (signal.aborted) return;
       const plan = await reviewPackage(host, mux, signal, item, listing, item.selected, "update.scope");
       if (!plan || !("operation_id" in plan) || signal.aborted) return;

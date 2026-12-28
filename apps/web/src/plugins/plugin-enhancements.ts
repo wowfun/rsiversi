@@ -1,4 +1,5 @@
 import { showConfirmation } from "../features/composer/confirmation.ts";
+import { pluginControls } from "./plugin-controls.ts";
 import { localeStore, profileApplication, t } from "../kernel/i18n.ts";
 import { MuxCallError } from "../kernel/mux-client.ts";
 import type {
@@ -8,7 +9,6 @@ import type {
   ProfileTarget,
   SetupController,
 } from "../models/setup-store.ts";
-import { pluginControls } from "./plugin-configuration.ts";
 
 export interface EnhancementNavCallbacks {
   openProfile(): void;

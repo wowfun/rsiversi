@@ -1,4 +1,5 @@
 import type { WorkbenchController } from "../models/session-store.ts";
+import { pluginControls } from "./plugin-controls.ts";
 import { isTaskPage, mountAuxiliaryModels, type TaskPage } from "./auxiliary-models.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
@@ -12,7 +13,6 @@ import {
   credentialEditor,
   describeSettings,
   mountAccount,
-  pluginControls,
   readRetrievalProviders,
   resetSettingField,
   settingsError,

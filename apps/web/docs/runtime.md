@@ -17,7 +17,9 @@ The release document loads one minified JavaScript shell (`assets/workbench.js`)
 lazy ESM route/viewer chunks (`assets/chunks/*`), and one stylesheet (`assets/workbench.css`).
 The Models editor loads its provider defaults, catalog names and capacity
 helpers on first use. The startup shell reads available conversation models
-from the Host.
+from the Host. The package market and plugin detail views load with Plugins.
+Chat actions and Desktop updates use the same small confirmation dialog
+without opening or downloading either view.
 The Files navigator and diff renderer load on first use. The tab host owns
 pending focus and line requests during the import. Closing or replacing
 a tab discards its pending mount before it can start a watch or move focus.

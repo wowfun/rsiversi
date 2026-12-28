@@ -1,11 +1,12 @@
 import { icon } from "../primitives/icon.ts";
+import { pluginControls } from "./plugin-controls.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";
 import { t } from "../kernel/i18n.ts";
 import type { MuxClient } from "../kernel/mux-client.ts";
 import { mcp, readServers, saveServers, type Change, type HttpServer, type Probe, type Server,
   type Servers, type Status, type StdioServer } from "../models/mcp-servers.ts";
 import { connectorDetail, oauthEditor } from "./plugin-connectors.ts";
-import { mountAccount, pluginControls, settingsError } from "./plugin-configuration.ts";
+import { mountAccount, settingsError } from "./plugin-configuration.ts";
 import { confirmStdio, serverFields } from "./plugin-server-editor.ts";
 import { importServers } from "./plugin-server-import.ts";
 

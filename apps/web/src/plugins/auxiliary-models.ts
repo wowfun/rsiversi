@@ -1,8 +1,9 @@
 import { t } from "../kernel/i18n.ts";
+import { pluginControls } from "./plugin-controls.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
 import { modelDisplayName, modelRouteKey, SETTINGS_API, type ModelRefWire, type SettingsVersionWire } from "../models/setup-store.ts";
 import { modelOption, selectedModel } from "./model-option.ts";
-import { describeSettings, pluginControls, settingsError, type Configuration } from "./plugin-configuration.ts";
+import { describeSettings, settingsError, type Configuration } from "./plugin-configuration.ts";
 
 const namespace = "rsi.auxiliary-models";
 const tasks = {

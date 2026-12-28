@@ -54,6 +54,12 @@ async function selectCards(compact) {
       installed = req.manifest_sha256;
       return {};
     }
+    if (path.endsWith('/package-market/remove/2/mutation')) {
+      if (req.name !== plugin || req.digest !== installed) throw Error("wrong selection");
+      fixture.writes.push("remove");
+      installed = undefined;
+      return {};
+    }
     return call(path,req,signal);
   };
   await controller.selectSession('cards');
@@ -197,6 +203,14 @@ export async function checkActionCards(context, origin, locale, compact) {
     await button(second,'undo-card').click();
     await status.filter({hasText:locale === 'en' ? 'plugin has changed' : '插件有变化'}).waitFor();
     assert.deepEqual(await page.evaluate(() => window.__E2E__.writes),['operation']);
+    await page.evaluate(() => { window.__E2E__.version = 'a'.repeat(64); });
+    await button(second,'undo-card').click();
+    await cancel.click();
+    await button(second,'undo-card').click();
+    assert.deepEqual(await page.evaluate(() => window.__E2E__.writes),['operation']);
+    await button(dialog,'confirm-card').click();
+    await button(second,'review-plugin').waitFor();
+    assert.deepEqual(await page.evaluate(() => window.__E2E__.writes),['operation','remove']);
     assert.deepEqual(errors,[]);
   } finally {
     await page.close();

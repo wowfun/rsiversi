@@ -1,4 +1,5 @@
 import type { PluginDestination } from "../kernel/module-loader.ts";
+import { pluginControls } from "./plugin-controls.ts";
 import { tabList } from "../primitives/tab-list.ts";
 import { mountPluginProfile } from "./plugin-profile.ts";
 import { mountPluginEnhancements } from "./plugin-enhancements.ts";
@@ -6,7 +7,6 @@ import { focusPluginDetail, mountPluginConfig, mountPluginDetail } from "./plugi
 import type { Server } from "../models/mcp-servers.ts";
 import { mountMcpSettings } from "./plugin-mcp.ts";
 import { mountPackageMarket } from "./plugin-market.ts";
-import { pluginControls } from "./plugin-configuration.ts";
 import { mountPluginSettings, pageArtwork, type PluginPage } from "./plugin-settings.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
 import { createSlotRefresh, type RegisteredSlotContribution, type SlotRegistry } from "../kernel/slots.ts";
