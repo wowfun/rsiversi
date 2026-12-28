@@ -83,8 +83,9 @@ commit under the same archive-owner credential requirement; when any member has
 active work and `stop_activity` is false, it returns the active sessions and
 activities without mutating metadata.
 `navigation/reorder-session/1` moves a durable Session before an optional anchor
-Session inside its shared registered Workspace account, returning `applied`,
-`unknown_workspace`, or `invalid_member`.
+Session inside its shared registered Workspace account. An anchor must still
+be in the same pin and archive partition as the moving Session at commit.
+The reply is `applied`, `unknown_workspace`, or `invalid_member`.
 `navigation/observe/2` takes JSON null and returns `{host_epoch, page}`.
 Each frame replaces the first active page and its pins, using the default
 `navigation/query/6` filter, limit and caller authorization. Subscribing or
@@ -142,9 +143,11 @@ index selects its exact workspace even in a flat view. Moves must preserve this
 group and the shared pin/archive partition. Dictionary groups and IDs derive from
 the same Store transaction; they are not assembled from later summary pages.
 
-Each member also includes its exact decimal last-activity timestamp. On first manual
-use, clients order all members by descending activity/identity before applying the
-move; they never seed manual order from just the visible page.
+Each member also includes its exact decimal last-activity timestamp. Clients
+creating a device-local order seed all members by descending activity/identity.
+Clients presenting the shared Workspace order use `account_position` within
+each partition and can reuse existing authorized rows from the same directory
+publication. Neither form seeds positions from just the visible page.
 
 A visible active conversation in the Host owner's list or summary read
 can carry `schedule`, the earliest armed task's identity, optional explicit

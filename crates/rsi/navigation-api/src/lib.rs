@@ -317,7 +317,7 @@ pub struct ReorderSessionRequest {
     pub workspace: WorkspaceId,
     /// Session to move.
     pub session: SessionId,
-    /// Anchor Session to place `session` before, or `None` to move it to the end.
+    /// Anchor in the same pin and archive partition, or `None` to move it to the end.
     pub before: Option<SessionId>,
 }
 
@@ -329,7 +329,7 @@ pub enum ReorderSessionOutcome {
     Applied,
     /// The selected Workspace is not registered.
     UnknownWorkspace,
-    /// The Session or anchor does not belong to this account.
+    /// The Session or anchor does not belong to this account and partition.
     InvalidMember,
 }
 

@@ -39,7 +39,7 @@ pub enum WorkspaceMoveOutcome {
     Applied(rsi_workspace_protocol::WorkspaceRecord),
     /// The selected Workspace is not registered.
     UnknownWorkspace,
-    /// The Session or anchor does not belong to this account.
+    /// The Session or anchor does not belong to this account and partition.
     InvalidMember,
 }
 
@@ -418,6 +418,18 @@ impl Navigation {
                 }
                 if before.as_ref() == Some(&session) {
                     return Ok(WorkspaceMoveOutcome::Applied(record));
+                }
+                if let Some(anchor) = &before {
+                    let partition = |id: &SessionId| {
+                        current
+                            .records
+                            .get(id)
+                            .map(|row| (row.pinned, row.archived))
+                            .unwrap_or_default()
+                    };
+                    if partition(&session) != partition(anchor) {
+                        return Ok(WorkspaceMoveOutcome::InvalidMember);
+                    }
                 }
                 let [from, at] = positions;
                 if from + 1 != at {

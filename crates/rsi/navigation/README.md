@@ -14,7 +14,9 @@ Each caller retains its metadata admission through commit and receives its own
 validation result. Moving the last member out of a retired registration removes
 its account. Unchanged moves and ordinary Session activity preserve the time. Position is
 independent of activity, pin and archive state, and device-local ordering.
-Moves require both the member and its anchor to belong to that registration.
+Moves require both the member and its anchor to belong to that registration
+and the same pin and archive partition at commit. A changed partition makes
+the anchor ineligible without writing the account.
 Self moves and already-positioned moves preserve the metadata revision. A
 replacement registration at the same directory starts empty. Explicit attachment
 removes the selected Session from a former registration in the same transaction.

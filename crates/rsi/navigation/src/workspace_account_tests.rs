@@ -214,8 +214,7 @@ async fn account(owner: &Arc<Navigation>, workspace: &WorkspaceId) -> Vec<Sessio
     members.into_iter().map(|member| member.session).collect()
 }
 
-#[tokio::test]
-async fn workspace_account_moves_survive_activity_partitions_and_restore() {
+async fn account_owner() -> (FixtureOwner, Arc<TestDomain>, WorkspaceRecord) {
     let mut owner = owner().await;
     let domain = TestDomain::new(owner.domain.spec().clone()).await;
     let row = workspace_record(
@@ -225,13 +224,19 @@ async fn workspace_account_moves_survive_activity_partitions_and_restore() {
         )
         .unwrap(),
     );
-    let workspace = row.id.clone();
     let editable = Arc::get_mut(&mut owner).unwrap();
     editable.domain = domain.domain.clone();
     editable.workspace = Arc::new(Workspaces {
-        records: [(workspace.clone(), row.clone())].into(),
+        records: [(row.id.clone(), row.clone())].into(),
         ..Default::default()
     });
+    (owner, domain, row)
+}
+
+#[tokio::test]
+async fn workspace_account_moves_survive_activity_partitions_and_restore() {
+    let (owner, domain, row) = account_owner().await;
+    let workspace = row.id.clone();
     let id = |n| SessionId::new(format!("row-{n:03}")).unwrap();
     let move_to = |session, before| {
         owner
@@ -297,6 +302,14 @@ async fn workspace_account_moves_survive_activity_partitions_and_restore() {
         .unwrap()
         .await
         .unwrap();
+    let revision = owner.document().revision;
+    for (session, anchor) in [(1, 300), (300, 299), (299, 1)] {
+        assert_eq!(
+            move_to(id(session), Some(id(anchor))).await.unwrap(),
+            WorkspaceMoveOutcome::InvalidMember
+        );
+    }
+    assert_eq!(owner.document().revision, revision);
     assert_eq!(account(&owner, &workspace).await, expected);
     let mut restored: Document = serde_json::from_value(persisted).unwrap();
     restored.validate().unwrap();
@@ -361,22 +374,8 @@ async fn append_member(owner: &Navigation, number: u64, path: &str) {
 
 #[tokio::test]
 async fn workspace_account_commit_failure_and_concurrent_moves_preserve_published_state() {
-    let mut owner = owner().await;
-    let domain = TestDomain::new(owner.domain.spec().clone()).await;
-    let row = workspace_record(
-        ExecutionCoordinates::new(
-            rsi_agent_session_protocol::ExecutionLocation::Local,
-            "/unregistered",
-        )
-        .unwrap(),
-    );
+    let (owner, domain, row) = account_owner().await;
     let workspace = row.id.clone();
-    let editable = Arc::get_mut(&mut owner).unwrap();
-    editable.domain = domain.domain.clone();
-    editable.workspace = Arc::new(Workspaces {
-        records: [(workspace.clone(), row.clone())].into(),
-        ..Default::default()
-    });
     let id = |n| SessionId::new(format!("row-{n:03}")).unwrap();
     let move_to = |session, before| {
         owner
