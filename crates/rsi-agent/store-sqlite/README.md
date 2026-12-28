@@ -87,9 +87,12 @@ unsigned integer.
 Ordered Fact and control pages stop at the last requested coordinate in
 each frame. In the open tail, Fact coordinates and control anchors locate
 the first required line. Readers can pass over unrelated earlier lines
-without parsing their envelopes. The selected records must still match
-their physical coordinates and byte lengths. Claim references resolve
-their acceptance even when it precedes the page or follows the claim.
+without parsing their envelopes. A Fact read can also pass over a line
+with the control discriminator once no remaining claim needs a control
+in that tail. The selected records must still match their physical
+coordinates and byte lengths, including Facts omitted from a projection.
+Claim references resolve their acceptance even when it precedes the page
+or follows the claim.
 The frame's size, checksum and final line terminator apply to the whole
 frame. Full replay and offline verification inspect all records.
 Multi-source History scans reuse one open-tail decode buffer within the

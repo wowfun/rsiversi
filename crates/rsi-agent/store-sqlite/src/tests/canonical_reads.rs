@@ -548,11 +548,9 @@ async fn ordered_pages_pass_over_unrelated_envelopes_before_the_requested_interv
     ));
 }
 
-#[tokio::test]
-async fn ordered_pages_stop_before_an_unselected_envelope_in_the_same_frame() {
-    let (root, store, id) = damaged_envelope(br#"{"k":"c","s":3,"#).await;
+async fn assert_two_ordered_facts(store: &SqliteStore, id: &SessionId) {
     let bytes = MAXIMUM_STORE_FACT_PAGE_BYTES;
-    let facts = store.read_facts(&id, 0, 2, bytes).await.unwrap();
+    let facts = store.read_facts(id, 0, 2, bytes).await.unwrap();
     assert_eq!(facts.facts.len(), 2);
     let history = store
         .read_history_fact_windows(vec![(id.clone(), 0)], 2, bytes)
@@ -561,6 +559,30 @@ async fn ordered_pages_stop_before_an_unselected_envelope_in_the_same_frame() {
     let window = history[0].as_ref().unwrap();
     assert_eq!(window.through_seq, 2);
     assert_eq!(window.facts, facts.facts[..1]);
+}
+
+#[tokio::test]
+async fn ordered_facts_pass_over_unreferenced_interleaved_controls() {
+    // Break the comma after control 2's sequence, keeping its control tag intact.
+    let (root, store, id) = damaged_envelope(br#":2,"fs":"#).await;
+    let bytes = MAXIMUM_STORE_FACT_PAGE_BYTES;
+    assert_two_ordered_facts(&store, &id).await;
+    assert!(matches!(
+        store.read_controls(&id, 1, 1, bytes).await,
+        Err(StoreError::Corrupt(_))
+    ));
+    drop(store);
+    assert!(matches!(
+        SqliteStore::verify(root.path()),
+        Err(StoreError::Corrupt(_))
+    ));
+}
+
+#[tokio::test]
+async fn ordered_pages_stop_before_an_unselected_envelope_in_the_same_frame() {
+    let (root, store, id) = damaged_envelope(br#"{"k":"c","s":3,"#).await;
+    let bytes = MAXIMUM_STORE_FACT_PAGE_BYTES;
+    assert_two_ordered_facts(&store, &id).await;
     let controls = store.read_controls(&id, 0, 2, bytes).await.unwrap();
     assert_eq!(controls.fact_cursors, [1, 1]);
     assert!(matches!(

@@ -158,29 +158,35 @@ impl TailMeta {
         Ok(usize::try_from(facts + (seq - self.first_control_seq)).expect("bounded tail"))
     }
 
-    fn before_facts(&self, group: &[FactPosition]) -> Result<usize> {
-        let first = group[0].seq;
-        if first == self.first_fact_seq {
-            return Ok(0);
+    // Claims need not consume controls in acceptance order. Seek far enough
+    // back for the earliest reference and retain controls through the latest.
+    fn fact_span(&self, group: &[FactPosition]) -> Result<(usize, u64)> {
+        let first_fact = group[0].seq;
+        let facts = usize::try_from(first_fact - self.first_fact_seq).expect("bounded tail");
+        if self.controls.is_empty() {
+            return Ok((facts, 0));
         }
         let earlier = self
             .controls
-            .partition_point(|meta| meta.fact_seq() < first);
-        if earlier != 0 {
-            rsi_counters::observe!(Counting);
-            let acceptance = group
-                .iter()
-                .filter_map(|item| item.meta.acceptance_control_seq())
-                .filter(|&seq| seq >= self.first_control_seq)
-                .min();
-            if let Some(seq) = acceptance
-                && let Ok(index) = usize::try_from(seq - self.first_control_seq)
-                && index < earlier
+            .partition_point(|meta| meta.fact_seq() < first_fact);
+        rsi_counters::observe!(Counting);
+        let (mut first, mut last) = (u64::MAX, 0);
+        for item in group {
+            if let Some(seq) = item.meta.acceptance_control_seq()
+                && seq >= self.first_control_seq
             {
-                return self.before_control(seq, self.controls[index].fact_seq());
+                first = first.min(seq);
+                last = last.max(seq);
             }
         }
-        Ok(usize::try_from(first - self.first_fact_seq).expect("bounded tail") + earlier)
+        if last != 0
+            && let Ok(index) = usize::try_from(first - self.first_control_seq)
+            && index < earlier
+        {
+            let start = self.before_control(first, self.controls[index].fact_seq())?;
+            return Ok((start, last));
+        }
+        Ok((facts + earlier, last))
     }
 }
 
@@ -3250,12 +3256,13 @@ pub(super) fn read_fact_positions(
     for group in positions.chunk_by(|a, b| a.source == b.source) {
         let (raw, mut controls) = frames.take(reader, session_id, state, cache, group[0].source)?;
         let mut wanted = group.iter().peekable();
-        let skip = if group[0].source == SegmentSource::Tail {
-            tail.before_facts(group)?
+        let (skip, controls_through) = if group[0].source == SegmentSource::Tail {
+            let (skip, last) = tail.fact_span(group)?;
+            (skip, Some(last))
         } else {
-            0
+            (0, None)
         };
-        for entry in records::frame_records_after(&raw, skip)? {
+        for entry in records::frame_records_after(&raw, skip, controls_through)? {
             let (end, record) = entry?;
             if record.fact_watermark.is_some() {
                 controls.record_inline(end, record)?;
@@ -3457,7 +3464,7 @@ impl<'a> ControlReader<'a> {
             } else {
                 0
             };
-            for entry in records::frame_records_after(&raw, skip)? {
+            for entry in records::frame_records_after(&raw, skip, None)? {
                 let (_, record) = entry?;
                 if let Some(anchor) = record.fact_watermark
                     && let Some(position) = selected.next_if(|p| p.seq == record.seq)

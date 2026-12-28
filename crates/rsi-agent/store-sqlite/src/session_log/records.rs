@@ -101,6 +101,8 @@ pub(crate) fn fact_line(fact: &SessionFact, acceptance: Option<u64>) -> Result<V
     }
 }
 
+const CONTROL_PREFIX: &[u8] = br#"{"k":"c","s":"#;
+
 #[derive(Clone, Copy)]
 pub(super) struct FrameRecord<'a> {
     pub(super) seq: u64,
@@ -169,7 +171,7 @@ impl<'a> FrameRecord<'a> {
         let (mut rest, control) = if let Some(rest) = line.strip_prefix(br#"{"k":"f","s":"#) {
             (rest, false)
         } else {
-            (line.strip_prefix(br#"{"k":"c","s":"#)?, true)
+            (line.strip_prefix(CONTROL_PREFIX)?, true)
         };
         let seq = field_number(&mut rest)?;
         let fact_watermark = if control {
@@ -194,12 +196,14 @@ impl<'a> FrameRecord<'a> {
 pub(super) fn frame_records(
     raw: &[u8],
 ) -> Result<impl Iterator<Item = Result<(usize, FrameRecord<'_>)>>> {
-    frame_records_after(raw, 0)
+    frame_records_after(raw, 0, None)
 }
 
 pub(super) fn frame_records_after(
     raw: &[u8],
     skip: usize,
+    // No cutoff for a full scan. Zero means this Fact interval needs no more controls.
+    mut controls_through: Option<u64>,
 ) -> Result<impl Iterator<Item = Result<(usize, FrameRecord<'_>)>>> {
     if !raw.is_empty() && raw.last() != Some(&b'\n') {
         return Err(StoreError::Corrupt(
@@ -217,14 +221,26 @@ pub(super) fn frame_records_after(
             .ok_or_else(|| StoreError::Corrupt("missing indexed record in session tail".into()))?
             + 1
     };
-    Ok(lines.map(move |newline| {
-        if let Some(stop) = cancel.as_ref() {
-            crate::cold_validation::check_token(stop)?;
-        }
-        let record = FrameRecord::parse(&raw[start..newline])
-            .ok_or_else(|| StoreError::Corrupt("invalid compact session record".into()))?;
+    Ok(lines.filter_map(move |newline| {
+        let line = &raw[start..newline];
         start = newline + 1;
-        Ok((start, record))
+        if let Some(stop) = cancel.as_ref()
+            && let Err(error) = crate::cold_validation::check_token(stop)
+        {
+            return Some(Err(error));
+        }
+        if controls_through == Some(0) && line.starts_with(CONTROL_PREFIX) {
+            return None;
+        }
+        let Some(record) = FrameRecord::parse(line) else {
+            return Some(Err(StoreError::Corrupt(
+                "invalid compact session record".into(),
+            )));
+        };
+        if record.fact_watermark.is_some() && controls_through == Some(record.seq) {
+            controls_through = Some(0);
+        }
+        Some(Ok((start, record)))
     }))
 }
 
