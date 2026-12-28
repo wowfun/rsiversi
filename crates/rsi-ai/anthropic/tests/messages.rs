@@ -18,6 +18,18 @@ use rsi_credentials_protocol::{CredentialSource, ResolvedCredential, SecretValue
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};
 
+#[test]
+fn catalog_pages_and_rows_must_be_objects() {
+    for page in [
+        json!([[], false, null]),
+        json!({"data":[["model",null,null,null]],"has_more":false}),
+    ] {
+        let mut models = Vec::new();
+        assert!(Messages::parse_models(&serde_json::to_vec(&page).unwrap(), &mut models).is_err());
+        assert!(models.is_empty());
+    }
+}
+
 async fn decode(frames: Vec<Value>) -> Result<Vec<LanguageEvent>, AiError> {
     let start =
         json!({"type":"message_start","message":{"usage":{"input_tokens":2,"output_tokens":0}}});

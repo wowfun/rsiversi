@@ -71,74 +71,92 @@ pub async fn discover_models(
 ) -> Result<Vec<DiscoveredModel>, AiError> {
     list(transport, endpoint, "/v1/models", secret).await
 }
+#[derive(serde::Deserialize)]
+struct Page {
+    #[serde(deserialize_with = "rsi_ai_transport::model_rows")]
+    data: Vec<Candidate>,
+    #[serde(default)]
+    has_more: bool,
+    next: Option<String>,
+    next_cursor: Option<String>,
+}
+
 fn parse(bytes: &[u8]) -> Result<Vec<DiscoveredModel>, &'static str> {
-    let value: Value = serde_json::from_slice(bytes).map_err(|_| "Invalid model discovery JSON")?;
-    if !matches!(value.get("has_more"), None | Some(Value::Bool(false)))
-        || ["next", "next_cursor"]
-            .iter()
-            .any(|key| match value.get(key) {
-                None | Some(Value::Null) => false,
-                Some(Value::String(cursor)) => !cursor.is_empty(),
-                _ => true,
-            })
+    let page: Page =
+        rsi_ai_transport::model_page(bytes).map_err(|_| "Invalid model discovery JSON")?;
+    if page.has_more
+        || [page.next, page.next_cursor]
+            .into_iter()
+            .flatten()
+            .any(|cursor| !cursor.is_empty())
     {
         return Err(
             "Model discovery requires a complete list; pagination is unsupported. Enter a model manually",
         );
     }
-    let rows = value
-        .get("data")
-        .and_then(Value::as_array)
-        .ok_or("Model discovery requires a data array")?;
-    if rows.len() > rsi_ai_protocol::MAX_DISCOVERED_MODELS {
-        return Err("model discovery exceeds 4096 candidates");
-    }
-    let mut models = Vec::with_capacity(rows.len());
-    for row in rows {
-        let id = row
-            .get("id")
-            .and_then(Value::as_str)
-            .ok_or("Model discovery requires model identifiers")?;
-        let name = match row.get("name").or_else(|| row.get("display_name")) {
-            None | Some(Value::Null) => None,
-            Some(Value::String(name)) => Some(name.clone()),
-            _ => return Err("Invalid discovered model name"),
-        };
+    let models: Vec<_> = page
+        .data
+        .into_iter()
+        .map(|Candidate(model)| model)
+        .collect();
+    validate_discovered_models(&models)?;
+    Ok(models)
+}
+
+// Retain one gateway row while selecting its first non-null capacity aliases.
+#[derive(serde::Deserialize)]
+#[serde(try_from = "Value")]
+struct Candidate(DiscoveredModel);
+
+impl TryFrom<Value> for Candidate {
+    type Error = &'static str;
+    fn try_from(mut row: Value) -> Result<Self, Self::Error> {
         let capacity = |keys: &[&str]| -> Result<Option<u32>, &'static str> {
             for key in keys {
                 if let Some(value) = row.pointer(key).filter(|v| !v.is_null()) {
                     return value
                         .as_u64()
                         .and_then(|value| u32::try_from(value).ok())
-                        .filter(|value| *value > 0)
                         .map(Some)
                         .ok_or("Invalid discovered model capacity");
                 }
             }
             Ok(None)
         };
-        models.push(DiscoveredModel {
-            id: id.into(),
+        let context_window_tokens = capacity(&[
+            "/context_window_tokens",
+            "/context_window",
+            "/context_length",
+            "/contextWindow",
+            "/limit/context",
+        ])?;
+        let max_output_tokens = capacity(&[
+            "/max_output_tokens",
+            "/maxOutputTokens",
+            "/max_tokens",
+            "/maxTokens",
+            "/limit/output",
+            "/top_provider/max_completion_tokens",
+        ])?;
+        let fields = row.as_object_mut().ok_or("Invalid model discovery row")?;
+        let Some(Value::String(id)) = fields.remove("id") else {
+            return Err("Model discovery requires model identifiers");
+        };
+        let name = match fields
+            .remove("name")
+            .or_else(|| fields.remove("display_name"))
+        {
+            None | Some(Value::Null) => None,
+            Some(Value::String(name)) => Some(name),
+            _ => return Err("Invalid discovered model name"),
+        };
+        Ok(Self(DiscoveredModel {
+            id,
             name,
-            context_window_tokens: capacity(&[
-                "/context_window_tokens",
-                "/context_window",
-                "/context_length",
-                "/contextWindow",
-                "/limit/context",
-            ])?,
-            max_output_tokens: capacity(&[
-                "/max_output_tokens",
-                "/maxOutputTokens",
-                "/max_tokens",
-                "/maxTokens",
-                "/limit/output",
-                "/top_provider/max_completion_tokens",
-            ])?,
-        });
+            context_window_tokens,
+            max_output_tokens,
+        }))
     }
-    validate_discovered_models(&models)?;
-    Ok(models)
 }
 #[cfg(test)]
 mod tests {
@@ -204,12 +222,37 @@ mod tests {
         assert!(parse(br#"{"data":[],"has_more":false,"next":null,"next_cursor":""}"#).is_ok());
     }
     #[test]
+    fn authoritative_aliases_win_before_nested_capacity_hints() {
+        let models = parse(
+            br#"{"data":[{
+            "id":"first","name":"First","display_name":"Ignored",
+            "context_window_tokens":12000,"context_length":1,"max_tokens":123,
+            "limit":{"context":true,"output":false}
+        }, {
+            "id":"second","display_name":"Second","limit":{"context":3000},
+            "top_provider":{"max_completion_tokens":128}
+        }]}"#,
+        )
+        .unwrap();
+        assert_eq!(models[0].name.as_deref(), Some("First"));
+        assert_eq!(models[0].context_window_tokens, Some(12000));
+        assert_eq!(models[0].max_output_tokens, Some(123));
+        assert_eq!(models[1].name.as_deref(), Some("Second"));
+        assert_eq!(models[1].context_window_tokens, Some(3000));
+        assert_eq!(models[1].max_output_tokens, Some(128));
+    }
+    #[test]
     fn lists_preserve_missing_limits_and_reject_invalid_or_duplicate_metadata() {
         let rows = parse(br#"{"data":[{"id":"a","owned_by":"vendor"},{"id":"b","context_length":10000,"max_output_tokens":1000}]}"#).unwrap();
         assert_eq!(rows[0].context_window_tokens, None);
         assert_eq!(rows[1].max_output_tokens, Some(1000));
         for value in [
             serde_json::json!({"data":[{"id":"a"},{"id":"a"}]}),
+            serde_json::json!([[], false, null, null]),
+            serde_json::json!({"data":[["model"]]}),
+            serde_json::json!({"data":[{"id":"a","name":"   "}]}),
+            serde_json::json!({"data":[{"id":"a","display_name":"line\nbreak"}]}),
+            serde_json::json!({"data":[{"id":"bad id"}]}),
             serde_json::json!({"data":[{"id":"a","context_window":-1}]}),
             serde_json::json!({"data":[{"id":"a","max_tokens":1.5}]}),
             serde_json::json!({"data":[{}]}),

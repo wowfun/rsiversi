@@ -5,6 +5,7 @@
 
 mod json_extract;
 mod json_projection;
+mod model_page;
 mod sse;
 
 pub use json_extract::{
@@ -12,6 +13,7 @@ pub use json_extract::{
     JsonExtractionLimits,
 };
 pub use json_projection::{JsonProjectionLimits, project_json_body};
+pub use model_page::{model_page, model_rows};
 pub use sse::{SseData, SseStream, decode_sse, decode_sse_with_idle};
 
 use std::{

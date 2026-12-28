@@ -23,6 +23,8 @@ A call translates admitted messages and starts one POST. An image is admitted
 only on an enabled route and uses streaming base64. Current tool results are
 text. Function schemas, calls, and results use the endpoint's own shapes.
 Unsupported rich input, hosted tools, freeform calls, and private formats fail
-before dispatch. Discovery reads bounded pages from the same endpoint using the
-same header policy. A truncated or malformed catalog cannot replace the active
-configuration.
+before dispatch. Discovery reads complete pages from the same endpoint using
+the same header policy. A listing can use 4 MiB and return 4,096 candidates.
+The same count bounds raw rows on any page and the number of pages, including
+filtered pages. A repeated continuation token or an exhausted budget fails
+the entire read.

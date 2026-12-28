@@ -15,11 +15,10 @@ pub struct DiscoveredModel {
 }
 impl DiscoveredModel {
     pub fn validate(&self) -> Result<(), &'static str> {
-        if crate::ModelRef::new("discovery", &self.id).is_err()
-            || self
-                .name
-                .as_ref()
-                .is_some_and(|name| name.is_empty() || name.len() > 256)
+        if crate::validate_identifier("model", &self.id).is_err()
+            || self.name.as_ref().is_some_and(|name| {
+                crate::validate_model_display_name("display_name", name).is_err()
+            })
             || self.context_window_tokens == Some(0)
             || self.max_output_tokens == Some(0)
             || self

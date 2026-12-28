@@ -72,8 +72,9 @@ Reasoning effort uses an adapter-owned ASCII identifier of 1–32 bytes rather
 than a neutral ordinal enum. A generation-pinned `LanguageProfile` declares up
 to 16 unique supported identifiers and an optional declared default. Absence
 means the provider default is unknown; it never implies medium. Prepare rejects
-undeclared choices before I/O. Model discovery is not effort authority. Candidate
-metadata may advertise a maximum output equal to its context window. That is a
+undeclared choices before I/O. Discovery candidates use the same identifiers
+and optional display-name bounds as configured models. They confer no effort
+authority and may advertise a maximum output equal to the context window. That is a
 provider limit, not an execution reserve: configured `LanguageModelLimits` still
 require a maximum reserve strictly below the context window to leave input room.
 Remote model catalogs retain connection failures through `ModelsError::Api`.

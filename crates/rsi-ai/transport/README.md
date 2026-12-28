@@ -6,6 +6,10 @@ request encoding, and bounded extraction of large JSON string fields or object
 array items. Provider semantic translation remains in the owning provider
 package.
 
+Catalog decoders accept named JSON objects for both the page and its rows.
+Decoding stops at the first row beyond the discovery limit, even if the
+provider would filter that row out before presenting the catalog.
+
 Cleartext HTTP provider endpoints are permitted on localhost and IPv4 or
 IPv6 loopback addresses. Other provider endpoints require HTTPS.
 

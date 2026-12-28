@@ -6,8 +6,10 @@ candidate identifiers and optional capacity metadata; this neither creates a
 Language route nor proves a model supports Responses or Tools.
 Discovery, Responses and Images accept either an API root or its `/v1` base;
 the version prefix is appended only once. Custom gateway prefixes are preserved.
-The shared list parser rejects responses declaring further pages (`has_more`
-or a nonempty `next`/`next_cursor`) rather than presenting an incomplete list.
+The shared list parser reads one gateway row at a time. It keeps the first
+non-null capacity for each field, placing explicit limits ahead of nested
+gateway metadata. It rejects a list that declares further pages (`has_more`
+or a nonempty `next`/`next_cursor`).
 
 This package implements the official OpenAI Responses and Images adapters as
 one ordinary deployment plugin. HTTP seams are injectable so default tests use

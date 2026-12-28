@@ -73,37 +73,41 @@ impl Dialect for GenerateContent {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Page {
+            #[serde(deserialize_with = "rsi_ai_transport::model_rows")]
             models: Vec<Row>,
             next_page_token: Option<String>,
         }
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Row {
-            name: String,
+            name: Option<String>,
             display_name: Option<String>,
             input_token_limit: Option<u32>,
             output_token_limit: Option<u32>,
-            supported_generation_methods: Vec<String>,
+            supported_generation_methods: Option<Vec<String>>,
         }
         let page: Page =
-            serde_json::from_slice(bytes).map_err(|_| protocol("invalid Gemini catalog"))?;
+            rsi_ai_transport::model_page(bytes).map_err(|_| protocol("invalid Gemini catalog"))?;
         for row in page.models {
+            let Some(mut id) = row.name else { continue };
             if row
                 .supported_generation_methods
-                .iter()
-                .any(|m| m == "generateContent")
+                .is_some_and(|methods| !methods.iter().any(|method| method == "generateContent"))
             {
-                let model = row
-                    .name
-                    .strip_prefix("models/")
-                    .ok_or_else(|| protocol("invalid Gemini model name"))?;
-                out.push(DiscoveredModel {
-                    id: model.into(),
-                    name: row.display_name,
-                    context_window_tokens: row.input_token_limit,
-                    max_output_tokens: row.output_token_limit,
-                });
+                continue;
             }
+            if id.starts_with("models/") {
+                id.drain(.."models/".len());
+            }
+            if id.is_empty() {
+                continue;
+            }
+            out.push(DiscoveredModel {
+                id,
+                name: row.display_name,
+                context_window_tokens: row.input_token_limit,
+                max_output_tokens: row.output_token_limit,
+            });
         }
         Ok(page.next_page_token)
     }

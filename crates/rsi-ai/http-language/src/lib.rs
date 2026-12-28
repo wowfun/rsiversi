@@ -3,14 +3,19 @@
 #![deny(unsafe_code)]
 #![allow(clippy::missing_errors_doc)]
 
-use std::{collections::BTreeMap, fmt::Debug, marker::PhantomData, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Debug,
+    marker::PhantomData,
+    sync::Arc,
+};
 
 use http::{HeaderName, HeaderValue, Method, header};
 use rsi_ai_protocol::{
     AiError, DiscoveredModel, DispatchStatus, ErrorKind, ErrorPhase, ImageToolResultCapability,
     LanguageModelLimits, LanguageModelProfiles, LanguageProfile, LanguageRequest,
-    MAX_DISCOVERY_BYTES, MessageContent, ReasoningEffortProfile, ToolCallKind, ToolDialect,
-    validate_discovered_models,
+    MAX_DISCOVERED_MODELS, MAX_DISCOVERY_BYTES, MessageContent, ReasoningEffortProfile,
+    ToolCallKind, ToolDialect, validate_discovered_models,
 };
 use rsi_ai_provider::{
     AbortSignal, AdapterFuture, AdmittedLanguageRequest, LanguageAdapter, LanguageAdapterStream,
@@ -143,9 +148,9 @@ pub async fn discover_models<D: Dialect>(
     let _cancel = stop.clone().drop_guard();
     let mut budget = MAX_DISCOVERY_BYTES;
     let mut models = Vec::new();
-    let mut cursor = None;
+    let mut cursors = BTreeSet::new();
+    let mut url = D::list_url(&root, None);
     loop {
-        let url = D::list_url(&root, cursor.as_deref());
         let request = authenticated::<D>(Method::GET, &url, secret)?;
         let response = transport
             .execute(request, stop.clone())
@@ -164,19 +169,21 @@ pub async fn discover_models<D: Dialect>(
             .await
             .map_err(rsi_ai_transport::transport_json_response_error)?;
         budget -= body.len();
-        let next = D::parse_models(&body, &mut models)?;
-        if next.is_none() {
+        let Some(next) = D::parse_models(&body, &mut models)? else {
             break;
-        }
-        if next == cursor
-            || next
-                .as_ref()
-                .is_some_and(|s| s.is_empty() || s.len() > 4096)
-            || models.len() >= rsi_ai_protocol::MAX_DISCOVERED_MODELS
+        };
+        if next.is_empty()
+            || next.len() > 4096
+            || budget == 0
+            || models.len() >= MAX_DISCOVERED_MODELS
+            || cursors.len() + 1 >= MAX_DISCOVERED_MODELS
         {
             return Err(protocol("invalid or oversized model catalog"));
         }
-        cursor = next;
+        url = D::list_url(&root, Some(&next));
+        if !cursors.insert(next) {
+            return Err(protocol("repeated model catalog continuation"));
+        }
     }
     validate_discovered_models(&models).map_err(protocol)?;
     Ok(models)

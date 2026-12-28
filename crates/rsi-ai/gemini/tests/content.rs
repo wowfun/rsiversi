@@ -18,6 +18,21 @@ use rsi_credentials_protocol::{CredentialSource, ResolvedCredential, SecretValue
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};
 
+#[test]
+fn catalog_pages_and_rows_must_be_objects() {
+    for page in [
+        json!([[], null]),
+        json!({"models":[["models/id",null,null,null,["generateContent"]]]}),
+    ] {
+        let mut models = Vec::new();
+        assert!(
+            GenerateContent::parse_models(&serde_json::to_vec(&page).unwrap(), &mut models)
+                .is_err()
+        );
+        assert!(models.is_empty());
+    }
+}
+
 async fn decode(event: Value) -> Result<Vec<LanguageEvent>, AiError> {
     let body = stream::iter([Ok(format!("data: {event}\n\n").into())]);
     let sse = decode_sse(Box::pin(body), SseTermination::Eof, DEFAULT_SSE_FRAME_BYTES);
@@ -56,10 +71,17 @@ fn router() -> Router {
     Router::new()
         .route("/v1beta/models",get(|headers:HeaderMap,uri:Uri| async move {
             assert_eq!(headers["x-goog-api-key"],"fixture");
-            assert_eq!(uri.query(),Some("pageSize=1000"));
+            if uri.query()==Some("pageSize=1000") {
+                return Json(json!({"models":[
+                    {"name":"models/e","supportedGenerationMethods":["embedContent"]}
+                ], "nextPageToken":"a+b"}));
+            }
+            assert_eq!(uri.query(),Some("pageSize=1000&pageToken=a%2Bb"));
             Json(json!({"models":[
                 {"name":"models/g-3.0","inputTokenLimit":128_000,"outputTokenLimit":8192,"supportedGenerationMethods":["generateContent"]},
-                {"name":"models/e","supportedGenerationMethods":["embedContent"]}
+                {"name":"gateway-alias"},
+                {"displayName":"Nameless"},
+                {"name":"models/"}
             ]}))
         }))
         .route("/v1beta/models/g-3.0:streamGenerateContent",post(|uri:Uri,headers:HeaderMap,Json(body):Json<Value>| async move {
@@ -103,7 +125,8 @@ async fn fixture() -> (
     let transport = Arc::new(ReqwestTransport::new().unwrap());
     let key = SecretValue::new("fixture").unwrap();
     let models = discover_models(&*transport, &endpoint, &key).await.unwrap();
-    assert_eq!(models.len(), 1);
+    assert_eq!(models.len(), 2);
+    assert_eq!(models[1].id, "gateway-alias");
     assert_eq!(models[0].id, "g-3.0");
     assert_eq!(models[0].max_output_tokens, Some(8192));
     let catalog = ModelCatalog::new(
@@ -128,6 +151,47 @@ fn messages(text: &str) -> Vec<Message> {
         Message::system_text("system").unwrap(),
         Message::user_text(text).unwrap(),
     ]
+}
+
+#[tokio::test]
+async fn a_repeated_cursor_cannot_loop_through_filtered_pages() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let app = Router::new().route("/v1beta/models", get(move || {
+        let n = count.fetch_add(1, Ordering::SeqCst);
+        async move {
+            Json(json!({
+                "models":[{"name":"models/embed","supportedGenerationMethods":["embedContent"]}],
+                "nextPageToken":(["A", "B", "A"].get(n))
+            }))
+        }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let key = SecretValue::new("fixture").unwrap();
+    let error = discover_models(&ReqwestTransport::new().unwrap(), &endpoint, &key)
+        .await
+        .unwrap_err();
+    server.abort();
+    assert_eq!(error.kind(), ErrorKind::Protocol);
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn filtering_does_not_bypass_the_wire_row_limit() {
+    let row = json!({"name":"models/embed","supportedGenerationMethods":["embedContent"]});
+    let limit = rsi_ai_protocol::MAX_DISCOVERED_MODELS;
+    for n in [limit, limit + 1] {
+        let page = serde_json::to_vec(&json!({"models": vec![row.clone(); n]})).unwrap();
+        let mut out = Vec::new();
+        assert_eq!(
+            GenerateContent::parse_models(&page, &mut out).is_ok(),
+            n == limit
+        );
+        assert!(out.is_empty());
+    }
 }
 
 #[tokio::test]

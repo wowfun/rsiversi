@@ -80,6 +80,7 @@ impl Dialect for Messages {
     ) -> Result<Option<String>, AiError> {
         #[derive(Deserialize)]
         struct Page {
+            #[serde(deserialize_with = "rsi_ai_transport::model_rows")]
             data: Vec<Row>,
             has_more: bool,
             last_id: Option<String>,
@@ -91,8 +92,8 @@ impl Dialect for Messages {
             max_input_tokens: Option<u32>,
             max_tokens: Option<u32>,
         }
-        let page: Page =
-            serde_json::from_slice(bytes).map_err(|_| protocol("invalid Anthropic catalog"))?;
+        let page: Page = rsi_ai_transport::model_page(bytes)
+            .map_err(|_| protocol("invalid Anthropic catalog"))?;
         out.extend(page.data.into_iter().map(|row| DiscoveredModel {
             id: row.id,
             name: row.display_name,

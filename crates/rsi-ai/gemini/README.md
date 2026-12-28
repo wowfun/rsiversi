@@ -3,8 +3,11 @@
 `rsi.ai.provider.gemini` is an ordinary Language provider using the
 [shared deployment configuration](../http-language/README.md). It posts to
 [streamGenerateContent](https://ai.google.dev/api/generate-content) using
-server-sent events and lists [models](https://ai.google.dev/api/models)
-that support content generation. A versioned endpoint is used as supplied.
+server-sent events. [Model discovery](https://ai.google.dev/api/models)
+accepts `models/` resource names and bare gateway aliases. It skips nameless
+rows and entries that explicitly exclude `generateContent`. A missing method
+list leaves the model a candidate without granting invocation authority.
+A versioned endpoint is used as supplied.
 The default version is `v1beta`. The secret is a sensitive `x-goog-api-key`
 header and never appears in a URL.
 
