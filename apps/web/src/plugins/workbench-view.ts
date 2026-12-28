@@ -27,7 +27,7 @@ import { createMessageSlots, focusCopy, releaseGallery, releaseMessage, releaseU
 import { entryMenu, registerConversationMenu } from "../features/entry-menu.ts";
 import { createConversationViews } from "../features/conversation/views.ts";
 import { runningStatus, syncStopPermission } from "../features/conversation/running-status.ts";
-import { renderNotice, renderTurnTrigger } from "../features/conversation/recorded-notice.ts";
+import { renderNotice } from "../features/conversation/recorded-notice.ts";
 import { agentBreadcrumb, type AgentLocation } from "../features/conversation/session-activity.ts";
 import type { createSideChat } from "../features/conversation/side-chat.ts";
 import type { createToolDisclosure } from "../features/conversation/tool-output.ts";
@@ -3797,7 +3797,7 @@ export function mountWorkbenchApp(
     const renderTurnFoldEl = workDisclosures(doc, manualDisclosures, () => {
       foldRevision += 1;
       renderTranscript("fold");
-    }, id => ownHistory ? controller.turnResult(id) : undefined, ownHistory ? entry => {
+    }, id => ownHistory ? controller.turnResult(id) : undefined, ownHistory ? controller : undefined, ownHistory ? entry => {
       controller.store.setState(s => ({...s,viewMode:"trajectory"}));
       revealRecord({entry,inherited:false}, true);
     } : undefined);
@@ -3827,7 +3827,7 @@ export function mountWorkbenchApp(
         el.dataset.recordRole === "tool" ||
         el.querySelector('.rsi-record-toggle[aria-expanded="true"], details[open]') !== null,
       getFocusTarget: el =>
-        el.querySelector<HTMLElement>(".rsi-record-toggle, .rsi-turn-fold-toggle, .rsi-tool-result > summary") ?? el,
+        el.querySelector<HTMLElement>(".rsi-record-toggle, button.rsi-turn-trigger-head, .rsi-turn-fold-toggle, .rsi-tool-result > summary") ?? el,
       onUnmountItem: (_key, el) => {
         if (el.dataset.recordRole) {
           trajectory?.unmount(el);
@@ -3859,7 +3859,6 @@ export function mountWorkbenchApp(
         if (!("kind" in source)) return trajectory!.render(source,!ownHistory,existingEl);
         if (source.kind !== "entry") {
           if (source.kind === "action-card") return actionCards.render(source.card, existingEl);
-          if (source.kind === "turn-trigger") return renderTurnTrigger(doc, source.entry, ownHistory ? controller : undefined, existingEl);
           if (source.kind === "turn-tail") {
             const row = existingEl ?? doc.createElement("div");
             if (!existingEl) {
@@ -3872,7 +3871,7 @@ export function mountWorkbenchApp(
             messages?.renderTurn(row, actions, source.tail, files);
             return row;
           }
-          if (source.kind === "turn-fold" || source.kind === "step-fold" || source.kind === "tool-fold") {
+          if (source.kind === "turn-trigger" || source.kind === "turn-fold" || source.kind === "step-fold" || source.kind === "tool-fold") {
             return renderTurnFoldEl(source, existingEl);
           }
         }

@@ -2793,6 +2793,10 @@ const mockMux = {
       ]}};
     }
     if (path.endsWith("/session/history/11/read")) {
+      if (req.target === "side-process" && req.input.before === 6 && req.input.limit === 1) {
+        return {target:req.target,body:{facts:[{seq:5,timestamp_ms:85,type:"input_message_claimed",
+          source:{type:"completion"},content:[{type:"text",text:"Release review completed."}]}]}};
+      }
       if (req.target === "side-process" && req.input.before === 8 && req.input.limit === 1) {
         return {target:req.target,body:{facts:[{seq:7,timestamp_ms:91,type:"step_prepared",
           prompt:{sections:[{producer:"example",text:"Side prompt <strong>plain</strong>"}]}}]}};
@@ -2841,8 +2845,9 @@ const mockMux = {
       }
       if (target === "side-process") {
         return {target,coordinates:req.input.include_coordinates ? {location:{kind:"local"},path:"/repo/a"} : undefined,
-          body:{is_root:true,durable_control_seq:5,durable_seq:8,running:false,entries:[
-            {fact_seq:5,role:"system",turn_id:"work",text:"",notice:{kind:"context",source:"completion"}},
+          body:{is_root:true,durable_control_seq:5,durable_seq:8,running:false,
+            turn_usage:{work:{admitted_ms:85,end:{status:"completed",at_ms:2170},started:1,settled:1}},entries:[
+            {fact_seq:5,timestamp_ms:85,role:"system",turn_id:"work",text:"",notice:{kind:"context",source:"completion"}},
             {fact_seq:6,role:"system",turn_id:"work",text:"",notice:{kind:"context",source:"job"}},
             {fact_seq:7,role:"system",turn_id:"work",text:"",notice:{kind:"system_prompt"}},
             {fact_seq:8,role:"assistant",turn_id:"work",text:"Checked the side task."},
@@ -23241,7 +23246,16 @@ async function checkSideProcess(context, origin, locale) {
     const reads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c => c.path.endsWith("/session/history/11/read"))
       .map(c => [c.req.target, c.req.input.before, c.req.input.limit]));
     const trigger = pane.locator(".rsi-turn-trigger-head");
-    await pane.locator('[data-action="toggle-turn-fold"]').press("Enter");
+    const work = pane.locator('[data-action="toggle-turn-fold"]');
+    assert.equal(await work.textContent(),locale==="en" ? "2s · 2 steps" : "2 秒 · 2 步");
+    assert.equal(await work.getAttribute("aria-label"),locale==="en" ? "Completed in 2s · 2 steps" : "已完成，用时 2 秒 · 2 步");
+    const header = pane.locator(".rsi-turn-trigger");
+    const separated = () => header.evaluate(card => {
+      const [a,b] = [...card.querySelectorAll("button")].map(el => el.getBoundingClientRect());
+      return {sameLine:a.bottom > b.top,overlap:a.bottom > b.top && a.right > b.left,bounded:b.right <= card.getBoundingClientRect().right};
+    });
+    assert.deepEqual(await separated(),{sameLine:true,overlap:false,bounded:true});
+    await work.press("Enter");
     await pane.locator('[data-action="toggle-step-fold"]').press("Enter");
     assert.equal(await trigger.count(),1,"only the waking message is a trigger");
     const contextInput = pane.locator('[data-notice="context"]');
@@ -23260,7 +23274,26 @@ async function checkSideProcess(context, origin, locale) {
     assert.match(await source.innerText(),/Build completed.*<script>/);
     assert.deepEqual(await reads(),[["side-process",8,1],["side-process",7,1]]);
     assert(await contextInput.evaluate(el=>el===document.activeElement));
+    await contextInput.press("Enter");
+    await trigger.press("Enter");
+    await source.waitFor();
+    assert.equal(await source.textContent(),"Release review completed.");
+    await work.press("Enter");
+    assert(await work.evaluate(el=>el===document.activeElement));
+    assert.equal(await trigger.getAttribute("aria-expanded"),"true");
+    assert.equal(await source.textContent(),"Release review completed.");
+    assert.equal(await contextInput.count(),0);
+    await work.press("Enter");
+    assert.deepEqual((await reads()).slice(2),[["side-process",6,1]]);
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"side-process-"+locale+".png")});
+    await page.setViewportSize({width:320,height:800});
+    const {overlap,bounded}=await separated();
+    assert(!overlap && bounded);
+    assert(await header.evaluate(card=>card.scrollWidth<=card.clientWidth+1));
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"side-narrow-"+locale+".png")});
+    await trigger.press("Enter");
+    assert.equal(await source.count(),0);
+    assert.equal(await work.getAttribute("aria-expanded"),"true");
   } finally { await page.close(); }
 }
 

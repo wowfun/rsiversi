@@ -414,13 +414,21 @@ with leading icons (`Context injection · <localized source>` and `System prompt
 trailing angle brackets or button hover frames). Opening a disclosure reads
 only its recorded input, prompt or compaction summary. Closing it releases the
 body. Waking deliveries use the recorded source family, child outcome and
-available timestamp. The visible trigger stays outside the work count. A
+available timestamp. Messages from agents can include updates as well as
+assignments. Their label identifies the sender’s role. The visible trigger stays outside the work count. A
 trigger and its reply alone have no work disclosure. Other context records
-in the same Turn remain inside that Turn’s process. Unknown sources stay generic. Message text never
+in the same Turn remain inside that Turn’s process. A completed subagent’s
+notification and its parent’s work disclosure share one header when no
+reasoning preview is present. Keep each notification and Turn separate.
+The two buttons open the recorded input and the parent’s steps independently.
+The work button shows the elapsed time and step count on success and names
+the full outcome for assistive technology. Missing timing, a failure or a
+stopped Turn retains its explicit status. The buttons wrap at narrow widths.
+Unknown sources stay generic. Message text never
 determines the source, success or failure. Retry rows show their recorded
 attempt and delay. The active tail shows elapsed work, a live retry countdown
 or compaction, and pauses while an interaction is waiting. Settled and hidden
-transcripts keep no running timer. Turn-fold headers use a 0.5px
+transcripts keep no running timer. Standalone Turn-fold headers use a 0.5px
 bottom hairline and a 14px SVG chevron. Consecutive process rows sit 4px apart
 while user bubbles and assistant replies retain clean vertical separation.
 Settled Markdown numbers footnote references in reading order. Repeated

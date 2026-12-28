@@ -3107,6 +3107,31 @@ html[data-input-modality="keyboard"] .rsi-file-nav-header input[type="search"]:f
 .rsi-turn-trigger-head[aria-expanded="true"] .rsi-turn-trigger-chevron { transform: rotate(180deg); }
 small.rsi-turn-trigger-head { cursor: default; }
 .rsi-turn-trigger > .rsi-notice-source { margin: 0 16px 12px 40px; }
+.rsi-turn-trigger:has(> .rsi-turn-fold) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  & > .rsi-turn-trigger-head { flex: 1 1 auto; width: auto; min-width: 0; gap: 8px; padding-inline: 14px; }
+  & > .rsi-notice-source { flex: 1 1 100%; order: 1; }
+  & > .rsi-turn-fold { min-width: 0; padding: 0; margin-inline-start: auto; }
+  & > .rsi-turn-fold > .rsi-turn-fold-toggle {
+    height: auto;
+    min-height: 42px;
+    padding: 0 12px;
+    margin: 0;
+    border: 0;
+    font-size: var(--rsi-content-font-size-secondary, 13px);
+  }
+  & > .rsi-turn-fold > .rsi-turn-fold-toggle::before {
+    content: "";
+    height: 1.2em;
+    border-inline-start: 0.5px solid var(--rsi-border-l2);
+    margin-inline: -12px 8px;
+  }
+  @media (pointer: coarse) {
+    & > .rsi-turn-trigger-head, & > .rsi-turn-fold > .rsi-turn-fold-toggle { min-height: 44px; }
+  }
+}
 
 .rsi-child-chat {
   container-type: inline-size;

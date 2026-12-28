@@ -86,10 +86,32 @@ export function stepLabel(step: StepDisclosure) {
   }
 }
 
+interface TurnFold {
+  kind: "turn-fold";
+  key: string;
+  turnNumber: number;
+  turnKey: string;
+  stepCount: number;
+  expanded: boolean;
+  isStreaming: boolean;
+  hasError: boolean;
+  turnId?: string;
+  reasoningPreview: string;
+}
+
+interface TurnTrigger {
+  kind: "turn-trigger";
+  key: string;
+  turnNumber: number;
+  entry: ConversationEntry;
+  work?: TurnFold;
+}
+
 export type FoldedChatItem =
+  | TurnFold
+  | TurnTrigger
   | StepDisclosure
   | {kind: "action-card"; key: string; turnNumber: number; card: ActionCard}
-  | {kind: "turn-trigger"; key: string; turnNumber: number; entry: ConversationEntry}
   | {kind: "turn-tail"; key: string; turnNumber: number; tail: TurnTail}
   | {kind: "tool-fold"; key: string; turnNumber: number; count: number; expanded: boolean; depth:number; limit?:number;
      program?: {entry:ConversationEntry;activity:string;locked:boolean}}
@@ -104,18 +126,6 @@ export type FoldedChatItem =
       showReasoning: boolean;
       outcome?: "before" | "after";
       nested?: number;
-    }
-  | {
-      kind: "turn-fold";
-      key: string;
-      turnNumber: number;
-      turnKey: string;
-      stepCount: number;
-      expanded: boolean;
-      isStreaming: boolean;
-      hasError: boolean;
-      turnId?: string;
-      reasoningPreview: string;
     };
 
 export function compactSnippet(text: string, limit: number, continued = false): string {
@@ -259,7 +269,8 @@ export function assembleConversationTurns(
         else subcallsByEffect.delete(parent);
       }
     }
-    const anchorEntryId = firstUser?.id ?? triggerEntry?.id ?? finalAssistantEntry?.id ?? current.body[0]!.id;
+    const anchorEntryId = triggerEntry ? `trigger:${triggerEntry.id}`
+      : firstUser?.id ?? finalAssistantEntry?.id ?? current.body[0]!.id;
     const turnKey = current.turnId ? `turn:${current.turnId}` : `turn:#${turnNumber}:${anchorEntryId}`;
     let ctxEnd = 0;
     while (ctxEnd < current.body.length && current.body[ctxEnd]!.notice?.kind === "context") ctxEnd++;
@@ -320,21 +331,24 @@ export function assembleConversationTurns(
 
 const projectedCache = new WeakMap<readonly AssembledTurn[], Map<string, {usageVersion?: number; earlierTurns: number; rows: readonly FoldedChatItem[]}>>();
 
-export function turnOutcome(part?: Readonly<TurnUsagePart>): string | undefined {
+export function completedDuration(part?: Readonly<TurnUsagePart>) {
+  if (part?.end?.status !== "completed") return null;
+  const {admitted_ms:start,end:{at_ms:end}} = part;
+  if (!isCount(start) || !isCount(end) || end < start) return null;
+  return durationLabel(Math.max(1, Math.floor((end - start) / 1000)));
+}
+
+export function turnOutcome(part?: Readonly<TurnUsagePart>, duration = completedDuration(part)): string | undefined {
   const end = part?.end;
   if (!end) return;
   if (end.status !== "completed") {
     const label = t("fold." + end.status);
     return "code" in end ? label + " · " + turnFailureReason(end.code) : label;
   }
-  const start = part.admitted_ms;
-  if (!isCount(start) || !isCount(end.at_ms) || end.at_ms < start) return t("fold.completed");
-  const seconds = Math.max(1, Math.floor((end.at_ms - start) / 1000));
-  const duration = durationLabel(seconds);
-  return t("fold.took", {duration});
+  return duration ? t("fold.took", {duration}) : t("fold.completed");
 }
 
-export function stepSummary(item: Extract<FoldedChatItem, {kind:"turn-fold"}>, outcome?: string) {
+export function stepSummary(item: TurnFold, outcome?: string) {
   const count = item.stepCount;
   const steps = t(count === 1 ? "fold.oneStep" : "fold.steps", {count});
   const status = outcome ?? t(item.hasError ? "fold.failed" : item.isStreaming ? "fold.working" : "fold.completed");
@@ -426,14 +440,10 @@ export function projectFoldedChatItems(
         showReasoning: false,
       });
     }
-    if (turn.triggerEntry) {
-      items.push({
-        kind: "turn-trigger",
-        key: `trigger:${turn.triggerEntry.id}`,
-        turnNumber: turn.turnNumber,
-        entry: turn.triggerEntry,
-      });
-    }
+    const trigger:TurnTrigger | undefined = turn.triggerEntry && {
+      kind:"turn-trigger", key:turn.anchorEntryId, turnNumber:turn.turnNumber, entry:turn.triggerEntry,
+    };
+    if (trigger) items.push(trigger);
 
     const running = turn.isStreaming || (isLastTurn && lastTurnRunning);
     const historical = !running && idx < delayFrom;
@@ -442,7 +452,7 @@ export function projectFoldedChatItems(
     const grouped = historical && stepCount > 0 && !isVerbose && !turn.interleaved;
     const expanded = !grouped || (manualDisclosures.get(turn.turnKey) ?? turn.hasError) === true;
     if (grouped) {
-      items.push({
+      const work:TurnFold = {
         kind: "turn-fold",
         key: `fold:${turn.turnKey}`,
         turnNumber: turn.turnNumber,
@@ -453,7 +463,11 @@ export function projectFoldedChatItems(
         hasError: turn.hasError,
         turnId:turn.turnId,
         reasoningPreview: policy.viewMode === "compact" ? "" : turn.reasoningPreview,
-      });
+      };
+      const notice = trigger?.entry.notice;
+      if (trigger && notice?.kind === "context" && notice.source === "completion" && !work.reasoningPreview) {
+        trigger.work = work;
+      } else items.push(work);
     }
 
     const bodyStart = items.length;

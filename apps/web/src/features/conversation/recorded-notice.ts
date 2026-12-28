@@ -5,7 +5,7 @@ import { renderSafeMarkdown } from "../../plugins/markdown.ts";
 import { formatTimestampClock } from "../../plugins/message-clock.ts";
 import { icon, type WorkbenchIcon } from "../../primitives/icon.ts";
 
-type Reader = Pick<SessionViewController, "recordedFact"> & {
+export type NoticeReader = Pick<SessionViewController, "recordedFact"> & {
   store:{getSnapshot():Pick<WorkbenchModelState,"modelRequests">};
 };
 
@@ -99,7 +99,7 @@ function showSource(body:HTMLElement, type:ConversationNotice["kind"], fact:Reco
   } else renderSafeMarkdown(body, text);
 }
 
-function noticeControl(doc:Document, entry:ConversationEntry, view?:Reader) {
+function noticeControl(doc:Document, entry:ConversationEntry, view?:NoticeReader) {
   const notice = entry.notice!;
   const seq = notice.kind === "compaction" ? notice.summary_seq : entry.factSeq;
   if (!view || !seq || (entry.isError && notice.kind !== "retry") || notice.kind === "max_tokens") {
@@ -140,7 +140,7 @@ function noticeControl(doc:Document, entry:ConversationEntry, view?:Reader) {
   return button;
 }
 
-export function renderNotice(container:HTMLElement, entry:ConversationEntry, view?:Reader) {
+export function renderNotice(container:HTMLElement, entry:ConversationEntry, view?:NoticeReader) {
   const notice = entry.notice!;
   const doc = container.ownerDocument;
   const node = noticeControl(doc,entry,view);
@@ -170,7 +170,7 @@ export function renderNotice(container:HTMLElement, entry:ConversationEntry, vie
   container.append(node);
 }
 
-export function renderTurnTrigger(doc:Document,entry:ConversationEntry,view?:Reader,existing?:HTMLElement) {
+export function renderTurnTrigger(doc:Document,entry:ConversationEntry,view?:NoticeReader,existing?:HTMLElement) {
   const [glyph,key] = turnTrigger(entry)!;
   const label = t(key);
   if (existing?.querySelector(".rsi-turn-trigger-title")?.textContent === label) return existing;

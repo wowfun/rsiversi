@@ -3,23 +3,35 @@ import type { ConversationEntry } from "../../models/session-store.ts";
 import type { TurnUsagePart } from "../../models/usage.ts";
 import { icon } from "../../primitives/icon.ts";
 import { activityIcon, inspectButton } from "./tool-activity.ts";
-import { stepLabel, stepSummary, turnOutcome, type FoldedChatItem } from "./process-folding.ts";
+import { renderTurnTrigger, type NoticeReader } from "./recorded-notice.ts";
+import { completedDuration, stepLabel, stepSummary, turnOutcome, type FoldedChatItem } from "./process-folding.ts";
 
-type Disclosure = Extract<FoldedChatItem, {kind: "turn-fold" | "step-fold" | "tool-fold"}>;
+type Disclosure = Extract<FoldedChatItem, {kind: "turn-trigger" | "turn-fold" | "step-fold" | "tool-fold"}>;
 
 export function workDisclosures(
   doc: Document,
   choices: Map<string, boolean | number>,
   refresh: () => void,
   resultFor: (id: string) => Readonly<TurnUsagePart> | undefined,
+  reader: NoticeReader | undefined,
   inspect?: (entry: ConversationEntry) => void,
 ) {
-  return (item: Disclosure, existing?: HTMLElement) => {
+  return function render(item: Disclosure, existing?: HTMLElement, joined = false): HTMLElement {
+    if (item.kind === "turn-trigger") {
+      const card = renderTurnTrigger(doc, item.entry, reader, existing);
+      const previous = card.querySelector<HTMLElement>(":scope > .rsi-turn-fold");
+      if (item.work) {
+        const work = render(item.work, previous ?? undefined, true);
+        if (!previous) card.append(work);
+      } else previous?.remove();
+      return card;
+    }
     const step = item.kind === "step-fold" ? item : undefined;
     const turn = item.kind === "turn-fold" ? item : undefined;
     const disclosureKey = turn?.turnKey ?? item.key;
     const result = turn?.turnId ? resultFor(turn.turnId) : undefined;
-    const outcome = turnOutcome(result);
+    const duration = result && completedDuration(result);
+    const outcome = result && turnOutcome(result, duration);
     const limit = item.kind === "tool-fold" ? item.limit : undefined;
     const program = item.kind === "tool-fold" ? item.program : undefined;
     const summary = item.kind === "tool-fold"
@@ -97,7 +109,7 @@ export function workDisclosures(
     if (!limit && btn.getAttribute("aria-expanded") !== expandedStr) btn.setAttribute("aria-expanded", expandedStr);
     btn.classList.toggle("is-error", Boolean(program?.entry.isError || (turn?.hasError && result?.end?.status !== "completed")));
     btn.classList.toggle("is-streaming", Boolean(step?.isStreaming || program?.entry.streaming));
-    const label = outcome ?? summary;
+    const label = joined && turn && duration ? stepSummary(turn, duration) : outcome ?? summary;
     if (labelEl.textContent !== label) labelEl.textContent = label;
     if (turn && btn.getAttribute("aria-label") !== summary) {
       btn.setAttribute("aria-label", summary);

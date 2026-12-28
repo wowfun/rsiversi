@@ -99,8 +99,15 @@ test("successive subagent completion turns keep their own marks across append an
   const policy = {viewMode:"standard",collapseTiming:"completion",foldedReplies:"all"};
   const projected = projectFoldedChatItems(incremental, policy, new Map());
   assert.deepEqual(projected.map(i => i.key), [
-    "u1","a1","trigger:s2-trig","fold:turn:t2","a2","trigger:s3-trig","a3",
+    "u1","a1","trigger:s2-trig","a2","trigger:s3-trig","a3",
   ]);
+  assert.equal(projected[2].key, incremental[1].anchorEntryId);
+  assert.equal(projected[2].work.turnKey, "turn:t2");
+  assert.equal(projected[2].work.stepCount, 1);
+  assert.equal(projected[4].work, undefined);
+  const expanded = projectFoldedChatItems(incremental, policy, new Map([["turn:t2",true]]));
+  assert.equal(expanded[2].work.expanded,true);
+  assert.equal(expanded[3].key,"step:s2-prompt");
   assert.equal(focusedStep(incremental[2], incremental[2].finalAssistantEntry), "step:a3");
   assert.deepEqual(incremental, full);
   const items = [...extended];

@@ -16,7 +16,7 @@ import { agentBreadcrumb } from "./session-activity.ts";
 import { createUsageControls } from "./usage-controls.ts";
 import { assembleConversationTurns, projectFoldedChatItems, type TurnTail } from "./process-folding.ts";
 import { workDisclosures } from "./work-disclosure.ts";
-import { renderNotice, renderTurnTrigger } from "./recorded-notice.ts";
+import { renderNotice } from "./recorded-notice.ts";
 import { createToolDisclosure } from "./tool-output.ts";
 import { copyButton } from "../../primitives/copy-button.ts";
 import { syncStopPermission } from "./running-status.ts";
@@ -336,12 +336,9 @@ function mountHistory(
   type ChatRow = {entry?:ConversationEntry; row:HTMLElement; usage?:TurnTail};
   let rows = new Map<string, ChatRow>();
 
-  type MessageKind = "entry" | "turn-trigger" | "inherited";
-  function rowFor(entry: ConversationEntry, kind: MessageKind, reasoning: boolean) {
+  function rowFor(entry: ConversationEntry, reasoning: boolean, inherited: boolean) {
     const row = doc.createElement("li");
-    const inherited = kind === "inherited";
-    if (kind === "turn-trigger") row.append(renderTurnTrigger(doc, entry, view));
-    else if (entry.notice) renderNotice(row, entry, inherited ? undefined : view);
+    if (entry.notice) renderNotice(row, entry, inherited ? undefined : view);
     else if (entry.role === "tool") {
       const tool = createToolDisclosure(doc, entry, {copy});
       row.append(tool.element);
@@ -388,7 +385,7 @@ function mountHistory(
     return row;
   }
 
-  const disclosure = workDisclosures(doc, disclosures, renderHistory, id => view.usage.result(id));
+  const disclosure = workDisclosures(doc, disclosures, renderHistory, id => view.usage.result(id), view);
 
   function renderHistory() {
     const {entries, inheritedEntries, activeSessionRunning} = view.store.getSnapshot();
@@ -422,14 +419,14 @@ function mountHistory(
       else scroll.insertBefore(row, before);
       next.set(key, record);
     }
-    function message(entry:ConversationEntry, kind:MessageKind, reasoning = false, tail?:TurnTail) {
-      const key = kind === "turn-trigger" ? "trigger:" + entry.id : reasoning && entry.reasoning ? "reason:" + entry.id : entry.id;
+    function message(entry:ConversationEntry, reasoning = false, inherited = false, tail?:TurnTail) {
+      const key = reasoning && entry.reasoning ? "reason:" + entry.id : entry.id;
       const old = rows.get(key);
-      insert(key, old?.entry === entry ? old : {entry, row:rowFor(entry, kind, reasoning)}, tail);
+      insert(key, old?.entry === entry ? old : {entry, row:rowFor(entry, reasoning, inherited)}, tail);
     }
-    for (const entry of inheritedEntries) message(entry, "inherited");
+    for (const entry of inheritedEntries) message(entry, false, true);
     for (const item of projection) {
-      if (item.kind === "entry") message(item.entry, item.kind, item.showReasoning, item.tail);
+      if (item.kind === "entry") message(item.entry, item.showReasoning, false, item.tail);
       else if (item.kind === "turn-tail" && item.tail.tokens) {
         let record = rows.get(item.key);
         if (!record) {
@@ -438,15 +435,14 @@ function mountHistory(
         }
         insert(item.key, record, item.tail);
       }
-      else if (item.kind === "turn-trigger") message(item.entry, item.kind);
-      else if (item.kind === "turn-fold" || item.kind === "step-fold" || item.kind === "tool-fold") {
+      else if (item.kind === "turn-trigger" || item.kind === "turn-fold" || item.kind === "step-fold" || item.kind === "tool-fold") {
         let record = rows.get(item.key);
         const fold = disclosure(item, record?.row.firstElementChild as HTMLElement | undefined);
         if (!record) {
           record = {row:doc.createElement("li")};
-          record.row.className = "rsi-child-fold-item";
-          record.row.append(fold);
+          if (item.kind !== "turn-trigger") record.row.className = "rsi-child-fold-item";
         }
+        if (fold !== record.row.firstElementChild) record.row.replaceChildren(fold);
         insert(item.key, record);
       }
     }

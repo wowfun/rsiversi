@@ -27,7 +27,10 @@ test("search includes source labels without visiting structured tool results", (
     ["skill_catalog", "Available skills"],
     ["plugin_context", "Plugin context"],
     ["runtime_context", "Runtime environment"],
-    ["completion", "Subagent run completed"],
+    ["agent", "Message from agent"],
+    ["completion", "Subagent finished"],
+    ["completion_cancelled", "Subagent stopped"],
+    ["completion_failed", "Subagent failed"],
   ]) {
     const entry = {role:"system",text:"",notice:{kind:"context",source}};
     assert.equal(noticeLabel(entry),label);
