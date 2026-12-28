@@ -17,7 +17,7 @@ const mark = '/attention/mark/1/mutation';
 const status = (page, kind) => page.locator('.rsi-session-item.is-active .rsi-badge-attention' +
   (kind ? '[data-status="' + kind + '"]' : ''));
 const row = page => page.locator('.rsi-session-item.is-active');
-const feed = page => page.locator('.rsi-transcript');
+const feed = page => page.locator('[data-conversation-scroll]');
 
 function track(page) {
   let lastId;

@@ -11,7 +11,9 @@ use the paired release on disk.
 With a paired build and a fresh `RSI_WEB_REPORT`, run
 `node attention-verify.mjs` for shared reading positions. This test uses
 full Chromium with focus emulation disabled so the background reader has
-real focus loss. It observes Mux traffic from two tabs, checks stale and
+real focus loss. It scrolls the [conversation viewport](../../../apps/web/docs/runtime.md#shared-reading-positions)
+from the start to the end and requires exactly one automatic mark by the
+focused reader. It observes Mux traffic from two tabs, checks stale and
 future marks against the Host, and interrupts one reply before delivery.
 Only the provider and that transport fault are synthetic.
 
