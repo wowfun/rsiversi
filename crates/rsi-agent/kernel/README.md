@@ -917,6 +917,16 @@ Turns even after their last Step closes. Terminal settlement promotes pending
 completion notifications and bound Human Steer messages; explicit NextStep
 messages remain non-waking for a future Step.
 
+While holding the recipient's submission admission, the Kernel selects
+the open message Turn from its resident Session. Recovery resolves every
+unfinished Turn before accepting work or reconciling waiting parents.
+The Kernel keeps an open Turn resident through its terminal commit, even
+while parked. A child completion belongs to that Turn until settlement
+can promote it, including during cancellation. A direct Turn or a settled
+parent awaiting descendants has no message Step. New steer inputs require a
+message Turn still accepting work. The mailbox snapshot and atomic append
+remain the durable authority for pause, capacity and sequence checks.
+
 Program-origin Tool calls are children of one still-started Coordinator effect.
 Their monotonically admitted ordinals cannot be reused. Admission validates the
 recorded program role against the same frozen Local catalog. The coordinator may

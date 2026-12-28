@@ -659,16 +659,13 @@ impl AgentKernel {
                 .completion_reservation_count(&session_id)
                 .await
                 .map_err(turn_store_error)?;
-            let active = {
-                let state = lock_state(&self.inner);
-                state.sessions.get(&session_id).and_then(|session| {
-                    session.turns.iter().find_map(|(id, turn)| {
-                        (turn.activation_id.is_some()
-                            && turn.terminal.is_none()
-                            && !turn.cancel_requested)
-                            .then(|| id.clone())
-                    })
-                })
+            let active = if inputs
+                .iter()
+                .any(|input| input.delivery == MessageDelivery::Steer)
+            {
+                self.steer_target(&session_id)
+            } else {
+                None
             };
             let wakes = inputs.iter().any(|input| match input.delivery {
                 MessageDelivery::NextTurn => true,

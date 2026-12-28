@@ -495,6 +495,7 @@ async fn child_completion_settles_a_waiting_parent_and_wakes_its_idle_mailbox() 
         StoreActivationPhase::WaitingForDescendants
     );
 
+    store.reset_open_turn_read_attempts();
     store.mismatch_active_rechecks(
         root_id.clone(),
         rsi_agent_session_protocol::MAXIMUM_AGENT_TREE_DEPTH + 1,
@@ -507,6 +508,7 @@ async fn child_completion_settles_a_waiting_parent_and_wakes_its_idle_mailbox() 
     .await
     .expect("child terminal must not stall")
     .unwrap();
+    assert_eq!(store.open_turn_read_attempts(), 0);
     assert!(store.active_activation(&child_id).await.unwrap().is_none());
     wait_for_settlement(store.as_ref(), &root_id).await;
     assert!(store.active_activation(&root_id).await.unwrap().is_none());
@@ -1242,10 +1244,16 @@ async fn wait_completion_uses_only_the_callers_input_identities() {
         })
         .await
         .unwrap();
+    observed.reset_open_turn_read_attempts();
     kernel
         .finish_turn(&child_claim, &TurnOutcome::Completed)
         .await
         .unwrap();
+    assert_eq!(
+        observed.open_turn_read_attempts(),
+        0,
+        "delivery to the parked parent uses its admitted resident Turn"
+    );
     *observed.count_control_reads_for.lock().unwrap() = Some(child_id.clone());
 
     assert_eq!(wait.await.unwrap().unwrap(), AgentWaitResult::Input);

@@ -200,15 +200,11 @@ impl AgentKernel {
                 }
                 QueueMutation::ConvertToSteer {
                     expected_turn_id, ..
-                } if !lock_state(&self.inner)
+                } if lock_state(&self.inner)
                     .sessions
                     .get(session)
-                    .and_then(|session| session.turns.get(expected_turn_id))
-                    .is_some_and(|turn| {
-                        turn.activation_id.is_some()
-                            && turn.terminal.is_none()
-                            && !turn.cancel_requested
-                    }) =>
+                    .and_then(SessionRuntime::steer_target)
+                    != Some(expected_turn_id) =>
                 {
                     Some(Rejection::StaleTurn)
                 }

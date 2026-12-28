@@ -909,6 +909,17 @@ impl TurnControl {
 }
 
 impl SessionRuntime {
+    fn message_turn(&self) -> Option<(&TurnId, &TurnControl)> {
+        self.turns
+            .iter()
+            .find(|(_, turn)| turn.activation_id.is_some() && turn.terminal.is_none())
+    }
+
+    fn steer_target(&self) -> Option<&TurnId> {
+        let (id, turn) = self.message_turn()?;
+        (!turn.cancel_requested).then_some(id)
+    }
+
     fn has_open_turn(&self) -> bool {
         self.turns.values().any(|turn| turn.terminal.is_none())
     }

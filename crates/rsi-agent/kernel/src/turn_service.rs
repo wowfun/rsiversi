@@ -1461,15 +1461,7 @@ impl AgentKernel {
                     "steering requires direct or Agent input without new-Turn options".into(),
                 ));
             }
-            let state = lock_state(&self.inner);
-            state.sessions.get(&session_id).and_then(|session| {
-                session.turns.iter().find_map(|(id, turn)| {
-                    (turn.activation_id.is_some()
-                        && turn.terminal.is_none()
-                        && !turn.cancel_requested)
-                        .then(|| id.clone())
-                })
-            })
+            self.steer_target(&session_id)
         } else {
             None
         };

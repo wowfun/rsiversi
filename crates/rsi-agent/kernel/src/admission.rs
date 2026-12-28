@@ -313,7 +313,13 @@ impl AgentKernel {
         }
         let stopped =
             matches!(outcome, TurnOutcome::Cancelled) && (child_paused || mailbox.inbox_paused);
-        let target = if stopped || self.parent_has_step(parent_session_id).await? {
+        let target = if stopped
+            || lock_state(&self.inner)
+                .sessions
+                .get(parent_session_id)
+                .and_then(SessionRuntime::message_turn)
+                .is_some()
+        {
             MessageTarget::NextStep
         } else {
             MessageTarget::NextTurn
@@ -373,29 +379,12 @@ impl AgentKernel {
         }))
     }
 
-    async fn parent_has_step(&self, id: &SessionId) -> TurnResult<bool> {
-        let open = self
-            .inner
-            .store
-            .list_open_turns(id, 0, 1)
-            .await
-            .map_err(turn_store_error)?;
-        let Some(turn) = open.turns.first() else {
-            return Ok(false);
-        };
-        Ok(self
-            .inner
-            .store
-            .active_activation(id)
-            .await
-            .map_err(turn_store_error)?
-            .is_some_and(|active| {
-                active.turn_id.as_ref() == Some(&turn.turn_id)
-                    && matches!(
-                        active.phase,
-                        StoreActivationPhase::Running | StoreActivationPhase::Parked
-                    )
-            }))
+    pub(super) fn steer_target(&self, session_id: &SessionId) -> Option<TurnId> {
+        lock_state(&self.inner)
+            .sessions
+            .get(session_id)
+            .and_then(SessionRuntime::steer_target)
+            .cloned()
     }
 
     pub(super) fn install_committed_terminal(
