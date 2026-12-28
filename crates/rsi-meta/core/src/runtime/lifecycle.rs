@@ -101,11 +101,7 @@ impl Runtime {
                         .iter()
                         .map(|(slot, service)| (*slot, Arc::clone(&service.binding)))
                         .collect::<Vec<_>>(),
-                    local_listener_ids: active
-                        .local_listener_ids
-                        .keys()
-                        .copied()
-                        .collect::<BTreeSet<_>>(),
+                    has_listeners: !active.local_listeners.is_empty(),
                     capabilities: Arc::clone(&active.capabilities),
                     lease: Arc::clone(&active.lease),
                     children: std::mem::take(&mut active.children),
@@ -194,7 +190,7 @@ impl Runtime {
             generation,
             services,
             local_services,
-            local_listener_ids,
+            has_listeners,
             capabilities,
             lease,
             children,
@@ -208,19 +204,13 @@ impl Runtime {
         lease.retire();
         let reconciliation =
             self.withdraw_generation_services(&services, &local_services, Some(fiber.id));
-        let owner = Owner {
-            fiber: fiber.id,
-            generation,
-        };
-        // Listener withdrawal can await an in-flight callback and ultimately
-        // destroy user code. Do not retain the provider's reconciliation slot
-        // while exact dependents need that same bounded capacity to converge.
-        self.yield_reconciliation_slot(async {
-            for id in local_listener_ids {
-                self.remove_local_listener_entry(owner, id);
-            }
-        })
-        .await;
+        if has_listeners {
+            // Handler destructors may wait on dependents that need this slot.
+            self.yield_reconciliation_slot(async {
+                self.withdraw_local_listeners(&fiber);
+            })
+            .await;
+        }
         *fiber.cleanup_phase.lock().expect("cleanup phase poisoned") =
             CleanupPhase::WaitingForDependents;
         self.join_reconciliation_requests(reconciliation).await;

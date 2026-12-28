@@ -29,10 +29,11 @@ or owner retirement that has already removed the binding prevents even a
 previously captured dispatch from claiming it. Ordinary listeners carry
 no claim state. Claiming, dropping a registration lease or rolling back
 a failed publication starts cleanup directly. The effect owner drives
-that cleanup even when no caller waits for its report. The publication
-guard also owns the exact removal action. Its winner takes the action,
-closes admission and releases the guard before running any undo. A once
-claim succeeds only if that action withdrew the listener. This includes
+that cleanup even when no caller waits for its report. For a listener the
+registry guard serializes publication and removal. For other Local
+registrations the publication guard owns the exact undo. The winner closes
+admission and releases the guard before destroying handlers or running user
+code. A once claim succeeds only if it withdrew the listener. This includes
 the interval between generation withdrawal and its later effect cleanup.
 All disposers share the result. A failed setup undo belongs to its exact
 generation even when explicit disposal happens during that interval.
@@ -42,7 +43,10 @@ registration order within that exact position. The prepend lane precedes append
 and reverses declaration order; append follows declaration order. One dispatch
 captures immutable membership and ranks before calling any listener. Unchanged
 membership/order reuses the same sorted snapshot. Exact-handle removal remains
-indexed by listener identity.
+indexed by listener identity. Each generation owns the slot and reservation
+for each listener. Retirement withdraws its remaining listeners as one
+registry change after service withdrawal. All callbacks and final handler
+destructors run outside registry and generation guards.
 
 `Context::child_position` reserves an opaque stable identity for one direct
 child. `with_child_position` derives a Context selecting that identity for apply.

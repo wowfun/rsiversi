@@ -140,7 +140,7 @@ async fn setup_append_and_active_admission_each_visit_their_owner_once() {
     );
     assert_eq!(runtime.resource_snapshot().listeners.current, 0);
     assert_eq!(
-        *listener, 4,
-        "one setup append, publication and registry/Fiber pair"
+        *listener, 3,
+        "one setup append and the registry/Fiber publication pair"
     );
 }

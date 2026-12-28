@@ -123,7 +123,7 @@ impl RegistrationContext {
         let removal = RegistrationRemoval::new(
             &runtime,
             owner,
-            RemovalAction::Local(Box::new(undo)),
+            RemovalAction::Local(rsi_counters::Mutex::new(Some(Box::new(undo)))),
             label.clone(),
         );
         let (position, retirement, effect) = {

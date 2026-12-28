@@ -2,8 +2,8 @@
 
 use async_trait::async_trait;
 use rsi_meta::{
-    ActivationPlan, Context, LocalContract, LocalSupplyHandle, PluginFactory, PreparedActivation,
-    Result, Runtime,
+    ActivationPlan, Context, Emit, EmitEventHandler, LocalContract, LocalEvent, LocalEventOptions,
+    LocalSupplyHandle, PluginFactory, PreparedActivation, Result, Runtime,
 };
 use serde_json::Value;
 use std::sync::{Arc, OnceLock};
@@ -34,7 +34,21 @@ impl PluginFactory for Provider {
     }
 }
 
-async fn retirement_locks(records: u64) -> u64 {
+#[derive(Debug)]
+struct Notice;
+
+impl LocalEvent for Notice {
+    const KEY: &'static str = "test.notice";
+    type Value = ();
+    type Error = std::convert::Infallible;
+    type Mode = Emit;
+}
+
+impl EmitEventHandler<Notice> for Notice {
+    fn handle(&self, (): &()) {}
+}
+
+async fn retirement_locks(records: u64, listeners: u64) -> u64 {
     use rsi_counters::{Category::Locking, snapshot};
     let runtime = Runtime::default();
     let provider = Arc::new(Provider::default());
@@ -59,11 +73,17 @@ async fn retirement_locks(records: u64) -> u64 {
             )
             .unwrap();
     }
+    for _ in 0..listeners {
+        context
+            .on_emit::<Notice, _>(Arc::new(Notice), LocalEventOptions::default())
+            .unwrap();
+    }
     snapshot(true);
     assert!(fiber.dispose().await.is_clean());
     let locks = snapshot(true)[Locking as usize];
     assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), records);
     assert_eq!(runtime.resource_snapshot().effects.current, 0);
+    assert_eq!(runtime.resource_snapshot().listeners.current, 0);
     assert!(runtime.shutdown().await.is_clean());
     locks
 }
@@ -71,9 +91,17 @@ async fn retirement_locks(records: u64) -> u64 {
 #[tokio::test]
 async fn publication_and_completed_disposals_do_not_reenter_the_registry() {
     use rsi_counters::{Category::Locking, snapshot};
-    let baseline = retirement_locks(0).await;
+    let baseline = retirement_locks(0, 0).await;
+    let one = retirement_locks(0, 1).await;
+    let eight = retirement_locks(0, 8).await;
+    eprintln!("Retirement locks for 0/1/8 listeners {baseline}/{one}/{eight}");
     assert_eq!(
-        retirement_locks(8).await - baseline,
+        eight - one,
+        7,
+        "one effect record guard per additional listener"
+    );
+    assert_eq!(
+        retirement_locks(8, 0).await - baseline,
         8,
         "one record guard per cleanup"
     );

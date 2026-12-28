@@ -72,7 +72,7 @@ pub use limits::{
 pub(crate) use limits::{ResourceLedger, ResourceReservation};
 use limits::{RuntimeResources, ValidatedRuntimeLimits};
 pub use local_event_registry::LocalEventHandle;
-use local_event_registry::{LocalEventListeners, LocalEventSlot, LocalListenerLocation};
+use local_event_registry::{LocalEventListeners, LocalEventSlot, LocalListener};
 pub(crate) use local_services::LocalBinding;
 pub use local_services::LocalSupplyHandle;
 use local_services::{LocalSlot, LocalSupplyEntry};
@@ -166,7 +166,6 @@ struct RuntimeState {
     local_dependents: HashMap<LocalSlot, BTreeSet<FiberId>>,
     local_providers: HashMap<LocalSlot, LocalSupplyEntry>,
     local_listeners: HashMap<LocalEventSlot, LocalEventListeners>,
-    local_listener_events: HashMap<EventListenerId, LocalListenerLocation>,
     reconciliations: ReconciliationFrontier,
     reconciliation_worker_running: bool,
 }
@@ -280,7 +279,7 @@ struct GenerationData {
     effect_transaction_budget: Arc<GenerationBudget>,
     services: BTreeMap<ServiceSlot, StagedService>,
     local_services: BTreeMap<LocalSlot, StagedLocalService>,
-    local_listener_ids: BTreeMap<EventListenerId, ResourceReservation>,
+    local_listeners: BTreeMap<EventListenerId, LocalListener>,
     children: Vec<Arc<Fiber>>,
     retired_owned_report: CleanupReport,
     cleanup: Arc<SharedRun<CleanupReport>>,
@@ -304,7 +303,7 @@ struct ClaimedCleanup {
     generation: FiberGeneration,
     services: Vec<(ServiceSlot, Arc<ProviderBinding>)>,
     local_services: Vec<(LocalSlot, Arc<LocalBinding>)>,
-    local_listener_ids: BTreeSet<EventListenerId>,
+    has_listeners: bool,
     capabilities: Arc<GenerationCapabilitySet>,
     lease: Arc<AdmissionLease>,
     children: Vec<Arc<Fiber>>,
@@ -522,7 +521,6 @@ impl Runtime {
                     local_dependents: HashMap::new(),
                     local_providers: HashMap::new(),
                     local_listeners: HashMap::new(),
-                    local_listener_events: HashMap::new(),
                     reconciliations: ReconciliationFrontier::default(),
                     reconciliation_worker_running: false,
                 }),

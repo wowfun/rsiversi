@@ -365,7 +365,7 @@ fn inspect_fiber(fiber: &Arc<Fiber>, maximum: usize, runtime: &Runtime) -> Inspe
         retained_effect_transactions: active
             .map_or(0, |active| active.effect_transaction_budget.current()),
         cleanup_phase: None,
-        listeners: active.map_or(0, |active| active.local_listener_ids.len()),
+        listeners: active.map_or(0, |active| active.local_listeners.len()),
         children: active.map_or(0, |active| active.children.len()),
     };
     drop(data);

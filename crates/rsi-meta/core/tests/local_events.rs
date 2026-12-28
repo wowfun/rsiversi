@@ -992,6 +992,36 @@ async fn listener_destructor_panic_releases_membership_reports_and_terminalizes(
 }
 
 #[tokio::test]
+async fn retirement_withdraws_all_listeners_before_containing_each_destructor_panic() {
+    let runtime = Runtime::default();
+    let capture = Arc::new(Mutex::new(None));
+    let owner = runtime
+        .root()
+        .apply(
+            resolved(Arc::new(CaptureContext(capture.clone()))),
+            Value::Null,
+        )
+        .await
+        .unwrap();
+    let context = capture.lock().unwrap().take().unwrap();
+    let register = || {
+        context
+            .on_emit::<Emitted, _>(Arc::new(PanickingDrop), LocalEventOptions::default())
+            .unwrap()
+    };
+    let first = register();
+    let second = register();
+    let retired = owner.dispose().await;
+    assert_eq!(runtime.resource_snapshot().listeners.current, 0);
+    assert_eq!(retired.failures().len(), 2);
+    for listener in [first, second] {
+        assert_eq!(listener.dispose().await.failures().len(), 1);
+    }
+    assert!(runtime.snapshot().terminal.is_some());
+    assert!(runtime.shutdown().await.is_complete());
+}
+
+#[tokio::test]
 async fn parallel_dispatch_bounds_simultaneously_polled_callbacks() {
     let runtime = Runtime::default();
     let owner = runtime

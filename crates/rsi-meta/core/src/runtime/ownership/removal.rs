@@ -11,7 +11,7 @@ use std::sync::{Arc, Weak};
 type LocalUndo = Box<dyn FnOnce() -> std::result::Result<(), String> + Send>;
 pub(in crate::runtime) enum RemovalAction {
     Listener(EventListenerId),
-    Local(LocalUndo),
+    Local(Mutex<Option<LocalUndo>>),
 }
 
 type RemovalResult = std::result::Result<(), String>;
@@ -23,8 +23,7 @@ pub(crate) struct RegistrationRemoval {
     cleanup_label: String,
     maximum_diagnostic_entries: usize,
     maximum_diagnostic_bytes: usize,
-    // Recover a failed publication so its exact undo still runs on unwind.
-    action: Mutex<Option<RemovalAction>>,
+    action: RemovalAction,
 }
 
 impl RegistrationRemoval {
@@ -41,7 +40,7 @@ impl RegistrationRemoval {
             cleanup_label,
             maximum_diagnostic_entries: runtime.inner.limits.payloads.maximum_diagnostic_entries,
             maximum_diagnostic_bytes: runtime.inner.limits.payloads.maximum_diagnostic_bytes,
-            action: Mutex::new(Some(action)),
+            action,
         })
     }
 
@@ -49,7 +48,7 @@ impl RegistrationRemoval {
         !self.run.started.load(Ordering::Acquire)
     }
 
-    pub(super) fn owner(&self) -> Owner {
+    pub(in crate::runtime) fn owner(&self) -> Owner {
         self.owner
     }
 
@@ -57,8 +56,11 @@ impl RegistrationRemoval {
         &self,
         operation: impl FnOnce() -> Result<T>,
     ) -> Result<T> {
-        let action = self
-            .action
+        let RemovalAction::Local(undo) = &self.action else {
+            unreachable!("listener publication holds the registry guard")
+        };
+        // Recover a failed publication so its exact undo still runs on unwind.
+        let action = undo
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if action.is_none() {
@@ -75,32 +77,70 @@ impl RegistrationRemoval {
         if !self.is_admitting() {
             return None;
         }
-        let action = {
-            let mut slot = self
-                .action
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let action = slot.take()?;
-            self.run.started.store(true, Ordering::Release);
-            action
-        };
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match action {
-            RemovalAction::Listener(id) => Ok(self.runtime.upgrade().is_some_and(|inner| {
-                Runtime { inner }.remove_local_listener_entry(self.owner, id)
-            })),
-            RemovalAction::Local(undo) => undo().map(|()| true),
-        }))
-        .map_err(|payload| {
-            if drop_catching_unwind(payload) {
-                "Local registration removal and panic payload destruction panicked".to_owned()
-            } else {
-                "Local registration removal panicked".to_owned()
+        match &self.action {
+            RemovalAction::Listener(id) => {
+                let runtime = self.runtime.upgrade();
+                let mut state = runtime
+                    .as_ref()
+                    .map(|inner| inner.state.lock().expect("runtime state poisoned"));
+                if !self.run.try_start() {
+                    return None;
+                }
+                let removed = state
+                    .as_mut()
+                    .and_then(|state| state.remove_local_listener_entry(self.owner, *id));
+                drop(state);
+                Some(self.finish_listener(setup, removed))
             }
+            RemovalAction::Local(undo) => {
+                let undo = {
+                    let mut slot = undo
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let action = slot.take()?;
+                    self.run.started.store(true, Ordering::Release);
+                    action
+                };
+                Some(self.finish(setup, || undo().map(|()| true)))
+            }
+        }
+    }
+
+    // Only the registry guard can grant a listener claim. A listener still
+    // in the generation index has not been claimed by an explicit disposer.
+    pub(in crate::runtime) fn claim_withdrawal(&self) {
+        self.run.started.store(true, Ordering::Release);
+    }
+
+    pub(in crate::runtime) fn finish_listener(
+        &self,
+        setup: Option<&OwnedEffect>,
+        removed: Option<super::super::local_event_registry::WithdrawnListener>,
+    ) -> bool {
+        self.finish(setup, move || {
+            let withdrawn = removed.is_some();
+            drop(removed);
+            Ok(withdrawn)
         })
-        .and_then(std::convert::identity)
-        .map_err(|error| {
-            crate::runtime::diagnostics::bound_owned(error, self.maximum_diagnostic_bytes)
-        });
+    }
+
+    fn finish(
+        &self,
+        setup: Option<&OwnedEffect>,
+        undo: impl FnOnce() -> std::result::Result<bool, String>,
+    ) -> bool {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(undo))
+            .map_err(|payload| {
+                if drop_catching_unwind(payload) {
+                    "Local registration removal and panic payload destruction panicked".to_owned()
+                } else {
+                    "Local registration removal panicked".to_owned()
+                }
+            })
+            .and_then(std::convert::identity)
+            .map_err(|error| {
+                crate::runtime::diagnostics::bound_owned(error, self.maximum_diagnostic_bytes)
+            });
         let removed = match &result {
             Ok(removed) => setup.is_none_or(|effect| effect.detach().is_some()) && *removed,
             Err(error) => {
@@ -115,7 +155,7 @@ impl RegistrationRemoval {
             }
         };
         self.run.finish(result.map(|_| ()));
-        Some(removed)
+        removed
     }
 
     pub(super) async fn report(&self) -> CleanupReport {

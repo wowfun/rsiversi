@@ -15,12 +15,15 @@ pub(super) struct LocalEventSlot {
     isolation: LocalIsolationId,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(super) struct LocalListenerLocation {
+pub(super) struct LocalListener {
     slot: LocalEventSlot,
+    removal: Arc<RegistrationRemoval>,
+    _reservation: ResourceReservation,
 }
 
-struct PositionedListener {
+pub(super) type WithdrawnListener = (PositionedListener, Option<Arc<LocalEventBindings>>);
+
+pub(super) struct PositionedListener {
     binding: Arc<LocalEventBinding>,
     position: ChildPosition,
     prepend: bool,
@@ -53,10 +56,7 @@ impl LocalEventListeners {
         );
     }
 
-    fn remove(
-        &mut self,
-        id: EventListenerId,
-    ) -> Option<(PositionedListener, Option<Arc<LocalEventBindings>>)> {
+    fn remove(&mut self, id: EventListenerId) -> Option<WithdrawnListener> {
         let removed = self.bindings.remove(&id)?;
         Some((removed, self.snapshot.take().map(|(_, bindings)| bindings)))
     }
@@ -215,23 +215,21 @@ impl Runtime {
             event: TypeId::of::<E>(),
             isolation: context.scope.event_isolation(TypeId::of::<E>()),
         };
-        let publication = removal.publish(|| {
-            let maximum_slot_listeners = (TypeId::of::<E::Mode>() == TypeId::of::<Waterfall>())
-                .then_some(
-                    self.inner
-                        .limits
-                        .topology
-                        .maximum_waterfall_listeners_per_slot,
-                );
-            self.register_local_listener_entry(
-                owner,
-                id,
-                slot,
-                binding,
-                options.prepend,
-                maximum_slot_listeners,
-            )
-        });
+        let maximum_slot_listeners = (TypeId::of::<E::Mode>() == TypeId::of::<Waterfall>())
+            .then_some(
+                self.inner
+                    .limits
+                    .topology
+                    .maximum_waterfall_listeners_per_slot,
+            );
+        let publication = self.register_local_listener_entry(
+            removal,
+            id,
+            slot,
+            binding,
+            options.prepend,
+            maximum_slot_listeners,
+        );
         if let Err(error) = publication {
             ownership.retire();
             return Err(error);
@@ -241,7 +239,7 @@ impl Runtime {
 
     fn register_local_listener_entry(
         &self,
-        owner: Owner,
+        removal: Arc<RegistrationRemoval>,
         id: EventListenerId,
         slot: LocalEventSlot,
         binding: Arc<LocalEventBinding>,
@@ -250,6 +248,7 @@ impl Runtime {
     ) -> Result<()> {
         let mut state = self.inner.state.lock().expect("runtime state poisoned");
         let state = &mut *state;
+        let owner = removal.owner();
         let (_, mut data) = owner.live_in(&state.fibers)?;
         let position = data
             .position
@@ -281,10 +280,14 @@ impl Runtime {
                 })?;
         let listeners = state.local_listeners.entry(slot).or_default();
         listeners.insert(id, binding, position, prepend);
-        active.local_listener_ids.insert(id, reservation);
-        state
-            .local_listener_events
-            .insert(id, LocalListenerLocation { slot });
+        active.local_listeners.insert(
+            id,
+            LocalListener {
+                slot,
+                removal,
+                _reservation: reservation,
+            },
+        );
         drop(data);
         state.advance_revision();
         Ok(())
@@ -319,42 +322,57 @@ impl Runtime {
         Ok(LocalEventSnapshot::new(self.clone(), bindings))
     }
 
-    pub(super) fn remove_local_listener_entry(&self, owner: Owner, id: EventListenerId) -> bool {
-        let removed = {
+    pub(super) fn withdraw_local_listeners(&self, fiber: &Fiber) {
+        let withdrawn = {
             let mut state = self.inner.state.lock().expect("runtime state poisoned");
-            let Some(location) = state.local_listener_events.get(&id).copied() else {
-                return false;
+            let entries = {
+                let mut data = fiber.data.lock().expect("fiber state poisoned");
+                let active = data.active.as_mut().expect("cleanup owns the generation");
+                std::mem::take(&mut active.local_listeners)
             };
-            let state = &mut *state;
-            let Ok(fiber) = owner.registered(&state.fibers) else {
-                return false;
-            };
-            let Ok(mut data) = owner.generation_on(fiber) else {
-                return false;
-            };
-            let Some(active) = data.active.as_mut() else {
-                return false;
-            };
-            let Some(_reservation) = active.local_listener_ids.remove(&id) else {
-                return false;
-            };
-            drop(data);
-            let listeners = state
-                .local_listeners
-                .get_mut(&location.slot)
-                .expect("Local listener identity retains its exact slot");
-            let removed = listeners
-                .remove(id)
-                .expect("Local listener identity retains its exact binding");
-            let empty = listeners.is_empty();
-            if empty {
-                state.local_listeners.remove(&location.slot);
+            if entries.is_empty() {
+                return;
             }
-            state.local_listener_events.remove(&id);
+            let mut withdrawn = Vec::with_capacity(entries.len());
+            for (id, listener) in entries {
+                listener.removal.claim_withdrawal();
+                withdrawn.push((listener.removal, state.withdraw_binding(listener.slot, id)));
+            }
             state.advance_revision();
-            removed
+            withdrawn
         };
-        drop(removed);
-        true
+        for (removal, binding) in withdrawn {
+            removal.finish_listener(None, Some(binding));
+        }
+    }
+}
+
+impl RuntimeState {
+    pub(super) fn remove_local_listener_entry(
+        &mut self,
+        owner: Owner,
+        id: EventListenerId,
+    ) -> Option<WithdrawnListener> {
+        let fiber = owner.registered(&self.fibers).ok()?;
+        let mut data = owner.generation_on(fiber).ok()?;
+        let registration = data.active.as_mut()?.local_listeners.remove(&id)?;
+        drop(data);
+        let withdrawn = self.withdraw_binding(registration.slot, id);
+        self.advance_revision();
+        Some(withdrawn)
+    }
+
+    fn withdraw_binding(&mut self, slot: LocalEventSlot, id: EventListenerId) -> WithdrawnListener {
+        let listeners = self
+            .local_listeners
+            .get_mut(&slot)
+            .expect("Local listener identity retains its exact slot");
+        let removed = listeners
+            .remove(id)
+            .expect("Local listener identity retains its exact binding");
+        if listeners.is_empty() {
+            self.local_listeners.remove(&slot);
+        }
+        removed
     }
 }
