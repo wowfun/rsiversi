@@ -65,6 +65,7 @@ impl CompositionOrder {
         self: &Arc<Self>,
         owner: Option<Owner>,
         parent: Option<ChildPosition>,
+        occupant: Option<FiberId>,
     ) -> Result<ChildPosition> {
         let mut state = self.state.lock().expect("composition order poisoned");
         if state.positions.len() >= self.maximum {
@@ -84,7 +85,7 @@ impl CompositionOrder {
             Entry {
                 parent: parent.as_ref().map(|p| p.0.id),
                 rank: id,
-                occupant: None,
+                occupant,
             },
         );
         state.scopes.entry(owner).or_default().insert(id);
@@ -195,13 +196,7 @@ pub(super) struct PositionOccupancy {
     fiber: FiberId,
 }
 impl ChildPosition {
-    pub(super) fn claim(
-        &self,
-        runtime: &Runtime,
-        owner: Option<Owner>,
-        fiber: FiberId,
-    ) -> Result<PositionOccupancy> {
-        self.validate(&runtime.inner.composition_order, owner)?;
+    fn claim(&self, fiber: FiberId) -> Result<PositionOccupancy> {
         let mut state = self
             .0
             .order
@@ -255,11 +250,11 @@ impl Context {
     /// Reserves a stable direct-child position in this exact parent generation.
     pub fn child_position(&self) -> Result<ChildPosition> {
         let _admission = self.runtime.begin_admission()?;
-        self.with_live_position(|parent| {
+        self.with_live_position(|parent, _| {
             self.runtime
                 .inner
                 .composition_order
-                .allocate(self.owner, parent)
+                .allocate(self.owner, parent, None)
         })
     }
 
@@ -267,12 +262,47 @@ impl Context {
     /// At most one admitted live Fiber may occupy the selected position.
     pub fn with_child_position(&self, position: &ChildPosition) -> Result<Self> {
         let _admission = self.runtime.begin_admission()?;
-        self.with_live_position(|_| {
+        self.with_live_position(|_, _| {
             position.validate(&self.runtime.inner.composition_order, self.owner)
         })?;
+        Ok(self.select_position(position))
+    }
+
+    /// Reserves and selects a new position under this parent in one admission.
+    pub fn reserve_child_context(&self) -> Result<(ChildPosition, Self)> {
+        let position = self.child_position()?;
+        let context = self.select_position(&position);
+        Ok((position, context))
+    }
+
+    fn select_position(&self, position: &ChildPosition) -> Self {
         let mut context = self.clone();
         context.child_position = Some(position.clone());
-        Ok(context)
+        context
+    }
+
+    pub(super) fn claim_child(&self) -> Result<(FiberId, usize, PositionOccupancy)> {
+        self.with_live_position(|parent, depth| {
+            if depth >= self.runtime.inner.limits.topology.maximum_fiber_depth {
+                return Err(MetaError::CapacityExhausted {
+                    resource: "fiber depth",
+                });
+            }
+            let fiber = self.runtime.next_fiber_id()?;
+            // Only selection can introduce a position into this immutable Context.
+            let occupancy = match &self.child_position {
+                Some(position) => position.claim(fiber)?,
+                None => PositionOccupancy {
+                    position: self.runtime.inner.composition_order.allocate(
+                        self.owner,
+                        parent,
+                        Some(fiber),
+                    )?,
+                    fiber,
+                },
+            };
+            Ok((fiber, depth + 1, occupancy))
+        })
     }
 
     /// Atomically updates only this parent's composition order.
@@ -292,7 +322,7 @@ impl Context {
                 resource: "composition order inputs",
             });
         }
-        self.with_live_position(|_| {
+        self.with_live_position(|_, _| {
             self.runtime
                 .inner
                 .composition_order
@@ -302,35 +332,34 @@ impl Context {
 
     pub(super) fn with_live_position<T>(
         &self,
-        operation: impl FnOnce(Option<ChildPosition>) -> Result<T>,
+        operation: impl FnOnce(Option<ChildPosition>, usize) -> Result<T>,
     ) -> Result<T> {
+        let Some(owner) = self.owner else {
+            return operation(None, 0);
+        };
         let state = self
             .runtime
             .inner
             .state
             .lock()
             .expect("runtime state poisoned");
-        let position = if let Some(owner) = self.owner {
-            let fiber = state
-                .fibers
-                .get(&owner.fiber)
-                .ok_or(MetaError::StaleContext {
-                    fiber: owner.fiber,
-                    generation: owner.generation,
-                })?;
-            let data = fiber.data.lock().expect("fiber state poisoned");
-            Runtime::validate_live_owner_data(owner, &data)?;
-            Some(
-                data.position
-                    .as_ref()
-                    .expect("live Fiber occupies a position")
-                    .position
-                    .clone(),
-            )
-        } else {
-            None
-        };
-        operation(position)
+        let fiber = state
+            .fibers
+            .get(&owner.fiber)
+            .ok_or(MetaError::StaleContext {
+                fiber: owner.fiber,
+                generation: owner.generation,
+            })?;
+        let data = fiber.data.lock().expect("fiber state poisoned");
+        Runtime::validate_live_owner_data(owner, &data)?;
+        let position = data
+            .position
+            .as_ref()
+            .expect("live Fiber occupies a position")
+            .position
+            .clone();
+        drop(data);
+        operation(Some(position), fiber.depth)
     }
 }
 
@@ -342,7 +371,7 @@ mod tests {
         let order = CompositionOrder::new(30_000, 30_000);
         let mut tail = None;
         for _ in 0..30_000 {
-            tail = Some(order.allocate(None, tail).unwrap());
+            tail = Some(order.allocate(None, tail, None).unwrap());
         }
         assert_eq!(order.state.lock().unwrap().positions.len(), 30_000);
         drop(tail);

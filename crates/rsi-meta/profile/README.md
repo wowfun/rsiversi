@@ -173,8 +173,9 @@ patch checks, factory resolution, context/isolation derivation, and watcher
 capture complete before retiring or applying child Fibers. Position preflight
 checks every fresh and named Local/event marker through the nominal resolver before
 any factory preparation; this lookup allocates no isolation and executes no plugin.
-Position preflight
-reserves only bounded composition metadata, without execution admission. Equality and restart checks
+For each new leaf the parent reserves and selects its direct-child position
+together. Surviving leaves reuse their exact positions. Preflight retains only
+bounded composition metadata, without execution admission. Equality and restart checks
 therefore reserve no duplicate Fibers. Replayable convergence prepares and
 joins each leaf through the Runtime's Execution preparation facility, including
 rollback. Synchronous factories do not occupy async executor workers. It

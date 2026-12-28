@@ -98,10 +98,10 @@ fn observed(root: &Context, log: &Arc<Mutex<Vec<&'static str>>>) -> Vec<&'static
 async fn reserved_positions_survive_rebuild_and_reorder_both_lanes_without_reactivation() {
     let runtime = Runtime::new(RuntimeLimits::default()).unwrap();
     let root = runtime.root();
-    let a = root.child_position().unwrap();
-    let b = root.child_position().unwrap();
-    let (second, second_context) = owner(&root.with_child_position(&b).unwrap()).await;
-    let (first, first_context) = owner(&root.with_child_position(&a).unwrap()).await;
+    let (a, first_slot) = root.reserve_child_context().unwrap();
+    let (b, second_slot) = root.reserve_child_context().unwrap();
+    let (second, second_context) = owner(&second_slot).await;
+    let (first, first_context) = owner(&first_slot).await;
     let log = Arc::new(Mutex::new(Vec::new()));
     listen(&second_context, "bp", &log, true);
     listen(&second_context, "ba", &log, false);
@@ -159,6 +159,7 @@ async fn positions_reject_foreign_parent_stale_owner_duplicate_order_and_double_
     assert!(context.with_child_position(&position).is_err());
     assert!(context.reorder_children(&[]).is_err());
     assert!(context.child_position().is_err());
+    assert!(context.reserve_child_context().is_err());
     assert!(runtime.shutdown().await.is_clean());
     assert!(foreign.shutdown().await.is_clean());
 }

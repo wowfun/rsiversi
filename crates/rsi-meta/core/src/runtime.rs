@@ -613,38 +613,7 @@ impl Runtime {
             return Err(MetaError::PreparedForDifferentRuntime);
         }
         self.ensure_admitting()?;
-        let depth = if let Some(owner) = parent.owner {
-            let state = self.inner.state.lock().expect("runtime state poisoned");
-            let parent_fiber = state
-                .fibers
-                .get(&owner.fiber)
-                .ok_or(MetaError::StaleContext {
-                    fiber: owner.fiber,
-                    generation: owner.generation,
-                })?;
-            let data = parent_fiber.data.lock().expect("fiber state poisoned");
-            if data.generation != owner.generation
-                || !matches!(data.state, FiberState::Loading | FiberState::Active)
-            {
-                return Err(MetaError::StaleContext {
-                    fiber: owner.fiber,
-                    generation: owner.generation,
-                });
-            }
-            parent_fiber
-                .depth
-                .checked_add(1)
-                .ok_or(MetaError::CapacityExhausted {
-                    resource: "fiber depth",
-                })?
-        } else {
-            1
-        };
-        if depth > self.inner.limits.topology.maximum_fiber_depth {
-            return Err(MetaError::CapacityExhausted {
-                resource: "fiber depth",
-            });
-        }
+        let (id, depth, position) = parent.claim_child()?;
         let base_context = ContextScope {
             isolation: Arc::clone(&parent.isolation),
             local_isolation: Arc::clone(&parent.local_isolation),
@@ -662,12 +631,6 @@ impl Runtime {
             .map(|requirement| base_context.local_slot(requirement.contract))
             .collect::<Vec<_>>();
 
-        let id = self.next_fiber_id()?;
-        let position = match &parent.child_position {
-            Some(position) => position.clone(),
-            None => parent.child_position()?,
-        };
-        let position = position.claim(self, parent.owner, id)?;
         let initial = FiberSnapshot {
             id,
             generation: FiberGeneration(0),
@@ -720,14 +683,7 @@ impl Runtime {
                             generation: owner.generation,
                         })?;
                 let mut data = parent_fiber.data.lock().expect("fiber state poisoned");
-                if data.generation != owner.generation
-                    || !matches!(data.state, FiberState::Loading | FiberState::Active)
-                {
-                    return Err(MetaError::StaleContext {
-                        fiber: owner.fiber,
-                        generation: owner.generation,
-                    });
-                }
+                Self::validate_live_owner_data(owner, &data)?;
                 data.active
                     .as_mut()
                     .ok_or(MetaError::StaleContext {

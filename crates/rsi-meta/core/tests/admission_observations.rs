@@ -36,6 +36,12 @@ async fn a_full_runtime_attempts_one_preparation_slot_and_one_fiber_reservation(
         ..RuntimeLimits::default()
     })
     .unwrap();
+    let root = runtime.root();
+    rsi_counters::snapshot(true);
+    let position = root.child_position().unwrap();
+    let selected = root.with_child_position(&position).unwrap();
+    let root_locks = rsi_counters::snapshot(true)[rsi_counters::Category::Locking as usize];
+
     let prepare = || runtime.prepare(resolver::resolved(Arc::new(Empty)), Value::Null);
     rsi_counters::snapshot(true);
     let ready = prepare().unwrap();
@@ -54,7 +60,13 @@ async fn a_full_runtime_attempts_one_preparation_slot_and_one_fiber_reservation(
     assert_eq!(at_capacity.preparations.high_watermark, 1);
 
     drop(ready);
+    drop(selected);
+    drop(position);
     assert!(runtime.shutdown().await.is_clean());
     assert_eq!(budgets, 2);
     assert_eq!(admission_locks, 0);
+    assert_eq!(
+        root_locks, 1,
+        "only the order registry owns root reservations"
+    );
 }

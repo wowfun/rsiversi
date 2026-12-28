@@ -2060,11 +2060,11 @@ fn bind_resolved_target(
             }
         }
         let id = leaf.candidate.id();
-        let position = match previous.positions.get(id) {
-            Some(position) => position.clone(),
-            None => base.child_position()?,
+        let (position, context) = match previous.positions.get(id) {
+            Some(position) => (position.clone(), base.with_child_position(position)?),
+            None => base.reserve_child_context()?,
         };
-        let context = bindings::apply(base.with_child_position(&position)?, &effective)?;
+        let context = bindings::apply(context, &effective)?;
         snapshot.positions.insert(id.clone(), position);
         snapshot.effective.insert(id.clone(), effective.clone());
         leaves.push(BoundLeaf {
