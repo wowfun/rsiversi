@@ -3,6 +3,7 @@ import { t } from "../kernel/i18n.ts";
 import { createSlotRefresh, type RegisteredSlotContribution, type SlotRegistry } from "../kernel/slots.ts";
 import { ACTION_CARDS } from "../models/action-decisions.ts";
 import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
+import { moveMenuFocus } from "../primitives/menu-navigation.ts";
 import { slotList } from "./slot-list.ts";
 
 const PANEL_PINS = "rsi.sidebar.pinnedPanels";
@@ -173,12 +174,7 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
       return;
     }
     if (event.shiftKey || (key !== "ArrowDown" && key !== "ArrowUp" && key !== "Home" && key !== "End")) return;
-    const items = Array.from(choices.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled, [hidden], [hidden] *)'));
-    const index = items.indexOf(doc.activeElement as HTMLElement);
-    const next = key === "Home" ? 0 : key === "End" ? items.length - 1
-      : (index + (key === "ArrowDown" ? 1 : items.length - 1)) % items.length;
-    event.preventDefault();
-    items[next]!.focus();
+    moveMenuFocus(event, choices.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)'));
   });
   const anchored = CSS.supports("position-area", "bottom");
   function openChoices() {
@@ -201,7 +197,7 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
       closeChoices(false);
     };
     const onEscape = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.key !== "Escape") return;
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.key !== "Escape") return;
       event.preventDefault();
       event.stopPropagation();
       closeChoices(true);
@@ -257,7 +253,7 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
     return entry;
   }
   const tasks = launcher("tasks");
-  let entries = new Map([[tasks.id, tasks]]);
+  let entries = new Map<string, typeof tasks>();
   function arrange() {
     let pinned: Element = plugins;
     let hidden: Element | null = null;
@@ -297,14 +293,21 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
   const refresh = createSlotRefresh(() => {
     const bodies = slots.contributionsFor("main.panel");
     const next = new Map([[tasks.id, tasks]]);
+    let replaced = false;
     for (const item of slots.contributionsFor("sidebar.panellist")) {
       if (!item.title?.trim() || item.id === "plugins" || next.has(item.id)) continue;
       const body = bodies.find(candidate => candidate.key === item.id && candidate.pluginId === item.pluginId &&
         candidate.pluginGenerationId === item.pluginGenerationId);
       if (!body) continue;
       const old = entries.get(item.id);
-      next.set(item.id, old?.item === item && old.body === body ? old : launcher(item.id, item, body));
+      if (old?.item === item && old.body === body) {
+        next.set(item.id, old);
+      } else {
+        next.set(item.id, launcher(item.id, item, body));
+        replaced = true;
+      }
     }
+    if (!replaced && next.size === entries.size) return;
     if (isChoicesOpen()) closeChoices(true);
     const previous = entries;
     entries = next;

@@ -8138,6 +8138,8 @@ async function checkSidebarPanels(context, origin, locale, touch = false) {
             const action = document.createElement('button');
             action.setAttribute('role', 'menuitem');
             action.textContent = 'Plugin action ' + i;
+            if (i === 1) action.style.display = 'none';
+            if (i === 2) action.inert = true;
             host.append(action);
           }
           const button = document.createElement('button');
@@ -8149,6 +8151,21 @@ async function checkSidebarPanels(context, origin, locale, touch = false) {
       });
     });
     assert(await focused(togglePin), 'adding an earlier menu action kept the focused item mounted');
+    const pluginAction = index => menu.getByRole('menuitem', {name:'Plugin action ' + index, exact:true});
+    await pluginAction(0).focus();
+    await page.keyboard.press('ArrowDown');
+    assert(await focused(pluginAction(3)), 'skip hidden and inert actions on one key press');
+    await page.keyboard.press('ArrowUp');
+    assert(await focused(pluginAction(0)));
+    await togglePin.focus();
+    await togglePin.dispatchEvent('keydown', {key:'Escape', isComposing:true});
+    assert(await focused(togglePin), 'Escape belongs to the input method during composition');
+    await page.evaluate(() => {
+      const remove = window.__E2E__.app.slots.register({pluginId:'other', id:'other-body',
+        slot:'main.panel', key:'other', order:0, render() {}});
+      remove();
+    });
+    assert(await focused(togglePin), 'unrelated panel registrations leave the live menu and focus intact');
     await page.setViewportSize({width:390, height:430});
     await page.keyboard.press('Home');
     await page.keyboard.press('End');
@@ -22411,7 +22428,12 @@ async function checkModelExtensions(context, origin, locale) {
       observer.disconnect();
       return writes;
     }), [], "an equivalent route retains the contributed caption and accessible name");
-    await menu.locator('[data-action="choose-model"]').click();
+    const choose = menu.locator('[data-action="choose-model"]');
+    await choose.press('ArrowUp');
+    assert(await option.evaluate(el => el === document.activeElement), 'arrow keys reach contributed panes');
+    await page.keyboard.press('ArrowDown');
+    assert(await choose.evaluate(el => el === document.activeElement));
+    await choose.click();
     const names = menu.locator('.rsi-model-candidate-title > span:first-child');
     assert.deepEqual(await names.allTextContents(), ['chat:v1','★ chat:v1']);
     await page.keyboard.press('Escape');

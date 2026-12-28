@@ -654,10 +654,13 @@ hidden launcher restores its sidebar button and keyboard focus. Unpinning
 moves focus to More. The [device](persistence.md) remembers stable launchers’
 visibility. Withdrawing a launcher retires both its open and pin controls,
 even if a replacement uses the same ID. Build More actions on first use.
-The menu opens on its first action. Up and Down wrap through visible actions, including
-pinning a hidden launcher. Home and End focus the first and last action.
-Tab activates the focused menu action. Shift+Tab and Escape close the menu
-and return focus to More. The launcher stays highlighted while the menu
+The menu opens on its first action. Up and Down wrap through focusable actions,
+including pinning a hidden launcher. Home and End focus the first and last
+available action. Skip hidden, inert and unfocusable contributions, and keep
+the menu and focus intact when unrelated panel registrations change.
+Tab activates the focused action. Shift+Tab and Escape close the menu
+and return focus to More. Leave composition keys to the input method.
+The launcher stays highlighted while the menu
 is open, including when focus or the pointer moves into the menu. Its panel
 grid and plus glyph distinguishes it from the conversation actions menu.
 The More popup opens 4 pixels from its button and uses 288 pixels of width
@@ -4216,7 +4219,9 @@ the open viewer keeps the explanation and Close, without zoom controls.
 When a model is currently selected and routable, opening `.rsi-model-menu` shows
 a compact root menu with rows for Model, Effort (when the selected model advertises
 reasoning efforts), Agent teamwork (when projected), and any session-scoped
-`conversation.input.model.options` entries. When no model is selected or the
+`conversation.input.model.options` entries. Up and Down wrap through available
+rows, including buttons that open a contributed pane. Skip hidden and inert
+options and leave composition keys to the input method. When no model is selected or the
 saved route is unavailable, the menu opens directly to the model list.
 The model list groups routes under their provider (deployment) in catalog order,
 with one heading per group and model display names (falling back to the model ID

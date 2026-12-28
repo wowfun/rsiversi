@@ -1,6 +1,7 @@
 import type {SlotAuthorityHandle, SlotOutletController, SlotRegistry} from "../../kernel/slots.ts";
 import { localeStore, t } from "../../kernel/i18n.ts";
 import { icon } from "../../primitives/icon.ts";
+import { moveMenuFocus } from "../../primitives/menu-navigation.ts";
 import { modelDisplayName, type ReasoningEffortProfileWire, type ModelRefWire } from "../../models/setup-store.ts";
 
 export function filterModelCandidates(
@@ -652,29 +653,23 @@ export function createModelMenu(opts: ModelMenuOptions) {
     delete trigger.dataset.selectionFocus;
   });
 
-  function moveMenuFocus(event: KeyboardEvent) {
+  function stepModelMenu(event: KeyboardEvent) {
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
     const scope = currentPane === "root" ? rootPane : currentPane === "effort" ? effortPane :
       currentPane === "model" && event.currentTarget === trigger ? picker.listbox : null;
     if (!scope) return;
-    const rows = Array.from(scope.querySelectorAll<HTMLElement>(
-      'button[role="menuitem"]:not([hidden]):not(:disabled), button[role="menuitemradio"]:not([hidden]):not(:disabled), button[role="option"]:not([hidden]):not(:disabled)',
+    moveMenuFocus(event, scope.querySelectorAll<HTMLButtonElement>(
+      'button:enabled:is([role="menuitem"], [role="menuitemradio"], [role="option"], [data-model-menu-pane])',
     ));
-    if (!rows.length) return;
-    event.preventDefault();
-    const index = rows.findIndex(el => el === doc.activeElement);
-    const step = event.key === "ArrowDown" ? 1 : -1;
-    const next = index < 0 ? (step > 0 ? 0 : rows.length - 1) : (index + step + rows.length) % rows.length;
-    rows[next]!.focus();
   }
 
   trigger.addEventListener("keydown", event => {
     if (event.defaultPrevented || event.isComposing || !menu.matches(":popover-open")) return;
-    moveMenuFocus(event);
+    stepModelMenu(event);
   });
 
   menu.addEventListener("keydown", event => {
-    if (event.defaultPrevented || event.isComposing) return;
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
     const canBackToRoot = currentPane === "detail" || (currentPane !== "root" && route !== undefined);
     if (event.key === "Escape") {
       if (canBackToRoot) {
@@ -695,7 +690,7 @@ export function createModelMenu(opts: ModelMenuOptions) {
       setPane("root", origin);
       return;
     }
-    moveMenuFocus(event);
+    stepModelMenu(event);
   });
 
   return {
