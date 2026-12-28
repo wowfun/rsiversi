@@ -19,8 +19,9 @@ length after the single encoding. An oversize result returns `None` without
 submission, an event or a write. The domain's aggregate limit still applies.
 Retaining a table snapshot across writes
 requires copying that table's key map on its next mutation; values remain shared.
-Table iteration borrows keys and values from that stable snapshot. An individual
-get shares the record independently of the snapshot's lifetime.
+Iteration and `TableSnapshot::get` borrow from that stable snapshot.
+A snapshot lookup compares the exact key with the committed keys in memory.
+Use `Table::get` for an independent shared record that outlives the snapshot.
 Domain record/byte admission precedes
 business deserialization; rejected oversized records never invoke their codec.
 

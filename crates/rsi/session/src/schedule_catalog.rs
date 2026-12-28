@@ -281,7 +281,7 @@ impl LocalSessionService {
                         update = schedule_edits.next() => if update.is_some() { break; } else { return; },
                         _ = async { holds.as_mut().expect("available controller").changed().await }, if count != 0 && holds.is_some() => break,
                         _ = visibility.next() => break,
-                        _ = async { archive_changes.as_mut().expect("available owner").changed().await }, if archive_changes.is_some() => break,
+                        _ = async { archive_changes.as_mut().expect("available owner").changed().await }, if count != 0 && archive_changes.is_some() => break,
                         change = async { registry.as_mut().expect("plugin context").changed().await }, if registry.is_some() => {
                             if change.is_err() { return; }
                             match (controller.as_ref(), service.schedule_controller()) {

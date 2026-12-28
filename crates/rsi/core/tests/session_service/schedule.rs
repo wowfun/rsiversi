@@ -300,7 +300,9 @@ async fn operator_run_keeps_the_rule_holds_until_idle_and_recovers_its_floor() {
         futures_util::poll!(workspace.next()).is_pending(),
         "a Session-local execution must not republish an empty Workspace catalog"
     );
-    drop(workspace);
+    let (_, id) = schedule_in_workspace(&running, &fixture, "new_once", 86_400_000).await;
+    let rows = workspace_update(&mut workspace, |_| true).await;
+    assert_eq!(rows[0]["reminder"]["id"], id);
     assert!(service.run_scheduled_task(task()).await.is_err());
     clock.advance(60000);
     assert!(
@@ -323,6 +325,11 @@ async fn operator_run_keeps_the_rule_holds_until_idle_and_recovers_its_floor() {
         panic!("Schedule observation ended before execution settled");
     }).await.unwrap();
     drop(changes);
+    assert!(
+        futures_util::poll!(workspace.next()).is_pending(),
+        "releasing an unrelated Session must not republish an undelivered task"
+    );
+    drop(workspace);
     assert!(service.run_scheduled_task(task()).await.unwrap());
     handle.wait_idle().await.unwrap();
     let before_restart = state(&handle).await;
@@ -429,11 +436,16 @@ async fn observing_schedule_pages_preserves_every_public_continuation() {
     );
     let (fixture, provider, clock) = clock_fixture(app).await;
     let running = boot_with_clock(&fixture, clock).await;
+    let service = running.session_service().unwrap();
+    let mut changes = service.observe_scheduled_tasks().await.unwrap();
+    assert!(matches!(
+        changes.next().await.unwrap().unwrap(),
+        ScheduleCatalogUpdate::Complete { pages: 0 }
+    ));
     for i in 0..=SCHEDULE_CATALOG_PAGE_SIZE {
         let handle = create(&running, &fixture, &format!("schedule-page-{i}")).await;
         run_message_to_terminal(&handle, "create-task").await;
     }
-    let service = running.session_service().unwrap();
     let first = service.scheduled_tasks(None).await.unwrap();
     let task = rsi_session_protocol::ScheduledTaskId {
         session_id: first.sessions[0].position.session_id.clone(),
@@ -443,7 +455,6 @@ async fn observing_schedule_pages_preserves_every_public_continuation() {
     for _ in 1..8 {
         cursors.push(service.scheduled_tasks(None).await.unwrap().next.unwrap());
     }
-    let mut changes = service.observe_scheduled_tasks().await.unwrap();
     for (index, size) in [(0, SCHEDULE_CATALOG_PAGE_SIZE), (1, 1)] {
         let ScheduleCatalogUpdate::Page {
             index: actual,
@@ -1838,10 +1849,11 @@ async fn workspace_update(stream: &mut ApiStream, ready: impl Fn(&Value) -> bool
     .expect("Workspace calendar must publish the task")
 }
 
-async fn create_workspace_task(
+async fn schedule_in_workspace(
     running: &RunningRsi,
     fixture: &Fixture,
     target: &str,
+    delay_ms: u64,
 ) -> (rsi_workspace_protocol::WorkspaceId, Value) {
     let workspace = running
         .workspace_registry()
@@ -1857,11 +1869,20 @@ async fn create_workspace_task(
             "prompt":"Check deployment",
             "target":target,
             "workspace_id":workspace.id,
-            "rule":{"kind":"after","delay_ms":1}
+            "rule":{"kind":"after","delay_ms":delay_ms}
         }),
     )
     .await;
     assert_eq!(reply["revision"], 1);
+    (workspace.id, reply["id"].clone())
+}
+
+async fn create_workspace_task(
+    running: &RunningRsi,
+    fixture: &Fixture,
+    target: &str,
+) -> (rsi_workspace_protocol::WorkspaceId, Value) {
+    let task = schedule_in_workspace(running, fixture, target, 1).await;
     assert!(
         running
             .session_service()
@@ -1872,7 +1893,7 @@ async fn create_workspace_task(
             .sessions
             .is_empty()
     );
-    (workspace.id, reply["id"].clone())
+    task
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1899,13 +1920,31 @@ async fn workspace_schedule_bulk_delete_publishes_once_and_observes_the_next_cre
     let mut stream = workspace_stream(&running).await;
     let next = |_: &Value| true;
     let current = workspace_update(&mut stream, next).await;
+    let clear = |selection: Value| {
+        wire_at(
+            &running,
+            CallOrigin::Local,
+            WorkspaceScheduleOperation::Change.spec(),
+            json!({"action":"clear_ended","tasks":selection}),
+        )
+    };
     let tasks: Vec<_> = current
         .as_array()
         .unwrap()
         .iter()
         .map(|row| json!({"id": row["reminder"]["id"], "revision": row["revision"]}))
         .collect();
-    let cleared = workspace_change(&running, json!({"action":"clear_ended","tasks":tasks})).await;
+    for invalid in [
+        json!({"id":tasks[1]["id"],"revision":tasks[1]["revision"].as_u64().unwrap() + 1}),
+        json!({"id":"removed-task","revision":1}),
+    ] {
+        assert!(matches!(
+            clear(json!([tasks[0], invalid])).await,
+            Err(rsi_api_protocol::ApiError::Invalid(_))
+        ));
+        assert!(futures_util::poll!(stream.next()).is_pending());
+    }
+    let cleared = clear(Value::Array(tasks)).await.unwrap();
     assert_eq!(cleared["deleted"], 2);
     assert_eq!(workspace_update(&mut stream, next).await, json!([]));
 
@@ -1922,6 +1961,11 @@ async fn workspace_schedule_bulk_delete_publishes_once_and_observes_the_next_cre
         latest[0]["reminder"]["id"], created["id"],
         "duplicate catalog or missed creation"
     );
+    assert!(matches!(
+        clear(json!([{"id":created["id"],"revision":created["revision"]}])).await,
+        Err(rsi_api_protocol::ApiError::Invalid(_))
+    ));
+    assert!(futures_util::poll!(stream.next()).is_pending());
     drop(stream);
     assert!(running.shutdown().await.is_clean());
     provider.abort();

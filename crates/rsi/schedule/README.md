@@ -111,8 +111,9 @@ after changes. A snapshot covers every change through its publication
 revision. A batch or burst while a reader is busy produces one fresh list,
 then observation resumes with later changes. A task ID and its revision
 identify its saved fields. Live `running` and `archived` flags can change
-without a new revision. When the list is empty, delivery holds for Session-local
-reminders do not republish it. The first new task still wakes the observer.
+without a new revision. Only a task with a confirmed delivery can have
+a running destination. Until then Session delivery holds do not republish
+the Workspace list. The first creation and delivery still wake the observer.
 A reused task names its current receiving Session only after its first
 confirmed delivery. A fresh-Session task links to its latest delivery.
 The observer watches archive membership while any task has a link. It
@@ -122,6 +123,9 @@ Only an archived reused destination holds the next run. The flag stays
 out of the saved task.
 `schedule/change/1` accepts create, edit, run, delete and
 clear-ended commands. Edits and removals compare the observed revision.
+Clear-ended checks the whole selection against one committed table and
+one delivery view under the writer. A stale, missing, running or unfinished
+task leaves the selection untouched. The accepted batch uses one deletion.
 Changing the Workspace or new-Session mode starts a new destination reservation
 under the same creation ceiling and preserves existing records.
 `schedule/history/1` reads saved instructions and receipts for one task.

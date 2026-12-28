@@ -158,7 +158,7 @@ pub(super) struct Entry<'a> {
     workspace_id: &'a WorkspaceId,
     target: Target,
     reminder: &'a Reminder,
-    last_delivery: Option<&'a ReminderDelivery>,
+    pub(super) last_delivery: Option<&'a ReminderDelivery>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reused_session_id: Option<&'a SessionId>,
     archived: bool,
@@ -190,6 +190,13 @@ fn destination() -> Result<(SessionId, MessageId), String> {
 }
 
 impl Task {
+    fn check_revision(&self, expected: u64) -> Result<(), String> {
+        if self.revision != expected {
+            return Err("Task changed. Review the latest version".into());
+        }
+        Ok(())
+    }
+
     pub(super) fn destination(&self) -> &SessionId {
         &self.reserved_session_id
     }
@@ -491,9 +498,7 @@ impl WorkspaceSchedules {
         revision: u64,
     ) -> Result<Arc<Task>, String> {
         let task = self.get(id)?;
-        if task.revision != revision {
-            return Err("Task changed. Review the latest version".into());
-        }
+        task.check_revision(revision)?;
         Ok(task)
     }
     async fn save(&self, mut task: Task) -> Result<ChangeReceipt, String> {
@@ -576,6 +581,21 @@ impl ScheduleService {
         task.suspended = None;
         Ok(())
     }
+    fn check_ended(&self, tasks: &[Observed]) -> Result<(), String> {
+        let table = self.inner.workspace.table.snapshot().map_err(display)?;
+        let holds = self.inner.delivery_holds.borrow();
+        for row in tasks {
+            let task = table
+                .get(row.id.as_str())
+                .ok_or("Unknown Workspace schedule")?;
+            task.check_revision(row.revision)?;
+            if !task.reminder.consumed || task.pending.is_some() || task.running(&holds) {
+                return Err("Only ended tasks can be cleared".into());
+            }
+        }
+        Ok(())
+    }
+
     pub(super) async fn change(&self, change: Change) -> Result<ChangeReceipt, String> {
         let workspace = &self.inner.workspace;
         // Creation assigns a fresh identity and cannot race a revisioned write.
@@ -652,15 +672,7 @@ impl ScheduleService {
                 });
             }
             Change::ClearEnded { tasks } => {
-                for row in &tasks {
-                    let task = workspace.observed(&row.id, row.revision)?;
-                    if !task.reminder.consumed
-                        || task.pending.is_some()
-                        || task.running(&self.inner.delivery_holds.borrow())
-                    {
-                        return Err("Only ended tasks can be cleared".into());
-                    }
-                }
+                self.check_ended(&tasks)?;
                 let deleted = workspace
                     .table
                     .delete_many(tasks.iter().map(|row| row.id.as_str()))

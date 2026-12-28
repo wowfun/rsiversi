@@ -411,6 +411,8 @@ async fn snapshots_share_values_and_lagged_subscribers_resnapshot_without_a_gap(
     let shared = table.get("one").unwrap().unwrap();
     let owners = Arc::strong_count(&shared);
     let entry = stable.entries().next().unwrap().1;
+    assert!(std::ptr::eq(stable.get("one").unwrap(), entry));
+    assert!(stable.get("One").is_none());
     assert_eq!(Arc::strong_count(&shared), owners, "borrow the stable row");
     assert!(std::ptr::eq(entry, shared.as_ref()));
     let (initial, mut old_events) = domain.snapshot_and_subscribe().unwrap();
@@ -437,10 +439,10 @@ async fn snapshots_share_values_and_lagged_subscribers_resnapshot_without_a_gap(
     table.put("one", json!(261)).await.unwrap();
     let event = events.try_recv().unwrap();
     assert_eq!(table_events.try_recv().unwrap(), event);
-    assert_eq!(view.entries().next().unwrap().1, &json!(260));
+    assert_eq!(view.get("one"), Some(&json!(260)));
     assert_eq!(event.revision, snapshot.revision() + 1);
     assert_eq!(event.address, address("one"));
-    assert_eq!(stable.entries().next().unwrap().1, &json!(0));
+    assert_eq!(stable.get("one"), Some(&json!(0)));
     // A receiver can immediately reenter reads and writes; no callback runs under
     // publication locks and delivery never waits for the receiver.
     table

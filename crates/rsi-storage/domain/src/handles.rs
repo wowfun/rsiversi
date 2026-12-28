@@ -152,6 +152,15 @@ impl<T> Clone for TableSnapshot<T> {
 }
 
 impl<T: Send + Sync + 'static> TableSnapshot<T> {
+    /// Borrows the committed value for this exact key at the snapshot revision.
+    ///
+    /// # Panics
+    /// Panics if an internal record does not match its declared table codec.
+    #[must_use]
+    pub fn get(&self, key: &str) -> Option<&T> {
+        self.records.get(key).map(Record::declared_value)
+    }
+
     /// Borrows keys and values from this stable table.
     ///
     /// # Panics

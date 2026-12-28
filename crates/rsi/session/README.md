@@ -583,6 +583,8 @@ A caller's visibility admission precedes any cursor lookup. Only paginated
 caller requests enter the continuation table. Observation fills each logical
 page directly, keeping the protection leases for every emitted group through
 the final authorization check even when empty groups span several Store reads.
+Archive changes and delivery holds only affect existing groups. An empty
+catalog still observes task edits, authorization changes and owner replacement.
 For each page of nonempty groups the observer compares a
 [transient digest](../../rsi-agent/session-protocol/README.md) of the visible
 fields, including delivery holds and archive state. Calendar rules contribute
