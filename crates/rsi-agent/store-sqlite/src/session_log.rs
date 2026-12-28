@@ -1089,7 +1089,7 @@ fn open_writable_private_file(
     dir_path: &Path,
     name: &str,
     create: bool,
-) -> Result<(File, bool)> {
+) -> Result<File> {
     #[cfg(any(unix, windows))]
     let rel = Path::new(name);
     #[cfg(any(unix, windows))]
@@ -1106,7 +1106,7 @@ fn open_writable_private_file(
     {
         let _ = dir_path;
         if let Some(file) = created {
-            return Ok((file, true));
+            return Ok(file);
         }
         match directory.child_kind(rel) {
             Ok(EntryKind::Link) => {
@@ -1126,14 +1126,14 @@ fn open_writable_private_file(
             .map_err(io_error)?;
         let file = rsi_files_native_fs::open_relative_private_file_no_follow(directory, rel)
             .map_err(io_error)?;
-        Ok((file, false))
+        Ok(file)
     }
     #[cfg(unix)]
     {
         use rustix::fs::{Mode, OFlags, openat};
 
-        let (file, created_new) = if let Some(file) = created {
-            (file, true)
+        let file = if let Some(file) = created {
+            file
         } else {
             let file = openat(
                 directory,
@@ -1147,10 +1147,10 @@ fn open_writable_private_file(
                 }
                 other => io_error(other.into()),
             })?;
-            (File::from(file), false)
+            File::from(file)
         };
         filesystem::validate_open_file(&dir_path.join(name), &file, "Session durable file")?;
-        Ok((file, created_new))
+        Ok(file)
     }
     #[cfg(not(any(unix, windows)))]
     {
@@ -1288,6 +1288,10 @@ impl LogRollbackJournal {
     /// Disarms rollback and removes staged `.intent` markers after a successful commit.
     pub(super) fn commit(&mut self) {
         self.committed = true;
+        self.clear_intents();
+    }
+
+    fn clear_intents(&self) {
         if let Some(staging_dir) = &self.staging_dir {
             for entry in self.entries.values() {
                 if !entry.intent_name.is_empty() {
@@ -1306,35 +1310,27 @@ impl Drop for LogRollbackJournal {
         if self.committed || self.entries.is_empty() {
             return;
         }
-        let mut dirs_to_sync: BTreeMap<PathBuf, &Directory> = BTreeMap::new();
+        let mut restored = true;
+        let mut dirs_to_sync: BTreeMap<&Path, &Directory> = BTreeMap::new();
         for entry in self.entries.values() {
-            if entry.prev_log_bytes == 0 {
-                let _ = entry.shard_dir.remove_child(Path::new(&entry.log_name));
-                dirs_to_sync
-                    .entry(entry.shard_path.clone())
-                    .or_insert(&entry.shard_dir);
-            } else if let Ok((file, _)) = open_writable_private_file(
+            match restore_log(
                 &entry.shard_dir,
                 &entry.shard_path,
                 &entry.log_name,
-                false,
+                entry.prev_log_bytes,
             ) {
-                let _ = file.set_len(entry.prev_log_bytes);
-                let _ = file.sync_all();
+                Ok(true) => {
+                    dirs_to_sync.insert(&entry.shard_path, &entry.shard_dir);
+                }
+                Ok(false) => {}
+                Err(_) => restored = false,
             }
         }
         for dir in dirs_to_sync.into_values() {
-            let _ = dir.sync_all();
+            restored &= dir.sync_all().is_ok();
         }
-        if let Some(staging_dir) = &self.staging_dir {
-            for entry in self.entries.values() {
-                if !entry.intent_name.is_empty() {
-                    let _ = staging_dir.remove_child(Path::new(&entry.intent_name));
-                }
-            }
-            if self.has_batch_intent {
-                let _ = staging_dir.remove_child(Path::new(BATCH_INTENT_FILE_NAME));
-            }
+        if restored {
+            self.clear_intents();
         }
     }
 }
@@ -1349,6 +1345,59 @@ fn open_staging_intent_file(staging_dir: &Directory, name: &str) -> Result<File>
         rsi_files_native_fs::open_relative_private_file_no_follow(staging_dir, Path::new(name))
             .map_err(io_error)?;
     Ok(intent_file)
+}
+
+fn trim_log(file: &File, committed: u64) -> Result<()> {
+    let current = file.metadata().map_err(io_error)?.len();
+    if current < committed {
+        return Err(StoreError::Corrupt(
+            "session .log.zst is shorter than committed log_bytes".into(),
+        ));
+    }
+    if current > committed {
+        file.set_len(committed).map_err(io_error)?;
+    }
+    Ok(())
+}
+
+/// Retry the sync even when a prior restore reached the right length or
+/// removed the file but failed to sync. The caller can batch directory syncs.
+fn restore_log(
+    shard_dir: &Directory,
+    shard_path: &Path,
+    log_name: &str,
+    committed: u64,
+) -> Result<bool> {
+    let name = Path::new(log_name);
+    if committed == 0 {
+        return match shard_dir.child_kind(name) {
+            Ok(EntryKind::File) => {
+                shard_dir.remove_child(name).map_err(io_error)?;
+                Ok(true)
+            }
+            Ok(_) => Err(StoreError::Corrupt(
+                "session log entry is not a regular file".into(),
+            )),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+            Err(error) => Err(io_error(error)),
+        };
+    }
+    let file =
+        open_writable_private_file(shard_dir, shard_path, log_name, false).map_err(|error| {
+            match error {
+                StoreError::Io(_)
+                    if shard_dir
+                        .child_kind(name)
+                        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+                {
+                    StoreError::Corrupt("missing committed session .log.zst".into())
+                }
+                other => other,
+            }
+        })?;
+    trim_log(&file, committed)?;
+    file.sync_all().map_err(io_error)?;
+    Ok(false)
 }
 
 fn reconcile_one_staged_session(
@@ -1367,46 +1416,8 @@ fn reconcile_one_staged_session(
     let log_name = format!("{expected_digest}.log.zst");
     match rsi_files_native_fs::open_relative_directory_no_follow(sessions_dir, Path::new(shard)) {
         Ok(shard_dir) => {
-            if committed_log_bytes == 0 {
-                match shard_dir.child_kind(Path::new(&log_name)) {
-                    Ok(EntryKind::File) => {
-                        shard_dir
-                            .remove_child(Path::new(&log_name))
-                            .map_err(io_error)?;
-                        shard_dir.sync_all().map_err(io_error)?;
-                    }
-                    Ok(_) => {
-                        return Err(StoreError::Corrupt(
-                            "session log entry is not a regular file".into(),
-                        ));
-                    }
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(io_error(error)),
-                }
-            } else {
-                let (file, _) =
-                    open_writable_private_file(&shard_dir, &shard_path, &log_name, false).map_err(
-                        |error| match error {
-                            StoreError::Io(_)
-                                if shard_dir
-                                    .child_kind(Path::new(&log_name))
-                                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
-                            {
-                                StoreError::Corrupt("missing committed session .log.zst".into())
-                            }
-                            other => other,
-                        },
-                    )?;
-                let current_len = file.metadata().map_err(io_error)?.len();
-                if current_len < committed_log_bytes {
-                    return Err(StoreError::Corrupt(
-                        "session .log.zst is shorter than committed log_bytes".into(),
-                    ));
-                }
-                if current_len > committed_log_bytes {
-                    file.set_len(committed_log_bytes).map_err(io_error)?;
-                    file.sync_all().map_err(io_error)?;
-                }
+            if restore_log(&shard_dir, &shard_path, &log_name, committed_log_bytes)? {
+                shard_dir.sync_all().map_err(io_error)?;
             }
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -1944,24 +1955,16 @@ fn write_log_frames_unsynced(
     log_name: &str,
     prev_log_bytes: u64,
     frames: &[Vec<u8>],
-) -> Result<(File, bool)> {
-    let (mut file, created_new) =
-        open_writable_private_file(shard_dir, shard_path, log_name, true)?;
-    let current_len = file.metadata().map_err(io_error)?.len();
-    if current_len < prev_log_bytes {
-        return Err(StoreError::Corrupt(
-            "session log file is shorter than its committed catalog watermark".into(),
-        ));
-    }
-    if current_len > prev_log_bytes {
-        file.set_len(prev_log_bytes).map_err(io_error)?;
-    }
+) -> Result<File> {
+    let mut file =
+        open_writable_private_file(shard_dir, shard_path, log_name, prev_log_bytes == 0)?;
+    trim_log(&file, prev_log_bytes)?;
     file.seek(SeekFrom::Start(prev_log_bytes))
         .map_err(io_error)?;
     for frame in frames {
         file.write_all(frame).map_err(io_error)?;
     }
-    Ok((file, created_new))
+    Ok(file)
 }
 
 fn flush_pending_writes_batched(
@@ -2028,7 +2031,7 @@ fn flush_pending_writes_batched(
     journal.record_seal_batch(&resolved, &shards)?;
     sync_in_parallel(&resolved, |entry| {
         let shard = &shards[&entry.digest[..2]];
-        let (file, _) = write_log_frames_unsynced(
+        let file = write_log_frames_unsynced(
             &shard.directory,
             &shard.path,
             &entry.log_name,
@@ -2066,14 +2069,14 @@ impl PendingLogWrite {
             existing_len,
         )?;
 
-        let (file, created_new) = write_log_frames_unsynced(
+        let file = write_log_frames_unsynced(
             &shard_dir,
             &shard_path,
             &log_name,
             self.prev_log_bytes,
             &self.frames,
         )?;
-        if self.prev_log_bytes == 0 || created_new {
+        if self.prev_log_bytes == 0 {
             file.sync_all().map_err(io_error)?;
             shard_dir.sync_all().map_err(io_error)?;
         } else {
@@ -3646,7 +3649,7 @@ pub(super) fn write_checkpoint_file(
         (raw, None)
     };
     let encoded_len = u32::try_from(body.len()).expect("bounded checkpoint");
-    let (mut file, _) = open_writable_private_file(&shard_dir, &shard_path, &name, true)?;
+    let mut file = open_writable_private_file(&shard_dir, &shard_path, &name, true)?;
     file.set_len(0).map_err(io_error)?;
     file.seek(SeekFrom::Start(0)).map_err(io_error)?;
     file.write_all(body).map_err(io_error)?;
@@ -3916,14 +3919,14 @@ mod frame_tests {
             rsi_files_native_fs::open_absolute_directory_no_follow(&shard.canonicalize().unwrap())
                 .unwrap();
         let name = "session.log.zst";
-        let (file, created) = open_writable_private_file(&retained, &shard, name, true).unwrap();
-        assert!(created);
+        assert!(write_log_frames_unsynced(&retained, &shard, name, 16, &[]).is_err());
+        assert!(!shard.join(name).exists());
+        let mut file = open_writable_private_file(&retained, &shard, name, true).unwrap();
+        file.write_all(b"original").unwrap();
         drop(file);
-        assert!(
-            !open_writable_private_file(&retained, &shard, name, true)
-                .unwrap()
-                .1
-        );
+        let reopened = open_writable_private_file(&retained, &shard, name, true).unwrap();
+        assert_eq!(reopened.metadata().unwrap().len(), 8);
+        drop(reopened);
 
         std::os::unix::fs::symlink(name, shard.join("link")).unwrap();
         for create in [true, false] {

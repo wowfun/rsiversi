@@ -327,6 +327,80 @@ async fn rollback_and_crash_intents_reconcile_uncommitted_log_bytes_without_mask
 }
 
 #[tokio::test]
+async fn failed_rollback_keeps_recovery_intent_and_never_pads_missing_log_bytes() {
+    for missing in [false, true] {
+        let root = private_tempdir();
+        let store = SqliteStore::open(root.path()).unwrap();
+        let header = test_header("failed-rollback");
+        let id = header.session_id().clone();
+        seed_sealed_history(&store, header).await;
+        let path = session_log_path(root.path(), &id);
+        let marker = root
+            .path()
+            .join("sessions/staging")
+            .join(format!("{}.intent", session_digest_hex(&id)));
+        let committed = std::fs::metadata(&path).unwrap().len();
+        let writer_root = root.path().to_path_buf();
+        store
+            .with_writer(move |db| {
+                let transaction = crate::begin_write(db)?;
+                let mut journal = crate::session_log::LogRollbackJournal::new(&writer_root);
+                let turn = TurnId::new("turn-1").unwrap();
+                let path = session_log_path(&writer_root, &id);
+                let batch = AppendBatch {
+                    session_id: id,
+                    expected_seq: 2,
+                    header: None,
+                    facts: vec![large_tool_result_fact(3, &turn, "eff-2", 40 * 1024).into()],
+                };
+                let references = reference_index::Writer::new(&transaction, &batch.session_id)?;
+                append_facts(
+                    &writer_root,
+                    &transaction,
+                    &batch,
+                    &references,
+                    &mut journal,
+                )?;
+                transaction.rollback().unwrap();
+                let parked = writer_root.join("displaced");
+                if missing {
+                    std::fs::rename(&path, &parked).unwrap();
+                } else {
+                    std::fs::OpenOptions::new()
+                        .write(true)
+                        .open(&path)
+                        .unwrap()
+                        .set_len(committed - 1)
+                        .unwrap();
+                }
+                drop(journal);
+                if missing {
+                    std::fs::rename(parked, path).unwrap();
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+        drop(store);
+        let current = std::fs::metadata(&path).unwrap().len();
+        if missing {
+            assert!(current > committed);
+            assert!(marker.exists());
+            SqliteStore::verify(root.path()).unwrap();
+            assert_eq!(std::fs::metadata(&path).unwrap().len(), committed);
+            assert!(!marker.exists());
+        } else {
+            assert_eq!(current, committed - 1);
+            assert!(marker.exists());
+            assert!(matches!(
+                SqliteStore::verify(root.path()),
+                Err(StoreError::Corrupt(_))
+            ));
+        }
+    }
+}
+
+#[tokio::test]
 async fn spilling_keeps_current_turn_requests_and_feedback_suffix() {
     use crate::session_index_pages::{append_session_index, decode_index_page};
     use crate::session_log::SessionIndex;

@@ -349,10 +349,14 @@ directory entries before their byte offsets or checkpoint generations commit in
 SQLite. On Unix, creation and update both use the retained shard directory.
 A writable open rejects links without following the name. Before any
 write, the opened regular file must still match the current shard path.
+Only logs with a zero committed length may be created on append.
 Under the writer lease, intent publication writes and syncs a private
 `intent.tmp`, atomically renames it to its final name and syncs the staging directory
 before any log extension. Recovery discards an unpublished temporary file and
-reconciles every published intent. Single-session log extensions stage `<sha256>.intent`, while multi-session
+reconciles every published intent. Rollback uses the same committed lengths as
+recovery. It trims only excess bytes and preserves the intent for exclusive
+recovery if the file is unavailable, shorter than the committed prefix or
+cannot be restored and synced. Single-session log extensions stage `<sha256>.intent`, while multi-session
 tail-seal batches (`<= 4,096` sessions per batch) stage one newline-delimited
 `batch.intent`, write and sync `.log.zst` files concurrently through retained
 relative handles shared by all sessions in each shard. At most 16 execution lanes
