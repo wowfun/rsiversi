@@ -1645,7 +1645,9 @@ Workspace Directory dialog for a directory on the Host or a named SSH target.
 Opening Local loads the Host home directory immediately. Switching the header
 to SSH fetches the current device's catalog once. A target selector offers
 connected targets with Use permission by name. The endpoint distinguishes
-targets with the same name and remains available on hover. Choosing a target
+targets with the same name and remains available on hover. Where both
+name and endpoint coincide, append the target ID. The picker and Workspace
+labels keep those distinct registrations and their grants. Choosing a target
 opens its home directory. When none is available the dialog explains which
 access to request from the Host operator. A unified header
 breadcrumb bar displays clickable physical ancestors (collapsing the Host home

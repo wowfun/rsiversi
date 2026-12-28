@@ -2363,18 +2363,27 @@ export class WorkbenchController {
     }[] }>(`/api/v2/${CONFIG_API}/ssh-targets/catalog/1/read`, {}, signal);
     type Target = { name: string; endpoint: string; connected: boolean };
     const choices = new Map<string, Target>();
-    const names = new Map<string, Target>();
     for (const { candidate, connected, permissions } of targets) {
       if (!permissions.use_target) continue;
       const { target, name, endpoint: { user, host, port } } = candidate;
-      const choice = { name, endpoint: `${user}@${host}:${port}`, connected };
-      const shared = names.get(name);
-      if (shared) {
-        shared.name = `${name} · ${shared.endpoint}`;
-        choice.name = `${name} · ${choice.endpoint}`;
-      } else names.set(name, choice);
-      choices.set(target, choice);
+      choices.set(target, { name, endpoint: `${user}@${host}:${port}`, connected });
     }
+
+    function distinguish(detail: (choice: Target, id: string) => string) {
+      const first = new Map<string, string>();
+      for (const [id, choice] of choices) {
+        const { name } = choice;
+        const peer = first.get(name);
+        if (peer === undefined) first.set(name, id);
+        else {
+          const other = choices.get(peer)!;
+          other.name = `${name} · ${detail(other, peer)}`;
+          choice.name = `${name} · ${detail(choice, id)}`;
+        }
+      }
+      return first.size < choices.size;
+    }
+    if (choices.size > 1 && distinguish(choice => choice.endpoint)) distinguish((_, id) => id);
 
     const state = this.store.getSnapshot();
     let rows: WorkspaceItem[] | undefined;

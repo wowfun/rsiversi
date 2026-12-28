@@ -3211,6 +3211,31 @@ test("session telemetry reads the host's model usage, descendant activity and re
   assert.ok(calls.every(path => !path.includes("/metrics/")));
 });
 
+test("workspace labels retain distinct SSH registrations at the same named endpoint", async () => {
+  const candidate = (target, name, host, allowed = true) => ({
+    candidate: {target, name, endpoint: {user:"dev", host, port:22}},
+    connected:true, permissions:{use_target:allowed},
+  });
+  const targets = [
+    candidate("one", "Build", "box.test"), candidate("two", "Build", "peer.test"),
+    candidate("three", "Build", "box.test"), candidate("four", "Build", "box.test"),
+    candidate("five", "Docs", "box.test"), candidate("six", "Docs", "box.test", false),
+  ];
+  const controller = new WorkbenchController({onStatusChange(){}, call:async () => ({targets})});
+  const workspaces = targets.slice(0, 5).map(({candidate:{target}}) => ({
+    id:target, name:"App", path:"/work", location:{kind:"ssh", target},
+  }));
+  controller.store.setState(s => ({...s, workspaces}));
+  const choices = await controller.sshDirectoryTargets();
+  const expected = [
+    "Build · dev@box.test:22 · one", "Build · dev@peer.test:22",
+    "Build · dev@box.test:22 · three", "Build · dev@box.test:22 · four", "Docs",
+  ];
+  assert.deepEqual([...choices.values()].map(choice => choice.name), expected);
+  const labels = workspaceLabels(controller.store.getSnapshot().workspaces);
+  assert.deepEqual([...labels.values()].map(label => label.detail), expected);
+});
+
 test("workspace labels distinguish peers before filtering and preserve roots, hosts and separators", () => {
   const local = (path, name = "Docs") => ({id:path,path,name,location:{kind:"local"}});
   const list = [
