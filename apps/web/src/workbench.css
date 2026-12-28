@@ -4081,9 +4081,13 @@ small.rsi-turn-trigger-head { cursor: default; }
     background: light-dark(rgb(238, 233, 242), rgb(53, 47, 58));
     color: light-dark(#704499, #cbaff6);
   }
-  & [data-record-role="request"] .rsi-record-toggle > span:first-child {
-    background: var(--rsi-surface-muted);
-    color: var(--rsi-accent-ink);
+  & [data-record-role="request"] .rsi-record-toggle {
+    grid-template-columns: minmax(var(--role-width), max-content) minmax(0, 1fr);
+    & > span:first-child {
+      background: var(--rsi-surface-muted);
+      color: var(--rsi-accent-ink);
+    }
+    &[aria-expanded="true"] > span:first-child { box-shadow: inset 0 0 0 1px currentColor; }
   }
   & [data-record-role="context"] .rsi-record-toggle > span:first-child {
     background: light-dark(#e6faed, rgb(35, 60, 44));
@@ -4182,18 +4186,20 @@ small.rsi-turn-trigger-head { cursor: default; }
     }
     & .rsi-record-turn:not(:empty) { font-size: 0; line-height: 10px; }
     & .rsi-record-turn:not(:empty)::after { content: attr(data-number); font: 8px/10px var(--rsi-code-font); }
-    & .rsi-record-toggle > span:first-child { width: 19px; height: 19px; padding: 0; }
-    & .rsi-record-role-icon { display: inline-flex; }
-    & .rsi-record-role-label {
-      position: absolute;
-      width: 1px;
-      height: 1px;
-      padding: 0;
-      margin: -1px;
-      overflow: hidden;
-      clip-path: inset(50%);
-      white-space: nowrap;
-      border: 0;
+    & .rsi-entry:not([data-record-role="request"]) {
+      & .rsi-record-toggle > span:first-child { width: 19px; height: 19px; padding: 0; }
+      & .rsi-record-role-icon { display: inline-flex; }
+      & .rsi-record-role-label {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        padding: 0;
+        margin: -1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+        border: 0;
+      }
     }
   }
 }

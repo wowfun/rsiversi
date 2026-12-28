@@ -1171,7 +1171,10 @@ scrollport and row anchors with Chat. A tab switch never repurposes or
 prepares a Chat article as a table row. Conceal detached credentials and
 release mounted Tool content. Reopening a retained Chat row restores its
 disclosure state. Each numbered Request row corresponds to an actual
-recorded attempt in loaded Fact order. Never synthesize system instructions
+recorded attempt in loaded Fact order. Keep the request number visible at
+compact widths so repeated calls to the same model can be distinguished
+before opening details. The selected request remains marked while its
+inspector is open. Never synthesize system instructions
 or sample a new clock or directory to describe a historical request.
 The resizable inspector opens one selected record at a time. Its separator
 reports the displayed height as a percentage of the viewport. Up and Down

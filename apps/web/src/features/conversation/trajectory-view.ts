@@ -758,16 +758,19 @@ function createRow(
     toggle.className = "rsi-record-toggle";
     toggle.type = "button";
     const badge = doc.createElement("span");
-    const glyph = doc.createElement("span");
-    glyph.className = "rsi-record-role-icon";
-    glyph.setAttribute("aria-hidden","true");
     const role = kind(entry);
-    glyph.append(icon(doc,role === "user" ? "role-user" : role === "context" ? "role-info" :
-      role === "assistant" ? "role-sparkle" : "settings"));
+    if (role !== "request") {
+      const glyph = doc.createElement("span");
+      glyph.className = "rsi-record-role-icon";
+      glyph.setAttribute("aria-hidden","true");
+      glyph.append(icon(doc,role === "user" ? "role-user" : role === "context" ? "role-info" :
+        role === "assistant" ? "role-sparkle" : "settings"));
+      badge.append(glyph);
+    }
     const label = doc.createElement("span");
     label.className = "rsi-record-role-label";
     label.textContent = roleLabel(entry) + (entry.role !== "request" && entry.imported ? " · " + t("history.imported") : "");
-    badge.append(glyph,label);
+    badge.append(label);
     preview = doc.createElement("span");
     preview.textContent = recordPreview(entry,summarize);
     toggle.append(badge,preview);
@@ -831,6 +834,7 @@ function createRow(
       request = new AbortController();
       const body = doc.createElement("div");
       body.id = "rsi-trajectory-detail";
+      inspectButton!.setAttribute("aria-controls",body.id);
       body.className = "rsi-record-detail";
       details.append(body,resizeHandle(doc,body,request.signal));
       inspector!.append(details);
@@ -842,6 +846,7 @@ function createRow(
       request = undefined;
       details?.remove();
       details = undefined;
+      inspectButton?.removeAttribute("aria-controls");
       inspectButton?.setAttribute("aria-expanded","false");
     },
     setToolOpen(open) {

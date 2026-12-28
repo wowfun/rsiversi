@@ -23246,11 +23246,28 @@ async function checkTrajectoryRequests(context, origin, locale) {
     const first = page.locator('[data-entry-id="request:3"]');
     const last = page.locator('[data-entry-id="request:8"]');
     const toggle = row=>row.locator('.rsi-record-toggle');
+    const requestName = locale === "en" ? "Request" : "请求";
+    for (const width of [320,390,1100]) {
+      await page.setViewportSize({width,height:880});
+      for (const [index,row] of [first,last].entries()) {
+        const label = row.locator(".rsi-record-role-label");
+        assert.equal(await label.textContent(),requestName+" #"+(index+1));
+        assert(await label.evaluate(el=>{
+          const label = el.getBoundingClientRect();
+          const preview = el.closest("button").lastElementChild.getBoundingClientRect();
+          return label.width > 12 && label.height > 8 && label.right < preview.left && preview.width > 0;
+        }), "Request number must be visible and separate from the preview at "+width);
+      }
+      if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"trajectory-numbers-"+width+"-"+locale+".png")});
+    }
     await toggle(first).click();
     assert.doesNotMatch(await first.locator(".rsi-request-metrics").innerText(),/tokens\/s|ms/);
     await toggle(last).click();
     assert.equal(await first.locator(".rsi-record-detail").count(),0);
     assert.match(await last.locator(".rsi-request-metrics").innerText(),/20\.0/);
+    assert.equal(await toggle(first).getAttribute("aria-controls"),null);
+    assert(await toggle(last).evaluate(el => el.getAttribute("aria-expanded")==="true" &&
+      document.getElementById(el.getAttribute("aria-controls"))?.classList.contains("rsi-record-detail")));
     assert.deepEqual(await page.evaluate(()=>window.evidenceReads),[]);
     const select = name=>last.locator('[data-section='+name+']');
     await select("systemDiff").locator('summary').click();
