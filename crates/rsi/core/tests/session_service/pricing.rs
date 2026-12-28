@@ -1,8 +1,67 @@
 use super::*;
 
-async fn priced_chat(_: Bytes) -> Response {
-    Response::builder().status(200).header("content-type", "text/event-stream")
-        .body(Body::from("data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"done\"},\"finish_reason\":null}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":2}}\n\ndata: [DONE]\n\n")).unwrap()
+const LONG_PROMPT: &str = "STREAM_100K_ROUND_1";
+
+async fn priced_chat(request: Bytes) -> Response {
+    use std::fmt::Write as _;
+
+    let (fragment, chunks, input, output) =
+        if std::str::from_utf8(&request).unwrap().contains(LONG_PROMPT) {
+            ("x".repeat(400), 250, 32, 25_000)
+        } else {
+            ("done".to_owned(), 1, 5, 2)
+        };
+    let event = |delta| {
+        let data = serde_json::json!({"choices":[{"delta":delta, "finish_reason":null}]});
+        format!("data: {data}\n\n")
+    };
+    let mut body = event(serde_json::json!({"role":"assistant","content":fragment}));
+    if chunks > 1 {
+        let next = event(serde_json::json!({"content":fragment}));
+        for _ in 1..chunks {
+            body.push_str(&next);
+        }
+    }
+    let end = serde_json::json!({
+        "choices":[{"delta":{}, "finish_reason":"stop"}],
+        "usage":{"prompt_tokens":input,"completion_tokens":output}
+    });
+    write!(body, "data: {end}\n\ndata: [DONE]\n\n").unwrap();
+    Response::builder()
+        .header("content-type", "text/event-stream")
+        .body(Body::from(body))
+        .unwrap()
+}
+
+async fn check_long_reply_and_cost(handle: &Arc<dyn rsi_session_protocol::SessionHandle>) {
+    run_message_with_text_to_terminal(handle, "streamed", LONG_PROMPT).await;
+    let page = handle.history_before(None, 128).await.unwrap();
+    let attempt = page
+        .facts
+        .iter()
+        .find_map(|fact| match fact.body() {
+            SessionFactBody::ModelAttemptSettled { attempt, .. }
+                if attempt
+                    .usage()
+                    .is_some_and(|tokens| tokens.output_tokens() == 25_000) =>
+            {
+                Some(attempt)
+            }
+            _ => None,
+        })
+        .expect("settled 100k answer");
+    let (answer, _) = attempt.extract_visible_text_and_reasoning();
+    assert_eq!(answer.len(), 100_000);
+    assert!(answer.bytes().all(|byte| byte == b'x'));
+    let metrics = handle.metrics().await.unwrap();
+    assert!(metrics.complete && metrics.summary.configured_cost.is_complete());
+    assert_eq!(metrics.summary.reported_attempts, 2);
+    assert_eq!(metrics.summary.tokens.input_tokens(), 5 + 32);
+    assert_eq!(metrics.summary.tokens.output_tokens(), 2 + 25_000);
+    assert_eq!(
+        metrics.summary.configured_cost.totals[0].nanos,
+        5_400 + 32 * 1_000 + 25_000 * 200
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -122,6 +181,7 @@ async fn configured_prices_freeze_at_creation_and_are_copied_into_actual_intents
             .nanos,
         5_400
     );
+    check_long_reply_and_cost(&updated).await;
     assert!(running.shutdown().await.is_clean());
     server.abort();
     let _ = server.await;
