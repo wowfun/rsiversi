@@ -1,7 +1,7 @@
 //! Paged historical `SessionIndexPage` spilling, bounded SQL loading, and `O(log S)` / range cursors.
 
 use super::session_log::{
-    ControlEntryMeta, FactEntryMeta, IndexedCommandFact, IndexedDomainRequest,
+    ControlEntryMeta, FactEntryMeta, FactPosition, IndexedCommandFact, IndexedDomainRequest,
     IndexedDomainVersion, IndexedTurn, LogSegmentMeta, MAXIMUM_SESSION_INDEX_BLOB_BYTES,
     MAXIMUM_SESSION_INDEX_RAW_BYTES, SegmentSource, SessionIndex, SettledMessageEntry,
     append_index_frame, append_log_index, decompress_frame, locate_in_segments_control,
@@ -674,17 +674,17 @@ fn query_single_page_checked(
     Ok(page)
 }
 
-/// Streams `(seq, FactEntryMeta)` in ascending order over `start_seq..=end_seq`, seeking initial
+/// Visits Fact positions in ascending order over `start_seq..=end_seq`, seeking initial
 /// segments in `O(log S)` and loading only overlapping `session_index_pages` rows until `visit`
 /// breaks.
-pub(super) fn visit_fact_metas_forward(
+pub(super) fn visit_fact_positions_forward(
     connection: &Connection,
     session_id: &SessionId,
     index: &SessionIndex,
     cache: &mut PagedIndexCache,
     start_seq: u64,
     end_seq: u64,
-    mut visit: impl FnMut(u64, FactEntryMeta) -> Result<ControlFlow<()>>,
+    mut visit: impl FnMut(FactPosition) -> Result<ControlFlow<()>>,
 ) -> Result<()> {
     visit_fact_slices_forward(
         connection,
@@ -693,9 +693,15 @@ pub(super) fn visit_fact_metas_forward(
         cache,
         start_seq,
         end_seq,
-        |first, facts, _| {
+        |first, facts, source| {
             for (offset, &meta) in facts.iter().enumerate() {
-                if visit(first + offset as u64, meta)?.is_break() {
+                if visit(FactPosition {
+                    seq: first + offset as u64,
+                    meta,
+                    source,
+                })?
+                .is_break()
+                {
                     return Ok(ControlFlow::Break(()));
                 }
             }
@@ -772,6 +778,13 @@ pub(super) fn visit_fact_slices_forward(
     Ok(())
 }
 
+fn segment_source(page: Option<usize>, seg_idx: usize) -> SegmentSource {
+    match page {
+        Some(page_seq) => SegmentSource::Paged { page_seq, seg_idx },
+        None => SegmentSource::Sealed(seg_idx),
+    }
+}
+
 fn visit_segments_fact_slice(
     segments: &[LogSegmentMeta],
     page: Option<usize>,
@@ -794,10 +807,7 @@ fn visit_segments_fact_slice(
                 "noncontiguous Fact segment range".into(),
             ));
         }
-        let source = match page {
-            Some(page_seq) => SegmentSource::Paged { page_seq, seg_idx },
-            None => SegmentSource::Sealed(seg_idx),
-        };
+        let source = segment_source(page, seg_idx);
         if visit_fact_slice(
             &seg.facts,
             seg.first_fact_seq,
@@ -833,15 +843,15 @@ fn visit_fact_slice(
     Ok(false)
 }
 
-/// Streams `(seq, FactEntryMeta)` in descending order from `start_seq` down to `1`, loading
+/// Visits Fact positions in descending order from `start_seq` down to `1`, loading
 /// overlapping `session_index_pages` in `DESC` order only as needed until `visit` breaks.
-pub(super) fn visit_fact_metas_backward(
+pub(super) fn visit_fact_positions_backward(
     connection: &Connection,
     session_id: &SessionId,
     index: &SessionIndex,
     cache: &mut PagedIndexCache,
     start_seq: u64,
-    mut visit: impl FnMut(u64, FactEntryMeta) -> Result<ControlFlow<()>>,
+    mut visit: impl FnMut(FactPosition) -> Result<ControlFlow<()>>,
 ) -> Result<()> {
     if start_seq == 0 {
         return Ok(());
@@ -859,7 +869,13 @@ pub(super) fn visit_fact_metas_backward(
         let max_off = usize::try_from(cursor - index.tail.first_fact_seq)
             .map_err(|_| StoreError::Corrupt("Fact tail offset overflow".into()))?;
         for idx in (0..=max_off).rev() {
-            if visit(cursor, index.tail.facts[idx])?.is_break() {
+            if visit(FactPosition {
+                seq: cursor,
+                meta: index.tail.facts[idx],
+                source: SegmentSource::Tail,
+            })?
+            .is_break()
+            {
                 return Ok(());
             }
             cursor -= 1;
@@ -868,6 +884,7 @@ pub(super) fn visit_fact_metas_backward(
     if cursor > index.base_fact_seq {
         if visit_segments_fact_slice_rev(
             &index.segments,
+            None,
             &mut cursor,
             index.base_fact_seq,
             &mut visit,
@@ -888,8 +905,13 @@ pub(super) fn visit_fact_metas_backward(
             }
             super::cold_validation::check()?;
             let page = cache.get_or_load_page_by_seq(connection, session_id, directory, pseq)?;
-            if visit_segments_fact_slice_rev(&page.segments, &mut cursor, first - 1, &mut visit)?
-                || cursor == 0
+            if visit_segments_fact_slice_rev(
+                &page.segments,
+                Some(pseq),
+                &mut cursor,
+                first - 1,
+                &mut visit,
+            )? || cursor == 0
             {
                 return Ok(());
             }
@@ -901,9 +923,10 @@ pub(super) fn visit_fact_metas_backward(
 
 fn visit_segments_fact_slice_rev(
     segments: &[LogSegmentMeta],
+    page: Option<usize>,
     cursor: &mut u64,
     stop_floor_exclusive: u64,
-    visit: &mut impl FnMut(u64, FactEntryMeta) -> Result<ControlFlow<()>>,
+    visit: &mut impl FnMut(FactPosition) -> Result<ControlFlow<()>>,
 ) -> Result<bool> {
     if *cursor <= stop_floor_exclusive {
         return Ok(false);
@@ -918,7 +941,7 @@ fn visit_segments_fact_slice_rev(
     } else {
         return Err(StoreError::Corrupt("missing canonical Fact".into()));
     };
-    for seg in segments[..=end_seg].iter().rev() {
+    for (seg_idx, seg) in segments[..=end_seg].iter().enumerate().rev() {
         if seg.facts.is_empty() {
             continue;
         }
@@ -930,8 +953,15 @@ fn visit_segments_fact_slice_rev(
         }
         let max_off = usize::try_from(*cursor - seg.first_fact_seq)
             .map_err(|_| StoreError::Corrupt("Fact segment offset overflow".into()))?;
+        let source = segment_source(page, seg_idx);
         for idx in (0..=max_off).rev() {
-            if visit(*cursor, seg.facts[idx])?.is_break() {
+            if visit(FactPosition {
+                seq: *cursor,
+                meta: seg.facts[idx],
+                source,
+            })?
+            .is_break()
+            {
                 return Ok(true);
             }
             *cursor -= 1;

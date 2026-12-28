@@ -2899,50 +2899,19 @@ pub(super) fn read_facts_admitted(
     cache: &mut PagedIndexCache,
     seqs: &[u64],
 ) -> Result<Vec<SessionFact>> {
-    read_facts_admitted_mode(
-        &mut FactReader::new(root, connection),
-        session_id,
-        state,
-        cache,
-        seqs,
-        FactReadMode::All,
-    )
-}
-
-/// Materializes only conversation-relevant Facts from an admitted sequence slice,
-/// skipping JSON deserialization of internal records such as prompt-free Steps.
-pub(super) fn read_conversation_facts_admitted(
-    root: &Path,
-    connection: &Connection,
-    session_id: &SessionId,
-    state: &SessionLogState,
-    cache: &mut PagedIndexCache,
-    seqs: &[u64],
-) -> Result<Vec<SessionFact>> {
-    read_facts_admitted_mode(
-        &mut FactReader::new(root, connection),
-        session_id,
-        state,
-        cache,
-        seqs,
-        FactReadMode::ConversationOnly,
-    )
-}
-
-pub(super) fn read_facts_admitted_mode(
-    reader: &mut FactReader<'_>,
-    session_id: &SessionId,
-    state: &SessionLogState,
-    cache: &mut PagedIndexCache,
-    seqs: &[u64],
-    mode: FactReadMode,
-) -> Result<Vec<SessionFact>> {
     let mut positions = Vec::with_capacity(seqs.len());
     for &seq in seqs {
-        let (meta, source) = cache.locate_fact(reader.connection, session_id, &state.index, seq)?;
+        let (meta, source) = cache.locate_fact(connection, session_id, &state.index, seq)?;
         positions.push(FactPosition { seq, meta, source });
     }
-    read_fact_positions(reader, session_id, state, cache, &positions, mode)
+    read_fact_positions(
+        &mut FactReader::new(root, connection),
+        session_id,
+        state,
+        cache,
+        &positions,
+        FactReadMode::All,
+    )
 }
 
 pub(super) fn read_fact_positions(

@@ -10,6 +10,11 @@ indexed Session read supplies both expected-sequence comparisons. A newly
 admitted Header starts with empty stream positions. The same transaction indexes
 only the durable references declared by the typed Header, Fact or control.
 
+Page, Turn and suffix reads keep each admitted Fact's position from the
+index walk through materialization. One in-memory position identifies the
+sequence, metadata and frame within that reader snapshot. Both backward
+pages count scanned Facts before filtering the conversation projection.
+
 Conversation and reference windows both retain imported exchanges.
 The shared selector reads the body type directly from the canonical frame.
 Backward conversation windows retain model and tool intents, starts and

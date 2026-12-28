@@ -6,7 +6,7 @@ use super::catalog_records::{
     SessionTombstoneRecord, fr_key, parse_ref_source_session, pending_ids, po_key, ref_source_key,
     ref_source_session_bounds, ref_target_session, st_key,
 };
-use super::session_index_pages::visit_fact_metas_forward;
+use super::session_index_pages::visit_fact_positions_forward;
 use super::session_log;
 use super::{
     BTreeSet, Connection, Digest, MAXIMUM_STORE_CONTROL_PAGE_BYTES, OptionalExtension, Path,
@@ -922,18 +922,23 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
         let mut reader = session_log::ControlReader::new(root, transaction, &id);
 
         if purged_fact < state.durable_seq && removed < 512 && !full {
-            let mut admitted_facts: Vec<(u64, i64)> = Vec::new();
-            visit_fact_metas_forward(
+            let mut admitted_facts = Vec::new();
+            visit_fact_positions_forward(
                 transaction,
                 &id,
                 &state.index,
                 &mut reader.pages,
                 purged_fact + 1,
                 state.durable_seq,
-                |seq, meta| {
-                    let item_bytes = i64::try_from(meta.logical_bytes())
+                |position| {
+                    let item_bytes = i64::try_from(position.meta.logical_bytes())
                         .unwrap_or(MAXIMUM_BATCH_PAYLOAD + 1)
-                        .saturating_add(edge_payload_bytes(transaction, id_str, "fact", seq)?);
+                        .saturating_add(edge_payload_bytes(
+                            transaction,
+                            id_str,
+                            "fact",
+                            position.seq,
+                        )?);
                     if !(0..=MAXIMUM_BATCH_PAYLOAD).contains(&item_bytes) {
                         return Err(StoreError::Corrupt(
                             "purge Fact exceeds stored payload bound".into(),
@@ -943,7 +948,7 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
                         full = true;
                         return Ok(ControlFlow::Break(()));
                     }
-                    admitted_facts.push((seq, item_bytes));
+                    admitted_facts.push(position);
                     bytes += item_bytes;
                     removed += 1;
                     if removed == 512 {
@@ -953,14 +958,13 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
                 },
             )?;
             if !admitted_facts.is_empty() {
-                let seqs: Vec<u64> = admitted_facts.iter().map(|&(seq, _)| seq).collect();
-                let facts = session_log::read_facts_admitted(
-                    root,
-                    transaction,
+                let facts = session_log::read_fact_positions(
+                    &mut session_log::FactReader::new(root, transaction),
                     &id,
                     &state,
                     &mut reader.pages,
-                    &seqs,
+                    &admitted_facts,
+                    session_log::FactReadMode::All,
                 )?;
                 for fact in facts {
                     let seq = fact.seq();

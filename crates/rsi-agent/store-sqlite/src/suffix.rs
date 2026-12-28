@@ -1,4 +1,4 @@
-use super::session_index_pages::{PagedIndexCache, visit_fact_metas_backward};
+use super::session_index_pages::{PagedIndexCache, visit_fact_positions_backward};
 use super::session_log;
 use super::{Result, SessionId, SqliteStore, StoreError, sql_error};
 use rsi_agent_store_protocol::{StoreFactSuffix, validate_suffix_limits};
@@ -36,20 +36,20 @@ impl SqliteStore {
             let mut cache = PagedIndexCache::default();
             let mut admitted = Vec::new();
             if through_seq > 0 {
-                visit_fact_metas_backward(
+                visit_fact_positions_backward(
                     &transaction,
                     &session_id,
                     &state.index,
                     &mut cache,
                     through_seq,
-                    |seq, meta| {
-                        let length = meta.logical_bytes();
+                    |position| {
+                        let length = position.meta.logical_bytes();
                         if rsi_counters::observe!(Budgets, length > maximum_bytes - encoded_bytes) {
                             byte_limited = true;
                             return Ok(ControlFlow::Break(()));
                         }
                         encoded_bytes += length;
-                        admitted.push(seq);
+                        admitted.push(position);
                         Ok(if admitted.len() == limit {
                             ControlFlow::Break(())
                         } else {
@@ -59,13 +59,13 @@ impl SqliteStore {
                 )?;
             }
             admitted.reverse();
-            let facts = session_log::read_facts_admitted(
-                &root,
-                &transaction,
+            let facts = session_log::read_fact_positions(
+                &mut session_log::FactReader::new(&root, &transaction),
                 &session_id,
                 &state,
                 &mut cache,
                 &admitted,
+                session_log::FactReadMode::All,
             )?;
             #[cfg(any(test, feature = "test-support"))]
             materializations.fetch_add(facts.len() as u64, std::sync::atomic::Ordering::Relaxed);

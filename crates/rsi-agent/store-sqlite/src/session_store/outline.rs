@@ -1,7 +1,7 @@
 //! Single-turn reads against the existing acceptance index.
 use super::{
     Connection, ControlFlow, PagedIndexCache, Path, Result, SessionId, StoreError, session_log,
-    visit_fact_metas_forward,
+    visit_fact_positions_forward,
 };
 use rsi_agent_store_protocol::{MAXIMUM_STORE_FACT_PAGE_BYTES, StoreTurnExcerpt};
 use session_log::{FactReadMode, SessionLogState};
@@ -51,15 +51,15 @@ pub(super) fn earlier(
     // If the window starts with an idle command, its next Turn still owns
     // the first rail mark. An ordinary window stops at the first metadata row.
     let mut ordinal = u64::from(state.index.next_turn_ord()?);
-    visit_fact_metas_forward(
+    visit_fact_positions_forward(
         tx,
         id,
         &state.index,
         cache,
         first,
         state.durable_seq,
-        |_, meta| {
-            if let Some(ord) = meta.turn_ord() {
+        |position| {
+            if let Some(ord) = position.meta.turn_ord() {
                 ordinal = ord as u64;
                 return Ok(ControlFlow::Break(()));
             }
@@ -118,7 +118,7 @@ pub(super) fn read(
             } else {
                 *range.start()
             };
-            let (meta, _) = cache.locate_fact(tx, id, index, candidate)?;
+            let (meta, source) = cache.locate_fact(tx, id, index, candidate)?;
             if meta.turn_ord() == Some(ordinal) {
                 if !selected.is_empty()
                     && meta.logical_bytes() > MAXIMUM_STORE_FACT_PAGE_BYTES - bytes
@@ -126,7 +126,11 @@ pub(super) fn read(
                     break;
                 }
                 bytes += meta.logical_bytes();
-                selected.push(candidate);
+                selected.push(session_log::FactPosition {
+                    seq: candidate,
+                    meta,
+                    source,
+                });
             }
             if reverse {
                 range.next_back();
@@ -137,7 +141,7 @@ pub(super) fn read(
         if reverse {
             selected.reverse();
         }
-        let page = session_log::read_facts_admitted_mode(
+        let page = session_log::read_fact_positions(
             &mut session_log::FactReader::new(root, tx),
             id,
             state,

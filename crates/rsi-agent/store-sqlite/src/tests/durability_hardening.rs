@@ -541,26 +541,26 @@ async fn check_page_lookups(store: &SqliteStore, id: &SessionId, end: u64) {
 
     {
         use crate::session_index_pages::{
-            PagedIndexCache, visit_fact_metas_backward, visit_fact_metas_forward,
+            PagedIndexCache, visit_fact_positions_backward, visit_fact_positions_forward,
         };
         use std::ops::ControlFlow;
         let slot = store.test_catalog().readers[0].lock().unwrap();
         let db = slot.as_ref().unwrap();
         let state = crate::session_log::load_any_session_log_state(db, id).unwrap();
         let mut pages = PagedIndexCache::default();
-        let (last, _) = pages.locate_fact(db, id, &state.index, end).unwrap();
+        let (last, source) = pages.locate_fact(db, id, &state.index, end).unwrap();
         let mut seen = Vec::new();
-        visit_fact_metas_forward(db, id, &state.index, &mut pages, end, end, |seq, meta| {
-            seen.push((seq, meta));
+        visit_fact_positions_forward(db, id, &state.index, &mut pages, end, end, |position| {
+            seen.push((position.seq, position.meta, position.source));
             Ok(ControlFlow::Continue(()))
         })
         .unwrap();
-        visit_fact_metas_backward(db, id, &state.index, &mut pages, end, |seq, meta| {
-            seen.push((seq, meta));
+        visit_fact_positions_backward(db, id, &state.index, &mut pages, end, |position| {
+            seen.push((position.seq, position.meta, position.source));
             Ok(ControlFlow::Break(()))
         })
         .unwrap();
-        assert_eq!(seen, [(end, last); 2]);
+        assert_eq!(seen, [(end, last, source); 2]);
     }
     assert_eq!(
         POINT_LOOKUPS.load(Ordering::Relaxed),
@@ -670,6 +670,18 @@ async fn check_projected_window(store: &SqliteStore, id: &SessionId) {
         .iter()
         .map(SessionFact::encoded_len)
         .sum::<usize>();
+    for (bytes, skipped) in [(exact, 0), (exact - 1, 1)] {
+        let backward = store.read_facts_before(id, 0, 72, bytes).await.unwrap();
+        assert_eq!(backward.facts, all.facts[skipped..]);
+        assert!(backward.has_more);
+        let window = store
+            .read_conversation_facts_before(id, 0, 72, bytes)
+            .await
+            .unwrap();
+        assert_eq!(window.first_scanned_seq, Some(backward.facts[0].seq()));
+        assert_eq!(window.before_seq, backward.before_seq);
+        assert!(window.has_more);
+    }
     for (bytes, through) in [(exact, 72), (exact - 1, 71)] {
         let mut windows = store
             .read_history_fact_windows(vec![(id.clone(), 1)], 72, bytes)

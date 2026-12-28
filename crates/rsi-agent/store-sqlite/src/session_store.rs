@@ -1,9 +1,9 @@
 use super::session_index_pages::{
     PagedIndexCache, find_turn_anywhere, latest_command_fact_seq, latest_settled_for_slot,
     load_merged_session_index, previous_intent_seq, turn_contains_model_effect,
-    visit_fact_metas_backward, visit_fact_metas_forward,
+    visit_fact_positions_backward, visit_fact_positions_forward,
 };
-use super::session_log;
+use super::session_log::{self, FactPosition};
 use super::validation::HeaderFields;
 use super::*;
 use rsi_agent_session_protocol::{
@@ -17,6 +17,65 @@ use rsi_agent_store_protocol::{
 use std::ops::ControlFlow;
 
 mod outline;
+
+fn before_cursor(exclusive: u64, durable: u64) -> Result<u64> {
+    let end = durable
+        .checked_add(1)
+        .ok_or_else(|| StoreError::Corrupt("durable sequence is exhausted".into()))?;
+    if exclusive > end {
+        return Err(StoreError::Invalid(
+            "backward Fact cursor exceeds one past the durable tail".into(),
+        ));
+    }
+    Ok(if exclusive == 0 { end } else { exclusive })
+}
+
+fn admit_fact(
+    admitted: &mut Vec<FactPosition>,
+    remaining: &mut usize,
+    position: FactPosition,
+) -> Result<ControlFlow<()>> {
+    let bytes = position.meta.logical_bytes();
+    if !admit_page_record(bytes, *remaining, admitted.is_empty())? {
+        return Ok(ControlFlow::Break(()));
+    }
+    *remaining -= bytes;
+    admitted.push(position);
+    Ok(ControlFlow::Continue(()))
+}
+
+fn backward_positions(
+    connection: &Connection,
+    session_id: &SessionId,
+    state: &session_log::SessionLogState,
+    cache: &mut PagedIndexCache,
+    exclusive: u64,
+    limit: usize,
+    mut remaining: usize,
+) -> Result<(u64, Vec<FactPosition>)> {
+    let before = before_cursor(exclusive, state.durable_seq)?;
+    if state.index.fact_count()? != state.durable_seq {
+        return Err(StoreError::Corrupt("missing canonical Fact".into()));
+    }
+    let mut admitted = Vec::new();
+    visit_fact_positions_backward(
+        connection,
+        session_id,
+        &state.index,
+        cache,
+        before - 1,
+        |position| {
+            let next = admit_fact(&mut admitted, &mut remaining, position)?;
+            Ok(if admitted.len() == limit {
+                ControlFlow::Break(())
+            } else {
+                next
+            })
+        },
+    )?;
+    admitted.reverse();
+    Ok((before, admitted))
+}
 
 fn with_lookahead(limit: usize) -> i64 {
     i64::try_from(limit + 1).expect("validated page limit fits SQLite")
@@ -1294,44 +1353,28 @@ impl SessionStore for SqliteStore {
                 }
                 let mut cache = PagedIndexCache::default();
                 let mut admitted = Vec::new();
-                let mut encoded_bytes = 0_usize;
+                let mut remaining = maximum_bytes;
                 if after_seq < durable_seq {
-                    visit_fact_metas_forward(
+                    visit_fact_positions_forward(
                         &transaction,
                         &session_id,
                         &state.index,
                         &mut cache,
                         after_seq + 1,
-                        durable_seq.min(after_seq + limit as u64),
-                        |seq, meta| {
-                            let encoded_len = meta.logical_bytes();
-                            let projected =
-                                encoded_bytes.checked_add(encoded_len).ok_or_else(|| {
-                                    StoreError::Corrupt("Fact page size overflow".into())
-                                })?;
-                            if !admit_page_record(projected, maximum_bytes, admitted.is_empty())? {
-                                return Ok(ControlFlow::Break(()));
-                            }
-                            encoded_bytes = projected;
-                            admitted.push(seq);
-                            Ok(ControlFlow::Continue(()))
-                        },
+                        durable_seq.min(after_seq.saturating_add(limit as u64)),
+                        |position| admit_fact(&mut admitted, &mut remaining, position),
                     )?;
                 }
-                let facts = if admitted.is_empty() {
-                    Vec::new()
-                } else {
-                    #[cfg(any(test, feature = "test-support"))]
-                    materializations.fetch_add(admitted.len() as u64, Ordering::Relaxed);
-                    session_log::read_facts_admitted(
-                        &owner.root,
-                        &transaction,
-                        &session_id,
-                        &state,
-                        &mut cache,
-                        &admitted,
-                    )?
-                };
+                #[cfg(any(test, feature = "test-support"))]
+                materializations.fetch_add(admitted.len() as u64, Ordering::Relaxed);
+                let facts = session_log::read_fact_positions(
+                    &mut session_log::FactReader::new(&owner.root, &transaction),
+                    &session_id,
+                    &state,
+                    &mut cache,
+                    &admitted,
+                    session_log::FactReadMode::All,
+                )?;
                 let page = StoreFactPage {
                     after_seq,
                     facts,
@@ -1457,16 +1500,7 @@ impl SessionStore for SqliteStore {
     ) -> Result<StoreBackwardFactPage> {
         rsi_agent_store_protocol::validate_page_limits(limit, maximum_bytes)?;
         if self.is_blank(session_id)? {
-            let before_seq = if exclusive_before_seq == 0 {
-                1
-            } else {
-                exclusive_before_seq
-            };
-            if before_seq > 1 {
-                return Err(StoreError::Invalid(
-                    "backward Fact cursor exceeds one past the durable tail".into(),
-                ));
-            }
+            let before_seq = before_cursor(exclusive_before_seq, 0)?;
             return Ok(StoreBackwardFactPage {
                 durable_control_seq: 0,
                 before_seq,
@@ -1483,65 +1517,26 @@ impl SessionStore for SqliteStore {
             let transaction = crate::read_snapshot(connection)?;
             let state = session_log::load_live_session_log_state(&transaction, &session_id)?;
             let durable_seq = state.durable_seq;
-            let maximum_before = durable_seq
-                .checked_add(1)
-                .ok_or_else(|| StoreError::Corrupt("durable sequence is exhausted".into()))?;
-            let before_seq = if exclusive_before_seq == 0 {
-                maximum_before
-            } else {
-                exclusive_before_seq
-            };
-            if before_seq > maximum_before {
-                return Err(StoreError::Invalid(
-                    "backward Fact cursor exceeds one past the durable tail".into(),
-                ));
-            }
-            if state.index.fact_count()? != durable_seq {
-                return Err(StoreError::Corrupt("missing canonical Fact".into()));
-            }
             let mut cache = PagedIndexCache::default();
-            let mut admitted = Vec::new();
-            let mut encoded_bytes = 0_usize;
-            if before_seq > 1 {
-                visit_fact_metas_backward(
-                    &transaction,
-                    &session_id,
-                    &state.index,
-                    &mut cache,
-                    before_seq - 1,
-                    |seq, meta| {
-                        let encoded_len = meta.logical_bytes();
-                        let projected = encoded_bytes
-                            .checked_add(encoded_len)
-                            .ok_or_else(|| StoreError::Corrupt("Fact page size overflow".into()))?;
-                        if !admit_page_record(projected, maximum_bytes, admitted.is_empty())? {
-                            return Ok(ControlFlow::Break(()));
-                        }
-                        encoded_bytes = projected;
-                        admitted.push(seq);
-                        Ok(if admitted.len() == limit {
-                            ControlFlow::Break(())
-                        } else {
-                            ControlFlow::Continue(())
-                        })
-                    },
-                )?;
-            }
-            admitted.reverse();
-            let facts = if admitted.is_empty() {
-                Vec::new()
-            } else {
-                #[cfg(any(test, feature = "test-support"))]
-                materializations.fetch_add(admitted.len() as u64, Ordering::Relaxed);
-                session_log::read_facts_admitted(
-                    &root,
-                    &transaction,
-                    &session_id,
-                    &state,
-                    &mut cache,
-                    &admitted,
-                )?
-            };
+            let (before_seq, admitted) = backward_positions(
+                &transaction,
+                &session_id,
+                &state,
+                &mut cache,
+                exclusive_before_seq,
+                limit,
+                maximum_bytes,
+            )?;
+            #[cfg(any(test, feature = "test-support"))]
+            materializations.fetch_add(admitted.len() as u64, Ordering::Relaxed);
+            let facts = session_log::read_fact_positions(
+                &mut session_log::FactReader::new(&root, &transaction),
+                &session_id,
+                &state,
+                &mut cache,
+                &admitted,
+                session_log::FactReadMode::All,
+            )?;
             let has_more = facts.first().is_some_and(|fact| fact.seq() > 1);
             let page = StoreBackwardFactPage {
                 durable_control_seq: state.control_seq,
@@ -1565,16 +1560,7 @@ impl SessionStore for SqliteStore {
     ) -> Result<rsi_agent_store_protocol::StoreConversationFactWindow> {
         rsi_agent_store_protocol::validate_page_limits(limit, maximum_bytes)?;
         if self.is_blank(session_id)? {
-            let before_seq = if exclusive_before_seq == 0 {
-                1
-            } else {
-                exclusive_before_seq
-            };
-            if before_seq > 1 {
-                return Err(StoreError::Invalid(
-                    "backward Fact cursor exceeds one past the durable tail".into(),
-                ));
-            }
+            let before_seq = before_cursor(exclusive_before_seq, 0)?;
             return Ok(rsi_agent_store_protocol::StoreConversationFactWindow {
                 earlier_turns: 0,
                 latest_has_open_turn: (exclusive_before_seq == 0).then_some(false),
@@ -1596,69 +1582,36 @@ impl SessionStore for SqliteStore {
             let transaction = crate::read_snapshot(connection)?;
             let state = session_log::load_live_session_log_state(&transaction, &session_id)?;
             let durable_seq = state.durable_seq;
-            let maximum_before = durable_seq
-                .checked_add(1)
-                .ok_or_else(|| StoreError::Corrupt("durable sequence is exhausted".into()))?;
-            let before_seq = if exclusive_before_seq == 0 {
-                maximum_before
-            } else {
-                exclusive_before_seq
-            };
-            if before_seq > maximum_before {
-                return Err(StoreError::Invalid(
-                    "backward Fact cursor exceeds one past the durable tail".into(),
-                ));
-            }
-            if state.index.fact_count()? != durable_seq {
-                return Err(StoreError::Corrupt("missing canonical Fact".into()));
-            }
             let mut cache = PagedIndexCache::default();
-            let mut admitted = Vec::new();
-            let mut encoded_bytes = 0_usize;
-            if before_seq > 1 {
-                visit_fact_metas_backward(
-                    &transaction,
-                    &session_id,
-                    &state.index,
-                    &mut cache,
-                    before_seq - 1,
-                    |seq, meta| {
-                        let encoded_len = meta.logical_bytes();
-                        let projected = encoded_bytes
-                            .checked_add(encoded_len)
-                            .ok_or_else(|| StoreError::Corrupt("Fact page size overflow".into()))?;
-                        if !admit_page_record(projected, maximum_bytes, admitted.is_empty())? {
-                            return Ok(ControlFlow::Break(()));
-                        }
-                        encoded_bytes = projected;
-                        admitted.push(seq);
-                        Ok(if admitted.len() == limit {
-                            ControlFlow::Break(())
-                        } else {
-                            ControlFlow::Continue(())
-                        })
-                    },
-                )?;
-            }
-            admitted.reverse();
-            let first_scanned_seq = admitted.first().copied();
-            let facts = if admitted.is_empty() {
-                Vec::new()
-            } else {
-                #[cfg(any(test, feature = "test-support"))]
-                materializations.fetch_add(admitted.len() as u64, Ordering::Relaxed);
-                session_log::read_conversation_facts_admitted(
-                    &root,
+            let (before_seq, admitted) = backward_positions(
+                &transaction,
+                &session_id,
+                &state,
+                &mut cache,
+                exclusive_before_seq,
+                limit,
+                maximum_bytes,
+            )?;
+            let first_scanned_seq = admitted.first().map(|p| p.seq);
+            #[cfg(any(test, feature = "test-support"))]
+            materializations.fetch_add(admitted.len() as u64, Ordering::Relaxed);
+            let facts = session_log::read_fact_positions(
+                &mut session_log::FactReader::new(&root, &transaction),
+                &session_id,
+                &state,
+                &mut cache,
+                &admitted,
+                session_log::FactReadMode::ConversationOnly,
+            )?;
+            let has_more = first_scanned_seq.is_some_and(|seq| seq > 1);
+            let earlier_turns = if has_more {
+                outline::earlier(
                     &transaction,
                     &session_id,
                     &state,
                     &mut cache,
-                    &admitted,
+                    admitted[0].seq,
                 )?
-            };
-            let has_more = first_scanned_seq.is_some_and(|seq| seq > 1);
-            let earlier_turns = if has_more {
-                outline::earlier(&transaction, &session_id, &state, &mut cache, admitted[0])?
             } else {
                 0
             };
@@ -1755,52 +1708,38 @@ impl SessionStore for SqliteStore {
             let start = (after_seq + 1).max(turn.accepted_seq);
             let mut cache = PagedIndexCache::default();
             let mut admitted = Vec::new();
-            let mut encoded_bytes = 0_usize;
+            let mut remaining = maximum_bytes;
             let mut has_more = false;
-            if start <= end {
-                visit_fact_metas_forward(
-                    &transaction,
-                    &session_id,
-                    &state.index,
-                    &mut cache,
-                    start,
-                    end,
-                    |seq, meta| {
-                        if meta.turn_ord() != Some(turn_ord) {
-                            return Ok(ControlFlow::Continue(()));
-                        }
-                        let encoded_len = meta.logical_bytes();
-                        let projected = encoded_bytes
-                            .checked_add(encoded_len)
-                            .ok_or_else(|| StoreError::Corrupt("Fact page size overflow".into()))?;
-                        if !admit_page_record(projected, maximum_bytes, admitted.is_empty())? {
-                            has_more = true;
-                            return Ok(ControlFlow::Break(()));
-                        }
-                        if admitted.len() == limit {
-                            has_more = true;
-                            return Ok(ControlFlow::Break(()));
-                        }
-                        encoded_bytes = projected;
-                        admitted.push(seq);
-                        Ok(ControlFlow::Continue(()))
-                    },
-                )?;
-            }
-            let facts = if admitted.is_empty() {
-                Vec::new()
-            } else {
-                #[cfg(any(test, feature = "test-support"))]
-                materializations.fetch_add(admitted.len() as u64, Ordering::Relaxed);
-                session_log::read_facts_admitted(
-                    &root,
-                    &transaction,
-                    &session_id,
-                    &state,
-                    &mut cache,
-                    &admitted,
-                )?
-            };
+            visit_fact_positions_forward(
+                &transaction,
+                &session_id,
+                &state.index,
+                &mut cache,
+                start,
+                end,
+                |position| {
+                    if position.meta.turn_ord() != Some(turn_ord) {
+                        return Ok(ControlFlow::Continue(()));
+                    }
+                    if admitted.len() == limit
+                        || admit_fact(&mut admitted, &mut remaining, position)?.is_break()
+                    {
+                        has_more = true;
+                        return Ok(ControlFlow::Break(()));
+                    }
+                    Ok(ControlFlow::Continue(()))
+                },
+            )?;
+            #[cfg(any(test, feature = "test-support"))]
+            materializations.fetch_add(admitted.len() as u64, Ordering::Relaxed);
+            let facts = session_log::read_fact_positions(
+                &mut session_log::FactReader::new(&root, &transaction),
+                &session_id,
+                &state,
+                &mut cache,
+                &admitted,
+                session_log::FactReadMode::All,
+            )?;
             let page = StoreTurnFactPage {
                 turn_id,
                 after_seq,
@@ -2903,15 +2842,15 @@ impl SessionStore for SqliteStore {
             }
             if tail - after_seq < min_facts && min_bytes > 0 {
                 let mut remaining = min_bytes;
-                visit_fact_metas_forward(
+                visit_fact_positions_forward(
                     &transaction,
                     &session_id,
                     &state.index,
                     &mut PagedIndexCache::default(),
                     after_seq + 1,
                     tail,
-                    |_, meta| {
-                        remaining = remaining.saturating_sub(meta.logical_bytes());
+                    |position| {
+                        remaining = remaining.saturating_sub(position.meta.logical_bytes());
                         Ok(if remaining == 0 {
                             ControlFlow::Break(())
                         } else {
