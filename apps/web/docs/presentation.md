@@ -709,8 +709,10 @@ composer, statistics and width handles follow the same horizontal position.
 User bubbles occupy at most 70.2% of the chosen reading width, capped at
 82% of the available column. Within a responsive layout, resizing the
 window or growing the composer reflows settled messages without resolving
-their styles again. Reordering inspector tabs also leaves settled message
-styles untouched. Header controls respond to the local Session toggle.
+their styles again. Reading-width and Session-panel changes position the
+column and size user bubbles without restyling settled message text.
+Reordering inspector tabs also leaves settled message styles untouched.
+Header controls respond to the local Session toggle.
 The composer and text-entry inputs across the workbench omit unnecessary focus
 borders and outlines while preserving validation borders and keyboard focus rings
 on non-text interactive controls. The message

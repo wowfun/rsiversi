@@ -19000,9 +19000,11 @@ async function checkSettledRowStyles(page) {
   const settle = () => page.evaluate(() => new Promise(resolve =>
     requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
   const nodes = new Set();
+  const paragraphs = new Set();
   const record = (node, inside = false) => {
     inside ||= node.attributes?.includes("data-entry-id");
     if (inside) nodes.add(node.backendNodeId);
+    if (inside && node.nodeName === "P") paragraphs.add(node.backendNodeId);
     for (const child of node.children ?? []) record(child, inside);
   };
   await page.evaluate(() => document.fonts.ready);
@@ -19010,13 +19012,14 @@ async function checkSettledRowStyles(page) {
   record((await cdp.send("DOM.getDocument", {depth:-1})).root);
   const visible = await page.locator("[data-entry-id]").count();
   assert(visible > 1 && nodes.size > visible, `Trace the mounted messages and their contents (${visible} rows, ${nodes.size} nodes)`);
-  let resolved = 0;
+  let tracked, resolved;
   cdp.on("Tracing.dataCollected", ({value}) => {
     for (const event of value) {
-      if (event.name === "StyleResolver::ResolveStyle" && nodes.has(event.args.data.nodeId)) resolved++;
+      if (event.name === "StyleResolver::ResolveStyle" && tracked.has(event.args.data.nodeId)) resolved++;
     }
   });
-  async function trace(action) {
+  async function trace(action, selection = nodes) {
+    tracked = selection;
     resolved = 0;
     await cdp.send("Tracing.start", {categories:"-*,blink_style,disabled-by-default-devtools.timeline.invalidationTracking"});
     await action();
@@ -19029,6 +19032,14 @@ async function checkSettledRowStyles(page) {
   const viewport = await trace(() => page.setViewportSize({width:1180, height:710}));
   const prompt = page.locator("[data-composer-input]");
   const composer = await trace(() => prompt.fill("A longer draft\n".repeat(6)));
+  const handle = page.locator('.rsi-width-handle[data-side="left"]');
+  assert(paragraphs.size > 1);
+  const width = await trace(() => handle.press("Home"), paragraphs);
+  assert.equal(await handle.getAttribute("aria-valuenow"), "640");
+  await handle.press("Delete");
+  const stage = page.locator('.rsi-pane-main .rsi-conversation-body');
+  const inset = await trace(() => stage.evaluate(el => el.style.setProperty("--rsi-chat-end-inset", "210px")), paragraphs);
+  await stage.evaluate(el => el.style.removeProperty("--rsi-chat-end-inset"));
   await page.evaluate(() => {
     const {dock} = window.__E2E__.app;
     dock.selectRightTab({kind:"builtin",tab:"files"});
@@ -19048,7 +19059,7 @@ async function checkSettledRowStyles(page) {
   const control = await trace(() => last.evaluate(el => el.style.color = "purple"));
   await cdp.detach();
   assert(control > 0, "The trace must detect a style change inside a settled row");
-  assert.deepEqual({viewport, composer, reorder}, {viewport:0, composer:0, reorder:0});
+  assert.deepEqual({viewport, composer, reorder, width, inset}, {viewport:0, composer:0, reorder:0, width:0, inset:0});
   await page.evaluate(() => window.__E2E__.app.dock.toggleRight());
   await last.evaluate(el => el.style.removeProperty("color"));
   await prompt.fill("");

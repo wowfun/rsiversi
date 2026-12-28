@@ -3811,7 +3811,18 @@ small.rsi-turn-trigger-head { cursor: default; }
   padding: 28px 20px;
   border-radius: 12px;
 }
-.rsi-transcript-rows { display: contents; }
+.rsi-transcript-rows {
+  display: contents;
+  --rsi-reading-width: initial;
+  --rsi-column-width: initial;
+  --rsi-chat-space: initial;
+  --rsi-chat-start: initial;
+  --rsi-chat-end: initial;
+}
+/* Only the user bubble itself needs the width preference. */
+.rsi-transcript-rows > :not(.rsi-entry-user), .rsi-entry-user > * {
+  --rsi-user-width: initial;
+}
 .rsi-chat-running:not([hidden]) {
   display: flex;
   align-items: center;
