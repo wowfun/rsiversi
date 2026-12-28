@@ -112,33 +112,28 @@ pub(super) struct FrameRecord<'a> {
     pub(super) body: &'a [u8],
 }
 
-fn field_number(input: &mut &[u8]) -> Option<u64> {
-    let comma = memchr::memchr(b',', &input[..input.len().min(21)])?;
-    let value = decimal(&input[..comma])?;
-    *input = &input[comma + 1..];
-    Some(value)
-}
-
-pub(super) fn decimal(digits: &[u8]) -> Option<u64> {
-    // Canonical decimal order is lexicographic at equal widths. Shorter
-    // inputs and every proper prefix of a 20-digit input fit in u64.
-    const MAX: &[u8] = b"18446744073709551615";
-    let (&first, rest) = digits.split_first()?;
-    if digits.len() > MAX.len()
-        || (digits.len() == MAX.len() && digits > MAX)
-        || !first.is_ascii_digit()
-        || (!rest.is_empty() && first == b'0')
-    {
+fn decimal_prefix(input: &[u8]) -> Option<(u64, &[u8])> {
+    let (&first, mut rest) = input.split_first()?;
+    if !first.is_ascii_digit() {
         return None;
     }
     let mut value = u64::from(first - b'0');
-    for &byte in rest {
-        if !byte.is_ascii_digit() {
-            return None;
+    // Zero is a complete field. The caller requires its delimiter immediately.
+    if value != 0 {
+        while let Some((&byte, tail)) = rest.split_first() {
+            if !byte.is_ascii_digit() {
+                break;
+            }
+            value = value.checked_mul(10)?.checked_add(u64::from(byte - b'0'))?;
+            rest = tail;
         }
-        value = value * 10 + u64::from(byte - b'0');
     }
-    Some(value)
+    Some((value, rest))
+}
+
+pub(super) fn decimal(digits: &[u8]) -> Option<u64> {
+    let (value, rest) = decimal_prefix(digits)?;
+    rest.is_empty().then_some(value)
 }
 
 // Both envelopes retain the same digits. The compact keys and LF account
@@ -168,21 +163,21 @@ impl<'a> FrameRecord<'a> {
     fn parse(line: &'a [u8]) -> Option<Self> {
         rsi_counters::observe!(Serialization);
         rsi_counters::observe!(Verification);
-        let (mut rest, control) = if let Some(rest) = line.strip_prefix(br#"{"k":"f","s":"#) {
+        let (rest, control) = if let Some(rest) = line.strip_prefix(br#"{"k":"f","s":"#) {
             (rest, false)
         } else {
             (line.strip_prefix(CONTROL_PREFIX)?, true)
         };
-        let seq = field_number(&mut rest)?;
+        let (seq, mut rest) = decimal_prefix(rest)?;
         let fact_watermark = if control {
-            rest = rest.strip_prefix(br#""fs":"#)?;
-            Some(field_number(&mut rest)?)
+            let (watermark, next) = decimal_prefix(rest.strip_prefix(br#","fs":"#)?)?;
+            rest = next;
+            Some(watermark)
         } else {
             None
         };
-        rest = rest.strip_prefix(br#""ms":"#)?;
-        let ms = field_number(&mut rest)?;
-        let body = rest.strip_prefix(br#""d":"#)?.strip_suffix(b"}")?;
+        let (ms, rest) = decimal_prefix(rest.strip_prefix(br#","ms":"#)?)?;
+        let body = rest.strip_prefix(br#","d":"#)?.strip_suffix(b"}")?;
         Some(Self {
             seq,
             fact_watermark,
@@ -401,9 +396,13 @@ mod tests {
         for invalid in [
             line.trim_end().to_owned(),
             format!("{line}{}", line.trim_end()),
+            line.replace("\"s\":1", "\"s\":01"),
+            line.replace(",\"fs\"", "0,\"fs\""),
             line.replace("\"fs\":0", "\"fs\":00"),
             line.replace("\"fs\":0", "\"fs\":+1"),
             line.replace("\"fs\":0", "\"fs\":18446744073709551616"),
+            line.replace(",\"ms\"", " \"ms\""),
+            line.replace(",\"d\"", "x,\"d\""),
             line.replace("\"ms\"", "\"timestamp_ms\""),
         ] {
             assert!(

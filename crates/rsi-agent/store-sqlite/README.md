@@ -81,6 +81,9 @@ answer per indexed Turn within the selected Fact budget. Tools, imports
 and older paged Turns can grow the result as needed.
 The durable index and frame readers check coordinate coverage and record
 lengths before delivering either a projection or a canonical window.
+Compact envelopes and claim references use canonical unsigned decimal
+coordinates. Decode each field in one pass, checking overflow, leading
+zeros and the exact delimiter before consuming the next field.
 The Fact index decodes each length directly into the [protocol's bounded
 value](../session-protocol/README.md). The wire representation stays an
 unsigned integer.
