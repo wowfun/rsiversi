@@ -76,6 +76,12 @@ export async function changePin(mux: MuxClient, session: string, pinned: boolean
 export type ArchiveAction = "archive" | "stop_and_archive" | "restore";
 export type ArchiveActivity = {kind: "turn"} | {kind: "job" | "subagent" | "schedule"; items: {id: string; label: string}[]};
 
+function archiveActivity(value: unknown): value is ArchiveActivity[] {
+  return Array.isArray(value) && value.length > 0 && value.every(entry =>
+    entry?.kind === "turn" || (entry?.kind === "job" || entry?.kind === "subagent" || entry?.kind === "schedule")
+      && Array.isArray(entry.items));
+}
+
 export async function changeArchive(mux: MuxClient, session: string, action: ArchiveAction): Promise<ArchiveActivity[] | null> {
   try {
     const receipt = await mux.call<{session: string; metadata: Entry["metadata"]}>(api + "archive/1/mutation", {session, action});
@@ -83,8 +89,7 @@ export async function changeArchive(mux: MuxClient, session: string, action: Arc
     return null;
   } catch (error) {
     if (action === "archive" && error instanceof MuxCallError && error.kind === "domain" &&
-        Array.isArray(error.detail) && error.detail.length && error.detail.every(item =>
-          item?.kind === "turn" || (["job", "subagent"].includes(item?.kind) && Array.isArray(item.items)))) return error.detail;
+        archiveActivity(error.detail)) return error.detail;
     throw error;
   }
 }
@@ -108,7 +113,7 @@ export async function archiveWorkspaceSessions(
   } catch (error) {
     if (!stopActivity && error instanceof MuxCallError && error.kind === "domain" &&
         Array.isArray(error.detail) && error.detail.length > 0 &&
-        error.detail.every(item => typeof item?.session === "string" && Array.isArray(item.activity))) {
+        error.detail.every(item => typeof item?.session === "string" && archiveActivity(item.activity))) {
       return { conflicts: error.detail as ArchiveWorkspaceConflict[] };
     }
     throw error;

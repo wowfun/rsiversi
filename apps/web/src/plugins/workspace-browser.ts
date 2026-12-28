@@ -868,7 +868,9 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
         clock.append(icon(doc,"clock"));
         row.append(clock);
       }
-      binding.clock.setAttribute("aria-label",item.schedule.title || t("schedule.fromSchedule"));
+      if (!item.schedule.title || previous?.schedule?.title !== item.schedule.title) {
+        binding.clock.setAttribute("aria-label",item.schedule.title ? conversationTitle(item.schedule.title) : t("schedule.fromSchedule"));
+      }
     } else if (binding.clock) {
       binding.clock.remove();
       binding.clock=undefined;

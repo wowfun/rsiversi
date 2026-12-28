@@ -1668,19 +1668,20 @@ test("an uncertain pin refreshes the directory without replaying or setting a di
 
 test("archiving confirms active work for its original target and archived search skips pins", async () => {
   const calls = [];
+  const activity = [{kind:"turn"}, {kind:"schedule", items:[{id:"later",label:"Review notes"}]}];
   const controller = new WorkbenchController({
     onStatusChange: () => () => {},
     async call(path, req) {
       calls.push({path, req});
       if (path.includes("/archive/")) {
-        if (req.action === "archive") throw new MuxCallError("domain", "Running", [{kind:"turn"}]);
+        if (req.action === "archive") throw new MuxCallError("domain", "Running", activity);
         return {session:req.session, metadata:{archived:req.action !== "restore", title:"Before", pinned:false}};
       }
       return {entries:[], next:null, metadata_revision:"5", can_archive:true};
     },
   });
   controller.store.setState(s => ({...s, activeSessionId:"A", activeSummary:{sessionId:"A",title:"Before"}}));
-  assert.deepEqual(await controller.archiveSession("A","archive"), [{kind:"turn"}]);
+  assert.deepEqual(await controller.archiveSession("A","archive"), activity);
   assert.equal(calls.length, 1);
   controller.store.setState(s => ({...s, activeSessionId:"B", activeSummary:{sessionId:"B",title:"After"}}));
   assert.equal(await controller.archiveSession("A","stop_and_archive"), null);

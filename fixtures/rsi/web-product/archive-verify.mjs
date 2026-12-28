@@ -18,7 +18,7 @@ async function showFlatSessions(page, id) {
 
 async function configureArchive(page) {
   if (process.platform !== 'linux') return;
-  await page.locator('[data-composer-input]').focus();
+  await page.locator('[data-composer-input]').click();
   await page.keyboard.press('Control+/');
   const binding = page.locator('dialog.rsi-shortcuts[open] [data-shortcut="archive-session"]');
   await binding.click();
@@ -47,6 +47,108 @@ async function checkRowTargets(pinned, touch) {
       assert(x >= targets[index - 1].x + targets[index - 1].width);
     }
   }
+}
+
+async function checkScheduleArchive(page, session, directory, locale) {
+  const action = name => page.locator(`[data-action="${name}"]`);
+  async function revealSidebar() {
+    const toggle = page.locator('[data-action="toggle-navigation"][aria-expanded="false"]:visible');
+    if (await toggle.count()) await toggle.first().click();
+  }
+  const row = page.locator(`.rsi-session-scroll [data-session-id="${session}"]`);
+  await revealSidebar();
+  await row.click();
+  await revealSidebar();
+  await action('open-schedules').click();
+  await action('reminder-options').click();
+  await action('manual-reminder').click();
+  const editor = page.locator('.rsi-schedule-editor');
+  const sample = 'ghp_' + 'x'.repeat(36);
+  const label = 'Upcoming-' + 'w'.repeat(60);
+  const title = label + ' ' + sample;
+  const instruction = 'Check the pending review.';
+  await editor.locator('[name=title]').fill(title);
+  await editor.locator('[name=task]').fill(instruction);
+  await editor.locator('[name=delivery]').selectOption('linked');
+  await editor.locator('[name=destination]').selectOption(session);
+  await editor.locator('[name=frequency]').selectOption('interval');
+  await editor.locator('[name=minutes]').fill('1440');
+  await action('save-reminder').click();
+  const saved = action('select-reminder').filter({hasText:label});
+  await saved.waitFor();
+  const id = await saved.evaluate(button => button.closest('li').dataset.taskId);
+  assert(id);
+  await action('close-schedules').click();
+  await revealSidebar();
+  const clock = row.locator('.rsi-session-clock');
+  await clock.waitFor({state:'attached'});
+  const masked = await clock.getAttribute('aria-label');
+  assert(masked.startsWith(label) && !masked.includes(sample));
+  const touch = await page.evaluate(() => matchMedia('(pointer: coarse)').matches);
+  if (!touch) {
+    await row.hover();
+    const card = page.locator('#rsi-session-preview');
+    await card.locator('.rsi-session-schedule').waitFor();
+    assert((await card.innerText()).includes(masked));
+    assert(!(await card.innerHTML()).includes(sample));
+    await page.screenshot({path:join(directory, 'scheduled-preview.png')});
+    assert(await card.evaluate(el => el.scrollWidth === el.clientWidth));
+  }
+  await action('session-view-options').click();
+  await action('group-workspace').click();
+  async function archiveAll() {
+    await revealSidebar();
+    const workspace = page.locator('.rsi-workspace-group').filter({has:page.locator(`[data-session-id="${session}"]`)});
+    await workspace.locator('.rsi-workspace-row').hover();
+    await workspace.locator('[data-action="workspace-actions"]').click();
+    await page.locator('[data-menu-action="archive-all"]').click();
+  }
+  await archiveAll();
+  const dialog = page.locator('dialog.rsi-archive-confirm[open]');
+  const en = locale === 'en';
+  async function checkPrompt(name) {
+    await dialog.waitFor();
+    assert.equal(await dialog.getByRole('heading').textContent(), en ? 'Archive and pause scheduled tasks?' : '归档并暂停定时任务？');
+    assert((await dialog.innerText()).includes(en ? 'work running when you confirm will stop' : '仍在运行的工作将停止'));
+    assert((await dialog.locator('li').innerText()).includes(masked));
+    assert(!(await dialog.innerHTML()).includes(sample));
+    await page.screenshot({path:join(directory, name + '.png')});
+    assert(await dialog.evaluate(el => el.scrollWidth === el.clientWidth));
+    if (touch) assert(await dialog.getByRole('button').evaluateAll(buttons =>
+      buttons.every(el => el.offsetWidth >= 44 && el.offsetHeight >= 44)));
+  }
+  async function checkHeld(archived) {
+    const {status,body} = await rsiApi(page, protocols.session, 'session', 'scheduled-tasks', 6, 'read', null);
+    assert.equal(status, 200);
+    const source = body.sessions.find(group => group.position.session_id === session);
+    assert.equal(source.archived, archived);
+    const rule = source.reminders.find(item => item.rule.id === id).rule;
+    assert.equal(rule.title, title);
+    assert.equal(rule.prompt, instruction);
+    assert.equal(rule.active, true);
+  }
+  await checkPrompt('scheduled-workspace');
+  await dialog.getByRole('button', {name:en ? 'Cancel' : '取消', exact:true}).click();
+  await checkHeld(false);
+  await row.press('Shift+F10');
+  await page.locator('[data-menu-action="archive"]').click();
+  await checkPrompt('scheduled-session');
+  await dialog.getByRole('button', {name:en ? 'Archive session' : '归档会话', exact:true}).click();
+  const undo = action('undo-archive');
+  await undo.waitFor();
+  await checkHeld(true);
+  await undo.click();
+  await undo.waitFor({state:'detached'});
+  await checkHeld(false);
+  await archiveAll();
+  await dialog.getByRole('button', {name:en ? 'Archive workspace conversations' : '归档工作区全部会话', exact:true}).click();
+  await dialog.waitFor({state:'detached'});
+  await checkHeld(true);
+  const notice = page.locator('.rsi-archive-notice');
+  await notice.getByRole('status').filter({hasText:/\b1\b/}).waitFor();
+  assert.equal(await undo.count(), 0);
+  await notice.getByRole('button').click();
+  await notice.waitFor({state:'detached'});
 }
 
 const browser = await launchWorkbenchBrowser();
@@ -201,7 +303,8 @@ try {
       await undo.click();
       await undo.waitFor({state:'detached'});
       assert(await query(false));
-      results.push({locale, width, height, session, menuRename:true, pinnedInGroup:true,unpinnedInFlatList:true, cancelledWhileActive:true, stoppedAndArchived:true, restored:true, idleArchiveUndone:true});
+      await checkScheduleArchive(page, session, directory, locale);
+      results.push({locale, width, height, session, menuRename:true, pinnedInGroup:true,unpinnedInFlatList:true, cancelledWhileActive:true, stoppedAndArchived:true, restored:true, idleArchiveUndone:true, scheduleHeldAndRestored:true});
     } finally {
       await context.close();
       await service.close();

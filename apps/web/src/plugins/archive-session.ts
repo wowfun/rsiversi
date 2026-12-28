@@ -4,14 +4,15 @@ import { t } from "../kernel/i18n.ts";
 import {
   conversationTitle,
   type ArchiveActivity,
-  type ArchiveWorkspaceConflict,
 } from "../models/navigation.ts";
 import type { ConversationLabel, WorkbenchController } from "../models/session-store.ts";
+
+type Target = ConversationLabel | {workspaceId: string; name: string};
 
 function archiveActivityLabel(entry: ArchiveActivity) {
   if (entry.kind === "turn") return t("archive.turn");
   const key = {job:"archive.jobs", subagent:"archive.agents", schedule:"archive.schedules"} as const;
-  return t(key[entry.kind], {names: entry.items.map(item => item.label || item.id).join(", ")});
+  return t(key[entry.kind], {names: entry.items.map(item => conversationTitle(item.label || item.id)).join(", ")});
 }
 
 function button(doc: Document, label: string) {
@@ -65,12 +66,13 @@ export function createArchiveAction(root: HTMLElement, controller: WorkbenchCont
     if (doc.activeElement === doc.body) root.querySelector<HTMLElement>('[data-composer-input]')?.focus();
   }
 
-  function archived(target: ConversationLabel, kind: "archived" | "stoppedAndArchived") {
+  function archived(result:
+      | {kind: "archived" | "stoppedAndArchived"; sessionId: string; message: string}
+      | {kind: "workspaceSessionsArchived"; count: number; message: string}) {
     dismissNotice();
     if (scope.disposed) return;
     const bar = doc.createElement("div");
     bar.className = "rsi-archive-notice";
-    const message = t("archive.done", {title: conversationTitle(target.title, target.draftKind)});
     let release: (() => void) | undefined;
     let restoring = false;
     function dismiss() {
@@ -81,34 +83,55 @@ export function createArchiveAction(root: HTMLElement, controller: WorkbenchCont
       if (!scope.disposed) recoverFocus();
     }
     const props = (valid: () => boolean) => ({
-      kind, sessionId:target.sessionId, message,
+      ...result,
       dismissToast() { if (valid()) dismiss(); },
-      async undo() {
+      undo: "sessionId" in result ? async () => {
         if (notice !== dismiss || restoring || !valid()) return;
         restoring = true;
         try {
-          await controller.archiveSession(target.sessionId, "restore");
+          await controller.archiveSession(result.sessionId, "restore");
           dismiss();
         } finally { restoring = false; }
-      },
+      } : undefined,
     });
     const mountFallback = () => slots.mountFactory("workspace.toast.content", bar, props);
     notice = dismiss;
     root.append(bar);
-    release = handles["workspace.toast"]?.mountOutlet(bar, {entryKey:kind, props, mountFallback}).dispose ?? mountFallback();
+    release = handles["workspace.toast"]?.mountOutlet(bar, {entryKey:result.kind, props, mountFallback}).dispose ?? mountFallback();
     // A renderer can dismiss the notice before mount returns.
     if (notice !== dismiss) release();
     else recoverFocus();
   }
-  function confirm(target: ConversationLabel, activity: ArchiveActivity[]) {
+  async function change(target: Target, confirmed?: "stop" | "pause") {
+    if ("sessionId" in target) {
+      const action = target.archived ? "restore" : confirmed ? "stop_and_archive" : "archive";
+      const activity = await controller.archiveSession(target.sessionId, action);
+      if (activity || target.archived) return activity;
+      archived({
+        kind:confirmed === "stop" ? "stoppedAndArchived" : "archived",
+        sessionId:target.sessionId,
+        message:t("archive.done", {title:conversationTitle(target.title, target.draftKind)}),
+      });
+    } else {
+      const result = await controller.archiveWorkspace(target.workspaceId, !!confirmed);
+      if ("conflicts" in result) return result.conflicts.flatMap(item => item.activity);
+      const count = result.archivedCount;
+      archived({kind:"workspaceSessionsArchived", count, message:t("archive.workspaceDone", {name:target.name, count})});
+    }
+    return null;
+  }
+  function confirm(target: Target, activity: ArchiveActivity[]) {
+    const stop = activity.some(entry => entry.kind !== "schedule");
     const dialog = doc.createElement("dialog");
     dialog.className = "rsi-modal-form rsi-archive-confirm";
     const heading = doc.createElement("h2");
     heading.id = "rsi-archive-heading";
-    heading.textContent = t("archive.confirm");
+    heading.textContent = t(stop ? "archive.confirm" : "archive.pause");
     dialog.setAttribute("aria-labelledby", heading.id);
     const description = doc.createElement("p");
-    description.textContent = t("archive.running", {title: conversationTitle(target.title, target.draftKind)});
+    description.id = "rsi-archive-target";
+    description.textContent = "sessionId" in target
+      ? conversationTitle(target.title, target.draftKind) : t("archive.workspaceRunning", {name:target.name});
     const list = doc.createElement("ul");
     for (const entry of activity) {
       const row = doc.createElement("li");
@@ -121,54 +144,11 @@ export function createArchiveAction(root: HTMLElement, controller: WorkbenchCont
     const cancel = button(doc, t("settings.cancel"));
     cancel.autofocus = true;
     cancel.onclick = () => dialog.close();
-    const apply = button(doc, t("archive.stop"));
+    const apply = button(doc, t(stop ? "archive.stop" : "sessionId" in target ? "archive.title" : "archive.workspace"));
     apply.onclick = async () => {
       apply.disabled = cancel.disabled = true;
       try {
-        await controller.archiveSession(target.sessionId, "stop_and_archive");
-        dialog.close();
-        archived(target, "stoppedAndArchived");
-      } catch (cause) {
-        error.textContent = cause instanceof Error ? cause.message : String(cause);
-        cancel.disabled = false;
-        cancel.focus();
-      }
-    };
-    dialog.oncancel = event => { if (cancel.disabled) event.preventDefault(); };
-    dialog.onclose = () => { pending = false; dialog.remove(); };
-    actions.append(cancel, apply);
-    dialog.append(heading, description, list, error, actions);
-    root.append(dialog);
-    dialog.showModal();
-  }
-  function confirmWorkspace(workspaceId: string, name: string, conflicts: ArchiveWorkspaceConflict[]) {
-    const dialog = doc.createElement("dialog");
-    dialog.className = "rsi-modal-form rsi-archive-confirm";
-    const heading = doc.createElement("h2");
-    heading.id = "rsi-archive-ws-heading";
-    heading.textContent = t("archive.confirm");
-    dialog.setAttribute("aria-labelledby", heading.id);
-    const description = doc.createElement("p");
-    description.textContent = t("archive.workspaceRunning", { name });
-    const list = doc.createElement("ul");
-    for (const conflict of conflicts) {
-      for (const entry of conflict.activity) {
-        const row = doc.createElement("li");
-        row.textContent = archiveActivityLabel(entry);
-        list.append(row);
-      }
-    }
-    const error = doc.createElement("p");
-    error.setAttribute("role", "alert");
-    const actions = doc.createElement("div");
-    const cancel = button(doc, t("settings.cancel"));
-    cancel.autofocus = true;
-    cancel.onclick = () => dialog.close();
-    const apply = button(doc, t("archive.stop"));
-    apply.onclick = async () => {
-      apply.disabled = cancel.disabled = true;
-      try {
-        await controller.archiveWorkspace(workspaceId, true);
+        await change(target, stop ? "stop" : "pause");
         dialog.close();
         recoverFocus();
       } catch (cause) {
@@ -180,34 +160,27 @@ export function createArchiveAction(root: HTMLElement, controller: WorkbenchCont
     dialog.oncancel = event => { if (cancel.disabled) event.preventDefault(); };
     dialog.onclose = () => { pending = false; dialog.remove(); };
     actions.append(cancel, apply);
-    dialog.append(heading, description, list, error, actions);
+    dialog.append(heading, description, list);
+    if (!stop) {
+      const warning = doc.createElement("p");
+      warning.id = "rsi-archive-warning";
+      warning.textContent = t("archive.onConfirm");
+      dialog.append(warning);
+    }
+    dialog.setAttribute("aria-describedby", stop ? description.id : description.id + " rsi-archive-warning");
+    dialog.append(error, actions);
     root.append(dialog);
     dialog.showModal();
   }
-  async function runWorkspace(workspaceId: string, name: string) {
-    if (pending) return;
-    pending = true;
-    try {
-      const outcome = await controller.archiveWorkspace(workspaceId, false);
-      if (scope.disposed) return;
-      if ("conflicts" in outcome) {
-        confirmWorkspace(workspaceId, name, outcome.conflicts);
-        return;
-      }
-      if (!scope.disposed) recoverFocus();
-    } catch (cause) {
-      controller.store.setState(s => ({...s, lastError: cause instanceof Error ? cause.message : String(cause)}));
-    }
-    pending = false;
+  function runWorkspace(workspaceId: string, name: string) {
+    return run({workspaceId, name});
   }
-  async function run(target: ConversationLabel) {
+  async function run(target: Target) {
     if (pending) return;
     pending = true;
     try {
-      const activity = await controller.archiveSession(target.sessionId, target.archived ? "restore" : "archive");
-      if (scope.disposed) return;
-      if (activity) { confirm(target, activity); return; }
-      if (!target.archived) archived(target, "archived");
+      const activity = await change(target);
+      if (activity && !scope.disposed) { confirm(target, activity); return; }
     } catch (cause) {
       controller.store.setState(s => ({...s, lastError: cause instanceof Error ? cause.message : String(cause)}));
     }

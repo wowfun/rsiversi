@@ -503,7 +503,13 @@ Each command still checks authority on the Host.
 The sidebar uses the [attention feed](../../../crates/rsi/navigation-api/README.md)
 to distinguish approvals from questions and show visible running subagents.
 Session and workspace confirmations name the scheduled tasks that will pause.
-Restoring the Session resumes future deliveries.
+When scheduled tasks are the only activity, the confirmation explains the
+pause and warns that work running at confirmation will stop. Existing running
+work requires Stop and archive. Cancelling leaves both the Session and its
+schedules active. Restoring the Session resumes future deliveries. The
+`workspace.toast` outlet shows the committed Workspace archive count under
+`workspaceSessionsArchived`. This notice replaces the previous archive notice.
+Only a single-conversation archive offers Undo.
 
 The first archive request names a Session. If work is running,
 the operator can review what would stop and confirm that same Session. Archiving

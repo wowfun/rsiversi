@@ -2159,6 +2159,12 @@ clocks. A later Workspace update can affect only its previous and current
 receiving Sessions. Unassigned tasks leave the Session list untouched. A
 linked reminder already visible on a Session keeps precedence over a later
 Workspace reminder, including while new Session pages are arriving.
+The clock's accessible name, its hover text and the task names shown when
+archiving use the sidebar's credential mask. The underlying task identity
+and instruction stay intact. The hover card keeps the task name above its
+next run. Both wrap inside the card. The archive dialog describes its target
+and the effect on running work. Long names wrap before the dialog edge.
+On touch screens its actions have at least 44×44 CSS pixels each.
 Unrelated page updates and reselecting the current filter keep the selected
 reminder, text and keyboard focus intact. Searching or changing status
 keeps an open editor or Records tab while its task still matches. A task

@@ -177,11 +177,12 @@ export function rowPreview(root: HTMLElement, slots: SlotRegistry,
       tip.append(meta);
     }
     if (item.schedule) {
-      const {title,due_ms}=item.schedule;
-      const line=doc.createElement("div");
-      line.className="rsi-session-schedule";
-      const date=new Date(due_ms).toLocaleString(localeStore.getSnapshot(),{dateStyle:"medium",timeStyle:"short"});
-      line.append(icon(doc,"clock"),(title || t("schedule.fromSchedule")) + " · " + t("schedule.next",{date}));
+      const line = doc.createElement("div");
+      line.className = "rsi-session-schedule";
+      const title = doc.createElement("span");
+      title.textContent = row.querySelector(".rsi-session-clock")!.ariaLabel;
+      const date = new Date(item.schedule.due_ms).toLocaleString(localeStore.getSnapshot(), {dateStyle:"medium", timeStyle:"short"});
+      line.append(icon(doc, "clock"), title, t("schedule.next", {date}));
       tip.append(line);
     }
     const details = doc.createElement("div");
