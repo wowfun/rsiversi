@@ -271,9 +271,11 @@ test("file drag accepts only the current gesture in its session", async t => {
       setData: (type, value) => data.set(type, value),
       getData: type => data.get(type) ?? "",
     };
+    const blob = bytes && fileBlob(bytes, "text/plain");
     transfers.beginDrag(source, transfer, {
-      sessionId: "a", path: "src/main.rs", name: "main.rs", mime: "text/plain", bytes,
+      sessionId: "a", path: "src/main.rs", name: "main.rs", blob,
     });
+    if (blob) assert.equal(blobs.at(-1), blob, "drag export uses the owner's immutable file");
     assert.equal(transfer.effectAllowed, "copy");
     assert.equal(transfers.canDrop(transfer), true);
     return transfer;

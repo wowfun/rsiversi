@@ -486,7 +486,9 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
         img.removeAttribute("src");
       });
       hostElement.replaceChildren(shell);
-      img.src = imageUrl(name,bytes,mime);
+      const blob = new Blob([bytes],{type:mime});
+      img.src = imageUrl(name,blob);
+      return blob;
     }
 
     function mountPdf(initial, strings, worker) {
@@ -801,8 +803,7 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
     showDocument = (payload, strings, ext) => {
       const {bytes,mime,name,format,line,restore} = payload;
       if (typeof mime === "string" && mime.startsWith("image/")) {
-        mountImage(bytes,mime,name,strings);
-        return;
+        return mountImage(bytes,mime,name,strings);
       }
       if (format === "pdf" || format === "xlsx") {
         let showPage;
@@ -1217,7 +1218,7 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
     else hostElement.lang = resolvedLang;
     const strings = labels[resolvedLang];
     const ext = /\.([a-z0-9]+)$/i.exec(name || "")?.[1]?.toLowerCase() || "";
-    showDocument(payload,strings,ext);
+    return showDocument(payload,strings,ext);
   }
 
   return {

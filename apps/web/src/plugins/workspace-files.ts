@@ -40,7 +40,7 @@ function parentDirOf(relPath: string): string {
 type SourcePosition = {top:number; left:number; wrapped:boolean; focused:boolean};
 
 interface InlinePreviewRenderer {
-  render(payload: Record<string, unknown>): void;
+  render(payload: Record<string, unknown>): Blob | undefined;
   sourcePosition(): SourcePosition | undefined;
   reset(): void;
   setTheme(theme: string | undefined): void;
@@ -105,7 +105,7 @@ export function mountWorkspaceFiles(
   let documentView: ReturnType<typeof mountDocument> | undefined;
   let reader: {abort():void; displayed:boolean} | undefined;
   let previewWatch: ReturnType<typeof files.observeEntry> | undefined;
-  let retained: PreviewRead | undefined;
+  let retained: PreviewRead | Blob | undefined;
   type Frame = {frame: HTMLIFrameElement; pending?: Promise<void>; receive?: (event: MessageEvent) => void};
   let viewerFrame: Frame | undefined;
   let inlineView: {host: HTMLDivElement; renderer: InlinePreviewRenderer; suspended?:SourcePosition} | undefined;
@@ -285,9 +285,20 @@ export function mountWorkspaceFiles(
     resetActivePreview();
   }
 
-  async function fileBytes(path: string, image = false, signal = lifetime.signal) {
-    if (retained && selected?.path === path && (!image || retained.mime.startsWith("image/"))) return retained;
+  function fileBytes(path: string, image: boolean, signal: AbortSignal) {
     return files.readDisplay(path, image ? "image" : "body", signal);
+  }
+
+  function cachedBlob(path: string) {
+    if (!retained || selected?.path !== path) return;
+    return retained instanceof Blob ? retained : fileBlob(retained.bytes, retained.mime);
+  }
+
+  async function imageBlob(path: string) {
+    const cached = cachedBlob(path);
+    if (cached?.type.startsWith("image/")) return cached;
+    const {bytes, mime} = await files.readDisplay(path, "image", lifetime.signal);
+    return fileBlob(bytes, mime);
   }
 
   async function download(entry: TreeEntry) {
@@ -340,10 +351,7 @@ export function mountWorkspaceFiles(
         items.push({
           id: "copy-image",
           label: t("files.copyImage"),
-          onSelect: () => transfer(copyImage(
-            fileBytes(entry.path, true).then(({bytes, mime}) => fileBlob(bytes, mime)),
-            lifetime.signal,
-          ), true),
+          onSelect: () => transfer(copyImage(imageBlob(entry.path), lifetime.signal), true),
         });
       }
     }
@@ -395,7 +403,8 @@ export function mountWorkspaceFiles(
   async function readPreview({path,textPath}: WorkspaceFileSelection, controls: ReturnType<typeof mountDocument>, signal: AbortSignal): Promise<Preview> {
     const {format, image, kind:viewerKind} = controls;
     const opening = observePreview(signal);
-    const file = retained ?? files.readDisplay(path, format ? "body" : image ? "image" : "document", signal, opening);
+    const file = retained && !(retained instanceof Blob) ? retained
+      : files.readDisplay(path, format ? "body" : image ? "image" : "document", signal, opening);
     const [reply,parser] = format === "xls"
       ? await Promise.all([file,loadLegacyParser(t("files.parserUnavailable"))])
       : [await file];
@@ -429,9 +438,10 @@ export function mountWorkspaceFiles(
       inline.suspended = undefined;
       host.title = file.name;
       host.hidden = false;
-      renderer.render({...payload,renderPatch,layoutSession,restore});
+      const image = renderer.render({...payload,renderPatch,layoutSession,restore});
       host.dataset.previewName = file.name;
       if (entry.format === "pdf" || entry.format === "xlsx") retained = undefined;
+      else if (image && retained) retained = image;
     }
     previewStatus.hidden = !entry.changing;
     if (entry.changing) previewStatus.textContent = t("files.changing");
@@ -793,13 +803,11 @@ export function mountWorkspaceFiles(
       if (!(file instanceof HTMLButtonElement) || !event.dataTransfer) return;
       const entry = rowEntries.get(file.parentElement!);
       if (!entry) return;
-      const cached = entry.path === selected?.path ? retained : undefined;
       transfers.beginDrag(file, event.dataTransfer, {
         sessionId: target,
         path: workspacePathText(entry.path) ?? "path_hex:" + entry.path,
         name: entry.name,
-        mime: cached?.mime,
-        bytes: cached?.bytes,
+        blob: cachedBlob(entry.path),
       });
     }, listeners);
 

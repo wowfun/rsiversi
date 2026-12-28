@@ -824,8 +824,11 @@ and enforce the complete client composition contract:
     only to live tabs and never reopens a closed target. The kernel owns
     preview cancellation. A document tab owns a single displayed file,
     including while hidden. The [Session Files reader](../../../crates/rsi/session-files/README.md)
-    bounds file bytes before transfer. The pane can reuse a watched buffer
-    up to 16 MiB for drag, clipboard copy or a retry before first display.
+    bounds file bytes before transfer. The pane can reuse up to 16 MiB
+    from a watched read for drag, clipboard copy or a retry before first
+    display. For watched images within this limit, the preview, outbound
+    drag and copy source share one immutable Blob. The display and drag
+    own separate object URLs so either can retire independently.
     An empty buffer denotes a real empty file. Transferring a whole buffer
     to a worker or isolated viewer relinquishes ownership. Never reuse
     detached bytes or send a file to the frame by reference.
@@ -892,8 +895,8 @@ and enforce the complete client composition contract:
     even if a viewer import cannot itself be interrupted. Mount the
     inline renderer only after both its module and the file arrive for
     the current request. A timeout releases an unready watch, discards a
-    stalled frame and offers a retry. The watched-file cache holds the
-    raw read within its retention limit. Retry can reuse those bytes
+    stalled frame and offers a retry. While the preview opens, the cache
+    holds only the raw watched read. Retry can reuse those bytes
     after the last navigator has released the XLS parser. Resolve parser
     and renderer data separately for each use. An invalidation still
     forces a new read. Showing an already loaded,

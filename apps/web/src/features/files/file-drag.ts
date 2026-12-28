@@ -1,5 +1,4 @@
 import { randomHex } from "../../kernel/mux-client.ts";
-import { fileBlob } from "./file-actions.ts";
 
 const FILE_TYPE = "application/x-rsi-workspace-file";
 const SESSION_TYPE = "application/x-rsi-session";
@@ -8,8 +7,7 @@ interface DragFile {
   sessionId: string;
   path: string;
   name: string;
-  mime?: string;
-  bytes?: Uint8Array<ArrayBuffer>;
+  blob?: Blob;
 }
 
 interface DragSession {
@@ -47,9 +45,8 @@ export function createFileTransferManager(win: Window) {
     source.addEventListener("dragend", end);
     win.addEventListener("drop", dropped);
     win.addEventListener("pagehide", end);
-    if ("bytes" in item && item.bytes) {
-      const {bytes,name,mime} = item;
-      const blob = fileBlob(bytes, mime ?? "");
+    if ("blob" in item && item.blob) {
+      const {blob,name} = item;
       url = URL.createObjectURL(blob);
       transfer.setData("DownloadURL", `${blob.type}:${name.replaceAll(":", "_")}:${url}`);
     }

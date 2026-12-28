@@ -907,9 +907,15 @@ async function checkImageViewer(context, origin, locale) {
       window.releasedImages = [];
       const revoke = URL.revokeObjectURL;
       URL.revokeObjectURL = url => { window.releasedImages.push(url); revoke(url); };
-      window.showImage = content => renderer.render({
-        name:"sample.svg",mime:"image/svg+xml",bytes:new TextEncoder().encode(content),locale,
-      });
+      let displayed;
+      const create = URL.createObjectURL;
+      URL.createObjectURL = blob => { displayed = blob; return create(blob); };
+      window.showImage = content => {
+        const reusable = renderer.render({
+          name:"sample.svg",mime:"image/svg+xml",bytes:new TextEncoder().encode(content),locale,
+        });
+        return reusable instanceof Blob && reusable === displayed;
+      };
       const {packDocument} = await import("/document/assets/plugins/document-preview.js");
       window.imageReads = [];
       window.showIllustration = hold => {
@@ -925,7 +931,8 @@ async function checkImageViewer(context, origin, locale) {
     },locale);
     const send = content => page.evaluate(content => window.showImage(content),content);
     const viewer = page.locator("#image-viewer");
-    await send('<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600"/>');
+    assert(await send('<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600"/>'),
+      "the displayed Blob is available for watched file actions");
     await page.waitForFunction(() => document.querySelector("#image-viewer img")?.naturalWidth === 800);
     const image = viewer.locator("img");
     const stage = viewer.locator(".img-stage");
