@@ -514,16 +514,18 @@ export function mountWorkbenchApp(
     chooseEffort: applyComposerModelChange,
   });
   let captionSlot: SlotOutletController | undefined;
-  let captionRoute: ModelRefWire | undefined;
+  let captionRoute: ModelRefWire | null = null;
   let captionText = "";
 
-  function showModelLabel(text: string, selected?: ModelRefWire | null) {
-    if (captionSlot && captionRoute === selected && captionText === text) return;
+  function showModelLabel(text: string, selected: ModelRefWire | null) {
+    const route = labelSlot && slots.activeSessionId ? selected : null;
+    if (captionText === text && captionRoute?.deployment === route?.deployment &&
+        captionRoute?.model === route?.model) return;
     captionSlot?.dispose();
-    captionRoute = selected ?? undefined;
+    captionRoute = route;
     captionText = text;
-    captionSlot = selected && labelSlot && slots.activeSessionId
-      ? mountModelLabel(labelSlot, modelCaption, selected, "trigger", true, text) : undefined;
+    captionSlot = route && labelSlot
+      ? mountModelLabel(labelSlot, modelCaption, route, "trigger", true, text) : undefined;
     if (!captionSlot) {
       modelCaption.hidden = false;
       modelCaption.textContent = text;
@@ -3054,54 +3056,44 @@ export function mountWorkbenchApp(
     if (!modelButton.parentNode) return;
     const state = controller.store.getSnapshot();
     const setupSnap = controller.setup.store.getSnapshot();
-    const configuredModels = setupSnap.configuredModels;
-    const effectiveSelection =
-      state.sessionModelSelection ??
-      (setupSnap.defaultModel
-        ? {
-            model: setupSnap.defaultModel,
-            reasoning_effort: setupSnap.defaultReasoningEffort,
-          }
-        : null);
-    const unavailable = state.sessionModelUnavailableReason;
-    modelButton.classList.toggle("is-unavailable", unavailable !== null);
-    const activeRouteKey = unavailable === null && effectiveSelection ? modelRouteKey(effectiveSelection.model) : "";
+    const {configuredModels, catalogLoaded, allowed} = setupSnap;
     const empty = configuredModels.length === 0;
-    if (empty && unavailable === null && setupSnap.allowed) {
-      if (modelMenu.matches(":popover-open")) modelMenu.hidePopover();
-      modelButton.popoverTargetElement = null;
-      modelButton.dataset.action = "configure-models";
-      currentRoutableModel = undefined;
-      showModelLabel(modelButton.title = t("composer.model.configure"));
-      modelEffort.textContent = "";
-      modelButton.removeAttribute("aria-label");
-    } else {
-      modelButton.popoverTargetElement = modelMenu;
-      modelButton.dataset.action = "model-options";
-      const selected = unavailable === null ? effectiveSelection?.model : null;
-      const effortModel = selected ? configuredModels.find(route =>
-        route.deployment === selected.deployment && route.model === selected.model) : undefined;
-      currentRoutableModel = effortModel;
-      const desc = selected ? controller.setup.cachedDescription(activeRouteKey) : undefined;
-      const effort = selected && (effectiveSelection?.reasoning_effort ?? desc?.profile?.reasoning_efforts?.default);
-      const caption = selected ? modelDisplayName(setupSnap.modelDisplayNames, selected) : t("composer.model.choose");
-      const detail = effort ? " · " + effort : "";
-      showModelLabel(caption, selected);
-      modelEffort.textContent = detail;
-      modelButton.setAttribute("aria-label", t("composer.model.label") + " · " + caption + detail);
-      modelButton.title = (activeRouteKey || caption) + detail;
-      if (effortModel && !desc) void controller.setup.describeModel(effortModel);
-      if (!open) return;
-      searchableModelPicker.update(configuredModels, effortModel ?? null, setupSnap.modelDisplayNames);
-      modelActions.update({
-        route: effortModel,
-        routeLabel: caption,
-        effortProfile: desc?.profile?.reasoning_efforts,
-        effortValue: effectiveSelection?.reasoning_effort ?? null,
-        statusText: unavailable ?? (empty ? t("composer.model.empty") : ""),
-        canConfigure: empty && setupSnap.allowed,
-      });
+    const unavailable = state.sessionModelUnavailableReason;
+    const setup = empty && catalogLoaded && allowed && unavailable === null;
+    if (setup !== (modelButton.dataset.action === "configure-models")) {
+      if (setup && open) modelMenu.hidePopover();
+      modelButton.popoverTargetElement = setup ? null : modelMenu;
+      modelButton.dataset.action = setup ? "configure-models" : "model-options";
     }
+    modelButton.classList.toggle("is-unavailable", unavailable !== null);
+    const selection = state.sessionModelSelection;
+    const selected = setup || unavailable !== null ? null : selection?.model ?? setupSnap.defaultModel;
+    const activeRouteKey = selected ? modelRouteKey(selected) : "";
+    currentRoutableModel = selected ? configuredModels.find(route =>
+      route.deployment === selected.deployment && route.model === selected.model) : undefined;
+    const desc = selected ? controller.setup.cachedDescription(activeRouteKey) : undefined;
+    const effortValue = selection ? selection.reasoning_effort : setupSnap.defaultReasoningEffort;
+    const effort = selected && (effortValue ?? desc?.profile?.reasoning_efforts?.default);
+    const caption = selected ? modelDisplayName(setupSnap.modelDisplayNames, selected)
+      : t(setup ? "composer.model.configure" : "composer.model.choose");
+    const detail = effort ? " · " + effort : "";
+    const label = setup ? null : t("composer.model.label") + " · " + caption + detail;
+    const title = (activeRouteKey || caption) + detail;
+    showModelLabel(caption, selected);
+    if (modelEffort.textContent !== detail) modelEffort.textContent = detail;
+    if (modelButton.ariaLabel !== label) modelButton.ariaLabel = label;
+    if (modelButton.title !== title) modelButton.title = title;
+    if (currentRoutableModel && !desc) void controller.setup.describeModel(currentRoutableModel);
+    if (!open || setup) return;
+    searchableModelPicker.update(configuredModels, currentRoutableModel ?? null, setupSnap.modelDisplayNames);
+    modelActions.update({
+      route: currentRoutableModel,
+      routeLabel: caption,
+      effortProfile: desc?.profile?.reasoning_efforts,
+      effortValue,
+      statusText: unavailable ?? (empty ? t(catalogLoaded ? "composer.model.empty" : "composer.model.noCatalog") : ""),
+      canConfigure: empty && allowed,
+    });
   };
 
   modelMenu.addEventListener("beforetoggle", event => {
@@ -3142,7 +3134,8 @@ export function mountWorkbenchApp(
           teamMode.bind(undefined);
           captionSlot?.dispose();
           captionSlot = undefined;
-          captionRoute = undefined;
+          captionRoute = null;
+          captionText = "";
         } else permissionPresets.bind(undefined);
         if (restore) focusOnRemoval();
       };
@@ -5952,6 +5945,7 @@ export function mountWorkbenchApp(
     }
     if (
       nextSetup.allowed !== prevSetup.allowed ||
+      nextSetup.catalogLoaded !== prevSetup.catalogLoaded ||
       nextSetup.configuredModels !== prevSetup.configuredModels ||
       nextSetup.modelDisplayNames !== prevSetup.modelDisplayNames ||
       nextSetup.latestDescription !== prevSetup.latestDescription ||

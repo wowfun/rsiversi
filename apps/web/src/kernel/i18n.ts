@@ -1180,6 +1180,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "composer.model.choose": "Choose model",
     "composer.model.back": "Back",
     "composer.model.configure": "Set up model",
+    "composer.model.noCatalog": "Model list unavailable",
     "composer.model.empty": "No model configured",
     "session.setupRequired": "Choose a default model in Settings to start a session.",
     "composer.effort.label": "Effort",

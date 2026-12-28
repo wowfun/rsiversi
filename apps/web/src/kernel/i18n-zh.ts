@@ -1175,6 +1175,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "composer.model.choose": "选择模型",
     "composer.model.back": "返回",
     "composer.model.configure": "配置模型",
+    "composer.model.noCatalog": "模型列表暂不可用",
     "composer.model.empty": "尚未配置模型",
     "session.setupRequired": "请在设置中选择默认模型，然后新建会话。",
     "composer.effort.label": "推理等级",

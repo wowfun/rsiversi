@@ -713,6 +713,10 @@ export function createModelMenu(opts: ModelMenuOptions) {
       }
       status.textContent = view.statusText;
       status.hidden = !view.statusText;
+      if (!view.canConfigure && doc.activeElement === configureButton) {
+        if (picker.container.hidden) trigger.focus();
+        else picker.focusInitial();
+      }
       configureButton.hidden = !view.canConfigure;
       configureButton.textContent = t("composer.model.configure");
       if (currentPane === "effort" && changedEffort) {

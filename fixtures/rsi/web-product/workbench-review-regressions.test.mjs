@@ -10474,6 +10474,29 @@ async function checkModelWelcome(context,origin,locale) {
       }));
       if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,`setup-${locale}-${width}.png`)});
     }
+    await page.evaluate(() => window.__E2E__.updateSetup({allowed:false, catalogLoaded:false}));
+    const trigger = page.locator('[data-action="model-options"]');
+    await trigger.press("Enter");
+    const chooser = page.locator(".rsi-model-menu:popover-open");
+    await chooser.waitFor();
+    await page.evaluate(() => window.__E2E__.updateSetup({allowed:true}));
+    assert(await chooser.isVisible(), "access before the catalog keeps the chooser open");
+    assert.equal(await chooser.locator(".rsi-model-status").innerText(),
+      locale === "en" ? "Model list unavailable" : "模型列表暂不可用");
+    const configureAction = chooser.locator(".rsi-model-configure");
+    await configureAction.focus();
+    await page.evaluate(() => window.__E2E__.updateSetup({allowed:false}));
+    assert(await trigger.evaluate(el => el === document.activeElement), "focus on revocation");
+    await page.evaluate(() => window.__E2E__.updateSetup({allowed:true}));
+    await configureAction.focus();
+    await page.evaluate(() => window.__E2E__.updateSetup({
+      configuredModels:[{deployment:"lab",model:"arrived"}],catalogLoaded:true,
+    }));
+    assert(await chooser.getByRole("option",{name:/arrived/}).evaluate(el => el === document.activeElement),
+      "the loaded option receives keyboard focus");
+    assert(await chooser.locator(".rsi-model-status").isHidden());
+    await page.keyboard.press("Escape");
+    assert(await trigger.evaluate(el => el === document.activeElement));
     await page.setViewportSize({width:1040,height:820});
     await start();
     await page.evaluate(() => {
@@ -22068,6 +22091,15 @@ async function checkModelExtensions(context, origin, locale) {
     });
     assert.equal(await trigger.textContent(), '★ chat:v1');
     assert.equal(await trigger.getAttribute('aria-label'), base);
+    assert.deepEqual(await trigger.evaluate(button => {
+      const {controller} = window.__E2E__;
+      const observer = new MutationObserver(() => {});
+      observer.observe(button,{childList:true,subtree:true,attributes:true});
+      controller.store.setState(s => ({...s,sessionModelSelection:structuredClone(s.sessionModelSelection)}));
+      const writes = observer.takeRecords().map(record => record.attributeName ?? record.type);
+      observer.disconnect();
+      return writes;
+    }), [], "an equivalent route retains the contributed caption and accessible name");
     await menu.locator('[data-action="choose-model"]').click();
     const names = menu.locator('.rsi-model-candidate-title > span:first-child');
     assert.deepEqual(await names.allTextContents(), ['chat:v1','★ chat:v1']);

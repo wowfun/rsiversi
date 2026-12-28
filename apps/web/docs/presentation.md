@@ -2806,8 +2806,15 @@ receipt. If a newer provider revision is already visible, retain that
 revision and the earlier save receipt. Skip further key and default changes
 from the superseded edit. Descriptions completed against a replaced catalog cannot supply
 reasoning efforts for the new one.
-The composer shows the selected model while closed. When the Session reports
-its selection unavailable, the trigger invites the user to choose a model.
+The closed composer picker keeps its selected model label and contributed
+renderer across equivalent route updates. Only a successfully loaded empty
+catalog can turn the picker into a direct setup action for a user with
+configuration access. Access arriving ahead of the catalog leaves an open
+picker in place. Its status distinguishes an unavailable list from an
+empty result. When the setup action disappears with focus, transfer focus
+to the available choices or back to the trigger if the list is empty.
+When the Session reports its selection unavailable, the
+trigger invites the user to choose a model.
 Opening it explains the Host's reason and offers the current catalog choices.
 The stored selection is preserved until a replacement is chosen. Option elements
 exist only while the model menu is open. Selecting a model or effort in the
