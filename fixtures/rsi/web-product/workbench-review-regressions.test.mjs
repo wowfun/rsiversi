@@ -411,7 +411,8 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
 
     const layout = await page.evaluate(() => {
       const line = "const value = '" + "a".repeat(120) + "';";
-      const text = Array.from({length:512}, (_,i) => i === 411 ? "// nearest match" : line).join("\n")+"\n";
+      const tall = "// first match " + "wrapped text ".repeat(600) + "last match";
+      const text = Array.from({length:512}, (_,i) => i === 411 ? tall : line).join("\n")+"\n";
       window.showTestDocument(0,"wrapped.ts",text);
       const pane = document.querySelector("#source-0");
       pane.querySelector(".preview-bar button").click();
@@ -434,15 +435,16 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
     await reveal(8);
     assert.equal(await source.evaluate(pre=>pre.scrollHeight),layout.total);
     await source.press("Control+f");
-    await find.fill("nearest match");
-    const centered = await source.evaluate(pre => {
-      const hit = [...CSS.highlights.get("source-match")][0];
-      const bounds = hit.getBoundingClientRect();
-      const view = pre.parentElement.getBoundingClientRect();
-      return hit.startContainer.parentElement.dataset.line === "412" &&
-        bounds.top >= view.top && bounds.bottom <= view.bottom;
-    });
-    assert(centered);
+    for (const word of ["first match", "last match"]) {
+      await find.fill(word);
+      assert(await source.evaluate(pre => {
+        const hit = [...CSS.highlights.get("source-match")][0];
+        const bounds = hit.getBoundingClientRect();
+        const view = pre.parentElement.getBoundingClientRect();
+        return hit.startContainer.parentElement.dataset.line === "412" &&
+          bounds.top >= view.top && bounds.bottom <= view.bottom;
+      }), "Find must reveal the matched text even when a wrapped line is taller than the pane");
+    }
     if (process.env.RSI_WEB_REPORT) await left.screenshot({path:join(process.env.RSI_WEB_REPORT,"wrapped-source-"+locale+".png")});
     await checkSourceContrast(source);
     await find.press("Escape");

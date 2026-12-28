@@ -181,6 +181,21 @@ export function mountSource(stage, text, lang, strings, createHighlights, {bar, 
     expand(chunk);
     return chunk.children[(number - 1) % PAGE];
   }
+  function revealMatch(range) {
+    const {clientWidth,clientHeight} = stage;
+    let bounds = range.getBoundingClientRect();
+    if (bounds.width > clientWidth || bounds.height > clientHeight) {
+      const start = range.cloneRange();
+      start.collapse(true);
+      bounds = start.getBoundingClientRect();
+    }
+    const view = stage.getBoundingClientRect();
+    const x = bounds.left - view.left, y = bounds.top - view.top;
+    const roomX = clientWidth - bounds.width, roomY = clientHeight - bounds.height;
+    const dx = x < 0 || x > roomX ? x - roomX / 2 : 0;
+    const dy = y < 0 || y > roomY ? y - roomY / 2 : 0;
+    if (dx || dy) stage.scrollBy(dx,dy);
+  }
   function scrollToLine(line) {
     if (!Number.isSafeInteger(line) || line < 1) return;
     clear();
@@ -257,7 +272,7 @@ export function mountSource(stage, text, lang, strings, createHighlights, {bar, 
       const range = doc.createRange();
       range.setStart(start.row.firstChild, match.start - start.base);
       range.setEnd(end.row.firstChild, match.end - end.base);
-      start.row.scrollIntoView({block:"center",inline:"nearest"});
+      revealMatch(range);
       if (highlights) {
         let color = highlights.get("source-match");
         if (!color) {
@@ -271,9 +286,6 @@ export function mountSource(stage, text, lang, strings, createHighlights, {bar, 
         marker = start.row;
         marker.classList.add("is-target");
       }
-      const bounds = range.getBoundingClientRect();
-      const view = stage.getBoundingClientRect();
-      if (bounds.left < view.left || bounds.right > view.right) stage.scrollLeft += bounds.left - view.left - 60;
     }
     function commit(event) {
       if (!event.isComposing && input.value !== query) find();
