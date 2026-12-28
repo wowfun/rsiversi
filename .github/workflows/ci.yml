@@ -222,7 +222,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/rsi-browser-logs"
           exec > >(tee "$RUNNER_TEMP/rsi-browser-logs/meta_worker.log") 2>&1
-          npm test
+          CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" npm test
       - name: Exercise API ownership inside real Workers
         id: api_worker
         if: ${{ !cancelled() && steps.bindings.outcome == 'success' && steps.browsers.outcome == 'success' }}
@@ -232,7 +232,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/rsi-browser-logs"
           exec > >(tee "$RUNNER_TEMP/rsi-browser-logs/api_worker.log") 2>&1
           npm ci --ignore-scripts
-          npm test
+          CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" npm test
       - name: Exercise shared application controllers inside real Workers
         id: controllers
         if: ${{ !cancelled() && steps.bindings.outcome == 'success' && steps.browsers.outcome == 'success' }}
@@ -242,7 +242,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/rsi-browser-logs"
           exec > >(tee "$RUNNER_TEMP/rsi-browser-logs/controllers.log") 2>&1
           npm ci --ignore-scripts
-          npm test
+          CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" npm test
 
       - name: Install native Web product dependencies
         id: web_native

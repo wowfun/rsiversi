@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 
 export function buildWorkerProbe({ fixture, stem }) {
-  const generated = join(fixture, "target/browser-pkg");
+  const target = resolve(fixture, process.env.CARGO_TARGET_DIR || "target");
+  const generated = join(target, "browser-pkg", stem);
   function run(command, args) {
     const result = spawnSync(command, args, { cwd: fixture, stdio: "inherit", timeout: 300_000 });
     if (result.error) throw result.error;
@@ -29,7 +30,7 @@ export function buildWorkerProbe({ fixture, stem }) {
   }
   run("cargo", ["build", "--lib", "--locked", "--target", "wasm32-unknown-unknown"]);
   run(bindgen, ["--target", "web", "--out-dir", generated,
-    `target/wasm32-unknown-unknown/debug/${stem}.wasm`]);
+    join(target, "wasm32-unknown-unknown/debug", `${stem}.wasm`)]);
   return generated;
 }
 
