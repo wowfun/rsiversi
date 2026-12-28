@@ -115,6 +115,7 @@ export function credentialEditor(section: HTMLElement, mux: MuxClient, signal: A
   const {element, field, button} = pluginControls(section.ownerDocument);
   const state = element("p");
   state.setAttribute("role", "status");
+  state.tabIndex = -1;
   const actions = element("fieldset", "", "rsi-plugin-form");
   section.append(state, actions);
   signal.addEventListener("abort", () => clearCredential(actions), {once:true});
@@ -158,8 +159,9 @@ export function credentialEditor(section: HTMLElement, mux: MuxClient, signal: A
   }
 
   async function update(operation?: "set" | "unset", value?: string) {
-    clearCredential(actions);
     state.textContent = t(operation ? "pluginSettings.saving" : "plugin.state.loading");
+    if (actions.contains(section.ownerDocument.activeElement)) state.focus();
+    clearCredential(actions);
     try {
       if (operation) {
         const receipt = await call<{removed:boolean|null}>(operation, value);

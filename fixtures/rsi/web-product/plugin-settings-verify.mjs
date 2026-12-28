@@ -375,6 +375,7 @@ async function exercise(locale) {
   };
   const deepseek = detail.locator('summary').filter({hasText:'DeepSeek'});
   const disclosure = detail.locator('summary').filter({hasText:'Exa'});
+  const keyStatus = detail.locator('.rsi-retrieval-keys details[open] [role="status"]');
   assert.equal(await status('deepseek'),'missing');
   const selected = {web_fetch:'deepseek-fetch-api', web_search:'deepseek-search-api'};
   for (const [name,id] of Object.entries(selected)) {
@@ -395,6 +396,9 @@ async function exercise(locale) {
   await input('secret').fill('fixture-deepseek-key');
   await input('secret').press('Enter');
   await detail.getByText(zh ? '凭据已保存':'Credential saved',{exact:true}).waitFor();
+  assert(await focused(keyStatus), 'saving a key keeps focus with its status');
+  await page.keyboard.press('Tab');
+  assert(await focused(input('secret')));
   assert.deepEqual((await read('rsi.retrieval')).value,selected);
   assert.equal(await input('web_search').inputValue(),'disabled');
   await deepseek.click();
@@ -486,8 +490,9 @@ async function exercise(locale) {
   await previous.dispose();
   assert.equal(await status(),'configured');
   await button(zh ? '断开连接':'Disconnect').click();
-  await remove.click();
+  await remove.press('Enter');
   await waitUntil(async () => await status() === 'missing','remove Exa key');
+  assert(await focused(keyStatus), 'removing a key keeps focus with its status');
   assert.equal(await status('deepseek'),'configured');
   await disclosure.click();
   await deepseek.click();

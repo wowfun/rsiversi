@@ -3334,7 +3334,10 @@ the saved key until it is explicitly removed.
 The Exa and DeepSeek key disclosures have 44 pixel targets clear of the
 hints and stay usable if provider discovery fails. A retry refreshes the available choices
 without discarding edits or reading a credential. Enter in a key field saves
-only that credential, leaving provider drafts untouched.
+only that credential, leaving provider drafts untouched. When a key action
+replaces its focused control, move focus to that provider’s status. Tab
+continues to the available actions. Opening a disclosure and completing a
+request leave later focus choices alone.
 Credential controls read availability on demand, erase the
 input when saving, collapsing the editor or leaving its page, and confirm
 deletion by name. This also applies to MCP bearer tokens.
