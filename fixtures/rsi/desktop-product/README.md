@@ -123,6 +123,8 @@ It checks the guest's position, size and stacking order, including hide
 and restore across a workbench dialog. A loaded URL alone cannot show
 which surface receives input.
 On Linux the composed Xvfb screenshot uses Pillow with XCB support.
+A native pointer press in the workbench after opening the guest checks
+that GTK window resizing still receives the expected widget hierarchy.
 XTest focuses the actual guest and checks that only UI shortcuts reach
 the workbench. Settings, address and plain keys stay in the guest.
 The retired `/_frame`, `/_ack` and `/_call/command` routes must reject a POST.

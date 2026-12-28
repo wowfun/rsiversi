@@ -104,12 +104,19 @@ fn overlay(main: &WebView) -> Result<gtk::Overlay, String> {
     let container = parent
         .downcast::<gtk::Box>()
         .map_err(|_| "Missing workbench layout")?;
+    // Tauri's borderless resize handlers require main.parent().parent()
+    // to be the GTK window. Replace its single content box with the overlay.
+    let window = container
+        .parent()
+        .and_then(|widget| widget.downcast::<gtk::Window>().ok())
+        .ok_or("Missing workbench window")?;
     main.connect_key_press_event(reject_guest_replay);
     main.connect_key_release_event(reject_guest_replay);
     let overlay = gtk::Overlay::new();
     container.remove(main);
+    window.remove(&container);
     overlay.add(main);
-    container.pack_start(&overlay, true, true, 0);
+    window.add(&overlay);
     overlay.show();
     Ok(overlay)
 }

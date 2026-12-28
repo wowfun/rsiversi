@@ -698,9 +698,17 @@ try:
         result['shortcuts'] = script("return window.guestKeys")
         assert not result['settings'] and not result['unexpectedKeys'],result
         assert result['shortcuts'] == ['Mod+KeyB'], result
-        (args.report / 'browser-guest.json').write_text(json.dumps(result, indent=2))
         until(lambda: script("return !!document.querySelector('#rsi-navigation[hidden]')"))
-        click('[data-action="close-inspector"]')
+        painted()
+        x, y = script("""
+            const close = document.querySelector('[data-action="close-inspector"]').getBoundingClientRect();
+            return [screenX + close.x + close.width/2, screenY + outerHeight - innerHeight + close.y + close.height/2];
+        """)
+        # WebDriver's synthetic click skips Tauri's undecorated-window resize handler.
+        drag(x, y, 0, 0)
+        until(lambda: script("return Boolean(document.querySelector('#rsi-inspector[hidden]'))"))
+        result['workbenchPointer'] = 'close-inspector'
+        (args.report / 'browser-guest.json').write_text(json.dumps(result, indent=2))
         click('[data-composer-input]')
         chord('\ue009', 'b')
         until(lambda: script("return !!document.querySelector('#rsi-navigation:not([hidden])')"))

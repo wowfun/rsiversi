@@ -88,6 +88,9 @@ on distinct non-Host ports. Popups never create engine-owned windows.
 An accepted popup can only request a new tab in the same workspace.
 The [browser presentation](../web/docs/presentation.md) belongs to the
 workbench. Dialogs and menus hide the child without navigating it.
+On Linux the guest and workbench are siblings in the window's content
+overlay. The workbench WebView must remain exactly two widget levels
+below the GTK window for Tauri's borderless pointer and touch resizing.
 On Windows each guest has its own native child window above the
 workbench. That window owns only the visible viewport and accepts pointer
 input there. It stays hidden until layout, hides with the tab and is
