@@ -999,6 +999,65 @@ test("history renders the current native label with its first excerpt without an
   }
 });
 
+test("history waits for the saved titles and message scan before announcing no matches", async () => {
+  const {doc, win} = createFakeEnv();
+  const previous = globalThis.window;
+  globalThis.window = win;
+  let titles, body;
+  const search = createHistorySearch(doc, {
+    store: createStore({sessions: []}),
+    searchConversations() {
+      titles = Promise.withResolvers();
+      return titles.promise;
+    },
+    mux: { subscribe(_path, _input, handlers) { body = handlers; return () => {}; } },
+  }, () => {});
+  try {
+    const input = search.element.querySelector("input[role='searchbox']");
+    const form = search.element.querySelector("form");
+    const recent = form.querySelector("[data-history='recent']");
+    const loading = form.querySelector(".rsi-history-title-skeleton");
+    const status = form.querySelector("p");
+    function submit(query) {
+      input.value = query;
+      form.dispatchEvent({type:"submit"});
+    }
+    async function finishTitles(entries = []) {
+      titles.resolve({entries, next:null, can_archive:false});
+      await titles.promise;
+    }
+    function finishBody(complete = true) {
+      body.onItem({type:"done",progress:{discovery_complete:complete,pending_sources:Number(!complete)}});
+    }
+    submit("saved");
+    finishBody();
+    assert.equal(status.textContent, "");
+    assert.equal(loading.hidden, false);
+    await finishTitles([{session:"saved", path:"/ws", metadata:{title:"Saved one"}}]);
+    assert.equal(recent.querySelector("button").textContent, "Saved one");
+    assert.equal(status.textContent, "");
+    assert.equal(loading.hidden, true);
+    submit("empty");
+    await finishTitles();
+    assert.equal(status.textContent, "");
+    assert.equal(loading.hidden, false);
+    finishBody();
+    assert.equal(status.textContent, t("history.none"));
+    assert.equal(loading.hidden, true);
+    submit("still indexing");
+    finishBody(false);
+    await finishTitles();
+    assert.equal(status.textContent, t("history.partial"));
+    submit("offline");
+    body.onError(new Error("Host unavailable"));
+    await finishTitles();
+    assert.equal(status.textContent, "Host unavailable");
+  } finally {
+    search.dispose();
+    globalThis.window = previous;
+  }
+});
+
 test("history commits a whole-field edit once and debounces typing, synthetic events and IME", () => {
   const {doc, win} = createFakeEnv();
   const previous = globalThis.window;

@@ -130,6 +130,7 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
   let cachedWsMap: ReturnType<typeof workspaceLabels> | undefined;
   let cachedWsPathMap: Map<string, string> | undefined;
   let titleTimer: number | undefined;
+  let searchingTitles = false;
   let pending: AbortController | undefined;
   let stopStream: (() => void) | undefined;
   let trigger: (() => void) | undefined;
@@ -147,6 +148,7 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
     window.clearTimeout(titleTimer);
     titleTimer = undefined;
     trigger = undefined;
+    searchingTitles = false;
     titleSkeleton.hidden = true;
     pending?.abort();
     pending = undefined;
@@ -156,6 +158,14 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
 
   function requestSignal() {
     return (pending ??= new AbortController()).signal;
+  }
+
+  function settleResults() {
+    if (searchingTitles || form.hasAttribute("aria-busy")) return;
+    titleSkeleton.hidden = true;
+    if (!status.textContent && !recent.childElementCount && !results.childElementCount) {
+      status.textContent = t(archived.checked ? "archive.empty" : "history.none");
+    }
   }
 
   function filterRecent(mode: "typing" | "composing" | "submit" = "typing") {
@@ -258,10 +268,10 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
     }
     async function searchTitles(after: object | null) {
       const signal = requestSignal();
+      searchingTitles = true;
       if (!after && archived.checked) titleSkeleton.hidden = false;
       try {
         const matches = await controller.searchConversations(query, after, signal, archived.checked);
-        if (!signal.aborted && archived.checked) titleSkeleton.hidden = true;
         if (signal.aborted || (!archived.checked && !after && !matches.entries.length && !matches.next)) return;
         const previousCount = found.length;
         canRestore = matches.can_archive;
@@ -281,18 +291,21 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
         if (after && previousCount === start + 32 && found.length > previousCount) start += 32;
         const focus = after && (doc.activeElement === doc.body || recent.contains(doc.activeElement));
         page(focus ? found[previousCount]?.sessionId : undefined);
-        if (archived.checked && !found.length && !next) status.textContent = t("archive.empty");
         if (focus && found.length === previousCount) {
           (recent.querySelector<HTMLElement>('[data-action="more-conversations"]') ?? input).focus();
         }
       } catch (error) {
         if (signal.aborted) return;
-        if (archived.checked) titleSkeleton.hidden = true;
         page();
         const notice = doc.createElement("p");
         notice.setAttribute("role", "status");
         notice.textContent = error instanceof Error ? error.message : String(error);
         recent.append(notice);
+      } finally {
+        if (!signal.aborted) {
+          searchingTitles = false;
+          settleResults();
+        }
       }
     }
     page();
@@ -366,15 +379,15 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
     let complete = false;
     function finish() {
       complete = true;
-      titleSkeleton.hidden = true;
       form.removeAttribute("aria-busy");
+      settleResults();
     }
     function fail(error: unknown) {
       if (signal.aborted || complete) return;
-      finish();
       rows.clear();
       clearResults();
       failure(signal, error);
+      finish();
     }
     function add(match: Match, labels: MatchLabels) {
       const {id, kind} = match.scope.conversation;
@@ -440,16 +453,16 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
             fail(frame.reason);
             return;
           }
-          finish();
           const {progress, next} = frame;
           const partial = !progress.discovery_complete || progress.pending_sources > 0 || progress.metadata_unavailable || progress.capacity_limited;
-          status.textContent = partial ? t("history.partial") : results.childElementCount || recent.childElementCount ? "" : t("history.none");
           if (next) actions.append(button(t("history.more"), () => search({after:next})));
           if (partial) {
+            status.textContent = t("history.partial");
             const more = button(t("history.index"), () => search({continuation:progress.continuation}));
             more.dataset.action = "index-history";
             actions.append(more);
           }
+          finish();
         },
         onError: fail,
         onEnd: () => fail(t("history.partial")),

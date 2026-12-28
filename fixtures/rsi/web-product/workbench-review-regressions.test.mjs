@@ -5652,8 +5652,11 @@ Object.assign(window.__E2E__, {
       el.dispatchEvent(new CompositionEvent('compositionend', {bubbles:true}));
     });
     await page.waitForFunction(() => typeof window.__E2E__.releaseTitleSearch === 'function');
+    await search.locator('form:not([aria-busy]) [data-history="messages"] p').waitFor();
+    assert.equal(await search.locator('.rsi-history-title-skeleton').isVisible(), true);
     await query.fill('older');
     await search.getByRole('button', {name:'Older pinned conversation'}).waitFor({timeout:3000});
+    await search.locator('.rsi-history-title-skeleton').waitFor({state:'hidden'});
     assert.equal(await search.getByText('Missing pin').count(), 0);
     await search.locator('[data-action="more-conversations"]').click();
     await search.getByRole('button', {name:'Older saved conversation'}).waitFor();

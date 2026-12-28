@@ -1489,6 +1489,10 @@ already in progress. Enter returns from an opened original to that query.
 Changing the query starts at the top. Starting the body search or appending
 another page keeps the user's position in the results. Asking the Host to
 index more starts a fresh result list.
+Results appear as each source responds. Keep the loading indicator until both
+the first saved-title page and the message scan have settled. Show the empty
+state only if both searches finished with no matches or errors. A partial
+scan keeps its progress notice and continuation action.
 The archive filter limits the view to archived title matches. Streamed
 message results appear below local and saved conversation titles. Once a
 message matches, its excerpt takes the place of the duplicate title entry
