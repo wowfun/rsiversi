@@ -6,10 +6,13 @@ import {
   deepseekFixedMapping,
   discoveredModelRow,
   editProviderDraft,
+  formatCapacity,
   mountModelRow,
   mountRetryPolicyEditor,
   newProviderDraft,
+  parseCapacity,
   providerKey,
+  supplementDiscoveredModel,
   switchCustomRouteProtocol,
 } from "../src/plugins/provider-options.ts";
 import { modelDisplayName, modelRouteKey, SetupController } from "../src/models/setup-store.ts";
@@ -17,6 +20,27 @@ import { modelOption } from "../src/plugins/model-option.ts";
 import { filterModelCandidates } from "../src/features/composer/model-selection.ts";
 
 const wire = value => JSON.parse(JSON.stringify(value));
+
+test("the provider editor supplements capacities only for known official models", () => {
+  assert.equal(parseCapacity("128K"), 128_000);
+  assert.equal(parseCapacity("1M"), 1_000_000);
+  assert.equal(formatCapacity(128_000), "128K");
+  assert.equal(formatCapacity(1_000_000), "1M");
+  assert.deepEqual(
+    supplementDiscoveredModel(
+      { provider: "deepseek", endpoint: "https://api.deepseek.com/", slot: "default" },
+      { id: "deepseek-chat" },
+    ),
+    { id: "deepseek-chat", context_window_tokens: 128_000, max_output_tokens: 8_192 },
+  );
+  assert.deepEqual(
+    supplementDiscoveredModel(
+      { provider: "deepseek", endpoint: "https://custom.example.org", slot: "default" },
+      { id: "deepseek-chat" },
+    ),
+    { id: "deepseek-chat" },
+  );
+});
 
 test("provider key input distinguishes an untouched field from a malformed paste", () => {
   assert.equal(providerKey(""), "");

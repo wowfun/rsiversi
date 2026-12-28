@@ -41,22 +41,6 @@ export type PresetWrite =
 
 export type ProviderKind = "deepseek" | "openai" | "openai-compatible" | "anthropic" | "gemini";
 
-export const PROVIDER_OWNER_BY_KIND: Record<ProviderKind, string> = {
-  deepseek: "rsi.ai.provider.deepseek",
-  openai: "rsi.ai.provider.openai",
-  "openai-compatible": "rsi.ai.provider.openai-compatible",
-  anthropic: "rsi.ai.provider.anthropic",
-  gemini: "rsi.ai.provider.gemini",
-};
-
-export const DEFAULT_ENDPOINT_BY_KIND: Record<ProviderKind, string> = {
-  deepseek: "https://api.deepseek.com",
-  openai: "https://api.openai.com",
-  "openai-compatible": "",
-  anthropic: "https://api.anthropic.com",
-  gemini: "https://generativelanguage.googleapis.com",
-};
-
 export type PermissionMode = "read-only" | "workspace-write" | "danger-full-access";
 export interface PermissionPolicy {
   preset: string | null;
@@ -329,9 +313,6 @@ export interface SetupModelState {
   lastDiagnostic: string | null;
 }
 
-const CAPACITY_PATTERN = /^(\d+(?:\.\d+)?)([km])?$/i;
-const CAPACITY_SCALE: Record<string, number> = { k: 1_000, m: 1_000_000 };
-
 export function modelRouteKey(ref: ModelRefWire): string {
   return `${ref.deployment} / ${ref.model}`;
 }
@@ -342,62 +323,6 @@ export function modelDisplayName(
 ): string {
   const custom = displayNames[modelRouteKey(ref)];
   return typeof custom === "string" && custom.trim() ? custom : ref.model;
-}
-
-export function parseCapacity(text: string): number | null {
-  const trimmed = text.trim();
-  if (!trimmed) return null;
-  const match = CAPACITY_PATTERN.exec(trimmed);
-  if (!match) return Number.NaN;
-  const suffix = match[2]?.toLowerCase();
-  const scale = suffix ? (CAPACITY_SCALE[suffix] ?? 1) : 1;
-  const scaled = Number(match[1]) * scale;
-  const rounded = Math.round(scaled);
-  const value = Math.abs(scaled - rounded) < 1e-6 ? rounded : scaled;
-  if (!Number.isInteger(value) || value <= 0 || value > 0xffff_ffff) {
-    return Number.NaN;
-  }
-  return value;
-}
-
-export function formatCapacity(value: number | null | undefined): string {
-  if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) return "";
-  if (value % 1_000_000 === 0) return `${value / 1_000_000}M`;
-  if (value % 1_000 === 0) return `${value / 1_000}K`;
-  return String(value);
-}
-
-/**
- * Supplements missing official model capacities without overriding online-reported values
- * or matching custom non-official endpoints.
- */
-export function supplementDiscoveredModel(
-  request: DiscoveryRequestWire,
-  model: DiscoveredModelWire,
-): DiscoveredModelWire {
-  const endpoint = request.endpoint.replace(/\/+$/, "");
-  let known: [number, number] | null = null;
-  if (
-    request.provider === "openai" &&
-    (endpoint === "https://api.openai.com" || endpoint === "https://api.openai.com/v1") &&
-    (model.id === "gpt-5" || model.id === "gpt-5-mini")
-  ) {
-    known = [400_000, 128_000];
-  } else if (request.provider === "deepseek" && endpoint === "https://api.deepseek.com") {
-    if (model.id === "deepseek-flash" || model.id === "deepseek-v4-pro") {
-      known = [1_000_000, 384_000];
-    } else if (model.id === "deepseek-chat") {
-      known = [128_000, 8_192];
-    } else if (model.id === "deepseek-reasoner") {
-      known = [128_000, 65_536];
-    }
-  }
-  if (!known) return model;
-  return {
-    ...model,
-    context_window_tokens: model.context_window_tokens ?? known[0],
-    max_output_tokens: model.max_output_tokens ?? known[1],
-  };
 }
 
 export function providerSlot({config}: ManagedProviderWire): string {

@@ -1,12 +1,8 @@
 import { t } from "../kernel/i18n.ts";
 import { icon } from "../primitives/icon.ts";
 import {
-  DEFAULT_ENDPOINT_BY_KIND,
-  PROVIDER_OWNER_BY_KIND,
-  formatCapacity,
-  parseCapacity,
   providerSlot,
-  supplementDiscoveredModel,
+  type DiscoveryRequestWire,
   type CredentialStatusWire,
   type DiscoveredModelWire,
   type EffortValuesWire,
@@ -16,6 +12,86 @@ import {
   type ReasoningEffortProfileWire,
   type RetryPolicyWire,
 } from "../models/setup-store.ts";
+
+export const PROVIDER_OWNER_BY_KIND: Record<ProviderKind, string> = {
+  deepseek: "rsi.ai.provider.deepseek",
+  openai: "rsi.ai.provider.openai",
+  "openai-compatible": "rsi.ai.provider.openai-compatible",
+  anthropic: "rsi.ai.provider.anthropic",
+  gemini: "rsi.ai.provider.gemini",
+};
+
+export const DEFAULT_ENDPOINT_BY_KIND: Record<ProviderKind, string> = {
+  deepseek: "https://api.deepseek.com",
+  openai: "https://api.openai.com",
+  "openai-compatible": "",
+  anthropic: "https://api.anthropic.com",
+  gemini: "https://generativelanguage.googleapis.com",
+};
+
+const DEEPSEEK_CATALOG_NAMES = new Map([
+  ["deepseek-flash", "DeepSeek-V4.1-Flash"],
+  ["deepseek-v4-pro", "DeepSeek-V4-Pro"],
+]);
+
+const CAPACITY_PATTERN = /^(\d+(?:\.\d+)?)([km])?$/i;
+const CAPACITY_SCALE: Record<string, number> = { k: 1_000, m: 1_000_000 };
+
+export function parseCapacity(text: string): number | null {
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  const match = CAPACITY_PATTERN.exec(trimmed);
+  if (!match) return Number.NaN;
+  const suffix = match[2]?.toLowerCase();
+  const scale = suffix ? (CAPACITY_SCALE[suffix] ?? 1) : 1;
+  const scaled = Number(match[1]) * scale;
+  const rounded = Math.round(scaled);
+  const value = Math.abs(scaled - rounded) < 1e-6 ? rounded : scaled;
+  if (!Number.isInteger(value) || value <= 0 || value > 0xffff_ffff) {
+    return Number.NaN;
+  }
+  return value;
+}
+
+export function formatCapacity(value: number | null | undefined): string {
+  if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) return "";
+  if (value % 1_000_000 === 0) return `${value / 1_000_000}M`;
+  if (value % 1_000 === 0) return `${value / 1_000}K`;
+  return String(value);
+}
+
+/**
+ * Supplements missing official model capacities without overriding online-reported values
+ * or matching custom non-official endpoints.
+ */
+export function supplementDiscoveredModel(
+  request: DiscoveryRequestWire,
+  model: DiscoveredModelWire,
+): DiscoveredModelWire {
+  const endpoint = request.endpoint.replace(/\/+$/, "");
+  let known: [number, number] | null = null;
+  if (
+    request.provider === "openai" &&
+    (endpoint === "https://api.openai.com" || endpoint === "https://api.openai.com/v1") &&
+    (model.id === "gpt-5" || model.id === "gpt-5-mini")
+  ) {
+    known = [400_000, 128_000];
+  } else if (request.provider === "deepseek" && endpoint === DEFAULT_ENDPOINT_BY_KIND.deepseek) {
+    if (DEEPSEEK_CATALOG_NAMES.has(model.id)) {
+      known = [1_000_000, 384_000];
+    } else if (model.id === "deepseek-chat") {
+      known = [128_000, 8_192];
+    } else if (model.id === "deepseek-reasoner") {
+      known = [128_000, 65_536];
+    }
+  }
+  if (!known) return model;
+  return {
+    ...model,
+    context_window_tokens: model.context_window_tokens ?? known[0],
+    max_output_tokens: model.max_output_tokens ?? known[1],
+  };
+}
 
 /** Empty keeps the saved key. A rejected paste must never start a provider write. */
 export function providerKey(draft: string): string | undefined {
@@ -866,6 +942,7 @@ export interface ModelRowMountHooks {
   removable: boolean;
   signal: AbortSignal;
   protocolSelect?: HTMLSelectElement;
+  setupEndpoint?: HTMLInputElement;
   onRemove: () => void;
   onReorder?: (fromIndex: number, toIndex: number) => void;
   dragState?: { draggedIndex: number | null };
@@ -883,7 +960,7 @@ export function mountModelRow(
   idx: number,
   hooks: ModelRowMountHooks,
 ): HTMLDivElement {
-  const { disabled, removable, signal, protocolSelect, onRemove, onReorder, dragState } = hooks;
+  const { disabled, removable, signal, protocolSelect, setupEndpoint, onRemove, onReorder, dragState } = hooks;
   const position = idx + 1;
   const entry = doc.createElement("div");
   entry.className = "rsi-models-entry";
@@ -1044,11 +1121,19 @@ export function mountModelRow(
         idSpan.textContent = trimmedId;
       }
       summary.append(idSpan);
-      const trimmedName = row.name.trim();
-      if (trimmedName) {
+      const customName = row.name.trim();
+      const name = customName || (setupEndpoint && DEEPSEEK_CATALOG_NAMES.get(trimmedId));
+      if (name) {
         const nameSpan = doc.createElement("span");
         nameSpan.className = "rsi-models-summary-name";
-        nameSpan.textContent = trimmedName;
+        nameSpan.textContent = name;
+        if (setupEndpoint && !customName) {
+          const sync = () => {
+            nameSpan.hidden = d.endpoint.trim().replace(/\/+$/, "") !== DEFAULT_ENDPOINT_BY_KIND.deepseek;
+          };
+          setupEndpoint.addEventListener("input", sync, listeners);
+          sync();
+        }
         summary.append(" ", nameSpan);
       }
       summary.addEventListener("click", () => {

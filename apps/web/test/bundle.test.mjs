@@ -109,6 +109,9 @@ test("release workbench loads one JavaScript shell and stylesheet with source ma
   const shell = maps.get("assets/workbench.js");
   assert.ok(!shell.sources.some(path => /(?:unzipit|katex|dompurify|fflate|saxes)\//.test(path)));
   assert.ok(!shell.sources.some(path => path.includes("models-settings.ts") || path.includes("local-preview.js")));
+  const models = chunkAssets.find(path => path.startsWith("assets/chunks/models-settings-"));
+  assert.ok(files.get(models).includes("deepseek-v4-pro"));
+  assert.ok(!files.get("assets/workbench.js").includes("deepseek-v4-pro"), "Built-in provider catalog loads with Models");
   assert.ok(!shell.sources.some(path => /plugins\/(?:workspace-files|document-preview|review-lines)\.ts$/.test(path)));
   const inlinePreview = chunkAssets.find(path => path.startsWith("assets/chunks/local-preview-"));
   assert.doesNotMatch(files.get(inlinePreview).toString(), /html-sandbox-host|preview-parser/);

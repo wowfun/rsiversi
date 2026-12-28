@@ -22,9 +22,6 @@ import { observeSession } from "../src/models/session-observations.ts";
 import {
   CONFIG_API,
   SetupController,
-  formatCapacity,
-  parseCapacity,
-  supplementDiscoveredModel,
 } from "../src/models/setup-store.ts";
 
 test("permission edits share the model revision, reconcile conflicts and lost replies once, and distinguish refusal", async () => {
@@ -827,25 +824,6 @@ test("MuxClient.subscribe gates GrantCredit on async onItem completion and seria
 });
 
 test("SetupController & WorkbenchController handle multi-page models, revisioned setup, no secret replay, and session vs turn model selection", async () => {
-  assert.equal(parseCapacity("128K"), 128_000);
-  assert.equal(parseCapacity("1M"), 1_000_000);
-  assert.equal(formatCapacity(128_000), "128K");
-  assert.equal(formatCapacity(1_000_000), "1M");
-  assert.deepEqual(
-    supplementDiscoveredModel(
-      { provider: "deepseek", endpoint: "https://api.deepseek.com/", slot: "default" },
-      { id: "deepseek-chat" },
-    ),
-    { id: "deepseek-chat", context_window_tokens: 128_000, max_output_tokens: 8_192 },
-  );
-  assert.deepEqual(
-    supplementDiscoveredModel(
-      { provider: "deepseek", endpoint: "https://custom.example.org", slot: "default" },
-      { id: "deepseek-chat" },
-    ),
-    { id: "deepseek-chat" },
-  );
-
   const calls = [];
   let credSetMode = "unknown";
   let providersApplying = false;

@@ -15,6 +15,9 @@ is the source of saved rules and the automatic review switch.
 `npm ci --ignore-scripts --prefix apps/web` installs the pinned release bundler.
 The release document loads one minified JavaScript shell (`assets/workbench.js`),
 lazy ESM route/viewer chunks (`assets/chunks/*`), and one stylesheet (`assets/workbench.css`).
+The Models editor loads its provider defaults, catalog names and capacity
+helpers on first use. The startup shell reads available conversation models
+from the Host.
 The Files navigator and diff renderer load on first use. The tab host owns
 pending focus and line requests during the import. Closing or replacing
 a tab discards its pending mount before it can start a watch or move focus.
@@ -896,7 +899,7 @@ rows at the observed version. A connection probe is an explicit, separate action
 The editor never persists local drafts, credentials or scan results. A dropped
 save reply triggers a read of the current settings and status before another edit.
 
-## DeepSeek chat archives
+## Auxiliary models
 
 Auxiliary model pages share the configured model catalog and its descriptions
 with the composer. Each page reads `rsi.auxiliary-models` once on mount. It
@@ -904,6 +907,8 @@ uses the overridden fields from that description to replace the sparse section
 under the corresponding scope and revision. Removing the final override clears
 the section. No preference write is needed for a preview, a missing model or
 a menu opened without an edit. The Host owns the [routing and sharing rules](../../../crates/rsi/auxiliary-models/README.md).
+
+## DeepSeek chat archives
 
 [General settings](presentation.md) exposes chat import to the current
 Host owner. The import dialog contains file drops so they do not reach

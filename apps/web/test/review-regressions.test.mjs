@@ -338,16 +338,45 @@ test("the first Models editor shares the pending page status read and leaves fai
   assert.equal(signal.aborted,true);
 });
 
-test("Models retires replaced reasoning controls and moves focus with live protocol mappings", () => {
-  setLocale("en");
-  const { doc, root } = createTestDom();
+function mountFirstSetup({doc, root}) {
   const setup = new SetupController({});
   setup.store.setState(s => ({...s, allowed:true, providersSnapshot:{desired_revision:"1",deployments:[]},
     credentialByKey:{"deepseek:default":undefined}}));
   const editor = createModelsSettingsController(doc, {setup}, new SlotRegistry(), {}, {
     rerender() {}, focusSelectedTab() {}, dialogHost:() => root,
   });
-  const dispose = editor.render(root);
+  return editor.render(root);
+}
+
+test("DeepSeek setup shows catalog hints only for the default endpoint and leaves display names editable", () => {
+  const {doc, root} = createTestDom();
+  const dispose = mountFirstSetup({doc, root});
+  const labels = () => root.querySelectorAll(".rsi-models-summary-name").filter(el => !el.hidden).map(el => el.textContent);
+  assert.equal(root.querySelector(".rsi-models-editor-title").textContent,"DeepSeek API");
+  assert.equal(root.querySelector(".rsi-models-editor-route").textContent,"deepseek");
+  assert.deepEqual(labels(),["DeepSeek-V4.1-Flash","DeepSeek-V4-Pro"]);
+  const toggle = () => root.querySelector('[data-action="toggle-model-row-0"]').click();
+  toggle();
+  const input = root.querySelector("#rsi-model-name-0");
+  assert.equal(input.value,"");
+  input.value = "My Flash";
+  input.dispatchEvent({type:"input"});
+  toggle();
+  assert.deepEqual(labels(),["My Flash","DeepSeek-V4-Pro"]);
+  const endpoint = root.querySelector("#rsi-prov-endpoint");
+  endpoint.value = "https://example.invalid";
+  endpoint.dispatchEvent({type:"input"});
+  assert.deepEqual(labels(),["My Flash"]);
+  endpoint.value = "https://api.deepseek.com/";
+  endpoint.dispatchEvent({type:"input"});
+  assert.deepEqual(labels(),["My Flash","DeepSeek-V4-Pro"]);
+  dispose(true);
+});
+
+test("Models retires replaced reasoning controls and moves focus with live protocol mappings", () => {
+  setLocale("en");
+  const { doc, root } = createTestDom();
+  const dispose = mountFirstSetup({doc, root});
   const action = name => root.querySelector(`[data-action="${name}"]`);
   action("toggle-model-row-0").click();
   const toggle = () => root.querySelector('[data-model-reasoning-switch="0"]');

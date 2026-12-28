@@ -2553,6 +2553,9 @@ row's effort in the same operation. Each direct choice, including the title
 generation switch, applies immediately with the revision from the settings
 read. A conflict or uncertain result offers Reload before another edit.
 Show the relevant sharing, cost and review implications beside these choices.
+Explain that Auto review follows the conversation by default. The timeline
+and translation settings choose models for tools that request those tasks.
+Selecting a model does not run either task.
 
 The custom form offers
 OpenAI Responses, Chat Completions, Anthropic Messages and Gemini. Only the
@@ -2565,8 +2568,11 @@ The page reads the provider deployments and requests credential status once for 
 distinct provider and slot pairs on the page. Editors can open while the batch
 is pending. They share that read even on first setup or when the status service
 fails. Reloading the page checks those addresses again. An empty list opens
-the DeepSeek setup card with its default slot and keeps the full-width add action
-available below it. With configured providers, editing a row
+the DeepSeek API setup card with its default slot and keeps the full-width add
+action available below it. On wide cards the folded rows show catalog names
+beside the model IDs for the default DeepSeek endpoint. These hints never
+write aliases. A supplied display name takes precedence, and narrow cards
+leave room for the ID and row controls. With configured providers, editing a row
 expands its editor in place on the module surface while hiding that row's Edit
 button, and opening the add card switches between built-in providers and a
 custom model API through a segmented control that keeps drafts across mode

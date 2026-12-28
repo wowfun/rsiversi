@@ -6,21 +6,19 @@ import { mountAuxiliaryModels } from "./auxiliary-models.ts";
 import { modelOption, selectedModel } from "./model-option.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
 import {
-  DEFAULT_ENDPOINT_BY_KIND,
-  PROVIDER_OWNER_BY_KIND,
   credentialMapKey,
-  formatCapacity,
   modelDisplayName,
   modelRouteKey,
   providerSlot,
   setupMessage,
-  supplementDiscoveredModel,
   type CredentialStatusWire,
   type DiscoveredModelWire,
   type ManagedProviderWire,
   type ProviderKind,
 } from "../models/setup-store.ts";
 import {
+  DEFAULT_ENDPOINT_BY_KIND,
+  PROVIDER_OWNER_BY_KIND,
   blankModelRow,
   buildValidatedProviderDefinition,
   createFoldSection,
@@ -28,10 +26,12 @@ import {
   createStyledCheckbox,
   discoveredModelRow,
   editProviderDraft,
+  formatCapacity,
   mountModelRow,
   mountRetryPolicyEditor,
   newProviderDraft,
   providerKey,
+  supplementDiscoveredModel,
   switchCustomRouteProtocol,
   type ProviderEditorDraft,
 } from "./provider-options.ts";
@@ -845,9 +845,9 @@ export function createModelsSettingsController(
         header.className = "rsi-models-editor-header";
         const edTitle = doc.createElement("span");
         edTitle.className = "rsi-models-editor-title";
-        edTitle.textContent = providerDisplayTag(d.provider);
+        edTitle.textContent = d.provider === "deepseek" ? "DeepSeek API" : providerDisplayTag(d.provider);
         header.append(edTitle);
-        if (d.deployment && d.deployment !== providerDisplayTag(d.provider)) {
+        if (d.deployment && d.deployment !== edTitle.textContent) {
           const routeSpan = doc.createElement("span");
           routeSpan.className = "rsi-models-editor-route";
           routeSpan.textContent = d.deployment;
@@ -1379,6 +1379,7 @@ export function createModelsSettingsController(
             removable,
             signal: rowsAbort!.signal,
             protocolSelect: protoSelect,
+            setupEndpoint: config.firstRunSetup && d.provider === "deepseek" ? epInput : undefined,
             onRemove: () => {
               d.rows.splice(idx, 1);
               if (!d.rows.length) d.setAsDefault = false;
