@@ -152,14 +152,18 @@ async fn positions_reject_foreign_parent_stale_owner_duplicate_order_and_double_
     let selected = context.with_child_position(&position).unwrap();
     let (child, _) = owner(&selected).await;
     let captured = Arc::new(Mutex::new(None));
-    assert!(
-        selected
-            .apply(resolved(Arc::new(Capture(captured.clone()))), Value::Null)
-            .await
-            .is_err()
-    );
+    for _ in 0..2 {
+        assert!(
+            selected
+                .apply(resolved(Arc::new(Capture(captured.clone()))), Value::Null)
+                .await
+                .is_err()
+        );
+    }
     assert!(captured.lock().unwrap().is_none());
     assert!(child.dispose().await.is_clean());
+    let (replacement, _) = owner(&selected).await;
+    assert!(replacement.dispose().await.is_clean());
     assert!(parent.dispose().await.is_clean());
     assert!(context.with_child_position(&position).is_err());
     assert!(context.reorder_children(&[]).is_err());

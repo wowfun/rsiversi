@@ -262,8 +262,7 @@ impl Runtime {
             .position
             .as_ref()
             .expect("live Fiber occupies a position")
-            .position
-            .clone();
+            .position();
         let active = data.active.as_mut().ok_or(MetaError::StaleContext {
             fiber: owner.fiber,
             generation: owner.generation,

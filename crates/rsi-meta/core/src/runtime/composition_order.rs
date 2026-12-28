@@ -2,6 +2,7 @@ use super::{Context, FiberData, FiberId, MetaError, Owner, Result, Runtime, Runt
 use rsi_counters::Mutex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, MutexGuard};
 
 /// Stable identity of one direct child's composition position.
@@ -14,6 +15,7 @@ pub struct ChildPosition(Arc<Position>);
 
 struct Position {
     order: Arc<CompositionOrder>,
+    occupied: AtomicBool,
     id: u64,
     parent: Option<ChildPosition>,
     owner: Option<Owner>,
@@ -43,7 +45,6 @@ struct OrderState {
 struct Entry {
     parent: Option<u64>,
     rank: u64,
-    occupant: Option<FiberId>,
 }
 
 pub(super) struct CompositionOrder {
@@ -65,10 +66,10 @@ impl CompositionOrder {
         self: &Arc<Self>,
         owner: Option<Owner>,
         parent: Option<ChildPosition>,
-        occupant: Option<FiberId>,
+        occupied: bool,
     ) -> Result<ChildPosition> {
         let mut state = self.reserve(1)?;
-        Ok(self.insert(&mut state, owner, parent, occupant))
+        Ok(self.insert(&mut state, owner, parent, occupied))
     }
 
     fn reserve(&self, count: usize) -> Result<MutexGuard<'_, OrderState>> {
@@ -95,7 +96,7 @@ impl CompositionOrder {
         state: &mut OrderState,
         owner: Option<Owner>,
         parent: Option<ChildPosition>,
-        occupant: Option<FiberId>,
+        occupied: bool,
     ) -> ChildPosition {
         state.next += 1;
         let id = state.next;
@@ -104,12 +105,12 @@ impl CompositionOrder {
             Entry {
                 parent: parent.as_ref().map(|p| p.0.id),
                 rank: id,
-                occupant,
             },
         );
         state.scopes.entry(owner).or_default().insert(id);
         ChildPosition(Arc::new(Position {
             order: self.clone(),
+            occupied: AtomicBool::new(occupied),
             id,
             parent,
             owner,
@@ -211,32 +212,33 @@ impl Drop for Position {
 }
 
 pub(super) struct PositionOccupancy {
-    pub(super) position: ChildPosition,
-    fiber: FiberId,
+    position: ChildPosition,
 }
+
+impl PositionOccupancy {
+    pub(super) fn position(&self) -> ChildPosition {
+        self.position.clone()
+    }
+}
+
 impl ChildPosition {
-    fn claim(&self, fiber: FiberId) -> Result<PositionOccupancy> {
-        let mut state = self
+    fn claim(&self) -> Result<PositionOccupancy> {
+        rsi_counters::observe!(Budgets);
+        if self
             .0
-            .order
-            .state
-            .lock()
-            .expect("composition order poisoned");
-        let entry = state
-            .positions
-            .get_mut(&self.0.id)
-            .expect("live position retains its order entry");
-        if entry.occupant.is_some() {
+            .occupied
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
             return Err(MetaError::InvalidInput(
                 "composition position already has a live Fiber".into(),
             ));
         }
-        entry.occupant = Some(fiber);
         Ok(PositionOccupancy {
             position: self.clone(),
-            fiber,
         })
     }
+
     fn validate(&self, order: &CompositionOrder, owner: Option<Owner>) -> Result<()> {
         rsi_counters::observe!(Verification);
         if !std::ptr::eq(Arc::as_ptr(&self.0.order), order) || self.0.owner != owner {
@@ -249,20 +251,7 @@ impl ChildPosition {
 }
 impl Drop for PositionOccupancy {
     fn drop(&mut self) {
-        let mut state = self
-            .position
-            .0
-            .order
-            .state
-            .lock()
-            .expect("composition order poisoned");
-        let entry = state
-            .positions
-            .get_mut(&self.position.0.id)
-            .expect("occupied position retains its order entry");
-        if entry.occupant == Some(self.fiber) {
-            entry.occupant = None;
-        }
+        self.position.0.occupied.store(false, Ordering::Release);
     }
 }
 
@@ -274,7 +263,7 @@ impl Context {
             self.runtime
                 .inner
                 .composition_order
-                .allocate(self.owner, parent, None)
+                .allocate(self.owner, parent, false)
         })
     }
 
@@ -311,7 +300,7 @@ impl Context {
             if missing != 0 {
                 let mut state = order.reserve(missing)?;
                 for slot in positions.iter_mut().filter(|slot| slot.is_none()) {
-                    *slot = Some(order.insert(&mut state, self.owner, parent.clone(), None));
+                    *slot = Some(order.insert(&mut state, self.owner, parent.clone(), false));
                 }
             }
             Ok(())
@@ -343,14 +332,13 @@ impl Context {
         let fiber = self.runtime.next_fiber_id()?;
         // Only selection can introduce a position into this immutable Context.
         let occupancy = match &self.child_position {
-            Some(position) => position.claim(fiber)?,
+            Some(position) => position.claim()?,
             None => PositionOccupancy {
                 position: self.runtime.inner.composition_order.allocate(
                     self.owner,
                     parent.map(parent_position),
-                    Some(fiber),
+                    true,
                 )?,
-                fiber,
             },
         };
         Ok((fiber, occupancy))
@@ -417,8 +405,7 @@ fn parent_position(data: &FiberData) -> ChildPosition {
     data.position
         .as_ref()
         .expect("live Fiber occupies a position")
-        .position
-        .clone()
+        .position()
 }
 
 #[cfg(test)]
@@ -429,7 +416,7 @@ mod tests {
         let order = CompositionOrder::new(30_000, 30_000);
         let mut tail = None;
         for _ in 0..30_000 {
-            tail = Some(order.allocate(None, tail, None).unwrap());
+            tail = Some(order.allocate(None, tail, false).unwrap());
         }
         assert_eq!(order.state.lock().unwrap().positions.len(), 30_000);
         drop(tail);

@@ -324,7 +324,7 @@ fn inspect_fiber(fiber: &Arc<Fiber>, maximum: usize, runtime: &Runtime) -> Inspe
     let position = data
         .position
         .as_ref()
-        .map(|position| position.position.clone());
+        .map(super::PositionOccupancy::position);
     let active = data.active.as_ref();
     let cleanup_started =
         active.is_some_and(|active| active.cleanup.started.load(Ordering::Acquire));

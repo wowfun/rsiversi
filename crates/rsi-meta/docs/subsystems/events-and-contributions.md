@@ -42,8 +42,10 @@ with its derived Context. A refused batch retains no new positions. A
 selection alone neither occupies a position nor changes its rank. Root
 operations need only the order registry. A nested operation reads the live
 parent once. [Child admission](runtime-lifecycle.md#context-and-ownership)
-claims the position for the inserting Fiber. At most one live Fiber may
-occupy a position. Rebuilding after disposal may reuse it. Positions belong to
+claims the position for the inserting Fiber. Each position admits exactly
+one occupant at a time. The unique occupancy token releases that claim
+when dropped. Neither claim nor release reads or writes the rank registry.
+Rebuilding after disposal may reuse the position. Positions belong to
 one Runtime and exact parent generation; another parent or stale generation
 cannot apply or reorder them. `reorder_children` atomically publishes ranks for
 that parent's positions, placing explicitly listed positions first and retaining

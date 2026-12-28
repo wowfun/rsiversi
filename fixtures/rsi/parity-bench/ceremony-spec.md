@@ -80,7 +80,9 @@ In Runtime composition count one verification per prepared Runtime, live
 owner lookup (including an absent Fiber) or supplied position check. An
 input length admission and a capacity reservation are distinct budget
 decisions. The latter is per reservation, even for multiple new positions.
-An existing position needs no reservation. Applying a child checks depth.
+Rebinding an existing position reserves no additional capacity. Applying a
+child checks depth. Claiming a reserved position attempts a single-occupant
+admission and counts as a concurrency budget, including a refused claim.
 Desktop is a separate time and memory comparison. Electron main and preload
 realms are outside these Web workloads.
 

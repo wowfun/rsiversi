@@ -74,9 +74,8 @@ async fn apply_and_replacement_share_admission_guards_and_consume_completed_tick
     assert_eq!(runtime.resource_snapshot().scheduler_workers.current, 0);
     assert_eq!(locks, 0);
     assert_eq!(
-        child_admission,
-        root_admission + 1,
-        "only the parent guard is additional to root admission"
+        child_admission, root_admission,
+        "the parent guard replaces the root allocation guard"
     );
     assert!(
         replacement_locks <= 27,

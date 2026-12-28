@@ -65,9 +65,10 @@ Evidence covers:
   all unused capacity on a failed batch. The counter build distinguishes
   live owner and position checks, rejected selections, input limits and
   actual reservations;
-- initial child admission taking only the parent guard beyond the cost of
-  root admission, with stale selection unable to install a child or retain
-  preparation resources;
+- preselected child admission taking the parent guard without reacquiring
+  the order registry. A rejected second claim cannot release the occupant.
+  Disposal permits reuse, while a stale parent cannot install a child or
+  retain preparation resources;
 - coalesced intents, exact completion and rerun ordering, nested transition-slot
   yield, bounded independent concurrency, one scheduler worker, and disjoint
   FIFO ready/active/rerun frontiers under mass active re-requests, including a
