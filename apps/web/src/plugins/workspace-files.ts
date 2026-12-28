@@ -559,9 +559,11 @@ export function mountWorkspaceFiles(
         active.abort();
         reader = undefined;
         if (view?.pending) teardownFrame();
-        showStatus(error instanceof DOMException && error.name === "TimeoutError"
-          ? t("files.previewTimeout")
-          : `${t("files.previewFailed")} ${error instanceof Error ? error.message : error}`);
+        const domain = error instanceof MuxCallError && error.kind === "domain";
+        const missing = domain && error.detail === "missing";
+        if (domain) showStatus(t(missing ? "files.missing" : "files.previewFailed"));
+        else if (error instanceof DOMException && error.name === "TimeoutError") showStatus(t("files.previewTimeout"));
+        else showStatus(`${t("files.previewFailed")} ${error instanceof Error ? error.message : error}`);
         const retry = button(t("files.retry"));
         retry.className = "rsi-btn";
         const retryOpen = () => {
@@ -570,8 +572,12 @@ export function mountWorkspaceFiles(
           void open();
         };
         retry.onclick = retryOpen;
-        openInApp.element.dataset.size = "large";
-        previewStatus.append(" ", retry, " ", openInApp.element);
+        previewStatus.append(" ", retry);
+        if (missing) openInApp.element.remove();
+        else {
+          openInApp.element.dataset.size = "large";
+          previewStatus.append(" ", openInApp.element);
+        }
         controls.failed(retryOpen);
       }
     } finally {

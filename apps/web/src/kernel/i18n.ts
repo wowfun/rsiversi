@@ -1276,6 +1276,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "files.loading": "Loading…",
     "files.retry": "Try again",
     "files.previewFailed": "Could not preview this file.",
+    "files.missing": "This file is missing from the workspace.",
     "files.previewTimeout": "The file preview timed out.",
     "files.parserUnavailable": "The spreadsheet reader could not be loaded.",
     "dock.review": "Diff Review",

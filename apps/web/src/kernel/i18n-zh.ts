@@ -1271,6 +1271,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "files.loading": "正在加载…",
     "files.retry": "重试",
     "files.previewFailed": "无法预览此文件。",
+    "files.missing": "工作区中没有此文件。",
     "files.previewTimeout": "文件预览超时。",
     "files.parserUnavailable": "无法加载电子表格读取器。",
     "dock.review": "变更审查",

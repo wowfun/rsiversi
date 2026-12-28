@@ -92,7 +92,11 @@ try {
   }
   await unlink(diagram);
   await cards.getByRole('button', {name:/Review diagram/}).click();
-  await viewer.getByRole('status').filter({hasText:'Could not preview this file.'}).waitFor();
+  const missing = viewer.getByRole('status').filter({hasText:'This file is missing from the workspace.'});
+  await missing.waitFor();
+  await missing.getByRole('button',{name:'Try again'}).waitFor();
+  assert.equal(await page.locator('.rsi-file-preview:visible [data-action="open-in-app"]').count(),0);
+  await page.screenshot({path:join(report,'missing-file.png')});
   assert.equal(await viewer.locator(':is(iframe, .rsi-inline-preview):visible').count(),0);
   assert.equal(await cards.locator('.rsi-delivery-card').count(),paths.length);
   if (live) assert.equal(service.provider.requests.length,0);

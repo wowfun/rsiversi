@@ -2155,7 +2155,8 @@ or single file keeps a compact filename. On small screens and coarse pointers,
 all file toolbar controls and presented-file actions have independent 44px
 touch targets. The header grows with its controls, including when
 the filename wraps above the actions. If a file cannot be previewed, a larger button
-shows the selected launcher beside Retry. File buttons identify the launcher
+shows the selected launcher beside Retry unless the Host confirmed the file is
+missing. File buttons identify the launcher
 and filename for assistive technology and use the workspace-relative path
 in their tooltips. Keep native absolute target paths out of these controls
 and saved application preferences. Directory and terminal commands live
@@ -2228,7 +2229,10 @@ frame and applies direct local stylesheets. The control describes this
 before activation. Source offers the original document and any linked
 classic scripts as readable text. Remote dependencies stay unavailable.
 A failed preview offers a retry in place, including when opened without
-the file tree. A timeout has its own localized explanation.
+the file tree. A timeout and a path confirmed missing from an opened
+workspace have distinct localized explanations. Other read-domain errors
+report a failed preview without claiming the file is missing or showing
+transport details.
 An installed presentation can handle the selected file before the
 built-in viewer opens. If it cannot display the file, the next available
 presentation takes over in the same pane.
