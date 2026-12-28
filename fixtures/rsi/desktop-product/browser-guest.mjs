@@ -52,6 +52,27 @@ export async function inspectBrowser({protocol, port}) {
     await act(703,open("b",address("guards")));
     reports.push(await check("guards","present"));
     for (const tab of [702,703]) await act(tab,{kind:"close"});
+    // An initial navigation can still be preparing when its owner closes.
+    await Promise.all([
+      act(704,open("c",`http://127.0.0.1:${port}/guest-ready?case=closing`)),
+      act(705,open("c",address("survivor"))),
+    ]);
+    await act(704,{kind:"close"});
+    reports.push(await check("survivor","empty"));
+    await act(705,{kind:"close"});
+    // A replacement can inherit its hidden predecessor's pending profile.
+    const pending = `http://127.0.0.1:${port}/guest-ready?case=replaced`;
+    await act(707,open("e",pending));
+    await Promise.all([
+      act(706,open("d",pending)),
+      act(708,open("d",address("replacement"))),
+    ]);
+    reports.push(await check("replacement","empty"));
+    // Either concurrent call may reach the native thread first. The
+    // lowest hidden id is released, so 708 must survive both orderings.
+    const evictions = seen.filter(state => state.released && (state.tab === 706 || state.tab === 707));
+    if (evictions.length !== 1) throw new Error("Expected one guest eviction");
+    for (const tab of [706,707,708]) await act(tab,{kind:"close"});
     window.popupHints = [];
     addEventListener("rsi-browser-open-requested",event=>{
       event.stopImmediatePropagation();
@@ -62,7 +83,7 @@ export async function inspectBrowser({protocol, port}) {
     input.form.requestSubmit();
     reports.push(await check("visible","empty"));
     if (document.querySelector(".rsi-browser-viewport iframe")) throw new Error("Unexpected workbench child frame");
-    return {reports, hostRefusals:hosts.length,versionRefused:true,deviceInfo:true,released:701};
+    return {reports, hostRefusals:hosts.length,versionRefused:true,deviceInfo:true,released:701,replaced:evictions[0].tab};
   } finally {
     removeEventListener("rsi-browser", onGuest);
   }

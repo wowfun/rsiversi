@@ -116,13 +116,19 @@ refusal, and observes the guest's own account of its scripting environment
 and private workspace storage. An attempted redirect into the Host listener
 must leave the fixture in control. Denied Host and script popups must not be
 forwarded. The third guest retires a hidden view and two same-workspace
-guests see the same private marker. No external site or live key is used.
+guests see the same private marker. When two peers open together and
+one immediately closes, its surviving peer must load in the fresh
+partition. With another hidden workspace occupying a slot, a concurrent
+pair must evict one hidden guest and complete the surviving navigation
+exactly once. No external site or live key is used.
 On Windows the fixture captures the guest separately from the workbench
 and hit-tests the native window at the center of the browser viewport.
 It checks the guest's position, size and stacking order, including hide
 and restore across a workbench dialog. A loaded URL alone cannot show
 which surface receives input.
-On Linux the composed Xvfb screenshot uses Pillow with XCB support.
+On Linux every guest must report a blocked fetch to the Host, including
+the second tab in a shared workspace. The composed Xvfb screenshot uses
+Pillow with XCB support.
 A native pointer press in the workbench after opening the guest checks
 that GTK window resizing still receives the expected widget hierarchy.
 XTest focuses the actual guest and checks that only UI shortcuts reach

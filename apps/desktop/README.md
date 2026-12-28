@@ -91,6 +91,11 @@ workbench. Dialogs and menus hide the child without navigating it.
 On Linux the guest and workbench are siblings in the window's content
 overlay. The workbench WebView must remain exactly two widget levels
 below the GTK window for Tauri's borderless pointer and touch resizing.
+WebKitGTK compiles the Host traffic blocklist once for a live workspace
+profile, even when the first guest is evicted while a replacement
+inherits the profile. Each guest receives its own content manager with
+that immutable filter before first navigation. The temporary filter
+store lasts only through compilation.
 On Windows each guest has its own native child window above the
 workbench. That window owns only the visible viewport and accepts pointer
 input there. It stays hidden until layout, hides with the tab and is

@@ -665,6 +665,7 @@ try:
             inspectBrowser(options).then(done, error => done({error:String(error)}));
         """, [{'protocol': BRIDGE_PROTOCOL, 'port': provider.server_port}])
         assert 'error' not in result, result
+        assert all(page['probe'] == 'blocked' for page in result['reports']), result
         until(lambda: script('return document.querySelector(".rsi-browser-content").ariaBusy === "false"'))
         painted()
         ImageGrab.grab(xdisplay=env['DISPLAY']).save(args.report / 'browser-guest.png')

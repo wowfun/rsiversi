@@ -1,10 +1,14 @@
 //! An ephemeral `WebKit` context shared by open tabs of one workspace.
 #![allow(unsafe_code)]
 
-use super::{BrowserAction, BrowserBounds, Load, Rc, Tab, Url, guest_url};
+use super::{BrowserAction, BrowserBounds, Load, Rc, TABS, Tab, Url, guest_url};
 use crate::error;
 use gtk::{gio, glib, prelude::*};
-use std::{cell::Cell, ptr, rc::Weak};
+use std::{
+    cell::{Cell, OnceCell},
+    ptr,
+    rc::Weak,
+};
 use webkit2gtk::{
     AuthenticationRequestExt as _, CacheModel, DownloadExt as _, FileChooserRequestExt as _,
     LoadEvent, NavigationPolicyDecision, NavigationPolicyDecisionExt, PermissionRequestExt as _,
@@ -13,13 +17,31 @@ use webkit2gtk::{
     WebViewExt as _, ffi,
 };
 
-pub(super) type Profile = WebContext;
+pub(super) struct Profile {
+    context: WebContext,
+    save_started: Cell<bool>,
+    filter: OnceCell<HostFilter>,
+}
+
+struct HostFilter(ptr::NonNull<ffi::WebKitUserContentFilter>);
+
+impl Drop for HostFilter {
+    fn drop(&mut self) {
+        // SAFETY: The profile owns the reference returned by save_finish.
+        // Each content manager retained its own reference on this GTK thread.
+        unsafe { ffi::webkit_user_content_filter_unref(self.0.as_ptr()) }
+    }
+}
 
 pub(super) fn profile(_: u32) -> Profile {
     let context = WebContext::new_ephemeral();
     context.set_cache_model(CacheModel::DocumentViewer);
     context.connect_download_started(|_, download| download.cancel());
-    context
+    Profile {
+        context,
+        save_started: Cell::new(false),
+        filter: OnceCell::new(),
+    }
 }
 
 pub(super) fn external(url: &Url) -> Result<(), String> {
@@ -276,7 +298,7 @@ fn host_rules(port: u16) -> glib::Bytes {
 }
 
 struct Loading {
-    tab: Weak<Tab>,
+    profile: Weak<Profile>,
     parent: WebView,
     _store: tempfile::TempDir,
 }
@@ -286,6 +308,14 @@ pub(super) fn create(
     tab: &Rc<Tab>,
 ) -> Result<(), String> {
     use glib::translate::ToGlibPtr as _;
+    if let Some(filter) = tab.profile.filter.get() {
+        return attach(&platform.inner(), tab, filter);
+    }
+    // The profile can outlive its original opener during tab eviction.
+    // Its single save completion serves all surviving peers.
+    if tab.profile.save_started.replace(true) {
+        return Ok(());
+    }
     let store = tempfile::tempdir().map_err(error)?;
     let path =
         std::ffi::CString::new(store.path().as_os_str().as_encoded_bytes()).map_err(error)?;
@@ -295,7 +325,7 @@ pub(super) fn create(
             .ok_or("Host port unavailable")?,
     );
     let loading = Box::new(Loading {
-        tab: Rc::downgrade(tab),
+        profile: Rc::downgrade(&tab.profile),
         parent: platform.inner(),
         _store: store,
     });
@@ -334,34 +364,33 @@ unsafe extern "C" fn filtered(
             ),
         )
     };
-    if filter.is_null() {
-        if let Some(tab) = loading.tab.upgrade() {
+    let filter = ptr::NonNull::new(filter).map(HostFilter);
+    let Some(profile) = loading.profile.upgrade() else {
+        return;
+    };
+    let filter = filter.map(|filter| profile.filter.get_or_init(|| filter));
+    // Release the registry borrow before WebKit can run callbacks.
+    let peers = TABS.with_borrow(|tabs| {
+        tabs.values()
+            .filter(|tab| Rc::ptr_eq(&tab.profile, &profile))
+            .cloned()
+            .collect::<Vec<_>>()
+    });
+    for tab in peers {
+        if filter.is_none_or(|filter| attach(&loading.parent, &tab, filter).is_err()) {
             tab.failed();
         }
-        return;
-    }
-    let manager = webkit2gtk::UserContentManager::new();
-    // SAFETY: The fresh manager is live on this thread and retains its own
-    // reference. Release the one owned reference from save_finish.
-    unsafe {
-        ffi::webkit_user_content_manager_add_filter(manager.as_ptr(), filter);
-        ffi::webkit_user_content_filter_unref(filter);
-    }
-    if let Some(tab) = loading.tab.upgrade()
-        && attach(&loading.parent, &tab, &manager).is_err()
-    {
-        tab.failed();
     }
 }
 
-fn attach(
-    parent: &WebView,
-    tab: &Rc<Tab>,
-    manager: &webkit2gtk::UserContentManager,
-) -> Result<(), String> {
+fn attach(parent: &WebView, tab: &Rc<Tab>, filter: &HostFilter) -> Result<(), String> {
+    let manager = webkit2gtk::UserContentManager::new();
+    // SAFETY: Both pointers are live on this GTK thread. WebKit permits
+    // multiple managers to retain the same immutable content filter.
+    unsafe { ffi::webkit_user_content_manager_add_filter(manager.as_ptr(), filter.0.as_ptr()) }
     let view = WebView::builder()
-        .web_context(tab.profile.as_ref())
-        .user_content_manager(manager)
+        .web_context(&tab.profile.context)
+        .user_content_manager(&manager)
         .build();
     secure(&view, tab);
     view.set_halign(gtk::Align::Start);
