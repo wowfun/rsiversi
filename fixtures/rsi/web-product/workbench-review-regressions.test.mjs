@@ -13237,17 +13237,22 @@ async function checkInspectorPeers(context, origin, locale) {
       const strip=document.querySelector(".rsi-dock-tablist");
       const first=document.querySelector('[data-dock-strip-tab="files"]');
       const rootWatch=[...env.fileWatches].find(w=>w.input.path==="");
+      const observer=new MutationObserver(()=>{});
+      observer.observe(document.getElementById("rsi-inspector-secondary"),{attributeFilter:["id","aria-labelledby"]});
+      observer.observe(document.querySelector(".rsi-dock-split-divider"),{attributeFilter:["aria-valuenow"]});
       for(const tab of ["tasks","review","tasks","review"]) dock.selectRightTab({kind:"builtin",tab});
+      const peerChanges=observer.takeRecords().map(event=>event.attributeName);
+      observer.disconnect();
       await new Promise(requestAnimationFrame);
       return {
-        field:field.isConnected,focus:document.activeElement===field,
+        peerChanges,field:field.isConnected,focus:document.activeElement===field,
         header:header.isConnected,strip:strip.isConnected,first:first.isConnected,
         reads:env.rpcLog.slice(start).filter(c=>c.path.endsWith("/files/tree/1/read")).length,
         watching:env.fileWatches.has(rootWatch),
       };
     });
     console.info("switch primary",JSON.stringify(switched));
-    assert.deepEqual(switched,{field:true,focus:true,header:true,strip:true,first:true,reads:0,watching:true});
+    assert.deepEqual(switched,{peerChanges:[],field:true,focus:true,header:true,strip:true,first:true,reads:0,watching:true});
     assert.equal(await input.inputValue(),"note");
     const selected=page.locator("#rsi-inspector-selected");
     assert.equal(await selected.getAttribute("data-dock-strip-tab"),"review");

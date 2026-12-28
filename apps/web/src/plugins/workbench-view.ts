@@ -5329,8 +5329,9 @@ export function mountWorkbenchApp(
     const float = layout.floating.find(item => item.tab === tab);
     const id = primary ? "rsi-inspector-content" : secondary ? "rsi-inspector-secondary" : "";
     if (id) {
-      content.id = id;
-      content.setAttribute("aria-labelledby",primary ? "rsi-inspector-selected" : "rsi-inspector-secondary-selected");
+      const label = primary ? "rsi-inspector-selected" : "rsi-inspector-secondary-selected";
+      if (content.id !== id) content.id = id;
+      if (content.getAttribute("aria-labelledby") !== label) content.setAttribute("aria-labelledby",label);
     } else {
       content.removeAttribute("id");
       content.removeAttribute("aria-labelledby");
@@ -5381,9 +5382,9 @@ export function mountWorkbenchApp(
       if (!secondaryHeader) {
         secondaryHeader = buildDockHeader(layout,true);
         splitSize.divider.setAttribute("aria-label",t("dock.resizeSplit"));
+        splitSize.sync(layout.splitRatio);
         rightAside.append(splitSize.divider,secondaryHeader.header);
       } else secondaryHeader.update(layout);
-      splitSize.sync(layout.splitRatio);
     } else if (secondaryHeader) {
       secondaryHeader.dispose();
       secondaryHeader = undefined;
