@@ -1170,19 +1170,15 @@ button.rsi-connection:hover { background: var(--rsi-hover-bg); }
 }
 #rsi-session-preview .rsi-hover-status {
   margin-top: 8px;
-  display: flex;
-  align-items: center;
+  display: grid;
+  grid-template-columns: 10px auto;
+  justify-content: start;
+  place-items: center;
   gap: 8px;
-  font-size: 12px;
   line-height: 20px;
   color: var(--rsi-hovercard-tertiary);
 }
-#rsi-session-preview > div:not([data-slot], .rsi-hover-title, .rsi-hover-path, .rsi-hover-meta, .rsi-hover-status) {
-  margin-top: 8px;
-  font-size: 12px;
-  line-height: 16px;
-  color: var(--rsi-hovercard-secondary);
-}
+#rsi-session-preview .rsi-hover-status .rsi-icon { width: 14px; height: 14px; }
 #rsi-session-preview [data-slot] { margin-top: 8px; }
 .rsi-session-item:hover {
   background-color: var(--rsi-hover-bg);
@@ -11640,6 +11636,8 @@ button.rsi-history-notice { cursor: pointer; }
   display: grid;
   grid-template-columns: 12px minmax(0, 1fr);
   gap: 2px 8px;
+  margin-top: 8px;
+  color: var(--rsi-hovercard-secondary);
   overflow-wrap: anywhere;
   & .rsi-icon { grid-row: 1 / 3; width: 12px; height: 16px; }
   & span { color: var(--rsi-hovercard-fg); }

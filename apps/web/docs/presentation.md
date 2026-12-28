@@ -579,7 +579,10 @@ Use Tab between copy controls and Escape to return to the row.
 The Session card uses the same display title as the row, the working
 directory, relative activity time, optional `sidebar.session.row.hover`
 contributions, live status with a `StateDot` indicator and an archive
-note when applicable. Attention changes leave the open card and its
+note when applicable. A non-archived Session with recorded activity
+shows Idle between runs even when a plugin adds details. Align the
+status and archive labels in a single column so a changing indicator
+never moves the text. Attention changes leave the open card and its
 copy controls in place. Keep a long working directory’s final folder
 visible by shortening the parent from the left. Hovering or focusing
 the path reveals the complete directory without moving the button.

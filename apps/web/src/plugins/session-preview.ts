@@ -45,7 +45,6 @@ export function rowPreview(root: HTMLElement, slots: SlotRegistry,
   let card: HTMLElement | undefined;
   let hide: (() => void) | undefined;
   let updateStatus: (() => void) | undefined;
-  let hadSlotContributions = false;
   let warmUntil = 0;
 
   function close(keepWarm = false) {
@@ -61,7 +60,6 @@ export function rowPreview(root: HTMLElement, slots: SlotRegistry,
     active.removeAttribute("aria-details");
     active = undefined;
     updateStatus = undefined;
-    hadSlotContributions = false;
     card?.remove();
     card = undefined;
     doc.removeEventListener("keydown", keydown);
@@ -187,11 +185,10 @@ export function rowPreview(root: HTMLElement, slots: SlotRegistry,
     }
     const details = doc.createElement("div");
     tip.append(details);
-    hadSlotContributions = slots.contributionsFor(name).length > 0;
     const statusRow = doc.createElement("div");
     statusRow.className = "rsi-hover-status";
     tip.append(statusRow);
-    const showIdle = !item.archived && item.lastActivityMs !== undefined && !hadSlotContributions;
+    const showIdle = !item.archived && item.lastActivityMs !== undefined;
     updateStatus = () => {
       const entry = attention.get(sessionId);
       const status = entry && (!item.archived || entry.status === "running" || entry.status === "waiting")
@@ -204,14 +201,16 @@ export function rowPreview(root: HTMLElement, slots: SlotRegistry,
     if (item.archived) {
       const archivedRow = doc.createElement("div");
       archivedRow.className = "rsi-hover-status";
-      archivedRow.append(icon(doc, "archive"));
-      const label = doc.createElement("span");
-      label.textContent = t("archive.show");
-      archivedRow.append(label);
+      archivedRow.append(icon(doc, "archive"), t("archive.show"));
       tip.append(archivedRow);
     }
-    const display = slotList<true>(details, slots, name, (contrib, host) =>
-      slots.mountContribution(contrib, host, `preview:${sessionId}:${contrib.id}`, {sessionId}, "root"), {tag:"div"});
+    const display = slotList<true>(details, slots, name, (contrib, host) => {
+      const release = slots.mountContribution(contrib, host, `preview:${sessionId}:${contrib.id}`, {sessionId}, "root");
+      return () => {
+        release();
+        if (card === tip) close();
+      };
+    }, {tag:"div"});
     hide = () => display(undefined);
     display(true);
   }
@@ -297,10 +296,7 @@ export function rowPreview(root: HTMLElement, slots: SlotRegistry,
     root.addEventListener("focusin", enter, {signal});
     root.addEventListener("click", () => close(), {signal});
     root.addEventListener("dragstart", () => close(), {signal});
-    const off = slots.subscribe(name, () => {
-      if (hadSlotContributions && !slots.contributionsFor(name).length) close();
-    });
-    return () => { off(); listeners.abort(); close(); };
+    return () => { listeners.abort(); close(); };
   }
 
   return {

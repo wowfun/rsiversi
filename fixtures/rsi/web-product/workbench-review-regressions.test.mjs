@@ -7372,6 +7372,16 @@ async function checkRowPreview(page, selected) {
     rows.setState(new Map([["browse-2",{status:"running",reading:{manual:false,unseen:false,failed:false}}]]));
   });
   assert.match(await tip.innerText(), /Running|进行中/);
+  const statusLeft = () => tip.locator(".rsi-hover-status").evaluate(row => {
+    const text = document.createRange();
+    text.selectNodeContents(row.lastChild);
+    return text.getBoundingClientRect().left - row.getBoundingClientRect().left;
+  });
+  const running = await statusLeft();
+  await page.evaluate(() => window.__E2E__.controller.attention.rows.setState(new Map([
+    ["browse-2",{status:"waiting",waiting_kind:"question",reading:{manual:false,unseen:false,failed:false}}],
+  ])));
+  assert.equal(await statusLeft(), running, "a smaller status icon keeps the label aligned");
   await page.evaluate(() => window.__E2E__.controller.attention.rows.setState(window.__restoreAttention));
   assert.doesNotMatch(await tip.innerText(), /Running|进行中/);
   await page.evaluate(() => window.__copy.reject(new Error("Denied")));
@@ -7429,7 +7439,12 @@ async function checkRowPreview(page, selected) {
   assert(await full.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().bottom <= innerHeight));
   await full.click();
   assert.equal(await page.evaluate(() => window.__writes.at(-1)), folder);
-  await page.keyboard.press("Escape");
+  await page.evaluate(slot => window.__E2E__.app.slots.forGeneration("late@1","late").register({
+    slot, id:"late", order:0, render(host) { host.textContent = "Late details"; },
+  }), slot);
+  assert(await tip.getByText("Late details").isVisible());
+  await page.evaluate(() => window.__E2E__.app.slots.discardGeneration("late@1"));
+  assert.equal(await tip.count(), 0, "a provider mounted after opening still retires the preview");
   await page.evaluate(() => window.__copy.resolve());
 }
 
@@ -7510,6 +7525,7 @@ async function checkPreviewLifetime(page) {
   });
   await selected.hover();
   await tip.waitFor();
+  assert.match(await tip.innerText(), /Idle|空闲/, "plugin details coexist with the Session status");
   await page.locator('.rsi-session-scroll').evaluate(list => list.scrollTo(0,list.scrollHeight));
   await tip.waitFor({state:"detached"});
   assert.equal(await page.evaluate(() => window.__details.isActionValid()), false);
