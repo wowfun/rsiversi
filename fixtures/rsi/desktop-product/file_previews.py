@@ -145,7 +145,10 @@ def verify(script, async_script, click, enter, chord, until, screenshot, frame, 
         assert script("return document.querySelector('.rsi-file-viewer .rsi-inline-preview img').style.maxWidth") == '100%'
         capture('image')
     with open_file('demo.html') as original:
-        child = until(lambda: script("return document.querySelector('iframe.html-sandbox-host[data-loaded]')"))
+        def loaded_child():
+            return script("return document.querySelector('iframe.html-sandbox-host[aria-busy=false]')")
+
+        child = until(loaded_child)
         assert script("return document.querySelector('.html-sandbox-host').sandbox.length === 0")
         capture('html')
         frame(child)
@@ -158,7 +161,7 @@ def verify(script, async_script, click, enter, chord, until, screenshot, frame, 
         frame(None)
         frame(original)
         click('.preview-bar button:nth-child(2)')
-        scripted = until(lambda: script("return document.querySelector('iframe.html-sandbox-host[data-loaded]')"))
+        scripted = until(loaded_child)
         assert scripted != child
         frame(scripted)
         assert script("""

@@ -189,7 +189,8 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
         frame.title = name;
         frame.setAttribute("sandbox",scripted ? "allow-scripts" : "");
         frame.referrerPolicy = "no-referrer";
-        frame.addEventListener("load",() => { frame.dataset.loaded = ""; },{once:true});
+        frame.setAttribute("aria-busy","true");
+        frame.addEventListener("load",() => frame.setAttribute("aria-busy","false"),{once:true});
         frame.srcdoc = packedHtml(text,assets,scripted);
         stage.replaceChildren(frame);
       }

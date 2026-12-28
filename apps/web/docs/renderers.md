@@ -1008,6 +1008,9 @@ and enforce the complete client composition contract:
     startup succeeds. A missing notice uses the preview deadline and retry.
     HTML defaults to Static Safe. Inside the opaque preview frame a fresh
     child iframe uses an empty sandbox, a no-script CSP and DOMPurify.
+    Each new static or scripted child marks itself busy until its load
+    event. The state describes the child document loading only. The
+    parent still requires the separate renderer readiness notice.
     Only the opaque frame entry point loads the HTML sanitizer. Keep the
     original text for Source and the serialized result for the child.
     Release sanitizer diagnostics after each pass so removed attributes

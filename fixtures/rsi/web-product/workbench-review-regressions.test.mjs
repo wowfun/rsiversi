@@ -850,6 +850,7 @@ async function checkLocalFrameIsolation(context, origin, locale) {
       color:"rgb(11, 93, 83)",modules:0,
     });
     assert.equal(await outer.locator("iframe").getAttribute("sandbox"),"allow-scripts");
+    await outer.locator('iframe.html-sandbox-host[aria-busy="false"]').waitFor();
     const refused = el => {
       if (window.origin !== "null" || window.__TAURI_INTERNALS__) return false;
       try { window.top.__TAURI_INTERNALS__.invoke(); }
@@ -868,11 +869,15 @@ async function checkLocalFrameIsolation(context, origin, locale) {
 
     await outer.locator("body").evaluate(body=>{
       window.addedFrames = 0;
+      window.busyBeforeLoad = [];
       new MutationObserver(records=>{
-        for (const record of records) for (const node of record.addedNodes) {
-          if (node.nodeName === "IFRAME") window.addedFrames++;
+        for (const record of records) {
+          if (record.target.nodeName === "IFRAME" && record.attributeName === "aria-busy") {
+            window.busyBeforeLoad.push(record.oldValue);
+          }
+          for (const node of record.addedNodes) if (node.nodeName === "IFRAME") window.addedFrames++;
         }
-      }).observe(body,{childList:true,subtree:true});
+      }).observe(body,{childList:true,subtree:true,attributeFilter:["aria-busy"],attributeOldValue:true});
     });
     await page.evaluate(locale=>{
       document.querySelector("iframe").contentWindow.postMessage({
@@ -885,6 +890,9 @@ async function checkLocalFrameIsolation(context, origin, locale) {
     assert.equal(await outer.locator("body").evaluate(()=>window.addedFrames),0);
     await controls.first().click();
     await inner.getByRole("heading",{name:"Contents"}).waitFor();
+    const child = outer.locator('iframe.html-sandbox-host[aria-busy="false"]');
+    await child.waitFor();
+    assert.deepEqual(await child.evaluate(()=>window.busyBeforeLoad),["true"]);
     assert.equal(network,0);
   } finally { await page.close(); }
 }

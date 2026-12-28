@@ -654,7 +654,7 @@ function installNativePreviewClock() {
     if (canvas) return canvas.width > 0 && canvas.getBoundingClientRect().width > 0;
     const target =
       root.querySelector('.ooxml-page, [role="gridcell"], article.md-body pre code, pre.code-pre .code-line') ||
-      root.querySelector('iframe.html-sandbox-host[data-loaded]');
+      root.querySelector('iframe.html-sandbox-host[aria-busy="false"]');
     if (target) return target.getBoundingClientRect().width > 0;
     return Boolean(image && image.complete && image.naturalWidth > 0 && image.getBoundingClientRect().width > 0);
   }
