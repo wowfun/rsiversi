@@ -77,6 +77,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   let viewOptions: WorkspaceViewOptions = readWorkspaceViewOptions(doc);
   let archivedExtras: SessionSummaryItem[] = [];
   let archivedFetch: AbortController | undefined;
+  let archivedRevision: string | null | undefined;
   let archivedEmptyBox: HTMLElement | undefined;
   let lastSelected: string | null = null;
   let revealedSession: string | undefined;
@@ -88,15 +89,16 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   let names: Map<string, WorkspaceLabel>;
 
   function ensureArchivedLoaded() {
-    if (archivedFetch || typeof controller.searchConversations !== "function") return;
+    if (archivedFetch && archivedRevision === controller.directoryRevision) return;
+    archivedFetch?.abort();
+    archivedExtras = [];
+    archivedRevision = controller.directoryRevision;
     const req = archivedFetch = new AbortController();
     void controller.searchConversations("", null, req.signal, true).then(reply => {
       if (req.signal.aborted) return;
-      archivedExtras = (reply.entries ?? []).map(hit => ({
-        ...searchRow(hit),
-        archived: true,
-      }));
-      if (root.isConnected) render();
+      archivedRevision = reply.metadata_revision;
+      archivedExtras = reply.entries.map(searchRow);
+      if (watchers) render();
     }).catch(() => {});
   }
 
@@ -1533,7 +1535,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       archivedFetch = undefined;
       archivedExtras = [];
     }
-    render();
+    if (watchers) render();
   }
 
   return {
@@ -1546,9 +1548,6 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     getViewOptions: (): WorkspaceViewOptions => ({ ...viewOptions }),
     setViewOptions,
     getGroupBy: () => viewOptions.groupBy,
-    setGroupBy(next: WorkspaceGroupBy) {
-      setViewOptions({ groupBy: next });
-    },
     dispose() {
       archivedFetch?.abort();
       archivedFetch = undefined;

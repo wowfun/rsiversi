@@ -2257,7 +2257,7 @@ export function mountWorkbenchApp(
           ':is(button, a[href], input, [tabindex="0"]):not(:disabled, [hidden], [hidden] *)');
         (target ?? promptInput).focus({preventScroll:true});
       }
-    });
+    }, workspaceBrowser);
     if (expand) dock.toggleLeft();
     else showDirectory(false);
     directorySection.append(historySearch.element);

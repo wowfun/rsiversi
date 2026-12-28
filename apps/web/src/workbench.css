@@ -1146,8 +1146,6 @@ button.rsi-connection:hover { background: var(--rsi-hover-bg); }
   :is(.rsi-session-list li, .rsi-session-flat-row):is(:hover, :focus-within, .is-menu-open, :has(button[aria-expanded="true"])) .rsi-session-item::after { display: none; }
   :is(.rsi-session-list li, .rsi-session-flat-row):hover .rsi-session-title { text-overflow: clip; }
 }
-.rsi-archive-result { display: flex; gap: 6px; }
-.rsi-archive-result button:first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 :is(.rsi-archive-notice, .rsi-pairing-notice) { position: fixed; z-index: 35; inset-inline: 16px; bottom: 16px; margin-inline: auto; width: max-content; max-width: min(640px, 100% - 32px); display: flex; align-items: center; gap: 8px; padding: 8px 12px; border: 1px solid var(--rsi-border); border-radius: 10px; background: var(--rsi-surface); color: var(--rsi-text); box-shadow: 0 4px 18px #0002; }
 :is(.rsi-archive-notice, .rsi-pairing-notice) > div { display: contents; }
 :is(.rsi-archive-notice, .rsi-pairing-notice) [role="status"] {
@@ -10528,14 +10526,30 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 .rsi-search-field button { width: 24px; height: 24px; margin-inline-end: -4px; display: grid; place-items: center; padding: 0; color: var(--rsi-text-muted); }
 .rsi-history-controls {
   flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 4px;
-  padding: 2px 8px 0;
-  font-size: 12px;
-  color: var(--rsi-text-tertiary);
+  min-width: 0;
+  min-height: 28px;
+  margin-inline: 4px;
+  padding-inline: 4px;
+  border: none;
+  border-radius: var(--rsi-radius-md);
+  background: transparent;
+  cursor: pointer;
+  font: inherit;
+  color: var(--rsi-text-muted);
 }
+.rsi-history-archived {
+  order: 1;
+  align-self: flex-start;
+  margin-inline-start: 8px;
+  color: var(--rsi-text-muted);
+  font-size: 12px;
+}
+.rsi-history-results button.rsi-history-archived {
+  color: var(--rsi-accent-ink);
+  min-height: 28px;
+  font-size: 13px;
+}
+.rsi-history-results [data-history="messages"] .rsi-history-archived { margin-inline-start: 0; }
 .rsi-history-results mark {
   background: transparent;
   color: color-mix(in srgb, var(--rsi-text) 80%, #f7ad31);
@@ -10589,12 +10603,10 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 }
 .rsi-history-title-skeleton > div > span:first-child { width: 65%; height: 16px; }
 .rsi-history-title-skeleton > div > span:last-child { width: 90%; height: 13px; }
-.rsi-history-search label { display: flex; align-items: center; gap: 4px; min-height: 28px; cursor: pointer; }
 .rsi-history-results { flex: 1 1 auto; overflow: auto; min-height: 0; overflow-wrap: anywhere; padding: 2px 0; }
 .rsi-history-results p[role="status"] { margin: 6px 8px; color: var(--rsi-text-muted); font-size: 13px; }
 .rsi-history-results p[role="status"]:empty { margin: 0; }
 .rsi-history-results footer button { color: var(--rsi-accent-ink); font-size: 13px; }
-.rsi-history-results .rsi-archive-result button:last-child { width: auto; color: var(--rsi-accent-ink); font-size: 13px; }
 .rsi-history-results [data-history="messages"] > div { position: relative; }
 .rsi-history-results [data-history="messages"] details:not([open]) { margin-top: -2px; }
 .rsi-history-results [data-history="messages"] details summary {
@@ -10619,6 +10631,21 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   padding-inline-end: 24px;
   border-radius: 0;
   background: transparent;
+}
+@media (pointer: coarse) {
+  .rsi-history-search { padding-top: 6px; }
+  .rsi-history-search .rsi-search-field { margin-bottom: 6px; }
+  .rsi-history-search .rsi-search-field input { height: 44px; }
+  .rsi-history-search .rsi-search-field button { width: 44px; height: 44px; }
+  .rsi-history-controls,
+  .rsi-history-results button.rsi-history-archived,
+  .rsi-history-results [data-action="more-conversations"],
+  .rsi-history-results footer .rsi-btn,
+  .rsi-history-results [data-history="messages"] details summary {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .rsi-history-results [data-history="messages"] > div:has(summary) { padding-inline-end: 44px; }
 }
 .rsi-history-results [data-history="messages"] p {
   font-size: 12px;

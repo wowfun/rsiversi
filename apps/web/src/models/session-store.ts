@@ -2557,7 +2557,9 @@ export class WorkbenchController {
     if (wsChanged) this.#watchWorkspacePlugins();
   }
 
-  async searchConversations(query: string, after: object | null, signal: AbortSignal, archived = false) {
+  get directoryRevision() { return this.#directoryRevision; }
+
+  async searchConversations(query: string, after: object | null, signal: AbortSignal, archived: boolean | null = false) {
     const revision = this.#directoryRevision;
     const page = await readConversations(this.mux, query, after, signal, archived);
     if (!signal.aborted && this.#directoryRevision === revision && page.metadata_revision !== revision) {

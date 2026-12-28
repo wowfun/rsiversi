@@ -1854,7 +1854,7 @@ test("3,000-session sidebar: deterministic ordering, virtualized <= 48 DOM rows,
   browser.root.clientHeight = 520;
   browser.render();
 
-  browser.setGroupBy("flat");
+  browser.setViewOptions({ groupBy: "flat" });
   assert.equal(browser.getGroupBy(), "flat");
 
   const mountedRows = browser.root.querySelectorAll("[data-row-key]");

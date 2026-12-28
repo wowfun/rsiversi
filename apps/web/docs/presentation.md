@@ -1466,8 +1466,8 @@ reader partway through history leaves the position alone. The
 Search opens in place of the directory in the left sidebar. Its launcher and
 keyboard shortcut expand a collapsed rail or open the compact drawer. Repeating
 the shortcut focuses the existing search. A wide workbench keeps the selected
-conversation visible and usable. Results scroll below a fixed search field,
-archive filter and an accessible search action. Closing the sidebar releases the
+conversation visible and usable. Results scroll between a fixed search field
+and archive selector. Enter submits the query. Closing the sidebar releases the
 search, including pending requests. Opening search scrolls the full search
 area into view. Search text and results stay in memory
 only while search is open.
@@ -1502,8 +1502,20 @@ state only if both searches finished with no matches or errors. A partial
 scan keeps its progress notice and continuation action. A failed or stale
 message stream discards its excerpts and labels. Independently matched
 conversation titles remain available.
-The archive filter limits the view to archived title matches. When a
-message matches a visible title, show the excerpt in the same row. The
+Search shares the session list’s archive filter. The selector below
+the results shows the current choice. Changing it preserves the query,
+replaces both pending searches and updates View options without loading
+a second directory behind the search. Hide archived, All conversations
+and Archived only apply to titles and streamed message matches. External
+records and Sessions without known archive membership appear in Hide archived
+and All conversations. Archived only requires a known archived Session.
+Use the first match’s current Navigation label for the entire group.
+An archived result offers Unarchive when allowed. On touch screens,
+make the field, Close, archive selector, disclosures and actions at least
+44 CSS pixels high. Restoring it refreshes
+the current query and the directory when reopened.
+
+When a message matches a visible title, show the excerpt in the same row. The
 Session button keeps a pointer press and keyboard focus even when the
 displayed title changes during a search.
 Other message results follow the title page. Changing the title page keeps

@@ -605,7 +605,7 @@ test("row contributions keep published session identity through drafts, updates 
   toggle.onclick();
   assert.equal(current.size,8);
   const before = current.get("actionc");
-  browser.setGroupBy("flat");
+  browser.setViewOptions({ groupBy: "flat" });
   assert.equal(before.isActionValid(),false);
   assert.equal(current.size,8);
   browser.dispose();
@@ -643,7 +643,7 @@ test("workspace browser hides non-current blanks and pins the active blank first
   assert.deepEqual(ids(), ["b_local", "s0", "s1", "s2", "s3", "s4"],
     "active blank pins first without displacing the 5 initial saved rows; other blanks stay hidden");
 
-  browser.setGroupBy("flat");
+  browser.setViewOptions({ groupBy: "flat" });
   assert.deepEqual(ids(), ["b_local", "s0", "s1", "s2", "s3", "s4", "s5"],
     "flat view shows only the active blank first and hides other blanks");
 
@@ -788,9 +788,9 @@ test("a grouped refresh drops removed rows without losing the paging action or a
   assert.deepEqual(ids(),[]);
   toggle.click();
   assert.deepEqual(ids(),[1,2,3,4,5,10,13]);
-  browser.setGroupBy("flat");
+  browser.setViewOptions({ groupBy: "flat" });
   assert.equal(browser.root.querySelectorAll(".rsi-workspace-group").length,0);
-  browser.setGroupBy("workspace");
+  browser.setViewOptions({ groupBy: "workspace" });
   assert.equal(browser.root.querySelectorAll(".rsi-session-flat-tree").length,0);
   assert.deepEqual(ids(),[1,2,3,4,5,10,13]);
   browser.dispose();
@@ -803,7 +803,8 @@ test("flat paging waits for a page update when another read owns the directory",
     // The first read is skipped. End the listing on the next read so a retry loop cannot starve the test.
     if (calls.length === 2) state.setState(s => ({ ...s, recentNext: null }));
   });
-  browser.setGroupBy("flat");
+  browser.setViewOptions({ groupBy: "flat" });
+  browser.render();
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(calls, ["next"]);
   store.setState(s => ({ ...s, recentNext: { token: "new page" } }));
@@ -820,7 +821,8 @@ test("flat paging recovers from an expired cursor with a first-page refresh and 
   });
   const { root } = browser;
   root.scrollHeight = 2000;
-  browser.setGroupBy("flat");
+  browser.setViewOptions({ groupBy: "flat" });
+  browser.render();
   const page = () => root.querySelector('[data-action="page-sessions"]');
   assert.equal(page().textContent, t("nav.loadOlder"));
   await page().onclick();
@@ -896,7 +898,7 @@ test("workspace-browser persists rsi.workspace.view lazily only when non-default
   assert.equal(localStorage.getItem("rsi.workspace.view"), null);
 
   // Switch to flat mode -> persists rsi.workspace.view JSON and renders virtualized list.
-  browser.setGroupBy("flat");
+  browser.setViewOptions({ groupBy: "flat" });
   assert.deepEqual(JSON.parse(localStorage.getItem("rsi.workspace.view")), {
     groupBy: "flat",
     orderBy: "updated",
@@ -927,12 +929,137 @@ test("workspace-browser persists rsi.workspace.view lazily only when non-default
   assert.equal(localStorage._writes, 1);
 
   // Switching back to default ("workspace", "updated", "default") removes the key.
-  browser2.setGroupBy("workspace");
+  browser2.setViewOptions({ groupBy: "workspace" });
   assert.equal(localStorage.getItem("rsi.workspace.view"), null);
   assert.equal(localStorage._removes, 1);
 
   browser.dispose();
   browser2.dispose();
+});
+
+test("archive filter changes while searching defer directory reads until visible, then follow its current revision", async () => {
+  const { doc } = createFakeEnv();
+  const revisions = [];
+  const controller = {
+    attention:new AttentionStore(),
+    store:createStore({
+      workspaces:[{id:"ws",name:"Workspace",path:"/ws",location:{kind:"local"}}], sessions:[],
+      activeWorkspaceId:"ws", activeWorkspace:{path:"/ws",location:{kind:"local"}},
+    }),
+    hasRetainedWorkspaceDraft: () => false,
+    directoryRevision:"unread",
+    async searchConversations(query, after, signal, archived) {
+      assert.equal(query,"");
+      assert.equal(archived,true);
+      const revision = this.directoryRevision;
+      revisions.push(revision);
+      return {metadata_revision:revision, entries:revision==="unread" ? [
+        {session:"archived",workspace:"ws",path:"/ws",metadata:{archived:true,title:"Older title"}},
+      ] : []};
+    },
+  };
+  const browser = createWorkspaceBrowser(doc, controller, () => {}, () => {}, () => true, new SlotRegistry());
+  doc.body.append(browser.root);
+  const archived = () => browser.root.querySelector('[data-session-id="archived"]');
+  try {
+    browser.render();
+    browser.hide();
+    browser.setViewOptions({archivedFilter:"only"});
+    assert.deepEqual(revisions,[]);
+    browser.render();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(archived());
+    browser.render();
+    browser.hide();
+    controller.directoryRevision = "restored";
+    browser.setViewOptions({archivedFilter:"show"});
+    assert.deepEqual(revisions,["unread"]);
+    browser.render();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(archived(),null);
+    assert.deepEqual(revisions,["unread","restored"]);
+  } finally {
+    browser.dispose();
+  }
+});
+
+function historyDirectory(archivedFilter = "default") {
+  return {
+    getViewOptions: () => ({ archivedFilter }),
+    setViewOptions(options) { archivedFilter = options.archivedFilter; },
+  };
+}
+
+test("history and the directory share archive scope for title and message hits across frames", async () => {
+  const {doc, win} = createFakeEnv();
+  const previous = globalThis.window;
+  globalThis.window = win;
+  const filters = [], streams = [], restored = [];
+  const directory = historyDirectory();
+  const search = createHistorySearch(doc, {
+    store: createStore({sessions:[{sessionId:"old",title:"Find formerly active",cwd:"/ws"}],canArchive:true}),
+    async searchConversations(query, after, signal, archived) {
+      filters.push(archived);
+      return { entries: archived === false ? [] : [
+        {session:"named",path:"/archived",metadata:{title:"Find saved",archived:true}},
+      ], next:null, can_archive:true };
+    },
+    mux: { subscribe(_path, _input, handlers) {
+      streams.push(handlers);
+      return () => { handlers.stopped = true; };
+    }},
+    async archiveSession(id, action) { restored.push([id,action]); },
+  }, () => {}, directory);
+  doc.body.append(search.element);
+  try {
+    const form = search.element.querySelector("form");
+    const selector = form.querySelector("select");
+    const input = form.querySelector("input[role='searchbox']");
+    input.value = "find";
+    form.dispatchEvent({type:"submit"});
+    const emit = async stream => {
+      const match = id => ({
+        scope:{conversation:{kind:id==="journal"?"external":"native",id}},
+        hit:{preview:"Find "+id},highlights:[],label:"/ws",
+      });
+      stream.onItem({type:"matches",labels:{
+        old:{title:"Find older",archived:true},live:{title:"Current",archived:false},
+      },matches:["live","old","journal"].map(match)});
+      stream.onItem({type:"matches",labels:{},matches:[match("old")]});
+      await new Promise(resolve => setImmediate(resolve));
+    };
+    const ids = () => [...form.querySelectorAll("[data-session-id]")].map(b=>b.dataset.sessionId).sort();
+    await emit(streams[0]);
+    assert.deepEqual(ids(), ["live"]);
+    assert(form.textContent.includes("Find journal"));
+    assert.equal(selector?.value,"default");
+    selector.value = "only";
+    selector.dispatchEvent({type:"change"});
+    assert.equal(input.value,"find");
+    assert.equal(directory.getViewOptions().archivedFilter, "only");
+    assert.equal(streams[0].stopped,true);
+    await emit(streams[0]);
+    await emit(streams[1]);
+    assert.deepEqual(ids(), ["named","old"]);
+    assert(!form.textContent.includes("Find journal"));
+    assert.equal(form.querySelector("summary").textContent,"+1");
+    assert.equal(form.querySelectorAll("[data-action='restore-archived']").length,2);
+    selector.value = "show";
+    selector.dispatchEvent({type:"change"});
+    await emit(streams[2]);
+    assert.deepEqual(ids(), ["live","named","old"]);
+    assert.deepEqual(filters,[false,true,null]);
+    const restore = form.querySelector("[data-session-id='old']").parentElement.querySelector("[data-action='restore-archived']");
+    restore.focus();
+    restore.click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(restored,[["old","restore"]]);
+    assert.equal(streams.length,4);
+    assert.equal(doc.activeElement,input);
+  } finally {
+    search.dispose();
+    globalThis.window = previous;
+  }
 });
 
 test("history renders the current native label with its first excerpt without another lookup and keeps external records separate", async () => {
@@ -968,7 +1095,7 @@ test("history renders the current native label with its first excerpt without an
     async searchConversations(){return {entries:[],next:null,can_archive:false};},
     async selectSession(item) { selected = item; },
   };
-  const search = createHistorySearch(doc, controller, () => {});
+  const search = createHistorySearch(doc, controller, () => {}, historyDirectory("show"));
   try {
     const input = search.element.querySelector("input[role='searchbox']");
     input.value = "match";
@@ -1016,7 +1143,7 @@ test("history promotes the same focused title button and never leaves a duplicat
     searchConversations: () => titles.promise,
     mux: {subscribe(_path, _input, handlers) {body = handlers; return () => {};}},
     selectSession: item => { selected = item; },
-  }, () => {});
+  }, () => {}, historyDirectory("show"));
   try {
     const form = search.element.querySelector("form");
     search.element.querySelector("input[role='searchbox']").value = "find";
@@ -1074,7 +1201,7 @@ test("history keeps the strongest phrase in view and scans secrets before shorte
       handlers.onItem({type:"done",progress:{discovery_complete:true,pending_sources:0}});
       return () => {};
     }},
-  }, () => {});
+  }, () => {}, historyDirectory());
   try {
     search.element.querySelector("input[role='searchbox']").value = '"blue" sky';
     search.element.querySelector("form").dispatchEvent({type:"submit"});
@@ -1108,7 +1235,7 @@ test("history waits for the saved titles and message scan before announcing no m
       return titles.promise;
     },
     mux: { subscribe(_path, _input, handlers) { body = handlers; return () => {}; } },
-  }, () => {});
+  }, () => {}, historyDirectory());
   try {
     const input = search.element.querySelector("input[role='searchbox']");
     const form = search.element.querySelector("form");
@@ -1196,7 +1323,7 @@ test("history commits a whole-field edit once and debounces typing, synthetic ev
     mux: { subscribe(_path, {query}) { calls.push(["body",query]); return () => {}; } },
     searchConversations(query) { calls.push(["title",query]); return new Promise(() => {}); },
   };
-  const search = createHistorySearch(doc, controller, () => {});
+  const search = createHistorySearch(doc, controller, () => {}, historyDirectory());
   try {
     const input = search.element.querySelector("input[role='searchbox']");
     const submit = () => search.element.querySelector("form").dispatchEvent({type:"submit"});
@@ -1287,7 +1414,7 @@ test("live history starts alongside title search and resumes result or discovery
   };
 
   try {
-    const search = createHistorySearch(doc, controller, () => search.dispose());
+    const search = createHistorySearch(doc, controller, () => search.dispose(), historyDirectory());
     const dialog = search.element;
     doc.body.append(dialog);
     const form = dialog.querySelector("form");
@@ -1602,7 +1729,8 @@ test("flat Session controls follow reused rows while an earlier pin is pending",
   };
   const browser = createWorkspaceBrowser(doc, controller, () => {}, item => archives.push(item.sessionId), () => true, new SlotRegistry());
   doc.body.append(browser.root);
-  browser.setGroupBy("flat");
+  browser.setViewOptions({ groupBy: "flat" });
+  browser.render();
   const row = browser.root.querySelector('[data-session-id="s0"]');
   controller.attention.rows.setState(unread("s0"));
   assert.ok(row.querySelector(".rsi-badge-attention"));
@@ -1703,7 +1831,8 @@ test("workspace-browser flat scroll reconciles synchronously without rAF delay a
     const browser = createWorkspaceBrowser(doc, controller, () => {}, () => {}, () => true, slots);
     browser.root.clientHeight = 800;
     doc.body.appendChild(browser.root);
-    browser.setGroupBy("flat");
+    browser.setViewOptions({ groupBy: "flat" });
+    browser.render();
 
     const tree = browser.root.querySelector(".rsi-session-flat-tree");
     tree.getBoundingClientRect = () => ({top:-browser.root.scrollTop, width:220});
@@ -1996,7 +2125,8 @@ test("workspace-browser flat scroll rebinds session-menu and action controls syn
   const browser = createWorkspaceBrowser(doc, controller, () => {}, () => {}, () => true, slots);
   browser.root.clientHeight = 340;
   doc.body.appendChild(browser.root);
-  browser.setGroupBy("flat");
+  browser.setViewOptions({ groupBy: "flat" });
+  browser.render();
 
   const initialMounts = menuMounts;
   assert.ok(initialMounts > 0);
@@ -2023,10 +2153,10 @@ test("workspace-browser flat scroll rebinds session-menu and action controls syn
   );
 
   // Toggling flat -> workspace -> flat reuses pooled session-menu outlets with zero extra mounts.
-  browser.setGroupBy("workspace");
+  browser.setViewOptions({ groupBy: "workspace" });
   const afterWorkspaceMounts = menuMounts;
   browser.root.scrollTop = 0;
-  browser.setGroupBy("flat");
+  browser.setViewOptions({ groupBy: "flat" });
   assert.equal(menuMounts, afterWorkspaceMounts, "pooled flat rows must reuse session-menu outlets across flat toggles");
   const reopenedFirst = browser.root.querySelector(".rsi-session-flat-row");
   assert.equal(reopenedFirst.querySelector('[data-action="pin-session"]').getAttribute("data-pin-session"), "conv-0001");

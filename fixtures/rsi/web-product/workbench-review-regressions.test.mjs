@@ -2559,6 +2559,7 @@ Object.assign(window.__E2E__, {
     await checkDirectoryFlows(context, serverOrigin, locale);
     await checkRemoteEnvironment(context, serverOrigin, locale);
     await checkMaskedSessionTitle(context, serverOrigin, locale);
+    await checkHistoryArchive(context, serverOrigin, locale);
     await checkAuxiliaryMasks(context, serverOrigin);
     await checkReviewRows(context, serverOrigin, locale);
     await checkNativePicker(context, serverOrigin, locale);
@@ -2669,6 +2670,15 @@ Object.assign(window.__E2E__, {
         '[data-action=search-history]', '[data-action=session-view-options]',
         '[data-action=add-workspace]', '[data-action=footer-menu]',
       ].join(',')), 6);
+      await nav.locator('[data-action=search-history]').tap();
+      const history = nav.locator('search.rsi-history-search');
+      await touchTargets(history.locator('[role=searchbox], [data-action=close-search], select'), 3);
+      const historyQuery = history.getByRole('searchbox');
+      await historyQuery.fill('paged query');
+      await historyQuery.press('Enter');
+      await history.getByRole('button', {name:locale === 'en' ? 'More results' : '更多结果'}).tap();
+      await touchTargets(history.locator('summary, footer button'), 2);
+      await history.locator('[data-action=close-search]').tap();
       await nav.locator('[data-action=footer-menu]').tap();
       await touchTargets(nav.locator('.rsi-footer-menu button'), 2);
       await nav.locator('[data-action=logout]').tap();
@@ -7563,6 +7573,71 @@ async function checkConnectorTabs(context, origin, locale) {
   } finally {
     await page.close();
   }
+}
+
+async function checkHistoryArchive(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:1280, height:920});
+    await openWorkbench(page, origin);
+    await page.evaluate(() => {
+      const { controller } = window.__E2E__;
+      let archived = true;
+      const call = controller.mux.call.bind(controller.mux);
+      controller.mux.call = async (path, request, signal) => {
+        if (path.endsWith("/navigation/archive/1/mutation")) {
+          if (request.session !== "older" || request.action !== "restore" || !archived) throw Error("Unexpected restore");
+          archived = false;
+          return {session:"older",metadata:{archived}};
+        }
+        if (path.endsWith("/navigation/query/6/read") && request.filter.archived === true) {
+          return {entries:[],next:null,can_archive:true};
+        }
+        return call(path, request, signal);
+      };
+      const subscribe = controller.mux.subscribe.bind(controller.mux);
+      controller.mux.subscribe = (path, body, handlers) => {
+        if (!path.endsWith("/history/search-stream/2/stream")) return subscribe(path, body, handlers);
+        const match = id => ({label:"/repo",scope:{conversation:{kind:"native",id}},
+          hit:{preview:"Match "+id}, highlights:[]});
+        handlers.onItem({type:"matches",labels:{older:{title:"Earlier",archived},live:{title:"Today",archived:false}},
+          matches:[match("older"),match("live")]});
+        handlers.onItem({type:"done",progress:{discovery_complete:true,pending_sources:0}});
+        return () => {};
+      };
+    });
+    const search = page.locator("search.rsi-history-search");
+    const query = search.getByRole("searchbox");
+    const filter = search.getByRole("combobox");
+    const ids = () => search.locator("[data-session-id]").evaluateAll(rows => rows.map(row => row.dataset.sessionId));
+    await page.locator('[data-action="search-history"]:visible').first().click();
+    await query.fill("match");
+    await query.press("Enter");
+    assert.deepEqual(await ids(), ["live"]);
+    await filter.selectOption("only");
+    assert.equal(await query.inputValue(),"match");
+    assert.deepEqual(await ids(), ["older"]);
+    await query.press("Escape");
+    await page.locator('[data-action="session-view-options"]').click();
+    assert.equal(await page.locator('[data-action="filter-only-archived"]').getAttribute("aria-checked"), "true");
+    await page.locator('[data-action="filter-show-archived"]').click();
+    await page.locator('[data-action="search-history"]:visible').first().click();
+    assert.equal(await filter.inputValue(), "show");
+    await query.fill("match");
+    await query.press("Enter");
+    assert.deepEqual(await ids(), ["older","live"]);
+    const unarchive = search.locator('[data-action="restore-archived"]');
+    await unarchive.focus();
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"history-archive-"+locale+".png")});
+    await unarchive.press("Enter");
+    await unarchive.waitFor({state:"detached"});
+    assert(await query.evaluate(el => el === document.activeElement));
+    assert.deepEqual(await ids(), ["older","live"]);
+    await filter.selectOption("only");
+    assert.deepEqual(await ids(), []);
+    await filter.selectOption("default");
+    assert.deepEqual(await ids(), ["older","live"]);
+  } finally { await page.close(); }
 }
 
 async function checkMaskedSessionTitle(context, origin, locale) {

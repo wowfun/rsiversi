@@ -159,7 +159,7 @@ export async function readConversations(
   query: string,
   after: object | null,
   signal: AbortSignal,
-  archived = false,
+  archived: boolean | null = false,
   limit?: number,
 ) {
   const filter = {query, archived, workspace:{kind:"all"}};
