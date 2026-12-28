@@ -40,8 +40,8 @@ model exactly; there is no alias, fallback, or request-level endpoint override.
 freezes the request, route, config generation, credential source and retry
 policy. Its redacted snapshot identifies the preparation by call ID. `start`
 consumes that prepared value and performs one provider
-attempt. Callers validate terminal success by draining the normalized stream
-through the matching assembler.
+attempt. Callers drain the normalized stream and check
+[terminal success](docs/architecture.md#streams-and-media) before using a result.
 
 Deferred Language work remains an explicit provider API rather than a retry
 mode. It is reachable through the same generation-pinned Language Local

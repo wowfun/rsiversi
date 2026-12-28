@@ -35,10 +35,18 @@ enum Target {
     Fixed(ModelRef),
 }
 
+fn explicit<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    decoder: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(decoder).map(Some)
+}
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Choice {
+    #[serde(deserialize_with = "explicit")]
     model: Option<Target>,
+    #[serde(deserialize_with = "explicit")]
     reasoning_effort: Option<ReasoningEffortId>,
 }
 
@@ -46,7 +54,9 @@ struct Choice {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Preferences {
+    #[serde(default, deserialize_with = "explicit")]
     model: Option<ModelRef>,
+    #[serde(default, deserialize_with = "explicit")]
     reasoning_effort: Option<ReasoningEffortId>,
     pub(super) generate_titles: bool,
     #[serde(default)]
@@ -144,17 +154,25 @@ pub(super) fn settings() -> SettingsSpec {
         defaults: json!({"generate_titles":true}),
         base: json!({}),
         metadata: SettingsMetadata {
-            applies:SettingsApply::Live,
-            description:"Model choices for titles, review, timeline reports and translation. Requests can send content to another provider and incur charges.".into(),
-            sensitive_fields:vec![],
-            schema:json!({"type":"object","additionalProperties":false,"properties":{
+            applies: SettingsApply::Live,
+            description: concat!(
+                "Choose models for session titles and tool review. Timeline reports and ",
+                "translations use these preferences when a caller requests them. Protected ",
+                "sessions stay on their primary deployment. Requests can incur charges and ",
+                "send content to the selected provider."
+            )
+            .into(),
+            sensitive_fields: vec![],
+            schema: json!({"type":"object","additionalProperties":false,"properties":{
                 "generate_titles":{"type":"boolean","default":true},
                 "model":model, "reasoning_effort":effort,
                 "session_title":task, "auto_review":task, "timeline_report":task, "translation":task
             }}),
         },
-        validator:Arc::new(ValidateWith(|value:&Value| {
-            Preferences::deserialize(value).map(|_| ()).map_err(|error| SettingsError::InvalidInput(error.to_string()))
+        validator: Arc::new(ValidateWith(|value: &Value| {
+            Preferences::deserialize(value)
+                .map(|_| ())
+                .map_err(|error| SettingsError::InvalidInput(error.to_string()))
         })),
     }
 }
@@ -233,5 +251,63 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn each_task_honors_the_primary_boundary_even_for_a_fixed_override() {
+        let primary = ModelRef::new("first", "main").unwrap();
+        for (key, task) in [
+            ("session_title", Task::SessionTitle),
+            ("translation", Task::Translation),
+            ("timeline_report", Task::TimelineReport),
+            ("auto_review", Task::AutoReview),
+        ] {
+            let preferences = |model: Value| {
+                Preferences::deserialize(&json!({
+                    "generate_titles":true,
+                    (key): {"model":model,"reasoning_effort":"medium"}
+                }))
+                .unwrap()
+            };
+            for model in [json!("auxiliary"), json!("primary")] {
+                let selected = preferences(model)
+                    .route(task, &primary, true)
+                    .unwrap()
+                    .select(&levels())
+                    .unwrap();
+                assert_eq!(selected.model, primary);
+                assert_eq!(selected.reasoning_effort.unwrap().as_str(), "medium");
+            }
+            let local = preferences(json!({"deployment":"first","model":"fast"}));
+            let selected = local
+                .route(task, &primary, true)
+                .unwrap()
+                .select(&levels())
+                .unwrap();
+            assert_eq!(selected.model, ModelRef::new("first", "fast").unwrap());
+            assert_eq!(selected.reasoning_effort.unwrap().as_str(), "medium");
+            let remote = preferences(json!({"deployment":"second","model":"fast"}));
+            assert!(remote.route(task, &primary, true).is_none());
+            assert_eq!(
+                remote
+                    .route(task, &primary, false)
+                    .unwrap()
+                    .model
+                    .deployment(),
+                "second"
+            );
+        }
+    }
+
+    #[test]
+    fn only_absent_choices_can_inherit_the_default_route_or_effort() {
+        for invalid in [
+            json!({"generate_titles":true, "model":null}),
+            json!({"generate_titles":true, "reasoning_effort":null}),
+            json!({"generate_titles":true, "session_title":{"model":null}}),
+            json!({"generate_titles":true, "auto_review":{"reasoning_effort":null}}),
+        ] {
+            assert!(Preferences::deserialize(&invalid).is_err());
+        }
     }
 }

@@ -10,8 +10,8 @@ use rsi_agent_session_protocol::{ModelSelection, SessionHeader, SessionId, TurnI
 use rsi_agent_turn_protocol::{ModelSupport, ModelSupportContract};
 use rsi_ai_protocol::{
     ContentDelta, ContentStart, FinishReason, LanguageCall, LanguageCallContract,
-    LanguageCallOrigin, LanguageEvent, LanguageRequest, LanguageSettings, LanguageStream, Message,
-    ModelRef,
+    LanguageCallOrigin, LanguageEvent, LanguageRequest, LanguageSettings, LanguageStream,
+    LanguageStreamValidator, Message, ModelRef,
 };
 use rsi_meta::{
     ActivationPlan, ConfigValue, Context, MetaError, PluginFactory, PreparedActivation,
@@ -191,64 +191,127 @@ async fn title(
 }
 
 async fn read_title(mut stream: LanguageStream) -> Option<String> {
-    let mut title = String::new();
+    let mut grammar = LanguageStreamValidator::new();
+    let mut blocks = Vec::<String>::new();
+    let mut remaining = 256_usize;
     while let Some(event) = stream.next().await {
-        match event.ok()? {
+        let event = event.ok()?;
+        grammar.push(&event).ok()?;
+        match event {
             LanguageEvent::ContentDelta {
                 delta: ContentDelta::Text(text),
-                ..
+                index,
             } => {
-                if title.len() + text.len() > 256 {
-                    return None;
-                }
-                title.push_str(&text);
+                remaining = remaining.checked_sub(text.len())?;
+                blocks[usize::try_from(index).expect("validated content index")].push_str(&text);
             }
             LanguageEvent::Finished {
                 reason: FinishReason::Stop,
                 ..
-            } => {
-                let text = title.trim().trim_matches(['"', '“', '”']).trim();
-                return (!text.is_empty() && !text.contains(['\n', '\r'])).then(|| text.to_owned());
-            }
+            } => {}
             LanguageEvent::ContentStarted {
                 content: ContentStart::ToolCall { .. },
                 ..
             }
             | LanguageEvent::Finished { .. }
             | LanguageEvent::Failed { .. } => return None,
+            LanguageEvent::ContentStarted { .. } => blocks.push(String::new()),
             _ => {}
         }
     }
-    None
+    grammar.finish().ok()?;
+    let title = blocks.into_iter().collect::<String>();
+    let text = title.trim().trim_matches(['"', '“', '”']).trim();
+    (!text.is_empty() && !text.contains(['\n', '\r'])).then(|| text.to_owned())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn stream(events: Vec<LanguageEvent>) -> LanguageStream {
+        Box::pin(futures_util::stream::iter(events.into_iter().map(Ok)))
+    }
+
+    fn response(text: &str, reason: FinishReason) -> Vec<LanguageEvent> {
+        vec![
+            LanguageEvent::ContentStarted {
+                index: 0,
+                content: ContentStart::Reasoning,
+            },
+            LanguageEvent::ContentDelta {
+                index: 0,
+                delta: ContentDelta::Reasoning("not a title".into()),
+            },
+            LanguageEvent::ContentFinished { index: 0 },
+            LanguageEvent::ContentStarted {
+                index: 1,
+                content: ContentStart::Text,
+            },
+            LanguageEvent::ContentDelta {
+                index: 1,
+                delta: ContentDelta::Text(text.into()),
+            },
+            LanguageEvent::ContentFinished { index: 1 },
+            LanguageEvent::Finished {
+                reason,
+                replay: None,
+            },
+        ]
+    }
+
     #[tokio::test]
     async fn only_complete_visible_titles_are_used() {
+        let limit = "ä".repeat(128);
         for (text, reason, expected) in [
             ("  “整理目录” ", FinishReason::Stop, Some("整理目录")),
             ("Two\nlines", FinishReason::Stop, None),
             ("Cut off", FinishReason::MaxTokens, None),
             (" ", FinishReason::Stop, None),
+            (limit.as_str(), FinishReason::Stop, Some(limit.as_str())),
+            (&format!("{limit}x"), FinishReason::Stop, None),
         ] {
-            let events = [
-                LanguageEvent::ContentDelta {
-                    index: 0,
-                    delta: ContentDelta::Reasoning("not a title".into()),
-                },
-                LanguageEvent::ContentDelta {
-                    index: 1,
-                    delta: ContentDelta::Text(text.into()),
-                },
-                LanguageEvent::Finished {
-                    reason,
-                    replay: None,
-                },
-            ];
-            let stream = Box::pin(futures_util::stream::iter(events.into_iter().map(Ok)));
-            assert_eq!(read_title(stream).await.as_deref(), expected);
+            let title = read_title(stream(response(text, reason))).await;
+            assert_eq!(title.as_deref(), expected);
         }
+    }
+
+    #[tokio::test]
+    async fn malformed_or_unterminated_streams_leave_the_prompt_label() {
+        let mut missing_start = response("Unopened", FinishReason::Stop);
+        missing_start.remove(3);
+        let mut missing_finish = response("Unfinished", FinishReason::Stop);
+        missing_finish.pop();
+        let mut extra_event = response("Unreliable", FinishReason::Stop);
+        extra_event.push(LanguageEvent::ContentStarted {
+            index: 2,
+            content: ContentStart::Text,
+        });
+        for events in [missing_start, missing_finish, extra_event] {
+            assert_eq!(read_title(stream(events)).await, None);
+        }
+    }
+
+    #[tokio::test]
+    async fn interleaved_blocks_form_a_title_in_content_order() {
+        let mut events = response("First", FinishReason::Stop);
+        events.splice(
+            4..4,
+            [
+                LanguageEvent::ContentStarted {
+                    index: 2,
+                    content: ContentStart::Text,
+                },
+                LanguageEvent::ContentDelta {
+                    index: 2,
+                    delta: ContentDelta::Text(" second".into()),
+                },
+                LanguageEvent::ContentFinished { index: 2 },
+            ],
+        );
+        assert_eq!(
+            read_title(stream(events)).await.as_deref(),
+            Some("First second")
+        );
     }
 }

@@ -99,10 +99,11 @@ establish inference or Tool compatibility; invocation still follows Prepare/Star
 
 Language output is indexed start/delta/end content followed by exactly one
 Finished or Failed event. Image output uses bounded ordered chunks and a
-terminal event. Assemblers enforce sequence grammar, total bounds, and terminal
-presence; transport EOF is not success. Raw provider streams are normalized but
-are not a success boundary until the owning caller finishes the corresponding
-assembler. A durable owner that persists deferred checkpoints must bind each
+terminal event. Callers drain every event through the corresponding assembler
+and check its final result. A caller retaining only bounded visible text can
+use the same [language stream validator](../protocol/README.md) directly.
+It must finish validation at EOF and require a normal stop before publishing
+the text. A durable owner that persists deferred checkpoints must bind each
 checkpoint to its exact prepared-call snapshot and route generation.
 
 Requests carry locator-free media descriptors for untrusted provider input.
