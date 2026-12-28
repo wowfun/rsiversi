@@ -4734,21 +4734,30 @@ export function mountWorkbenchApp(
       addTabBtn.toggleAttribute("hidden",state.openTabs.some(isGuideTab));
       pin.toggleAttribute("hidden",!isGuideTab(rightTab));
       setToggle(pin,state.guidePinned,state.guidePinned ? "dock.unpinGuide" : "dock.pinGuide");
-      setToggle(splitBtn,!!state.secondaryTab,state.secondaryTab ? "dock.unsplit" : "dock.split");
+      if (setToggle(splitBtn,!!state.secondaryTab,state.secondaryTab ? "dock.unsplit" : "dock.split") && resize) {
+        if (state.secondaryTab) resize.observe(rightAside);
+        else resize.unobserve(rightAside);
+      }
       floatBtn.toggleAttribute("hidden",isGuideTab(rightTab) && openTabs.length === 1);
       if (setToggle(fullscreenBtn,state.fullscreen,state.fullscreen ? "dock.exitFullscreen" : "dock.fullscreen")) {
         fullscreenBtn.replaceChildren(icon(doc,state.fullscreen ? "exit-fullscreen" : "fullscreen"));
       }
     }
-    syncControls(dockState);
     // Either divider can shrink the primary strip without a window resize.
     let width = 0;
     const resize = secondary ? null : new doc.defaultView!.ResizeObserver(entries => {
-      const next = entries[0]!.contentRect.width;
-      if (next && next < width) revealSelectedTab();
-      width = next;
+      for (const {target,contentRect} of entries) {
+        const next = contentRect.width;
+        if (target === rightAside) {
+          if (next) splitSize.resize(next);
+        } else {
+          if (next && next < width) revealSelectedTab();
+          width = next;
+        }
+      }
     });
     resize?.observe(tabs.strip);
+    syncControls(dockState);
     return { header, closeBtn, update:syncControls, dispose() { resize?.disconnect(); tabs.dispose(); header.remove(); } };
   }
 

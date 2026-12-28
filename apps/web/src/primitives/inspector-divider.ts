@@ -122,16 +122,30 @@ function separator(inspector: HTMLElement, className: string, minimum: number) {
 export function createSplitDivider(inspector: HTMLElement, set: (fraction: number) => void, bindDrag: BindDrag) {
   const divider = separator(inspector, "rsi-dock-split-divider", DOCK_SPLIT_MIN_FRACTION * 100);
   divider.setAttribute("aria-valuemax", String(DOCK_SPLIT_MAX_FRACTION * 100));
+  let minimum = DOCK_SPLIT_MIN_FRACTION;
+  let preferred: number;
   let ratio: number;
   function sync(next: number) {
-    ratio = next;
+    preferred = next;
+    const visible = Math.max(minimum, Math.min(1 - minimum, next));
+    if (ratio === visible && divider.isConnected) return;
+    ratio = visible;
     inspector.style.gridTemplateColumns = `minmax(0, calc(${ratio * 100}% - 0.5px)) 0px minmax(0, 1fr)`;
     divider.setAttribute("aria-valuenow", String(Math.round(ratio * 100)));
   }
+  function resize(width: number) {
+    // Keep the minimum share of a 560px split usable when its inspector shrinks.
+    const next = Math.max(DOCK_SPLIT_MIN_FRACTION, Math.min(0.5, 112 / width));
+    if (next === minimum) return;
+    minimum = next;
+    divider.setAttribute("aria-valuemin", String(Math.round(minimum * 100)));
+    divider.setAttribute("aria-valuemax", String(Math.round((1 - minimum) * 100)));
+    sync(preferred);
+  }
   divider.addEventListener("keydown", event => {
     switch (event.key) {
-      case "ArrowLeft": set(ratio - 0.05); break;
-      case "ArrowRight": set(ratio + 0.05); break;
+      case "ArrowLeft": if (ratio > minimum) set(ratio - 0.05); break;
+      case "ArrowRight": if (ratio < 1 - minimum) set(ratio + 0.05); break;
       case "Home": set(DOCK_SPLIT_MIN_FRACTION); break;
       case "End": set(DOCK_SPLIT_MAX_FRACTION); break;
       default: return;
@@ -140,10 +154,10 @@ export function createSplitDivider(inspector: HTMLElement, set: (fraction: numbe
   });
   bindDrag(divider, event => {
     const width = inspector.clientWidth;
-    const initial = ratio;
-    return move => set(initial + (move.clientX - event.clientX) / width);
+    const initial = ratio, saved = preferred;
+    return move => set(move.clientX === event.clientX ? saved : initial + (move.clientX - event.clientX) / width);
   });
-  return { divider, sync };
+  return { divider, sync, resize };
 }
 
 export function createWidthDivider(panel: HTMLElement, bindDrag: BindDrag, options: {

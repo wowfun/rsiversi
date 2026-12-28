@@ -196,8 +196,12 @@ viewport keeps an open Tasks view and expanded job output visible. The
 running job shortcut, job heading, Stop and finished group disclosure have
 44 pixel touch targets.
 Choosing the current secondary tab as primary ends the split. The split
-separator exposes the primary share as a percentage. Left and Right adjust
-it by five percentage points. Home and End select its limits. One pointer
+separator exposes the displayed primary share and its limits as percentages.
+Below the split opening width, keep at least 112 CSS pixels for each
+pane, the narrowest share at opening. A narrower inspector limits the
+displayed split without overwriting the preferred ratio. Left and Right
+move from the displayed split by five percentage points, stopping at its
+limits. Home and End select the extremes. One pointer
 at a time can drag the inspector edge, split separator or floating header
 grip. Embedded pages cannot take over the gesture, even if pointer capture
 ends early. Release applies the final position. Pointer cancellation,
@@ -411,7 +415,7 @@ Markdown indented beneath the title without a left border bar. Closing it releas
 the same reply text leave the message body untouched. The disclosure
 retains keyboard focus through updates and settlement. Automatic folding
 keeps the enclosing Turn and step open when either would hide that focus.
-Context injection and system prompt rows render as compact 24px disclosures
+Context injection and system prompt rows start as compact 24px disclosures
 with leading icons (`Context injection · <localized source>` and `System prompt`, without
 trailing angle brackets or button hover frames). Opening a disclosure reads
 only its recorded input, prompt or compaction summary. Closing it releases the
@@ -2578,6 +2582,11 @@ the same inset as on desktop.
 The prompt identifies the follow-up target and shares the main composer's
 hint contrast in both themes. The model uses the compact secondary text
 style. Long labels truncate before the attachment and send controls.
+Narrow split panes give up empty transcript gutters before wrapping
+messages, notifications and actions. In a narrow side conversation
+the source of a context record can continue below its label. Keep
+both readable. Wrap the side composer controls and footer readings
+as needed to keep every action reachable.
 Interaction cards belong to their displayed
 conversation. Show timing and token counts only when supplied by the Host.
 In Detailed mode the final reply of a complete side Turn opens the same token
@@ -2586,8 +2595,8 @@ history, excluding inherited records, and close its breakdown when the row
 or pane retires. Opening a local process step exposes its context and system
 prompt controls. Only opening a control reads that record from the side
 Session. Inherited rows never read from the side Session. The breakdown stays focusable when the side pane fills the
-window. Keep the token count visible in the shorter side action row. Longer
-labels or larger targets wrap onto a second line as needed. Touch targets
+window. Keep the token count visible in the shorter side action row.
+Wrap the count and timestamp together when they fit on a line. Touch targets
 on task notifications include the card's border.
 Loading older history can complete an earlier partial Turn.
 A side conversation opens at the latest message, including when its

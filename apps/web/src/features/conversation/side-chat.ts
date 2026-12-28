@@ -405,7 +405,16 @@ function mountHistory(
         }
         if (nextUsage?.tokens) {
           const host = row.querySelector(".rsi-entry-actions") ?? row;
-          host.insertBefore(statistics.turnButton(nextUsage.tokens, nextUsage.sessionNumber), host.querySelector(":scope > time"));
+          const stamp = host.querySelector("time");
+          if (stamp?.parentElement === host) {
+            const pair = doc.createElement("span");
+            pair.className = "rsi-entry-readings";
+            host.append(pair);
+            pair.append(stamp);
+          }
+          const button = statistics.turnButton(nextUsage.tokens, nextUsage.sessionNumber);
+          if (stamp) stamp.before(button);
+          else host.append(button);
         }
         record.usage = nextUsage;
       }

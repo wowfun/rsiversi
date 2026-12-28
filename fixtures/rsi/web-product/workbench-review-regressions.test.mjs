@@ -3347,6 +3347,7 @@ Object.assign(window.__E2E__, {
       await checkPickerSeats(touch, serverOrigin, locale);
       await checkModelExtensions(touch, serverOrigin, locale);
       await checkChildFollowUp(touch,serverOrigin,locale,true);
+      await checkSideProcess(touch,serverOrigin,locale);
       await checkSideRootQuestion(touch,serverOrigin,locale,true);
       await checkTeamBoard(touch,serverOrigin,locale);
       await checkWorkspaceActions(touch, serverOrigin, locale);
@@ -23310,7 +23311,92 @@ async function checkSideProcess(context, origin, locale) {
     await trigger.press("Enter");
     assert.equal(await source.count(),0);
     assert.equal(await work.getAttribute("aria-expanded"),"true");
+    await checkNarrowSideSplit(page, pane, locale);
   } finally { await page.close(); }
+}
+
+async function checkNarrowSideSplit(page, primary, locale) {
+  await page.setViewportSize({width:1440,height:900});
+  await page.evaluate(async () => {
+    const {app,controller} = window.__E2E__;
+    await controller.preferences.save("appearance","content_font_size",20);
+    app.dock.openChatTab({id:"usage-fixture",title:"Usage"},{split:true});
+  });
+  const secondary = page.locator('[data-sidebar-chat="usage-fixture"]');
+  const input = secondary.locator("textarea");
+  await input.fill("Keep this side draft");
+  const handle = page.locator(".rsi-dock-split-divider");
+  const inspector = page.locator(".rsi-inspector-divider");
+  const preferred = () => page.evaluate(() => window.__E2E__.app.dock.store.getSnapshot().splitRatio);
+  const width = async pane => (await pane.boundingBox()).width;
+  const aria = async name => Number(await handle.getAttribute("aria-value" + name));
+  const checkShare = async () => {
+    const fraction = await width(primary) / (await width(primary) + await width(secondary));
+    assert(Math.abs(await aria("now") - fraction * 100) < 1, "separator must announce the displayed share");
+  };
+  await handle.press("Home");
+  const original = await width(primary);
+  assert.equal(await preferred(),.2);
+  await inspector.press("Home");
+  await page.waitForFunction(() => document.querySelector("#rsi-inspector").clientWidth <= 300);
+  const narrow = await width(primary);
+  assert(narrow >= 111 && narrow < original, "narrow primary pane width: " + narrow);
+  assert.equal(await preferred(),.2);
+  assert.equal(await aria("now"),await aria("min"));
+  await checkShare();
+  const title = primary.locator(".rsi-turn-trigger-title");
+  assert(await width(title) >= 50,"the source label stays readable");
+  assert(await primary.locator(".rsi-process-source").evaluate(source =>
+    source.clientWidth > 0 && source.scrollWidth <= source.clientWidth+1 &&
+    source.closest(".rsi-child-history").scrollWidth <= source.closest(".rsi-child-history").clientWidth+1),
+    "side notice labels fit without clipping their source");
+  if(process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"side-start-"+locale+".png")});
+  await handle.click();
+  assert.equal(await preferred(),.2,"pressing the handle without moving preserves its preferred split");
+  await handle.press("ArrowRight");
+  assert(await width(primary) > narrow+10, "the first key press moves from the visible minimum");
+  assert(await handle.evaluate(el=>document.activeElement===el));
+  await checkShare();
+  await handle.press("End");
+  assert.equal(await preferred(),.8);
+  assert(Math.abs(await width(secondary) - narrow) <= 1.5);
+  assert.equal(await aria("now"),await aria("max"));
+  await checkShare();
+  const stats = secondary.locator('[data-composer-stat="usage"] button');
+  await stats.waitFor();
+  const controls = await secondary.evaluate(pane => {
+    const {left,right} = pane.getBoundingClientRect();
+    const min = matchMedia("(pointer:coarse)").matches ? 44 : 24;
+    const errors = [];
+    const nodes = pane.querySelectorAll(".rsi-child-plus,.rsi-child-model-trigger,.rsi-send,[data-composer-stat] button");
+    if(nodes.length < 4) errors.push("missing composer controls");
+    for (const node of nodes) {
+      const r = node.getBoundingClientRect();
+      if(r.left < left || r.right > right || r.width < min || r.height < min ||
+          ![r.left+2,r.left+r.width/2,r.right-2].every(x => node.contains(document.elementFromPoint(x,r.top+r.height/2)))) {
+        errors.push([node.className,r.toJSON()]);
+      }
+    }
+    return errors;
+  });
+  assert.deepEqual(controls,[]);
+  if(await page.evaluate(()=>matchMedia("(pointer: coarse)").matches)) {
+    const reply = secondary.locator(".rsi-entry-assistant").last();
+    await reply.locator(".rsi-entry-actions").scrollIntoViewIfNeeded();
+    await checkMessageTargets(reply);
+  }
+  await stats.press("Enter");
+  const popup = secondary.locator(".rsi-stat-popup:popover-open");
+  await popup.waitFor();
+  await page.keyboard.press("Escape");
+  assert(await stats.evaluate(el=>document.activeElement===el));
+  if(process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"side-min-"+locale+".png")});
+  await inspector.press("End");
+  assert.equal(await preferred(),.8);
+  await page.waitForFunction(() => document.querySelector('.rsi-dock-split-divider').getAttribute("aria-valuenow")==="80");
+  assert(await width(secondary) > narrow);
+  await checkShare();
+  assert.equal(await input.inputValue(),"Keep this side draft");
 }
 
 async function checkSideMeterVisibility(context, origin) {
@@ -23744,7 +23830,10 @@ async function checkChildFollowUp(context, origin, locale, compact = false) {
     if (compact) {
       await page.setViewportSize({width:320,height:844});
       await checkMessageTargets(pane.locator(".rsi-entry-assistant"));
-      assert((await usage.boundingBox()).y >= (await helpful.boundingBox()).y + 44);
+      const meter = await usage.boundingBox();
+      assert(meter.y >= (await helpful.boundingBox()).y + 44);
+      const stamp = await pane.locator(".rsi-entry-assistant time").boundingBox();
+      assert(Math.abs(stamp.y + stamp.height/2 - meter.y - meter.height/2) <= 1);
       if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,
         `child-actions-${locale}-320.png`)});
     }
