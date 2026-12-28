@@ -1335,6 +1335,30 @@ async function checkPreviewRace(browser, origin, locale) {
     const primary = page.locator("#rsi-inspector-content");
     const secondary = page.locator("#rsi-inspector-secondary");
     await primary.locator("pre").waitFor();
+    const splitHandle = page.locator(".rsi-dock-split-divider");
+    const splitStrip = page.locator(".rsi-dock-header:not(.rsi-dock-secondary-header) .rsi-dock-tablist");
+    const tabs = () => splitStrip.evaluate(strip => {
+      const area = strip.getBoundingClientRect();
+      return Array.from(strip.querySelectorAll(".rsi-dock-tab"),tab => {
+        const box = tab.getBoundingClientRect();
+        return box.left >= area.left-1 && box.right <= area.right+1;
+      });
+    });
+    assert.deepEqual(await tabs(),[true,true],"show both touch tabs before wrapping split controls");
+    await touchTargets(splitStrip.locator(".rsi-dock-tab-close"),2);
+    await splitHandle.press("Home");
+    await page.waitForFunction(()=>{
+      const tab = document.querySelector("#rsi-inspector-selected");
+      const strip = tab.closest(".rsi-dock-tablist").getBoundingClientRect();
+      const rect = tab.getBoundingClientRect();
+      return rect.left >= strip.left-1 && rect.right <= strip.right+1;
+    });
+    assert(await splitHandle.evaluate(focused));
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"split-narrow-"+locale+".png")});
+    await touchTargets(splitStrip.locator('[aria-selected="true"] .rsi-dock-tab-close'),1);
+    await touchTargets(page.locator('[data-dock-action="split"][aria-pressed="true"]'),1);
+    for (let step=0;step<6;step++) await splitHandle.press("ArrowRight");
+    assert.deepEqual(await tabs(),[true,true],"the two titles fit after restoring the split width");
     await secondary.locator("pre").press("Control+f");
     await secondary.locator(".source-find input").fill("answer");
     assert.equal(await primary.locator(".source-find").count(),0);

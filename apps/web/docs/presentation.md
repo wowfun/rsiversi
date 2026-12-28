@@ -176,12 +176,13 @@ chat beside an active side chat when available, Diff Review beside other views,
 or Files beside Diff Review; tab drags to the trailing split zone and Session
 row drops onto the dock can also place any `RightDockTab` into the secondary
 split pane with its own tab strip header. Split headers wrap their controls
-when the tab and actions cannot share one row. Below 560 pixels of
-inspector width the headers stack above the two panes. The pane widths
-continue to follow the separator position. Both the selected tab's
-close button and the action to end the split stay reachable as the panel
-narrows. The visible separator is one CSS pixel wide at rest. Opening or closing
-the secondary pane keeps the primary view mounted. Resizing to a phone
+when the tab and actions cannot share one row. On touch screens, wrap
+the actions before clipping the first of two tabs. Below 560 pixels of
+inspector width the headers stack above the two panes. As the separator
+moves, the pane widths follow it and the selected tab, its close button
+and the action to end the split stay reachable. The visible separator
+is one CSS pixel wide at rest. Opening or closing the secondary pane
+keeps the primary view mounted. Resizing to a phone
 viewport keeps an open Tasks view and expanded job output visible. The
 running job shortcut, job heading, Stop and finished group disclosure have
 44 pixel touch targets.

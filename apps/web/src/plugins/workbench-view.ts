@@ -4816,7 +4816,15 @@ export function mountWorkbenchApp(
       }
     }
     syncControls(dockState);
-    return { header, closeBtn, update:syncControls, dispose() { tabs.dispose(); header.remove(); } };
+    // Either divider can shrink the primary strip without a window resize.
+    let width = 0;
+    const resize = secondary ? null : new doc.defaultView!.ResizeObserver(entries => {
+      const next = entries[0]!.contentRect.width;
+      if (next && next < width) revealSelectedTab();
+      width = next;
+    });
+    resize?.observe(tabs.strip);
+    return { header, closeBtn, update:syncControls, dispose() { resize?.disconnect(); tabs.dispose(); header.remove(); } };
   }
 
   let secondaryHeader: ReturnType<typeof buildDockHeader> | undefined;
@@ -6367,7 +6375,6 @@ export function mountWorkbenchApp(
       if (leftAside.dataset.animating) finishNavigation();
       dock.syncViewportWidth(window.innerWidth, window.innerHeight);
       if (dock.store.getSnapshot() === previous) syncColumns();
-      if (!rightAside.hidden) revealSelectedTab();
       const focused = doc.activeElement;
       if (focused && leftAside.contains(focused)) focused.scrollIntoView({block:"nearest"});
     };
