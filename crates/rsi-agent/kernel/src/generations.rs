@@ -144,7 +144,6 @@ impl PreparedGeneration {
                 .turns
                 .get_mut(caller.turn_id())
                 .ok_or(TurnError::StaleClaim)?;
-            turn.program_roles = Arc::new(claim_composition.tools().program_roles());
             turn.claim_composition = Some(claim_composition.clone());
             // Existing request and background owners retain their independent old pins.
             session.composition = composition;

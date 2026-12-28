@@ -1579,9 +1579,6 @@ pub trait ToolRuntime: fmt::Debug + Send + Sync + 'static {
     fn scheduling(&self, name: &str) -> Option<ToolScheduling>;
     /// Exact role from the same immutable authority, without cloning schema payloads.
     fn program_role(&self, name: &str) -> Option<ToolProgramRole>;
-    /// Names and roles from the same authority, excluding unavailable roles.
-    /// This projection never clones descriptions or input schemas.
-    fn program_roles(&self) -> std::collections::BTreeMap<String, ToolProgramRole>;
     /// Exact-name declarations from this immutable catalog; absent names are opaque.
     fn output_declarations(&self) -> std::collections::BTreeMap<String, ToolOutputDeclaration> {
         std::collections::BTreeMap::new()

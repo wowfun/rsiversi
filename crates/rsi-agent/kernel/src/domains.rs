@@ -201,7 +201,7 @@ impl AgentKernel {
         let mut bytes = control.encoded_len();
         if let Some(turn) = &mut staged {
             for fact in &facts {
-                execution::stage_executor_body(claim, turn, fact.body(), fact.seq())?;
+                execution::stage_executor_body(self, claim, turn, fact.body(), fact.seq())?;
                 bytes = bytes
                     .checked_add(fact.encoded_len())
                     .ok_or(TurnError::Capacity)?;

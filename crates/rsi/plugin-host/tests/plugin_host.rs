@@ -449,9 +449,6 @@ impl ToolRuntime for EmptyTools {
     fn program_role(&self, _: &str) -> Option<ToolProgramRole> {
         None
     }
-    fn program_roles(&self) -> BTreeMap<String, ToolProgramRole> {
-        BTreeMap::new()
-    }
     fn prepare(
         &self,
         invocation: rsi_tools_protocol::ToolInvocation,
@@ -1788,9 +1785,6 @@ async fn captured_plugin_tools_retain_leases_across_stage_seal() {
         fn program_role(&self, name: &str) -> Option<ToolProgramRole> {
             self.defs.get(name).map(ToolDefinition::program_role)
         }
-        fn program_roles(&self) -> BTreeMap<String, ToolProgramRole> {
-            BTreeMap::new()
-        }
         fn prepare(
             &self,
             invocation: rsi_tools_protocol::ToolInvocation,
@@ -2428,9 +2422,6 @@ async fn pending_approval_withdraws_on_generation_retirement_and_fails_closed() 
         }
         fn program_role(&self, name: &str) -> Option<ToolProgramRole> {
             self.0.get(name).map(ToolDefinition::program_role)
-        }
-        fn program_roles(&self) -> BTreeMap<String, ToolProgramRole> {
-            BTreeMap::new()
         }
         fn prepare(
             &self,

@@ -50,8 +50,7 @@ addition to the model-produced call ID. Retained results are keyed by the Tool
 catalog generation, invocation identity, call ID, and canonical request
 digest, so equal provider call IDs in independent Agent turns cannot alias.
 
-Program-role lookup and enumeration project only names and roles from the same
-immutable catalog as definition lookup and preparation. Exact-name scheduling
-lookup also borrows this authority without enumerating or cloning schemas.
-Role projections do not clone schema
-payloads. Scoped catalogs filter these projections by the same delegated names.
+Program-role and scheduling lookups use the same immutable exact-name
+catalog as definition lookup and preparation. Neither lookup enumerates
+the catalog or clones schemas. Scoped catalogs apply the same delegated
+names to each lookup.

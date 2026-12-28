@@ -16,9 +16,6 @@ impl rsi_tools_protocol::ToolRuntime for ClaimFixture {
     fn program_role(&self, _: &str) -> Option<rsi_tools_protocol::ToolProgramRole> {
         None
     }
-    fn program_roles(&self) -> BTreeMap<String, rsi_tools_protocol::ToolProgramRole> {
-        BTreeMap::new()
-    }
     fn definition(&self, _: &str) -> Option<rsi_tools_protocol::ToolDefinition> {
         None
     }

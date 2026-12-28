@@ -140,11 +140,6 @@ impl ToolRuntime for ReportTools {
             self.inner.program_role(name)
         }
     }
-    fn program_roles(
-        &self,
-    ) -> std::collections::BTreeMap<String, rsi_tools_protocol::ToolProgramRole> {
-        self.inner.program_roles()
-    }
     fn definition(&self, name: &str) -> Option<ToolDefinition> {
         if name == REPORT_RESULT_TOOL {
             Some(self.report.definition.clone())

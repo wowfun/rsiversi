@@ -1497,17 +1497,6 @@ impl rsi_tools_protocol::ToolRuntime for FixtureTools {
         self.definition(name)
             .map(|definition| definition.program_role())
     }
-    fn program_roles(
-        &self,
-    ) -> std::collections::BTreeMap<String, rsi_tools_protocol::ToolProgramRole> {
-        self.definitions()
-            .into_iter()
-            .filter(|definition| {
-                definition.program_role() != rsi_tools_protocol::ToolProgramRole::Unavailable
-            })
-            .map(|definition| (definition.name().to_owned(), definition.program_role()))
-            .collect()
-    }
     fn definition(&self, name: &str) -> Option<rsi_tools_protocol::ToolDefinition> {
         self.0.iter().find(|tool| tool.name() == name).cloned()
     }

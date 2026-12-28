@@ -746,7 +746,6 @@ struct TurnControl {
     execution: Option<rsi_execution::ExecutionLease>,
     initial_messages: BTreeSet<MessageId>,
     claim_composition: Option<AgentCompositionPin>,
-    program_roles: Arc<BTreeMap<String, rsi_tools_protocol::ToolProgramRole>>,
     conclusion: Option<(u64, rsi_agent_session_protocol::ToolConclusion)>,
 
     tool_source: Option<Arc<tool_origin::ToolSource>>,
@@ -883,7 +882,6 @@ impl TurnControl {
             execution: None,
             initial_messages: BTreeSet::new(),
             claim_composition: None,
-            program_roles: Arc::new(BTreeMap::new()),
             conclusion: None,
             tool_source: None,
             unconfirmed_summary: None,

@@ -762,7 +762,6 @@ pub(super) fn clone_turn_control(turn: &TurnControl) -> TurnControl {
         execution: turn.execution.clone(),
         initial_messages: turn.initial_messages.clone(),
         claim_composition: turn.claim_composition.clone(),
-        program_roles: turn.program_roles.clone(),
         conclusion: turn.conclusion.clone(),
         tool_source: turn.tool_source.clone(),
         unconfirmed_summary: turn.unconfirmed_summary.clone(),

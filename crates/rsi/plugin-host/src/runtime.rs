@@ -550,9 +550,6 @@ impl rsi_tools_protocol::ToolRuntime for ReceiptReleasingRuntime {
     fn program_role(&self, name: &str) -> Option<rsi_tools_protocol::ToolProgramRole> {
         self.inner.program_role(name)
     }
-    fn program_roles(&self) -> BTreeMap<String, rsi_tools_protocol::ToolProgramRole> {
-        self.inner.program_roles()
-    }
     fn prepare(
         &self,
         invocation: ToolInvocation,

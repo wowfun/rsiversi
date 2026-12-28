@@ -2,27 +2,26 @@ use super::*;
 use rsi_agent_session_protocol::ToolOrigin;
 use rsi_tools_protocol::ToolProgramRole;
 
-#[derive(Debug)]
-pub(crate) struct ProgramTools;
+const PROGRAM_ROLES: [(&str, ToolProgramRole); 4] = [
+    ("run_code", ToolProgramRole::Coordinator),
+    ("fixture_control", ToolProgramRole::Unavailable),
+    ("file_read", ToolProgramRole::Callable),
+    ("wait_agent", ToolProgramRole::Callable),
+];
+
+#[derive(Debug, Default)]
+struct ProgramTools {
+    visits: AtomicUsize,
+}
 #[async_trait]
 impl ToolRuntime for ProgramTools {
     fn visit_definitions(&self, visitor: &mut dyn FnMut(&rsi_tools_protocol::ToolDefinition)) {
-        let definitions: Vec<ToolDefinition> = {
-            [
-                ("run_code", ToolProgramRole::Coordinator),
-                ("fixture_control", ToolProgramRole::Unavailable),
-                ("file_read", ToolProgramRole::Callable),
-                ("wait_agent", ToolProgramRole::Callable),
-            ]
-            .into_iter()
-            .map(|(name, role)| {
+        self.visits.fetch_add(1, Ordering::Relaxed);
+        for (name, role) in PROGRAM_ROLES {
+            let definition =
                 ToolDefinition::new(name, "fixture", serde_json::json!({"type":"object"}))
                     .unwrap()
-                    .with_program_role(role)
-            })
-            .collect()
-        };
-        for definition in definitions {
+                    .with_program_role(role);
             visitor(&definition);
         }
     }
@@ -32,19 +31,9 @@ impl ToolRuntime for ProgramTools {
             .map(|definition| definition.scheduling())
     }
     fn program_role(&self, name: &str) -> Option<rsi_tools_protocol::ToolProgramRole> {
-        self.definition(name)
-            .map(|definition| definition.program_role())
-    }
-    fn program_roles(
-        &self,
-    ) -> std::collections::BTreeMap<String, rsi_tools_protocol::ToolProgramRole> {
-        self.definitions()
+        PROGRAM_ROLES
             .into_iter()
-            .filter(|definition| {
-                definition.program_role() != rsi_tools_protocol::ToolProgramRole::Unavailable
-            })
-            .map(|definition| (definition.name().to_owned(), definition.program_role()))
-            .collect()
+            .find_map(|(tool, role)| (name == tool).then_some(role))
     }
     fn definition(&self, name: &str) -> Option<rsi_tools_protocol::ToolDefinition> {
         self.definitions()
@@ -78,10 +67,14 @@ impl ToolRuntime for ProgramTools {
 struct ProgramComposition(AgentCompositionPin);
 
 pub(super) fn program_pin() -> AgentCompositionPin {
+    pin_tools(Arc::new(ProgramTools::default()))
+}
+
+fn pin_tools(tools: Arc<ProgramTools>) -> AgentCompositionPin {
     AgentCompositionPin::new(
         AgentPresetId::new("test-agent").unwrap(),
         "a".repeat(64),
-        Arc::new(ProgramTools),
+        tools,
         Arc::new(rsi_agent_context::DefaultContextBuilder::default()),
         rsi_agent_composition_protocol::DomainCatalog::default(),
         rsi_agent_composition_protocol::ContributionCatalog::default(),
@@ -144,6 +137,52 @@ pub(crate) fn result(turn_id: &TurnId, id: &str, text: &str) -> SessionFactBody 
         )
         .unwrap(),
         conclusion: None,
+    }
+}
+
+#[tokio::test]
+async fn manual_publication_cannot_start_an_sdk_binding_or_scan_the_catalog() {
+    for (read_pin, role) in [
+        (true, ToolProgramRole::Callable),
+        (false, ToolProgramRole::Unavailable),
+    ] {
+        let kernel = kernel(Arc::new(MemoryStore::new())).await;
+        let workers = kernel.start_workers();
+        let tools = Arc::new(ProgramTools::default());
+        let session =
+            PreparedFreshSession::new(header("manual-sdk"), pin_tools(tools.clone())).unwrap();
+        submit_in(&kernel, SubmitSession::Fresh(session), "work").await;
+        let lease = kernel.register("sdk".into()).unwrap();
+        let claim = kernel
+            .claim("sdk", CancellationToken::new())
+            .await
+            .unwrap()
+            .unwrap();
+        tools.visits.store(0, Ordering::Relaxed);
+        if read_pin {
+            assert!(kernel.composition(&claim).unwrap().uses_sdk_bindings());
+        }
+        publish_model_source(&kernel, &claim, "direct", "file_read", &snapshot()).await;
+        let direct = intent(
+            claim.turn_id(),
+            "direct",
+            ToolOrigin::Model {
+                effect_id: EffectId::new("source-model").unwrap(),
+            },
+            "file_read",
+            role,
+        );
+        let result = kernel.publish(&claim, vec![direct]).await;
+        assert_eq!(
+            (
+                matches!(result, Err(TurnError::Invalid(_))),
+                tools.visits.load(Ordering::Relaxed)
+            ),
+            (true, 0),
+            "direct intent refusal and full catalog visit count for {role:?}",
+        );
+        drop(lease);
+        kernel.shutdown(workers).await.unwrap();
     }
 }
 
@@ -445,6 +484,20 @@ async fn nested_program_calls_bind_frozen_catalog_parent_and_ordinals_and_stay_o
         "parent cannot abandon its nested effect"
     );
     flush_bodies(&kernel, &claim, vec![started(turn, "one")]).await;
+    let outer = kernel
+        .tool_start_authorities(&claim, &EffectId::new("outer").unwrap())
+        .unwrap();
+    let inner = kernel
+        .tool_start_authorities(&claim, &EffectId::new("one").unwrap())
+        .unwrap();
+    assert!(outer.background.is_some() && outer.program.is_some());
+    assert!(inner.background.is_none() && inner.program.is_none());
+    let cut = outer.caller.fork_point(ForkTurnSelection::All);
+    assert!(matches!(
+        cut,
+        rsi_agent_session_protocol::ForkPoint::BeforeStep { .. }
+    ));
+    assert_eq!(inner.caller.fork_point(ForkTurnSelection::All), cut);
     let prefix = store
         .read_facts(
             claim.session_id(),

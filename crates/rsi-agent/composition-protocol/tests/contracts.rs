@@ -48,17 +48,6 @@ impl ToolRuntime for EmptyTools {
             .find(|tool| tool.name() == name)
             .map(ToolDefinition::program_role)
     }
-    fn program_roles(
-        &self,
-    ) -> std::collections::BTreeMap<String, rsi_tools_protocol::ToolProgramRole> {
-        self.definitions()
-            .into_iter()
-            .filter(|definition| {
-                definition.program_role() != rsi_tools_protocol::ToolProgramRole::Unavailable
-            })
-            .map(|definition| (definition.name().to_owned(), definition.program_role()))
-            .collect()
-    }
     fn definition(&self, _name: &str) -> Option<rsi_tools_protocol::ToolDefinition> {
         None
     }
@@ -545,7 +534,6 @@ async fn exact_name_lookup_observes_reporting_and_delegation_authority() {
         reporting.tools().program_role(REPORT_RESULT_TOOL),
         Some(rsi_tools_protocol::ToolProgramRole::Unavailable)
     );
-    assert!(reporting.tools().program_roles().is_empty());
     assert_eq!(
         reporting.tools().definition(REPORT_RESULT_TOOL),
         reporting.tools().definitions().into_iter().next()
@@ -583,7 +571,6 @@ async fn exact_name_lookup_observes_reporting_and_delegation_authority() {
     assert!(restricted.tools().definition(REPORT_RESULT_TOOL).is_none());
     assert_eq!(restricted.tools().program_role(REPORT_RESULT_TOOL), None);
     assert_eq!(restricted.tools().scheduling(REPORT_RESULT_TOOL), None);
-    assert!(restricted.tools().program_roles().is_empty());
     assert!(reporting.tools().definition(REPORT_RESULT_TOOL).is_some());
 }
 

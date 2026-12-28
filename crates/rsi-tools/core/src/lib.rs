@@ -471,16 +471,6 @@ impl ToolRuntime for Registry {
             .get(name)
             .map(|entry| entry.definition.definition.program_role())
     }
-    fn program_roles(&self) -> BTreeMap<String, rsi_tools_protocol::ToolProgramRole> {
-        self.definitions
-            .iter()
-            .filter_map(|(name, entry)| {
-                let role = entry.definition.definition.program_role();
-                (role != rsi_tools_protocol::ToolProgramRole::Unavailable)
-                    .then(|| (name.clone(), role))
-            })
-            .collect()
-    }
     fn definition(&self, name: &str) -> Option<rsi_tools_protocol::ToolDefinition> {
         self.definitions
             .get(name)

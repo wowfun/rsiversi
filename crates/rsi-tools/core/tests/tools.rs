@@ -1682,7 +1682,7 @@ async fn program_roles_reject_human_wait_recursion_and_parallel_coordinators() {
 }
 
 #[tokio::test]
-async fn role_projections_match_the_sealed_catalog() {
+async fn role_lookup_matches_the_sealed_catalog() {
     use rsi_tools_protocol::ToolProgramRole;
     let (fiber, provider) = activated().await;
     let stage = provider.begin_stage().unwrap();
@@ -1709,14 +1709,6 @@ async fn role_projections_match_the_sealed_catalog() {
         assert_eq!(tools.definition(name).unwrap().program_role(), role);
     }
     assert_eq!(tools.program_role("missing"), None);
-    assert_eq!(
-        tools.program_roles(),
-        expected
-            .into_iter()
-            .filter(|(_, role)| *role != ToolProgramRole::Unavailable)
-            .map(|(name, role)| (name.to_owned(), role))
-            .collect()
-    );
     drop(leases);
     drop(tools);
     drop(provider);

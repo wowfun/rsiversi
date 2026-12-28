@@ -112,11 +112,6 @@ impl ToolRuntime for EmptyTools {
     fn program_role(&self, _: &str) -> Option<rsi_tools_protocol::ToolProgramRole> {
         None
     }
-    fn program_roles(
-        &self,
-    ) -> std::collections::BTreeMap<String, rsi_tools_protocol::ToolProgramRole> {
-        std::collections::BTreeMap::new()
-    }
     fn definition(&self, _: &str) -> Option<rsi_tools_protocol::ToolDefinition> {
         None
     }

@@ -933,10 +933,14 @@ message Turn still accepting work. The mailbox snapshot and atomic append
 remain the durable authority for pause, capacity and sequence checks.
 
 Program-origin Tool calls are children of one still-started Coordinator effect.
-Their monotonically admitted ordinals cannot be reused. Admission validates the
-recorded program role against the same frozen Local catalog. The coordinator may
-overlap its own nested calls. Policy capture accepts parallel-safe siblings
-of that same coordinator. Only a parallel-safe Tool may start alongside them.
+Their monotonically admitted ordinals cannot be reused. Live admission looks
+up each Local role by name in the claim's frozen catalog outside the Kernel
+state lock. In a generation with SDK bindings, a Callable Tool requires
+Program origin even if the current Step or delegation hides the coordinator.
+Recovery uses recorded provenance without consulting a replacement catalog.
+The coordinator may overlap its own nested calls. Policy capture accepts
+parallel-safe siblings of that coordinator. Only a parallel-safe Tool may
+start alongside them.
 The outer result cannot settle while any nested effect remains open. Each
 internal call retains ordinary policy, approval and Turn budget accounting.
 A resident Session allocates one transient binding scope on its first coordinator

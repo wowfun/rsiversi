@@ -1066,11 +1066,6 @@ async fn application_tool_middleware_gating_and_out_of_order_short_circuit_budge
         fn program_role(&self, name: &str) -> Option<rsi_tools_protocol::ToolProgramRole> {
             (name == "app_echo").then_some(rsi_tools_protocol::ToolProgramRole::Unavailable)
         }
-        fn program_roles(
-            &self,
-        ) -> std::collections::BTreeMap<String, rsi_tools_protocol::ToolProgramRole> {
-            std::collections::BTreeMap::new()
-        }
         fn definition(&self, name: &str) -> Option<ToolDefinition> {
             (name == "app_echo").then(|| self.definition.clone())
         }

@@ -71,10 +71,6 @@ impl ToolRuntime for EmptyToolRuntime {
         None
     }
 
-    fn program_roles(&self) -> BTreeMap<String, rsi_tools_protocol::ToolProgramRole> {
-        BTreeMap::new()
-    }
-
     fn output_declarations(&self) -> BTreeMap<String, rsi_tools_protocol::ToolOutputDeclaration> {
         BTreeMap::new()
     }
@@ -502,9 +498,6 @@ impl ToolRuntime for RequestTools {
     }
     fn program_role(&self, name: &str) -> Option<rsi_tools_protocol::ToolProgramRole> {
         self.by_name(name).program_role(name)
-    }
-    fn program_roles(&self) -> BTreeMap<String, rsi_tools_protocol::ToolProgramRole> {
-        self.preset.program_roles()
     }
     fn output_declarations(&self) -> BTreeMap<String, rsi_tools_protocol::ToolOutputDeclaration> {
         self.preset.output_declarations()

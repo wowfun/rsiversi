@@ -625,7 +625,6 @@ impl TurnExecution for AgentKernel {
         };
         // Provider catalog callbacks and schema construction must not hold the global lock.
         let composition = super::generations::narrow(claim, composition, output)?;
-        let program_roles = composition.tools().program_roles();
         let mut state = lock_state(&self.inner);
         self.validate_claim(&state, claim)?;
         let turn = state
@@ -634,9 +633,6 @@ impl TurnExecution for AgentKernel {
             .and_then(|session| session.turns.get_mut(claim.turn_id()))
             .ok_or(TurnError::StaleClaim)?;
         // A concurrent reader may have installed the one retained reporting runtime.
-        if turn.claim_composition.is_none() {
-            turn.program_roles = Arc::new(program_roles);
-        }
         Ok(turn.claim_composition.get_or_insert(composition).clone())
     }
 
@@ -1265,7 +1261,7 @@ pub(super) fn stage_execution_facts(
         next_seq = next_seq
             .checked_add(1)
             .ok_or_else(|| TurnError::Invariant("Fact sequence exhausted".into()))?;
-        stage_executor_body(claim, &mut turn, &body, next_seq)?;
+        stage_executor_body(kernel, claim, &mut turn, &body, next_seq)?;
         let fact = SessionFact::new(next_seq, kernel.inner.clock.now_ms().max(1), body)
             .map_err(|error| TurnError::Invalid(error.to_string()))?;
         bytes = bytes
@@ -1277,13 +1273,22 @@ pub(super) fn stage_execution_facts(
 }
 
 pub(super) fn stage_executor_body(
+    kernel: &AgentKernel,
     claim: &TurnClaim,
     turn: &mut TurnControl,
     body: &SessionFactBody,
     seq: u64,
 ) -> TurnResult<()> {
     validate_intent_price(claim.header(), body)?;
-    validate_tool_admission(claim.header(), turn, body, Some(&turn.program_roles))?;
+    if turn.claim_composition.is_none()
+        && matches!(
+            body,
+            SessionFactBody::ToolIntent { .. } | SessionFactBody::ToolRejected { .. }
+        )
+    {
+        turn.claim_composition = Some(kernel.composition(claim)?);
+    }
+    validate_tool_admission(claim.header(), turn, body, turn.claim_composition.as_ref())?;
     super::structured::validate_conclusion(claim.header(), turn, body)?;
     apply_executor_body(turn, body, seq)?;
     if let SessionFactBody::ToolResult {
@@ -1482,7 +1487,7 @@ pub(super) fn validate_tool_admission(
     header: &SessionHeader,
     turn: &TurnControl,
     body: &SessionFactBody,
-    local_roles: Option<&BTreeMap<String, rsi_tools_protocol::ToolProgramRole>>,
+    local: Option<&AgentCompositionPin>,
 ) -> TurnResult<()> {
     if let SessionFactBody::ToolResult {
         effect_id, result, ..
@@ -1536,12 +1541,21 @@ pub(super) fn validate_tool_admission(
             return Err(TurnError::Invalid(
                 "application Tool owner belongs to another name".into(),
             ));
-        } else if let Some(roles) = local_roles
-            && roles.get(name).copied().unwrap_or_default() != *role
-        {
-            return Err(TurnError::Invalid(
-                "Tool program role disagrees with the frozen Local catalog".into(),
-            ));
+        } else if let Some(pin) = local {
+            if pin.tools().program_role(name).unwrap_or_default() != *role {
+                return Err(TurnError::Invalid(
+                    "Tool program role disagrees with the frozen Local catalog".into(),
+                ));
+            }
+            if *role == rsi_tools_protocol::ToolProgramRole::Callable
+                && pin.uses_sdk_bindings()
+                && matches!(origin, rsi_agent_session_protocol::ToolOrigin::Model { .. })
+                && matches!(body, SessionFactBody::ToolIntent { .. })
+            {
+                return Err(TurnError::Invalid(
+                    "SDK binding requires a started program coordinator".into(),
+                ));
+            }
         }
     }
     if let SessionFactBody::ToolIntent { name, .. } = body

@@ -55,15 +55,6 @@ impl ToolRuntime for ScopedTools {
             .then(|| self.inner.program_role(name))
             .flatten()
     }
-    fn program_roles(
-        &self,
-    ) -> std::collections::BTreeMap<String, rsi_tools_protocol::ToolProgramRole> {
-        self.inner
-            .program_roles()
-            .into_iter()
-            .filter(|(name, _)| self.allowed.contains(name))
-            .collect()
-    }
     fn definition(&self, name: &str) -> Option<ToolDefinition> {
         self.allowed
             .contains(name)
