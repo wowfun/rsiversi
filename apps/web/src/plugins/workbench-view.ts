@@ -6359,6 +6359,7 @@ export function mountWorkbenchApp(
       release();
       if (guarded || ev.defaultPrevented || ev.repeat || ev.getModifierState("AltGraph")) return;
       const target = ev.target instanceof Element ? ev.target : null;
+      if (target instanceof HTMLSelectElement && target.matches(":is(:open)")) return;
       if (
         (target === promptInput || target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) &&
         !ev.ctrlKey &&

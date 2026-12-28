@@ -77,7 +77,7 @@ async function exercise(locale) {
       const targets = detail.locator('.rsi-plugin-form :is(input[type=number],select,.rsi-plugin-help-btn,.rsi-field-reset):visible');
       await targets.first().waitFor();
       const failures = await targets.evaluateAll(nodes => nodes.filter(el => {
-        const target = el.closest('label') ?? el;
+        const target = el.tagName === 'SELECT' ? el : el.closest('label') ?? el;
         target.scrollIntoView({block:'center',behavior:'instant'});
         const {x,y,width:w,height:h} = target.getBoundingClientRect();
         return w < 44 || h < 44 || [[1,h/2],[w-1,h/2],[w/2,1],[w/2,h-1],[w/2,h/2]].some(([dx,dy]) =>
@@ -223,9 +223,10 @@ async function exercise(locale) {
   assert.equal(await page.locator('.rsi-mine-entry-icon ' + terminalArtwork).evaluate(el => el.getBoundingClientRect().width), 22);
   assert.equal(await detail.locator(terminalArtwork).evaluate(el => el.getBoundingClientRect().width), 36);
   const shell = await read('rsi.shell');
-  const outputHint = await input('output_bytes').evaluate(el =>
+  const fieldHint = name => input(name).evaluate(el =>
     document.getElementById(el.getAttribute('aria-describedby'))?.textContent);
-  assert.match(outputHint, zh ? /末尾.*完整输出.*可能.*文件/ : /most recent bytes.*full output may.*file/i);
+  assert.match(await fieldHint('output_bytes'), zh ? /末尾.*完整输出.*可能.*文件/ : /most recent bytes.*full output may.*file/i);
+  assert.match(await fieldHint('timeout_ms'), zh ? /后台.*程序.*终止/ : /background.*program.*stop/i);
   await input('timeout_ms').fill('4111');
   await detail.locator('[data-action=discard-plugin-settings]').click();
   assert.equal(await input('timeout_ms').inputValue(),String(shell.value.timeout_ms));
@@ -336,9 +337,17 @@ async function exercise(locale) {
   await allow.waitFor();
   assert(await allow.isChecked());
   assert.equal(await input('default_model').inputValue(),childRoute);
+  const clearsList = zh ? /保存.*清空.*列表/ : /saving clears.*list/i;
+  await input('allowed_models_mode').selectOption('disallow');
+  assert.match(await fieldHint('allowed_models_mode'),clearsList);
+  await input('allowed_models_mode').selectOption('allowlist');
+  assert.doesNotMatch(await fieldHint('allowed_models_mode'),clearsList);
+  assert(await allow.isChecked());
   await input('default_model').selectOption('');
   await input('allowed_models_mode').selectOption('inherit');
+  assert.match(await fieldHint('allowed_models_mode'),clearsList);
   await save();
+  assert.doesNotMatch(await fieldHint('allowed_models_mode'),clearsList);
   const inherited = await read('rsi.subagent');
   assert.equal(inherited.revision,child.revision + 1);
   assert.deepEqual(inherited.value,{max_depth:zh ? 2:0,max_live:zh ? 3:2});
@@ -352,12 +361,14 @@ async function exercise(locale) {
     await providers.locator(`option[value="${id}"]`).waitFor({state:'attached'});
   }
   await fieldTargets();
-  const provider = detail.locator('label:has([name=web_search])');
+  const provider = input('web_search');
   await provider.evaluate(node => node.scrollIntoView({block:'center',behavior:'instant'}));
   const pickerBox = await provider.boundingBox();
   await page.touchscreen.tap(pickerBox.x + pickerBox.width / 2, pickerBox.y + 2);
-  assert(await input('web_search').evaluate(node => node.matches(':open')));
+  assert(await provider.evaluate(node => node.matches(':open')));
   await page.keyboard.press('Escape');
+  // Synthetic key delivery can leave the browser-owned picker open in Firefox.
+  assert(await focused(provider), 'Picker Escape leaves focus in the settings page');
   await page.setViewportSize({width:960,height:780});
   await page.mouse.move(0,0);
   assert(await detail.evaluate(section => {

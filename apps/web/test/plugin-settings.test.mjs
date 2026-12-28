@@ -408,6 +408,8 @@ test("subagent settings saves default_model and allowed_models and resets them c
   const saveBtn = host.find(el => el.type === "submit");
 
   const options = defaultSelect.findAll(el => el.tagName === "OPTION");
+  const help = host.find(el => el.id === policySelect.getAttribute("aria-describedby"));
+  assert.match(help.textContent,/any available model/i);
   assert.deepEqual(options.map(opt => opt.value),["","lab / vendor/chat","lab/vendor / chat"]);
   defaultSelect.value = "lab/vendor / chat";
   defaultSelect.dispatchEvent({ type: "change" });
@@ -422,8 +424,11 @@ test("subagent settings saves default_model and allowed_models and resets them c
   assert.ok(old);
   policySelect.value = "disallow";
   policySelect.dispatchEvent({ type: "change" });
+  assert.match(help.textContent,/cannot override/i);
+  assert.doesNotMatch(help.textContent,/saving clears/i);
   policySelect.value = "allowlist";
   policySelect.dispatchEvent({ type: "change" });
+  assert.match(help.textContent,/only.*selected/i);
   old.checked = true;
   old.dispatchEvent({type:"change"});
   assert.equal(saveBtn.disabled,true);
@@ -449,11 +454,21 @@ test("subagent settings saves default_model and allowed_models and resets them c
   assert.equal(host.find(el => el.dataset.overriddenField === "default_model").hidden, false);
   assert.equal(host.find(el => el.dataset.overriddenField === "allowed_models").hidden, false);
 
+  // A saved list survives a local policy switch until the new setting is saved.
+  policySelect.value = "disallow";
+  policySelect.dispatchEvent({ type: "change" });
+  assert.match(help.textContent,/saving clears.*list/i);
+  policySelect.value = "allowlist";
+  policySelect.dispatchEvent({ type: "change" });
+  assert.doesNotMatch(help.textContent,/saving clears/i);
+  assert.equal(allowed().checked,true);
+
   // Returning both to Inherit should publish only one revision.
   defaultSelect.value = "";
   defaultSelect.dispatchEvent({ type: "change" });
   policySelect.value = "inherit";
   policySelect.dispatchEvent({ type: "change" });
+  assert.match(help.textContent,/saving clears.*list/i);
   assert.equal(saveBtn.disabled, false);
   form.dispatchEvent({ type: "submit" });
   await flush();
@@ -462,6 +477,7 @@ test("subagent settings saves default_model and allowed_models and resets them c
     .map(([, body]) => body.fields), [["default_model", "allowed_models"]]);
   assert.equal("default_model" in state, false);
   assert.equal("allowed_models" in state, false);
+  assert.doesNotMatch(help.textContent,/saving clears/i);
   assert.equal(host.find(el => el.dataset.overriddenField === "default_model").hidden, true);
   assert.equal(host.find(el => el.dataset.overriddenField === "allowed_models").hidden, true);
   view.dispose();

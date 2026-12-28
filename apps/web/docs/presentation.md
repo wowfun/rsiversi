@@ -3445,19 +3445,27 @@ a reset, and to Reload after a conflict. Reload returns focus to the first
 editable field. A pending action cannot take focus from a new destination.
 Leaving the plugin retires pending edits and their UI callbacks.
 Shell controls describe the [foreground wait and retained output](../../../crates/rsi-shell/native/README.md).
+The wait hint distinguishes a direct command continuing in the background
+from a program subcall ending at the deadline.
 The output limit hint distinguishes the end of each stream returned in the
 result from the full output that may be saved to a file.
 Numeric hints and disclosures are associated with their inputs.
 On coarse pointers, numeric fields, Help, Reset and provider and model
 selectors have separate targets at least 44 CSS pixels wide and high.
-Keep the compact field outlines. Tapping the extra space in a native label
-focuses its number field or opens its provider picker. Help and Reset
-cannot intercept the number field.
+Keep compact outlines aligned with their labels. Center the native arrow
+inside the visible field and keep the touch area clear of adjacent hints.
+The native select owns the full touch area so tapping its edge opens the
+picker. While a native picker is open it owns the keyboard. Escape closes
+the picker and leaves the surrounding panel or dialog in place. Tapping
+a number field's label focuses that input. Help and Reset cannot intercept it.
 Subagent settings pair a two-column `Limits` grid (`Maximum recursion depth` and
 `Subagent parallelism limit`, each with an inline `?` help disclosure) with
 `Model selection`. The default Subagent model inherits the parent route.
 A separate native selector shows which models agents can request explicitly
-(Any, None or Selected). Selected reveals an allowlist of exact deployment/model
+(Any, None or Selected). Its description follows the current choice.
+Switching away from Selected keeps the draft for a switch back. If the
+saved list would be cleared on Save, explain that consequence beside the
+selector before saving. Selected reveals an allowlist of exact deployment/model
 routes grouped by deployment, keeping unavailable saved routes visible so they
 can be removed. A spaced slash separates the deployment and model in every
 choice, including unavailable routes. Changing the policy or saving keeps the

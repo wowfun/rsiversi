@@ -158,10 +158,12 @@ itself negotiates the service connection.
   The browser regression changes write access during a save and a reload.
   Check the current access notice, confirmed save and restored selections.
   Set a default Subagent model and an explicit allowlist. Check that the
-  chosen option stays mounted through the save and that both settings can
+  chosen option stays mounted through the save, that changing the model
+  policy warns before clearing a saved list and that both settings can
   return to inheritance together in one revision after reopening the page.
   Widen the Installed list, switch to a phone viewport and back, and
-  check that the list width and unsaved Shell timeout both survive.
+  check that the list width and unsaved Shell wait both survive. Check
+  the hint for direct commands and program calls at the wait deadline.
   Make a distinct concurrent edit to the output limit in each language.
   Check that its associated hint describes the returned tail and the
   optional file containing the full output.
@@ -170,8 +172,9 @@ itself negotiates the service connection.
   delayed save must respect focus moved to Back to plugins.
   Test the edges and centers of field, Help, Reset and selector touch
   targets in both languages. Tap the adjoining edges of a help button and
-  its numeric input separately. Tapping the edge of a retrieval provider
-  label must open the native picker.
+  its numeric input separately. Tap the edge of a retrieval provider
+  selector to open its native picker. Escape closes just the picker and
+  leaves focus on the selector.
   The MCP shortcut and Connectors must share the same server editor.
   Keep the previous server row across a settings save. Activating its
   retired controls must preserve the new draft and the stored version.

@@ -185,7 +185,7 @@ function options(
       const hint = element("p", "", "rsi-plugin-hint");
       hint.id = input.id + "-hint";
       input.setAttribute("aria-describedby", hint.id);
-      const field = element("label", "", "rsi-plugin-control");
+      const field = element("span", "", "rsi-plugin-control");
       field.append(input, icon(doc, "chevron-down"));
       box.append(field, hint);
       section.append(head, box);
@@ -336,6 +336,7 @@ function options(
   let allowedLimit = Infinity;
   let defaultModelSelect: HTMLSelectElement | undefined;
   let allowPolicySelect: HTMLSelectElement | undefined;
+  let policyHint: HTMLElement | undefined;
   let allowlistBox: HTMLFieldSetElement | undefined;
   let allowlistError: HTMLElement | undefined;
   let catalogFeedback: HTMLElement | undefined;
@@ -393,9 +394,10 @@ function options(
       changed();
     }, {signal});
     policyTop.append(policyHead, allowPolicySelect);
-    const policyHint=element("p", t("pluginSettings.subagent.modelPolicyHint"), "rsi-plugin-hint");
-    policyHint.id="rsi-subagent-policy-hint";
-    allowPolicySelect.setAttribute("aria-describedby",policyHint.id);
+    policyHint = element("p", "", "rsi-plugin-hint");
+    policyHint.id = "rsi-subagent-policy-hint";
+    policyHint.setAttribute("role", "status");
+    allowPolicySelect.setAttribute("aria-describedby", policyHint.id);
     policyWrap.append(policyTop,policyHint);
 
     catalogFeedback = element("div", "", "rsi-plugin-status-slot");
@@ -475,8 +477,13 @@ function options(
   }
 
   function renderAllowlist() {
-    if (!allowlistBox) return;
+    if (!allowlistBox || !policyHint) return;
     const showList = draftAllowPolicy === "allowlist";
+    const saved = accepted?.value.allowed_models;
+    const help = t("pluginSettings.subagent.modelPolicyHint." + draftAllowPolicy);
+    const message = !showList && Array.isArray(saved) && saved.length
+      ? help + " " + t("pluginSettings.subagent.clearsList") : help;
+    if (policyHint.textContent !== message) policyHint.textContent = message;
     allowlistBox.hidden = !showList;
     if (showList) {
       allowlistBox.replaceChildren(element("legend", t("pluginSettings.subagent.allowedModels")));
