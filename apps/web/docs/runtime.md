@@ -754,11 +754,13 @@ only within that document. Direct HTML dependencies are limited to local stylesh
 classic JavaScript sources. Check the relation, script type and matching
 file extension before deduplicating references. An ineligible element
 cannot suppress a later valid one. A base URL disables collection.
-Static Safe reads no linked files. The pane identifies eligible targets in the selected
-HTML and gives the opaque renderer one activation port for that fixed set.
-Selecting Preview or Source starts those reads once. The port accepts no
-path or other input. Replacing the document cancels pending reads and
-retires the port. Neither nested child receives it. Each document
+Static Safe needs no dependency tree or linked file reads. If the HTML
+could contain external scripts or stylesheets, the pane keeps the selected
+revision's source and gives the opaque renderer one activation port.
+Selecting Preview or Source activates discovery and reads once. The pane
+identifies eligible targets in an inert template from that original source.
+No message data contributes a path. Replacing the document cancels pending
+reads and retires the port. Neither nested child receives it. Each document
 can reference 64 distinct local assets, with a 32 MiB combined limit and
 at most 4 MiB per text asset. Resolve duplicate paths once. A missing
 asset leaves the document usable. Do not cache a bundle against a watch

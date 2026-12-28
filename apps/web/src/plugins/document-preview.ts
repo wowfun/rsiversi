@@ -109,7 +109,6 @@ type AssetTargets = Map<string, {type: AssetKind; refs: string[]}>;
 type AssetRead = (path:string, image:boolean, signal:AbortSignal) => Promise<{mime:string; bytes:Uint8Array<ArrayBuffer>}>;
 
 function* packHtml(doc:Document, source:string): Generator<[string,AssetKind]> {
-  if (!/<(?:link|script)\b/i.test(source)) return;
   // A template's inert owner document never fetches URLs or upgrades elements.
   const template = doc.createElement("template");
   template.innerHTML = source;
@@ -168,15 +167,17 @@ export function packDocument(doc:Document, kind:"markdown"|"html", base:string|n
     },signal);
     return {markdown:{source,prepare}};
   }
-  const targets = assetTargets(base,packHtml(doc,source));
-  if (!targets.size) return {};
-  // The frame can activate this document's fixed bundle once. No address crosses back.
+  if (!/<(?:link|script)\b/i.test(source) || !/(?:src|href)\s*=/i.test(source)) return {};
+  // Only the owner's immutable source can supply paths, even after byte transfer.
   const {port1,port2} = new MessageChannel();
   const close = () => port1.close();
   signal.addEventListener("abort", close, {once:true});
   port1.onmessage = async () => {
     port1.onmessage = null;
-    const task = createBoundedPreviewTask(active => readAssets(targets, remaining, read, active), signal);
+    const task = createBoundedPreviewTask(active => {
+      const targets = assetTargets(base,packHtml(doc,source));
+      return readAssets(targets,remaining,read,active);
+    },signal);
     const assets = await task.promise.catch(() => undefined);
     if (!signal.aborted) port1.postMessage(assets);
     signal.removeEventListener("abort", close);

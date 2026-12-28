@@ -27,6 +27,14 @@ test("source needs no image reads and only the active rendered revision can reso
   assert.equal(prepare("Ready! No images!",read),undefined);
 });
 
+test("HTML without link candidates needs neither a dependency parser nor a port", () => {
+  const signal = new AbortController().signal;
+  for (const source of ["<p>Report</p>", '<script>window.title = "Ready"</script>', '<a href="card.html">Link</a>']) {
+    const packed = packDocument(null,"html","intro.html",utf8.encode(source),assert.fail,signal);
+    assert.deepEqual(packed,{});
+  }
+});
+
 test("a byte-only document cannot resolve text asset references", async () => {
   const calls = [];
   const packed = packDocument(null,"markdown",null,utf8.encode("![a](photo.png)"),

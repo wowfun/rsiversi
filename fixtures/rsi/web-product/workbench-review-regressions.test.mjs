@@ -621,17 +621,33 @@ async function checkLocalFrameIsolation(context, origin, locale) {
         '<link rel="STYLESHEET" href="local.css"><script src="local.js"></script><script src="local.js"></script>';
       const reads = [];
       const bytes = new TextEncoder().encode(html);
-      const {linked} = packDocument(document,"html","docs/page.html",bytes,async path => {
+      const owner = document.implementation.createHTMLDocument();
+      const create = owner.createElement.bind(owner);
+      let templates = 0;
+      owner.createElement = (tag,...rest) => {
+        if (tag === "template") templates++;
+        return create(tag,...rest);
+      };
+      const pack = (base,signal) => packDocument(owner,"html",base,bytes,async path => {
         reads.push(new TextDecoder().decode(Uint8Array.fromHex(path)));
-        return {mime:"text/plain",bytes};
-      },new AbortController().signal);
-      if (!linked) return reads;
+        return {mime:"text/plain",bytes:new Uint8Array()};
+      },signal).linked;
+      const stale = new AbortController();
+      const retired = pack("old/page.html",stale.signal);
+      retired.postMessage(null);
+      stale.abort();
+      const linked = pack("docs/page.html",new AbortController().signal);
+      // Real panes can transfer, and thereby detach, the source bytes to the viewer.
+      structuredClone(bytes,{transfer:[bytes.buffer]});
+      const initial = {templates,reads:reads.length};
       await new Promise(resolve => {
         linked.onmessage = resolve;
+        linked.postMessage({path:"undeclared.js"});
         linked.postMessage(null);
       });
       linked.close();
-      return reads;
+      retired.close();
+      return {initial,templates,reads};
     });
     await page.setContent('<iframe sandbox="allow-scripts" src="/preview-local.html"></iframe>');
     await page.evaluate(locale => {
@@ -679,7 +695,10 @@ async function checkLocalFrameIsolation(context, origin, locale) {
     assert.deepEqual({
       links, color:await title.evaluate(el=>getComputedStyle(el).color),
       modules:await inner.locator('script[type="module"]').count(),
-    },{links:["docs/local.css","docs/local.js"],color:"rgb(11, 93, 83)",modules:0});
+    },{
+      links:{initial:{templates:0,reads:0},templates:1,reads:["docs/local.css","docs/local.js"]},
+      color:"rgb(11, 93, 83)",modules:0,
+    });
     assert.equal(await outer.locator("iframe").getAttribute("sandbox"),"allow-scripts");
     const refused = el => {
       if (window.origin !== "null" || window.__TAURI_INTERNALS__) return false;
