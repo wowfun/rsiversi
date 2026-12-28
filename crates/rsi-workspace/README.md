@@ -66,8 +66,8 @@ Registrations contain no reusable grant.
 Trusted application ingress can resolve a local directory under the same
 caller admission and filesystem checks without writing a registration.
 
-Workspace's API plugins own their versioned request DTOs, operation bounds and
-client proxy. The version-7 endpoint consumes trusted ingress and the API registrar; the client
+Workspace's [API plugins](api/README.md) own their versioned request DTOs, operation bounds and
+client proxy. The endpoint consumes trusted ingress and the API registrar. The client
 publishes the same Workspace contract over a negotiated connection. Generic
 transports do not classify Workspace operations. Transport failures preserve the
 API error taxonomy, including authentication and uncertain mutation outcomes.

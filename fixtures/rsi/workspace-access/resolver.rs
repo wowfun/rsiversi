@@ -6,13 +6,14 @@ use rsi_execution::{
 };
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 #[derive(Debug, Default)]
 pub struct Resolver {
     pub ssh_use: AtomicBool,
     pub permits: Arc<()>,
+    pub admissions: AtomicUsize,
 }
 impl ExecutionResolver for Resolver {
     fn visibility(
@@ -28,6 +29,7 @@ impl ExecutionResolver for Resolver {
         location: &ExecutionLocation,
         _: rsi_execution::ExecutionAdmissionKind,
     ) -> rsi_api_protocol::Result<ExecutionOperation> {
+        self.admissions.fetch_add(1, Ordering::Relaxed);
         if let CallOrigin::Device(device) = origin
             && (device.revoked.is_cancelled()
                 || (matches!(location, ExecutionLocation::Ssh { .. })

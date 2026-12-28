@@ -17,6 +17,15 @@ leaves the commit outcome unknown for native and remote callers alike.
 Complete order membership streams visible records into its count and byte bound;
 it does not materialize the entire registry before detecting overflow.
 
+A page reserves record storage up to the smaller of the page limit and
+the registry size. The empty registry needs no record buffer. Enumeration
+reuses the first permission decision for each distinct execution location
+within that read, including denials. The next read checks current grants.
+Status admits the caller once to read the primary coordinates and drops
+the registry lock before I/O. Local metadata work retains that admission
+through completion even if the waiter leaves. Remote status uses the
+caller-bound lease and the provider's independent operation admission.
+
 The allocation record also retains the Host display order as creation positions,
 not copied Workspace records. On opening, the registry drops positions whose
 registration was deleted and prepends newer registrations. Every registration or

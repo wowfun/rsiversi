@@ -1026,7 +1026,13 @@ async fn registration_is_atomic_and_invalid_allocation_is_rejected() {
             rsi_api_protocol::ApiError::Unavailable
         ))
     ));
-    assert!(registry.list(None, 10).await.unwrap().records.is_empty());
+    let empty = registry.list(None, 256).await.unwrap();
+    assert!(empty.records.is_empty());
+    assert_eq!(
+        empty.records.capacity(),
+        0,
+        "no full page reserved for an empty registry"
+    );
     assert!(domain.values.lock().await.is_empty());
     let original = registry
         .get_or_create(&temporary.path().join("kept"))
@@ -1553,27 +1559,7 @@ async fn scoped_registry_filters_before_paging_and_seed_budget_and_rechecks_revo
     values.insert(local.id.to_string(), json!({"order":1027,"record":local}));
     let domain = FaultDomain::new();
     *domain.values.lock().await = values;
-    let resolver = Arc::new(access::Resolver::default());
-    let runtime = Runtime::default();
-    install_fault_storage(&runtime, domain.clone()).await;
-    for (id, factory, config) in [
-        (
-            "execution",
-            Arc::new(access::Factory(resolver.clone())) as Arc<dyn rsi_meta::PluginFactory>,
-            Value::Null,
-        ),
-        (
-            "workspace",
-            Arc::new(WorkspaceFactory),
-            json!({"backend":"test"}),
-        ),
-    ] {
-        runtime
-            .root()
-            .apply(linked(id, factory), config)
-            .await
-            .unwrap();
-    }
+    let (runtime, resolver) = scoped_registry(domain.clone()).await;
     let revoked = tokio_util::sync::CancellationToken::new();
     let device = CallOrigin::Device(AuthenticatedDevice::new(
         DeviceId::from_bytes([7; 16]),
@@ -1585,6 +1571,11 @@ async fn scoped_registry_filters_before_paging_and_seed_budget_and_rechecks_revo
         .unwrap();
     let scoped = ingress.scoped(device.clone());
     let page = scoped.list(None, 1).await.unwrap();
+    assert_eq!(
+        resolver.admissions.load(Ordering::Relaxed),
+        2,
+        "one denied target and one admitted Local location"
+    );
     page.validate(None, 1).unwrap();
     assert_eq!(page.records.as_slice(), std::slice::from_ref(&local));
     assert_eq!(page.next, None);
@@ -1725,18 +1716,87 @@ async fn scoped_registry_filters_before_paging_and_seed_budget_and_rechecks_revo
     assert!(runtime.shutdown().await.is_clean());
 }
 
-async fn provide_access(runtime: &Runtime) {
+async fn provide_access(runtime: &Runtime) -> Arc<access::Resolver> {
+    let resolver = Arc::new(access::Resolver::default());
     runtime
         .root()
         .apply(
-            linked(
-                "execution",
-                Arc::new(access::Factory(Arc::new(access::Resolver::default()))),
-            ),
+            linked("execution", Arc::new(access::Factory(resolver.clone()))),
             Value::Null,
         )
         .await
         .unwrap();
+    resolver
+}
+
+async fn scoped_registry(domain: Arc<FaultDomain>) -> (Runtime, Arc<access::Resolver>) {
+    let runtime = Runtime::default();
+    let resolver = provide_access(&runtime).await;
+    install_fault_storage(&runtime, domain).await;
+    runtime
+        .root()
+        .apply(
+            linked("workspace", Arc::new(WorkspaceFactory)),
+            json!({"backend":"test"}),
+        )
+        .await
+        .unwrap();
+    (runtime, resolver)
+}
+
+#[test]
+fn local_status_retains_one_admission_until_the_probe_finishes() {
+    use futures_util::FutureExt as _;
+    use rsi_api_protocol::{ApiError, AuthenticatedDevice, CallOrigin, DeviceId};
+    use rsi_workspace_protocol::{WorkspaceError, WorkspaceIngressContract};
+    use std::sync::atomic::Ordering;
+    use tokio::sync::oneshot;
+
+    tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let (runtime, resolver) = scoped_registry(FaultDomain::new()).await;
+            let revoked = tokio_util::sync::CancellationToken::new();
+            let registry = runtime
+                .root()
+                .lookup_local::<WorkspaceIngressContract>()
+                .unwrap()
+                .scoped(CallOrigin::Device(AuthenticatedDevice::new(
+                    DeviceId::from_bytes([8; 16]),
+                    revoked.clone(),
+                )));
+            let record = registry.get_or_create(directory.path()).await.unwrap();
+            resolver.admissions.store(0, Ordering::Relaxed);
+
+            // Hold the only blocking worker while a status read is queued.
+            let (entered, ready) = oneshot::channel();
+            let (release, hold) = oneshot::channel();
+            let blocker = tokio::task::spawn_blocking(move || {
+                entered.send(()).unwrap();
+                let _ = hold.blocking_recv();
+            });
+            ready.await.unwrap();
+            let mut pending = registry.status(&record.id);
+            assert!(futures_util::poll!(pending.as_mut()).is_pending());
+            assert_eq!(resolver.admissions.load(Ordering::Relaxed), 1);
+            revoked.cancel();
+            assert_eq!(
+                registry.status(&record.id).now_or_never(),
+                Some(Err(WorkspaceError::Api(ApiError::Unauthorized)))
+            );
+            drop(pending);
+            assert_eq!(Arc::strong_count(&resolver.permits), 2);
+
+            release.send(()).unwrap();
+            blocker.await.unwrap();
+            tokio::task::spawn_blocking(|| ()).await.unwrap();
+            assert_eq!(Arc::strong_count(&resolver.permits), 1);
+            assert!(runtime.shutdown().await.is_clean());
+        });
 }
 
 impl FaultDomain {

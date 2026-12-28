@@ -225,7 +225,7 @@ impl WorkspaceRegistry for Service {
         self.ensure_available()?;
         let start = after.map_or(0, |cursor| cursor.after_order);
         let mut permissions = Permissions::new(self);
-        let mut records = Vec::with_capacity(limit);
+        let mut records = Vec::with_capacity(limit.min(state.records.len()));
         let mut remaining = MAXIMUM_WORKSPACES_PER_PAGE;
         let mut last = start;
         let mut next = None;
@@ -307,29 +307,35 @@ impl WorkspaceRegistry for Service {
     }
 
     async fn status(&self, id: &WorkspaceId) -> Result<WorkspaceStatus> {
-        let record = self.get(id).await?;
-        let _permit = self.admit(record.coordinates.location())?;
-        if record.coordinates.location() != &ExecutionLocation::Local {
+        let (coordinates, permit) = {
+            let state = self.state.read().await;
+            let (record, permit) = self.admitted_record(&state, &self.origin, id)?;
+            (record.coordinates.clone(), permit)
+        };
+        if coordinates.location() != &ExecutionLocation::Local {
             let actual = self
                 .resolver
-                .lease(self.origin.clone(), record.coordinates.location())
+                .lease(self.origin.clone(), coordinates.location())
                 .map_err(WorkspaceError::Api)?
-                .canonicalize(record.coordinates.path())
+                .canonicalize(coordinates.path())
                 .await;
             return match actual {
-                Ok(current) if current == record.coordinates => Ok(WorkspaceStatus::Ok),
+                Ok(current) if current == coordinates => Ok(WorkspaceStatus::Ok),
                 Ok(_) | Err(rsi_process::ProcessError::InvalidInput(_)) => {
                     Ok(WorkspaceStatus::MissingDirectory)
                 }
                 Err(error) => Err(execution_error(error)),
             };
         }
-        Ok(
-            match tokio::fs::symlink_metadata(record.coordinates.path()).await {
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            match std::fs::symlink_metadata(coordinates.path()) {
                 Ok(metadata) if metadata.is_dir() => WorkspaceStatus::Ok,
                 _ => WorkspaceStatus::MissingDirectory,
-            },
-        )
+            }
+        })
+        .await
+        .map_err(|_| WorkspaceError::Api(ApiError::Unavailable))
     }
 
     async fn delete_registration(&self, id: &WorkspaceId) -> Result<bool> {
@@ -1025,17 +1031,17 @@ impl<'a> Permissions<'a> {
         }
     }
     fn permits(&mut self, location: &ExecutionLocation) -> Result<bool> {
-        if let std::collections::btree_map::Entry::Vacant(entry) =
-            self.locations.entry(location.clone())
-        {
-            let permit = match self.service.admit(location) {
-                Ok(permit) => Some(permit),
-                Err(WorkspaceError::Api(ApiError::Unauthorized)) => None,
-                Err(error) => return Err(error),
-            };
-            entry.insert(permit);
+        if let Some(permit) = self.locations.get(location) {
+            return Ok(permit.is_some());
         }
-        Ok(self.locations[location].is_some())
+        let permit = match self.service.admit(location) {
+            Ok(permit) => Some(permit),
+            Err(WorkspaceError::Api(ApiError::Unauthorized)) => None,
+            Err(error) => return Err(error),
+        };
+        let allowed = permit.is_some();
+        self.locations.insert(location.clone(), permit);
+        Ok(allowed)
     }
 }
 fn unix_millis() -> Result<u64> {
