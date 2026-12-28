@@ -947,8 +947,10 @@ and enforce the complete client composition contract:
     one text node per distant chunk. Keep expanded rows and syntax only near
     the viewport, for a revealed line or the ends of a Find match, and
     wherever native selection endpoints need a stable node. Release each
-    chunk's highlights as it leaves that set. Cancel observation and release
-    remaining highlights on mode or document changes. The viewer also
+    chunk's highlights as it leaves that set. On mode or document changes
+    retire pending visibility notifications with the observer and release
+    the remaining highlights. No deferred expansion can repopulate a
+    retired page or its highlight layer. The viewer also
     uses the shared Markdown grammar with inline HTML represented as text.
     The YAML syntax tree supplies frontmatter fields. Collections and aliases
     keep their original spelling without resolving references. Invalid mappings

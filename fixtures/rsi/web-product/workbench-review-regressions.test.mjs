@@ -424,6 +424,25 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
       pane.querySelector(".preview-bar button:last-child").click();
     });
     assert.equal(await source.textContent(),"# Ready\nDetails");
+
+    const replaced = await left.evaluate(async pane => {
+      const errors = [];
+      addEventListener("error", event => errors.push(event.message), {once:true});
+      // Both observers have pending entries in this frame. Replace before the old source can paint.
+      const retired = await new Promise(resolve => {
+        const replace = new IntersectionObserver(() => {
+          replace.disconnect();
+          const pre = pane.querySelector("pre");
+          window.showTestDocument(0,"current.ts","const current = 1;");
+          requestAnimationFrame(() => resolve(pre));
+        });
+        replace.observe(pane);
+        window.showTestDocument(0,"previous.ts","const previous = 0;\n".repeat(512));
+      });
+      return {errors, text:pane.querySelector("pre").textContent,
+        stale:[...CSS.highlights.get("rsi-tok-kw")].some(range => retired.contains(range.startContainer))};
+    });
+    assert.deepEqual(replaced,{errors:[],text:"const current = 1;",stale:false});
     await page.goto(origin+"/preview-local.html");
     await checkSourceContrast(page.locator("body"));
   } finally { await page.close(); }

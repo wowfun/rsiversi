@@ -322,6 +322,7 @@ export function mountSource(stage, text, lang, strings, createHighlights, {wrapp
     dispose() {
       win.removeEventListener("keydown",onKey);
       observer.disconnect();
+      observer.takeRecords(); // Firefox keeps already queued intersections after disconnect.
       doc.removeEventListener("selectionchange",sync);
       for (const paint of expanded.values()) paint?.clear();
       expanded.clear();
