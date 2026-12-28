@@ -2690,8 +2690,13 @@ grant. The default model and effort selectors remain read-only
 without access. A previously admitted write still reports its outcome.
 Its reply cannot restore those details or start a new credential or default
 write after access is lost.
-An acknowledged deployment edit retires any older read before publishing its
-receipt. Descriptions completed against a replaced catalog cannot supply
+Confirm a replacement against the [managed-provider receipt contract](../../../crates/rsi/configuration-api/README.md#managed-models)
+before saving or clearing a key or changing the default model. An unmatched
+receipt leaves the outcome unknown and preserves the displayed configuration
+until refresh. A confirmed edit retires any older read before publishing its
+receipt. If a newer provider revision is already visible, retain that
+revision and the earlier save receipt. Skip further key and default changes
+from the superseded edit. Descriptions completed against a replaced catalog cannot supply
 reasoning efforts for the new one.
 The composer shows the selected model while closed. When the Session reports
 its selection unavailable, the trigger invites the user to choose a model.
@@ -2798,7 +2803,10 @@ a custom wire mapping. The default route has more space than its shorter effort
 choice, and long labels end with an ellipsis. Selects show keyboard focus
 and a dropdown mark under the workbench content security policy.
 The page reads the provider deployments and requests credential status once for the
-distinct provider and slot pairs on the page. Editors can open while the batch
+distinct provider and slot pairs on the page. An invalid revision, provider
+family, deployment name or duplicate deployment leaves an authorized page
+intact. No credential lookup starts from a rejected list.
+Editors can open while the batch
 is pending. They share that read even on first setup or when the status service
 fails. Reloading the page checks those addresses again. An empty list opens
 the DeepSeek API setup card with its default slot and keeps the full-width add

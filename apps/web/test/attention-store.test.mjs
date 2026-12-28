@@ -93,7 +93,7 @@ test("host generation, source kind, lossless position and subscription lifetime 
 test("identity mismatch, short acknowledgement and interruption never replay a mutation", async () => {
   for (const reply of [
     {...position, conversation:{kind:"native", id:"t"}}, {...position, epoch:"1"},
-    {...position, sequence:"8"}, {...position, sequence:"09"}, null,
+    {...position, sequence:"8"}, {...position, sequence:"09"}, {...position,sequence:"18446744073709551616"}, null,
     new MuxCallError("disconnected","lost"),
   ]) {
     const h = harness();

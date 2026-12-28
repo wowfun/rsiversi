@@ -286,7 +286,7 @@ test("the first Models editor shares the pending page status read and leaves fai
     if (path.includes("configuration/status")) return {allowed:true};
     if (path.includes("models/list")) return {models:[],has_more:false};
     if (path.includes("settings/read")) return null;
-    if (path.includes("providers/read")) return {desired_revision:"1", deployments:[]};
+    if (path.includes("providers/read")) return {desired_revision:"1", applied_revision:"1", deployments:[], applying:false, diagnostic:null};
     if (path.includes("provider-credentials/status")) {
       checks.push(req);
       if (req[0].slot !== "default") {

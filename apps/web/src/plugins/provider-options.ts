@@ -1,6 +1,7 @@
 import { t } from "../kernel/i18n.ts";
 import { icon } from "../primitives/icon.ts";
 import {
+  isManagedDeploymentName,
   isModelDisplayName,
   isModelIdentifier,
   providerSlot,
@@ -209,7 +210,6 @@ const GENERIC_DEFAULT_RETRY: RetryPolicyWire = {
 };
 
 const EFFORT_ID_PATTERN = /^[A-Za-z0-9_-]{1,32}$/;
-const DEPLOYMENT_PATTERN = /^[!-~]{1,248}$/;
 const STRICT_INT_PATTERN = /^\d+$/;
 
 let nextRowKey = 1;
@@ -490,7 +490,7 @@ export function buildValidatedProviderDefinition(
   d: ProviderEditorDraft,
 ): { definition: ManagedProviderWire; firstModelId: string } | ValidationFailure {
   const deployment = d.deployment.trim();
-  if (!DEPLOYMENT_PATTERN.test(deployment)) {
+  if (!isManagedDeploymentName(deployment)) {
     return { error: t("settings.models.nameInvalid"), section: "advanced" };
   }
   const endpoint = d.endpoint.trim();

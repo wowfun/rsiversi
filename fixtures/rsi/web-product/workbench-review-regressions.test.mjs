@@ -2264,9 +2264,10 @@ const mockMux = {
           desired_plugin:"rsi.fixture",enabled:true,observed:{plugin:"rsi.fixture",state:"active"}}))};
     }
     if (path.includes("providers/read/1")) {
+      const revision = window.__E2E__.providerRevision ?? "1";
       return {
-        desired_revision: "1",
-        applied_revision: "1",
+        desired_revision: revision,
+        applied_revision: revision,
         deployments: [existingDeployment],
         applying: false,
         diagnostic: null,
@@ -2275,10 +2276,13 @@ const mockMux = {
     if (path.includes("providers/replace/1")) {
       if (window.__E2E__.rejectProvider) throw Error("Provider revision conflict");
       if (window.__E2E__.providerSave) await window.__E2E__.providerSave.promise;
+      const revision = String(BigInt(req.expected_revision) + 1n);
+      const deployments = structuredClone(req.deployments);
+      if (window.__E2E__.wrongProviderSlot) deployments[0].config.credential.slot = "different";
       return {
-        desired_revision: "2",
-        applied_revision: "2",
-        deployments: req.deployments,
+        desired_revision: revision,
+        applied_revision: revision,
+        deployments,
         applying: false,
         diagnostic: null,
       };
@@ -11368,32 +11372,47 @@ async function checkProviderLifetime(context, origin, locale) {
       if (exit==="cancel") await page.locator('[data-action="edit-provider-deepseek-prod"]').click();
       if (exit==="denied") await page.evaluate(()=>window.__E2E__.controller.setup.store.setState(s=>({...s,allowed:true})));
     }
-    await openSettingsPage(page);
-    await models.click();
-    await page.locator('[data-action="edit-provider-deepseek-prod"]').click();
-    await replace.click();
-    await secret.fill("fixture-awaiting-apply");
-    await page.getByRole("checkbox",{name:locale==="en"
-      ? "Set first model as default for new conversations" : "将第一个模型设为新会话的默认模型"}).check();
-    await page.evaluate(()=>{window.__E2E__.providerSave=Promise.withResolvers();});
-    await page.locator('[data-action="save-provider"]').click();
-    await page.waitForFunction(()=>window.__E2E__.controller.setup.store.getSnapshot().busyOperation==="providers-replace");
-    const later = await page.evaluate(async()=>{
-      const env=window.__E2E__;
-      const setup=env.controller.setup;
-      env.providerAccessDenied=true;
-      await setup.refreshProviderSettings();
-      const before=env.rpcLog.length;
-      env.providerSave.resolve();
-      await new Promise(resolve=>setTimeout(resolve,0));
-      const state=setup.store.getSnapshot();
-      return {
-        writes:env.rpcLog.slice(before).filter(call=>call.path.endsWith("/mutation")).map(call=>call.path),
-        allowed:state.allowed, details:!!state.providersSnapshot,
-        result:state.receipts.find(r=>r.operation==="providers-replace")?.outcome,
-      };
-    });
-    assert.deepEqual(later,{writes:[],allowed:false,details:false,result:"confirmed"});
+    for (const [event, revision, result] of [
+      ["mismatched", "1", "unknown"],
+      ["newer", "3", "confirmed"],
+      ["revoked", null, "confirmed"],
+    ]) {
+      await openSettingsPage(page);
+      await models.click();
+      await page.locator('[data-action="edit-provider-deepseek-prod"]').click();
+      await replace.click();
+      await secret.fill("fixture-awaiting-apply");
+      await page.getByRole("checkbox",{name:locale==="en"
+        ? "Set first model as default for new conversations" : "将第一个模型设为新会话的默认模型"}).check();
+      await page.evaluate(event=>{
+        const env=window.__E2E__;
+        env.wrongProviderSlot=event==="mismatched";
+        env.providerSave=Promise.withResolvers();
+      },event);
+      await page.locator('[data-action="save-provider"]').click();
+      await page.waitForFunction(()=>window.__E2E__.controller.setup.store.getSnapshot().busyOperation==="providers-replace");
+      const before=await page.evaluate(async event=>{
+        const env=window.__E2E__;
+        if (event==="newer") env.providerRevision="3";
+        if (event==="revoked") env.providerAccessDenied=true;
+        if (event!=="mismatched") await env.controller.setup.refreshProviderSettings();
+        const start=env.rpcLog.length;
+        env.providerSave.resolve();
+        return start;
+      },event);
+      await page.waitForFunction(()=>!window.__E2E__.controller.setup.store.getSnapshot().busyOperation);
+      const later=await page.evaluate(before=>{
+        const env=window.__E2E__;
+        const state=env.controller.setup.store.getSnapshot();
+        return {
+          writes:env.rpcLog.slice(before).filter(call=>call.path.endsWith("/mutation")).map(call=>call.path),
+          allowed:state.allowed, revision:state.providersSnapshot?.desired_revision ?? null,
+          result:state.receipts.find(r=>r.operation==="providers-replace")?.outcome,
+        };
+      },before);
+      assert.deepEqual(later,{writes:[],allowed:event!=="revoked",revision,result},event);
+      if (event!=="revoked") await page.keyboard.press("Escape");
+    }
     assert.equal(await page.locator('.rsi-models-row-card[data-deployment]').count(),0);
     assert(await page.locator('[data-setting="default-model"]').isDisabled());
     assert(await page.locator('[data-setting="default-effort"]').isDisabled());

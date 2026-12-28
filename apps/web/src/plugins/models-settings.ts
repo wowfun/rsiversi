@@ -1583,7 +1583,15 @@ export function createModelsSettingsController(
               d.openedAt,
               d.baseDefinition?.config.deployment ?? null,
             );
-            if (!saved || !controller.setup.store.getSnapshot().allowed) return;
+            if (!saved) return;
+            const stillCurrent = () => {
+              const current = controller.setup.store.getSnapshot();
+              if (!current.allowed) return false;
+              if (current.providersSnapshot?.desired_revision === saved.desired_revision) return true;
+              if (activeDraft() === d) localValidationError = t("settings.models.conflict");
+              return false;
+            };
+            if (!stillCurrent()) return;
             d.openedAt = saved.desired_revision;
             d.baseDefinition = built.definition;
 
@@ -1596,7 +1604,7 @@ export function createModelsSettingsController(
               d.pendingKeyRemoval = false;
             }
 
-            if (!controller.setup.store.getSnapshot().allowed || saved.applying ||
+            if (!stillCurrent() || saved.applying ||
                 saved.applied_revision !== saved.desired_revision || saved.diagnostic) {
               return;
             }

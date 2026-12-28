@@ -496,6 +496,10 @@ session paths in the [paired visual and operation checks](../parity-bench/README
     key intact. A current deletion clears only an exclusive stored key.
     Revoking access during a provider save retires the provider cards and
     blocks follow-up key and default writes while preserving the save receipt.
+    A replacement reply naming another credential slot at the expected
+    revision must leave the outcome unknown and send no dependent writes.
+    A valid reply arriving after a newer provider read keeps its confirmed
+    receipt without displacing that revision or triggering another write.
     Revoking an authorized editor's grant while a confirmation is open
     closes it on refusal and retires the cached provider details.
     The fixture reads back explicit model overrides and an image-only

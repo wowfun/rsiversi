@@ -218,6 +218,8 @@ unobserved and active are separate states; configuration alone proves no running
 generation. The client validates the echoed offset, complete page progress and
 bounded identifiers before exposing a result.
 
+## Managed models
+
 Managed-provider operations carry at most 64 exact provider definitions within
 1 MiB of compact JSON for the definition array. Each concrete provider owns
 its configuration shape. A read checks the returned array. A replacement
@@ -251,8 +253,6 @@ Set and unset return an
 exact operation receipt; there is no remote resolve, implicit provider apply or
 default selection. Secret serialization is restricted to immediate set or explicit
 transient discovery requests; it never enters a response or retained setup view.
-
-## Managed models
 
 The configuration-authorized `providers/remove/1` mutation takes only
 `deployment`, `expected_revision` and `remove_credential` within 1 KiB.

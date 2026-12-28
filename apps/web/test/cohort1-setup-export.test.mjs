@@ -151,7 +151,7 @@ test("superseded Models reads cannot replace access, providers or diagnostics", 
     const started = Promise.withResolvers();
     const held = Promise.withResolvers();
     const deployment = {provider:"openai",config:{deployment:"lab"}};
-    const current = {desired_revision:"2", applied_revision:"2", deployments:[deployment]};
+    const current = {desired_revision:"2", applied_revision:"2", deployments:[deployment], applying:false, diagnostic:null};
     const previous = {...current,desired_revision:"1",applied_revision:"1"};
     let first = true;
     const setup = new SetupController({async call(path, _req, signal) {
@@ -218,7 +218,7 @@ test("a current provider refusal retires the grant without issuing a conflict re
 
 test("loss of configuration access clears provider details even when an admitted save replies later", async () => {
   const entry = {provider:"deepseek",config:{deployment:"lab",endpoint:"https://private.invalid"}};
-  const current = {desired_revision:"1",applied_revision:"1",deployments:[entry]};
+  const current = {desired_revision:"1",applied_revision:"1",deployments:[entry],applying:false,diagnostic:null};
   const saved = {...current,desired_revision:"2",applied_revision:"2"};
   for (const action of ["startup", "save", "key", "remove"]) {
     const wait = Promise.withResolvers();
@@ -263,7 +263,7 @@ test("Models uses one ordered status read for distinct credential addresses and 
     if (path.includes("models/list")) return {models:[],has_more:false};
     if (path.includes("settings/read")) return null;
     if (path.includes("providers/read")) return {
-      desired_revision:"1", applied_revision:"1",
+      desired_revision:"1", applied_revision:"1", applying:false, diagnostic:null,
       deployments:entries.map(({provider,slot},i) => ({provider,config:{deployment:"d"+i,credential:{slot}}})),
     };
     if (path.includes("provider-credentials/status")) {
@@ -299,7 +299,7 @@ test("an unusable key status neither enables cleanup nor displaces another slot"
     if (path.includes("configuration/status")) return {allowed:true};
     if (path.includes("models/list")) return {models:[],has_more:false};
     if (path.includes("settings/read")) return null;
-    if (path.includes("providers/read")) return {desired_revision:"1",deployments:entries};
+    if (path.includes("providers/read")) return {desired_revision:"1",applied_revision:"1",deployments:entries,applying:false,diagnostic:null};
     if (path.includes("provider-credentials/status")) return req.map(({slot}) => slot === "bad" ? status : good);
     throw Error(path);
   }});
@@ -325,7 +325,7 @@ test("a confirmed credential edit wins over an older badge read and a malformed 
     if (path.includes("configuration/status")) return {allowed:true};
     if (path.includes("models/list")) return {models:[],has_more:false};
     if (path.includes("settings/read")) return null;
-    if (path.includes("providers/read")) return {deployments:[]};
+    if (path.includes("providers/read")) return {desired_revision:"1",applied_revision:"1",deployments:[],applying:false,diagnostic:null};
     if (path.includes("provider-credentials/status")) {
       if (++checks === 1) {entered.resolve();return pending.promise;}
       return [{availability:{kind:"configured",source:{kind:"file"}},editable:true}];
@@ -356,6 +356,73 @@ test("removing a key that is already absent reports no deletion", async () => {
   assert.equal(await setup.unsetCredential("openai","work"),true);
   assert.deepEqual(setup.store.getSnapshot().receipts[0].message,
     ["settings.models.keyAbsent", {slot:"openai/work"}]);
+});
+
+test("invalid provider lists leave the previous page and credential addresses intact", async () => {
+  const entry = {provider:"openai", config:{deployment:"lab"}};
+  const current = {desired_revision:"1",applied_revision:"1",deployments:[entry],applying:false,diagnostic:null};
+  let page = current;
+  let checks = 0;
+  const setup = new SetupController({async call(path) {
+    if (path.includes("configuration/status")) return {allowed:true};
+    if (path.includes("models/list")) return {models:[],has_more:false};
+    if (path.includes("settings/read")) return null;
+    if (path.includes("providers/read")) return page;
+    if (path.includes("provider-credentials/status")) {
+      checks++;
+      return [{availability:{kind:"missing"},editable:true}];
+    }
+    throw Error(path);
+  }});
+  await setup.refreshProviderSettings();
+  const badges = setup.store.getSnapshot().credentialByKey;
+  for (const patch of [
+    {deployments:[null]}, {deployments:[entry,entry]}, {deployments:[{...entry,provider:"other"}]},
+    {deployments:[{...entry,config:{deployment:"a".repeat(249)}}]},
+    {deployments:Array.from({length:65},(_,i)=>({...entry,config:{deployment:"d"+i}}))},
+    {desired_revision:"01"}, {desired_revision:"18446744073709551616"}, {applied_revision:"2"},
+    {applying:null}, {diagnostic:"中".repeat(1366)},
+  ]) {
+    page = {...current,...patch};
+    await setup.refreshProviderSettings();
+    const state = setup.store.getSnapshot();
+    assert.equal(state.providersSnapshot,current);
+    assert.equal(state.credentialByKey,badges);
+    assert(state.lastDiagnostic);
+  }
+  assert.equal(checks,1);
+});
+
+test("provider replacement confirms the exact next revision and all definitions regardless of object key order", async () => {
+  const credential = {owner:"rsi.ai.provider.openai",slot:"lab"};
+  const choices = {["__proto__"]:{supported:["off","high"]}};
+  const entry = {provider:"openai",config:{deployment:"lab",credential,reasoning_efforts:choices}};
+  const echoed = {config:{reasoning_efforts:choices,credential,deployment:"lab"},provider:"openai"};
+  const prior = {desired_revision:"9007199254740993",applied_revision:"9007199254740993",
+    deployments:[],applying:false,diagnostic:null};
+  const saved = {...prior,desired_revision:"9007199254740994",deployments:[echoed],applying:true};
+  let reply;
+  const calls = [];
+  const setup = new SetupController({async call(path) {
+    calls.push(path);
+    return reply;
+  }});
+  setup.store.setState(s=>({...s,allowed:true,providersSnapshot:prior}));
+  const save = () => setup.saveProviderDeployment(entry, prior.desired_revision, null);
+  for (const patch of [
+    {desired_revision:prior.desired_revision}, {applied_revision:"9007199254740995"}, {deployments:[]},
+    {deployments:[{...entry,config:{...entry.config,credential:{...credential,slot:"other"}}}]},
+    {deployments:[{...entry,config:{...entry.config,reasoning_efforts:{["__proto__"]:{supported:["high","off"]}}}}]},
+  ]) {
+    reply = {...saved,...patch};
+    assert.equal(await save(),null);
+    assert.equal(setup.store.getSnapshot().providersSnapshot,prior);
+    assert.equal(setup.store.getSnapshot().receipts[0].outcome,"unknown");
+    assert.deepEqual(calls.splice(0),[`/api/v2/${CONFIG_API}/providers/replace/1/mutation`]);
+  }
+  reply = structuredClone(saved);
+  assert.equal(await save(),reply);
+  assert.equal(setup.store.getSnapshot().receipts[0].outcome,"confirmed");
 });
 
 test("provider removal submits one revision-bound intent and reports key failures separately", async () => {
@@ -1190,9 +1257,10 @@ test("SetupController & WorkbenchController handle multi-page models, revisioned
         return { operation: "set" };
       }
       if (path.includes("providers/replace/1")) {
+        const next = String(BigInt(payload.expected_revision) + 1n);
         return {
-          desired_revision: "4",
-          applied_revision: providersApplying ? "3" : "4",
+          desired_revision: next,
+          applied_revision: providersApplying ? payload.expected_revision : next,
           deployments: payload.deployments,
           applying: providersApplying,
           diagnostic: providersApplying ? "Applying new route generation" : null,

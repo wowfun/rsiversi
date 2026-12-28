@@ -1,3 +1,4 @@
+import {isDecimalU64} from "../kernel/decimal.ts";
 import {t} from "../kernel/i18n.ts";
 import {MuxCallError, type MuxClient} from "../kernel/mux-client.ts";
 import {Store} from "../kernel/store.ts";
@@ -45,11 +46,6 @@ interface Mark {
   action: "read" | "unread" | "acknowledge";
   position: Position;
   host_epoch: string;
-}
-
-function sequence(value: string) {
-  return typeof value === "string" && /^(0|[1-9]\d{0,19})$/.test(value)
-    && (value.length < 20 || value <= "18446744073709551615");
 }
 
 function unknown() {
@@ -111,7 +107,7 @@ export class AttentionStore {
       const id = position?.conversation?.id;
       const reading = row?.reading;
       if (position?.conversation?.kind !== "native" || typeof id !== "string" || !id || next.has(id)
-          || position.epoch !== "0" || !sequence(position.sequence)
+          || position.epoch !== "0" || !isDecimalU64(position.sequence)
           || !["running","waiting","unknown","unread"].includes(row.status)
           || (row.status === "waiting" ? row.waiting_kind !== "approval" && row.waiting_kind !== "question"
                                        : row.waiting_kind !== undefined)
@@ -170,7 +166,7 @@ export class AttentionStore {
       const reply = await this.#mux.call<Position>(route + "mark/1/mutation", request);
       const {position} = request;
       if (reply?.conversation?.kind !== position.conversation.kind || reply.conversation.id !== position.conversation.id
-          || reply.epoch !== position.epoch || !sequence(reply.sequence)
+          || reply.epoch !== position.epoch || !isDecimalU64(reply.sequence)
           || BigInt(reply.sequence) < BigInt(position.sequence)) throw unknown();
     } catch (error) {
       if (!signal.aborted && this.#mux.connected && before === this.rows.version) {

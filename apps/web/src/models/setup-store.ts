@@ -1,3 +1,4 @@
+import { isDecimalU64 } from "../kernel/decimal.ts";
 import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
 import { systemPresetText, t } from "../kernel/i18n.ts";
 import { createStore } from "../kernel/store.ts";
@@ -40,7 +41,8 @@ export type PresetWrite =
   | {action: "edit"; id: string; expected: string; draft: AgentPresetDraft}
   | {action: "delete"; id: string; expected: string};
 
-export type ProviderKind = "deepseek" | "openai" | "openai-compatible" | "anthropic" | "gemini";
+const PROVIDER_KINDS = ["deepseek", "openai", "openai-compatible", "anthropic", "gemini"] as const;
+export type ProviderKind = (typeof PROVIDER_KINDS)[number];
 
 export type PermissionMode = "read-only" | "workspace-write" | "danger-full-access";
 export interface PermissionPolicy {
@@ -180,6 +182,39 @@ export interface ProvidersSnapshotWire {
   deployments: ManagedProviderWire[];
   applying: boolean;
   diagnostic: string | null;
+}
+
+export function isManagedDeploymentName(value: unknown): value is string {
+  return isModelIdentifier(value) && value.length <= 248;
+}
+
+function providerSnapshot(value: unknown, expectedRevision?: string): ProvidersSnapshotWire | undefined {
+  const snapshot = value as ProvidersSnapshotWire | null;
+  if (!snapshot || !isDecimalU64(snapshot.desired_revision) || !isDecimalU64(snapshot.applied_revision) ||
+      typeof snapshot.applying !== "boolean" || !Array.isArray(snapshot.deployments) || snapshot.deployments.length > 64 ||
+      (snapshot.diagnostic !== null && (typeof snapshot.diagnostic !== "string" || utf8Bytes(snapshot.diagnostic, 4096) > 4096))) {
+    return;
+  }
+  const desired = BigInt(snapshot.desired_revision);
+  if (BigInt(snapshot.applied_revision) > desired ||
+      (expectedRevision !== undefined && desired !== BigInt(expectedRevision) + 1n)) return;
+  const seen = new Set<string>();
+  for (const row of snapshot.deployments) {
+    const id = row?.config?.deployment;
+    if (!isManagedDeploymentName(id) || seen.has(id) || !PROVIDER_KINDS.includes(row.provider)) return;
+    seen.add(id);
+  }
+  return snapshot;
+}
+
+// JSON object order may change on the Host. Array positions and literal keys must still match.
+function sameProviderValue(expected: unknown, actual: unknown): boolean {
+  if (expected === actual) return true;
+  if (!expected || !actual || typeof expected !== "object" || typeof actual !== "object" ||
+      Array.isArray(expected) !== Array.isArray(actual)) return false;
+  const keys = Object.keys(expected);
+  return keys.length === Object.keys(actual).length && keys.every(key =>
+    Object.hasOwn(actual, key) && sameProviderValue(Reflect.get(expected, key), Reflect.get(actual, key)));
 }
 
 export interface SettingsVersionWire {
@@ -593,12 +628,18 @@ export class SetupController {
     return roster;
   }
 
+  async #readProviders(signal?: AbortSignal): Promise<ProvidersSnapshotWire> {
+    const snapshot = providerSnapshot(await this.#providerCall<unknown>("providers/read/1/read", {}, signal));
+    if (!snapshot) throw Error(t("pluginSettings.failed"));
+    return snapshot;
+  }
+
   async refreshProviderSettings(): Promise<void> {
     const signal = this.#beginModelRead();
     const wasAllowed = this.store.getSnapshot().allowed;
     this.store.setState(s => ({ ...s, loading: true, lastDiagnostic: null }));
     try {
-      const readProviders = () => this.#providerCall<ProvidersSnapshotWire>("providers/read/1/read", {}, signal)
+      const readProviders = () => this.#readProviders(signal)
         .then(value => ({value}), error => ({error}));
       const speculative = wasAllowed ? readProviders() : undefined;
       if (!await this.#readModelChoices(signal) || signal.aborted) return;
@@ -744,13 +785,17 @@ export class SetupController {
 
     this.store.setState(s => ({ ...s, busyOperation: "providers-replace", lastDiagnostic: null }));
     try {
-      const updated = await this.#providerCall<ProvidersSnapshotWire>(
+      const response = await this.#providerCall<unknown>(
         "providers/replace/1/mutation",
         {
           expected_revision: expectedRevision,
           deployments: nextDeployments,
         },
       );
+      const updated = providerSnapshot(response, expectedRevision);
+      if (!updated || !sameProviderValue(nextDeployments, updated.deployments)) {
+        throw new MuxCallError("outcome_unknown", "Unexpected provider replacement receipt");
+      }
       this.#acceptProviderWrite(updated);
       if (
         updated.applying ||
@@ -766,7 +811,7 @@ export class SetupController {
         "confirmed",
         ["settings.models.routeApplied", {deployment: deploymentName, revision: updated.applied_revision}],
       );
-      await this.#refreshAfterProviderWrite();
+      await this.#refreshAfterProviderWrite(updated);
       return updated;
     } catch (err) {
       if (err instanceof MuxCallError && err.kind === "outcome_unknown") {
@@ -777,7 +822,7 @@ export class SetupController {
         );
       } else {
         const latest = this.store.getSnapshot().allowed
-          ? await this.#providerCall<ProvidersSnapshotWire>("providers/read/1/read", {}).catch(() => null)
+          ? await this.#readProviders().catch(() => null)
           : null;
         if (latest && latest.desired_revision !== expectedRevision) {
           this.#acceptProviderWrite(latest);
@@ -816,10 +861,8 @@ export class SetupController {
       }>("providers/remove/1/mutation", {
         expected_revision: expectedRevision, deployment, remove_credential: removeCredential,
       });
-      const snapshot = reply?.snapshot;
-      if (snapshot?.desired_revision !== (BigInt(expectedRevision) + 1n).toString() ||
-          !Array.isArray(snapshot.deployments) ||
-          snapshot.deployments.some(d => d?.config?.deployment === deployment)) {
+      const snapshot = providerSnapshot(reply?.snapshot, expectedRevision);
+      if (!snapshot || snapshot.deployments.some(d => d.config.deployment === deployment)) {
         return unconfirmed();
       }
       const retiredKey = removeCredential && reply.credential !== "kept"
@@ -844,7 +887,7 @@ export class SetupController {
           this.#pushReceipt("credential-unset", "unknown", keyUnknown);
         }
       }
-      await this.#refreshAfterProviderWrite();
+      await this.#refreshAfterProviderWrite(snapshot);
       return true;
     } catch (err) {
       if (err instanceof MuxCallError && err.kind === "outcome_unknown") return unconfirmed();
@@ -861,7 +904,9 @@ export class SetupController {
   }
 
   #acceptProviderWrite(providersSnapshot = this.store.getSnapshot().providersSnapshot, retiredKey?: string): void {
-    if (!this.store.getSnapshot().allowed) return;
+    const {allowed, providersSnapshot: current} = this.store.getSnapshot();
+    if (!allowed || (current && providersSnapshot && current !== providersSnapshot &&
+        BigInt(current.desired_revision) > BigInt(providersSnapshot.desired_revision))) return;
     this.#retireModelRead();
     this.store.setState(s => {
       if (!s.loading && s.providersSnapshot === providersSnapshot && !retiredKey) return s;
@@ -874,8 +919,9 @@ export class SetupController {
     });
   }
 
-  async #refreshAfterProviderWrite(): Promise<void> {
-    if (!this.store.getSnapshot().allowed) return;
+  async #refreshAfterProviderWrite(snapshot: ProvidersSnapshotWire): Promise<void> {
+    const current = this.store.getSnapshot();
+    if (!current.allowed || current.providersSnapshot !== snapshot) return;
     try {
       await this.refreshConfiguredModels();
     } catch (error) {
