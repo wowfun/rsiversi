@@ -182,7 +182,6 @@ export async function compileOwnedWorkbenchAssets({ minify = false, releaseVersi
 
   const files = new Map();
   for (const [path, source] of [
-    ["assets/icons.svg", join(srcRoot, "primitives/icons.svg")],
     ["assets/montserrat-light.woff2", join(srcRoot, "theme/montserrat-light.woff2")],
     ["assets/montserrat-regular.woff2", join(srcRoot, "theme/montserrat-regular.woff2")],
     ["assets/montserrat-medium.woff2", join(srcRoot, "theme/montserrat-medium.woff2")],

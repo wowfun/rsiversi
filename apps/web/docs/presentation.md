@@ -61,10 +61,10 @@ replace the hint while the editor is empty.
 Use #64686f or #b1b6bc for tertiary text on ordinary and selected surfaces.
 Keep the paler caption color for decorative marks.
 The workspace section heading uses the muted text color with at least 4.5 to 1
-contrast against the sidebar in both built-in themes. Standard workbench
-chrome renders inline dual-weight
-(`regular` / `medium`) SVG icons without an external sprite round trip; file
-rows and cards render the 48 embedded `CodeFileType` glyphs plus 11 traditional
+contrast against the sidebar in both built-in themes. Workbench modules
+ship their icons inline as regular and medium SVGs. The document bundle
+contains no separate icon sprite. File rows and cards render the 48
+embedded `CodeFileType` glyphs plus 11 traditional
 `FileTypeIcon` categories, and external Markdown links identify 34 well-known
 hosts with `SiteGlyph` marks using longest-suffix host matching.
 

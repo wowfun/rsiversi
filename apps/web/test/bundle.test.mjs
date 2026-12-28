@@ -54,6 +54,7 @@ test("release workbench loads one JavaScript shell and stylesheet with source ma
   assert.ok(files.has("index.html"));
   assert.match(files.get("index.html").toString(), /data-rsi-version="1\.2\.3\+&quot;test&amp;&lt;build"/);
   assert.ok(files.has("assets/workbench.css"));
+  assert.equal(files.has("assets/icons.svg"), false, "workbench controls own their inline SVGs");
   const jsAssets = [...files.keys()].filter(path => path.endsWith(".js")).sort();
   for (const required of [
     "assets/chat-import.js",
