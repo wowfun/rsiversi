@@ -149,6 +149,11 @@ descending page range for membership and one for versions and the generation,
 independent of the number of selected names. A cold historical cut can
 require examining all pages.
 
+State pages resolve the indexed update slot in its canonical control.
+They compare the selected name, version, revision, sequence and snapshot
+length to the typed update before returning its identity. Metadata-only
+admission still validates the indexed name and version directly.
+
 A named version page reads the membership once and walks that name's
 positions newest first, starting in the live Session index and continuing
 through older prefixes on disk. A single transaction and control reader

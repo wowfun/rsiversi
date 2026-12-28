@@ -329,8 +329,9 @@ matching codec and exact predecessor revision. Same request identity with
 different content conflicts. Querying a committed request recovers the exact
 receipt after an unknown result. Selecting a historical state uses the paired
 terminal control horizon, so later idle mutations cannot enter that fork.
-The Store resolves each head against its canonical control, checking revision,
-identity and snapshot size there. It then checks the ordered set and total
+A canonical control and update slot supply both the typed state and its
+head. The Store matches each indexed position to that head, including the
+revision, identity and snapshot size. It then checks the ordered set and total
 size against the page bounds. No head can follow the latest domain update or
 removal at the selected horizon. Consumers bind the selected
 horizon and domain to their request:

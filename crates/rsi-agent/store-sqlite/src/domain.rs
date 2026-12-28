@@ -28,6 +28,18 @@ use std::collections::BTreeMap;
 pub(super) type DomainControlCache =
     rsi_counters::Mutex<hashlink::LruCache<(u64, SessionId, u64), AgentControlRecord>>;
 
+impl From<&StoreDomainHead> for IndexedDomainVersion {
+    fn from(head: &StoreDomainHead) -> Self {
+        Self {
+            control_seq: head.control_seq,
+            update_index: head.update_index,
+            codec_version: head.identity.version(),
+            revision: head.revision.get(),
+            snapshot_bytes: head.snapshot_bytes,
+        }
+    }
+}
+
 pub(super) fn read_heads(
     connection: &Connection,
     session: &SessionId,
@@ -150,7 +162,8 @@ fn historical_membership_work_is_independent_of_lifetime_name_churn() {
         for horizon in [1, count / 2, count] {
             let heads = domain_cut(&db, &session, &index, horizon, None)
                 .unwrap()
-                .heads;
+                .into_heads()
+                .unwrap();
             assert_eq!(heads.len(), 1);
             assert_eq!(heads[0].control_seq, horizon);
         }
@@ -178,7 +191,8 @@ fn named_domain_lookup_does_not_scan_revision_history() {
         index.domain_memberships.push((1, vec!["stable".into()]));
         let head = domain_cut(&db, &session, &index, revisions / 2, Some("stable"))
             .unwrap()
-            .heads
+            .into_heads()
+            .unwrap()
             .pop()
             .unwrap();
         assert_eq!(head.control_seq, revisions / 2);
@@ -222,7 +236,7 @@ pub(super) fn read_admission(
             control_seq: state.control_seq,
             domain_seq: cut.domain_seq,
         },
-        cut.heads,
+        cut.into_heads()?,
     )
 }
 
@@ -295,7 +309,8 @@ pub(super) fn read_states_cached(
         let DomainCut {
             domain_seq: domain_control_seq,
             mut generation,
-            mut heads,
+            names,
+            mut positions,
         } = if selected_control_seq == durable_control_seq {
             current_domain_cut(state.index, domain)?
         } else {
@@ -307,14 +322,14 @@ pub(super) fn read_states_cached(
                 domain,
             )?
         };
-        let mut states = Vec::with_capacity(heads.len());
-        heads.sort_unstable_by_key(|head| head.control_seq);
-        let mut heads = heads.into_iter().peekable();
+        let mut states = Vec::with_capacity(positions.len());
+        positions.sort_unstable_by_key(|(_, version)| version.control_seq);
+        let mut positions = positions.into_iter().peekable();
         let mut selection = None;
         let mut reader = session_log::ControlReader::new(root, connection, session);
         while let Some(seq) = generation
             .into_iter()
-            .chain(heads.peek().map(|head| head.control_seq))
+            .chain(positions.peek().map(|(_, version)| version.control_seq))
             .min()
         {
             let cached = control_cache.and_then(|(epoch, cache)| {
@@ -339,9 +354,20 @@ pub(super) fn read_states_cached(
                     Some(rsi_agent_store_protocol::StoreGenerationSelection::from_record(&record)?);
                 generation = None;
             }
-            while let Some(head) = heads.next_if(|head| head.control_seq == seq) {
-                let snapshot = head.snapshot_from(&record)?.clone();
-                states.push(StoreDomainState { head, snapshot });
+            while let Some((slot, version)) =
+                positions.next_if(|(_, candidate)| candidate.control_seq == seq)
+            {
+                let state = StoreDomainState::from_record(&record, version.update_index)?;
+                if rsi_counters::observe!(
+                    Verification,
+                    names[slot] != state.head.identity.id()
+                        || version != IndexedDomainVersion::from(&state.head)
+                ) {
+                    return Err(StoreError::Corrupt(
+                        "domain position differs from its canonical snapshot".into(),
+                    ));
+                }
+                states.push(state);
             }
         }
         states
@@ -431,13 +457,7 @@ pub(super) fn insert(
             .domain_versions
             .entry(head.identity.id().to_owned())
             .or_default()
-            .push(IndexedDomainVersion {
-                control_seq: head.control_seq,
-                update_index: head.update_index,
-                codec_version: head.identity.version(),
-                revision: head.revision.get(),
-                snapshot_bytes: head.snapshot_bytes,
-            });
+            .push(IndexedDomainVersion::from(head));
         let encoded = DomainHeadRecord(
             head.control_seq,
             head.update_index,
@@ -550,13 +570,7 @@ impl Projection {
             self.versions
                 .entry(head.identity.id().to_owned())
                 .or_default()
-                .push(IndexedDomainVersion {
-                    control_seq: head.control_seq,
-                    update_index: head.update_index,
-                    codec_version: head.identity.version(),
-                    revision: head.revision.get(),
-                    snapshot_bytes: head.snapshot_bytes,
-                });
+                .push(IndexedDomainVersion::from(head));
         }
         if let Some(request) = commit.request_id() {
             self.requests.insert(

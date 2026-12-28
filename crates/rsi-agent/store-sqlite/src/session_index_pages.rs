@@ -1349,19 +1349,29 @@ fn membership_at<'a>(
     Ok(membership)
 }
 
-pub(super) struct DomainCut {
+pub(super) struct DomainCut<'a> {
     pub domain_seq: u64,
     pub generation: Option<u64>,
-    pub heads: Vec<StoreDomainHead>,
+    pub names: Cow<'a, [String]>,
+    pub positions: Vec<(usize, IndexedDomainVersion)>,
 }
 
-pub(super) fn domain_cut(
+impl DomainCut<'_> {
+    pub(super) fn into_heads(self) -> Result<Vec<StoreDomainHead>> {
+        self.positions
+            .into_iter()
+            .map(|(slot, version)| indexed_domain_head(&self.names[slot], version))
+            .collect()
+    }
+}
+
+pub(super) fn domain_cut<'a>(
     connection: &Connection,
     session: &SessionId,
-    index: &SessionIndex,
+    index: &'a SessionIndex,
     horizon: u64,
     domain: Option<&str>,
-) -> Result<DomainCut> {
+) -> Result<DomainCut<'a>> {
     let (membership, names) = membership_at(connection, session, index, horizon)?;
     check_membership(&names)?;
     let at = |versions: &Vec<IndexedDomainVersion>| {
@@ -1399,7 +1409,7 @@ pub(super) fn domain_cut(
         })?;
     }
 
-    project_domain_cut(membership, &names, versions, domain, generation)
+    project_domain_cut(membership, names, versions, domain, generation)
 }
 
 fn check_membership(names: &[String]) -> Result<()> {
@@ -1472,7 +1482,10 @@ pub(super) fn visit_domain_versions(
     Ok(())
 }
 
-pub(super) fn current_domain_cut(index: &SessionIndex, domain: Option<&str>) -> Result<DomainCut> {
+pub(super) fn current_domain_cut<'a>(
+    index: &'a SessionIndex,
+    domain: Option<&str>,
+) -> Result<DomainCut<'a>> {
     let (membership, names) = index
         .domain_memberships
         .last()
@@ -1490,16 +1503,22 @@ pub(super) fn current_domain_cut(index: &SessionIndex, domain: Option<&str>) -> 
     } else {
         None
     };
-    project_domain_cut(membership, names, versions, domain, generation)
+    project_domain_cut(
+        membership,
+        Cow::Borrowed(names),
+        versions,
+        domain,
+        generation,
+    )
 }
 
-fn project_domain_cut(
+fn project_domain_cut<'a>(
     membership: u64,
-    names: &[String],
+    names: Cow<'a, [String]>,
     versions: impl IntoIterator<Item = Option<IndexedDomainVersion>>,
     domain: Option<&str>,
     generation: Option<u64>,
-) -> Result<DomainCut> {
+) -> Result<DomainCut<'a>> {
     // A removal changes membership. Every later update belongs to a name
     // still present at this cut. An empty initial baseline changes no head.
     let mut domain_seq = if membership == 1 && names.is_empty() {
@@ -1507,8 +1526,8 @@ fn project_domain_cut(
     } else {
         membership
     };
-    let mut heads = Vec::with_capacity(if domain.is_some() { 1 } else { names.len() });
-    for (name, selected) in names.iter().zip(versions) {
+    let mut positions = Vec::with_capacity(if domain.is_some() { 1 } else { names.len() });
+    for (slot, (name, selected)) in names.iter().zip(versions).enumerate() {
         let selected = selected.ok_or_else(|| {
             StoreError::Corrupt("domain membership has no selected version".into())
         })?;
@@ -1516,12 +1535,13 @@ fn project_domain_cut(
         if domain.is_some_and(|id| id != name) {
             continue;
         }
-        heads.push(indexed_domain_head(name, selected)?);
+        positions.push((slot, selected));
     }
     Ok(DomainCut {
         domain_seq,
         generation,
-        heads,
+        names,
+        positions,
     })
 }
 
@@ -1608,7 +1628,7 @@ fn an_empty_domain_baseline_and_last_removal_have_distinct_watermarks() {
     let empty = current_domain_cut(&index, Some("active")).unwrap();
     assert_eq!(empty.domain_seq, 3);
     assert_eq!(empty.domain_seq, hot_max_domain_seq(&index));
-    assert!(empty.heads.is_empty());
+    assert!(empty.positions.is_empty());
 }
 
 #[cfg(test)]
@@ -1760,8 +1780,8 @@ fn delayed_domain_and_generation_spills_preserve_every_historical_cut() {
                 (horizon >= 2).then_some((horizon / 2 * 2).min(8))
             );
             assert_eq!(selected.domain_seq, expected_seq, "control {horizon}");
-            let members = selected
-                .heads
+            let heads = selected.into_heads().unwrap();
+            let members = heads
                 .iter()
                 .map(|h| (h.identity.id(), h.control_seq))
                 .collect::<Vec<_>>();
@@ -1778,7 +1798,10 @@ fn delayed_domain_and_generation_spills_preserve_every_historical_cut() {
                 let named = domain_cut(&db, &id, index, horizon, Some(name)).unwrap();
                 assert_eq!(named.domain_seq, expected_seq);
                 assert!(named.generation.is_none());
-                assert_eq!(named.heads.first().map(|v| v.control_seq), expected);
+                assert_eq!(
+                    named.into_heads().unwrap().first().map(|v| v.control_seq),
+                    expected
+                );
 
                 let mut versions = Vec::new();
                 visit_domain_versions(&db, &id, index, horizon, name, |head| {

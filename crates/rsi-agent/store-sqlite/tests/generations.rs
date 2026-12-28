@@ -88,6 +88,43 @@ async fn generation_selections_survive_reopen_with_complete_historical_membershi
 }
 
 #[tokio::test]
+async fn cached_domain_controls_still_require_exact_indexed_identity_and_position() {
+    let root = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let id = header().session_id().clone();
+    rsi_agent_testkit::assert_generation_store_contract(&store, header(), accepted()).await;
+    let current = store.read_domain_states(&id, Some(1), None).await.unwrap();
+    assert_eq!(current.states.len(), 2);
+    let db = rusqlite::Connection::open(root.path().join("sessions.sqlite3")).unwrap();
+    let original = log_tamper::read_index_json(&db, id.as_str());
+    for field in [
+        "name",
+        "codec_version",
+        "revision",
+        "update_index",
+        "snapshot_bytes",
+    ] {
+        log_tamper::mutate_index_json(&db, id.as_str(), |index| {
+            index.clone_from(&original);
+            if field == "name" {
+                index["domain_memberships"][0][1][0] = "aa".into();
+                let versions = index["domain_versions"].as_object_mut().unwrap();
+                let previous = versions.remove("a").unwrap();
+                versions.insert("aa".to_owned(), previous);
+            } else {
+                let value = &mut index["domain_versions"]["a"][0][field];
+                *value = (value.as_u64().unwrap() + 1).into();
+            }
+        });
+        let result = store.read_domain_states(&id, Some(1), None).await;
+        assert!(matches!(result, Err(StoreError::Corrupt(_))), "{field}");
+    }
+    log_tamper::mutate_index_json(&db, id.as_str(), |index| *index = original);
+    let restored = store.read_domain_states(&id, Some(1), None).await.unwrap();
+    assert_eq!(restored, current);
+}
+
+#[tokio::test]
 async fn missing_generation_index_is_rejected_by_cold_reads_and_offline_verification() {
     let parent = tempfile::tempdir().unwrap();
     let root = parent.path().join("store");

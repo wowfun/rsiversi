@@ -99,7 +99,28 @@ pub struct StoreDomainHead {
     pub snapshot_bytes: usize,
 }
 
+fn update_at(record: &AgentControlRecord, update_index: usize) -> Result<&DomainStateUpdate> {
+    let AgentControlRecordBody::DomainStateCommitted { commit } = record.body() else {
+        return Err(StoreError::Corrupt(
+            "domain index points to another control kind".into(),
+        ));
+    };
+    commit.updates().get(update_index).ok_or_else(|| {
+        StoreError::Corrupt("domain update index exceeds its canonical record".into())
+    })
+}
+
 impl StoreDomainHead {
+    fn from_update(control_seq: u64, update_index: usize, update: &DomainStateUpdate) -> Self {
+        Self {
+            identity: update.snapshot().identity().clone(),
+            revision: update.revision(),
+            control_seq,
+            update_index,
+            snapshot_bytes: update.snapshot().encoded_len(),
+        }
+    }
+
     /// Resolves this derived position against its canonical control.
     pub fn snapshot_from<'a>(&self, record: &'a AgentControlRecord) -> Result<&'a DomainSnapshot> {
         Ok(self.update_from(record)?.snapshot())
@@ -107,14 +128,7 @@ impl StoreDomainHead {
 
     /// Returns the canonical replacement, including the registration's predecessor revision.
     pub fn update_from<'a>(&self, record: &'a AgentControlRecord) -> Result<&'a DomainStateUpdate> {
-        let AgentControlRecordBody::DomainStateCommitted { commit } = record.body() else {
-            return Err(StoreError::Corrupt(
-                "domain index points to another control kind".into(),
-            ));
-        };
-        let update = commit.updates().get(self.update_index).ok_or_else(|| {
-            StoreError::Corrupt("domain update index exceeds its canonical record".into())
-        })?;
+        let update = update_at(record, self.update_index)?;
         let snapshot = update.snapshot();
         if record.seq() != self.control_seq
             || update.revision() != self.revision
@@ -136,6 +150,17 @@ pub struct StoreDomainState {
     pub head: StoreDomainHead,
     /// Complete canonical value; semantic decoding requires the owning codec.
     pub snapshot: DomainSnapshot,
+}
+
+impl StoreDomainState {
+    /// Resolves a canonical update. Compare any indexed fields with the returned head.
+    pub fn from_record(record: &AgentControlRecord, update_index: usize) -> Result<Self> {
+        let update = update_at(record, update_index)?;
+        Ok(Self {
+            head: StoreDomainHead::from_update(record.seq(), update_index, update),
+            snapshot: update.snapshot().clone(),
+        })
+    }
 }
 
 /// Composition selection digest decoded from a canonical generation control.
@@ -317,13 +342,7 @@ pub fn domain_heads_after(
                 "introduced domain revision differs from its generation control sequence".into(),
             ));
         }
-        let head = StoreDomainHead {
-            identity: identity.clone(),
-            revision: update.revision(),
-            control_seq,
-            update_index,
-            snapshot_bytes: update.snapshot().encoded_len(),
-        };
+        let head = StoreDomainHead::from_update(control_seq, update_index, update);
         match slot {
             Ok(index) => heads[index] = head,
             Err(index) => heads.insert(index, head),
