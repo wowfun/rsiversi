@@ -708,6 +708,7 @@ async fn check_paged_forks(store: &SqliteStore, id: &SessionId) {
     use rusqlite::trace::{TraceEvent, TraceEventCodes};
 
     static FORK_SCANS: AtomicU64 = AtomicU64::new(0);
+    static FORK_ROWS: AtomicU64 = AtomicU64::new(0);
     store.inner.fact_materializations.store(0, Ordering::SeqCst);
     store
         .inner
@@ -716,13 +717,17 @@ async fn check_paged_forks(store: &SqliteStore, id: &SessionId) {
         .as_mut()
         .unwrap()
         .trace_v2(
-            TraceEventCodes::SQLITE_TRACE_STMT,
-            Some(|event: TraceEvent<'_>| {
-                if let TraceEvent::Stmt(_, sql) = event
-                    && sql.contains("FROM session_index_pages")
-                {
+            TraceEventCodes::SQLITE_TRACE_STMT | TraceEventCodes::SQLITE_TRACE_ROW,
+            Some(|event: TraceEvent<'_>| match event {
+                TraceEvent::Stmt(_, sql) if sql.contains("FROM session_index_pages") => {
                     FORK_SCANS.fetch_add(1, Ordering::Relaxed);
                 }
+                TraceEvent::Row(statement)
+                    if statement.sql().contains("FROM session_index_pages") =>
+                {
+                    FORK_ROWS.fetch_add(1, Ordering::Relaxed);
+                }
+                _ => {}
             }),
         )
         .unwrap();
@@ -751,20 +756,67 @@ async fn check_paged_forks(store: &SqliteStore, id: &SessionId) {
     }
     assert_eq!(store.inner.fact_materializations.load(Ordering::SeqCst), 0);
 
+    let (invoking, selected) = append_interleaved_turns(store, id).await;
+    let result = store
+        .resolve_fork_boundary(
+            id,
+            &ForkPoint::through(&selected),
+            ForkTurnSelection::Last(std::num::NonZeroU64::MIN),
+        )
+        .await;
+    assert!(matches!(result, Err(StoreError::Invalid(message)) if message.contains("balanced")));
+    assert_eq!(FORK_SCANS.load(Ordering::Relaxed), 0);
+
+    // The later Turn and its control must not move the pre-Step cut.
+    let point = ForkPoint::BeforeStep {
+        turn_id: invoking,
+        model_intent_seq: 74,
+    };
+    FORK_ROWS.store(0, Ordering::Relaxed);
+    for (n, expected_scans) in [(24, 1), (1, 0), (3, 0)] {
+        let selection = ForkTurnSelection::Last(std::num::NonZeroU64::new(n).unwrap());
+        let boundary = store
+            .resolve_fork_boundary(id, &point, selection)
+            .await
+            .unwrap();
+        assert_eq!(boundary.effective_turns, n);
+        assert_eq!(boundary.resolved_fact_seq, 73);
+        assert_eq!(boundary.resolved_control_seq, 24);
+        assert_eq!(boundary.resolved_after_seq, 72 - 3 * n);
+        let rows = FORK_ROWS.swap(0, Ordering::Relaxed);
+        eprintln!("Step Last({n}) archived rows={rows}");
+        assert_eq!(FORK_SCANS.swap(0, Ordering::Relaxed), expected_scans);
+    }
+    assert_eq!(store.inner.fact_materializations.load(Ordering::SeqCst), 0);
+}
+
+async fn append_interleaved_turns(store: &SqliteStore, id: &SessionId) -> (TurnId, TurnId) {
+    let invoking = TurnId::new("turn-73").unwrap();
+    store
+        .append(AppendBatch {
+            session_id: id.clone(),
+            expected_seq: 72,
+            header: None,
+            facts: vec![test_fact(73).into()],
+        })
+        .await
+        .unwrap();
+    append_model_without_replaying_tools(store, id, &invoking, 74).await;
+
     // An earlier hot Turn contributes a Fact inside the selected interval.
     // Its global ordinal includes the spilled prefix.
-    let selected = TurnId::new("turn-74").unwrap();
+    let selected = TurnId::new("turn-76").unwrap();
     let intervening = SessionFact::new(
-        75,
+        77,
         251,
         SessionFactBody::ModelStarted {
-            turn_id: TurnId::new("turn-73").unwrap(),
+            turn_id: invoking.clone(),
             effect_id: EffectId::new("intervening").unwrap(),
         },
     )
     .unwrap();
     let terminal = SessionFact::new(
-        76,
+        78,
         252,
         SessionFactBody::TurnTerminal {
             turn_id: selected.clone(),
@@ -777,27 +829,14 @@ async fn check_paged_forks(store: &SqliteStore, id: &SessionId) {
         store,
         AppendBatch {
             session_id: id.clone(),
-            expected_seq: 72,
+            expected_seq: 75,
             header: None,
-            facts: vec![
-                test_fact(73).into(),
-                test_fact(74).into(),
-                intervening.into(),
-                terminal.into(),
-            ],
+            facts: vec![test_fact(76).into(), intervening.into(), terminal.into()],
         },
     )
     .await
     .unwrap();
-    let result = store
-        .resolve_fork_boundary(
-            id,
-            &ForkPoint::through(&selected),
-            ForkTurnSelection::Last(std::num::NonZeroU64::MIN),
-        )
-        .await;
-    assert!(matches!(result, Err(StoreError::Invalid(message)) if message.contains("balanced")));
-    assert_eq!(FORK_SCANS.load(Ordering::Relaxed), 0);
+    (invoking, selected)
 }
 
 // Move one Turn without changing the merged contents. The page now claims
@@ -1020,13 +1059,7 @@ async fn purge_and_checkpoint_reclamation_persist_pending_files_and_preserve_unr
     SqliteStore::verify(root.path()).unwrap();
 }
 
-async fn append_model_without_replaying_tools(
-    store: &SqliteStore,
-    id: &SessionId,
-    turn: &TurnId,
-    seq: u64,
-) -> EffectId {
-    store.inner.fact_materializations.store(0, Ordering::SeqCst);
+pub(super) fn conversation_intent(turn: &TurnId, seq: u64) -> (SessionFact, EffectId) {
     let eff_id = EffectId::new("model-step-2").unwrap();
     let snapshot = PreparedCallSnapshot {
         call_id: eff_id.as_str().into(),
@@ -1057,6 +1090,17 @@ async fn append_model_without_replaying_tools(
         },
     )
     .unwrap();
+    (intent, eff_id)
+}
+
+async fn append_model_without_replaying_tools(
+    store: &SqliteStore,
+    id: &SessionId,
+    turn: &TurnId,
+    seq: u64,
+) -> EffectId {
+    store.inner.fact_materializations.store(0, Ordering::SeqCst);
+    let (intent, eff_id) = conversation_intent(turn, seq);
     let started = SessionFact::new(
         seq + 1,
         seq + 1,

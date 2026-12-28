@@ -385,7 +385,7 @@ fn resolve_fork(transaction: &Transaction<'_>, key: &ForkBoundaryKey) -> Result<
     use rsi_agent_session_protocol::ForkPoint;
 
     let session = &key.session;
-    let state = session_log::load_live_session_log_state(transaction, session)?;
+    let mut state = session_log::load_live_session_log_state(transaction, session)?;
     let source = key.point.turn_id();
     let step = match key.point {
         ForkPoint::BeforeStep {
@@ -400,22 +400,38 @@ fn resolve_fork(transaction: &Transaction<'_>, key: &ForkBoundaryKey) -> Result<
         }),
     };
 
-    let mut index = state.index;
+    let index = &state.index;
     let limit = match key.selection {
         ForkTurnSelection::None => 0,
         ForkTurnSelection::All => usize::MAX,
         ForkTurnSelection::Last(count) => usize::try_from(count.get()).unwrap_or(usize::MAX),
     };
-    if step.is_none()
-        && index.page_count != 0
+    if index.page_count != 0
         && matches!(key.selection, ForkTurnSelection::Last(_))
         && limit <= index.turns.len()
-        && let Some((_, invoking)) = index.find_turn(source.as_str())
+        && let Some((ordinal, invoking)) = index.find_turn(source.as_str())
     {
         let through = cut(invoking)?;
         // Spilled Turns end by base_fact_seq. A complete suffix beyond it
         // cannot select one of them or need imported exchanges.
-        if index
+        if let Some(intent) = step {
+            // A resident control before the cut also bounds all earlier
+            // archived anchors. Otherwise resolve against the merged index.
+            if ordinal
+                .checked_sub(limit)
+                .and_then(|first| index.turn_by_global_ord(first))
+                .is_some_and(|first| first.accepted_seq > index.base_fact_seq)
+                && (index.base_control_seq == 0
+                    || (index.base_control_seq < state.control_seq
+                        && index
+                            .locate_control(index.base_control_seq + 1)?
+                            .0
+                            .fact_seq()
+                            < intent))
+            {
+                return step_interval(&state, ordinal, intent, limit, &key.selection);
+            }
+        } else if index
             .turns
             .iter()
             .rev()
@@ -424,13 +440,14 @@ fn resolve_fork(transaction: &Transaction<'_>, key: &ForkBoundaryKey) -> Result<
             .nth(limit - 1)
             .is_some()
         {
-            return fork_interval(&index, through, limit);
+            return fork_interval(index, through, limit);
         }
     }
     if limit != 0 {
-        index = load_merged_session_index(transaction, session, index)?;
+        state.index = load_merged_session_index(transaction, session, state.index)?;
     }
-    let (ordinal, invoking) = find_turn_anywhere(transaction, session, &index, source.as_str())?
+    let index = &state.index;
+    let (ordinal, invoking) = find_turn_anywhere(transaction, session, index, source.as_str())?
         .ok_or_else(|| StoreError::TurnNotFound {
             session: session.to_string(),
             turn: source.to_string(),
@@ -442,49 +459,72 @@ fn resolve_fork(transaction: &Transaction<'_>, key: &ForkBoundaryKey) -> Result<
         }
         return Ok(EMPTY_FORK);
     }
-    let mut boundary = fork_interval(&index, through, limit)?.with_imports(
+    if let Some(intent) = step {
+        return step_interval(&state, ordinal, intent, limit, &key.selection);
+    }
+    fork_interval(index, through, limit)?.with_imports(
         &key.selection,
         index.imported_prefix(state.durable_seq),
         index.turns[0].accepted_seq,
-    )?;
-    if let Some(intent) = step {
-        if index.conversation_intents.binary_search(&intent).is_err()
-            || index.locate_fact(intent)?.0.turn_ord() != Some(ordinal)
-        {
-            return Err(StoreError::Invalid(
-                "fork Step does not own this Conversation intent".into(),
-            ));
-        }
-        let fact_seq = intent - 1;
-        // The merged index is in acceptance order. No earlier Turn may
-        // overlap the source, and the next Turn must begin beyond this cut.
-        if index.turns[..ordinal].iter().any(|turn| {
-            turn.terminal_seq
-                .is_none_or(|end| end >= invoking.accepted_seq)
-        }) || index
-            .turns
-            .get(ordinal + 1)
-            .is_some_and(|next| next.accepted_seq <= fact_seq)
-        {
-            return Err(StoreError::Invalid("unbalanced pre-Step fork".into()));
-        }
-        if boundary.effective_turns == 0 {
-            boundary.resolved_after_seq = through;
-        }
-        boundary.resolved_fact_seq = fact_seq;
-        // Every later append is anchored at or beyond the excluded intent.
-        // Resolve the immutable predecessor without decoding control payloads.
-        let (mut low, mut high) = (0, state.control_seq);
-        while low < high {
-            let mid = low + (high - low).div_ceil(2);
-            if index.locate_control(mid)?.0.fact_seq() <= fact_seq {
-                low = mid;
-            } else {
-                high = mid - 1;
-            }
-        }
-        boundary.resolved_control_seq = low;
+    )
+}
+
+fn step_interval(
+    state: &session_log::SessionLogState,
+    ordinal: usize,
+    intent: u64,
+    limit: usize,
+    selection: &ForkTurnSelection,
+) -> Result<StoreForkBoundary> {
+    let index = &state.index;
+    if index.conversation_intents.binary_search(&intent).is_err()
+        || index.locate_fact(intent)?.0.turn_ord() != Some(ordinal)
+    {
+        return Err(StoreError::Invalid(
+            "fork Step does not own this Conversation intent".into(),
+        ));
     }
+    // Before a Step all earlier Turns must have closed. Their acceptances
+    // therefore give the complete suffix without counting terminal Facts.
+    let local = ordinal - index.first_turn_ord as usize;
+    let invoking = &index.turns[local];
+    let count = local.min(limit);
+    let (first, overlap) = if count == 0 {
+        (invoking.accepted_seq, false)
+    } else {
+        completed_suffix(&index.turns[..local], count, invoking.accepted_seq - 1)?
+    };
+    if overlap
+        || index
+            .turns
+            .get(local + 1)
+            .is_some_and(|next| next.accepted_seq < intent)
+    {
+        return Err(StoreError::Invalid("unbalanced pre-Step fork".into()));
+    }
+    let mut boundary = StoreForkBoundary {
+        resolved_after_seq: first - 1,
+        effective_turns: count as u64,
+        ..EMPTY_FORK
+    };
+    if count < limit {
+        boundary = boundary.with_imports(
+            selection,
+            index.imported_prefix(state.durable_seq),
+            index.turns[0].accepted_seq,
+        )?;
+    }
+    boundary.resolved_fact_seq = intent - 1;
+    let (mut low, mut high) = (index.base_control_seq, state.control_seq);
+    while low < high {
+        let mid = low + (high - low).div_ceil(2);
+        if index.locate_control(mid)?.0.fact_seq() < intent {
+            low = mid;
+        } else {
+            high = mid - 1;
+        }
+    }
+    boundary.resolved_control_seq = low;
     Ok(boundary)
 }
 
@@ -521,30 +561,14 @@ fn fork_interval(
     let end = index
         .turns
         .partition_point(|turn| turn.accepted_seq <= last);
-    let (earlier, selected) = index.turns[..end].split_at(end - count);
-    let unbalanced = || {
-        StoreError::Invalid(
-            "fork selection does not form a balanced contiguous completed-turn interval".into(),
-        )
-    };
-    let first = selected[0].accepted_seq;
-    let first_terminal = selected[0].terminal_seq.ok_or_else(unbalanced)?;
-    if selected.iter().any(|turn| {
-        turn.terminal_seq
-            .is_none_or(|seq| seq < first_terminal || seq > last)
-    }) {
-        return Err(unbalanced());
-    }
+    let (first, overlap) = completed_suffix(&index.turns[..end], count, last)?;
     // An earlier Turn can stay open across this interval without contributing a Fact.
-    if earlier
-        .iter()
-        .any(|turn| turn.terminal_seq.is_none_or(|seq| seq >= first))
-    {
-        let first_ord = index.first_turn_ord as usize + earlier.len();
+    if overlap {
+        let first_ord = index.first_turn_ord as usize + (end - count);
         for seq in first..=last {
             let (meta, _) = index.locate_fact(seq)?;
             if meta.turn_ord().is_some_and(|ord| ord < first_ord) {
-                return Err(unbalanced());
+                return Err(unbalanced_fork());
             }
         }
     }
@@ -555,6 +579,32 @@ fn fork_interval(
             .ok_or_else(|| StoreError::Corrupt("missing terminal control seq".into()))?,
         effective_turns: count as u64,
     })
+}
+
+fn completed_suffix(
+    turns: &[session_log::IndexedTurn],
+    count: usize,
+    last: u64,
+) -> Result<(u64, bool)> {
+    let (earlier, selected) = turns.split_at(turns.len() - count);
+    let first = selected[0].accepted_seq;
+    let first_terminal = selected[0].terminal_seq.ok_or_else(unbalanced_fork)?;
+    if selected.iter().any(|turn| {
+        turn.terminal_seq
+            .is_none_or(|seq| seq < first_terminal || seq > last)
+    }) {
+        return Err(unbalanced_fork());
+    }
+    let overlap = earlier
+        .iter()
+        .any(|turn| turn.terminal_seq.is_none_or(|seq| seq >= first));
+    Ok((first, overlap))
+}
+
+fn unbalanced_fork() -> StoreError {
+    StoreError::Invalid(
+        "fork selection does not form a balanced contiguous completed-turn interval".into(),
+    )
 }
 
 #[async_trait]

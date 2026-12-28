@@ -1069,6 +1069,10 @@ ordinal identify the producing request. Resolving this boundary never opens
 its inline evidence or decompresses a Fact segment. The ordered control anchors
 resolve its paired control position without an extra checkpoint or a scan of
 control payloads. Only the invoking Turn may be open at the resulting cut.
+Every earlier Turn must end before the invoking acceptance. On a Last
+selection the excluded Turns must also end before the selected suffix.
+This proves Step balance using Turn metadata alone. A recent Step can use
+the hot index when it covers the selected suffix and its control predecessor.
 For a Turn fork, selection uses terminal sequence. The accepted Turns in a balanced interval
 are the contiguous suffix ending at the last selected terminal. Its first
 acceptance must own the earliest selected terminal. Only an earlier Turn

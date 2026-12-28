@@ -218,6 +218,7 @@ async fn interleaved_fork_windows_match_the_memory_store_at_each_cut() {
         &[1_i32, 2, 3, 1, 3, 2][..],
         &[1, 2, 2, 4, -1, 4, 7, 7, 1],
         &[1, 2, 2, 4, 4, 6, 6],
+        &[1, 2, 1, 2, 5, 5],
     ]
     .iter()
     .enumerate()
@@ -248,6 +249,15 @@ async fn interleaved_fork_windows_match_the_memory_store_at_each_cut() {
             };
             facts.push(Arc::new(SessionFact::new(seq, seq, body).unwrap()));
         }
+        let seq = facts.len() as u64 + 1;
+        let invoking = test_fact(seq);
+        let turn_id = invoking.body().turn_id().unwrap().clone();
+        let (intent, _) = super::durability_hardening::conversation_intent(&turn_id, seq + 1);
+        facts.extend([Arc::new(invoking), Arc::new(intent)]);
+        let step = ForkPoint::BeforeStep {
+            turn_id,
+            model_intent_seq: seq + 1,
+        };
         for store in [&memory as &dyn SessionStore, &sqlite] {
             append_history_fixture(
                 store,
@@ -261,18 +271,25 @@ async fn interleaved_fork_windows_match_the_memory_store_at_each_cut() {
             .await
             .unwrap();
         }
-        for point in points {
+        for point in points.into_iter().chain([step]) {
             for selection in [
                 ForkTurnSelection::All,
                 ForkTurnSelection::Last(std::num::NonZeroU64::MIN),
                 ForkTurnSelection::Last(std::num::NonZeroU64::new(2).unwrap()),
             ] {
                 let expected = memory.resolve_fork_boundary(&id, &point, selection).await;
-                assert_eq!(
-                    sqlite.resolve_fork_boundary(&id, &point, selection).await,
-                    expected,
-                    "{order:?} {point:?} {selection:?}"
-                );
+                let actual = sqlite.resolve_fork_boundary(&id, &point, selection).await;
+                // Multiple independent balance violations may be discovered in either order.
+                if matches!(point, ForkPoint::BeforeStep { .. })
+                    && matches!(expected, Err(StoreError::Invalid(_)))
+                {
+                    assert!(
+                        matches!(actual, Err(StoreError::Invalid(_))),
+                        "{order:?} {point:?} {selection:?}"
+                    );
+                    continue;
+                }
+                assert_eq!(actual, expected, "{order:?} {point:?} {selection:?}");
             }
         }
     }
