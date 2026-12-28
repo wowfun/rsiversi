@@ -20922,6 +20922,23 @@ async function checkRecordedEdits(context, origin, locale) {
         "All three counts fit at " + width);
       if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,`todo-${locale}-${width}.png`)});
     }
+    const toggle = dock.locator("summary");
+    await toggle.press("Enter");
+    await dock.locator("li").first().waitFor({state:"hidden"});
+    await page.setViewportSize({width:390,height:320});
+    await page.locator("[data-conversation-scroll]").evaluate(el => { el.scrollTop -= 160; });
+    await page.locator('[data-action="jump-to-latest"]').waitFor();
+    await toggle.press("Enter");
+    await dock.locator("li").first().waitFor();
+    const focusedInView = () => toggle.evaluate(async button => {
+      await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+      const box = button.getBoundingClientRect();
+      const port = button.closest(".rsi-scroll-body").getBoundingClientRect();
+      return document.activeElement === button && box.top >= port.top && box.bottom <= port.bottom;
+    });
+    assert(await focusedInView(), "expanding the checklist while reading must leave its control reachable");
+    await page.setViewportSize({width:390,height:282});
+    assert(await focusedInView(), "a shorter viewport must not put the focused control behind the header");
     await page.setViewportSize({width:1440,height:900});
     await page.keyboard.press("Tab");
     await readme.focus();

@@ -1126,15 +1126,21 @@ export function mountWorkbenchApp(
       if (entry.target === composerSeat) composerHeight = height;
       else viewportHeight = height;
     }
-    if (displayedChat && !flowSource && (durableRows.isVirtualized() ? durableRows.isPinnedToEnd() : toBottom.hidden)) {
-      followLatest();
-    }
-    if (!seatChanged) return;
+    const following = displayedChat && !flowSource &&
+      (durableRows.isVirtualized() ? durableRows.isPinnedToEnd() : toBottom.hidden);
     const pinned = viewportHeight - composerHeight >= 44;
-    composerSeat.classList.toggle("is-inline", !pinned);
-    const inset = pinned ? composerHeight + "px" : "0px";
-    transcriptArea.style.bottom = inset;
-    scrollBody.style.scrollPaddingBottom = inset;
+    const unpinning = seatChanged && !pinned && !composerSeat.classList.contains("is-inline");
+    const focused = unpinning || (following && composerHeight > viewportHeight) ? doc.activeElement : null;
+    const reveal = focused && composerSeat.contains(focused) ? focused : null;
+    if (following && !reveal) followLatest();
+    if (seatChanged) {
+      composerSeat.classList.toggle("is-inline", !pinned);
+      const inset = pinned ? composerHeight + "px" : "0px";
+      transcriptArea.style.bottom = inset;
+      scrollBody.style.scrollPaddingBottom = inset;
+    }
+    // Only the new inline layout gives the focused control its actual scroll offset.
+    reveal?.scrollIntoView({block:"start", inline:"nearest"});
   });
   seatSize.observe(transcript, {box:"border-box"});
   seatSize.observe(scrollBody, {box:"border-box"});

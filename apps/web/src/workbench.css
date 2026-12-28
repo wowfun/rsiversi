@@ -11526,6 +11526,8 @@ button.rsi-history-notice { cursor: pointer; }
   font-size: 13px;
 }
 .rsi-todo-dock > summary {
+  scroll-margin-block: 4px;
+  outline-offset: -2px;
   display: flex;
   gap: 10px;
   align-items: center;

@@ -619,7 +619,10 @@ moving someone reading earlier history. Showing or hiding the running
 status also preserves this choice. A burst of partial messages between
 paints leaves the latest text visible to a reader at the end. The status
 and final reply stay clear of the composer when following output. The
-next prompt preserves the height of the preceding reply.
+next prompt preserves the height of the preceding reply. If the composer
+would leave less than 44px of conversation space, it scrolls with the
+transcript. Keep the focused composer control and its focus ring in view
+across this transition and while following new output in a short viewport.
 
 A new conversation centers the workspace and composer in the same column.
 The workspace and preset controls use 13px text in a 28px row. On touch
