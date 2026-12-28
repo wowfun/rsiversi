@@ -1310,9 +1310,11 @@ The session-scoped `tool.call.toolview` outlet selects by recorded tool
 name while the disclosure is expanded and mounted. Closing or unmounting the
 row releases the view. Trajectory summarizes the first 1,024 code units of
 an assistant message in at most 240 code units of text plus an ellipsis.
-It uses link labels, image descriptions and code in one line, without
-loading media or activating links. A user-message summary ends at its first
-masked value.
+Once the source extends past that prefix, appends to the same stream update
+the open body without reparsing its preview. Recompute it after a correction
+or a switch from reasoning to reply text. The summary uses link labels,
+image descriptions and code in one line, without loading media or activating
+links. A user-message summary ends at its first masked value.
 Returning to Chat restores the full messages and preserves their controls.
 Their tab list exposes the current view and labels the transcript panel.
 Left and Right switch views with wraparound. Home and End select the first

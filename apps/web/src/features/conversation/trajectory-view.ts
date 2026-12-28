@@ -453,11 +453,14 @@ export function createTrajectoryView(
         const update = next[i]!;
         if (update === liveInput?.[i]) continue;
         const item = tail[i]!;
+        const cursor = item.text ? item.textCursor : item.reasoningCursor;
+        const refreshPreview = !cursor || cursor !== (update.text ? update.textCursor : update.reasoningCursor)
+          || (item.text || item.reasoning || "").length <= previewSourceLimit;
         item.text = update.text;
         item.reasoning = update.reasoning;
         item.textCursor = update.textCursor;
         item.reasoningCursor = update.reasoningCursor;
-        for (const view of mounted.values()) if (view.entry === item) view.updateStream();
+        for (const view of mounted.values()) if (view.entry === item) view.updateStream(refreshPreview);
       }
       liveInput = next;
       return true;
@@ -629,6 +632,7 @@ function tokenText(tokens:Token[]):string {
   return text;
 }
 
+const previewSourceLimit = 1024;
 const previewLimit = 240;
 function compact(source:string, continued:boolean) {
   const line = source.replace(/\s+/gu," ").trim();
@@ -637,7 +641,7 @@ function compact(source:string, continued:boolean) {
 }
 
 export function trajectoryPreview(text:string) {
-  const source = text.slice(0,1024);
+  const source = text.slice(0,previewSourceLimit);
   const content = isPlainSingleLineProse(source) ? source : tokenText(lexMarkdown(source,true));
   return compact(content,source.length < text.length);
 }
@@ -705,7 +709,7 @@ interface LedgerRow {
   article:HTMLElement;
   entry:Entry;
   update(data:Row|undefined):void;
-  updateStream():void;
+  updateStream(refreshPreview:boolean):void;
   open():void;
   close():void;
   setToolOpen(open:boolean):void;
@@ -798,9 +802,11 @@ function createRow(
   }
   const row:LedgerRow = {
     article,entry,
-    updateStream() {
-      const next = recordPreview(entry,summarize);
-      if (preview!.textContent !== next) preview!.textContent = next;
+    updateStream(refreshPreview) {
+      if (refreshPreview) {
+        const next = recordPreview(entry,summarize);
+        if (preview!.textContent !== next) preview!.textContent = next;
+      }
       content?.updateStream();
     },
     update(data) {

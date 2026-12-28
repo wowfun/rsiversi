@@ -20158,7 +20158,31 @@ async function checkTrajectoryWindow(page) {
   await update('');
   await filter.fill('');
   assert(await records.count() < 100);
-  await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s,entries:[],viewMode:'chat'})));
+  const previews = await page.evaluate(() => {
+    const {controller, textStream} = window.__E2E__;
+    const reply = textStream(), thinking = textStream();
+    controller.store.setState(s => ({...s,entries:[]}));
+    const preview = (text, reasoning) => {
+      controller.store.setState(s => ({...s, liveEntries:[{
+        id:'tail-test',role:'assistant',streaming:true,text,reasoning,
+        textCursor:reply(text),reasoningCursor:thinking(reasoning),
+      }]}));
+      return document.querySelector('[data-entry-id=tail-test] .rsi-record-toggle > :last-child').textContent;
+    };
+    const before = '**Read**'.padEnd(1024);
+    const after = '**Done**'.padEnd(1025);
+    const summaries = [preview('',before), preview('',before+'more'), preview('',before+'more data'),
+      preview(after,before+'more data')];
+    const article = document.querySelector('[data-entry-id=tail-test]');
+    article.querySelector('.rsi-record-toggle').click();
+    summaries.push(preview(after+' tail',before+'more data'));
+    const extended = article.textContent.includes('tail');
+    summaries.push(preview('**Changed**',before));
+    return {summaries,extended};
+  });
+  assert.deepEqual(previews.summaries,['Read','Read…','Read…','Done…','Done…','Changed']);
+  assert(previews.extended, 'the open body continues past the preview boundary');
+  await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s,liveEntries:[],viewMode:'chat'})));
 }
 
 async function checkLiveReasoning(page, locale, touch) {
