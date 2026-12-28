@@ -4,7 +4,7 @@ use super::*;
 use crate::Requirement;
 use crate::plugin::{LocalRequirement, PreparedState};
 use crate::service::LeaseGuard;
-use limits::{ResourceReservation, RuntimeResources};
+use limits::ResourceReservation;
 use std::ops::Deref;
 
 /// Opaque Runtime-bound proof that identity capture, resource reservation, and
@@ -126,7 +126,7 @@ impl PreparedAttempt {
 
 pub(super) struct FiberReservation {
     _fiber: ResourceReservation,
-    identity_bytes: Option<ResourceReservation>,
+    _identity: ResourceReservation,
 }
 
 pub(super) struct AttemptReservations {
@@ -142,65 +142,7 @@ pub(super) struct PreparationAdmission {
 
 pub(super) struct PluginPreparation {
     admission: PreparationAdmission,
-    fiber_reservation: FiberReservation,
-    attempt_reservations: AttemptReservations,
-}
-
-impl FiberReservation {
-    fn reserve(resources: &RuntimeResources) -> Result<Self> {
-        let fiber = resources
-            .fibers
-            .try_reserve(1)
-            .ok_or(MetaError::CapacityExhausted { resource: "fibers" })?;
-        Ok(Self {
-            _fiber: fiber,
-            identity_bytes: None,
-        })
-    }
-
-    fn reserve_identity(&mut self, resources: &RuntimeResources, bytes: usize) -> Result<()> {
-        debug_assert!(self.identity_bytes.is_none());
-        self.identity_bytes = Some(resources.retained_plugin_bytes.try_reserve(bytes).ok_or(
-            MetaError::CapacityExhausted {
-                resource: "retained plugin bytes",
-            },
-        )?);
-        Ok(())
-    }
-}
-
-impl AttemptReservations {
-    fn reserve(
-        resources: &RuntimeResources,
-        retained_bytes: usize,
-        dependency_edges: usize,
-    ) -> Result<Self> {
-        let retained_plugin_bytes = resources
-            .retained_plugin_bytes
-            .try_reserve(retained_bytes)
-            .ok_or(MetaError::CapacityExhausted {
-                resource: "retained plugin bytes",
-            })?;
-        let dependency_edges = resources
-            .dependency_edges
-            .try_reserve(dependency_edges)
-            .ok_or(MetaError::CapacityExhausted {
-                resource: "dependency edges",
-            })?;
-        Ok(Self {
-            retained_plugin_bytes,
-            dependency_edges,
-        })
-    }
-
-    fn shrink_to(&mut self, retained_bytes: usize, dependency_edges: usize) {
-        self.retained_plugin_bytes.shrink_to(retained_bytes);
-        self.dependency_edges.shrink_to(dependency_edges);
-    }
-
-    fn split_retained_config(&mut self, non_config_bytes: usize) -> ResourceReservation {
-        self.retained_plugin_bytes.split_off(non_config_bytes)
-    }
+    fiber: ResourceReservation,
 }
 
 impl Runtime {
@@ -233,71 +175,69 @@ impl Runtime {
         })
     }
 
-    async fn wait_for_preparation(&self) -> Result<PreparationAdmission> {
-        let runtime = self.begin_admission()?;
-        let permit = self.inner.resources.preparations.acquire().await;
-        Ok(PreparationAdmission {
-            _permit: permit,
-            runtime,
-        })
-    }
-
     pub(super) fn begin_plugin_preparation(&self) -> Result<PluginPreparation> {
         let admission = self.begin_preparation()?;
-        let fiber_reservation = FiberReservation::reserve(&self.inner.resources)?;
-        let attempt_reservations = self.reserve_attempt_resources()?;
-        Ok(PluginPreparation {
-            admission,
-            fiber_reservation,
-            attempt_reservations,
-        })
-    }
-
-    pub(super) fn begin_attempt_preparation(
-        &self,
-    ) -> Result<(PreparationAdmission, AttemptReservations)> {
-        let admission = self.begin_preparation()?;
-        let reservations = self.reserve_attempt_resources()?;
-        Ok((admission, reservations))
+        let fiber = self
+            .inner
+            .resources
+            .fibers
+            .try_reserve(1)
+            .ok_or(MetaError::CapacityExhausted { resource: "fibers" })?;
+        Ok(PluginPreparation { admission, fiber })
     }
 
     pub(super) async fn wait_for_attempt_preparation(
         &self,
     ) -> Result<(PreparationAdmission, AttemptReservations)> {
-        let admission = self.wait_for_preparation().await?;
-        let reservations = self.reserve_attempt_resources()?;
-        Ok((admission, reservations))
+        let runtime = self.begin_admission()?;
+        let admission = PreparationAdmission {
+            _permit: self.inner.resources.preparations.acquire().await,
+            runtime,
+        };
+        Ok((admission, self.reserve_attempt_resources(0)?))
     }
 
-    fn reserve_attempt_resources(&self) -> Result<AttemptReservations> {
-        AttemptReservations::reserve(
-            &self.inner.resources,
-            self.inner.limits.maximum_attempt_bytes,
-            self.inner.limits.topology.maximum_requirements_per_fiber,
-        )
-    }
-
-    fn retain_desired_config(
-        &self,
-        desired: configuration::OwnedJsonValue,
-        revision: u64,
-    ) -> Result<DesiredConfig> {
-        let desired_bytes = Self::validate_config(desired.as_value(), &self.inner.limits.payloads)?;
-        let reservation = self
-            .inner
-            .resources
+    fn reserve_attempt_resources(&self, input_bytes: usize) -> Result<AttemptReservations> {
+        let limits = &self.inner.limits;
+        let resources = &self.inner.resources;
+        // The validated limits cover identity, two desired values and two attempts.
+        let retained_plugin_bytes = resources
             .retained_plugin_bytes
-            .try_reserve(desired_bytes)
+            .try_reserve(input_bytes + limits.maximum_attempt_bytes)
             .ok_or(MetaError::CapacityExhausted {
                 resource: "retained plugin bytes",
             })?;
-        Ok(DesiredConfig {
-            revision,
-            value: Arc::new(RetainedConfig::new_validated(
-                desired.into_inner(),
-                reservation,
-            )),
+        let dependency_edges = resources
+            .dependency_edges
+            .try_reserve(limits.topology.maximum_requirements_per_fiber)
+            .ok_or(MetaError::CapacityExhausted {
+                resource: "dependency edges",
+            })?;
+        Ok(AttemptReservations {
+            retained_plugin_bytes,
+            dependency_edges,
         })
+    }
+
+    fn reserve_desired(
+        &self,
+        desired: configuration::OwnedJsonValue,
+        revision: u64,
+        identity_bytes: usize,
+    ) -> Result<(DesiredConfig, AttemptReservations)> {
+        let desired_bytes = Self::validate_config(desired.as_value(), &self.inner.limits.payloads)?;
+        let mut reservations = self.reserve_attempt_resources(identity_bytes + desired_bytes)?;
+        let value = RetainedConfig::new_validated(
+            desired.into_inner(),
+            reservations.retained_plugin_bytes.split(desired_bytes),
+        );
+        Ok((
+            DesiredConfig {
+                revision,
+                value: Arc::new(value),
+            },
+            reservations,
+        ))
     }
 
     pub(super) fn prepare_admitted(
@@ -308,25 +248,20 @@ impl Runtime {
         config: configuration::OwnedJsonValue,
         preparation: PluginPreparation,
     ) -> Result<PreparedPlugin> {
-        let payloads = &self.inner.limits.payloads;
-        let PluginPreparation {
-            admission,
-            mut fiber_reservation,
-            attempt_reservations,
-        } = preparation;
-        let desired = self.retain_desired_config(config, 1)?;
-        let identity_bytes =
-            validate_factory_identity(&identity, payloads.maximum_identifier_bytes)?;
-        fiber_reservation.reserve_identity(&self.inner.resources, identity_bytes)?;
-        let attempt = self.prepare_attempt(
-            &factory,
-            &desired.value,
-            desired.revision,
-            attempt_reservations,
+        let identity_bytes = validate_factory_identity(
+            &identity,
+            self.inner.limits.payloads.maximum_identifier_bytes,
         )?;
+        let (desired, mut reservations) = self.reserve_desired(config, 1, identity_bytes)?;
+        let fiber_reservation = FiberReservation {
+            _fiber: preparation.fiber,
+            _identity: reservations.retained_plugin_bytes.split(identity_bytes),
+        };
+        let attempt =
+            self.prepare_attempt(&factory, &desired.value, desired.revision, reservations)?;
         Ok(PreparedPlugin {
             runtime: Arc::downgrade(&self.inner),
-            admission: admission.runtime,
+            admission: preparation.admission.runtime,
             identity,
             update_mode,
             factory,
@@ -343,9 +278,8 @@ impl Runtime {
         desired: configuration::OwnedJsonValue,
         desired_revision: u64,
         _admission: PreparationAdmission,
-        reservations: AttemptReservations,
     ) -> Result<(DesiredConfig, PreparedAttempt)> {
-        let desired = self.retain_desired_config(desired, desired_revision)?;
+        let (desired, reservations) = self.reserve_desired(desired, desired_revision, 0)?;
         let attempt =
             self.prepare_attempt(factory, &desired.value, desired_revision, reservations)?;
         Ok((desired, attempt))
@@ -383,17 +317,23 @@ impl Runtime {
             None => 0,
         };
         let requirement_count = requirements.len() + local_requirements.len();
+        rsi_counters::observe!(Budgets);
         if requirement_count > topology.maximum_requirements_per_fiber {
             return Err(MetaError::InvalidInput(
                 "prepared activation has too many requirements".to_owned(),
             ));
         }
-        let state_bytes = state.as_ref().map_or(0, PreparedState::retained_bytes);
-        if state_bytes > payloads.maximum_prepared_state_bytes {
-            return Err(MetaError::PayloadTooLarge {
-                maximum: payloads.maximum_prepared_state_bytes,
-            });
-        }
+        let state_bytes = if let Some(state) = &state {
+            rsi_counters::observe!(Budgets);
+            if state.retained_bytes() > payloads.maximum_prepared_state_bytes {
+                return Err(MetaError::PayloadTooLarge {
+                    maximum: payloads.maximum_prepared_state_bytes,
+                });
+            }
+            state.retained_bytes()
+        } else {
+            0
+        };
         // The validated policy bounds the sum once each part meets its limit.
         let non_config_bytes = state_bytes
             + validate_requirements(
@@ -401,11 +341,14 @@ impl Runtime {
                 &local_requirements,
                 payloads.maximum_identifier_bytes,
             )?;
-        reservations.shrink_to(non_config_bytes + config_bytes, requirement_count);
+        reservations
+            .retained_plugin_bytes
+            .shrink_to(non_config_bytes + config_bytes);
+        reservations.dependency_edges.shrink_to(requirement_count);
         let config = match replacement {
             Some(config) => Arc::new(RetainedConfig::new_validated(
                 config.into_inner(),
-                reservations.split_retained_config(non_config_bytes),
+                reservations.retained_plugin_bytes.split(config_bytes),
             )),
             None => Arc::clone(desired),
         };
@@ -423,11 +366,12 @@ impl Runtime {
 }
 
 fn validate_factory_identity(identity: &FactoryIdentity, maximum: usize) -> Result<usize> {
+    rsi_counters::observe!(Verification);
     let (plugin, revision, valid) = match identity {
         FactoryIdentity::Linked { plugin, revision } => (
             plugin,
             revision,
-            !revision.is_empty() && revision.len() <= maximum,
+            !revision.is_empty() && rsi_counters::observe!(Budgets, revision.len() <= maximum),
         ),
         FactoryIdentity::Native { plugin, sha256 } => (
             plugin,
@@ -439,7 +383,7 @@ fn validate_factory_identity(identity: &FactoryIdentity, maximum: usize) -> Resu
         ),
     };
     let plugin = plugin.as_str();
-    if plugin.is_empty() || plugin.len() > maximum || !valid {
+    if plugin.is_empty() || rsi_counters::observe!(Budgets, plugin.len() > maximum) || !valid {
         return Err(MetaError::InvalidInput(
             "plugin factory provenance is empty, malformed, or exceeds its byte limit".to_owned(),
         ));
@@ -457,12 +401,14 @@ fn validate_requirements(
     for requirement in requirements {
         let key = requirement.key.as_str();
         let contract = requirement.contract.as_str();
-        if key.len() > maximum || contract.len() > maximum {
+        if rsi_counters::observe!(Budgets, key.len() > maximum)
+            || rsi_counters::observe!(Budgets, contract.len() > maximum)
+        {
             return Err(MetaError::InvalidInput(
                 "prepared service identifier exceeds the configured byte limit".to_owned(),
             ));
         }
-        if requirements.len() > 1 && !keys.insert(key) {
+        if requirements.len() > 1 && rsi_counters::observe!(Verification, !keys.insert(key)) {
             return Err(MetaError::InvalidInput(format!(
                 "prepared activation requires service {key} more than once",
             )));
@@ -472,12 +418,14 @@ fn validate_requirements(
     let mut contracts = BTreeSet::new();
     for requirement in local {
         let key = requirement.key.as_str();
-        if key.len() > maximum {
+        if rsi_counters::observe!(Budgets, key.len() > maximum) {
             return Err(MetaError::InvalidInput(
                 "prepared Local contract identifier exceeds the configured byte limit".to_owned(),
             ));
         }
-        if local.len() > 1 && !contracts.insert(requirement.contract) {
+        if local.len() > 1
+            && rsi_counters::observe!(Verification, !contracts.insert(requirement.contract))
+        {
             return Err(MetaError::InvalidInput(format!(
                 "prepared activation requires Local contract {key} more than once",
             )));

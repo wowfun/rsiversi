@@ -597,7 +597,7 @@ impl FiberHandle {
                     .map_err(|_| MetaError::Busy {
                         operation: "plugin reconfiguration",
                     })?;
-            let (preparation, attempt_reservations) = runtime.begin_attempt_preparation()?;
+            let preparation = runtime.begin_preparation()?;
             let operation = runtime.execution().clone().spawn(async move {
                 let _configuration = configuration;
                 let (factory, desired_revision) = {
@@ -633,7 +633,6 @@ impl FiberHandle {
                             config,
                             desired_revision,
                             preparation,
-                            attempt_reservations,
                         )
                     })
                     .await

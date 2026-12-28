@@ -615,7 +615,7 @@ async fn prepared_proofs_are_runtime_bound_and_reserve_until_drop_or_disposal() 
 }
 
 #[test]
-fn plugin_capacity_is_reserved_before_identity_observation() {
+fn plugin_capacity_is_reserved_before_factory_preparation() {
     let executor = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -729,6 +729,18 @@ fn preparation_validates_identity_requirements_and_json_shape_before_retention()
         Err(MetaError::InvalidInput(_))
     ));
 
+    assert!(matches!(
+        runtime.prepare(
+            crate::resolved(Arc::new(UnexpectedFactory)),
+            json!([[[[null]]]])
+        ),
+        Err(MetaError::InvalidConfig(_))
+    ));
+    let rejected = runtime.resource_snapshot();
+    assert_eq!(rejected.fibers.current, 0);
+    assert_eq!(rejected.retained_plugin_bytes.high_watermark, 0);
+    assert_eq!(rejected.dependency_edges.high_watermark, 0);
+
     let too_many_requirements = FactorySpec::new(FactoryIdentity::linked("bounded", "1"))
         .requiring(Requirement::new("first", "contract", ContractVersion(1)))
         .requiring(Requirement::new("second", "contract", ContractVersion(1)));
@@ -741,13 +753,6 @@ fn preparation_validates_identity_requirements_and_json_shape_before_retention()
     ));
 
     let valid = FactorySpec::new(FactoryIdentity::linked("bounded", "1"));
-    assert!(matches!(
-        runtime.prepare(
-            crate::resolved(Arc::new(PassiveFactory(valid.clone()))),
-            json!([[[[null]]]])
-        ),
-        Err(MetaError::InvalidConfig(_))
-    ));
     assert!(matches!(
         runtime.prepare(
             crate::resolved(Arc::new(PassiveFactory(valid))),

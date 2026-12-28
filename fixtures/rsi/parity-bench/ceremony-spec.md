@@ -80,6 +80,10 @@ In Runtime composition count one verification per prepared Runtime, live
 owner lookup (including an absent Fiber) or supplied position check. An
 input length admission and a capacity reservation are distinct budget
 decisions. The latter is per reservation, even for multiple new positions.
+In plugin preparation count the provenance check and applicable identifier
+limits, desired and replacement configuration bounds, and any requirement or
+prepared state limits applied. Each pool admission is one reservation.
+Splitting ownership of an existing reservation claims no new capacity.
 Rebinding an existing position reserves no additional capacity. Applying a
 child checks depth. Claiming a reserved position attempts a single-occupant
 admission and counts as a concurrency budget, including a refused claim.

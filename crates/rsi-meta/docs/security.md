@@ -33,10 +33,14 @@ cannot exceed 128 because compact serialization remains recursive. Rejected,
 normalized, unpolled, and callback-returned owned JSON values enter an
 iterative-destruction guard before fallible work can drop them.
 
-Preparation reserves Fiber, desired configuration, attempt configuration,
-maximum prepared-state bytes, and worst-case requirement capacity before plugin
-code. Factory identity is supplied by the resolver, bounded, and charged
-independently for the Fiber lifetime; executable plugin code cannot change it.
+A new Fiber takes a preparation slot and a Fiber slot before examining its
+inputs. Once the supplied identity and desired configuration pass their input
+bounds, preparation reserves their exact bytes and the maximum attempt
+together. It reserves worst-case dependency capacity before invoking plugin
+code. Malformed inputs take no retained bytes or edges. Reconfiguration omits
+the existing identity from the reservation. Refresh also omits the existing
+desired value. Each owner releases its share independently. The resolver
+supplies the identity for the Fiber lifetime. Plugin code cannot change it.
 Each desired configuration is validated once at its owning
 input boundary and retained as typed proof; the Runtime reuses that proof when it
 borrows the value into later preparation attempts. Plugin code cannot replace it

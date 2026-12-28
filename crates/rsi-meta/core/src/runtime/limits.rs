@@ -665,12 +665,11 @@ impl ResourceReservation {
         self.ledger.release(released);
     }
 
-    pub(super) fn split_off(&mut self, retained_prefix: usize) -> Self {
-        let amount = self
+    pub(super) fn split(&mut self, amount: usize) -> Self {
+        self.amount = self
             .amount
-            .checked_sub(retained_prefix)
-            .expect("retained prefix belongs to the existing reservation");
-        self.amount = retained_prefix;
+            .checked_sub(amount)
+            .expect("split belongs to the existing reservation");
         Self {
             ledger: Arc::clone(&self.ledger),
             amount,

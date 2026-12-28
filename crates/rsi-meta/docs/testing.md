@@ -45,6 +45,9 @@ Evidence covers:
   configuration;
 - immutable resolver-owned identity and independent Fiber-lifetime identity
   accounting, with no executable identity callback;
+- a single byte reservation for the bounded input and its maximum attempt,
+  independent release of its shares after replacement and disposal, and no
+  retained byte or edge reservation on input rejection;
 - opaque prepared state transferred once into activation, wrong-type take
   preserving it, trusted state-byte admission, redacted diagnostics, and
   contained destruction on rejection, replacement, cancellation, and disposal;

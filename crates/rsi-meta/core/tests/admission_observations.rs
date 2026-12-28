@@ -58,7 +58,15 @@ async fn a_full_runtime_attempts_one_preparation_slot_and_one_fiber_reservation(
     let prepare = || runtime.prepare(resolver::resolved(Arc::new(Empty)), Value::Null);
     rsi_counters::snapshot(true);
     let ready = prepare().unwrap();
-    let admission_locks = rsi_counters::snapshot(true)[rsi_counters::Category::Locking as usize];
+    let admitted = rsi_counters::snapshot(true);
+    assert_eq!(runtime.resource_snapshot().retained_plugin_bytes.current, 9);
+    // "test", "1" and JSON null remain independently owned by the proof.
+    assert_eq!(admitted[rsi_counters::Category::Verification as usize], 1);
+    assert_eq!(
+        admitted[rsi_counters::Category::Budgets as usize],
+        8,
+        "slot, Fiber, two identifiers, desired input, bytes, edges and requirement count"
+    );
 
     rsi_counters::snapshot(true);
     assert!(matches!(
@@ -77,7 +85,7 @@ async fn a_full_runtime_attempts_one_preparation_slot_and_one_fiber_reservation(
     drop(position);
     assert!(runtime.shutdown().await.is_clean());
     assert_eq!(budgets, 2);
-    assert_eq!(admission_locks, 0);
+    assert_eq!(admitted[rsi_counters::Category::Locking as usize], 0);
     assert_eq!(
         root_locks, 1,
         "only the order registry owns root reservations"
