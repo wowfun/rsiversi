@@ -221,6 +221,13 @@ struct ProjectAuthority {
 }
 
 impl ProjectAuthority {
+    fn observe(root: Option<&Path>, observation: &mut Observation) -> Option<Self> {
+        let root = root?;
+        Self::open(root)
+            .inspect_err(|error| observation.io(root, "open instruction root", error))
+            .ok()
+    }
+
     fn open(root: &Path) -> std::io::Result<Self> {
         #[cfg(unix)]
         let directory = open_absolute_directory_no_follow(root)?;
@@ -433,34 +440,16 @@ fn snapshot_with_budget(
     mut budget: SnapshotBudget,
 ) -> Result<WorkspaceContextSnapshot, WorkspaceContextError> {
     let mut observation = Observation::default();
-    let (project_root, git_root) = skills::project_boundary(cwd, &mut observation);
-    let project_authority = project_root
-        .as_deref()
-        .filter(|_| git_root)
-        .and_then(|root| {
-            ProjectAuthority::open(root).map_or_else(
-                |error| {
-                    observation.io(root, "open instruction root", &error);
-                    None
-                },
-                Some,
-            )
-        });
+    let git_root = find_project_root(cwd, &budget, &mut observation)?;
     let instructions = read_instructions(
         config,
         cwd,
-        project_root.as_deref().filter(|_| git_root),
-        project_authority.as_ref(),
+        ProjectAuthority::observe(git_root, &mut observation).as_ref(),
         &budget,
         &mut observation,
     )?;
-    let selected = skills::discover_selected(
-        config,
-        cwd,
-        project_root.as_deref(),
-        &mut observation,
-        &mut budget,
-    )?;
+    let selected =
+        skills::discover(config, cwd, git_root, &mut observation, &mut budget)?.into_selected();
     let skill_catalog = render_skill_catalog(&selected);
     let mut invocations = Vec::new();
     for name in invoked_names {
@@ -505,32 +494,44 @@ fn snapshot_with_budget(
     })
 }
 
-fn find_project_root(cwd: &Path, observation: &mut Observation) -> Option<PathBuf> {
-    let mut current = cwd.to_path_buf();
-    loop {
-        match fs::symlink_metadata(current.join(".git")) {
-            Ok(_) => return Some(current),
+fn find_project_root<'a>(
+    cwd: &'a Path,
+    budget: &SnapshotBudget,
+    observation: &mut Observation,
+) -> Result<Option<&'a Path>, WorkspaceContextError> {
+    let mut marker = PathBuf::with_capacity(cwd.as_os_str().len() + "/.git".len());
+    for directory in cwd.ancestors() {
+        budget.check()?;
+        marker.clear();
+        marker.push(directory);
+        marker.push(".git");
+        match fs::symlink_metadata(&marker) {
+            Ok(_) => return Ok(Some(directory)),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => observation.io(&current.join(".git"), "find project root", &error),
-        }
-        if !current.pop() {
-            return None;
+            Err(error) => observation.io(&marker, "find project root", &error),
         }
     }
+    Ok(None)
 }
 
-fn directories_between(root: &Path, cwd: &Path) -> Result<Vec<PathBuf>, WorkspaceContextError> {
-    cwd.strip_prefix(root).map_err(|_| {
+fn visit_project_paths(
+    root: &Path,
+    cwd: &Path,
+    name: &str,
+    mut visit: impl FnMut(&Path) -> Result<(), WorkspaceContextError>,
+) -> Result<(), WorkspaceContextError> {
+    let relative = cwd.strip_prefix(root).map_err(|_| {
         WorkspaceContextError::Invalid("project root does not contain Session cwd".into())
     })?;
-    let mut directories: Vec<_> = cwd
-        .ancestors()
-        .take_while(|directory| directory.starts_with(root))
-        .take(MAXIMUM_WORKSPACE_INSTRUCTION_FILES)
-        .map(Path::to_path_buf)
-        .collect();
-    directories.reverse();
-    Ok(directories)
+    let count = (relative.components().count() + 1).min(MAXIMUM_WORKSPACE_INSTRUCTION_FILES);
+    let mut path = PathBuf::with_capacity(cwd.as_os_str().len() + 1 + name.len());
+    for directory in cwd.ancestors().take(count) {
+        path.clear();
+        path.push(directory);
+        path.push(name);
+        visit(&path)?;
+    }
+    Ok(())
 }
 
 fn read_bounded_utf8(
@@ -960,6 +961,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn project_search_observes_a_new_nearer_marker_and_cancellation() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let cwd = root.join("nested");
+        fs::create_dir(&cwd).unwrap();
+        fs::create_dir(root.join(".git")).unwrap();
+        let budget = SnapshotBudget::new(
+            &WorkspaceContextConfig::default(),
+            &cwd,
+            CancellationToken::new(),
+        )
+        .unwrap();
+        let find = || find_project_root(&cwd, &budget, &mut Observation::default());
+        assert_eq!(find().unwrap(), Some(root));
+        fs::write(cwd.join(".git"), "gitdir: ../worktree").unwrap();
+        assert_eq!(find().unwrap(), Some(cwd.as_path()));
+        budget.cancellation.cancel();
+        assert!(matches!(find(), Err(WorkspaceContextError::Closed)));
+    }
+
+    #[test]
     fn retained_tiny_instruction_buffers_fit_the_snapshot_scratch_budget() {
         let directory = tempfile::tempdir().unwrap();
         let cancellation = CancellationToken::new();
@@ -1224,21 +1246,14 @@ mod capacity_tests {
 fn read_instructions(
     config: &WorkspaceContextConfig,
     cwd: &Path,
-    project_root: Option<&Path>,
     project_authority: Option<&ProjectAuthority>,
     budget: &SnapshotBudget,
     observation: &mut Observation,
 ) -> Result<Option<String>, WorkspaceContextError> {
     let user_sections = read_user_sections(config, budget, observation)?;
     let retained = instruction_retained_bytes(&user_sections);
-    let project_sections = read_project_sections(
-        cwd,
-        project_root,
-        project_authority,
-        retained,
-        budget,
-        observation,
-    )?;
+    let project_sections =
+        read_project_sections(cwd, project_authority, retained, budget, observation)?;
     Ok(render_instructions(&user_sections, &project_sections))
 }
 
@@ -1272,28 +1287,28 @@ fn instruction_retained_bytes(sections: &[(String, String)]) -> usize {
 
 fn read_project_sections(
     cwd: &Path,
-    project_root: Option<&Path>,
     project_authority: Option<&ProjectAuthority>,
     mut retained: usize,
     budget: &SnapshotBudget,
     observation: &mut Observation,
 ) -> Result<Vec<(String, String)>, WorkspaceContextError> {
     let mut project_instruction_sections = Vec::new();
-    if let (Some(root), Some(authority)) = (project_root, project_authority) {
-        for directory in directories_between(root, cwd)?.into_iter().rev() {
+    if let Some(authority) = project_authority {
+        let root = &authority.root;
+        visit_project_paths(root, cwd, "AGENTS.md", |path| {
             budget.check()?;
-            let path = directory.join("AGENTS.md");
             if let Some(text) =
-                read_bounded_utf8(&path, Some(authority), observation, &budget.cancellation)
+                read_bounded_utf8(path, Some(authority), observation, &budget.cancellation)
             {
-                let source = display_project_path(root, &path);
+                let source = display_project_path(root, path);
                 let bytes = instruction_section_bytes(&source, &text);
                 if retained.saturating_add(bytes) <= MAXIMUM_WORKSPACE_CONTEXT_RENDERED_BYTES {
                     retained += bytes;
                     project_instruction_sections.push((source, text));
                 }
             }
-        }
+            Ok(())
+        })?;
     }
     project_instruction_sections.reverse();
     Ok(project_instruction_sections)

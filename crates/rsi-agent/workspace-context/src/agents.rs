@@ -115,50 +115,42 @@ pub(super) struct Selection<'a> {
     pub(super) project: bool,
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "Discovery retains one bounded directory and file ownership sequence"
-)]
 pub(super) fn read_partition(
     config: &WorkspaceContextConfig,
     cwd: &Path,
     selection: Selection<'_>,
     mut budget: SnapshotBudget,
-    collected: Collection,
+    mut collected: Collection,
 ) -> Result<Collection, WorkspaceContextError> {
-    let Selection {
-        id,
-        reserved_names,
-        project,
-    } = selection;
-    let mut observation = Observation::default();
-    let root = project
-        .then(|| skills::project_boundary(cwd, &mut observation).0)
-        .flatten();
-    if let Some(error) = observation.diagnostic {
-        return Err(WorkspaceContextError::Failed(error));
+    if selection.project {
+        let mut observation = Observation::default();
+        let root = find_project_root(cwd, &budget, &mut observation)?.unwrap_or(cwd);
+        if let Some(error) = observation.diagnostic {
+            return Err(WorkspaceContextError::Failed(error));
+        }
+        visit_project_paths(root, cwd, ".agents/agents", |path| {
+            collected.scan(path, selection, &mut budget)
+        })?;
     }
-    let mut roots = match root {
-        Some(root) => directories_between(&root, cwd)?
-            .into_iter()
-            .rev()
-            .map(|path| path.join(".agents/agents"))
-            .collect::<Vec<_>>(),
-        None => Vec::new(),
-    };
-    roots.extend(config.user_agent_roots.iter().cloned());
-    let Collection {
-        mut selected,
-        mut visited,
-        mut listed,
-        mut inspected,
-    } = collected;
-    for root in roots {
+    for root in &config.user_agent_roots {
+        collected.scan(root, selection, &mut budget)?;
+    }
+    budget.check()?;
+    Ok(collected)
+}
+
+impl Collection {
+    fn scan(
+        &mut self,
+        root: &Path,
+        selection: Selection<'_>,
+        budget: &mut SnapshotBudget,
+    ) -> Result<(), WorkspaceContextError> {
         budget.check()?;
-        let canonical = match fs::canonicalize(&root) {
+        let canonical = match fs::canonicalize(root) {
             Ok(path) => path,
-            Err(error) if skill_files::optional_directory_missing(&error) => continue,
-            Err(error) => return Err(failure(&root, error)),
+            Err(error) if skill_files::optional_directory_missing(&error) => return Ok(()),
+            Err(error) => return Err(failure(root, error)),
         };
         #[cfg(unix)]
         let dir = open_absolute_directory_no_follow(&canonical);
@@ -166,23 +158,23 @@ pub(super) fn read_partition(
         let dir = Dir::open_ambient_dir(&canonical, ambient_authority());
         let dir = match dir {
             Ok(dir) => dir,
-            Err(error) if skill_files::optional_directory_missing(&error) => continue,
-            Err(error) => return Err(failure(&root, error)),
+            Err(error) if skill_files::optional_directory_missing(&error) => return Ok(()),
+            Err(error) => return Err(failure(root, error)),
         };
         let mut names = Vec::new();
-        for entry in dir.entries().map_err(|error| failure(&root, error))? {
+        for entry in dir.entries().map_err(|error| failure(root, error))? {
             budget.check()?;
-            inspected += 1;
-            if inspected > MAXIMUM_WORKSPACE_SKILL_ENTRIES {
+            self.inspected += 1;
+            if self.inspected > MAXIMUM_WORKSPACE_SKILL_ENTRIES {
                 return Err(failure(
-                    &root,
+                    root,
                     format!("agent scan exceeds {MAXIMUM_WORKSPACE_SKILL_ENTRIES} entries"),
                 ));
             }
-            let entry = entry.map_err(|error| failure(&root, error))?;
+            let entry = entry.map_err(|error| failure(root, error))?;
             if entry
                 .file_type()
-                .map_err(|error| failure(&root, error))?
+                .map_err(|error| failure(root, error))?
                 .is_file()
             {
                 names.push(entry.file_name());
@@ -200,12 +192,12 @@ pub(super) fn read_partition(
             if !valid_skill_name(name) {
                 continue;
             }
-            if id.is_some_and(|id| id != name) || !visited.insert(name.to_owned()) {
+            if selection.id.is_some_and(|id| id != name) || !self.visited.insert(name.to_owned()) {
                 continue;
             }
-            let in_prefix = listed < MAXIMUM_FILES;
-            listed += usize::from(in_prefix);
-            if !in_prefix && !reserved_names.contains(name) {
+            let in_prefix = self.listed < MAXIMUM_FILES;
+            self.listed += usize::from(in_prefix);
+            if !in_prefix && !selection.reserved_names.contains(name) {
                 continue;
             }
             let path = root.join(&filename);
@@ -214,8 +206,8 @@ pub(super) fn read_partition(
                 .chars()
                 .flat_map(char::escape_default)
                 .collect::<String>();
-            if reserved_names.contains(name) {
-                selected.insert(
+            if selection.reserved_names.contains(name) {
+                self.selected.insert(
                     name.into(),
                     WorkspaceAgentDefinition {
                         name: name.into(),
@@ -229,29 +221,7 @@ pub(super) fn read_partition(
             }
             // Account for retained original text/persona and YAML decoding scratch.
             budget.reserve(MAXIMUM_FILE_BYTES * 4)?;
-            let loaded = (|| -> Result<String, String> {
-                let mut file = open_directory_regular_file(&dir, file_path)
-                    .map_err(|e| e.to_string())?
-                    .ok_or("agent file changed or is not a regular file")?;
-                let before = file.metadata().map_err(|e| e.to_string())?;
-                if before.len() > MAXIMUM_FILE_BYTES as u64 {
-                    return Err("agent file exceeds 64 KiB".into());
-                }
-                let mut raw = String::new();
-                file.by_ref()
-                    .take(MAXIMUM_FILE_BYTES as u64 + 1)
-                    .read_to_string(&mut raw)
-                    .map_err(|e| e.to_string())?;
-                budget.check().map_err(|e| e.to_string())?;
-                let after = file.metadata().map_err(|e| e.to_string())?;
-                if raw.len() > MAXIMUM_FILE_BYTES
-                    || before.len() != after.len()
-                    || before.modified().ok() != after.modified().ok()
-                {
-                    return Err("agent file changed while being read".into());
-                }
-                Ok(raw)
-            })();
+            let loaded = read_definition(&dir, file_path, budget);
             let (text, parsed) = match loaded {
                 Ok(raw) => {
                     let result = parse(name, &source, &raw);
@@ -263,7 +233,7 @@ pub(super) fn read_partition(
                 Ok((description, seed)) => (description, Some(seed)),
                 Err(error) => (format!("Unavailable: {}", utf8_prefix(&error, 1000)), None),
             };
-            selected.insert(
+            self.selected.insert(
                 name.to_owned(),
                 WorkspaceAgentDefinition {
                     name: name.into(),
@@ -274,14 +244,32 @@ pub(super) fn read_partition(
                 },
             );
         }
+        Ok(())
     }
-    budget.check()?;
-    Ok(Collection {
-        selected,
-        visited,
-        listed,
-        inspected,
-    })
+}
+
+fn read_definition(dir: &Dir, file_path: &Path, budget: &SnapshotBudget) -> Result<String, String> {
+    let mut file = open_directory_regular_file(dir, file_path)
+        .map_err(|e| e.to_string())?
+        .ok_or("agent file changed or is not a regular file")?;
+    let before = file.metadata().map_err(|e| e.to_string())?;
+    if before.len() > MAXIMUM_FILE_BYTES as u64 {
+        return Err("agent file exceeds 64 KiB".into());
+    }
+    let mut raw = String::new();
+    file.by_ref()
+        .take(MAXIMUM_FILE_BYTES as u64 + 1)
+        .read_to_string(&mut raw)
+        .map_err(|e| e.to_string())?;
+    budget.check().map_err(|e| e.to_string())?;
+    let after = file.metadata().map_err(|e| e.to_string())?;
+    if raw.len() > MAXIMUM_FILE_BYTES
+        || before.len() != after.len()
+        || before.modified().ok() != after.modified().ok()
+    {
+        return Err("agent file changed while being read".into());
+    }
+    Ok(raw)
 }
 
 #[cfg(test)]

@@ -869,6 +869,11 @@ async fn instruction_bounds_retain_the_most_specific_project_policy() {
     for index in 0..=MAXIMUM_WORKSPACE_INSTRUCTION_FILES {
         cwd.push(format!("d{index}"));
         fs::create_dir_all(&cwd).unwrap();
+        if index == 0 {
+            fs::write(cwd.join("AGENTS.md"), "OUTSIDE THE LIMIT").unwrap();
+        } else if index == 1 {
+            fs::write(cwd.join("AGENTS.md"), "LAST INCLUDED ANCESTOR").unwrap();
+        }
     }
     fs::write(cwd.join("AGENTS.md"), "MOST SPECIFIC POLICY").unwrap();
 
@@ -881,11 +886,11 @@ async fn instruction_bounds_retain_the_most_specific_project_policy() {
         .await
         .unwrap();
 
+    let instructions = snapshot.instructions.unwrap();
+    assert!(!instructions.contains("OUTSIDE THE LIMIT"));
     assert!(
-        snapshot
-            .instructions
-            .as_deref()
-            .is_some_and(|text| text.contains("MOST SPECIFIC POLICY"))
+        instructions.find("LAST INCLUDED ANCESTOR").unwrap()
+            < instructions.find("MOST SPECIFIC POLICY").unwrap()
     );
 }
 

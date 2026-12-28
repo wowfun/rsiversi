@@ -116,11 +116,13 @@ chunks, and drains actual jobs. A filesystem call already executing cannot be
 forcibly stopped; it continues to occupy process capacity until it returns.
 
 The configured user instruction file, user skill roots and selected Session
-workspace participate in discovery by default. Project instructions are ordered
-from the nearest Git root to the Session cwd; when that chain exceeds 64 files,
-the deepest 64 retain the most
-specific policy. Project skills are scanned cwd-to-root from each `.agents/skills` directory,
-retaining the deepest 64 directories. Without a Git root, skills use cwd alone.
+workspace participate in discovery by default. Each project observation checks
+for the nearest Git marker afresh, checking cancellation between ancestors.
+Instructions, skills and Agent definitions visit the deepest 64 directories
+from the Session cwd toward that root. The reader borrows the ancestor paths
+and opens each candidate as it goes. Instructions render in root-to-cwd order.
+Without a Git root, project instructions are absent and project skills and
+Agent definitions use cwd alone. Skills come from each `.agents/skills` directory.
 The nearest project definition wins, followed by configured user roots in their
 specified order. Catalog, preview and invocation share this exact selection. Discovery and source reads are
 bounded: each directory stream stops after the remaining global allowance plus
@@ -193,8 +195,8 @@ before blocking filesystem discovery; durable message payloads are not cloned.
 ## Agent definition files
 
 Agent definition discovery shares this source's bounded filesystem ownership.
-Project `.agents/agents` roots are visited nearest cwd first through the Git root
-(only cwd when no Git root exists); configured user roots follow. Direct `.md` files only are selected by filename,
+Project `.agents/agents` directories follow the same nearest-first search,
+then configured user roots. Direct `.md` files only are selected by filename,
 with complete-file precedence. Directory links authorize their resolved directory;
 file links are excluded. YAML requires a nonempty description; the nonempty
 Markdown body supplies persona. Optional model/effort and exact Tool allow/deny

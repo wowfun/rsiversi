@@ -317,42 +317,22 @@ pub(super) fn collect(
         .map(Capture::Agents);
     }
     let mut observation = Observation::default();
-    let (root, git) = skills::project_boundary(cwd, &mut observation);
+    let git_root = find_project_root(cwd, &budget, &mut observation)?;
     let mut context = Context::default();
     if let Request::Snapshot {
         retained_instruction_bytes,
         ..
     } = request
     {
-        let authority = root.as_deref().filter(|_| git).and_then(|root| {
-            ProjectAuthority::open(root).map_or_else(
-                |error| {
-                    observation.io(root, "open instruction root", &error);
-                    None
-                },
-                Some,
-            )
-        });
         context.instructions = read_project_sections(
             cwd,
-            root.as_deref().filter(|_| git),
-            authority.as_ref(),
+            ProjectAuthority::observe(git_root, &mut observation).as_ref(),
             *retained_instruction_bytes,
             &budget,
             &mut observation,
         )?;
     }
-    let mut discovery = SkillDiscovery::default();
-    if let Some(root) = root.as_deref() {
-        for directory in directories_between(root, cwd)?.into_iter().rev() {
-            discovery.scan(
-                &directory.join(".agents/skills"),
-                Some(root),
-                &mut observation,
-                &mut budget,
-            )?;
-        }
-    }
+    let discovery = skills::discover(&config, cwd, git_root, &mut observation, &mut budget)?;
     context.inspected = discovery.inspected();
     capture_skills(
         &mut context,

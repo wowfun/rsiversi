@@ -22,38 +22,22 @@ pub enum SkillAudience {
     Model,
 }
 
-pub(super) fn project_boundary(
-    cwd: &Path,
-    observation: &mut Observation,
-) -> (Option<PathBuf>, bool) {
-    let root = find_project_root(cwd, observation);
-    let git_root = root.is_some();
-    let root = root.or_else(|| Some(cwd.to_path_buf()));
-    (root, git_root)
-}
-
-pub(super) fn discover_selected(
+pub(super) fn discover(
     config: &WorkspaceContextConfig,
     cwd: &Path,
-    root: Option<&Path>,
+    git_root: Option<&Path>,
     observation: &mut Observation,
     budget: &mut SnapshotBudget,
-) -> Result<Vec<SelectedSkill>, WorkspaceContextError> {
+) -> Result<SkillDiscovery, WorkspaceContextError> {
     let mut discovery = SkillDiscovery::default();
-    if let Some(root) = root {
-        for directory in directories_between(root, cwd)?.into_iter().rev() {
-            discovery.scan(
-                &directory.join(".agents/skills"),
-                Some(root),
-                observation,
-                budget,
-            )?;
-        }
-    }
+    let root = git_root.unwrap_or(cwd);
+    visit_project_paths(root, cwd, ".agents/skills", |path| {
+        discovery.scan(path, Some(root), observation, budget)
+    })?;
     for path in &config.user_skill_roots {
         discovery.scan(path, None, observation, budget)?;
     }
-    Ok(discovery.into_selected())
+    Ok(discovery)
 }
 
 pub(super) fn descriptor(skill: &SelectedSkill) -> SessionResourceDescriptor {
@@ -75,8 +59,8 @@ pub(super) fn read_skills(
     mut budget: SnapshotBudget,
 ) -> Result<SessionResourceValue, WorkspaceContextError> {
     let mut observation = Observation::default();
-    let (root, _) = project_boundary(cwd, &mut observation);
-    let selected = discover_selected(config, cwd, root.as_deref(), &mut observation, &mut budget)?;
+    let git_root = find_project_root(cwd, &budget, &mut observation)?;
+    let selected = discover(config, cwd, git_root, &mut observation, &mut budget)?.into_selected();
     if let Some(diagnostic) = observation.diagnostic {
         return Err(WorkspaceContextError::Failed(format!(
             "skill catalog could not be read completely; {diagnostic}; refresh to retry"

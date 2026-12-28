@@ -21,8 +21,9 @@ fn select(root: &Path) -> Vec<SelectedSkill> {
     };
     let mut budget = SnapshotBudget::new(&config, root, CancellationToken::new()).unwrap();
     let mut observation = Observation::default();
-    let selected =
-        skills::discover_selected(&config, root, None, &mut observation, &mut budget).unwrap();
+    let selected = skills::discover(&config, root, None, &mut observation, &mut budget)
+        .unwrap()
+        .into_selected();
     assert!(observation.is_complete());
     selected
 }
