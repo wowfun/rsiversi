@@ -91,6 +91,7 @@ type CreatedConversation = {
 interface WorkspaceRecord {
   id: string;
   extra_paths?: string[];
+  created_at_ms?: number | null;
   environment_revision: number;
   name?: string | null;
   coordinates: WorkspaceCoordinates;
@@ -115,6 +116,7 @@ function workspaceItem(record: WorkspaceRecord, sshName?: string): WorkspaceItem
   return {
     id: record.id, name: record.name ?? (pathLeaf(path) || directoryLabel(path).name),
     path, location, extraPaths: record.extra_paths ?? [], environmentRevision: record.environment_revision,
+    ...(record.created_at_ms != null ? {createdAtMs: record.created_at_ms} : {}),
     ...(sshName ? {sshName} : {}),
   };
 }
@@ -125,6 +127,7 @@ export interface WorkspaceItem extends WorkspaceCoordinates {
   sshName?: string;
   name: string;
   extraPaths: string[];
+  createdAtMs?: number;
   environmentRevision: number;
 }
 

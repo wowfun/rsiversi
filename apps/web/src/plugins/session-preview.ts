@@ -1,12 +1,15 @@
+import { bindCopyFeedback, type CopyText } from "../features/conversation/copy-button.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";
 import { attentionDisplay, type AttentionStore } from "../models/attention-store.ts";
-import type { SessionSummaryItem } from "../models/session-store.ts";
+import type { SessionSummaryItem, WorkspaceItem } from "../models/session-store.ts";
 import { icon } from "../primitives/icon.ts";
+import { pathLeaf } from "../primitives/path-label.ts";
 import { stateDot } from "../primitives/state-dot.ts";
 import { slotList } from "./slot-list.ts";
 
 const name = "sidebar.session.row.hover";
+const anchor = ".rsi-session-item, [data-action=select-workspace]";
 
 const minute = 60_000;
 const hour = 60 * minute;
@@ -31,15 +34,17 @@ export function formatHoverRelativeTime(timestampMs: number): string {
   return elapsed < minute ? age : t("nav.time.ago", {t: age});
 }
 
-export function sessionPreview(root: HTMLElement, slots: SlotRegistry,
-    summary: (row: HTMLButtonElement) => SessionSummaryItem, attention?: AttentionStore) {
+export function rowPreview(root: HTMLElement, slots: SlotRegistry,
+    summary: (row: HTMLButtonElement) => SessionSummaryItem | WorkspaceItem | undefined,
+    attention: AttentionStore, write: CopyText) {
   const doc = root.ownerDocument;
   let active: HTMLButtonElement | undefined;
-  let previousTitle = "";
+  let previousTitle: string | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let leaveTimer: ReturnType<typeof setTimeout> | undefined;
   let card: HTMLElement | undefined;
   let hide: (() => void) | undefined;
+  let updateStatus: (() => void) | undefined;
   let hadSlotContributions = false;
   let warmUntil = 0;
 
@@ -51,13 +56,15 @@ export function sessionPreview(root: HTMLElement, slots: SlotRegistry,
     else warmUntil = 0;
     clearTimeout(timer);
     timer = undefined;
-    active.title = previousTitle;
+    if (previousTitle !== null) active.title = previousTitle;
     active.removeAttribute("aria-describedby");
+    active.removeAttribute("aria-details");
     active = undefined;
+    updateStatus = undefined;
     hadSlotContributions = false;
     card?.remove();
     card = undefined;
-    doc.removeEventListener("keydown", escape);
+    doc.removeEventListener("keydown", keydown);
     doc.removeEventListener("focusin", onFocusIn);
     doc.removeEventListener("scroll", onScroll, true);
     doc.defaultView!.removeEventListener("resize", onResize);
@@ -71,7 +78,7 @@ export function sessionPreview(root: HTMLElement, slots: SlotRegistry,
   }
 
   function onScroll(event: Event) {
-    if (event.target !== card) close();
+    if (!(event.target instanceof Node && card?.contains(event.target))) close();
   }
 
   function onFocusIn(event: FocusEvent) {
@@ -79,9 +86,19 @@ export function sessionPreview(root: HTMLElement, slots: SlotRegistry,
     close();
   }
 
-  function escape(event: KeyboardEvent) {
-    if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
-    if (card && !doc.querySelector(":popover-open:not(#rsi-session-preview), dialog[open]")) {
+  function keydown(event: KeyboardEvent) {
+    if (event.defaultPrevented || event.isComposing) return;
+    if (event.target === active && card) {
+      if (event.key === "Tab") return close();
+      if (event.key === "ArrowRight" && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+        event.preventDefault();
+        card.querySelector("button")!.focus();
+        return;
+      }
+    }
+    if (event.key !== "Escape") return;
+    if (card && !doc.querySelector(":popover-open:not(.rsi-row-preview), dialog[open]")) {
+      if (card.contains(doc.activeElement)) active?.focus({preventScroll:true});
       event.preventDefault();
     }
     close();
@@ -90,7 +107,7 @@ export function sessionPreview(root: HTMLElement, slots: SlotRegistry,
   function leave(event: PointerEvent) {
     const to = event.relatedTarget;
     if (to instanceof Node && (active?.parentElement?.contains(to) || card?.contains(to))) return;
-    if (to instanceof Element && to.closest(".rsi-session-item") && root.contains(to)) {
+    if (to instanceof Element && to.closest(anchor) && root.contains(to)) {
       close(true);
       return;
     }
@@ -102,34 +119,57 @@ export function sessionPreview(root: HTMLElement, slots: SlotRegistry,
     leaveTimer = setTimeout(() => close(), 60);
   }
 
-  function show(row: HTMLButtonElement) {
-    const item = summary(row);
-    const {sessionId, cwd} = item;
-    const tip = doc.createElement("div");
-    tip.popover = "manual";
-    tip.id = "rsi-session-preview";
-    tip.setAttribute("role", "tooltip");
-    const title = doc.createElement("strong");
-    title.textContent = row.querySelector(".rsi-session-title")!.textContent;
-    title.setAttribute("aria-hidden", "true");
-    tip.append(title);
-    if (cwd) {
-      const path = doc.createElement("div");
-      path.className = "rsi-hover-path";
-      const docIdx = cwd.indexOf("/Documents/");
-      const displayPath = docIdx > 0 ? "~" + cwd.slice(docIdx) : cwd;
-      path.textContent = displayPath;
-      path.onclick = event => {
-        event.stopPropagation();
-        void doc.defaultView?.navigator?.clipboard?.writeText?.(cwd).catch(() => {});
-        const original = path.textContent;
-        path.textContent = t("nav.hover.copied");
-        setTimeout(() => {
-          if (path.isConnected) path.textContent = original;
-        }, 1200);
-      };
-      tip.append(path);
+  function copyLine(text: string, kind: "title" | "path" | "cwd") {
+    const line = doc.createElement("div");
+    line.className = kind === "title" ? "rsi-hover-title" : "rsi-hover-path";
+    const button = doc.createElement("button");
+    button.type = "button";
+    if (kind === "cwd") {
+      const leaf = pathLeaf(text);
+      const parent = doc.createElement("span");
+      const path = doc.createElement("bdi");
+      path.dir = "ltr";
+      path.textContent = text.slice(0, text.length - leaf.length);
+      parent.append(path);
+      button.append(parent, leaf);
+    } else {
+      button.textContent = text;
     }
+    button.setAttribute("aria-label", kind === "title"
+      ? t("nav.hover.copyTitle", {title:text}) : t("nav.hover.copyPath", {path:text}));
+    const feedback = doc.createElement("output");
+    bindCopyFeedback(button, () => {
+      const selection = doc.getSelection();
+      return selection && !selection.isCollapsed && selection.containsNode(button, true) ? undefined : text;
+    }, write, result => {
+      feedback.textContent = result ? t(result === "copied" ? "nav.hover.copied" : "message.copyFailed") : "";
+    });
+    line.append(button, feedback);
+    return line;
+  }
+
+  function showWorkspace(tip: HTMLElement, item: WorkspaceItem) {
+    const title = doc.createElement("strong");
+    title.textContent = item.name;
+    tip.append(title);
+    if (item.location.kind === "ssh") tip.append(item.sshName ?? item.location.target);
+    tip.append(copyLine(item.path, "path"));
+    for (const path of item.extraPaths) tip.append(copyLine(path, "path"));
+    if (item.createdAtMs !== undefined) {
+      const meta = doc.createElement("div");
+      meta.className = "rsi-hover-meta";
+      const date = new Date(item.createdAtMs);
+      const day = t("message.yearMonthDay", {y:date.getFullYear(), m:date.getMonth() + 1, d:date.getDate()});
+      const time = date.toTimeString().slice(0, 5);
+      meta.textContent = t("nav.hover.created", {time:day + " " + time});
+      tip.append(meta);
+    }
+  }
+
+  function showSession(tip: HTMLElement, row: HTMLButtonElement, item: SessionSummaryItem) {
+    const {sessionId, cwd} = item;
+    tip.append(copyLine(row.querySelector(".rsi-session-title")!.textContent, "title"));
+    if (cwd) tip.append(copyLine(cwd, "cwd"));
     if (item.lastActivityMs !== undefined) {
       const meta = doc.createElement("div");
       meta.className = "rsi-hover-meta";
@@ -147,17 +187,19 @@ export function sessionPreview(root: HTMLElement, slots: SlotRegistry,
     const details = doc.createElement("div");
     tip.append(details);
     hadSlotContributions = slots.contributionsFor(name).length > 0;
-    const entry = attention?.get(sessionId);
-    const status = entry && (!item.archived || entry.status === "running" || entry.status === "waiting")
-      ? attentionDisplay(entry) : undefined;
-    if (status || (!item.archived && item.lastActivityMs !== undefined && !hadSlotContributions)) {
-      const statusRow = doc.createElement("div");
-      statusRow.className = "rsi-hover-status";
-      const label = doc.createElement("span");
-      label.textContent = status?.label ?? t("nav.idle");
-      statusRow.append(stateDot(doc, status?.dot ?? "idle"), label);
-      tip.append(statusRow);
-    }
+    const statusRow = doc.createElement("div");
+    statusRow.className = "rsi-hover-status";
+    tip.append(statusRow);
+    const showIdle = !item.archived && item.lastActivityMs !== undefined && !hadSlotContributions;
+    updateStatus = () => {
+      const entry = attention.get(sessionId);
+      const status = entry && (!item.archived || entry.status === "running" || entry.status === "waiting")
+        ? attentionDisplay(entry) : undefined;
+      const label = status?.label ?? (showIdle ? t("nav.idle") : "");
+      if (statusRow.hidden !== !label) statusRow.hidden = !label;
+      if (label && statusRow.textContent !== label) statusRow.replaceChildren(stateDot(doc, status?.dot ?? "idle"), label);
+    };
+    updateStatus();
     if (item.archived) {
       const archivedRow = doc.createElement("div");
       archivedRow.className = "rsi-hover-status";
@@ -169,27 +211,55 @@ export function sessionPreview(root: HTMLElement, slots: SlotRegistry,
     }
     const display = slotList<true>(details, slots, name, (contrib, host) =>
       slots.mountContribution(contrib, host, `preview:${sessionId}:${contrib.id}`, {sessionId}, "root"), {tag:"div"});
-    card = tip;
     hide = () => display(undefined);
     display(true);
+  }
+
+  function show(row: HTMLButtonElement) {
+    const item = row.isConnected && summary(row);
+    if (!item) return close();
+    const tip = card = doc.createElement("div");
+    tip.popover = "manual";
+    tip.className = "rsi-row-preview";
+    tip.setAttribute("role", "group");
+    const session = "sessionId" in item;
+    if (session) {
+      tip.id = "rsi-session-preview";
+      showSession(tip, row, item);
+    } else {
+      tip.id = "rsi-workspace-preview";
+      showWorkspace(tip, item);
+    }
     if (card !== tip) return;
+    tip.querySelector("button")!.setAttribute("aria-keyshortcuts", "ArrowRight");
+    if (row.matches(":focus-visible")) {
+      const hint = doc.createElement("span");
+      hint.className = "rsi-hover-meta";
+      hint.textContent = t("nav.hover.copyOptions");
+      tip.append(hint);
+    }
     doc.body.append(tip);
-    row.setAttribute("aria-describedby", tip.id);
+    row.setAttribute(session ? "aria-describedby" : "aria-details", tip.id);
     tip.onpointerenter = () => { clearTimeout(leaveTimer); leaveTimer = undefined; };
     tip.onpointerleave = leave;
-    tip.showPopover();
+    tip.showPopover({source:row});
     const {innerWidth, innerHeight} = doc.defaultView!;
     const rect = row.parentElement!.getBoundingClientRect();
     const {width, height} = tip.getBoundingClientRect();
-    const gap = 9;
-    const beside = rect.right + gap + width <= innerWidth - 8;
-    const top = beside ? rect.top : rect.bottom + 4 + height <= innerHeight - 8 ? rect.bottom + 4 : rect.top - height - 4;
-    tip.style.left = Math.max(8, Math.min(beside ? rect.right + gap : rect.left, innerWidth - width - 8)) + "px";
-    tip.style.top = Math.max(8, Math.min(top, innerHeight - height - 8)) + "px";
+    const gap = 8;
+    const beside = rect.right + gap + width <= innerWidth - gap;
+    const below = innerHeight - rect.bottom;
+    const above = !beside && below < height + 2 * gap && rect.top > below;
+    const bottom = (above ? rect.top : innerHeight) - gap;
+    const top = Math.max(gap, beside ? Math.min(rect.top, bottom - height)
+      : above ? bottom - height : rect.bottom + gap);
+    tip.style.left = Math.max(gap, Math.min(beside ? rect.right + gap : rect.left, innerWidth - width - gap)) + "px";
+    tip.style.top = top + "px";
+    tip.style.setProperty("--rsi-preview-space", bottom - top + "px");
   }
 
   function enter(event: PointerEvent | FocusEvent) {
-    const row = event.target instanceof Element && event.target.closest<HTMLButtonElement>(".rsi-session-item");
+    const row = event.target instanceof Element && event.target.closest<HTMLButtonElement>(anchor);
     const pointer = event instanceof PointerEvent;
     if (!row || (pointer ? event.buttons || event.pointerType === "touch" ||
         (doc.defaultView?.matchMedia && !doc.defaultView.matchMedia("(any-hover: hover)").matches)
@@ -203,13 +273,14 @@ export function sessionPreview(root: HTMLElement, slots: SlotRegistry,
       }
       return;
     }
-    if (summary(row).draftKind) return;
+    const item = summary(row);
+    if (!item || ("sessionId" in item && item.draftKind)) return;
     const warm = pointer && Date.now() < warmUntil;
     close();
     active = row;
-    previousTitle = row.title;
+    previousTitle = row.getAttribute("title");
     row.removeAttribute("title");
-    doc.addEventListener("keydown", escape);
+    doc.addEventListener("keydown", keydown);
     doc.addEventListener("focusin", onFocusIn);
     doc.addEventListener("scroll", onScroll, true);
     doc.defaultView!.addEventListener("resize", onResize);
@@ -223,13 +294,17 @@ export function sessionPreview(root: HTMLElement, slots: SlotRegistry,
     root.addEventListener("pointerover", enter, {signal});
     root.addEventListener("pointerout", leave, {signal});
     root.addEventListener("focusin", enter, {signal});
-    root.addEventListener("focusout", () => close(), {signal});
     root.addEventListener("click", () => close(), {signal});
+    root.addEventListener("dragstart", () => close(), {signal});
     const off = slots.subscribe(name, () => {
       if (hadSlotContributions && !slots.contributionsFor(name).length) close();
     });
     return () => { off(); listeners.abort(); close(); };
   }
 
-  return {watch, get active() { return !!active; }, retire(row: HTMLButtonElement) { if (row === active) close(); }};
+  return {
+    watch, get active() { return !!active; },
+    refreshStatus() { updateStatus?.(); },
+    retire(row: HTMLElement) { if (row === active) close(); },
+  };
 }

@@ -20,6 +20,12 @@ export function copyButton(doc: Document, kind: "message" | "code", read: () => 
     }
   }
   show();
+  bindCopyFeedback(button, read, write, show);
+  return button;
+}
+
+export function bindCopyFeedback(button: HTMLButtonElement, read: () => string | undefined,
+    write: CopyText, show: (result?: "copied" | "failed") => void) {
   let pending: { text: string } | undefined;
   let reset: ReturnType<typeof setTimeout> | undefined;
   function restore() {
@@ -28,7 +34,7 @@ export function copyButton(doc: Document, kind: "message" | "code", read: () => 
   }
   button.addEventListener("click", async () => {
     const text = read();
-    if (pending?.text === text) return;
+    if (text === undefined || pending?.text === text) return;
     if (reset !== undefined) {
       clearTimeout(reset);
       restore();
@@ -47,5 +53,4 @@ export function copyButton(doc: Document, kind: "message" | "code", read: () => 
     show(result);
     reset = setTimeout(restore, 1000);
   });
-  return button;
 }

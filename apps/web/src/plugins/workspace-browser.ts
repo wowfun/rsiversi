@@ -5,7 +5,7 @@ import {
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 import { stateDot, setDotState } from "../primitives/state-dot.ts";
 import { sessionMenu, type OpenInCommands } from "./session-menu.ts";
-import { formatCompactRelativeTime, sessionPreview } from "./session-preview.ts";
+import { formatCompactRelativeTime, rowPreview } from "./session-preview.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
 import { conversationTitle, validSessionTitle, navigationRow, workspaceLabels, workspaceParents, type WorkspaceLabel } from "../models/navigation.ts";
 import {
@@ -343,8 +343,10 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
 
   const bindingFor = (row: HTMLButtonElement) => rowBindings.get(row.parentElement!)!;
   const {attention} = controller;
-  const preview = sessionPreview(root, slots, row => bindingFor(row).item, attention);
-  const menu = sessionMenu(root, slots, handles, bindingFor, rename, controller, workspaceMenuCallbacks.openIn);
+  const write = (text: string) => controller.desktopBridge?.copyText(text) ?? navigator.clipboard.writeText(text);
+  const preview = rowPreview(root, slots, row =>
+    row.dataset.workspaceId ? sections.get(row.dataset.workspaceId)?.record : bindingFor(row).item, attention, write);
+  const menu = sessionMenu(root, slots, handles, bindingFor, rename, controller, write, workspaceMenuCallbacks.openIn);
   const hasEffects = () => extensions.size || preview.active || menu.active;
   let watchers: (() => void)[] | undefined;
   let anchor: VirtualListAnchor | null = null;
@@ -353,6 +355,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     drawDirectory();
     if (watchers) return;
     const owner = watchers = [preview.watch(), menu.watch(), attention.rows.subscribe(() => {
+      preview.refreshStatus();
       if (flatVirtual) {
         for (const row of root.querySelectorAll<HTMLButtonElement>(".rsi-session-item")) {
           const binding = bindingFor(row);
@@ -372,7 +375,6 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     disarmRename();
     doc.defaultView?.removeEventListener?.("blur", disarmRename);
     editing?.close();
-    closeWorkspaceCard();
     if (!watchers) return;
     for (const stop of watchers) stop();
     watchers = undefined;
@@ -426,7 +428,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   }
 
   function clearSections() {
-    if (hasEffects()) for (const view of sections.values()) view.releaseRows();
+    if (hasEffects()) for (const view of sections.values()) view.release();
     sections.clear();
   }
 
@@ -932,46 +934,6 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     return child.nextSibling;
   }
 
-  let card: HTMLElement | undefined;
-  let peekTimer: ReturnType<typeof setTimeout> | undefined;
-  function closeWorkspaceCard() {
-    clearTimeout(peekTimer);
-    if (!card) return;
-    card.remove();
-    card = undefined;
-    doc.removeEventListener("scroll", closeWorkspaceCard, true);
-    doc.removeEventListener("keydown", closeWorkspaceCard);
-    doc.defaultView?.removeEventListener("resize", closeWorkspaceCard);
-  }
-
-  function showWorkspaceCard(anchor: HTMLElement, workspace: WorkspaceItem) {
-    closeWorkspaceCard();
-    peekTimer = setTimeout(() => {
-      if (!anchor.isConnected || !doc.defaultView) return;
-      const bounds = anchor.getBoundingClientRect();
-      card = doc.createElement("aside");
-      card.className = "rsi-workspace-preview";
-      card.setAttribute("aria-hidden", "true");
-      const title = doc.createElement("strong");
-      title.textContent = workspace.name;
-      card.append(title);
-      if (workspace.location.kind === "ssh") card.append(workspace.location.target);
-      for (const path of [workspace.path, ...workspace.extraPaths]) {
-        const line = doc.createElement("div");
-        line.className = "rsi-hover-path";
-        line.textContent = path;
-        card.append(line);
-      }
-      doc.body.append(card);
-      const {innerWidth, innerHeight} = doc.defaultView;
-      card.style.left = Math.max(8, Math.min(root.getBoundingClientRect().right + 6, innerWidth - card.offsetWidth - 8)) + "px";
-      card.style.top = Math.max(8, Math.min(bounds.top, innerHeight - card.offsetHeight - 8)) + "px";
-      doc.addEventListener("scroll", closeWorkspaceCard, true);
-      doc.addEventListener("keydown", closeWorkspaceCard);
-      doc.defaultView.addEventListener("resize", closeWorkspaceCard);
-    }, 450);
-  }
-
   let dragged: string | undefined;
   let parentOf = new Map<string, string>();
   const workspaceSiblings = new Map<string, string[]>();
@@ -1092,7 +1054,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       label.className = "rsi-session-title";
       select.append(label);
       select.dataset.workspaceId = key;
-      select.onclick = () => { closeWorkspaceCard(); toggleExpanded(); };
+      select.onclick = toggleExpanded;
       const siblings = () => workspaceSiblings.get(parentOf.get(key) ?? "")!;
       select.setAttribute("aria-keyshortcuts", "Alt+ArrowUp Alt+ArrowDown");
       select.onkeydown = event => {
@@ -1106,7 +1068,6 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       heading.draggable = true;
       heading.ondragstart = event => {
         if (!event.dataTransfer) return;
-        closeWorkspaceCard();
         dragged = key;
         event.dataTransfer.setData("application/x-rsi-workspace", key);
         event.dataTransfer.effectAllowed = "move";
@@ -1134,13 +1095,6 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
         void moveWorkspace(dragged!, afterRow(event) ? order[order.indexOf(key) + 1] ?? null : key);
         dragged = undefined;
       };
-      select.onpointerenter = event => {
-        if (event.pointerType !== "touch" && !dragged) showWorkspaceCard(select, group.record!);
-      };
-      select.onpointerleave = closeWorkspaceCard;
-      select.onfocus = () => { if (select.matches(":focus-visible")) showWorkspaceCard(select, group.record!); };
-      select.onblur = closeWorkspaceCard;
-
       const actions = doc.createElement("span");
       actions.className = "rsi-ws-row-actions";
       const moreBtn = button("workspace-actions", "");
@@ -1312,7 +1266,13 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       for (const wrapper of visible.values()) releaseRow(wrapper);
     }
 
-    return {section, draw, releaseRows, update(next: Group, nested: boolean) {
+    function release() {
+      preview.retire(select);
+      releaseRows();
+    }
+
+    return {section, draw, release, get record() { return group.record; }, update(next: Group, nested: boolean) {
+      if (group?.record !== next.record) preview.retire(select);
       group = next;
       if (nested && !branch) {
         branch = doc.createElement("div");
@@ -1482,7 +1442,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     lastSelected = activeSessionId;
     for (const [key, view] of sections) {
       if (groups.has(key)) continue;
-      if (hasEffects()) view.releaseRows();
+      if (hasEffects()) view.release();
       view.section.remove();
       sections.delete(key);
     }

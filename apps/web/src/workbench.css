@@ -1063,14 +1063,16 @@ button.rsi-connection:hover { background: var(--rsi-hover-bg); }
   line-height: 22px;
 }
 
-#rsi-session-preview, .rsi-workspace-preview {
+.rsi-row-preview {
+  overflow: auto;
+  overscroll-behavior: contain;
   color-scheme: dark;
   position: fixed;
   inset: auto;
   margin: 0;
   width: 244px;
   max-width: min(320px, 100vw - 16px);
-  max-height: min(50vh, 320px);
+  max-height: min(50vh, 320px, var(--rsi-preview-space, 100vh));
   overflow-wrap: break-word;
   font-size: 12px;
   line-height: 16px;
@@ -1082,22 +1084,67 @@ button.rsi-connection:hover { background: var(--rsi-hover-bg); }
   box-shadow: var(--rsi-shadow-lv3);
   z-index: 80;
 }
-#rsi-session-preview strong, .rsi-workspace-preview strong {
+.rsi-row-preview strong, .rsi-hover-title {
   display: block;
   font-size: 14px;
   line-height: 20px;
   font-weight: 400;
   color: var(--rsi-hovercard-fg);
 }
-#rsi-session-preview .rsi-hover-path, .rsi-workspace-preview .rsi-hover-path {
+.rsi-hover-path {
   margin-top: 8px;
   font-size: 12px;
   line-height: 16px;
   word-break: break-all;
   color: var(--rsi-hovercard-secondary);
-  cursor: pointer;
 }
-#rsi-session-preview .rsi-hover-meta {
+:is(.rsi-hover-title, .rsi-hover-path) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+:is(.rsi-hover-title, .rsi-hover-path) button {
+  grid-area: 1 / 1;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  text-align: start;
+  color: inherit;
+  font: inherit;
+  overflow-wrap: anywhere;
+  word-break: inherit;
+  cursor: pointer;
+  -webkit-user-select: text;
+  user-select: text;
+}
+/* Ellipsize the parent from its start, preserving the isolated path's own direction. */
+.rsi-hover-path button:not(:hover, :focus) > span {
+  display: inline-block;
+  vertical-align: bottom;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+  direction: rtl;
+}
+:is(.rsi-hover-title, .rsi-hover-path) button:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+:is(.rsi-hover-title, .rsi-hover-path) button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+:is(.rsi-hover-title, .rsi-hover-path) output:not(:empty) {
+  grid-area: 1 / 1;
+  place-content: center;
+  text-align: center;
+  background: var(--rsi-hovercard-bg);
+  pointer-events: none;
+}
+@media (pointer: coarse) {
+  :is(.rsi-hover-title, .rsi-hover-path) button { min-height: 44px; }
+}
+.rsi-row-preview .rsi-hover-meta {
   margin-top: 8px;
   display: flex;
   flex-wrap: wrap;
@@ -1115,7 +1162,7 @@ button.rsi-connection:hover { background: var(--rsi-hover-bg); }
   line-height: 20px;
   color: var(--rsi-hovercard-tertiary);
 }
-#rsi-session-preview > div:not([data-slot], .rsi-hover-path, .rsi-hover-meta, .rsi-hover-status) {
+#rsi-session-preview > div:not([data-slot], .rsi-hover-title, .rsi-hover-path, .rsi-hover-meta, .rsi-hover-status) {
   margin-top: 8px;
   font-size: 12px;
   line-height: 16px;
@@ -4374,7 +4421,6 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   background: var(--rsi-accent);
 }
 .rsi-workspace-row[data-drop-at="after"]::after { inset-block-start: auto; inset-block-end: 0; }
-.rsi-workspace-preview { pointer-events: none; overflow: hidden; }
 .rsi-workspace-group .rsi-session-item {
   height: 32px;
   border-inline: 0;

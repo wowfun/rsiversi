@@ -6508,7 +6508,7 @@ async function checkContributedViews(context, origin, locale) {
 }
 
 async function checkRowPreview(page, selected) {
-  const tip = page.locator('[role=tooltip]:has([data-slot="sidebar.session.row.hover"])');
+  const tip = page.locator('#rsi-session-preview[role=group]:has([data-slot="sidebar.session.row.hover"])');
   const slot = "sidebar.session.row.hover";
   await page.evaluate(slot => {
     const {slots} = window.__E2E__.app;
@@ -6538,6 +6538,42 @@ async function checkRowPreview(page, selected) {
   await tip.hover();
   assert(await tip.isVisible());
   if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,`row-preview-${await page.evaluate(() => navigator.language)}.png`)});
+  const path = tip.locator(".rsi-hover-path");
+  await page.evaluate(() => {
+    window.__writes = [];
+    Object.defineProperty(navigator, "clipboard", {configurable:true, value:{
+      writeText(value) {
+        window.__writes.push(value);
+        window.__copy = Promise.withResolvers();
+        return window.__copy.promise;
+      },
+    }});
+  });
+  const box = await path.boundingBox();
+  await page.mouse.move(box.x + 1, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 26, box.y + box.height / 2, {steps:5});
+  await page.mouse.up();
+  assert(await path.evaluate(line => {
+    const selection = getSelection();
+    const inside = !selection.isCollapsed && selection.containsNode(line, true);
+    selection.removeAllRanges();
+    return inside;
+  }));
+  assert.deepEqual(await page.evaluate(() => window.__writes), [], "Selecting text leaves the clipboard alone");
+  await path.getByRole("button").click();
+  assert.equal(await path.innerText(), "/repo/2", "A pending write must not report success");
+  await page.evaluate(() => {
+    const {rows} = window.__E2E__.controller.attention;
+    window.__restoreAttention = rows.getSnapshot();
+    rows.setState(new Map([["browse-2",{status:"running",reading:{manual:false,unseen:false,failed:false}}]]));
+  });
+  assert.match(await tip.innerText(), /Running|进行中/);
+  await page.evaluate(() => window.__E2E__.controller.attention.rows.setState(window.__restoreAttention));
+  assert.doesNotMatch(await tip.innerText(), /Running|进行中/);
+  await page.evaluate(() => window.__copy.reject(new Error("Denied")));
+  await path.getByText(/^(Copy failed|复制失败)$/).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.__writes), ["/repo/2"]);
   await page.keyboard.press("Escape");
   assert(await tip.isHidden());
   assert.equal(await selected.getAttribute("title"), "Session 2");
@@ -6552,15 +6588,90 @@ async function checkRowPreview(page, selected) {
   assert.equal(await selected.getAttribute("title"), null);
   await selected.focus();
   assert(await tip.isVisible(), "keyboard focus describes the row without a hover delay");
+  await page.keyboard.press("ArrowRight");
+  const title = tip.getByRole("button", {name:/Session 2/});
+  assert(await title.evaluate(el => el === document.activeElement));
+  await page.keyboard.press("Enter");
+  assert.deepEqual(await page.evaluate(() => window.__writes), ["/repo/2", "Session 2"]);
+  await page.evaluate(() => window.__copy.resolve());
+  await tip.getByText(/^(Copied|已复制)$/).waitFor();
+  await page.keyboard.press("Tab");
+  assert(await path.getByRole("button").evaluate(el => el === document.activeElement));
+  await page.keyboard.press("Escape");
+  assert.equal(await tip.count(), 0);
+  assert(await selected.evaluate(el => el === document.activeElement));
+  await page.keyboard.press("Shift+Tab");
+  await selected.focus();
+  await tip.waitFor();
   await page.evaluate(() => window.__E2E__.app.slots.discardGeneration("details@1"));
   assert.equal(await page.evaluate(() => window.__details.isActionValid()),false);
   assert.equal(await selected.getAttribute("aria-describedby"), null);
   assert(await selected.evaluate(el => el === document.activeElement));
   assert.equal(await tip.count(),0);
+
+  const folder = "/srv/Documents/" + "nested/".repeat(18) + "project";
+  const long = page.locator('.rsi-session-item[data-session-id="browse-1"]');
+  await page.evaluate(folder => window.__E2E__.controller.store.setState(s => ({...s,
+    sessions:s.sessions.map(item => item.sessionId === "browse-1" ? {...item, cwd:folder} : item),
+  })), folder);
+  await long.hover();
+  const full = page.locator("#rsi-session-preview .rsi-hover-path button");
+  await full.waitFor();
+  const before = await full.boundingBox();
+  assert.equal((await full.textContent()), folder);
+  await full.hover();
+  const after = await full.boundingBox();
+  assert.deepEqual([after.x,after.y], [before.x,before.y]);
+  assert(after.height > before.height);
+  assert(await full.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().bottom <= innerHeight));
+  await full.click();
+  assert.equal(await page.evaluate(() => window.__writes.at(-1)), folder);
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => window.__copy.resolve());
+}
+
+async function checkWorkspacePreview(page) {
+  const {target, created} = await page.evaluate(async () => {
+    const {controller, wsA} = window.__E2E__;
+    const mux = controller.mux;
+    const call = mux.call.bind(mux);
+    const target = "/srv/Documents/shared";
+    const created = new Date(2026, 1, 3, 14, 7).getTime();
+    mux.call = async (route, ...args) => {
+      const reply = await call(route, ...args);
+      if (route.endsWith("/workspace/list/7/read")) {
+        const ws = reply.records.find(row => row.id === wsA);
+        ws.created_at_ms = created;
+        ws.extra_paths = [target, ...Array.from({length:14}, (_, i) => "/docs/extra-" + i)];
+      }
+      return reply;
+    };
+    try { await controller.refreshWorkspaces(); }
+    finally { mux.call = call; }
+    return {target, created};
+  });
+  const heading = page.locator('[data-action=select-workspace][aria-current=true]');
+  const card = page.locator("#rsi-workspace-preview");
+  await heading.hover();
+  await card.waitFor();
+  const lines = card.locator(".rsi-hover-path button");
+  assert.deepEqual((await lines.allTextContents()).slice(0,2), ["/repo/a", target]);
+  assert.match(await card.innerText(), /2026[-年]2[-月]3日? 14:07/);
+  assert.equal(await page.evaluate(() => window.__E2E__.controller.store.getSnapshot().workspaces[0].createdAtMs), created);
+  await lines.nth(1).click();
+  assert.equal(await page.evaluate(() => window.__writes.at(-1)), target);
+  await lines.last().scrollIntoViewIfNeeded();
+  assert(await card.evaluate(el => el.scrollTop > 0));
+  if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,
+    `workspace-preview-${await page.evaluate(() => navigator.language)}.png`)});
+  await page.keyboard.press("Escape");
+  assert(await card.isHidden());
+  assert(await heading.evaluate(el => el === document.activeElement));
+  await page.evaluate(() => window.__copy.resolve());
 }
 
 async function checkPreviewLifetime(page) {
-  const tip = page.locator('[role=tooltip]:has([data-slot="sidebar.session.row.hover"])');
+  const tip = page.locator('#rsi-session-preview[role=group]:has([data-slot="sidebar.session.row.hover"])');
   const selected = page.locator('.rsi-session-item[data-session-id="browse-2"]');
   const nav = page.locator('[data-action="toggle-navigation"]:visible');
   await page.setViewportSize({width:390, height:700});
@@ -6863,6 +6974,7 @@ async function checkHistoryDemand(context, origin) {
     console.info("directory history reads", JSON.stringify({hover, focus, cancel, trial, open, keyboard}));
     assert.deepEqual([hover, focus, cancel, trial, open, keyboard], [0,0,0,0,1,2]);
     await checkSessionMenu(page, selected);
+    await checkWorkspacePreview(page);
     await checkPreviewLifetime(page);
     assert.equal(await reads(), 2);
   } finally { await page.close(); }

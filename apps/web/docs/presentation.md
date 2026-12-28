@@ -450,14 +450,31 @@ area. A vertical wheel gesture first moves the shortcuts away, then scrolls
 the rows with the remaining distance. Reversing the gesture brings back the
 shortcuts once the rows reach the top. Pinch zoom and horizontal gestures
 keep their native behavior.
-Session preview hovercards (`244px` wide, `R16`, `12px 16px` padding) use a dark
-surface (`rgb(44, 44, 46)`) in both themes without gating on plugin slot
-contributions: hovering a row for 800ms (with warm 0ms handoff across adjacent
-rows) shows the full title, `~`-abbreviated working path, relative and created
-timestamps, optional `sidebar.session.row.hover` slot items, live status rows
-with `StateDot` indicators, archived row notes, and click-to-copy feedback. Anchor the card to
-the entire row to leave its actions accessible, placing it beside the row
-or above or below it when space is tight.
+
+Session and workspace hover cards (`244px` wide, `R16`, `12px 16px`
+padding) use a dark surface (`rgb(44, 44, 46)`) in both themes. Place
+the card beside the entire row, or above or below in tight spaces,
+so row actions stay reachable, leaving an 8px gap. Show it on keyboard focus or after
+800ms of pointer hover, immediately on handoff between adjacent rows.
+Touch and dragging do not start a preview. From a focused row, Right
+Arrow moves into the card and Tab continues to the usual row actions.
+Use Tab between copy controls and Escape to return to the row.
+
+The Session card uses the same display title as the row, the working
+directory, relative activity time, optional `sidebar.session.row.hover`
+contributions, live status with a `StateDot` indicator and an archive
+note when applicable. Attention changes leave the open card and its
+copy controls in place. Keep a long working directory’s final folder
+visible by shortening the parent from the left. Hovering or focusing
+the path reveals the complete directory without moving the button.
+
+Workspace cards show the full display name, remote target when applicable,
+each registered path in order and the creation time when known. Keep
+long cards scrollable within the available space. Copy the visible
+Session title or exact path through the Desktop or browser clipboard.
+Selecting text does not copy the line. Announce success only after the
+clipboard write succeeds and show an error on rejection.
+
 On short windows the sidebar itself can scroll so a focused session
 or search result stays reachable without shrinking its hit target.
 

@@ -1,3 +1,4 @@
+import type { CopyText } from "../features/conversation/copy-button.ts";
 import { t } from "../kernel/i18n.ts";
 import { createSlotRefresh, type SlotRegistry } from "../kernel/slots.ts";
 import { conversationTitle } from "../models/navigation.ts";
@@ -22,7 +23,7 @@ export type OpenInCommands = (path: string) => Promise<ContextCommand[]>;
 
 export function sessionMenu(root: HTMLElement, slots: SlotRegistry, handles: InstalledWorkbenchComposition["handles"],
   binding: (row: HTMLButtonElement) => MenuRow, rename: (sessionId: string) => void, controller: WorkbenchController,
-  openIn?: OpenInCommands) {
+  write: CopyText, openIn?: OpenInCommands) {
   const {attention} = controller;
   const doc = root.ownerDocument;
   let menu: ReturnType<typeof createContextMenu> | undefined;
@@ -44,7 +45,7 @@ export function sessionMenu(root: HTMLElement, slots: SlotRegistry, handles: Ins
       actions.push({id:"fork", label:t("fork.title"), onSelect:() => { void controller.forkLatestTurn(item); }});
     }
     actions.push({id:"copy-id", label:t("nav.copySessionId"), onSelect:async () => {
-      try { await navigator.clipboard.writeText(sessionId); }
+      try { await write(sessionId); }
       catch { controller.store.setState(s => ({...s, lastError:t("message.copyFailed")})); }
     }});
     const location = item.workspaceCoordinates ?? workspace;
