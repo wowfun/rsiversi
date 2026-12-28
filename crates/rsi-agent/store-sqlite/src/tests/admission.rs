@@ -90,7 +90,7 @@ async fn active_tail_is_published_only_after_commit_and_replaced_by_the_next_ses
     store.append(first).await.unwrap();
     {
         let mut writer = store.test_catalog().writer.lock().unwrap();
-        let active = writer.active.take();
+        let active = writer.append.active.take();
         let state = session_log::query_write_state(
             writer.connection.as_ref().unwrap(),
             &id,
@@ -102,7 +102,7 @@ async fn active_tail_is_published_only_after_commit_and_replaced_by_the_next_ses
         let Some(session_log::TailFrame::Active(hit)) = state.tail_frame else {
             panic!("committed tail was not reused")
         };
-        writer.active = Some(hit);
+        writer.append.active = Some(hit);
         // The row update succeeds. Only COMMIT sees this missing parent.
         writer.connection.as_ref().unwrap().execute_batch(
             "CREATE TEMP TABLE parent (id INTEGER PRIMARY KEY);
@@ -121,7 +121,7 @@ async fn active_tail_is_published_only_after_commit_and_replaced_by_the_next_ses
     );
     {
         let writer = store.test_catalog().writer.lock().unwrap();
-        assert!(writer.active.is_none());
+        assert!(writer.append.active.is_none());
         let connection = writer.connection.as_ref().unwrap();
         connection
             .execute_batch("DROP TRIGGER fail_commit;")
@@ -140,7 +140,7 @@ async fn active_tail_is_published_only_after_commit_and_replaced_by_the_next_ses
     store.append(active_batch("other", 1)).await.unwrap();
     {
         let mut writer = store.test_catalog().writer.lock().unwrap();
-        let active = writer.active.take().unwrap();
+        let active = writer.append.active.take().unwrap();
         let state = session_log::query_write_state(
             writer.connection.as_ref().unwrap(),
             &id,
@@ -250,7 +250,16 @@ async fn active_tail_does_not_mask_changed_bytes_at_the_same_head() {
         store.append(active_batch("active", 2)).await,
         Err(StoreError::Corrupt(_))
     ));
-    assert!(store.test_catalog().writer.lock().unwrap().active.is_none());
+    assert!(
+        store
+            .test_catalog()
+            .writer
+            .lock()
+            .unwrap()
+            .append
+            .active
+            .is_none()
+    );
 }
 
 #[tokio::test]

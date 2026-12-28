@@ -281,7 +281,8 @@ The control index counts stored bytes
 excluding compact envelope overhead, including any JSON body whitespace used
 by the reader's page and replay limits.
 The writer owns one active Session tail. At most 2 MiB, including buffer
-capacities, the identifier and the slot itself, may survive a commit.
+capacities, the identifier, the optional log marker name and the writer's
+append state, may survive a commit.
 It moves the decoded tail and the exact catalog blob into the next append
 only if Session identity and the borrowed SQLite blob match. The head and
 index still come from the writer transaction. A mismatch, eviction, rollback
@@ -366,8 +367,19 @@ shorter than the committed prefix or cannot be restored and synced.
 A commit error can arrive after SQLite has published the new lengths.
 The writer leaves those logs and intents for recovery against the catalog.
 It removes a newly written checkpoint after such an error only when an
-autocommit read confirms the previous generation. Single-session log extensions stage `<sha256>.intent`, while multi-session
-tail-seal batches (`<= 4,096` sessions per batch) stage one newline-delimited
+autocommit read confirms the previous generation.
+
+For one Session log extension the writer may keep the synced
+`<sha256>.intent` after commit. It names only the Session. Recovery always
+reads the committed length from SQLite. At most one such marker is retained.
+Another extension may reuse it only if the freshly opened staging directory
+and marker have the same native identities and timestamps, the file length
+is unchanged and its bounded contents still match the exact Session ID.
+Every extension still syncs the log before SQLite commit. A different log,
+a non-append writer operation or clean close retires the retained marker.
+With multiple extensions or aborted writes the transaction owns cleanup.
+
+Multi-session tail-seal batches (`<= 4,096` sessions per batch) stage one newline-delimited
 `batch.intent`, write and sync `.log.zst` files concurrently through retained
 relative handles shared by all sessions in each shard. At most 16 execution lanes
 write disjoint slices of the batch, including the caller. They then sync deduplicated

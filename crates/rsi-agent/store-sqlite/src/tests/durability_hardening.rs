@@ -326,6 +326,150 @@ async fn rollback_and_crash_intents_reconcile_uncommitted_log_bytes_without_mask
     check_crash_reconciliation(root.path(), &id_a, committed_len);
 }
 
+fn intent_path(root: &Path, id: &SessionId) -> PathBuf {
+    root.join("sessions/staging")
+        .join(format!("{}.intent", session_digest_hex(id)))
+}
+
+fn intent_stamp(path: &Path) -> rsi_files_native_fs::FileStamp {
+    let file = std::fs::File::open(path).unwrap();
+    rsi_files_native_fs::file_stamp(&file).unwrap()
+}
+
+fn sealed_append(id: &SessionId, seq: u64) -> AppendBatch {
+    let turn = TurnId::new("turn-1").unwrap();
+    AppendBatch {
+        session_id: id.clone(),
+        expected_seq: seq - 1,
+        header: None,
+        facts: vec![large_tool_result_fact(seq, &turn, &format!("eff-{seq}"), 40 * 1024).into()],
+    }
+}
+
+#[tokio::test]
+async fn live_log_marker_is_reused_only_while_unchanged_and_retires_on_switch_and_close() {
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let header = test_header("live-intent");
+    let id = header.session_id().clone();
+    let marker = intent_path(root.path(), &id);
+    seed_sealed_history(&store, header).await;
+    let first = intent_stamp(&marker);
+    let batch = sealed_append(&id, 3);
+    store
+        .commit_agent(AtomicAgentCommit {
+            sessions: vec![AtomicSessionAppend {
+                session_id: id.clone(),
+                expected_fact_seq: batch.expected_seq,
+                expected_control_seq: 0,
+                header: None,
+                facts: batch.facts,
+                controls: Vec::new(),
+            }],
+            required_active_activations: Vec::new(),
+            quiescent_descendants_of: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(intent_stamp(&marker), first);
+    let expected = id.as_str().as_bytes();
+    std::fs::rename(&marker, root.path().join("old-marker")).unwrap();
+    write_crash_artifact(&marker, expected);
+    let replacement = intent_stamp(&marker);
+    store.append(sealed_append(&id, 4)).await.unwrap();
+    assert_ne!(intent_stamp(&marker).file_id, replacement.file_id);
+    std::fs::write(&marker, vec![b'x'; expected.len()]).unwrap();
+    store.append(sealed_append(&id, 5)).await.unwrap();
+    assert_eq!(std::fs::read(&marker).unwrap(), expected);
+    std::fs::remove_file(&marker).unwrap();
+    store.append(sealed_append(&id, 6)).await.unwrap();
+    assert_eq!(std::fs::read(&marker).unwrap(), expected);
+
+    store.save_blank(test_header("no-log"), None).await.unwrap();
+    assert!(!marker.exists());
+    store.append(sealed_append(&id, 7)).await.unwrap();
+    assert!(marker.exists());
+    let next = test_header("other-log");
+    let other = intent_path(root.path(), next.session_id());
+    seed_sealed_history(&store, next).await;
+    assert!(!marker.exists());
+    assert!(other.exists());
+    drop(store);
+    assert!(!other.exists());
+    let reopened = SqliteStore::open(root.path()).unwrap();
+    let page = reopened.read_facts(&id, 0, 8, 1 << 20).await.unwrap();
+    assert_eq!(page.facts.len(), 7);
+    assert!(page.caught_up());
+    drop(reopened);
+    SqliteStore::verify(root.path()).unwrap();
+}
+
+const INTENT_CRASH_CHILD: &str = "tests::durability_hardening::reused_marker_crash_child";
+const INTENT_CRASH_ROOT: &str = "RSI_TEST_CRASH_WITH_REUSED_INTENT";
+
+#[tokio::test]
+#[ignore = "child-only entrypoint for the log recovery subprocess test"]
+async fn reused_marker_crash_child() {
+    let Some(root) = std::env::var_os(INTENT_CRASH_ROOT) else {
+        return;
+    };
+    assert!(std::env::args().skip(1).eq([
+        INTENT_CRASH_CHILD,
+        "--exact",
+        "--ignored",
+        "--nocapture"
+    ]));
+    let header = test_header("crash-live-intent");
+    let id = header.session_id().clone();
+    let root = Path::new(&root);
+    let store = SqliteStore::open(root).unwrap();
+    seed_sealed_history(&store, header).await;
+    let marker = intent_path(root, &id);
+    let stamp = intent_stamp(&marker);
+    store.append(sealed_append(&id, 3)).await.unwrap();
+    let mut slot = store.test_catalog().writer.lock().unwrap();
+    let crate::WriterSlot { connection, append } = &mut *slot;
+    let tx = crate::begin_write(connection.as_mut().unwrap()).unwrap();
+    let mut journal = append.begin();
+    let batch = sealed_append(&id, 4);
+    let references = reference_index::Writer::new(&tx, &id).unwrap();
+    append_facts(root, &tx, &batch, &references, &mut journal).unwrap();
+    assert_eq!(intent_stamp(&marker), stamp);
+    // Exit before SQLite commit and before journal or writer cleanup.
+    eprintln!("intentional exit after log sync and before catalog commit");
+    std::process::exit(88);
+}
+
+#[tokio::test]
+async fn crash_with_reused_log_marker_restores_the_latest_committed_length() {
+    let id = SessionId::new("crash-live-intent").unwrap();
+    let root = private_tempdir();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([INTENT_CRASH_CHILD, "--exact", "--ignored", "--nocapture"])
+        .env(INTENT_CRASH_ROOT, root.path())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(88), "{stderr}");
+    assert!(stderr.contains("intentional exit after log sync"));
+    let marker = intent_path(root.path(), &id);
+    let log = session_log_path(root.path(), &id);
+    let interrupted = std::fs::metadata(&log).unwrap().len();
+    assert!(marker.exists());
+    let store = SqliteStore::open(root.path()).unwrap();
+    assert!(!marker.exists());
+    assert!(std::fs::metadata(&log).unwrap().len() < interrupted);
+    let page = store.read_facts(&id, 0, 8, 1 << 20).await.unwrap();
+    assert_eq!(page.facts.len(), 3);
+    assert_eq!(
+        page.facts.last().unwrap(),
+        sealed_append(&id, 3).facts[0].as_ref()
+    );
+    assert!(page.caught_up());
+    drop(store);
+    SqliteStore::verify(root.path()).unwrap();
+}
+
 #[tokio::test]
 async fn failed_rollback_keeps_recovery_intent_and_never_pads_missing_log_bytes() {
     for missing in [false, true] {
@@ -335,24 +479,15 @@ async fn failed_rollback_keeps_recovery_intent_and_never_pads_missing_log_bytes(
         let id = header.session_id().clone();
         seed_sealed_history(&store, header).await;
         let path = session_log_path(root.path(), &id);
-        let marker = root
-            .path()
-            .join("sessions/staging")
-            .join(format!("{}.intent", session_digest_hex(&id)));
+        let marker = intent_path(root.path(), &id);
         let committed = std::fs::metadata(&path).unwrap().len();
         let writer_root = root.path().to_path_buf();
         store
-            .with_writer(move |db| {
+            .with_writer_state(move |db, append| {
                 let transaction = crate::begin_write(db)?;
-                let mut journal = crate::session_log::LogRollbackJournal::default();
-                let turn = TurnId::new("turn-1").unwrap();
+                let mut journal = append.begin();
                 let path = session_log_path(&writer_root, &id);
-                let batch = AppendBatch {
-                    session_id: id,
-                    expected_seq: 2,
-                    header: None,
-                    facts: vec![large_tool_result_fact(3, &turn, "eff-2", 40 * 1024).into()],
-                };
+                let batch = sealed_append(&id, 3);
                 let references = reference_index::Writer::new(&transaction, &batch.session_id)?;
                 append_facts(
                     &writer_root,

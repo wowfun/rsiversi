@@ -907,9 +907,8 @@ impl SessionStore for SqliteStore {
         }
         let owner = Arc::clone(&self.inner);
         let (commit, promoted_any) = self
-            .with_writer_state(move |connection, active| {
-                let mut journal = session_log::LogRollbackJournal::default();
-                journal.active = active.take();
+            .with_writer_state(move |connection, append| {
+                let mut journal = append.begin();
                 let transaction = crate::begin_write(connection)?;
                 let promoted = owner.blanks.promote(&transaction, [&batch.session_id])?;
                 let references = reference_index::Writer::new(&transaction, &batch.session_id)?;
@@ -917,7 +916,6 @@ impl SessionStore for SqliteStore {
                     append_facts(&owner.root, &transaction, &batch, &references, &mut journal)?;
                 let promoted_any =
                     journal.commit(|| owner.blanks.commit(transaction, &promoted))?;
-                *active = journal.active.take();
                 Ok((AppendCommit { durable_seq }, promoted_any))
             })
             .await?;
@@ -952,9 +950,8 @@ impl SessionStore for SqliteStore {
         loop {
             let owner = Arc::clone(&self.inner);
             let attempt = self
-                .with_writer_state(move |connection, active| {
-                    let mut journal = session_log::LogRollbackJournal::default();
-                    journal.active = active.take();
+                .with_writer_state(move |connection, append| {
+                    let mut journal = append.begin();
                     let transaction = crate::begin_write(connection)?;
                     validate_sqlite_activation_guards(&transaction, &commit)?;
                     if let Some(guard) = &commit.quiescent_descendants_of {
@@ -991,7 +988,6 @@ impl SessionStore for SqliteStore {
                     validate_sqlite_quiescence_guard(&transaction, quiescence_target)?;
                     let promoted_any =
                         journal.commit(|| owner.blanks.commit(transaction, &promoted))?;
-                    *active = journal.active.take();
                     if let Ok(mut cache) = owner.validated_sessions.lock() {
                         for id in &proofs {
                             cache.refresh(id);

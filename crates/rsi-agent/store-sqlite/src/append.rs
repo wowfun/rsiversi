@@ -287,7 +287,7 @@ pub(super) fn apply_atomic_sqlite_append(
     transaction: &Transaction<'_>,
     mut append: AtomicSessionAppend,
     order: &rsi_agent_store_protocol::StoreClaimOrder,
-    journal: &mut session_log::LogRollbackJournal,
+    journal: &mut session_log::LogRollbackJournal<'_>,
 ) -> Result<StoreSessionWatermarks> {
     let references = super::reference_index::Writer::new(transaction, &append.session_id)?;
     let mut state = admit_session_append(
@@ -1409,7 +1409,7 @@ pub(super) fn append_facts(
     transaction: &Transaction<'_>,
     batch: &AppendBatch,
     references: &super::reference_index::Writer<'_>,
-    journal: &mut session_log::LogRollbackJournal,
+    journal: &mut session_log::LogRollbackJournal<'_>,
 ) -> Result<u64> {
     let durable_seq = batch
         .facts

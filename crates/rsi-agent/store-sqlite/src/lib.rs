@@ -454,7 +454,7 @@ impl StoreInner {
             validation_reader: Mutex::new(None),
             writer: Mutex::new(WriterSlot {
                 connection: Some(writer_connection),
-                active: None,
+                append: session_log::AppendState::default(),
             }),
             #[cfg(windows)]
             _database: database,
@@ -569,7 +569,7 @@ impl Drop for StoreInner {
 
 struct WriterSlot {
     connection: Option<Connection>,
-    active: Option<session_log::ActiveTail>,
+    append: session_log::AppendState,
 }
 
 struct DatabaseConnections {
@@ -881,8 +881,8 @@ impl SqliteStore {
         T: Send + 'static,
         F: FnOnce(&mut Connection) -> Result<T> + Send + 'static,
     {
-        self.with_writer_state(move |connection, active| {
-            *active = None;
+        self.with_writer_state(move |connection, append| {
+            *append = session_log::AppendState::default();
             operation(connection)
         })
         .await
@@ -891,9 +891,7 @@ impl SqliteStore {
     async fn with_writer_state<T, F>(&self, operation: F) -> Result<T>
     where
         T: Send + 'static,
-        F: FnOnce(&mut Connection, &mut Option<session_log::ActiveTail>) -> Result<T>
-            + Send
-            + 'static,
+        F: FnOnce(&mut Connection, &mut session_log::AppendState) -> Result<T> + Send + 'static,
     {
         let owner = Arc::clone(&self.inner);
         Self::with_database(
@@ -907,7 +905,7 @@ impl SqliteStore {
                     owner.writer_admission.close();
                     StoreError::Io("SQLite writer connection mutex was poisoned".into())
                 })?;
-                let WriterSlot { connection, active } = &mut *slot;
+                let WriterSlot { connection, append } = &mut *slot;
                 run_connection(connection, &owner.writer_admission, |connection| {
                     #[cfg(test)]
                     let _admitted = session_log::AdmittedControlObserver::enter(
@@ -917,7 +915,7 @@ impl SqliteStore {
                         audit.check_cached(connection)?;
                     }
                     let changes = connection.total_changes();
-                    let result = operation(connection, active);
+                    let result = operation(connection, append);
                     if connection.total_changes() != changes {
                         owner.history_write_epoch.fetch_add(1, Ordering::Release);
                     }

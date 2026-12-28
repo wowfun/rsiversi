@@ -22,7 +22,7 @@ use rsi_agent_session_protocol::{
     AgentMessageContent, InputMessageSource, MessageDiscardReason, MessageTarget, QueueSlot,
     json_escaped_str_len,
 };
-use rsi_files_native_fs::{Directory, DirectoryCreationError, EntryKind};
+use rsi_files_native_fs::{Directory, DirectoryCreationError, EntryKind, FileStamp, file_stamp};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, VecDeque};
@@ -1164,6 +1164,80 @@ fn open_writable_private_file(
     }
 }
 
+// Only the writer slot may reuse a previously synced Session ID marker.
+// Rollback owns cleanup while the log has an uncommitted extension.
+#[derive(Default)]
+pub(super) struct AppendState {
+    pub active: Option<ActiveTail>,
+    intent: Option<SyncedIntent>,
+}
+
+impl AppendState {
+    pub(super) fn begin(&mut self) -> LogRollbackJournal<'_> {
+        let mut journal = LogRollbackJournal::default();
+        journal.active = self.active.take();
+        journal.writer = Some(self);
+        journal
+    }
+}
+
+impl Drop for AppendState {
+    fn drop(&mut self) {
+        if let Some(intent) = self.intent.take() {
+            intent.remove();
+        }
+    }
+}
+
+struct SyncedIntent {
+    directory: Directory,
+    name: Box<str>,
+    parent: FileStamp,
+    marker: FileStamp,
+}
+
+impl SyncedIntent {
+    fn capture(directory: &Directory, name: &str, staged: FileStamp) -> Option<Self> {
+        let file = open_session_file(directory, name).ok()?;
+        let marker = file_stamp(&file).ok()?;
+        if marker.file_id != staged.file_id {
+            return None;
+        }
+        Some(Self {
+            directory: directory.try_clone().ok()?,
+            name: name.into(),
+            parent: directory.stamp().ok()?,
+            marker,
+        })
+    }
+
+    fn open_current(&self, directory: &Directory) -> Option<File> {
+        if directory.stamp().ok()? != self.parent {
+            return None;
+        }
+        let file = open_session_file(directory, &self.name).ok()?;
+        (file_stamp(&file).ok()? == self.marker).then_some(file)
+    }
+
+    fn matches(&self, directory: &Directory, payload: &[u8]) -> bool {
+        if self.marker.len != payload.len() as u64 {
+            return false;
+        }
+        let Some(mut file) = self.open_current(directory) else {
+            return false;
+        };
+        let mut bytes = [0; rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES];
+        file.read(&mut bytes)
+            .is_ok_and(|count| &bytes[..count] == payload)
+    }
+
+    fn remove(self) {
+        if self.open_current(&self.directory).is_some() {
+            let _ = self.directory.remove_child(Path::new(self.name.as_ref()));
+        }
+    }
+}
+
 struct RollbackEntry {
     shard_dir: Arc<Directory>,
     shard_path: PathBuf,
@@ -1174,14 +1248,15 @@ struct RollbackEntry {
 
 /// RAII rollback journal & crash-intent recorder for `.log.zst` extensions across writer transactions.
 #[derive(Default)]
-pub(super) struct LogRollbackJournal {
+pub(super) struct LogRollbackJournal<'a> {
     pub active: Option<ActiveTail>,
+    writer: Option<&'a mut AppendState>,
     staging_dir: Option<Directory>,
     entries: Vec<RollbackEntry>,
     has_batch_intent: bool,
 }
 
-impl LogRollbackJournal {
+impl LogRollbackJournal<'_> {
     fn publish_intent(&mut self, sessions: &Directory, name: &str, payload: &[u8]) -> Result<()> {
         if self.staging_dir.is_none() {
             self.staging_dir = Some(ensure_child_directory(
@@ -1194,20 +1269,46 @@ impl LogRollbackJournal {
             .staging_dir
             .as_ref()
             .expect("initialized staging directory");
+        let mut writer = self
+            .writer
+            .as_deref_mut()
+            .filter(|_| self.entries.is_empty());
+        if let Some(state) = writer.as_deref_mut()
+            && let Some(previous) = state.intent.take()
+        {
+            if previous.name.as_ref() != name {
+                previous.remove();
+            } else if previous.matches(staging, payload) {
+                state.intent = Some(previous);
+                return Ok(());
+            }
+        }
         let temp = Path::new(INTENT_TEMP_FILE_NAME);
         let mut file = rsi_files_native_fs::create_relative_private_file_no_follow(staging, temp)
             .map_err(io_error)?;
         let result = (|| {
             file.write_all(payload)?;
             file.sync_all()?;
+            let staged = if writer.is_some() {
+                file_stamp(&file).ok()
+            } else {
+                None
+            };
             drop(file);
-            staging.publish_child(temp, Path::new(name), EntryKind::File, true)
+            staging.publish_child(temp, Path::new(name), EntryKind::File, true)?;
+            Ok(staged)
         })();
-        if let Err(error) = result {
+        let staged = result.map_err(|error| {
             let _ = staging.remove_child(temp);
-            return Err(io_error(error));
+            io_error(error)
+        })?;
+        staging.sync_all().map_err(io_error)?;
+        if let Some(state) = writer
+            && let Some(staged) = staged
+        {
+            state.intent = SyncedIntent::capture(staging, name, staged);
         }
-        staging.sync_all().map_err(io_error)
+        Ok(())
     }
 
     // Agent commits and purges validate distinct Session IDs before writing.
@@ -1249,11 +1350,23 @@ impl LogRollbackJournal {
         Ok(())
     }
 
-    /// SQLite can report an error after publishing the new lengths. Once
+    /// `SQLite` can report an error after publishing the new lengths. Once
     /// commit starts, only catalog-based recovery may trim these files.
     pub(super) fn commit<T>(&mut self, publish: impl FnOnce() -> rusqlite::Result<T>) -> Result<T> {
         let entries = std::mem::take(&mut self.entries);
+        let retained = if entries.is_empty() {
+            None
+        } else {
+            self.writer.as_mut().and_then(|state| state.intent.take())
+        };
         let outcome = publish().map_err(sql_error)?;
+        if let Some(state) = &mut self.writer {
+            state.active = self.active.take();
+            if entries.len() == 1 && retained.is_some() {
+                state.intent = retained;
+                return Ok(outcome);
+            }
+        }
         self.clear_intents(&entries);
         Ok(outcome)
     }
@@ -1272,10 +1385,13 @@ impl LogRollbackJournal {
     }
 }
 
-impl Drop for LogRollbackJournal {
+impl Drop for LogRollbackJournal<'_> {
     fn drop(&mut self) {
         if self.entries.is_empty() {
             return;
+        }
+        if let Some(state) = &mut self.writer {
+            state.intent = None;
         }
         let mut restored = true;
         let mut dirs_to_sync: BTreeMap<&Path, &Directory> = BTreeMap::new();
@@ -1555,8 +1671,11 @@ pub(super) struct ActiveTail {
 
 impl ActiveTail {
     fn retain(session_id: &SessionId, buffers: TailBuffers) -> Option<Self> {
-        // Charge the largest SmolStr backing allocation, including Arc counters.
-        const FIXED: usize = size_of::<Option<ActiveTail>>()
+        // Charge the boxed marker name and the largest SmolStr backing
+        // allocation, including Arc counters, even when either slot is empty.
+        const FIXED: usize = size_of::<AppendState>()
+            + 64
+            + ".intent".len()
             + rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES
             + 2 * size_of::<usize>();
         (!buffers.raw.is_empty()
@@ -1932,7 +2051,7 @@ fn write_log_frames_unsynced(
 fn flush_pending_writes_batched(
     writes: Vec<PendingLogWrite>,
     root: &Path,
-    journal: &mut LogRollbackJournal,
+    journal: &mut LogRollbackJournal<'_>,
 ) -> Result<()> {
     let writes: Vec<PendingLogWrite> = writes
         .into_iter()
@@ -2006,7 +2125,11 @@ fn flush_pending_writes_batched(
 }
 
 impl PendingLogWrite {
-    pub(super) fn flush_to_disk(self, root: &Path, journal: &mut LogRollbackJournal) -> Result<()> {
+    pub(super) fn flush_to_disk(
+        self,
+        root: &Path,
+        journal: &mut LogRollbackJournal<'_>,
+    ) -> Result<()> {
         if self.frames.is_empty() {
             return Ok(());
         }
@@ -2201,7 +2324,7 @@ pub(super) fn stage_session_log(
     session_id: &SessionId,
     mut state: SessionLogState,
     records: Vec<RawLogRecord>,
-    journal: Option<&mut LogRollbackJournal>,
+    journal: Option<&mut LogRollbackJournal<'_>>,
     activity: u64,
 ) -> Result<Option<PendingLogWrite>> {
     let (pending, mut open) =
@@ -2255,7 +2378,7 @@ pub(super) fn seal_open_tail_in_tx(
     tx: &Connection,
     root: &Path,
     session_id: &SessionId,
-    journal: &mut LogRollbackJournal,
+    journal: &mut LogRollbackJournal<'_>,
 ) -> Result<()> {
     if let Some(write) = prepare_seal_one_session_in_tx(tx, session_id)? {
         write.flush_to_disk(root, journal)?;
