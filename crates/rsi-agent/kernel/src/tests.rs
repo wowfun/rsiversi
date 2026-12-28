@@ -1194,6 +1194,12 @@ async fn store_capacity_flush_preserves_pending_bytes_and_io_failure_count() {
 }
 
 async fn claimed_model_effect() -> (AgentKernel, TurnClaim, EffectId) {
+    claimed_model_with_output(None).await
+}
+
+async fn claimed_model_with_output(
+    output: Option<rsi_agent_session_protocol::InitialOutputContract>,
+) -> (AgentKernel, TurnClaim, EffectId) {
     use rsi_agent_session_protocol::{
         AgentPresetId, FrozenAgentSettings, ModelEventPurpose, StepId,
     };
@@ -1218,6 +1224,7 @@ async fn claimed_model_effect() -> (AgentKernel, TurnClaim, EffectId) {
         .unwrap(),
     )
     .unwrap();
+    let header = header.with_initial_output(output).unwrap();
     let session_id = header.session_id().clone();
     let turn_id = TurnId::new("turn-live").unwrap();
     let effect_id = EffectId::new("effect-live").unwrap();
@@ -1242,6 +1249,9 @@ async fn claimed_model_effect() -> (AgentKernel, TurnClaim, EffectId) {
     );
     let effect_fence = Arc::new(AtomicBool::new(true));
     let mut turn = TurnControl::new(1, 1);
+    if let Some(output) = header.initial_output() {
+        turn.initial_messages.insert(output.message_id.clone());
+    }
     turn.current_step = Some(step_id);
     turn.claim = Some(ClaimOwner {
         background: std::sync::OnceLock::default(),
@@ -1328,6 +1338,39 @@ fn claimed_turn_mut<'a>(state: &'a mut KernelState, claim: &TurnClaim) -> &'a mu
         .turns
         .get_mut(claim.turn_id())
         .unwrap()
+}
+
+#[tokio::test]
+async fn staged_facts_keep_claim_resources_selected_after_the_snapshot() {
+    use rsi_agent_session_protocol::{InitialOutputContract, OutputContract};
+
+    let output = InitialOutputContract {
+        message_id: MessageId::new("report").unwrap(),
+        contract: OutputContract::new(serde_json::json!({"type":"object"})).unwrap(),
+    };
+    let (kernel, claim, _) = claimed_model_with_output(Some(output)).await;
+    let staged = {
+        let state = lock_state(&kernel.inner);
+        clone_turn_control(&state.sessions[claim.session_id()].turns[claim.turn_id()])
+    };
+    let first = kernel.composition(&claim).unwrap();
+    assert!(first.output_contract().is_some());
+    let background = Arc::new(kernel.background_jobs(&claim).unwrap());
+    {
+        let mut state = lock_state(&kernel.inner);
+        let turn = claimed_turn_mut(&mut state, &claim);
+        turn.claim
+            .as_ref()
+            .unwrap()
+            .background
+            .set(Ok(background.clone()))
+            .unwrap();
+        install_staged_turn(turn, staged);
+        let retained = turn.claim.as_ref().unwrap().background.get().unwrap();
+        assert!(Arc::ptr_eq(&background, retained.as_ref().unwrap()));
+    }
+    let next = kernel.composition(&claim).unwrap();
+    assert!(Arc::ptr_eq(&first.tools(), &next.tools()));
 }
 
 #[tokio::test]

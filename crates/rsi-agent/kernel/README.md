@@ -867,6 +867,9 @@ including its effect and retained-result identity, under the initial activation'
 frozen output contract. Other Tools cannot publish structured conclusions even
 through a settlement contributor. Kernel publication and replay enforce this
 binding before accepting any result or accompanying Domain mutation.
+Fact staging reads the current catalog and leaves the execution lease,
+claim owner and admission lane resident. Installing staged Facts preserves
+the reporting runtime and Jobs handles selected during staging.
 Terminal outcome selection and its result reference use the same admitted Turn
 snapshot after pending mutations drain. A conclusion that settles before terminal
 admission must not become a missing-output failure. Descendant cancellation uses

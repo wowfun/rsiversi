@@ -759,7 +759,7 @@ pub(super) fn clone_turn_control(turn: &TurnControl) -> TurnControl {
     TurnControl {
         pending_inputs: turn.pending_inputs.clone(),
         input_rejected: turn.input_rejected,
-        execution: turn.execution.clone(),
+        execution: None,
         initial_messages: turn.initial_messages.clone(),
         claim_composition: turn.claim_composition.clone(),
         conclusion: turn.conclusion.clone(),
@@ -778,8 +778,8 @@ pub(super) fn clone_turn_control(turn: &TurnControl) -> TurnControl {
         terminal_seq: turn.terminal_seq,
         cancel_requested: turn.cancel_requested,
         cancellation: turn.cancellation.clone(),
-        claim: turn.claim.clone(),
-        prepared_lane: turn.prepared_lane.clone(),
+        claim: None,
+        prepared_lane: None,
         effects: turn.effects.clone(),
         authoritative: false,
     }
@@ -804,17 +804,12 @@ pub(super) fn install_staged_turn(turn: &mut TurnControl, mut staged: TurnContro
             }
         }
     }
-    if let Some(old_owner) = &turn.claim {
-        let kept = staged.claim.as_ref().is_some_and(|next| {
-            Arc::ptr_eq(&old_owner.mutations.live_fence, &next.mutations.live_fence)
-        });
-        if !kept {
-            old_owner
-                .mutations
-                .live_fence
-                .store(false, Ordering::Release);
-        }
-    }
+    // Fact transitions never replace resident owners. The claim can acquire
+    // a private reporter or Jobs handles while this batch is being staged.
+    staged.claim = turn.claim.take();
+    staged.claim_composition = turn.claim_composition.take();
+    staged.execution = turn.execution.take();
+    staged.prepared_lane = turn.prepared_lane.take();
     turn.authoritative = false;
     staged.authoritative = true;
     *turn = staged;
