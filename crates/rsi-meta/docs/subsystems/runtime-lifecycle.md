@@ -136,9 +136,10 @@ the rerun. Abandoning a nested claim returns all its waiters to the queue,
 and terminal disposal resolves both groups. Apply and withdrawal need only a
 completion signal. Reconfiguration receives the exact snapshot for its run.
 No caller holds a registry lock while waiting or takes one to consume a
-completed ticket. The worker claims ready work up to capacity and decides
-whether it can retire under one registry guard. Polling transitions and
-sending completion notifications occur after releasing that guard.
+completed ticket. Under one registry guard, the worker completes its previous
+claim, admits ready work up to capacity, and decides whether it can retire.
+The worker releases the guard before polling transitions or delivering
+completion notifications.
 
 A transition yields its
 global scheduler slot before joining nested Fiber work, waiting for

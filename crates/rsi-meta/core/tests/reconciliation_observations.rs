@@ -59,9 +59,10 @@ async fn initial_apply_uses_one_attempt_and_a_completed_ticket_needs_no_lock() {
     assert!(fresh.dispose().await.is_clean());
     assert!(runtime.shutdown().await.is_clean());
     assert_eq!(runtime.resource_snapshot().fibers.current, 0);
+    assert_eq!(runtime.resource_snapshot().scheduler_workers.current, 0);
     assert_eq!(locks, 0);
     assert!(
-        fresh_locks <= 16,
+        fresh_locks <= 11,
         "initial application took {fresh_locks} locks"
     );
 }

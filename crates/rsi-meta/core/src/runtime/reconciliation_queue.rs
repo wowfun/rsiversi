@@ -90,7 +90,44 @@ impl ReconciliationFrontier {
     }
 }
 
+struct Completion {
+    waiters: Waiters,
+    snapshot: Option<FiberSnapshot>,
+}
+
+impl Completion {
+    // Sending can run arbitrary wakers. Release the registry first.
+    fn deliver(mut self) {
+        let mut waiters = self.waiters.into_iter();
+        while let Some(waiter) = waiters.next() {
+            match waiter {
+                Waiter::Done(tx) => {
+                    let _ = tx.send(());
+                }
+                Waiter::Snapshot(tx) => {
+                    let snapshot = if waiters.len() == 0 {
+                        self.snapshot.take()
+                    } else {
+                        self.snapshot.clone()
+                    };
+                    let _ = tx.send(snapshot.expect("reconfiguration captured its snapshot"));
+                }
+            }
+        }
+    }
+}
+
 impl RuntimeState {
+    fn finish_scheduled_intent(&mut self, fiber: &Fiber) -> Completion {
+        let registered = self.fibers.contains_key(&fiber.id);
+        let waiters = self.reconciliations.finish(fiber.id, registered);
+        let snapshot = waiters
+            .iter()
+            .any(|waiter| matches!(waiter, Waiter::Snapshot(_)))
+            .then(|| fiber.snapshot());
+        Completion { waiters, snapshot }
+    }
+
     pub(super) fn claim_scheduler(&mut self) -> bool {
         !std::mem::replace(&mut self.reconciliation_worker_running, true)
     }
@@ -109,7 +146,14 @@ struct NestedIntentClaim<'a> {
 impl NestedIntentClaim<'_> {
     fn finish(mut self) {
         self.completed = true;
-        self.runtime.finish_scheduled_intent(&self.fiber);
+        let completion = self
+            .runtime
+            .inner
+            .state
+            .lock()
+            .expect("runtime state poisoned")
+            .finish_scheduled_intent(&self.fiber);
+        completion.deliver();
         self.runtime.inner.scheduler_wakeup.notify_one();
     }
 }
@@ -377,12 +421,16 @@ impl Runtime {
             .execution
             .maximum_concurrent_reconciliations;
         let mut active = futures_util::stream::FuturesUnordered::new();
+        let mut finished: Option<Arc<Fiber>> = None;
         loop {
             let active_limit = concurrency
                 .saturating_add(self.inner.paused_reconciliations.load(Ordering::Acquire))
                 .min(self.inner.limits.topology.maximum_fibers);
-            let idle = {
+            let (completion, idle) = {
                 let mut state = self.inner.state.lock().expect("runtime state poisoned");
+                let completion = finished
+                    .as_deref()
+                    .map(|fiber| state.finish_scheduled_intent(fiber));
                 while let Some(id) = state.reconciliations.take(active_limit) {
                     active.push(self.run_scheduled_transition(Arc::clone(&state.fibers[&id])));
                 }
@@ -391,19 +439,22 @@ impl Runtime {
                     state.reconciliation_worker_running = false;
                     worker_usage.shrink_to(0);
                 }
-                idle
+                (completion, idle)
             };
+            if let Some(completion) = completion {
+                completion.deliver();
+            }
+            drop(finished);
             if idle {
                 self.inner.scheduler_idle.notify_waiters();
                 return;
             }
 
-            // Finishing an intent already causes a fresh pass over the ready queue.
-            tokio::select! {
+            finished = tokio::select! {
                 biased;
-                Some(fiber) = active.next(), if !active.is_empty() => self.finish_scheduled_intent(&fiber),
-                () = self.inner.scheduler_wakeup.notified() => {}
-            }
+                fiber = active.next(), if !active.is_empty() => fiber,
+                () = self.inner.scheduler_wakeup.notified() => None,
+            };
         }
     }
 
@@ -420,35 +471,6 @@ impl Runtime {
             ));
         }
         fiber
-    }
-
-    fn finish_scheduled_intent(&self, fiber: &Fiber) {
-        let (waiters, snapshot) = {
-            let mut state = self.inner.state.lock().expect("runtime state poisoned");
-            let registered = state.fibers.contains_key(&fiber.id);
-            let waiters = state.reconciliations.finish(fiber.id, registered);
-            let snapshot = waiters
-                .iter()
-                .any(|waiter| matches!(waiter, Waiter::Snapshot(_)))
-                .then(|| fiber.snapshot());
-            (waiters, snapshot)
-        };
-        // Sending can run arbitrary wakers. Release the registry first.
-        for waiter in waiters {
-            match waiter {
-                Waiter::Done(tx) => {
-                    let _ = tx.send(());
-                }
-                Waiter::Snapshot(tx) => {
-                    let _ = tx.send(
-                        snapshot
-                            .as_ref()
-                            .expect("reconfiguration captured its snapshot")
-                            .clone(),
-                    );
-                }
-            }
-        }
     }
 
     pub(super) async fn wait_scheduler_idle(&self) {
