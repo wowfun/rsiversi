@@ -250,7 +250,7 @@ async function checkSourceContrast(host) {
     const line = document.createElement("span");
     line.className = "code-line is-target";
     const diff = document.createElement("span");
-    diff.className = "rsi-diff-line";
+    diff.className = "rsi-diff-line rsi-diff-colored";
     const code = document.createElement("code");
     sample.append(line,diff,code);
     el.append(sample);
@@ -9158,11 +9158,13 @@ async function checkReviewHighlights(page) {
       const height = body.scrollHeight;
       await frame();
       const before = changes("new");
+      const fill = () => getComputedStyle(tail,"::highlight(rsi-diff-new)").backgroundColor;
+      const unpainted = fill();
       const selection = getSelection();
       selection.selectAllChildren(tail);
       tail.scrollIntoView({block:"end"});
       await frame();
-      const jump = {before, after:changes("new"), text:selection.toString(),
+      const jump = {before, after:changes("new"), painted:fill() !== unpainted, text:selection.toString(),
         stable:body.scrollTop > 0 && body.scrollHeight === height && tail.isConnected};
       selection.removeAllRanges();
       return {colors, gutters, fit, jump};
@@ -9176,7 +9178,7 @@ async function checkReviewHighlights(page) {
     "Only shared context needs both line numbers in Unified");
   assert.deepEqual(colors,[expected,expected,expected],
     "Keep syntax local to each hunk and mark only the changed part of a replacement");
-  assert.deepEqual(jump,{before:[],after:["new"],text:"+same new",stable:true},
+  assert.deepEqual(jump,{before:[],after:["new"],painted:true,text:"+same new",stable:true},
     "A jump colors the newly visible hunk without replacing or resizing its content");
 }
 
