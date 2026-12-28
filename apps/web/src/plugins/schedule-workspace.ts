@@ -1,7 +1,6 @@
 import { showConfirmation } from "../features/composer/confirmation.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";
-import { selectStore } from "../kernel/store.ts";
 import { scheduleEditor, reminderCommand, workspaceSchedule, type Draft } from "./schedule-editor.ts";
 import { orderedTasks, reflectCatalog, type TaskEntry as Entry, type ScheduleLink, type ReminderDelivery, type ScheduleGroup, type WorkspaceTask } from "../models/schedule.ts";
 import { scheduleWeekdays } from "./schedule-pickers.ts";
@@ -29,7 +28,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   create: (prompt: string) => void, openSession: (id: string) => void,
   pickWorkspace: (picked: (id: string) => void) => HTMLDialogElement, reveal?:ScheduleLink) {
   const {mux} = controller;
-  const owner = selectStore(controller.store, state => state.canArchive);
+  let {canArchive, workspaces}=controller.store.getSnapshot();
   const doc = root.ownerDocument;
   let disposed = false;
   function button(action: string, callback: (() => void) | undefined, style = "rsi-btn") {
@@ -313,7 +312,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     editor=undefined;
     const key=selected?.key??"new";
     const entry=selected?.entry;
-    if(!owner.getSnapshot() || entry?.rule.consumed || !entry && !creating) return;
+    if(!canArchive || entry?.rule.consumed || !entry && !creating) return;
     editor=scheduleEditor(doc,controller,{
       entry,draft:drafts.get(key),slots,pages,pickWorkspace,
       retain(draft){
@@ -461,29 +460,29 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     if (notice.parentNode !== anchor.parentNode) anchor.before(notice);
   }
   function syncActions(opening=false) {
-    const author = owner.getSnapshot();
-    options.hidden = !author;
-    cleanup.trigger.hidden=!author || filter==="active" || !canClear;
+    options.hidden = !canArchive;
+    cleanup.trigger.hidden=!canArchive || filter==="active" || !canClear;
     clear.disabled = !ready || clearing || !canClear;
     manual.disabled = !ready;
-    setup.hidden = !author;
+    setup.hidden = !canArchive;
     if(!selected) {
       toggle.hidden=actionsMenu.trigger.hidden=true;
-      editor?.setAvailable(author && ready);
+      editor?.setAvailable(canArchive && ready);
       return;
     }
     actionsMenu.trigger.hidden=!confirming.hidden;
-    const {group, executing, rule, archived} = selected.entry;
+    const {group, executing, rule, archived, workspace} = selected.entry;
+    const unavailable=workspace && !workspaces.some(item=>item.id===workspace.workspace_id);
     const busy = !ready || pending.has(selected.key) || (clearing && rule.consumed) ||
       (executing && !!rule.new_session_interval_secs);
     session.disabled=archived;
-    editor?.setAvailable(author && !busy && !selected.entry.workspace?.pending);
+    editor?.setAvailable(canArchive && !busy && !workspace?.pending);
     const held=busy || drafts.has(selected.key);
-    toggle.hidden=!author || rule.consumed;
-    toggle.disabled=held || !!selected.entry.workspace?.pending || !rule.active && !!group?.exhausted;
+    toggle.hidden=!canArchive || rule.consumed;
+    toggle.disabled=held || !!workspace?.pending || !rule.active && (!!group?.exhausted || !!unavailable);
     const label = t(rule.active ? "schedule.pause" : "schedule.resume");
     if (toggle.textContent !== label) toggle.textContent = label;
-    run.disabled = held || executing || archivedTarget(selected.entry);
+    run.disabled = held || executing || !!unavailable || archivedTarget(selected.entry);
     if(opening || actionsMenu.popover.matches(":popover-open")) {
       clearTimeout(runTimer);
       const last=selected.entry.delivery;
@@ -497,7 +496,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
         runTimer=window.setTimeout(syncActions,last.available_ms-now);
       } else run.textContent=t("schedule.run");
     }
-    remove.disabled = confirm.disabled = held || !!selected.entry.workspace?.pending;
+    remove.disabled = confirm.disabled = held || !!workspace?.pending;
   }
   function makeRow(key: string, entry: Entry) {
     const li = doc.createElement("li");
@@ -674,7 +673,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
       message:t("schedule.clearEndedDesc"),confirm:t("schedule.clearEndedConfirm"),
     }, async confirmed => {
       clearDialog = undefined;
-      if (!confirmed || !ready || !owner.getSnapshot() || disposed) return;
+      if (!confirmed || !ready || !canArchive || disposed) return;
       clearing = true;
       clearStatus.hidden = true;
       syncActions();
@@ -701,7 +700,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     stop?.();
     stopWorkspace?.();
     let catalogReady=false;
-    let workspaceReady=!owner.getSnapshot();
+    let workspaceReady=!canArchive;
     ready=false;
     failure = "";
     renderList();
@@ -841,14 +840,23 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   observe();
   title.focus();
   const stopLocale = localeStore.subscribe(() => { localize(); resetHistory(); renderList(true); });
-  const stopOwner=owner.subscribe(()=>{
-    if(!owner.getSnapshot()) {
-      workspaceTasks = [];
-      entries = entries.filter(task => !task.workspace);
-      drafts.clear();
-      select(null);
+  const stopDirectory=controller.store.subscribe(()=>{
+    const state=controller.store.getSnapshot();
+    if(canArchive!==state.canArchive) {
+      canArchive=state.canArchive;
+      if(!canArchive) {
+        workspaceTasks = [];
+        entries = entries.filter(task => !task.workspace);
+        drafts.clear();
+        select(null);
+      }
+      observe();
     }
-    observe();
+    if(workspaces!==state.workspaces) {
+      workspaces=state.workspaces;
+      editor?.refreshWorkspaces();
+      syncActions();
+    }
   });
   return {dispose() {
     disposed = true;
@@ -859,7 +867,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     stopWorkspace?.();
     stop?.();
     stopLocale();
-    stopOwner();
+    stopDirectory();
     root.replaceChildren();
   }};
 }

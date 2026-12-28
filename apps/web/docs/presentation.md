@@ -2214,6 +2214,12 @@ each have at least 44 CSS pixels of touch area in both dimensions. The
 new-task button and its options own adjacent targets. Rule labels wrap
 above their controls on narrow screens to keep destination and repeat
 choices readable.
+The workspace selector follows the open client's authorized directory.
+If the selected registration disappears, replace its label with
+**Workspace unavailable** and keep the draft, selection and focus.
+Never substitute the first remaining workspace. Restoring the original
+registration or explicitly choosing another one permits delivery changes
+again. The owner can still rename, pause, inspect and delete the task.
 Wrapped filter rows do not overlap. The options menu opens with focus on
 its first action. Up, Down, Home and End move between enabled actions.
 Escape dismisses the menu and restores its trigger without leaving the page.

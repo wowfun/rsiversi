@@ -196,16 +196,19 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
   function loadWorkspaces(selected:string) {
     folder.replaceChildren();
     const labels=workspaceLabels(controller.store.getSnapshot().workspaces);
+    if (selected && !labels.has(selected)) option(folder,selected,t("schedule.unavailableWorkspace")).disabled=true;
+    if (!selected && labels.size) option(folder,"",t("workspace.choose")).disabled=true;
     for (const [id, label] of labels) option(folder,id,label.name);
-    if (selected) folder.value=selected;
+    folder.value=selected;
     if (folder.length && !choose.firstElementChild) choose.replaceChildren(icon(doc,"folder-plus"));
+    if (!folder.length) choose.textContent=choose.title;
   }
   if (!linked) loadWorkspaces(initial.workspace);
   controls.append(folder,choose);
   let picker:HTMLDialogElement|undefined;
   choose.onclick=()=>{
     picker=source.pickWorkspace(id=>{
-      loadWorkspaces(id);
+      folder.value=id;
       folder.dispatchEvent(new Event("input",{bubbles:true}));
     });
     picker.addEventListener("close",()=>{picker=undefined;},{once:true});
@@ -325,8 +328,11 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
   function refresh(current=values()) {
     const busy=!!draft?.saving;
     const retry=draft?.retry;
+    const unavailable=!linked && current.target!=="linked" && folder.selectedOptions[0]?.disabled;
+    const needsDestination=unavailable && (!workspace || current.workspace!==original.workspace ||
+      changes(original,{...current,title:original.title}));
     const missing=title.required && !current.title.trim() || !current.task.trim() ||
-      (current.target==="linked" ? !current.session : !linked && !current.workspace);
+      (current.target==="linked" ? !current.session : !linked && !current.workspace || !!needsDestination);
     fields.disabled=busy || !!retry;
     const label=t(retry?"tasks.retry":entry?"schedule.saveChanges":"schedule.save");
     if (save.textContent!==label) save.textContent=label;
@@ -390,6 +396,7 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
   reveal();
   refresh();
   return {form,focus(){(check??(draft?.retry?save:title)).focus();},
+    refreshWorkspaces(){if (!linked) {loadWorkspaces(folder.value);refresh();}},
     setAvailable(allowed:boolean){if (allowed!==available) {available=allowed;refresh();}},
     dispose(){release?.();picker?.close();form.remove();}};
 }

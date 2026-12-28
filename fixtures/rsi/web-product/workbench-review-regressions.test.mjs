@@ -24210,6 +24210,22 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     await field("title").fill("Weekly status");
     await field("task").fill("Send status");
     assert.equal(await field("delivery").inputValue(),"new_once");
+    const currentWorkspace=await field("workspace").inputValue();
+    const setWorkspaceVisible=visible=>page.evaluate(({id,visible})=>{
+      const store=window.__E2E__.controller.store;
+      if (!visible) window.savedScheduleFolders=store.getSnapshot().workspaces;
+      store.setState(state=>({...state,workspaces:visible
+        ? window.savedScheduleFolders : state.workspaces.filter(item=>item.id!==id)}));
+    },{id:currentWorkspace,visible});
+    const unavailable=locale==="en" ? "Workspace unavailable" : "工作区不可用";
+    await setWorkspaceVisible(false);
+    assert.equal(await field("workspace").locator("option:checked").textContent(),unavailable);
+    assert(await action("save-reminder").isDisabled());
+    assert(await field("task").evaluate(input=>input===document.activeElement));
+    await setWorkspaceVisible(true);
+    assert.equal(await field("workspace").inputValue(), currentWorkspace);
+    assert.equal(await field("task").inputValue(),"Send status");
+    assert(await action("save-reminder").isEnabled());
     assert.equal(await field("destination").locator("option").count(),0);
     await page.evaluate(()=>window.__E2E__.controller.store.setState(s=>({...s,sessions:[
       ...s.sessions,{...s.sessions[0],sessionId:"old-destination",title:"Temporary destination",archived:false,draftKind:undefined},
@@ -24273,6 +24289,19 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     assert(label.includes(locale==="en" ? "Tue, Sun" : "周二、周日"),label);
     const command=action=>page.locator('#rsi-reminder-detail [data-action="'+action+'"]');
     await field("title").focus();
+    await setWorkspaceVisible(false);
+    assert(await command("run-reminder").isDisabled());
+    assert(await action("toggle-reminder").isEnabled(),"an unavailable workspace must still allow pausing");
+    assert.equal(await field("workspace").locator("option:checked").textContent(),unavailable);
+    await field("title").fill("Rename only");
+    assert(await action("save-reminder").isEnabled());
+    await field("task").fill("Updated status");
+    assert(await action("save-reminder").isDisabled());
+    await setWorkspaceVisible(true);
+    assert.equal(await field("task").inputValue(),"Updated status");
+    assert(await action("save-reminder").isEnabled());
+    await field("task").fill("Send status");
+    await field("title").fill("Weekly status");
     assert.equal(await page.evaluate(()=>window.replayWorkspaceCatalog()),0,"repeated task snapshots must not rewrite the panel");
     await page.evaluate(()=>{
       // The selected Session's own projection can arrive before its catalog page.

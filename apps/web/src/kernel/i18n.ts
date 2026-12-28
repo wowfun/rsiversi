@@ -1460,6 +1460,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "schedule.retention": "Record retention",
     "schedule.retentionInfo": "The most recent {count} deliveries are kept with this task. Deleting it also removes its records.",
     "schedule.workspace_not_found": "The workspace was removed. Choose another to resume this task.",
+    "schedule.unavailableWorkspace": "Workspace unavailable",
     "schedule.delivery_failed": "Couldn’t confirm delivery. Retry to check the original message.",
     "schedule.target_conflict": "The destination is unavailable. Choose another workspace.",
     "schedule.permission_changed": "The current permissions no longer allow this delivery.",
