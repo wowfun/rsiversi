@@ -3126,7 +3126,7 @@ const bridge = {
 
 const controller = new WorkbenchController(mockMux);
 // A restored inspector can subscribe and read synchronously during mount.
-window.__E2E__ = {controller,slots,bridge,rpcLog,sessionPresets,streams,wsA,wsB};
+window.__E2E__ = {controller,slots,bridge,rpcLog,sessionPresets,streams,scheduleGroup,wsA,wsB};
 const app = mountWorkbenchApp(document.getElementById("root"), { controller, slots, bridge });
 await controller.initialize();
 await controller.selectSession("sess_a");
@@ -25524,10 +25524,38 @@ async function checkWorkspaceSchedule(context, origin, locale) {
         return {id:task?.reminder.id??request.id,revision:task?.revision,deleted:task?0:1};
       };
     });
-    await action("reminder-options").click();
-    await action("manual-reminder").click();
     const editor=page.locator("aside .rsi-schedule-editor");
     const field=name=>editor.locator('[name="'+name+'"]');
+    await action("select-reminder").click();
+    assert.deepEqual(await field("task").evaluate(input=>{
+      const {streams,scheduleGroup}=window.__E2E__;
+      const {handlers}=[...streams.values()].find(s=>s.path.endsWith("/scheduled-tasks-observe/6/stream"));
+      function publish(group) {
+        handlers.onItem({kind:"page",index:0,sessions:[structuredClone(group)]});
+        handlers.onItem({kind:"complete",pages:1});
+      }
+      input.focus();
+      input.setSelectionRange(2,10);
+      const retained=()=>input===document.activeElement && input.selectionStart===2 && input.selectionEnd===10;
+      const group=structuredClone(scheduleGroup);
+      group.reminders[1].rule.prompt="Revised sibling";
+      publish(group);
+      const sibling=retained();
+      group.archived=true;
+      publish(group);
+      const archived=retained() && document.querySelector("[data-action=open-reminder-session]").disabled;
+      group.archived=false;
+      group.reminders[0].executing=true;
+      publish(group);
+      const held=retained();
+      group.reminders[0].rule.recurrence.expression="0 8 * * 1-5";
+      publish(group);
+      const expression=document.querySelector("aside .rsi-schedule-editor [name=expression]").value;
+      publish(scheduleGroup);
+      return {sibling,archived,held,expression};
+    }),{sibling:true,archived:true,held:true,expression:"0 8 * * 1-5"});
+    await action("reminder-options").click();
+    await action("manual-reminder").click();
     for (const exit of ["close-schedules","close-reminder"]) {
       assert(await action(exit).evaluate(el=>{
         const rect=el.getBoundingClientRect();

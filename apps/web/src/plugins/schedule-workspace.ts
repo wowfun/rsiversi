@@ -2,7 +2,7 @@ import { showConfirmation } from "../features/composer/confirmation.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";
 import { scheduleEditor, reminderCommand, workspaceSchedule, type Draft } from "./schedule-editor.ts";
-import { orderedTasks, reflectCatalog, type TaskEntry as Entry, type ScheduleLink, type ReminderDelivery, type ScheduleGroup, type WorkspaceTask } from "../models/schedule.ts";
+import { orderedTasks, reflectCatalog, sameReminder, type TaskEntry as Entry, type ScheduleLink, type ReminderDelivery, type ScheduleGroup, type WorkspaceTask } from "../models/schedule.ts";
 import { scheduleWeekdays } from "./schedule-pickers.ts";
 import { SESSION_API, type WorkbenchController } from "../models/session-store.ts";
 import { schedulePresets } from "./schedule-presets.ts";
@@ -505,6 +505,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   function makeRow(key: string, entry: Entry) {
     const li = doc.createElement("li");
     li.dataset.key = key;
+    li.dataset.taskId = entry.rule.id;
     const row = button("select-reminder", () => {
       select(view);
       name.focus();
@@ -548,20 +549,23 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
         && !rule.prompt.toLocaleLowerCase().includes(needle)) continue;
       const key=rowKey(rule.id,group?.position.session_id);
       let view = rows.get(key);
-      const changed=workspace ? view?.entry.workspace?.revision!==workspace.revision : view?.entry.group!==group;
-      if (!view || changed || view.entry.executing!==executing ||
-          view.entry.archived!==entry.archived || relabel) {
-        if (!view) {
-          view = makeRow(key, entry);
-          rows.set(key, view);
-        }
-        view.entry = entry;
-        view.label.textContent=rule.title||rule.prompt;
-        view.li.dataset.taskId=rule.id;
+      const previous = view?.entry;
+      const changed = relabel || !previous || (workspace
+        ? previous.workspace?.revision !== workspace.revision : !sameReminder(previous.rule, rule));
+      if (view) view.entry = entry;
+      else {
+        view = makeRow(key, entry);
+        rows.set(key, view);
+      }
+      if (changed) view.label.textContent = rule.title || rule.prompt;
+      if (changed || previous.executing !== executing || previous.archived !== entry.archived ||
+          previous.group?.exhausted !== group?.exhausted) {
         view.metadata.textContent = summary(entry);
-        if(view===selected) {
-          showText(view);
-          if((changed || relabel) && !drafts.has(key)) mountEditor();
+        if (view === selected) {
+          if (changed) {
+            showText(view);
+            if (!drafts.has(key)) mountEditor();
+          } else info.textContent = view.metadata.textContent;
         }
       }
       if(reveal?.id===rule.id && reveal.session===group?.position.session_id) updateDetail(view);

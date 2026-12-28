@@ -2403,8 +2403,12 @@ and instruction stay intact. The hover card keeps the task name above its
 next run. Both wrap inside the card. The archive dialog describes its target
 and the effect on running work. Long names wrap before the dialog edge.
 On touch screens its actions have at least 44×44 CSS pixels each.
-Unrelated page updates and reselecting the current filter keep the selected
-reminder, text and keyboard focus intact. Searching or changing status
+The linked editor keeps its keyboard focus and text selection when other
+reminders change, including those on the same page. Delivery holds and
+archive changes update the status in place. An edit to the selected rule
+refreshes a clean editor and leaves an unsaved draft bound to its original
+rule. Reselecting the current filter leaves the selection intact.
+Searching or changing status
 keeps an open editor or Records tab while its task still matches. A task
 that leaves the results closes its detail and retains its unsaved draft.
 An unchanged Workspace list,

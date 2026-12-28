@@ -26,6 +26,7 @@ export type Reminder = {
   consumed:boolean;
   last_delivery?:ReminderDelivery | null;
   new_session_interval_secs?:number;
+  anchor_ms:number;
   due_ms:number;
   recurrence:Recurrence;
 };
@@ -53,6 +54,21 @@ export type TaskEntry = {
   archived:boolean;
   executing:boolean;
 };
+
+// Linked edits use the rule itself as their expected version. A new page
+// gives even unchanged rules new object identities.
+export function sameReminder(a: Reminder, b: Reminder) {
+  if (a === b) return true;
+  if (a.id !== b.id || a.title !== b.title || a.prompt !== b.prompt || a.active !== b.active ||
+      a.consumed !== b.consumed || a.anchor_ms !== b.anchor_ms || a.due_ms !== b.due_ms ||
+      a.new_session_interval_secs !== b.new_session_interval_secs ||
+      a.last_delivery?.message_id !== b.last_delivery?.message_id) return false;
+  // Each recurrence kind has a fixed set of required scalar fields.
+  const before: Record<string,string | number> = a.recurrence;
+  const after: Record<string,string | number> = b.recurrence;
+  for (const key in before) if (before[key] !== after[key]) return false;
+  return true;
+}
 
 function nextRun(rule: Reminder, delivery?: ReminderDelivery | null) {
   return Math.max(rule.due_ms, delivery?.available_ms ?? 0);

@@ -1,9 +1,21 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createStore } from "../src/kernel/store.ts";
-import { orderedTasks, reflectCatalog, reflectLinkedSchedule } from "../src/models/schedule.ts";
+import { orderedTasks, reflectCatalog, reflectLinkedSchedule, sameReminder } from "../src/models/schedule.ts";
 import { observeSession } from "../src/models/session-observations.ts";
 import { assembleConversationTurns, projectFoldedChatItems } from "../src/features/conversation/process-folding.ts";
+
+test("a linked reminder keeps its edit base across page replacements until its rule changes", () => {
+  const rule={id:"daily",prompt:"Review",active:true,consumed:false,anchor_ms:60_000,due_ms:120_000,
+    recurrence:{kind:"weekly",time:"09:00",time_zone:"UTC",weekdays_mask:31},
+    last_delivery:{message_id:"first",delivered_ms:60_000,available_ms:120_000}};
+  assert(sameReminder(rule,structuredClone(rule)));
+  for (const edit of [{prompt:"Revised"},{anchor_ms:30_000},{new_session_interval_secs:60},
+    {recurrence:{...rule.recurrence,weekdays_mask:127}},{recurrence:{kind:"once"}},
+    {last_delivery:{...rule.last_delivery,message_id:"second"}}]) {
+    assert(!sameReminder(rule,{...rule,...edit}));
+  }
+});
 
 test("only settled creation results expose task links in folded Turns", () => {
   const task={id:"created",title:"After the release",due_ms:61_000};
