@@ -958,8 +958,11 @@ Omitted lines between hunks can change either file's syntax, so start
 fresh at the next hunk. Discard the input list after highlighting. Only
 the mounted review owns its ranges. Closing or replacing it cancels
 unfinished highlighting and removes those ranges from the document.
-A partial replacement also marks the changed characters between the
-common prefix and suffix. A completely replaced line already has a
+A replacement pairs removed and added rows in order within a single
+edit. Surplus rows never borrow a match from another edit, including
+when a page starts inside a replacement. A partial replacement marks
+the changed characters between the common prefix and suffix.
+A completely replaced line already has a
 background and a sign, so it needs no second highlight.
 With wrapping off, lines of one kind within a hunk share a selectable text block. Empty
 lines keep their line number and sign. Each gutter prints its source number once.

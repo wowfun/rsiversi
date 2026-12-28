@@ -89,6 +89,7 @@ interface Block {
   left: number | null;
   right: number | null;
   compare?: number;
+  compareEnd?: number;
   count: number;
 }
 
@@ -108,10 +109,12 @@ export function* pageBlocks(hunks: ParsedDiffHunk[], first: Cursor, split: boole
       const deleted = middle - start;
       const added = end - middle;
       if (!split) {
-        if (offset < deleted) yield {hunk, left:start + offset, right:null, compare:middle + offset, count:Math.min(until, deleted) - offset};
+        if (offset < deleted) {
+          yield {hunk, left:start + offset, right:null, compare:middle + offset, compareEnd:end, count:Math.min(until, deleted) - offset};
+        }
         if (until > deleted) {
           const from = Math.max(offset, deleted);
-          yield {hunk, left:null, right:start + from, compare:start + from - deleted, count:until - from};
+          yield {hunk, left:null, right:start + from, compare:start + from - deleted, compareEnd:middle, count:until - from};
         }
       } else {
         const paired = Math.min(deleted, added);
@@ -244,7 +247,7 @@ export function renderReviewLines(
     const highlightTargets: HighlightTarget[] = [];
     let first = true;
 
-    function cell({hunk, compare, left, right}: Block, start: number | null, side: "old" | "new", offset: number, count: number) {
+    function cell({hunk, compare, compareEnd = Infinity, left, right}: Block, start: number | null, side: "old" | "new", offset: number, count: number) {
       const el = doc.createElement("div");
       if (start === null) {
         el.className = "rsi-diff-cell rsi-diff-empty";
@@ -261,7 +264,8 @@ export function renderReviewLines(
       let numbers = "";
       let oldNumbers = "";
       let text = "";
-      const partner = split ? (side === "old" ? right : left) : compare;
+      // Split puts surplus rows in separate blocks. Unified keeps one block per side.
+      const partner = split && left !== right ? (side === "old" ? right : left) : compare;
       for (let i = offset; i < offset + count; i++) {
         const line = lines[start + i]!;
         if (i !== offset) {
@@ -272,12 +276,11 @@ export function renderReviewLines(
         numbers += line[number] ?? "";
         if (both) oldNumbers += line.oldLine ?? "";
         text += prefix;
-        const peer = partner == null ? undefined : lines[partner + i];
-        const change = (kind === "add" && peer?.kind === "del") || (kind === "del" && peer?.kind === "add");
-        if (kind !== "meta" && (lang !== "text" || change)) {
+        const peer = partner != null && partner + i < compareEnd ? lines[partner + i]!.text : undefined;
+        if (kind !== "meta" && (lang !== "text" || peer !== undefined)) {
           highlightTargets.push({textNode, text:line.text, offset:text.length, first,
             side:split ? side : kind === "context" ? "both" : kind === "add" ? "new" : "old",
-            compare:change ? peer?.text : undefined});
+            compare:peer});
           first = false;
         }
         text += line.text;
