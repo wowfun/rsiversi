@@ -81,7 +81,7 @@ export const sourceFindLabels = {
   },
 };
 
-export function mountSource(stage, text, lang, strings, createHighlights, wrapped = false) {
+export function mountSource(stage, text, lang, strings, createHighlights, {wrapped = false, line} = {}) {
   const doc = stage.ownerDocument;
   const win = doc.defaultView || window;
   const highlights = win.CSS?.highlights;
@@ -175,7 +175,6 @@ export function mountSource(stage, text, lang, strings, createHighlights, wrappe
     chunk.dataset.first = String(i * PAGE + 1);
     placeholder(chunk,i);
     pre.append(chunk);
-    if (!i) expand(chunk);
     observer.observe(chunk);
   }
   function clear() {
@@ -204,6 +203,9 @@ export function mountSource(stage, text, lang, strings, createHighlights, wrappe
     marker.classList.add("is-target");
     fade = setTimeout(clear,1800);
   }
+  scrollToLine(line);
+  if (!marker) expand(pre.firstElementChild);
+
   let form;
   function openFind() {
     if (form) {

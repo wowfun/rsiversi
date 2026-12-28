@@ -951,7 +951,10 @@ and enforce the complete client composition contract:
     stay visible as verbatim YAML. The source viewer
     uses a shared nine-category tokenizer with line state across chunks
     and CSS Custom Highlight ranges scoped to each expanded chunk. Initial
-    paint expands one viewport of source rows. Reserve an unruled gutter
+    paint starts at the requested chunk for a line link and at the beginning
+    otherwise. A source link skips construction of a rendered article or
+    child frame. Load the Markdown renderer only in rendered mode.
+    Reserve an unruled gutter
     wide enough for the last line number before and after expansion, so
     wrapped rows stay anchored as their syntax becomes visible. Direct jumps
     scan skipped chunks only for multiline delimiter state. Visible code
@@ -977,7 +980,7 @@ and enforce the complete client composition contract:
     Touch uses native scrolling.
   - Child frames have no native bridge authority. The parent verifies
     the source window and allows only UI navigation chords.
-    HTML opens in Static Safe mode. Inside the opaque preview frame a fresh
+    HTML defaults to Static Safe. Inside the opaque preview frame a fresh
     child iframe uses an empty sandbox, a no-script CSP and DOMPurify.
     Only the opaque frame entry point loads the HTML sanitizer. Inline
     document viewers run in the workbench without the frame message listener.

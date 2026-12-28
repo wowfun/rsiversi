@@ -291,6 +291,9 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
       document.body.append(area);
       window.showTestDocument = (pane,name,text,line) => panes[pane].render({name,mime:"text/plain",bytes:new TextEncoder().encode(text),line,locale,renderPatch});
       window.showTestDocument(0,"long.ts","/*\n"+"const let var\n".repeat(10005)+"*/\nconst final = 1;",10001);
+      if (document.querySelector("#source-0 .code-chunk:first-child .code-line")) {
+        throw Error("A line link should expand the target chunk before any unrelated source rows");
+      }
       window.showTestDocument(1,"plain.ts","const two = 2;");
     },locale);
     const left = page.locator("#source-0"), right = page.locator("#source-1");
@@ -390,6 +393,11 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
     assert.deepEqual(await left.locator("input[type=checkbox]").evaluateAll(boxes=>boxes.map(box=>box.disabled&&box.checked)),[true,false]);
     assert.equal(await left.locator("tbody del").textContent(),"fixed");
     assert.equal(await left.locator(".md-body em").count(),0);
+    assert(await left.evaluate(pane=>{
+      const article = pane.querySelector(".md-body");
+      pane.querySelector('.preview-bar button[aria-pressed="true"]').click();
+      return article === pane.querySelector(".md-body");
+    }));
     assert.equal(await right.evaluate(()=>CSS.highlights.get("rsi-diff-old").size>0),true);
     await right.locator('[data-review-tool="split"][aria-pressed="false"]').click();
     await right.locator('[data-diff-side="left"]').evaluate(el=>{ el.scrollLeft=100; el.scrollTop=380; });
@@ -398,6 +406,24 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
       return pane?.scrollLeft===100 && pane.scrollTop===380;
     });
     if(process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"document-code-"+locale+".png")});
+    assert(await left.evaluate(pane=>{
+      window.showTestDocument(0,"note.md","# Ready\nDetails",2);
+      return !!pane.querySelector('.code-line.is-target[data-line="2"]');
+    }));
+    const modes = left.locator(".preview-bar button");
+    assert.equal(await modes.last().getAttribute("aria-pressed"),"true");
+    await source.press("Control+f");
+    await find.fill("Ready");
+    await modes.last().click();
+    assert.equal(await find.inputValue(),"Ready");
+    await modes.first().click();
+    await left.getByRole("heading",{name:"Ready"}).waitFor();
+    await left.evaluate(pane=>{
+      pane.querySelector(".preview-bar button:last-child").click();
+      pane.querySelector(".preview-bar button:first-child").click();
+      pane.querySelector(".preview-bar button:last-child").click();
+    });
+    assert.equal(await source.textContent(),"# Ready\nDetails");
     await page.goto(origin+"/preview-local.html");
     await checkSourceContrast(page.locator("body"));
   } finally { await page.close(); }
@@ -615,6 +641,26 @@ async function checkLocalFrameIsolation(context, origin, locale) {
     await outer.locator(".preview-bar button").first().click();
     await staticTitle.waitFor();
     assert.equal(await page.evaluate(()=>window.activations),1);
+
+    await outer.locator("body").evaluate(body=>{
+      window.addedFrames = 0;
+      new MutationObserver(records=>{
+        for (const record of records) for (const node of record.addedNodes) {
+          if (node.nodeName === "IFRAME") window.addedFrames++;
+        }
+      }).observe(body,{childList:true,subtree:true});
+    });
+    await page.evaluate(locale=>{
+      document.querySelector("iframe").contentWindow.postMessage({
+        name:"source.html",mime:"text/html",locale,line:2,
+        bytes:new TextEncoder().encode("<h1>Contents</h1>\n<p>Linked line</p>"),
+      },"*");
+    },locale);
+    await outer.locator('.code-line.is-target[data-line="2"]').waitFor();
+    assert.equal(await controls.last().getAttribute("aria-pressed"),"true");
+    assert.equal(await outer.locator("body").evaluate(()=>window.addedFrames),0);
+    await controls.first().click();
+    await inner.getByRole("heading",{name:"Contents"}).waitFor();
     assert.equal(network,0);
   } finally { await page.close(); }
 }

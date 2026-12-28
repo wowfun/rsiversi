@@ -139,11 +139,11 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
   let showDocument;
   if (typeof __RSI_PREVIEW_FRAME__ !== "undefined" && __RSI_PREVIEW_FRAME__) {
     /* ---------- Sandboxed HTML Preview ---------- */
-    function mountHtml(text, strings, name, linked) {
+    function mountHtml(text, strings, name, linked, line) {
       const shell = node("div","preview-shell");
       const bar = node("div","preview-bar");
       const stage = node("div","preview-stage");
-      let mode = "static";
+      let mode = line ? "source" : "static";
       let file;
       let assets;
       if (linked) activeCleanups.push(() => linked?.close());
@@ -157,14 +157,14 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
           file.setAttribute("aria-label",strings.source);
           file.add(new Option(name,""));
           for (const key of assets.keys()) file.add(new Option(key,key));
-          file.addEventListener("change",render);
+          file.addEventListener("change",() => render());
           file.hidden = mode !== "source";
           shell.append(file);
         }
         if (mode === "preview") render();
       }
 
-      function render() {
+      function render(line) {
         sourceView?.dispose();
         sourceView = undefined;
         if (linked && mode !== "static") {
@@ -181,7 +181,7 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
         if (mode === "source") {
           const source = assets?.get(file?.value);
           sourceView = mountSource(stage,source?.data ?? text,source?.kind === "script" ? "js" : "text",
-            strings,createCodeHighlights,true);
+            strings,createCodeHighlights,{wrapped:true,line});
           return;
         }
         const scripted = mode === "preview";
@@ -195,31 +195,29 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
       }
 
       for (const [value, label] of [["static", strings.staticSafe], ["preview", strings.preview], ["source", strings.source]]) {
-        const button = makeButton(label, () => {
-          if (value === mode) return;
+        function select(line) {
           mode = value;
           bar.querySelector('[aria-pressed="true"]').setAttribute("aria-pressed", "false");
           button.setAttribute("aria-pressed", "true");
-          render();
-        }, mode === value);
+          render(line);
+        }
+        const button = makeButton(label, () => { if (mode !== value) select(); }, mode === value);
         if (value === "preview") {
           button.title = strings.scripted;
           button.setAttribute("aria-description",strings.scripted);
         }
         if (value === "source") revealLine = line => {
-          if (file?.value) {
-            file.value = "";
-            if (mode === "source") render();
-          }
-          if (mode !== "source") button.click();
-          sourceView.scrollToLine(line);
+          if (mode === "source" && !file?.value) return sourceView.scrollToLine(line);
+          if (file) file.value = "";
+          if (mode === "source") render(line);
+          else select(line);
         };
         bar.append(button);
       }
       shell.prepend(bar);
       shell.append(stage);
       hostElement.replaceChildren(shell);
-      render();
+      render(line);
     }
 
     function openWorkerSheet(bytes, parser, format, strings) {
@@ -262,8 +260,7 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
       if (parser instanceof Blob) {
         openWorkerSheet(bytes, parser, format, strings);
       } else if (ext === "html" || ext === "htm") {
-        mountHtml(new TextDecoder().decode(bytes), strings, name, linked);
-        if (line) revealLine?.(line);
+        mountHtml(new TextDecoder().decode(bytes), strings, name, linked, line);
       }
     };
   } else {
@@ -291,87 +288,89 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
     }
 
     /* ---------- Code & Diff Preview ---------- */
-    function mountCode(text, name, strings) {
+    function mountCode(text, name, strings, line) {
       const lang = langFromName(name);
       const shell = node("div", "preview-shell");
       const stage = node("div", lang === "text" ? "preview-stage code-wrap is-plain-text" : "preview-stage code-wrap");
-      sourceView = mountSource(stage,text,lang,strings,createCodeHighlights);
-      revealLine = sourceView.scrollToLine;
-      if (lang === "text") {
-        shell.append(stage);
-        hostElement.replaceChildren(shell);
-        return;
+      if (lang !== "text") {
+        const bar = node("div", "preview-bar");
+        const wrapBtn = makeButton(strings.wrap, () => {
+          const wrapped = sourceView.pre.classList.toggle("is-wrapped");
+          wrapBtn.setAttribute("aria-pressed", String(wrapped));
+        }, false);
+        bar.append(node("span", "meta-pill", lang.toUpperCase()), node("span", "spacer"), wrapBtn);
+        shell.append(bar);
       }
-      const bar = node("div", "preview-bar");
-      let wrapped = false;
-      const wrapBtn = makeButton(strings.wrap, () => {
-        wrapped = !wrapped;
-        wrapBtn.setAttribute("aria-pressed", String(wrapped));
-        sourceView.pre.classList.toggle("is-wrapped", wrapped);
-      }, wrapped);
-
-      bar.append(node("span", "meta-pill", lang.toUpperCase()), node("span", "spacer"), wrapBtn);
-      shell.append(bar, stage);
+      shell.append(stage);
       hostElement.replaceChildren(shell);
+      sourceView = mountSource(stage,text,lang,strings,createCodeHighlights,{line});
+      revealLine = sourceView.scrollToLine;
+    }
+
+    function load(module, strings, show) {
+      const gen = renderGeneration;
+      void module.then(value => {
+        if (gen === renderGeneration) show(value);
+      }).catch(error => { if (gen === renderGeneration) mountErrorNotice(error,strings); });
     }
 
     /* ---------- Markdown + YAML Frontmatter ---------- */
-    function mountMarkdown(text, strings, assets, markdownDocument, parsed) {
+    function mountMarkdown(text, strings, assets, parsed, line) {
       const shell = node("div", "preview-shell");
       const bar = node("div", "preview-bar");
       const stage = node("div", "preview-stage");
-      let view = "rendered";
-      let mdObserver = null;
-      const disconnectMdObserver = () => {
-        if (mdObserver) { mdObserver.disconnect(); mdObserver = null; }
-      };
-      const tokenHighlights = createCodeHighlights();
-      activeCleanups.push(disconnectMdObserver,tokenHighlights.clear);
+      let source = !!line;
+      let observer, tokenHighlights;
+      function clearArticle() {
+        observer?.disconnect();
+        observer = undefined;
+        tokenHighlights?.clear();
+      }
+      activeCleanups.push(clearArticle);
 
-      function render() {
-        disconnectMdObserver();
-        sourceView?.dispose();
-        sourceView = undefined;
-        tokenHighlights.clear();
-        if (view === "source") {
-          sourceView = mountSource(stage,text,"text",strings,createCodeHighlights,true);
+      function showArticle({markdownDocument}) {
+        tokenHighlights ??= createCodeHighlights();
+        const {article, more} = markdownDocument(text,assets,node,strings,tokenHighlights,
+          asset => imageUrl(asset,asset.data),parsed);
+        if (more()) {
+          const sentinel = node("div","md-tail-sentinel");
+          article.append(sentinel);
+          observer = new win.IntersectionObserver(entries => {
+            if (!entries.some(e => e.isIntersecting)) return;
+            sentinel.remove();
+            if (more()) article.append(sentinel);
+            else observer.disconnect();
+          }, {root:stage,rootMargin:"400px"});
+          observer.observe(sentinel);
+        }
+        stage.replaceChildren(article);
+      }
+
+      function render(line) {
+        if (source) {
+          renderGeneration++;
+          clearArticle();
+          sourceView = mountSource(stage,text,"text",strings,createCodeHighlights,{wrapped:true,line});
         } else {
-          const {article, more} = markdownDocument(text,assets,node,strings,tokenHighlights,
-            asset => imageUrl(asset,asset.data),parsed);
-          if (more()) {
-            const sentinel = node("div","md-tail-sentinel");
-            article.append(sentinel);
-            mdObserver = new win.IntersectionObserver(entries => {
-              if (!entries.some(e => e.isIntersecting)) return;
-              sentinel.remove();
-              if (more()) article.append(sentinel);
-              else disconnectMdObserver();
-            }, {root:stage,rootMargin:"400px"});
-            mdObserver.observe(sentinel);
-          }
-          stage.replaceChildren(article);
+          sourceView?.dispose();
+          sourceView = undefined;
+          stage.replaceChildren();
+          load(import("./markdown-document.js"),strings,showArticle);
         }
       }
-      const rBtn = makeButton(strings.rendered, () => {
-        view = "rendered";
-        rBtn.setAttribute("aria-pressed", "true");
-        sBtn.setAttribute("aria-pressed", "false");
-        render();
-      }, true);
-      const sBtn = makeButton(strings.source, () => {
-        view = "source";
-        rBtn.setAttribute("aria-pressed", "false");
-        sBtn.setAttribute("aria-pressed", "true");
-        render();
-      }, false);
-      revealLine = line => {
-        if (view !== "source") sBtn.click();
-        sourceView.scrollToLine(line);
-      };
+      function select(toSource, line) {
+        source = toSource;
+        rBtn.setAttribute("aria-pressed", String(!source));
+        sBtn.setAttribute("aria-pressed", String(source));
+        render(line);
+      }
+      const rBtn = makeButton(strings.rendered, () => { if (source) select(false); }, !source);
+      const sBtn = makeButton(strings.source, () => { if (!source) select(true); }, source);
+      revealLine = line => source ? sourceView.scrollToLine(line) : select(true,line);
       bar.append(rBtn, sBtn);
       shell.append(bar, stage);
       hostElement.replaceChildren(shell);
-      render();
+      render(line);
     }
 
     /** A local scrollport owns its controls and wheel anchor. No zoom state survives the document. */
@@ -782,12 +781,6 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
         mountImage(bytes,mime,name,strings);
         return;
       }
-      const gen = renderGeneration;
-      function load(module, show) {
-        void module.then(value => {
-          if (gen === renderGeneration) show(value);
-        }).catch(error => { if (gen === renderGeneration) mountErrorNotice(error,strings); });
-      }
       if (format === "pdf" || format === "xlsx") {
         let showPage;
         const worker = payload.layoutSession(format, result => {
@@ -804,23 +797,19 @@ export function createLocalPreviewRenderer(hostElement, packedHtml) {
         activeCleanups.push(worker.close);
         worker.send({format,bytes,index:0,available:hostElement.clientWidth-24,dpr:win.devicePixelRatio,rotation:0,revision:0});
       } else if (format === "docx" || format === "pptx") {
-        load(import("./openxml-doc.js"),({readDocx,readPptx})=>{
+        load(import("./openxml-doc.js"),strings,({readDocx,readPptx})=>{
           mountOoxmlDoc((format === "docx" ? readDocx : readPptx)(bytes), strings);
         });
       } else if (format === "csv" || format === "tsv") {
-        load(import("./delimited-sheet.js"),({readDelimited})=>{
+        load(import("./delimited-sheet.js"),strings,({readDelimited})=>{
           mountSheet(readDelimited(bytes, format, MAX_SHEET_CELLS),strings);
         });
       } else if (ext === "md" || ext === "markdown" || ext === "mdx") {
-        load(import("./markdown-document.js"),({markdownDocument})=>{
-          mountMarkdown(payload.markdown?.source ?? new TextDecoder().decode(bytes),strings,assets,markdownDocument,payload.markdown);
-          if (line) revealLine?.(line);
-        });
+        mountMarkdown(payload.markdown?.source ?? new TextDecoder().decode(bytes),strings,assets,payload.markdown,line);
       } else if ((ext === "diff" || ext === "patch") && bytes.length && payload.renderPatch) {
         activeCleanups.push(payload.renderPatch(hostElement,new TextDecoder().decode(bytes),name));
       } else {
-        mountCode(new TextDecoder().decode(bytes), name, strings);
-        if (line) revealLine?.(line);
+        mountCode(new TextDecoder().decode(bytes), name, strings, line);
       }
     };
   }
