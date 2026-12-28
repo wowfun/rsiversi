@@ -12971,9 +12971,14 @@ button.rsi-history-notice { cursor: pointer; }
   border-top: 0.5px solid var(--rsi-border-l2);
 }
 .rsi-plugin-field.is-grid-cell {
+  display: grid;
+  grid-row: span 2;
+  grid-template-rows: subgrid;
+  min-width: 0;
   padding: 0;
   border-top: 0;
 }
+.rsi-subagent-limits:has(.rsi-plugin-help-body:not([hidden])) .is-grid-cell { grid-row: span 3; }
 .rsi-plugin-field-head {
   display: flex;
   align-items: center;

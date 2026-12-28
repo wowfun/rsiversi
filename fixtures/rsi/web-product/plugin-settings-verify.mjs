@@ -360,6 +360,15 @@ async function exercise(locale) {
   const inherited = await read('rsi.subagent');
   assert.equal(inherited.revision,mixed.revision + 2);
   assert.deepEqual(inherited.value,{max_depth:zh ? 2:0,max_live:zh ? 3:2});
+  await detail.locator('[data-action="reset-field-max_depth"]').click();
+  await detail.getByText(zh ? '已恢复继承值。' : 'Restored inherited value.', {exact:true}).waitFor();
+  for (const expanded of [false, true]) {
+    if (expanded) await help.click();
+    const depth = await input('max_depth').boundingBox();
+    const live = await input('max_live').boundingBox();
+    assert.equal(depth.y,live.y,'align both limits when only one has Reset');
+  }
+  await help.click();
   await page.setViewportSize(phone);
   await capture('subagent-phone');
   await back();

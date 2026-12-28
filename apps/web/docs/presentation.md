@@ -3577,7 +3577,9 @@ the picker and leaves the surrounding panel or dialog in place. Tapping
 a number field's label focuses that input. Help and Reset cannot intercept it.
 Subagent settings pair a two-column `Limits` grid (`Maximum recursion depth` and
 `Subagent parallelism limit`, each with an inline `?` help disclosure) with
-`Model selection`. The default Subagent model inherits the parent route.
+`Model selection`. Side-by-side numeric inputs stay aligned when only one
+limit has a Reset action, its header wraps or a help disclosure opens.
+The default Subagent model inherits the parent route.
 A separate native selector shows which models agents can request explicitly
 (Any, None or Selected). Its description follows the current choice.
 Switching away from Selected keeps the draft for a switch back. If the

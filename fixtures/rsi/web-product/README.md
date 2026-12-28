@@ -163,6 +163,8 @@ itself negotiates the service connection.
   return to inheritance together in one revision after reopening the page.
   Clear the default while changing a limit. Check that the two edits
   share one revision and preserve the other limit and the saved allowlist.
+  Reset one limit and check that the two numeric fields still line up
+  with a help disclosure open or closed.
   Widen the Installed list, switch to a phone viewport and back, and
   check that the list width and unsaved Shell wait both survive. Check
   the hint for direct commands and program calls at the wait deadline.
