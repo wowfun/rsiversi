@@ -572,7 +572,14 @@ function terminalSession({ catalog, attach, close, observe }) {
       streams.add(attachment);
       return () => streams.delete(attachment);
     },
-    async call(path, {target, input}) {
+    async call(path, request) {
+      if (path.includes("/session/create/")) {
+        calls.push("draft");
+        return {creation:request,draft:{revision:0,header:{
+          session_id:request.session_id,coordinates:{location:{kind:"local"},path:"/work"},
+        }}};
+      }
+      const {target, input} = request;
       if (path.includes("/session/conversation-history/")) {
         return {target, body:{entries:[], durable_control_seq:0, durable_seq:0, running:false}};
       }
@@ -675,6 +682,20 @@ test("overlapping first opens launch one shell, while explicit new tabs have ind
   assert.deepEqual(calls, ["catalog","create","create","create"]);
   assert.equal(new Set(controller.store.getSnapshot().terminalTabs.map(tab => tab.key)).size, 3);
   controller.dispose();
+});
+
+test("opening a terminal on a workspace draft keeps the composer and shares promotion", async () => {
+  const {controller, calls} = terminalSession({catalog:() => []});
+  controller.store.setState(s => ({...s, workspaces:[{id:"where",path:"/work",location:{kind:"local"}}]}));
+  controller.selectWorkspace("where", "blank");
+  const draft = controller.store.getSnapshot().draft;
+  draft.text = "Pick up here";
+  try {
+    assert.deepEqual(await Promise.all([controller.openTerminal(), controller.openTerminal()]), [true, true]);
+    assert.deepEqual(calls, ["draft","catalog","create"]);
+    assert.equal(controller.store.getSnapshot().draft, draft);
+    assert.equal(draft.text, "Pick up here");
+  } finally { controller.dispose(); }
 });
 
 test("opening saved shells shares the catalog, keeps order and releases only its own followers", async () => {

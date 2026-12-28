@@ -768,7 +768,11 @@ cursor position queries. It uses the shell's own serialized input path,
 including when another tab is selected. A page waits for its batched
 reply before returning stream credit. Read-only and reset pages produce
 no writes. A change of controller invalidates queued replies.
-The first open uses one catalog read for shell choices and live bindings.
+Opening a terminal from a workspace draft shares the draft's pending
+Session creation with the composer. Preserve its text, attachments,
+references and preset on promotion. Changing selection during creation
+abandons that terminal request. The first open uses one catalog read for
+shell choices and live bindings.
 The terminal renderer loads on demand. Creating or attaching a shell
 requires a loaded renderer and the same Session that requested it.
 A load failure gives reload guidance without acquiring an attachment.

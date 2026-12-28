@@ -4559,7 +4559,8 @@ export class WorkbenchController {
       const selection = this.#selectionSeq;
       if (!terminalPane) await this.#loadTerminalPane();
       if (!terminalPane || selection !== this.#selectionSeq) return false;
-      target = await this.createSession();
+      const {activeWorkspaceId, draft} = this.store.getSnapshot();
+      target = await this.#materializeDraft(activeWorkspaceId ?? undefined, draft);
       if (!target || target !== this.store.getSnapshot().activeSessionId) return false;
     }
     const tabs = this.#terminals;
