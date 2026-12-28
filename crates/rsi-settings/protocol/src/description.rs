@@ -1,6 +1,7 @@
 use crate::{Result, SettingsError, SettingsSection, SettingsVersion, validate_namespace};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::sync::Arc;
 
 /// Maximum registered namespaces returned by one discovery page.
 pub const MAXIMUM_SETTINGS_PAGE: usize = 64;
@@ -106,8 +107,8 @@ pub struct SettingsDescription {
     pub overridden: Vec<String>,
     /// Whether the current provider accepts changes.
     pub writable: bool,
-    /// Non-executable owner declaration.
-    pub metadata: SettingsMetadata,
+    /// Non-executable declaration shared by local descriptions of this registration.
+    pub metadata: Arc<SettingsMetadata>,
 }
 impl SettingsDescription {
     /// Validates an exact returned description at the client boundary.

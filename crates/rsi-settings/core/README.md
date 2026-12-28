@@ -5,8 +5,11 @@ This ordinary plugin owns the active Settings namespace registry. It accepts one
 validates every namespace
 at registration, and resolves objects recursively in `defaults -> base -> user`
 order while arrays and scalar values replace as complete values.
-Registration admits defaults and base under the section byte limit. The
-resolved value shares a single admitted section when upper layers replace
+Registration admits defaults and base under the section byte limit.
+An empty object base over object defaults contributes no fields. Its
+exact shape establishes its two-byte bound, so the declaration can omit it.
+An empty object over scalar or array defaults still replaces them.
+The resolved value shares a single admitted section when upper layers replace
 all inherited content or add no object properties. Only a distinct final
 merge needs its own byte check. The namespace validator still runs on the
 resolved value, including for field assignments
@@ -20,7 +23,9 @@ and its raw snapshot. A raw
 value changed by a concurrent namespace generation returns `StaleRegistration`.
 Revision exhaustion is rejected before durable write admission.
 An asynchronous namespace read takes its registered identity, revision and
-resolved section together from the registry. Reads, observers and commit
+resolved section together from the registry. Local descriptions share the
+validated metadata from that registration across edits.
+Reads, observers and commit
 receipts share the immutable registration identity and resolved section, so producing a snapshot under the lock
 does not copy its contents. Only a pending publication needs
 write ownership and a provider read.

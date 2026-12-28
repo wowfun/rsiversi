@@ -201,7 +201,7 @@ async fn assert_discovery(access: &dyn SettingsAccess) -> SettingsDescription {
         Err(SettingsError::UnknownNamespace(_))
     ));
     let description = access.describe("ui").await.unwrap();
-    assert_eq!(description.metadata, spec().metadata);
+    assert_eq!(*description.metadata, spec().metadata);
     assert_eq!(description.value, access.read("ui").await.unwrap().value);
     assert!(description.writable);
     description

@@ -233,6 +233,51 @@ async fn empty_object_edits_reuse_inherited_sections_without_skipping_validation
 }
 
 #[tokio::test]
+async fn metadata_is_shared_across_edits_and_bound_to_one_registration() {
+    let (runtime, _, _) = memory_runtime(json!({})).await;
+    let registry = runtime.root().lookup_local::<SettingsContract>().unwrap();
+    let access = runtime
+        .root()
+        .lookup_local::<rsi_settings_protocol::SettingsAccessContract>()
+        .unwrap();
+    let registration = registry.register(spec()).unwrap();
+    let before = access.describe("agent").await.unwrap();
+    registration
+        .scope
+        .replace(0, json!({"model":"new"}))
+        .await
+        .unwrap();
+    let after = access.describe("agent").await.unwrap();
+    assert_ne!(before.value, after.value);
+    assert!(Arc::ptr_eq(&before.metadata, &after.metadata));
+    drop(registration);
+    let mut next = spec();
+    next.metadata.description = "New declaration".into();
+    let _replacement = registry.register(next).unwrap();
+    let fresh = access.describe("agent").await.unwrap();
+    assert_eq!(fresh.metadata.description, "New declaration");
+    assert_eq!(before.metadata.description, "Fixture values apply live");
+    assert!(runtime.shutdown().await.is_clean());
+}
+
+#[tokio::test]
+async fn empty_base_replaces_non_object_defaults() {
+    let (runtime, _, _) = memory_runtime(json!({})).await;
+    let settings = runtime.root().lookup_local::<SettingsContract>().unwrap();
+    for defaults in [json!(false), json!([1])] {
+        let registration = settings
+            .register(SettingsSpec {
+                defaults,
+                validator: Arc::new(ValidateWith(|_: &Value| Ok(()))),
+                ..spec()
+            })
+            .unwrap();
+        assert_eq!(*registration.scope.get().unwrap().value, json!({}));
+    }
+    assert!(runtime.shutdown().await.is_clean());
+}
+
+#[tokio::test]
 async fn section_limit_applies_to_the_final_merge_after_user_replacements() {
     let (runtime, _, _) = memory_runtime(json!({"agent":{"a":"short"}})).await;
     let settings = runtime.root().lookup_local::<SettingsContract>().unwrap();
@@ -669,7 +714,7 @@ async fn discovery_is_bounded_to_active_names_and_registration_metadata() {
     assert!(last.next.is_none());
     let description = access.describe("test-00").await.unwrap();
     assert_eq!(*description.value, spec().defaults);
-    assert_eq!(description.metadata, spec().metadata);
+    assert_eq!(*description.metadata, spec().metadata);
     assert!(description.writable);
     assert_eq!(description.version.revision, 0);
     drop(leases.pop().unwrap());

@@ -82,6 +82,10 @@ Remote projections preserve common API errors, including uncertain write outcome
 without exposing namespace registration or raw-document authority. Section sizing
 counts bounded JSON before allocating an encoded payload.
 
+Local descriptions of the same registration share its validated, immutable
+metadata. The wire carries the complete declaration as a JSON object. A
+client validates it before exposing the description.
+
 A description reports `overridden` only for declared top-level schema
 properties present in the current raw user object, in lexical order at the
 captured revision. An explicit value equal to a default is still an override.

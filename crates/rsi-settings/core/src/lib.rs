@@ -46,8 +46,8 @@ struct ServiceInner {
 #[derive(Debug)]
 struct Declaration {
     defaults: SettingsSection,
-    base: SettingsSection,
-    metadata: SettingsMetadata,
+    base: Option<SettingsSection>,
+    metadata: Arc<SettingsMetadata>,
     validator: Arc<dyn SettingsValidator>,
 }
 
@@ -284,7 +284,7 @@ impl SettingsAccess for Service {
                     revision: entry.revision,
                 },
                 value: entry.resolved.clone(),
-                metadata: entry.spec.metadata.clone(),
+                metadata: Arc::clone(&entry.spec.metadata),
                 writable: self.provider.writable(),
             }
         })
@@ -461,13 +461,21 @@ impl Service {
     ) -> Result<SettingsRegistration> {
         let namespace = spec.namespace;
         validate_namespace(&namespace)?;
-        let spec = Declaration {
-            defaults: spec.defaults.try_into()?,
-            base: spec.base.try_into()?,
-            metadata: spec.metadata,
-            validator: spec.validator,
+        let defaults = SettingsSection::try_from(spec.defaults)?;
+        let base = if defaults.is_object()
+            && spec.base.as_object().is_some_and(serde_json::Map::is_empty)
+        {
+            None
+        } else {
+            Some(spec.base.try_into()?)
         };
         spec.metadata.validate()?;
+        let spec = Declaration {
+            defaults,
+            base,
+            metadata: Arc::new(spec.metadata),
+            validator: spec.validator,
+        };
         let state = self
             .state
             .inner
@@ -803,7 +811,7 @@ fn active_entry_mut<'a>(
 fn resolve(spec: &Declaration, user: Option<&SettingsSection>) -> Result<SettingsSection> {
     let mut shared = &spec.defaults;
     let mut merged: Option<Value> = None;
-    for layer in std::iter::once(&spec.base).chain(user) {
+    for layer in spec.base.iter().chain(user) {
         let current = merged.as_ref().unwrap_or(shared);
         if !layer.is_object() || current.as_object().is_none_or(serde_json::Map::is_empty) {
             shared = layer;
