@@ -92,8 +92,10 @@ panel automatically, its removal closes the panel. The right dock has one 38-pix
 header (10 pixels of top inset over a 28-pixel row of `R8` tab chips and 28-pixel
 icon controls). Coarse pointers use a 44-pixel strip with non-overlapping
 44-pixel targets. Keep touch close controls visible, leaving the centre of
-each tab available for selection. Scroll overflowing tabs without shrinking
-short labels into the close area. A replacement for the whole inspector keeps Collapse available. Returning from
+each tab available for selection. Two tabs fit side by side on phones from
+320 pixels wide. Truncate long labels at the end so the beginning of both
+names stays visible. Additional tabs can scroll without shrinking the close
+controls or overlapping the titles. A replacement for the whole inspector keeps Collapse available. Returning from
 that presentation restores the selected view. The built-in inspector's
 scrollable WAI-ARIA `tablist` shows open tab chips with leading icons and
 overlaid close controls with a reserved inset so short labels remain whole.
@@ -2326,8 +2328,9 @@ usage and context breakdowns when the Host supplies complete readings.
 Each pane owns its controls and dismissal focus. Hiding it closes both
 Session and Turn breakdowns. A delayed footer reading leaves an open Turn
 breakdown intact. On phones the prompt and its controls retain separate
-44 px rows using the main editor’s text inset. The attachment and send
-icons keep the same inset as on desktop, with larger touch targets.
+44 px rows using the main editor’s text inset. The attachment, model and
+send targets each fill the controls row. The attachment and send icons keep
+the same inset as on desktop.
 The prompt identifies the follow-up target and shares the main composer's
 hint contrast in both themes. The model uses the compact secondary text
 style. Long labels truncate before the attachment and send controls.

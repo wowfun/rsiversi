@@ -2667,6 +2667,7 @@ Object.assign(window.__E2E__, {
     const touch = await browser.newContext({ locale, hasTouch: true, viewport: { width: 390, height: 844 } });
     try {
       await checkTabMenu(touch, serverOrigin, locale);
+      await checkTouchChatTabs(touch, serverOrigin);
       await checkSidebarPanels(touch, serverOrigin, locale, true);
       await checkComposerControls(touch, serverOrigin, locale);
       await checkUsageControls(touch, serverOrigin, locale);
@@ -10853,6 +10854,38 @@ async function checkInspectorGuide(context, origin, locale) {
     await page.evaluate(()=>window.__E2E__.controller.selectSession("sess_b"));
     assert.equal(await page.evaluate(()=>window.__E2E__.guide.filter(ctx=>ctx.isActionValid()).length),0);
     console.info("inspector guide",JSON.stringify({hidden,height,choices:identifiers.length}));
+  } finally { await page.close(); }
+}
+
+async function checkTouchChatTabs(context, origin) {
+  const page = await context.newPage();
+  try {
+    await openWorkbench(page, origin);
+    await page.evaluate(() => {
+      const {dock} = window.__E2E__.app;
+      dock.openChatTab({id:"notes",title:"check-release-notes"});
+      dock.openChatTab({id:"package",title:"verify-release-packaging"});
+    });
+    const tabs = page.locator(".rsi-dock-tab");
+    await tabs.nth(1).waitFor();
+    for (const width of [390,320]) {
+      await page.setViewportSize({width,height:744});
+      const fit = await tabs.evaluateAll(tabs => {
+        const strip = tabs[0].parentElement.getBoundingClientRect();
+        return tabs.map(tab => {
+          const box = tab.getBoundingClientRect();
+          const close = tab.querySelector(".rsi-dock-tab-close").getBoundingClientRect();
+          const label = tab.querySelector(".rsi-dock-tab-label").getBoundingClientRect();
+          return box.left >= strip.left - 1 && box.right <= strip.right + 1 &&
+            close.width >= 44 && close.height >= 44 && label.width >= 44 && label.right <= close.left;
+        });
+      });
+      assert.deepEqual(fit,[true,true], "both tab names and close buttons fit at " + width);
+    }
+    await tabs.first().tap();
+    assert.equal(await tabs.first().getAttribute("aria-selected"),"true");
+    await tabs.nth(1).locator(".rsi-dock-tab-close").tap();
+    assert.equal(await tabs.count(),1);
   } finally { await page.close(); }
 }
 
@@ -21196,13 +21229,13 @@ async function checkChildFollowUp(context, origin, locale, compact = false) {
       await page.setViewportSize({width:320,height:260});
       await input.fill("Long reply\n".repeat(8));
       const targets = await pane.evaluate(el => {
-        const controls = el.querySelectorAll(".rsi-child-history-actions button:enabled, .rsi-child-composer textarea, .rsi-send");
+        const controls = el.querySelectorAll(".rsi-child-history-actions button:enabled, .rsi-child-composer textarea, .rsi-child-plus, .rsi-child-model-trigger, .rsi-send");
         return [...controls].map(node => {
           const {x,y,width,height} = node.getBoundingClientRect();
           return {x,y,width,height,hit:node.contains(document.elementFromPoint(x+width/2,y+height/2))};
         });
       });
-      assert(targets.length >= 6 && targets.every(t => t.hit && t.width >= 44 && t.height >= 44 &&
+      assert(targets.length >= 8 && targets.every(t => t.hit && t.width >= 44 && t.height >= 44 &&
         t.x >= 0 && t.x + t.width <= 320 && t.y >= 0 && t.y + t.height <= 260), JSON.stringify(targets));
       await page.route("**/api/v2/media/publish-file", route =>
         route.fulfill({json:{id:"a".repeat(64),name:"notes.txt",bytes:3}}));

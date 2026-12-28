@@ -1536,7 +1536,8 @@ button.rsi-float-title:hover {
     background-clip: padding-box;
   }
   .rsi-dock-tablist .rsi-dock-tab:has(.rsi-dock-tab-close) {
-    min-width: 96px;
+    flex-shrink: 1;
+    min-width: 108px;
     padding-inline-end: 44px;
   }
   .rsi-dock-tab-close {
@@ -3233,7 +3234,6 @@ html[data-input-modality="keyboard"] .rsi-child-composer-card:has(textarea:focus
   align-items: center;
   gap: 4px;
   height: 32px;
-  min-height: 32px;
   padding: 0 8px;
   font-size: 13px;
   font-weight: 400;
@@ -3321,7 +3321,7 @@ html[data-input-modality="keyboard"] .rsi-child-composer-card:has(textarea:focus
 .rsi-child-chat .rsi-entry-user { margin-inline-start: auto; max-width: 84%; padding-block: 4px; }
 .rsi-child-chat p:empty { display: none; }
 @media (pointer: coarse) {
-  :is(.rsi-inspector-start, .rsi-rightbar, [data-slot="sidebar.right.pane.tab"]) :is(.rsi-btn, .rsi-btn-ghost):not(.rsi-child-model-trigger) {
+  :is(.rsi-inspector-start, .rsi-rightbar, [data-slot="sidebar.right.pane.tab"]) :is(.rsi-btn, .rsi-btn-ghost) {
     min-width: 44px;
     min-height: 44px;
   }
