@@ -87,6 +87,91 @@ test("the live directory replaces partial pages and disconnected owners without 
   } finally { controller.dispose(); }
 });
 
+function reconnectingWorkbench(connected, route) {
+  const requests = [];
+  let status, directory, navigation;
+  const mux = {
+    connected, close() {},
+    async connect() { if (!this.connected) throw Error("temporarily unavailable"); },
+    onStatusChange(handler) { status = handler; },
+    subscribe(path, _request, handlers) {
+      if (path.endsWith("/workspace/observe/1/stream")) directory = handlers;
+      if (path.endsWith("/navigation/observe/2/stream")) navigation = handlers;
+      return () => {};
+    },
+    async call(path, _request, signal) {
+      const operation = path.split("/").slice(-4,-2).join("/");
+      requests.push(operation);
+      if (operation === "configuration/status") return {allowed:!this.connected};
+      if (operation === "models/list") return {models:[],has_more:false};
+      if (operation === "settings/read") return null;
+      return route(operation, signal);
+    },
+  };
+  const controller = new WorkbenchController(mux);
+  return {
+    controller, requests,
+    connect(value) { mux.connected = value; status(value); },
+    workspaces(records) { directory.onItem({first:true,records,next:null}); },
+    sessions() { navigation.onItem({host_epoch:mux.hostEpoch,page:{entries:[],metadata_revision:"1",next:null}}); },
+  };
+}
+
+test("a failed first handshake recovers both live inventories and rechecks model access", async () => {
+  const stale = Promise.withResolvers();
+  const signals = [];
+  const record = id => ({id, coordinates:{location:{kind:"local"},path:"/"+id}});
+  const peer = reconnectingWorkbench(false, async (op, signal) => {
+    signals.push(signal);
+    await stale.promise;
+    return op === "workspace/list" ? {records:[record("old")], next:null} : {entries:[],next:null};
+  });
+  const {controller} = peer;
+  try {
+    const opening = controller.initialize();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(controller.setup.store.getSnapshot().allowed,true);
+    peer.connect(true);
+    peer.workspaces([record("new")]);
+    peer.sessions();
+    stale.resolve();
+    await opening;
+    assert.equal(controller.store.getSnapshot().activeWorkspaceId,"new");
+    assert.equal(controller.setup.store.getSnapshot().allowed,false);
+    assert.equal(signals.filter(s => s?.aborted).length,2);
+    assert.deepEqual(peer.requests.sort(), ["configuration/status","configuration/status",
+      "models/list","models/list","navigation/query","settings/read","settings/read","workspace/list"]);
+  } finally { stale.resolve(); controller.dispose(); }
+});
+
+test("first use needs two completed inventories and never resends an interrupted creation", async () => {
+  const pending = Promise.withResolvers();
+  const peer = reconnectingWorkbench(true, () => pending.promise);
+  const creations = () => peer.requests.filter(op => op === "workspace-default/initialize").length;
+  try {
+    const opening = peer.controller.initialize();
+    await new Promise(resolve => setImmediate(resolve));
+    peer.workspaces([]);
+    peer.connect(false);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(creations(),0);
+    peer.connect(true);
+    peer.workspaces([]);
+    peer.sessions();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(creations(),1);
+    peer.connect(false);
+    peer.connect(true);
+    peer.sessions();
+    peer.workspaces([]);
+    pending.resolve({id:"late",coordinates:{location:{kind:"local"},path:"/late"}});
+    await opening;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(creations(),1);
+    assert.equal(peer.controller.store.getSnapshot().activeWorkspaceId,null);
+  } finally { pending.resolve(null); peer.controller.dispose(); }
+});
+
 test("a missing grant keeps the picker usable and other first-use failures explain how to recover", async () => {
   for (const [locale, code, action] of [["en","unauthorized",null], ["en","unavailable","Choose workspace"], ["zh-CN","unavailable","选择工作区"]]) {
     setLocale(locale);

@@ -218,6 +218,18 @@ cannot determine whether a local Host is reachable. Both automatic and
 manual retries remain available. Connecting or closing the mux cancels
 the pending timer and network listener together.
 
+When the socket becomes usable after an interruption, reattach the live
+Workspace and Navigation inventories even if the first handshake failed
+and the initial reads used HTTP. A superseded HTTP listing cannot overwrite
+a live inventory. Resume an incomplete first-use check only until a
+listing supplies a workspace, the operator makes a choice or a default
+workspace request is sent. Reconnection never repeats that mutation.
+
+Use the startup model reads on reconnect to refresh configuration access,
+the shared catalog and Agent defaults. An open Models editor that already
+owns these reads keeps them. Reconnection alone never reads providers or
+credential badges.
+
 The mux exposes the start of its current authenticated connection while
 that socket is open. For a preconnected socket this starts at adoption
 by the workbench. Replacing the socket replaces that time. The browser

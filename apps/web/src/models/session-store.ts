@@ -1935,7 +1935,8 @@ export class WorkbenchController {
   #directory?: { readonly revision: string | null };
   #localDrafts = new Map<string, SessionSummaryItem>();
   #startingBlank = new Map<string, { presetId: string | null; attempt: Promise<string | null> }>();
-  #workspaceRead?: Promise<void>;
+  #firstWorkspaceSelection?: number;
+  #workspaceRead?: { cancel: AbortController; done: Promise<void> };
   #stopWorkspaceObserve?: () => void;
   onTurnFailure?: (code: string) => void;
   readonly #turnUsage = new TurnUsageWindow();
@@ -2029,8 +2030,7 @@ export class WorkbenchController {
       const { activeSessionId } = this.store.getSnapshot();
       this.#watchWorkspacePlugins();
       if (this.#wasDisconnected) {
-        void this.#observeWorkspaces();
-        void this.refreshRecentSessions();
+        void this.#loadCatalogs();
         for (const side of this.#sideViews) void side.refresh();
       }
       if (this.#wasDisconnected && activeSessionId) {
@@ -2298,20 +2298,30 @@ export class WorkbenchController {
       if (this.mux.connected && !this.store.getSnapshot().connected) this.#connectionChanged(true);
     } catch {
       // HTTP fallback remains operational while WebSocket reconnects.
+      this.#wasDisconnected = true;
     }
+    this.#firstWorkspaceSelection = this.#selectionSeq;
+    await this.#loadCatalogs();
+  }
+
+  async #loadCatalogs() {
     const recent = this.refreshRecentSessions();
-    const directory = this.mux.connected ? this.#observeWorkspaces(recent) : this.refreshWorkspaces(recent);
+    const first = this.#firstWorkspaceSelection === undefined ? undefined : recent;
+    const directory = this.mux.connected ? this.#observeWorkspaces(first) : this.refreshWorkspaces(first);
     await Promise.all([recent, directory, this.setup.refreshModelChoices()]);
   }
 
   refreshWorkspaces(initialSessions?: Promise<void>): Promise<void> {
-    return this.#workspaceRead ??= this.#readWorkspaces(initialSessions).finally(() => {
-      this.#workspaceRead = undefined;
+    if (this.#workspaceRead) return this.#workspaceRead.done;
+    const cancel = new AbortController();
+    const done = this.#readWorkspaces(cancel.signal, initialSessions).finally(() => {
+      if (this.#workspaceRead?.cancel === cancel) this.#workspaceRead = undefined;
     });
+    this.#workspaceRead = {cancel, done};
+    return done;
   }
 
-  async #readWorkspaces(initialSessions?: Promise<void>): Promise<void> {
-    const selection = this.#selectionSeq;
+  async #readWorkspaces(signal: AbortSignal, initialSessions?: Promise<void>): Promise<void> {
     const initial = this.store.getSnapshot().workspaces;
     try {
       let workspaces: WorkspaceItem[] = [];
@@ -2319,15 +2329,16 @@ export class WorkbenchController {
       let after: { after_order: number } | null = null;
       do {
         const page: WorkspacePage = await this.mux.call(
-          `/api/v2/${WORKSPACE_API}/workspace/list/7/read`, { after, limit: 256, include_order: !after },
+          `/api/v2/${WORKSPACE_API}/workspace/list/7/read`, { after, limit: 256, include_order: !after }, signal,
         );
+        if (signal.aborted) return;
         if (!after) order = page.display_order;
         for (const record of page.records) workspaces.push(workspaceItem(record));
         after = page.next;
       } while (after);
       if (order) workspaces = orderedWorkspaces(workspaces, order);
       if (initialSessions && !initial.length && !workspaces.length) {
-        return this.#initializeDefaultWorkspace(initialSessions, initial, selection);
+        return this.#initializeDefaultWorkspace(initialSessions, initial);
       }
       const state = this.store.getSnapshot();
       if (initial !== state.workspaces) {
@@ -2340,14 +2351,15 @@ export class WorkbenchController {
       }
       this.#publishWorkspaces(workspaces);
     } catch (error) {
-      this.store.setState(s => ({ ...s, lastError: error instanceof Error ? error.message : String(error) }));
+      if (!signal.aborted) this.store.setState(s => ({ ...s, lastError: error instanceof Error ? error.message : String(error) }));
     }
   }
 
   #observeWorkspaces(initialSessions?: Promise<void>) {
+    this.#workspaceRead?.cancel.abort();
+    this.#workspaceRead = undefined;
     this.#stopWorkspaceObserve?.();
     return new Promise<void>(ready => {
-      const selection = this.#selectionSeq;
       const initial = this.store.getSnapshot().workspaces;
       const empty = initialSessions && !initial.length ? initial : undefined;
       let rows: WorkspaceItem[] = [];
@@ -2376,7 +2388,7 @@ export class WorkbenchController {
             const recent = initialSessions;
             initialSessions = undefined;
             if (recent && empty && !rows.length) {
-              void this.#initializeDefaultWorkspace(recent, empty, selection).finally(ready);
+              void this.#initializeDefaultWorkspace(recent, empty).finally(ready);
             } else {
               this.#publishWorkspaces(order ? orderedWorkspaces(rows, order) : rows);
               ready();
@@ -2392,9 +2404,13 @@ export class WorkbenchController {
     });
   }
 
-  async #initializeDefaultWorkspace(initialSessions: Promise<void>, initial: WorkspaceItem[], selection: number) {
-    // Only first use depends on the session directory. A later selection owns the view.
+  async #initializeDefaultWorkspace(initialSessions: Promise<void>, initial: WorkspaceItem[]) {
+    const observer = this.#stopWorkspaceObserve;
     await initialSessions;
+    // A stopped subscription also settles its first read, even without a page.
+    if (observer !== this.#stopWorkspaceObserve || !this.#directory) return;
+    const selection = this.#firstWorkspaceSelection;
+    this.#firstWorkspaceSelection = undefined;
     const current = this.store.getSnapshot();
     if (current.sessions.length || current.activeSessionId || current.recentError ||
         current.workspaces !== initial || selection !== this.#selectionSeq) return;
@@ -2414,6 +2430,7 @@ export class WorkbenchController {
   }
 
   #publishWorkspaces(workspaces: WorkspaceItem[]) {
+    this.#firstWorkspaceSelection = undefined;
     const state = this.store.getSnapshot();
     // Captions never hold up a workspace list or a Session restore.
     if (workspaces.some(w => w.location.kind === "ssh")) {
@@ -2671,6 +2688,7 @@ export class WorkbenchController {
   }
 
   #observeRecentSessions() {
+    this.#recentRead?.abort();
     return new Promise<void>(ready => {
       let first = true;
       const stop = (fallback = false) => {
@@ -5221,6 +5239,7 @@ export class WorkbenchController {
     this.onTurnFailure = undefined;
     ++this.#selectionSeq;
     if (typeof window !== "undefined") window.removeEventListener("pagehide", this.#leaveDocument);
+    this.#workspaceRead?.cancel.abort();
     this.#recentRead?.abort();
     this.#ownerRead?.abort();
     this.preferences.disconnect();
