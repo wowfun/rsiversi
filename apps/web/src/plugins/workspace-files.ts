@@ -287,7 +287,7 @@ export function mountWorkspaceFiles(
     reader?.abort();
     reader = undefined;
     stopPreviewWatch();
-    if (viewerFrame?.pending) teardownFrame();
+    teardownFrame();
     resetActivePreview();
   }
 

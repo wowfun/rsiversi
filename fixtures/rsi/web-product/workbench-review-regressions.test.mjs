@@ -1433,6 +1433,7 @@ async function checkLinkedPreview(browser, origin, locale) {
     const viewer = page.frameLocator('.rsi-file-preview iframe');
     const child = viewer.frameLocator('iframe.html-sandbox-host');
     await child.getByRole('heading',{name:'First'}).waitFor();
+    const reader = page.frame({url:"**/preview-local.html"});
     assert.equal(await page.evaluate(()=>Boolean(window.__E2E__.linkedRead)),false);
     await viewer.locator('.preview-bar button').nth(1).click();
     await page.waitForFunction(() => window.__E2E__.linkedRead);
@@ -1449,7 +1450,7 @@ async function checkLinkedPreview(browser, origin, locale) {
     assert(await page.evaluate(() => window.__E2E__.linkedRead.aborted));
 
     await viewer.getByRole("button",{name:locale === "en" ? "Source" : "源码",exact:true}).click();
-    const reader = page.frame({url:"**/preview-local.html"});
+    assert.equal(page.frame({url:"**/preview-local.html"}),reader,"a visible refresh keeps the renderer");
     const source = reader.locator(".code-pre");
     assert.equal(await source.evaluate(el => getComputedStyle(el).fontSize),"14px");
     assert.equal(await reader.locator(".rsi-copy-source").count(),0,"opaque source has no clipboard bridge");
@@ -1480,6 +1481,45 @@ async function checkLinkedPreview(browser, origin, locale) {
     assert(!await source.evaluate(el => getComputedStyle(el).fontFamily.includes("Preview Mono")));
     assert.deepEqual(await reader.evaluate(() => window.appearanceEvents),Array(4).fill("theme"));
     assert.equal(await page.evaluate(() => window.__E2E__.replacementReads),before);
+
+    await viewer.locator('.preview-bar button').first().click();
+    await child.getByRole('heading',{name:'Replacement'}).waitFor();
+    await page.locator('[data-dock-strip-tab="files"]').click();
+    const state=()=>page.evaluate(()=>{
+      const env=window.__E2E__;
+      return {
+        reads:env.replacementReads,
+        watched:[...env.fileWatches].some(item=>item.input.path==="docs/notes.html"),
+        frames:document.querySelectorAll(".rsi-file-viewer iframe").length,
+      };
+    });
+    assert.deepEqual(await state(),{reads:before,watched:true,frames:1});
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.nextPreview=()=>{
+        env.replacementReads++;
+        return {version:"first",body:"<h1>Restored</h1>"};
+      };
+      [...env.fileWatches].find(item=>item.input.path==="docs/notes.html").invalidate();
+    });
+    assert.deepEqual(await state(),{reads:before,watched:false,frames:0});
+    await page.locator('[data-dock-strip-tab^="document:file-"]').click();
+    await child.getByRole("heading",{name:"Restored"}).waitFor();
+    assert(reader.isDetached());
+    assert.deepEqual(await state(),{reads:before+1,watched:true,frames:1});
+
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.removeView=env.slots.forGeneration("alternate@1","alternate").register({
+        slot:"sidebar.right.tab.document",id:"html",key:"html",
+        render(host){ host.textContent="Alternate renderer"; },
+      });
+    });
+    await page.locator(".rsi-file-viewer").getByText("Alternate renderer").waitFor();
+    assert.deepEqual(await state(),{reads:before+1,watched:false,frames:0});
+    await page.evaluate(()=>window.__E2E__.removeView());
+    await child.getByRole("heading",{name:"Restored"}).waitFor();
+    assert.deepEqual(await state(),{reads:before+2,watched:true,frames:1});
   } finally { await page.close(); }
 }
 

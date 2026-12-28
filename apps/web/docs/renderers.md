@@ -894,8 +894,12 @@ and enforce the complete client composition contract:
     preview read nor a watch. The navigator, Chat and comparison actions
     share the pending read and the displayed, watched preview for the
     same byte path. A watcher invalidation reloads a visible file at once.
-    A hidden invalidated tab releases its read and watch, then reads again
-    on its next activation. Unwatched results cannot satisfy a later open.
+    An ordinary tab switch preserves the loaded viewer and its reading
+    position. Refreshing a visible HTML or XLS file reuses the trusted
+    renderer shell. A hidden invalidation or presentation takeover
+    releases the read, watch and renderer frame together. Reactivation
+    starts a fresh read and waits for the new frame's readiness notice.
+    Unwatched results cannot satisfy a later open.
     Each open has one 15 s deadline for the watch, file read and
     initial viewer load together. The deadline and owner cancellation apply
     even if a viewer import cannot itself be interrupted. Mount the
