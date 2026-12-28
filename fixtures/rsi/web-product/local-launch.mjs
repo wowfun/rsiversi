@@ -156,10 +156,11 @@ export async function verifyLocalLaunch(binary, assets, engines = [['chromium', 
         const url = '**/api/v2/' + endpoint;
         await tab.route(url, async route => { await held.promise; await route.continue(); }, {times:1});
         try {
-          await Promise.all([tab.waitForRequest(url), tab.locator(button).press('Enter')]);
+          const [request] = await Promise.all([tab.waitForRequest(url), tab.locator(button).press('Enter')]);
           for (const selector of ['#pair-form button','#reconnect-button','#connect-button']) {
             assert(await tab.locator(selector).isDisabled(), selector + ' during ' + endpoint);
           }
+          return request;
         } finally {
           held.resolve();
         }
@@ -174,13 +175,30 @@ export async function verifyLocalLaunch(binary, assets, engines = [['chromium', 
       const command = await denied.locator('#login-heading code').innerText();
       assert.equal(command, 'rsi devices register browser');
       const receipt = JSON.parse(run(command.split(' ').slice(1)).stdout);
-      await denied.locator('#receipt').fill(JSON.stringify(receipt));
-      await submit(denied, '#connect-button', 'login');
+      const input = denied.locator('#receipt');
+      const incomplete = JSON.stringify({token:'x'.repeat(64)});
+      await input.fill(incomplete);
+      await denied.locator('#connect-button').press('Enter');
+      assert(await input.evaluate(el => el.matches(':focus[aria-invalid=true]')));
+      assert.equal(await input.inputValue(), incomplete);
+      await input.fill(JSON.stringify(receipt));
+      assert.equal(await input.getAttribute('aria-invalid'), null);
+      const login = await submit(denied, '#connect-button', 'login');
+      assert.equal(await login.headerValue('x-rsi-expected-device'), receipt.id);
       await waitForWorkbench(denied);
       await submit(waiting, '#reconnect-button', 'browser-bootstrap');
       await waitForWorkbench(waiting);
       assert.deepEqual(await identity(waiting), await identity(denied));
       await stranger.close();
+
+      const tokenLogin = await browser.newPage();
+      await tokenLogin.goto(new URL(link).origin);
+      await tokenLogin.locator('#receipt').fill(receipt.token);
+      const raw = await submit(tokenLogin, '#connect-button', 'login');
+      assert.equal(await raw.headerValue('x-rsi-expected-device'), null);
+      await waitForWorkbench(tokenLogin);
+      assert.equal((await identity(tokenLogin)).device_id, receipt.id);
+      await tokenLogin.close();
 
       await tab.close();
       await page.close();

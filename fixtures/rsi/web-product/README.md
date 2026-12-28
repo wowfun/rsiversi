@@ -284,7 +284,9 @@ itself negotiates the service connection.
   (including direct authenticated `GET /` with zero pre-mux discovery POSTs),
   actionable `#session-recovery` / `#login-panel` guidance on `401` / `409` / `429`, and device-receipt
   fallback login (`POST /api/v2/login`). The probe verifies the registration command shown
-  on the page and signs in with its receipt. A rejected launch waits for an
+  on the page and signs in with its receipt, including the device identity
+  on the login request. Incomplete receipts keep focus for correction.
+  A rejected launch waits for an
   explicit keyboard action. The probe counts zero workbench script and stylesheet
   requests on login and recovery screens and one of each from the authenticated
   document on successful entry. An anonymous request cannot retrieve the

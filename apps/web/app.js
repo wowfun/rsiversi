@@ -36,6 +36,7 @@ const LAUNCHER_COPY = {
     reconnect: "Reconnect saved session",
     malformedJson: "Device receipt JSON is malformed.",
     invalidToken: "Device receipt does not contain a valid 64-character token.",
+    invalidDevice: "The device ID is missing or invalid. Paste the complete registration receipt.",
     expectedReceipt: "Expected a JSON device receipt or 64-character browser token.",
     checkingSession: "Checking saved browser session…",
     signIn: "Sign in to continue.",
@@ -84,6 +85,7 @@ const LAUNCHER_COPY = {
     reconnect: "重新连接已保存的会话",
     malformedJson: "设备凭据 JSON 格式无效。",
     invalidToken: "设备凭据不包含有效的 64 位令牌。",
+    invalidDevice: "缺少设备 ID 或 ID 无效。请粘贴完整的设备注册凭据。",
     expectedReceipt: "请输入 JSON 设备凭据或 64 位浏览器令牌。",
     checkingSession: "正在检查已保存的浏览器会话…",
     signIn: "请登录以继续。",
@@ -282,11 +284,10 @@ function parseReceipt(raw) {
     if (token.length !== 64) {
       throw new Error(copy.invalidToken);
     }
-    const deviceId =
-      typeof parsed?.device_id === "string" && parsed.device_id.trim()
-        ? parsed.device_id.trim()
-        : null;
-    return { token, deviceId };
+    if (typeof parsed.id !== "string" || !/^[0-9a-f]{32}$/.test(parsed.id)) {
+      throw new Error(copy.invalidDevice);
+    }
+    return { token, deviceId: parsed.id };
   }
   if (trimmed.length === 64 && !/\s/.test(trimmed)) {
     return { token: trimmed, deviceId: null };
@@ -461,6 +462,12 @@ async function reconnect() {
   }
 }
 
+receiptInput?.addEventListener("input", () => {
+  if (!receiptInput.hasAttribute("aria-invalid")) return;
+  receiptInput.removeAttribute("aria-invalid");
+  showError("");
+});
+
 loginForm?.addEventListener("submit", async ev => {
   ev.preventDefault();
   if (!receiptInput) return;
@@ -468,6 +475,7 @@ loginForm?.addEventListener("submit", async ev => {
   try {
     credential = parseReceipt(receiptInput.value);
   } catch (err) {
+    receiptInput.setAttribute("aria-invalid", "true");
     showError(String(err?.message ?? err));
     receiptInput.focus();
     return;

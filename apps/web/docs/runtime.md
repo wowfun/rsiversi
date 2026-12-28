@@ -157,6 +157,10 @@ fresh private key in memory and uses the
 expiry or receipt of the device cookie. A successful exchange reloads the
 authenticated root. Neither the invitation nor its key is stored.
 
+Receipt login reads the `id` and `token` issued by the [Devices
+application](../../terminal/README.md) and supplies the receipt ID as
+`X-Rsi-Expected-Device`. A raw token carries no expected identity. A
+malformed receipt stays in the form for correction.
 Receipt login and Reconnect each use the same browser session as pairing.
 While either request is pending, its status stays visible and the launcher
 disables the other sign-in actions. Failure restores the controls and
