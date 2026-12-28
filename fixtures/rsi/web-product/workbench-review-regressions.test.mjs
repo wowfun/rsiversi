@@ -2787,8 +2787,19 @@ Object.assign(window.__E2E__, {
         await trigger.evaluate(el=>el.scrollIntoView({block:'center'}));
         await touchTargets(trigger, 1);
       }
+      await touchPage.setViewportSize({width:767, height:844});
+      await touchTargets(touchPage.locator('[data-action=close-schedules], [data-action=close-reminder]'), 2);
+      await touchTargets(rules.locator('.rsi-schedule-detail-footer button'), 2);
       await touchPage.locator('[data-action=close-reminder]').tap();
       await touchPage.setViewportSize({width:390, height:844});
+      await touchPage.evaluate(() => {
+        const tasks = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/scheduled-tasks-observe/6/stream'));
+        tasks.handlers.onItem({kind:'complete', pages:0});
+      });
+      await touchTargets(schedules.locator('[data-action=create-reminder]'), 1);
+      await schedules.locator('[data-action=filter-active]').evaluate(filter => filter.scrollIntoView({block:'start'}));
+      assert(await touchPage.locator('.rsi-schedule-list-pane').evaluate(pane => pane.scrollTop > 0));
+      await touchTargets(schedules.locator('[data-slot="shell.leading"] button, [data-action=close-schedules]'), 2);
       await schedules.locator('[data-action=close-schedules]').tap();
       await checkTouchTrajectory(touch, serverOrigin, locale);
       await checkDraftLabels(touchPage, locale);

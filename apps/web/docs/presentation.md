@@ -1997,7 +1997,7 @@ file. Closing the pane or switching sessions releases its reads and preview.
 **Automation tasks** (自动化任务) names the sidebar entry, pin controls and
 main workspace, laid out as a centered `max-width: 960px` catalog column paired
 with a side-by-side `47%` `TaskDetail` drawer (`0.5px` left border, full-width
-below 760px) when creating manually or inspecting a selected task. Scheduled
+at 760px of available space or less) when creating manually or inspecting a selected task. Scheduled
 messages can trigger an assistant turn in the
 linked conversation. Creation, search, status and editing use the same
 task vocabulary. Opening the workspace focuses its `20px` heading (paired with a
@@ -2014,7 +2014,7 @@ field. Further typing that leaves an empty result unchanged does not repeat
 the status announcement or update the filter buttons.
 When the filtered list has no rows, the
 catalog renders a `110px` theme-adaptive `ScheduleEmptyIllustration` SVG, status
-heading, `New automation task` outline action, and—when unfiltered in `Enabled`
+heading, a 36px `New automation task` outline action, and—when unfiltered in `Enabled`
 or `All`—a 2-column × 4-row `ScheduleRecommendations` grid (`40×40px` `R12`
 tinted blue icon tile swapping to `+` on hover/focus, title, description, and
 `14px` clock schedule line). The side-by-side `TaskDetail` drawer provides a
@@ -2022,8 +2022,10 @@ tinted blue icon tile swapping to `+` on hover/focus, title, description, and
 now`, `Delete`), and `×` close controls, a `112..160px` `R16` instruction
 textarea, `R16` `48px`-row rule cards (workspace/session target, repeat
 frequency, date/clock controls, interval stepper, time zone), delivery history
-records, and a sticky `Discard`/`Cancel` + `Save` footer. On compact screens the workspace header opens
-the navigation drawer in place. Closing the drawer restores its toggle and keeps
+records, and a sticky `Discard`/`Cancel` + `Save` footer. On compact screens
+the 48px navigation strip keeps the drawer toggle and Back to conversation
+above the scrolling catalog and any adjacent detail. Both controls stay reachable as filters and
+recommendations scroll. Closing the drawer restores its toggle and keeps
 the current filter and search. On coarse pointers, the header controls,
 filters, search, clear, detail close, actions menus and editor picker buttons
 each have at least 44 CSS pixels of touch area in both dimensions. The
