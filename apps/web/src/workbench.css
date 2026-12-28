@@ -4855,7 +4855,7 @@ html[lang^="en"] .rsi-transcript:not([aria-labelledby="rsi-tab-trajectory"]) .rs
   line-height: calc(1em + 10px);
 }
 .rsi-entry-assistant .rsi-entry-body > p { margin: 0; }
-.rsi-entry-assistant .rsi-entry-body > p + p:not(.rsi-md-literal) {
+.rsi-entry-assistant .rsi-entry-body > p:not(:first-child, .rsi-md-literal) {
   margin-block-start: 16px;
 }
 .rsi-md-literal, .rsi-entry-body p { white-space: pre-wrap; }

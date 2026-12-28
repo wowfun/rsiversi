@@ -19051,9 +19051,16 @@ async function checkStreamingMarkdown(page) {
     const margin = getComputedStyle(first).marginBottom;
     const second = show("First\n\nSecond").lastElementChild;
     const gap = second.getBoundingClientRect().top - first.getBoundingClientRect().bottom;
-    if (second.previousElementSibling !== first || Math.abs(gap - 16) > 0.01 || margin !== getComputedStyle(first).marginBottom) {
+    if (second.previousElementSibling !== first || Math.abs(gap - 16) > 0.01 ||
+        getComputedStyle(first).marginTop !== "0px" || margin !== getComputedStyle(first).marginBottom) {
       throw Error("Appended paragraph changed its predecessor or gap: " +
         JSON.stringify({margin, after:getComputedStyle(first).marginBottom, gap}));
+    }
+    const afterList = show("First\n\n- One\n\nNext").lastElementChild;
+    const literal = show("First\n\n- One\n\nNext\n\n<div>literal</div>").lastElementChild;
+    if (afterList.previousElementSibling?.tagName !== "UL" || getComputedStyle(afterList).marginTop !== "16px" ||
+        !literal.classList.contains("rsi-md-literal") || getComputedStyle(literal).marginTop !== "0px") {
+      throw Error("Only prose after the first block adds a paragraph gap");
     }
     const initial = show(prefix);
     const controls = new MutationObserver(() => {});
