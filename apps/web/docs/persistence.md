@@ -67,9 +67,11 @@ attachments stream directly over `POST /api/v2/media/publish-file`
 empty files and displays sub-kibibyte sizes in bytes. A long attachment name
 keeps the longest complete Unicode prefix of its sanitized leaf that fits
 255 UTF-8 bytes, subject to the [portable name rules](../../../crates/rsi-media/protocol/README.md).
-The composer uses the Host's receipt for the exact uploaded byte count and
-content identity. Browser byte progress is provisional. The draft holds a
-retryable file only in memory. Receipt releases the upload source. An unsent
+After publication the visible filename, tooltip and removal control use the
+same portable name as the Host receipt and the submitted message. The receipt
+also supplies the exact byte count and content identity. Browser byte progress
+is provisional. The draft holds a retryable file only in memory. Receipt
+releases the upload source. An unsent
 image keeps a handle to its original browser Blob to recreate an evicted
 thumbnail on demand. This handle is local to the draft occurrence and released
 on submission, removal, disconnection or disposal. A rejected file keeps its

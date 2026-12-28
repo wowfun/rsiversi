@@ -22053,6 +22053,18 @@ async function checkFileIntake(context, origin, locale) {
     assert.deepEqual(requests.sort(),['refused.txt','retry.txt','retry.txt','wait.txt']);
     assert.deepEqual(await cards.locator('bdi').allTextContents(),['wait.txt','retry.txt']);
     assert(await cards.last().locator('.rsi-chip-remove').evaluate(el => document.activeElement === el));
+    assert.equal(await drop('drop','report:1?.txt'),false);
+    const receipt = cards.last();
+    await page.locator('.rsi-file-card.rsi-chip').nth(2).waitFor();
+    const name = receipt.locator('bdi');
+    assert.equal(await name.textContent(), 'report_1_.txt');
+    assert.equal(await name.getAttribute('title'), 'report_1_.txt');
+    assert.match(await receipt.locator('.rsi-chip-remove').getAttribute('aria-label'), /report_1_\.txt$/);
+    await receipt.scrollIntoViewIfNeeded();
+    if (report) await page.screenshot({path:join(report,'file-receipt-'+locale+'.png')});
+    await receipt.locator('.rsi-chip-remove').press('Enter');
+    assert.deepEqual(await cards.locator('bdi').allTextContents(),['wait.txt','retry.txt']);
+    assert(await cards.last().locator('.rsi-chip-remove').evaluate(el => document.activeElement === el));
   } finally {
     release.resolve();
     await page.close();

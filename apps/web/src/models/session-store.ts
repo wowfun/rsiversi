@@ -3510,7 +3510,7 @@ export class WorkbenchController {
       return null;
     }
     const abort = new AbortController();
-    const pending: Exclude<DraftFile, PublishedFileRef> = {name, bytes:file.size, source:file, abort};
+    const pending: Exclude<DraftFile, PublishedFileRef> = {name, bytes:file.size, abort};
     const onProgress = (bytes: number) => {
       pending.loaded = bytes;
       pending.report?.(bytes);

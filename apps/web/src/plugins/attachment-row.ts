@@ -19,22 +19,24 @@ export function createAttachmentRow(controller: WorkbenchController | SessionVie
   element.append(extension, strip, status);
   let listed: DraftFile[] = [];
   let custom = false;
-  const cardFiles = new WeakMap<HTMLElement, DraftFile>();
-  const cardPendingEls = new WeakMap<HTMLElement, { progress?: HTMLProgressElement; retry?: HTMLButtonElement }>();
 
   function formatSize(bytes: number): string {
     return bytes < 1024 ? `${bytes} B` : `${Math.ceil(bytes / 1024)} KiB`;
   }
 
-  function upgradePendingCard(card: HTMLElement, prev: DraftFile, file: PublishedFileRef): void {
-    if (!isPublished(prev)) prev.report = undefined;
-    cardFiles.set(card, file);
-    const pendingEls = cardPendingEls.get(card);
-    cardPendingEls.delete(card);
-    const remove = card.lastElementChild as HTMLButtonElement;
-    if (prev.name !== file.name) {
-      remove.setAttribute("aria-label", t("composer.removeAttachment", { name: file.name }));
+  function removeCard(this: HTMLButtonElement) {
+    const card = this.parentElement;
+    if (card?.parentElement !== strip) return;
+    const file = listed[Array.prototype.indexOf.call(strip.children, card)]!;
+    if (doc.activeElement === this) {
+      const neighbor = card.nextElementSibling ?? card.previousElementSibling;
+      (neighbor?.querySelector<HTMLButtonElement>(".rsi-chip-remove") ?? promptInput).focus();
     }
+    controller.removePendingAttachment(file);
+  }
+
+  function upgradePendingCard(card: HTMLElement, file: PublishedFileRef) {
+    const remove = card.lastElementChild!;
     const thumb = attachmentThumbnail(file, "rsi-attachment-thumb");
     if (thumb) {
       thumb.title = `${file.name} (${formatSize(file.bytes)})`;
@@ -42,10 +44,7 @@ export function createAttachmentRow(controller: WorkbenchController | SessionVie
       card.insertBefore(thumb, remove);
       card.classList.add("rsi-thumb-card");
     } else {
-      pendingEls?.progress?.remove();
-      pendingEls?.retry?.remove();
-      delete card.dataset.failed;
-      card.removeAttribute("title");
+      card.querySelector("progress")!.remove();
     }
     card.classList.add("rsi-chip");
     card.dataset.fileId = file.id;
@@ -53,7 +52,6 @@ export function createAttachmentRow(controller: WorkbenchController | SessionVie
 
   function fileCard(file: DraftFile) {
     const card = doc.createElement("div");
-    cardFiles.set(card, file);
     card.className = "rsi-file-card";
     if (isPublished(file)) {
       card.classList.add("rsi-chip");
@@ -81,7 +79,6 @@ export function createAttachmentRow(controller: WorkbenchController | SessionVie
           file.report = bytes => { progress.value = bytes; };
           progress.setAttribute("aria-label", t("composer.progress", {name:file.name}));
           text.append(progress);
-          cardPendingEls.set(card, { progress });
         } else {
           card.dataset.failed = "";
           info.setAttribute("role", "alert");
@@ -96,7 +93,6 @@ export function createAttachmentRow(controller: WorkbenchController | SessionVie
             retry.append(icon(doc, "refresh-sm"));
             retry.addEventListener("click", () => void controller.attachFile(source, file));
             card.append(retry);
-            cardPendingEls.set(card, { retry });
           }
         }
       }
@@ -106,15 +102,7 @@ export function createAttachmentRow(controller: WorkbenchController | SessionVie
     remove.className = "rsi-chip-remove";
     remove.append(icon(doc, "close"));
     remove.setAttribute("aria-label", t("composer.removeAttachment", { name: file.name }));
-    remove.addEventListener("click", () => {
-      if (!card.parentNode) return;
-      const current = cardFiles.get(card) ?? file;
-      if (doc.activeElement === remove) {
-        const neighbor = card.nextElementSibling ?? card.previousElementSibling;
-        (neighbor?.querySelector<HTMLButtonElement>(".rsi-chip-remove") ?? promptInput).focus();
-      }
-      controller.removePendingAttachment(current);
-    });
+    remove.addEventListener("click", removeCard);
     card.append(remove);
     return card;
   }
@@ -133,16 +121,12 @@ export function createAttachmentRow(controller: WorkbenchController | SessionVie
       oldEnd--;
       newEnd--;
     }
-    if (
-      oldEnd - start === 1 &&
-      newEnd - start === 1 &&
-      !isPublished(listed[start]!) &&
-      !(listed[start] as { error?: string }).error &&
-      isPublished(files[start]!)
-    ) {
-      const existingCard = strip.children[start] as HTMLElement | undefined;
-      if (existingCard) {
-        upgradePendingCard(existingCard, listed[start]!, files[start] as PublishedFileRef);
+    if (oldEnd - start === 1 && newEnd - start === 1) {
+      const prev = listed[start]!;
+      const file = files[start]!;
+      if (!isPublished(prev) && prev.abort && isPublished(file) && prev.name === file.name && prev.bytes === file.bytes) {
+        prev.report = undefined;
+        upgradePendingCard(strip.children[start] as HTMLElement, file);
         listed = files;
         return;
       }
