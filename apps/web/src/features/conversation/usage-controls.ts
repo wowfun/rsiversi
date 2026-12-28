@@ -243,10 +243,15 @@ export function createUsageControls(doc: Document, slots?: SlotRegistry) {
   let locale = localeStore.getSnapshot();
   const hosts = new Map<Stat, HTMLElement>();
 
+  function clearReading(host: HTMLElement) {
+    release(host);
+    if (host.firstChild) host.replaceChildren();
+  }
+
   function showContext(host: HTMLElement) {
     const context = snapshot?.context;
     if (host.hidden !== !context) host.hidden = !context;
-    if (!context) return release(host);
+    if (!context) return clearReading(host);
     let meter = host.querySelector("button");
     if (!meter) {
       meter = readingButton("context");
@@ -284,11 +289,7 @@ export function createUsageControls(doc: Document, slots?: SlotRegistry) {
     }
     const label = primary || rate;
     if (host.hidden !== !label) host.hidden = !label;
-    if (!label) {
-      release(host);
-      if (host.firstChild) host.replaceChildren();
-      return;
-    }
+    if (!label) return clearReading(host);
     let control = host.firstElementChild as HTMLElement | null;
     if (control?.tagName !== (compact ? "SPAN" : "BUTTON")) {
       control = compact ? doc.createElement("span") : readingButton(id);

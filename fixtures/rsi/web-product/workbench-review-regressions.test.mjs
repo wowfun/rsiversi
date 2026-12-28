@@ -16768,6 +16768,15 @@ async function checkConversationScroll(context, origin, locale) {
   }
 }
 
+async function setPendingChoice(page, pending) {
+  await page.evaluate(pending => window.__E2E__.controller.store.setState(s => ({
+    ...s, questions:pending ? [{
+      id:"takeover", session_id:s.activeSessionId, turn_id:"t1",
+      questions:[{id:"which",prompt:"Which folder?",options:[]}],
+    }] : [],
+  })), pending);
+}
+
 async function checkUsageControls(context, origin, locale) {
   const page = await context.newPage();
   try {
@@ -16956,6 +16965,18 @@ async function checkUsageControls(context, origin, locale) {
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'context-mobile-'+locale+'.png')});
     await page.keyboard.press('Escape');
     assert(await meter.evaluate(button => button === document.activeElement));
+    const originalMeter = await meter.elementHandle();
+    await meter.click();
+    await popup.waitFor();
+    await setPendingChoice(page, true);
+    await page.locator('form[data-question-id="takeover"]').waitFor();
+    assert(await dock.isHidden());
+    const openDuringQuestion = await popup.count();
+    await setPendingChoice(page, false);
+    assert(await meter.isVisible(), "withdrawing a question restores the readings");
+    assert.equal(openDuringQuestion, 0, "a question dismisses the open breakdown");
+    assert(await meter.evaluate((node, original) => node === original, originalMeter));
+    await originalMeter.dispose();
     for (const [reading,icon] of [[activity,"gauge"],[usage,"tokens"]]) {
       const symbol = reading.locator(`svg[data-icon="${icon}"]`);
       assert(await symbol.isVisible());
@@ -21211,6 +21232,14 @@ async function checkFileIntake(context, origin, locale) {
     });
     assert.equal(await drop('drop','ignore.txt'),false);
     await page.locator('#intake-modal').evaluate(el => el.remove());
+    await drop('dragover','ignore-question.txt');
+    await overlay.waitFor();
+    await setPendingChoice(page, true);
+    assert(await overlay.isHidden(), "a pending question retires the drop target");
+    assert.equal(await drop('dragover','ignore-question.txt'),false);
+    assert(await overlay.isHidden());
+    assert.equal(await drop('drop','ignore-question.txt'),false);
+    await setPendingChoice(page, false);
     await drop('dragover','wait.txt');
     assert.equal(await drop('drop','wait.txt','retry.txt','refused.txt'),false);
     await overlay.waitFor({state:'hidden'});

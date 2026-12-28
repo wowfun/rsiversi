@@ -1257,6 +1257,10 @@ Question cards render an elevated `R20` composer takeover (`--rsi-elevation-pane
 on `--rsi-surface-layer-2`) with a single collapse action, `20x20` numbered
 or checkbox option rows with `(Recommended)` badges, an inline custom free-text
 answer row, and a footer with a question pager (`1 / N`) and Submit/Next.
+During takeover, the input and its readings hide together. Dismiss open
+composer menus, usage details and file drop targets. When the question
+leaves, restore the current Session's readings without another history or
+metrics read. Same-Session controls stay mounted.
 Skip defers an unanswered question when there is another unanswered prompt.
 It never sends an empty answer.
 Long documents scroll within the card. Answers and decision buttons wrap
@@ -1782,6 +1786,7 @@ Focus returns to the editor.
 Dragging external files over a conversation shows a full-window drop target
 and the per-file limit. File drops outside an active composer or into an
 open dialog cannot navigate the document or change the background draft.
+This includes drops while a question occupies the composer.
 A local drop handler can claim the event first. Folder drops explain that
 only files can be attached. Internal Session and workspace drags remain
 composer targets and keep their reference and path semantics.
@@ -3291,10 +3296,12 @@ its own values. Escape returns focus to the opener. Leaving Chat, switching
 Sessions, clicking outside or removing the opener dismisses the breakdown
 and releases its contents. Switching between Chat and Trajectory retains
 the Session readings and closes an open breakdown. The context meter
-provides its own breakdown in either view, independent of the Session panel. Detached controls cannot
-reopen it. A completed Turn can open its own token breakdown when the loaded
-history includes the Turn's start and all attempts have exact usage. The usage icon includes the Turn
-number and token total in its accessible name and tooltip. Usage and
+provides its own breakdown in either view, independent of the Session panel.
+Losing a reading removes its control. Detached controls cannot reopen it.
+A completed Turn can open its own token breakdown when the loaded history
+includes the Turn's start and all attempts have exact usage. The usage icon
+includes the Turn number and token total in its accessible name and tooltip.
+Usage and
 comparison controls use the Session’s one-based number from the Turn
 outline, including earlier pages. Manual compaction consumes no number. A wide action
 row also shows the total beside the icon. Changing to Compact leaves only

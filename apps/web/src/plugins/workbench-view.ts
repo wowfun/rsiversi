@@ -984,7 +984,7 @@ export function mountWorkbenchApp(
       return !standardActions.hidden && button.isConnected && !button.hidden && !button.disabled;
     },
     onExecuteBuiltinCommand: builtin => {
-      if (takeover || customBar) return;
+      if (!nativeComposerActive()) return;
       if (builtin === "file") {
         const {draft} = controller.store.getSnapshot();
         const picker = doc.createElement("input");
@@ -1161,10 +1161,6 @@ export function mountWorkbenchApp(
   seatSize.observe(scrollBody, {box:"border-box"});
   seatSize.observe(composerSeat, {box:"border-box"});
   function syncStatistics() {
-    if (composerCard.hidden) {
-      statistics.dock.hidden = true;
-      return;
-    }
     const state = controller.store.getSnapshot();
     const session = !transcript.hidden && trajectory && !isBlank(state) ? state.activeSessionId : displayedChat;
     statistics.update(session, activeTelemetry,
@@ -1287,8 +1283,9 @@ export function mountWorkbenchApp(
     promptInput.focus();
   };
 
+  const nativeComposerActive = () => !composerCard.hidden && !takeover && !customBar;
   const composerAddressable = () =>
-    !takeover && !customBar && composerCard.isConnected &&
+    nativeComposerActive() && composerCard.isConnected &&
     panelArea.hidden &&
     drawerScrim.hidden && !root.querySelector('dialog[open], [aria-modal="true"]:not([hidden])');
 
@@ -1420,7 +1417,7 @@ export function mountWorkbenchApp(
     }
   }
   function submitPrompt(alternate: boolean) {
-    if (sendBtn.disabled || takeover || customBar) return;
+    if (sendBtn.disabled || !nativeComposerActive()) return;
     const claim = suggestions.getCommandClaim();
     const state = controller.store.getSnapshot();
     if (claim) {
@@ -4556,9 +4553,9 @@ export function mountWorkbenchApp(
 
   function syncQuestionTakeover(state: WorkbenchModelState) {
     const questionTakeover = Boolean(state.questions.length && !state.questions[0]?.review);
+    if (composerCard.hidden === questionTakeover) return;
     composerCard.hidden = questionTakeover;
-    if (questionTakeover) statistics.dock.hidden = true;
-    else syncStatistics();
+    if (questionTakeover) closeComposerOverlays();
   }
   let realInteractions: ReturnType<typeof createInteractionCards> | undefined;
   let interactionKey: string | undefined;
@@ -5644,12 +5641,14 @@ export function mountWorkbenchApp(
     if (permissionPresets.menu.matches(":popover-open")) permissionPresets.menu.hidePopover();
   }
 
+  function closeComposerOverlays() {
+    closeComposerMenus();
+    if (statistics.popup.matches(":popover-open")) statistics.popup.hidePopover();
+    resetComposerDrop();
+  }
+
   function syncReplacement(selected: HTMLElement | null, restore: boolean) {
-    if (selected) {
-      closeComposerMenus();
-      if (statistics.popup.matches(":popover-open")) statistics.popup.hidePopover();
-      resetComposerDrop();
-    }
+    if (selected) closeComposerOverlays();
     if (!restore) return;
     const active = takeover ?? customBar;
     const target = active

@@ -5396,6 +5396,7 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary:disabled {
   font-variant-numeric: tabular-nums;
 }
 
+.rsi-composer[hidden] + .rsi-stat-dock { display: none; }
 .rsi-composer:has(+ .rsi-stat-dock:not([hidden])) { margin-block-end: 2px; }
 .rsi-stat-dock > [data-composer-stat="context"] { flex: none; }
 .rsi-stat-dock > [data-composer-stat],

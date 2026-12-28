@@ -861,6 +861,8 @@ test("Context meter follows only its session and updates independently of token 
     assert.equal(meter.textContent, reading);
     assert.equal(meter.getAttribute("aria-label"), reading + " of context used");
   }
+  statistics.update("sess_1", {sessionId:"sess_1", tokens:compact.tokens}, "compact");
+  assert.ok(!statistics.dock.querySelector("[data-context-meter]"), "a lost reading retires its control");
   statistics.update("sess_2", metrics, "compact");
   assert.ok(statistics.dock.querySelector("[data-composer-stat=context]").hidden);
   statistics.dispose();
