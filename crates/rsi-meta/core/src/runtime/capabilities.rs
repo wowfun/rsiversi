@@ -3,9 +3,9 @@
 use super::*;
 
 pub(crate) struct CapabilityEntry {
-    owner: Owner,
+    pub(super) owner: Owner,
     pub(crate) binding: Arc<ProviderBinding>,
-    issuer: Arc<AdmissionLease>,
+    pub(super) issuer: Arc<AdmissionLease>,
     _reservation: ResourceReservation,
 }
 
@@ -93,29 +93,6 @@ impl CapabilityEntry {
         } else {
             Ok(())
         }
-    }
-
-    pub(super) fn acquire_use(self: &Arc<Self>) -> Result<CapabilityUse> {
-        if !self.issuer.try_acquire() {
-            return Err(MetaError::StaleCapability);
-        }
-        Ok(CapabilityUse(Arc::clone(self)))
-    }
-}
-
-pub(crate) struct CapabilityUse(Arc<CapabilityEntry>);
-
-impl Drop for CapabilityUse {
-    fn drop(&mut self) {
-        self.0.issuer.release();
-    }
-}
-
-impl fmt::Debug for CapabilityUse {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("CapabilityUse")
-            .finish_non_exhaustive()
     }
 }
 

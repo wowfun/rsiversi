@@ -18,7 +18,8 @@ pub(super) struct CallDriver {
     pub(super) maximum_message_bytes: usize,
     pub(super) maximum_capabilities_per_message: usize,
     pub(super) call_lease: Arc<CallLease>,
-    pub(super) capability_use: CapabilityUse,
+    pub(super) capability: Arc<CapabilityEntry>,
+    pub(super) transferred_issuer: Option<LeaseGuard>,
     pub(super) provider_lease: LeaseGuard,
     pub(super) runtime: Runtime,
 }
@@ -43,7 +44,8 @@ impl CallDriver {
             maximum_message_bytes,
             maximum_capabilities_per_message,
             call_lease,
-            capability_use,
+            capability,
+            transferred_issuer,
             provider_lease,
             runtime,
         } = self;
@@ -90,7 +92,8 @@ impl CallDriver {
         // unique terminal is published and generation leases are released.
         terminal.send(ResponseMessage::Terminal(terminal_result));
         drop(provider_lease);
-        drop(capability_use);
+        drop(transferred_issuer);
+        drop(capability);
         drop(call_lease);
         cancellation.cancel();
     }

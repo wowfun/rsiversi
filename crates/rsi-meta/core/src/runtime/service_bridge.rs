@@ -40,12 +40,25 @@ impl Runtime {
     #[allow(clippy::too_many_lines)] // Admission, tracing, channels, and the owned task form one seam.
     pub(crate) fn open_service(&self, handle: &Capability) -> Result<CapabilityCall> {
         let caller_owner = handle.holder.owner.ok_or(MetaError::StaleCapability)?;
-        let capability_use = handle.entry.acquire_use()?;
+        let issuer = handle
+            .entry
+            .issuer
+            .acquire()
+            .ok_or(MetaError::StaleCapability)?;
         let binding = &handle.entry.binding;
-        let (caller_lease, provider) = {
+        let (caller_lease, transferred_issuer, provider) = {
             let state = self.inner.state.lock().expect("runtime state poisoned");
-            let lease = caller_owner.acquire_call(&state)?;
-            (lease, state.fibers.get(&binding.provider).cloned())
+            rsi_counters::observe!(Verification);
+            let (caller, transferred) = if caller_owner == handle.entry.owner {
+                (issuer, None)
+            } else {
+                (caller_owner.acquire_call(&state)?, Some(issuer))
+            };
+            (
+                caller,
+                transferred,
+                state.fibers.get(&binding.provider).cloned(),
+            )
         };
         let runtime_admission = self.begin_admission()?;
         let deadline = self
@@ -132,7 +145,8 @@ impl Runtime {
             maximum_message_bytes,
             maximum_capabilities_per_message,
             call_lease: Arc::clone(&call_lease),
-            capability_use,
+            capability: Arc::clone(&handle.entry),
+            transferred_issuer,
             provider_lease: lease,
             runtime,
         };

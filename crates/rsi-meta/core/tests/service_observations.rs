@@ -101,12 +101,12 @@ async fn one_call_pins_its_holder_through_the_last_inbox_read() {
         assert_eq!(
             opened[Category::Verification as usize],
             2,
-            "holder and provider"
+            "holder identity and provider"
         );
         assert_eq!(
             opened[Category::Locking as usize],
-            4,
-            "registry, holder, provider, endpoint"
+            3,
+            "registry, provider and endpoint; the issuing lease already pins the holder"
         );
     }
 }

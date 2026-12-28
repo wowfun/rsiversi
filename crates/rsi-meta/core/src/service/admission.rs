@@ -13,19 +13,15 @@ impl AdmissionLease {
     const ACTIVE: usize = Self::CLOSED - 1;
 
     pub(crate) fn acquire(self: &Arc<Self>) -> Option<LeaseGuard> {
-        self.try_acquire().then(|| LeaseGuard {
-            lease: Arc::clone(self),
-        })
-    }
-
-    /// For guards that already retain the owner of this gate.
-    pub(crate) fn try_acquire(&self) -> bool {
         self.state
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
                 // The count cannot carry into the high closure bit.
                 (current < Self::ACTIVE).then(|| current + 1)
             })
-            .is_ok()
+            .ok()
+            .map(|_| LeaseGuard {
+                lease: Arc::clone(self),
+            })
     }
 
     pub(crate) fn is_closed(&self) -> bool {
@@ -45,7 +41,7 @@ impl AdmissionLease {
         }
     }
 
-    pub(crate) fn release(&self) {
+    fn release(&self) {
         let previous = self.state.fetch_sub(1, Ordering::AcqRel);
         debug_assert_ne!(previous & Self::ACTIVE, 0);
         if previous == (Self::CLOSED | 1) {

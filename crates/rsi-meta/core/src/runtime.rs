@@ -58,8 +58,8 @@ mod service_bridge;
 mod state;
 mod supplies;
 
+pub(crate) use capabilities::CapabilityEntry;
 pub use capabilities::DetachedCapability;
-pub(crate) use capabilities::{CapabilityEntry, CapabilityUse};
 pub(crate) use effects::CallbackLease;
 pub use effects::{CallerEffect, EffectHandle, EffectTxn};
 use effects::{EffectRecord, GenerationBudget, OwnedEffect};
