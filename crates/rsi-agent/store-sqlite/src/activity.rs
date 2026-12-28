@@ -1,4 +1,6 @@
+use super::blanks::BlankStore;
 use super::catalog_records::{ActivityMeta, MAXIMUM_SESSION_META_BYTES};
+use super::session_store::session_id_from_row;
 use super::text::{borrowed_text, optional_borrowed_bytes};
 use super::{
     Connection, Result, SessionId, SqliteStore, StoreError, decode_json, decode_u64, encode_json,
@@ -219,7 +221,7 @@ impl SqliteStore {
                     result.push(blanks.get(session).map(super::blanks::blank_activity_row));
                     continue;
                 }
-                let row = activity_row(raw, None)?;
+                let row = activity_row(raw, activity_cursor(raw, 3)?, None)?;
                 if row.session_id != *session
                     || row.created_at_ms == 0
                     || row.last_activity_ms < row.created_at_ms
@@ -256,60 +258,22 @@ impl SqliteStore {
         }
         let locations = locations.clone();
         let coordinates = scope.coordinates().cloned();
-        let ordering = if matches!(scope, ActivityScope::WorkspaceWithoutFacts(_)) {
-            Ordering::ActivityWithoutFacts
-        } else {
-            Ordering::Activity
-        };
+        let without_facts = matches!(scope, ActivityScope::WorkspaceWithoutFacts(_));
         let after = after.cloned();
         let owner = std::sync::Arc::clone(&self.inner);
         self.with_reader(move |connection| {
-            let transaction = crate::read_snapshot(connection)?;
             let key = coordinates.as_ref().map(coordinates_key).transpose()?;
             let workspace = coordinates.as_ref().zip(key.as_deref());
-            let view = owner.blanks.view();
-            let mut sessions = read_rows(
-                &transaction,
+            let page = read_page(
+                connection,
+                &owner.blanks,
                 &locations,
                 workspace,
-                ordering,
-                after.as_ref(),
-                limit + 1,
-            )?;
-            let (blank_rows, blank_newest) = view.matching_activity_rows(
-                &locations,
-                coordinates.as_ref(),
-                after.as_ref(),
-                limit + 1,
-            );
-            drop(view);
-            let sql_newest = if after.is_none() {
-                sessions.first().map(StoreActivityRow::cursor)
-            } else {
-                read_rows(&transaction, &locations, workspace, ordering, None, 1)?
-                    .first()
-                    .map(StoreActivityRow::cursor)
-            };
-            let newest = sql_newest.max(blank_newest);
-            if !blank_rows.is_empty() {
-                sessions.extend(blank_rows);
-                sessions.sort_unstable_by(|left, right| {
-                    right
-                        .last_activity_ms
-                        .cmp(&left.last_activity_ms)
-                        .then_with(|| right.session_id.cmp(&left.session_id))
-                });
-            }
-            let has_more = sessions.len() > limit;
-            sessions.truncate(limit);
-            let page = StoreActivityPage {
+                without_facts,
                 after,
-                sessions,
-                has_more,
-                newest,
-            };
+                limit,
+            )?;
             page.validate(coordinates.as_ref(), limit)?;
-            transaction.commit().map_err(sql_error)?;
             Ok(page)
         })
         .await
@@ -337,15 +301,7 @@ impl SqliteStore {
             let mut members = Vec::new();
             while let Some(row) = rows.next().map_err(sql_error)? {
                 members.push((
-                    SessionId::new(
-                        borrowed_text(
-                            row,
-                            0,
-                            rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES,
-                        )
-                        .map_err(sql_error)?,
-                    )
-                    .map_err(|error| StoreError::Corrupt(error.to_string()))?,
+                    session_id_from_row(row)?,
                     row_coordinates(row, coordinates.as_ref())?,
                     decode_u64("member creation", row.get(2).map_err(sql_error)?)?,
                     decode_u64("member activity", row.get(3).map_err(sql_error)?)?,
@@ -356,32 +312,102 @@ impl SqliteStore {
         .await
     }
 }
-fn read_rows(
+fn read_page(
     connection: &Connection,
+    blanks: &BlankStore,
     locations: &ExecutionLocations,
     workspace: Option<(&ExecutionCoordinates, &str)>,
-    ordering: Ordering<'_>,
-    after: Option<&StoreActivityCursor>,
+    without_facts: bool,
+    after: Option<StoreActivityCursor>,
     limit: usize,
-) -> Result<Vec<StoreActivityRow>> {
+) -> Result<StoreActivityPage> {
     let (sql, parameters) = ordered_query(
         locations,
         workspace,
-        ordering,
-        after.map(|cursor| (cursor.last_activity_ms, &cursor.session_id)),
-        limit,
+        Ordering::Activity { without_facts },
+        after
+            .as_ref()
+            .map(|cursor| (cursor.last_activity_ms, &cursor.session_id)),
+        limit + 1,
     )?;
     let mut statement = connection.prepare_cached(&sql).map_err(sql_error)?;
     rsi_counters::observe!(Budgets);
     let mut rows = statement
         .query(rusqlite::params_from_iter(parameters))
         .map_err(sql_error)?;
-    let mut result = Vec::new();
     let coordinates = workspace.map(|(coordinates, _)| coordinates);
-    while let Some(row) = rows.next().map_err(sql_error)? {
-        result.push(activity_row(row, coordinates)?);
+    let view;
+    let (mut current, head) = if after.is_none() {
+        view = blanks.view();
+        (rows.next().map_err(sql_error)?, None)
+    } else {
+        let (sql, parameters) = ordered_query(
+            locations,
+            workspace,
+            Ordering::ActivityHead { without_facts },
+            None,
+            1,
+        )?;
+        let mut statement = connection.prepare_cached(&sql).map_err(sql_error)?;
+        rsi_counters::observe!(Budgets);
+        let mut heads = statement
+            .query(rusqlite::params_from_iter(parameters))
+            .map_err(sql_error)?;
+        // Keep the head SELECT active through the first page step to share its snapshot.
+        view = blanks.view();
+        match heads.next().map_err(sql_error)? {
+            Some(row) => (
+                rows.next().map_err(sql_error)?,
+                Some(activity_cursor(row, 1)?),
+            ),
+            None => (None, None),
+        }
+    };
+    let (compact, compact_newest) =
+        view.matching_activity_rows(locations, coordinates, after.as_ref(), limit + 1);
+    drop(view);
+
+    let mut compact = compact.into_iter().peekable();
+    let mut sessions = Vec::new();
+    'catalog: while sessions.len() < limit
+        && let Some(row) = current
+    {
+        let cursor = activity_cursor(row, 3)?;
+        while let Some(blank) = compact.next_if(|blank| {
+            (blank.last_activity_ms, &blank.session_id)
+                > (cursor.last_activity_ms, &cursor.session_id)
+        }) {
+            sessions.push(blank);
+            if sessions.len() == limit {
+                break 'catalog;
+            }
+        }
+        sessions.push(activity_row(row, cursor, coordinates)?);
+        current = rows.next().map_err(sql_error)?;
     }
-    Ok(result)
+    sessions.extend(compact.by_ref().take(limit - sessions.len()));
+    let has_more = current.is_some() || compact.peek().is_some();
+    let newest = if after.is_none() {
+        sessions.first().map(StoreActivityRow::cursor)
+    } else {
+        head.max(compact_newest)
+    };
+    Ok(StoreActivityPage {
+        after,
+        sessions,
+        newest,
+        has_more,
+    })
+}
+
+fn activity_cursor(row: &rusqlite::Row<'_>, timestamp: usize) -> Result<StoreActivityCursor> {
+    Ok(StoreActivityCursor {
+        session_id: session_id_from_row(row)?,
+        last_activity_ms: decode_u64(
+            "indexed activity timestamp",
+            row.get(timestamp).map_err(sql_error)?,
+        )?,
+    })
 }
 
 fn row_coordinates<'a>(
@@ -397,6 +423,7 @@ fn row_coordinates<'a>(
 
 fn activity_row(
     row: &rusqlite::Row<'_>,
+    cursor: StoreActivityCursor,
     coordinates: Option<&ExecutionCoordinates>,
 ) -> Result<StoreActivityRow> {
     let coordinates = row_coordinates(row, coordinates)?.into_owned();
@@ -411,19 +438,11 @@ fn activity_row(
     )?;
     Ok(StoreActivityRow {
         prompt_title: meta.t.map(|title| title.0.into_owned()),
-        session_id: SessionId::new(
-            borrowed_text(
-                row,
-                0,
-                rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES,
-            )
-            .map_err(sql_error)?,
-        )
-        .map_err(|error| StoreError::Corrupt(error.to_string()))?,
+        session_id: cursor.session_id,
         coordinates,
         working_directory,
         created_at_ms: decode_u64("indexed creation timestamp", row.get(2).map_err(sql_error)?)?,
-        last_activity_ms: decode_u64("indexed activity timestamp", row.get(3).map_err(sql_error)?)?,
+        last_activity_ms: cursor.last_activity_ms,
         durable_fact_seq: meta.fs,
         durable_control_seq: meta.cs,
     })
@@ -431,8 +450,8 @@ fn activity_row(
 
 #[derive(Clone, Copy)]
 pub(super) enum Ordering<'a> {
-    Activity,
-    ActivityWithoutFacts,
+    Activity { without_facts: bool },
+    ActivityHead { without_facts: bool },
     Created { edited_domain: Option<&'a str> },
 }
 
@@ -482,7 +501,7 @@ pub(super) fn ordered_query(
     limit: usize,
 ) -> Result<(String, Vec<rusqlite::types::Value>)> {
     let (column, order) = match ordering {
-        Ordering::Activity | Ordering::ActivityWithoutFacts => {
+        Ordering::Activity { .. } | Ordering::ActivityHead { .. } => {
             ("last_activity_ms", "last_activity_ms DESC, session_id DESC")
         }
         Ordering::Created { .. } => ("created_at_ms", "created_at_ms DESC, session_id DESC"),
@@ -490,26 +509,21 @@ pub(super) fn ordered_query(
     let limit = i64::try_from(limit).map_err(|_| StoreError::Invalid("page limit".into()))?;
     let mut parameters = Vec::with_capacity(4);
     parameters.push(limit.into());
-    let mut query = String::from(MEMBER_COLUMNS);
-    if matches!(
-        ordering,
-        Ordering::Activity | Ordering::ActivityWithoutFacts
-    ) {
-        write!(
-            query,
-            ", CASE WHEN octet_length(meta_json) <= {MAXIMUM_SESSION_META_BYTES} THEN meta_json END"
-        )
-        .unwrap();
-    }
+    let mut query = match ordering {
+        Ordering::Activity { .. } => format!(
+            "{MEMBER_COLUMNS}, CASE WHEN octet_length(meta_json) <= {MAXIMUM_SESSION_META_BYTES} THEN meta_json END"
+        ),
+        Ordering::ActivityHead { .. } => String::from("SELECT session_id, last_activity_ms"),
+        Ordering::Created { .. } => String::from(MEMBER_COLUMNS),
+    };
     query.push_str(LIVE_SESSIONS);
-    if matches!(
-        ordering,
-        Ordering::Activity | Ordering::ActivityWithoutFacts
-    ) {
+    if let Ordering::Activity { without_facts } | Ordering::ActivityHead { without_facts } =
+        ordering
+    {
         query.push_str(NON_SUBAGENT_SESSIONS);
-    }
-    if matches!(ordering, Ordering::ActivityWithoutFacts) {
-        query.push_str(" AND COALESCE(json_extract(meta_json, '$.fs'), 0) = 0");
+        if without_facts {
+            query.push_str(" AND COALESCE(json_extract(meta_json, '$.fs'), 0) = 0");
+        }
     }
     if let Ordering::Created {
         edited_domain: Some(domain),
@@ -661,7 +675,8 @@ mod tests {
             };
             let encoded = meta.encode().unwrap();
             let mut rows = statement.query([encoded]).unwrap();
-            activity_row(rows.next().unwrap().unwrap(), None)
+            let row = rows.next().unwrap().unwrap();
+            activity_row(row, activity_cursor(row, 3)?, None)
         };
         let row = read(3, Some("/moved/文档")).unwrap();
         assert_eq!(row.coordinates.path(), "/original");
@@ -737,22 +752,20 @@ mod tests {
             members(&ExecutionLocations::all(), None)
         );
         let key = coordinates_key(&ssh).unwrap();
-        let selected = |scope| {
-            read_rows(
-                &connection,
-                scope,
-                Some((&ssh, &key)),
-                Ordering::Activity,
-                None,
-                2,
-            )
-            .unwrap()
-        };
-        assert!(selected(&local_only).is_empty());
-        let rows = selected(&both);
+        let workspace = Some((&ssh, key.as_str()));
+        let blanks = BlankStore::disabled();
+        let selected =
+            |scope, at, after| read_page(&connection, &blanks, scope, at, false, after, 2).unwrap();
+        assert!(selected(&local_only, workspace, None).sessions.is_empty());
+        let rows = selected(&both, workspace, None).sessions;
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].session_id.as_str(), "second");
         assert_eq!(rows[0].coordinates, ssh);
+
+        let last = selected(&both, None, Some(rows[0].cursor()));
+        assert_eq!(last.newest.unwrap().session_id.as_str(), "third");
+        assert_eq!(last.sessions[0].session_id.as_str(), "first");
+        assert!(!last.has_more);
 
         let cursor = SessionId::new("third").unwrap();
         let (sql, parameters) = ordered_query(
@@ -800,7 +813,10 @@ mod tests {
             )
             .unwrap();
         let all = ExecutionLocations::all();
-        let activity = read_rows(&connection, &all, None, Ordering::Activity, None, 10).unwrap();
+        let blanks = BlankStore::disabled();
+        let activity = read_page(&connection, &blanks, &all, None, false, None, 10)
+            .unwrap()
+            .sessions;
         assert_eq!(
             activity
                 .iter()
@@ -808,15 +824,17 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["root"]
         );
-        let without_facts = read_rows(
+        let without_facts = read_page(
             &connection,
+            &blanks,
             &all,
             Some((&local, &key)),
-            Ordering::ActivityWithoutFacts,
+            true,
             None,
             10,
         )
-        .unwrap();
+        .unwrap()
+        .sessions;
         assert_eq!(
             without_facts
                 .iter()
@@ -886,7 +904,9 @@ mod tests {
         }
         let scope = ExecutionLocations::only(locations).unwrap();
         for ordering in [
-            Ordering::Activity,
+            Ordering::Activity {
+                without_facts: false,
+            },
             Ordering::Created {
                 edited_domain: None,
             },
@@ -978,7 +998,9 @@ mod tests {
         );
 
         for ordering in [
-            Ordering::Activity,
+            Ordering::Activity {
+                without_facts: false,
+            },
             Ordering::Created {
                 edited_domain: None,
             },

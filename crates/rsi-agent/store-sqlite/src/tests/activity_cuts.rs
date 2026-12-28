@@ -133,6 +133,105 @@ async fn reopened_activity_keeps_inbox_pause_separate_from_header_protection() {
 }
 
 #[tokio::test]
+async fn activity_decodes_only_selected_metadata_and_still_reports_the_head() {
+    use rsi_agent_store_protocol::{ActivityScope, ExecutionLocations};
+
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let oldest = seed_session(&store, "a").await;
+    let damaged = seed_session(&store, "b").await;
+    let newest = seed_session(&store, "c").await;
+    let all = ExecutionLocations::all();
+    let corrupt = |id: &SessionId| {
+        let mut writer = store.test_catalog().writer.lock().unwrap();
+        writer.connection.as_mut().unwrap().execute(
+            "UPDATE sessions SET meta_json = json_set(meta_json, '$.t', '') WHERE session_id = ?1",
+            [id.as_str()],
+        ).unwrap();
+    };
+    corrupt(&damaged);
+    let first = store
+        .list_session_activity(&all, ActivityScope::All, None, 1)
+        .await
+        .unwrap();
+    assert_eq!(first.sessions[0].session_id, newest);
+    assert!(first.has_more);
+    let mut cursor = first.sessions[0].cursor();
+    assert_eq!(first.newest.as_ref(), Some(&cursor));
+    assert!(matches!(
+        store
+            .list_session_activity(&all, ActivityScope::All, Some(&cursor), 1)
+            .await,
+        Err(StoreError::Corrupt(_))
+    ));
+
+    corrupt(&newest);
+    cursor.session_id = damaged;
+    let last = store
+        .list_session_activity(&all, ActivityScope::All, Some(&cursor), 1)
+        .await
+        .unwrap();
+    assert_eq!(last.sessions[0].session_id, oldest);
+    assert!(!last.has_more);
+    assert_eq!(last.newest, first.newest);
+}
+
+#[tokio::test]
+async fn activity_continuation_pins_the_head_while_a_writer_moves_the_next_row() {
+    use rsi_agent_store_protocol::{ActivityScope, ExecutionLocations};
+
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let older = seed_session(&store, "a").await;
+    seed_session(&store, "b").await;
+    let all = ExecutionLocations::all();
+    let first = store
+        .list_session_activity(&all, ActivityScope::All, None, 1)
+        .await
+        .unwrap();
+    let writer = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
+    let mut selects = 0;
+    store.test_catalog().readers[0]
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .trace_v2(
+            TraceEventCodes::SQLITE_TRACE_STMT,
+            Some(move |event: TraceEvent<'_>| {
+                if let TraceEvent::Stmt(_, sql) = event
+                    && sql.starts_with("SELECT")
+                {
+                    selects += 1;
+                    if selects == 2 {
+                        writer
+                            .execute(
+                                "UPDATE sessions SET last_activity_ms=2 WHERE session_id='a'",
+                                [],
+                            )
+                            .unwrap();
+                    }
+                }
+            }),
+        )
+        .unwrap();
+    let second = store
+        .list_session_activity(&all, ActivityScope::All, first.newest.as_ref(), 1)
+        .await
+        .unwrap();
+    assert_eq!(second.newest, first.newest);
+    assert_eq!(second.sessions[0].session_id, older);
+    assert_eq!(second.sessions[0].last_activity_ms, 1);
+
+    let fresh = store
+        .list_session_activity(&all, ActivityScope::All, None, 1)
+        .await
+        .unwrap();
+    assert_eq!(fresh.sessions[0].session_id, older);
+    assert_eq!(fresh.sessions[0].last_activity_ms, 2);
+}
+
+#[tokio::test]
 async fn history_cursor_advances_over_trailing_and_intermediate_blank_rows() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();

@@ -118,8 +118,10 @@ with the admitted Header ID and canonical execution coordinates. An exact
 match establishes their syntax and encoding. History must independently
 admit a Session key before returning a row error under it or advancing the
 cursor past that row.
-The recent-session page has a single SQLite statement snapshot. It captures
-the compact blank view at the statement's first step. Ordered Fact, control
+Recent-session and activity pages capture the compact blank view at
+the first SQLite step. Activity continuation keeps its head row open
+until the page query starts in that snapshot. An empty head rules out
+all matching catalog rows. Ordered Fact, control
 and Domain state pages borrow the checked Session row until the read
 finishes. The active SQLite statement pins the snapshot across nested page
 lookups on that reader. Completion and errors release the row before the
@@ -808,8 +810,12 @@ Every Session row carries its execution coordinates and activity projection.
 Append updates activity in the canonical transaction using the Store protocol's
 closed activity whitelist. Activity and complete membership reads select bounded
 scalar metadata without decoding Headers, validating history or mounting Sessions.
-Activity pages continue by an index range, and newest metadata shares the read
-transaction. An exact workspace must belong to the selected locations. The
+Activity pages continue by an index range. Within one snapshot, merge
+the ordered compact and catalog rows by timestamp and Session identity.
+Only selected catalog rows need decoded coordinates and metadata. One
+additional row establishes whether a page continues. On continuation the
+head lookup reads just the newest identity and timestamp in that scope.
+An exact workspace must belong to the selected locations. The
 coordinate index supplies the equality constraint, so the reader can use the
 caller's typed coordinates for every match. Location-only filters use expression
 indexes. Multi-location activity and recent pages bound each ordered index range

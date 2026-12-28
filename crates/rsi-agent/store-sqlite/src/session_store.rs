@@ -3384,7 +3384,7 @@ fn session_id_from_key(key: &[u8]) -> Result<SessionId> {
     SessionId::new(id).map_err(|error| StoreError::Corrupt(error.to_string()))
 }
 
-fn session_id_from_row(row: &rusqlite::Row<'_>) -> Result<SessionId> {
+pub(super) fn session_id_from_row(row: &rusqlite::Row<'_>) -> Result<SessionId> {
     session_id_from_key(session_key_from_row(row)?)
 }
 

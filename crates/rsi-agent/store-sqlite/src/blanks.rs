@@ -1370,6 +1370,20 @@ mod tests {
             .list_session_activity(&locations, ActivityScope::All, after_activity.as_ref(), 3)
             .await
             .unwrap();
+        let newest = test_header(ids[6].as_str());
+        let blanks = store
+            .list_session_activity(
+                &locations,
+                ActivityScope::WorkspaceWithoutFacts(newest.coordinates()),
+                empty.newest.as_ref(),
+                2,
+            )
+            .await
+            .unwrap();
+        assert_eq!(blanks.newest, empty.newest);
+        assert_eq!(blanks.sessions[0].session_id, ids[4]);
+        assert_eq!(blanks.sessions[1].session_id, ids[2]);
+        assert!(blanks.has_more);
         assert_eq!(empty.newest.unwrap().session_id, ids[6]);
         assert!(empty.sessions.is_empty() && !empty.has_more);
         let rsi_agent_store_protocol::StoreOrderSeed::Available { members, .. } =
