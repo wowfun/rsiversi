@@ -5328,15 +5328,15 @@ Object.assign(window.__E2E__, {
     for (const mode of ["split","unified"]) {
       await page.locator('[data-review-tool="split"]').click();
       assert(await page.locator(`[data-diff-view="${mode}"]`).isVisible());
-      assert.equal(await diffRow.last().evaluate(el => (el.dataset.lnNew?.trim() ? el.dataset.lnNew : el.dataset.ln).split("\n").at(-1)),"10000");
+      assert.equal(await diffRow.last().evaluate(el => el.dataset.ln.split("\n").at(-1)),"10000");
     }
     const repeatReads = await reviewRequests();
     const wrapReview = page.locator('[data-review-tool="wrap"]');
     await wrapReview.click();
     assert.equal(await linePage.inputValue(), lastPage);
     assert.equal(await diffRow.count(), 5000);
-    assert.equal(await diffRow.first().getAttribute("data-ln-new"), "5001");
-    assert.equal(await diffRow.last().getAttribute("data-ln-new"), "10000");
+    assert.equal(await diffRow.first().getAttribute("data-ln"), "5001");
+    assert.equal(await diffRow.last().getAttribute("data-ln"), "10000");
     await wrapReview.click();
     assert.equal(await diffRow.count(), 1);
     assert.equal(await reviewRequests(), repeatReads, "wrapping reuses the selected diff page");
@@ -5358,7 +5358,7 @@ Object.assign(window.__E2E__, {
     }
     const viewport = page.viewportSize();
     await page.setViewportSize({width:390, height:844});
-    assert.equal(await diffRow.last().evaluate(el => (el.dataset.lnNew?.trim() ? el.dataset.lnNew : el.dataset.ln).split("\n").at(-1)),"10000");
+    assert.equal(await diffRow.last().evaluate(el => el.dataset.ln.split("\n").at(-1)),"10000");
     assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.filter(call=>call.req?.operation === "diff").length), drawing.diffReads);
     await page.locator('#rsi-inspector [data-action="close-inspector"]').click();
     await page.locator("#rsi-inspector").waitFor({state:"hidden"});
@@ -9010,13 +9010,13 @@ async function checkAuxiliaryMasks(context, origin) {
 }
 
 async function checkReviewHighlights(page) {
-  const colors = await page.evaluate(async () => {
+  const {colors, gutters} = await page.evaluate(async () => {
     const {renderPatch} = await import("/document/assets/plugins/review-lines.js");
     const host = document.createElement("div");
     document.body.append(host);
     const close = renderPatch(host, [
       "--- a/notes.ts", "+++ b/notes.ts",
-      "@@ -1,2 +1,2 @@", " /* shared", "-const before", "+const after",
+      "@@ -1,2 +3,2 @@", " /* shared", "-const before", "+const after",
       "@@ -15,4 +15,4 @@", " const visible", "-/* old", "+// new",
       " const shared", "-const previous", "+const current",
       "@@ -25 +25 @@", "-red", "+green",
@@ -9031,14 +9031,19 @@ async function checkReviewHighlights(page) {
         .map(range => range.startContainer.substringData(range.startOffset, range.endOffset - range.startOffset)).sort();
       const highlights = () => [comments(), changes("old"), changes("new")];
       const unified = highlights();
+      const gutters = Array.from(host.querySelectorAll(".rsi-diff-line[data-ln]")).slice(0, 3).map(el => [
+        el.dataset.ln, el.dataset.lnOld ?? "", getComputedStyle(el,"::after").content !== "none",
+      ]);
       host.querySelector('[data-review-tool="split"]').click();
       const split = highlights();
       host.querySelector('[data-review-tool="wrap"]').click();
-      return [unified, split, highlights()];
+      return {colors:[unified, split, highlights()], gutters};
     } finally { close(); host.remove(); }
   });
   const expectedComments = ["const after","const before","const previous","const shared"];
   const expected = [expectedComments, ["* old","before","previous"], ["/ new","after","current"]];
+  assert.deepEqual(gutters, [["3","1",true],["2","",false],["4","",false]],
+    "Only shared context needs both line numbers in Unified");
   assert.deepEqual(colors,[expected,expected,expected],
     "Keep syntax local to each hunk and mark only the changed part of a replacement");
 }
@@ -9127,7 +9132,7 @@ async function checkReviewRows(context, origin, locale) {
     assert(await pageBody.evaluate(body=>{
       const added=body.querySelectorAll(".rsi-diff-add");
       return body.scrollWidth===body.clientWidth && added[1].offsetHeight>added[0].offsetHeight &&
-        added[2].dataset.lnNew==="3";
+        added[2].dataset.ln==="3";
     }),"Wrapped unified lines must retain individual numbers and fit the viewport");
     await wrap.press("Space");
     assert.equal(await wrap.getAttribute("aria-pressed"),"false");
@@ -9164,11 +9169,22 @@ async function checkReviewRows(context, origin, locale) {
     assert(names.every(name => name.includes("+1 -1") && name.includes(prefix)));
     assert.equal(await picker.getAttribute("title"), prefix+"left/three.txt");
     if(process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"review-files-"+profile+".png")});
+    await page.setViewportSize({width:320,height:185});
+    const scrollReview = () => toolbar.evaluate(bar => {
+      const host = bar.parentElement;
+      host.scrollTop = host.scrollHeight;
+      return host.scrollTop;
+    });
+    assert(await scrollReview() > 0);
     await picker.press("ArrowDown");
     await page.locator(".rsi-diff-add").filter({hasText:prefix+"right/three.txt"}).waitFor();
     assert.equal(await picker.inputValue(), prefix+"right/three.txt");
     assert(await picker.evaluate(node => node === document.activeElement));
-    await wrap.click();
+    assert.equal(await toolbar.evaluate(bar => bar.parentElement.scrollTop), 0, "A fresh file starts at the top");
+    assert(await scrollReview() > 0);
+    await wrap.press("Enter");
+    assert.equal(await toolbar.evaluate(bar => bar.parentElement.scrollTop), 0, "Reusing the view for Wrap resets both scrollers");
+    await page.setViewportSize({width:320,height:260});
     await nextFile.click();
     await page.locator(".rsi-diff-add").filter({hasText:"five.txt"}).waitFor();
     assert.equal(await wrap.getAttribute("aria-pressed"),"true","Wrap must survive a file change");

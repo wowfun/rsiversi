@@ -256,29 +256,21 @@ export function renderReviewLines(
       el.className = `rsi-diff-line rsi-diff-${kind}${split ? " rsi-diff-cell" : ""}`;
       const prefix = kind === "add" ? "+" : kind === "del" ? "-" : kind === "context" ? " " : "";
       const textNode = doc.createTextNode("");
+      const number = (split ? side === "old" : kind === "del") ? "oldLine" : "newLine";
+      const both = !split && (kind === "context" || kind === "meta");
       let numbers = "";
       let oldNumbers = "";
-      let newNumbers = "";
       let text = "";
       const partner = split ? (side === "old" ? right : left) : compare;
       for (let i = offset; i < offset + count; i++) {
         const line = lines[start + i]!;
         if (i !== offset) {
           numbers += "\n";
-          if (!split) {
-            oldNumbers += "\n";
-            newNumbers += "\n";
-          }
+          if (both) oldNumbers += "\n";
           text += "\n";
         }
-        if (split) {
-          const number = side === "old" ? line.oldLine : line.newLine;
-          numbers += number ?? "";
-        } else {
-          numbers += line.newLine ?? line.oldLine ?? "";
-          oldNumbers += line.oldLine ?? "";
-          newNumbers += line.newLine ?? "";
-        }
+        numbers += line[number] ?? "";
+        if (both) oldNumbers += line.oldLine ?? "";
         text += prefix;
         const peer = partner == null ? undefined : lines[partner + i];
         const change = (kind === "add" && peer?.kind === "del") || (kind === "del" && peer?.kind === "add");
@@ -290,11 +282,8 @@ export function renderReviewLines(
         }
         text += line.text;
       }
-      if (split ? numbers : (oldNumbers || newNumbers)) el.dataset.ln = numbers;
-      if (!split && (oldNumbers || newNumbers)) {
-        el.dataset.lnOld = oldNumbers;
-        el.dataset.lnNew = newNumbers;
-      }
+      if (numbers || oldNumbers) el.dataset.ln = numbers;
+      if (oldNumbers) el.dataset.lnOld = oldNumbers;
       textNode.data = text;
       el.append(textNode);
       return el;
@@ -346,7 +335,7 @@ export function renderReviewLines(
       }
     }
     body.replaceChildren(contents);
-    body.scrollTop = body.scrollLeft = container.scrollTop = 0;
+    if (body.parentElement) body.scrollTop = body.scrollLeft = container.scrollTop = 0;
     clearHighlights = highlightPage(highlightTargets, lang);
   }
 

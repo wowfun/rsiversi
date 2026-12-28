@@ -950,11 +950,16 @@ A partial replacement also marks the changed characters between the
 common prefix and suffix. A completely replaced line already has a
 background and a sign, so it needs no second highlight.
 With wrapping off, lines of one kind within a hunk share a selectable text block. Empty
-lines keep their line number and sign. The Unified review fills the available
+lines keep their line number and sign. Each gutter prints its source number once.
+In Unified, changes show the removed line number on the left or the new
+number on the right. Context keeps both numbers, even when they differ.
+Split uses one gutter per side. The Unified review fills the available
 height beneath the controls. All hunks on a page share one horizontal scroll
 position and one line width. The background
 of a short change covers that full width. Each page starts at the
-leading edge. Text selection excludes the line number gutter. A page shows up to 5,000 rows.
+leading edge. Reset the scroll position on page and mode changes. A fresh
+body already starts at the origin and attaches without forcing a layout.
+Text selection excludes the line number gutter. A page shows up to 5,000 rows.
 Up to 48 hunk headers fit on a page, including headers of empty hunks.
 Within those hunks, up to 512 groups fit before the next page. This
 keeps ordinary multi-edit hunks together and limits the number of

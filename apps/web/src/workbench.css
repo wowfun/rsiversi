@@ -6903,41 +6903,36 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
   position: relative;
   padding-inline-start: 6.5ch;
 }
-.rsi-diff-line[data-ln-old][data-ln-new] {
+[data-diff-view="unified"] > .rsi-diff-line[data-ln] {
   padding-inline-start: 12.8ch;
 }
-.rsi-diff-line[data-ln]::before {
-  content: attr(data-ln);
+.rsi-diff-line[data-ln]::before,
+.rsi-diff-line[data-ln-old]::after {
   position: absolute;
   left: 0;
   top: 0;
   bottom: 0;
-  width: 5ch;
   text-align: right;
   color: var(--rsi-diff-marker, var(--rsi-text-tertiary));
+  user-select: none;
+  pointer-events: none;
+  padding-inline-end: 1ch;
+}
+.rsi-diff-line[data-ln]::before {
+  content: attr(data-ln);
+  width: 5ch;
   background: var(--rsi-diff-gutter, transparent);
   box-shadow: inset 3px 0 0 var(--rsi-diff-marker, transparent);
-  user-select: none;
-  pointer-events: none;
-  padding-inline-end: 1ch;
 }
-.rsi-diff-line[data-ln-old][data-ln-new]::before {
+[data-diff-view="unified"] > .rsi-diff-line[data-ln]::before {
+  width: 11.6ch;
+}
+[data-diff-view="unified"] > .rsi-diff-del[data-ln]::before {
+  padding-inline-end: 6.8ch;
+}
+.rsi-diff-line[data-ln-old]::after {
   content: attr(data-ln-old);
   width: 5.8ch;
-}
-.rsi-diff-line[data-ln-new]::after {
-  content: attr(data-ln-new);
-  position: absolute;
-  left: 5.8ch;
-  top: 0;
-  bottom: 0;
-  width: 5.8ch;
-  text-align: right;
-  color: var(--rsi-diff-marker, var(--rsi-text-tertiary));
-  background: var(--rsi-diff-gutter, transparent);
-  user-select: none;
-  pointer-events: none;
-  padding-inline-end: 1ch;
 }
 .rsi-dock-body > .rsi-diff-tools { flex-shrink: 0; margin-block-end: 0; }
 @media (pointer: fine) {
