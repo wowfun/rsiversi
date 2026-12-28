@@ -884,9 +884,12 @@ and enforce the complete client composition contract:
     A hidden invalidated tab releases its read and watch, then reads again
     on its next activation. Unwatched results cannot satisfy a later open.
     Each open has one 15 s deadline for the watch, file read and
-    initial viewer load together. A timeout releases an unready watch,
-    discards a stalled frame and offers a retry. A completed, watched read
-    within the retention limit remains usable for that retry. An
+    initial viewer load together. The deadline and owner cancellation apply
+    even if a viewer import cannot itself be interrupted. Mount the
+    inline renderer only after both its module and the file arrive for
+    the current request. A timeout releases an unready watch, discards a
+    stalled frame and offers a retry. A completed, watched read within
+    the retention limit remains usable for that retry. An
     invalidation still forces a new read. Showing an already loaded,
     watched tab needs no deadline. Loading feedback is deferred by 80 ms.
     A file selection carries its exact path byte key for reads and one

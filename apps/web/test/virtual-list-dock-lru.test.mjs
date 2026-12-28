@@ -593,6 +593,21 @@ test("a preview read stops at its deadline or when its owner closes", async () =
   await assert.rejects(() => childTask.promise, /pane closed/);
 });
 
+test("late viewer imports cannot complete a timed out or retired preview", async () => {
+  const owner = new AbortController();
+  const slow = createBoundedPreviewTask(async signal => {
+    await new Promise(resolve => signal.addEventListener("abort", resolve, {once:true}));
+    return "late module";
+  }, owner.signal, 5);
+  await assert.rejects(slow.promise, {name:"TimeoutError"});
+
+  let finish;
+  const pending = createBoundedPreviewTask(() => new Promise(resolve => {finish = resolve;}), owner.signal);
+  owner.abort(new Error("tab closed"));
+  finish("late module");
+  await assert.rejects(pending.promise, /tab closed/);
+});
+
 test("changing a row's rendered element releases the old node in either layout", () => {
   for (const threshold of [1, 8]) {
     const doc = makeFakeDoc();

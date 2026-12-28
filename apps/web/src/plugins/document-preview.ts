@@ -140,6 +140,7 @@ export async function packDocument(doc:Document, kind:"markdown"|"html", base:st
   let references: Iterable<[string, AssetKind]>;
   if (kind === "markdown") {
     const grammar = await loadMarkdownGrammar();
+    signal.throwIfAborted();
     markdown = grammar.parseMarkdownFile(source);
     references = grammar.markdownImages(markdown.tokens);
   } else {

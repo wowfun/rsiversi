@@ -919,7 +919,7 @@ async function checkPreviewDeadline(browser, origin, locale, stall) {
   await page.clock.install();
   await openWorkbench(page, origin);
   await page.waitForFunction(() => window.__E2E__?.controller.store.getSnapshot().activeSessionId);
-  const useHtmlFrame = stall !== 'watch';
+  const useHtmlFrame = stall === 'frame' || stall === 'changed';
   const entryName = useHtmlFrame ? 'notes.html' : 'notes.txt';
   const entryPath = 'docs/' + entryName;
   if (useHtmlFrame) await page.evaluate(() => { window.__E2E__.htmlPreviewEntry = true; });
@@ -928,13 +928,14 @@ async function checkPreviewDeadline(browser, origin, locale, stall) {
   const reads = () => page.evaluate(() =>
     window.__E2E__.rpcLog.filter(call => call.path.endsWith('/files/read-lines/1/read')).length);
   const watches = () => page.evaluate(() => Array.from(window.__E2E__.fileWatches, w => w.input.path).sort());
-  const frame = Promise.withResolvers();
+  const blocked = Promise.withResolvers();
   if (stall === 'watch') await page.evaluate(p => { window.__E2E__.stallWatch = p; }, entryPath);
-  else await page.route('**/preview-local.html', route => frame.resolve(route), {times:1});
+  else await page.route(useHtmlFrame ? '**/preview-local.html' : '**/vendor/local-preview.js',
+    route => blocked.resolve(route), {times:1});
   await page.getByRole('button', {name:entryName, exact:true}).click();
   assert.deepEqual(await watches(), ['', 'docs', entryPath]);
   if (stall !== 'watch') {
-    await frame.promise;
+    await blocked.promise;
     assert.equal(await reads(), 1);
   }
   await page.clock.fastForward(15_000);
@@ -943,10 +944,19 @@ async function checkPreviewDeadline(browser, origin, locale, stall) {
   if (stall === 'watch') {
     assert.deepEqual(await watches(), ['', 'docs']);
     assert.equal(await reads(), 1, "the body starts before watch readiness");
+    assert.equal(await page.locator('.rsi-file-viewer .rsi-inline-preview').count(), 0,
+      'the module alone cannot mount an unconfirmed file');
     await page.evaluate(() => { delete window.__E2E__.stallWatch; });
+  } else if (stall === 'module') {
+    const route = await blocked.promise;
+    await route.continue();
+    await page.evaluate(async url => { await import(url); }, route.request().url());
+    assert.equal(await page.locator('.rsi-file-viewer .rsi-inline-preview').count(), 0,
+      'a late import must not mount the failed preview');
+    assert(await status.isVisible());
   } else {
     assert.equal(await page.locator('.rsi-file-viewer iframe').count(), 0);
-    await (await frame.promise).abort();
+    await (await blocked.promise).abort();
     if (stall === 'changed') await page.evaluate(p => {
       const mock = window.__E2E__;
       mock.fileBody = 'Replaced after the timeout';
@@ -969,9 +979,9 @@ async function checkPreviewDeadline(browser, origin, locale, stall) {
   } else {
     const body = page.locator('.rsi-file-preview .rsi-inline-preview pre');
     await body.waitFor();
-    if (stall === 'changed') assert.equal(await body.innerText(), 'Replaced after the timeout');
   }
-  assert.equal(await reads(), stall === 'frame' ? 1 : 2, 'retry should reuse only a still watched read');
+  const cached = stall === 'frame' || stall === 'module';
+  assert.equal(await reads(), cached ? 1 : 2, 'retry should reuse only a still watched read');
   assert.deepEqual(await watches(), ['', 'docs', entryPath]);
   assert(await status.isHidden());
   assert(await page.evaluate(() => document.activeElement.closest('.rsi-file-preview > header') !== null));
@@ -2354,7 +2364,7 @@ Object.assign(window.__E2E__, {
     await checkSidebarWidth(browser,serverOrigin, locale, webWinUa);
     await checkPreviewRace(browser,serverOrigin,locale);
     await checkLinkedPreview(browser,serverOrigin,locale);
-    for (const stall of ['watch','frame','changed']) await checkPreviewDeadline(browser,serverOrigin,locale,stall);
+    for (const stall of ['watch','frame','changed','module']) await checkPreviewDeadline(browser,serverOrigin,locale,stall);
     await checkFilePrompts(browser,serverOrigin,locale);
     await checkMenuHover(context,serverOrigin);
     await checkSidebarBrowser(browser,serverOrigin,locale);

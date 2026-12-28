@@ -107,7 +107,8 @@ export function mountWorkspaceFiles(
   let reader: {abort():void; displayed:boolean} | undefined;
   let previewWatch: ReturnType<typeof files.observeEntry> | undefined;
   let retained: Preview | undefined;
-  let viewerFrame: {frame: HTMLIFrameElement; ready: boolean} | undefined;
+  type Frame = {frame: HTMLIFrameElement; pending?: Promise<void>};
+  let viewerFrame: Frame | undefined;
   let inlineView: {host: HTMLDivElement; renderer: InlinePreviewRenderer} | undefined;
 
   function stopPreviewWatch() {
@@ -140,37 +141,24 @@ export function mountWorkspaceFiles(
     const frame = doc.createElement("iframe");
     frame.setAttribute("sandbox", "allow-scripts");
     frame.hidden = true;
-    const view = {frame, ready:false};
-    frame.addEventListener("load", () => { view.ready = true; }, {once:true});
+    const view: Frame = {frame};
+    view.pending = new Promise(resolve => frame.addEventListener("load", () => {
+      view.pending = undefined;
+      resolve();
+    }, {once:true}));
     frame.src = "/preview-local.html";
     viewer.append(frame);
     viewerFrame = view;
     return view;
   }
 
-  function waitForViewer(frame: HTMLIFrameElement, signal: AbortSignal): Promise<void> {
-    return new Promise((resolve, reject) => {
-      signal.throwIfAborted();
-      const abort = () => reject(signal.reason);
-      signal.addEventListener("abort", abort, {once:true});
-      frame.addEventListener("load", () => {
-        signal.removeEventListener("abort", abort);
-        resolve();
-      }, {once:true, signal});
-    });
-  }
-
-  async function ensureInlineView() {
-    if (inlineView) return inlineView;
-    const {createLocalPreviewRenderer} = await import("../../viewers/local-preview.js" as string);
-    if (inlineView) return inlineView;
-    lifetime.signal.throwIfAborted();
+  function createInlineView(create: (host: HTMLDivElement) => InlinePreviewRenderer) {
     const host = doc.createElement("div");
     host.className = "rsi-inline-preview";
     host.hidden = true;
-    const renderer: InlinePreviewRenderer = createLocalPreviewRenderer(host);
+    const renderer = create(host);
     viewer.append(host);
-    return inlineView = {host, renderer};
+    inlineView = {host, renderer};
   }
 
   function teardownInlineView() {
@@ -280,7 +268,7 @@ export function mountWorkspaceFiles(
     reader?.abort();
     reader = undefined;
     stopPreviewWatch();
-    if (viewerFrame && !viewerFrame.ready) teardownFrame();
+    if (viewerFrame?.pending) teardownFrame();
     resetActivePreview();
   }
 
@@ -484,12 +472,13 @@ export function mountWorkspaceFiles(
     const view = controls.kind === "html" || controls.format === "xls" ? ensureFrame() : undefined;
     const task = createBoundedPreviewTask(async signal => {
       const read = retained ?? readPreview(selected, controls, signal);
-      if (view) {
-        const entry = await read;
-        if (!view.ready) await waitForViewer(view.frame, signal);
-        return entry;
+      const pending = view ? view.pending : !inlineView && import("../../viewers/local-preview.js" as string);
+      if (!pending) return read;
+      const [entry, module] = await Promise.all([read, pending]);
+      if (module) {
+        signal.throwIfAborted();
+        createInlineView(module.createLocalPreviewRenderer);
       }
-      const [entry] = await Promise.all([read, ensureInlineView()]);
       return entry;
     }, lifetime.signal);
     // Keep cancellation through display without retaining the resolved file bytes.
@@ -517,7 +506,7 @@ export function mountWorkspaceFiles(
       if (current()) {
         active.abort();
         reader = undefined;
-        if (view && !view.ready) teardownFrame();
+        if (view?.pending) teardownFrame();
         showStatus(error instanceof DOMException && error.name === "TimeoutError"
           ? t("files.previewTimeout")
           : `${t("files.previewFailed")} ${error instanceof Error ? error.message : error}`);

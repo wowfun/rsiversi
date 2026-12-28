@@ -661,13 +661,15 @@ export function createBoundedPreviewTask<T>(
   const timer = setTimeout(() => {
     controller.abort(new DOMException("Preview timed out", "TimeoutError"));
   }, timeoutMs);
-  let started: Promise<T>;
-  try {
+  let cancelled: () => void;
+  const promise = new Promise<T>((resolve, reject) => {
+    cancelled = () => reject(signal.reason);
     signal.throwIfAborted();
-    started = Promise.resolve(run(signal));
-  } catch (error) {
-    started = Promise.reject(error);
-  }
-  const promise = started.finally(() => clearTimeout(timer));
-  return { promise, abort: () => controller.abort() };
+    signal.addEventListener("abort", cancelled);
+    run(signal).then(resolve, reject);
+  }).finally(() => {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", cancelled);
+  });
+  return {promise, abort:controller.abort.bind(controller)};
 }
