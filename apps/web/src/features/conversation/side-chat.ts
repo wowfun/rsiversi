@@ -238,7 +238,7 @@ function mountHistory(
   const earlier = action(doc, t("childChat.earlier"));
   earlier.setAttribute("aria-label", earlier.title = t("history.earlier"));
   earlier.className = "rsi-btn";
-  earlier.onclick = () => void view.loadEarlierHistory();
+  earlier.onclick = () => { followOffset = undefined; void view.loadEarlierHistory(); };
   const refresh = action(doc, t("tasks.refresh"), "refresh-sm");
   refresh.onclick = () => void view.refresh();
   const header = doc.createElement("div");
@@ -254,6 +254,7 @@ function mountHistory(
   live.className = "rsi-child-live";
   const notice = doc.createElement("p");
   notice.setAttribute("role", "status");
+  notice.hidden = true;
   const interactions = doc.createElement("div");
   interactions.className = "rsi-side-interactions";
   interactions.hidden = true;
@@ -283,6 +284,25 @@ function mountHistory(
   const disclosures = new Map<string, number | boolean>();
   const tools = new Map<HTMLElement, ReturnType<typeof createToolDisclosure>>();
   let composer: ReturnType<typeof mountComposer> | undefined;
+  // Keep the last requested offset. A scroll event for that offset can arrive
+  // after the next streamed line has already changed the scroll height.
+  let followOffset: number | undefined = 0;
+  body.onscroll = () => {
+    const top = body.scrollTop;
+    if (followOffset !== undefined && Math.abs(top - followOffset) <= 4) return;
+    const height = body.clientHeight;
+    if (height) followOffset = body.scrollHeight - height <= top + 4 ? top : undefined;
+  };
+  const size = new ResizeObserver(() => {
+    if (followOffset === undefined) return;
+    const height = body.clientHeight;
+    if (!height) return;
+    followOffset = body.scrollHeight - height;
+    body.scrollTop = followOffset;
+  });
+  size.observe(body);
+  size.observe(scroll);
+  size.observe(live);
   let visible = false;
   const visibility = new IntersectionObserver(entries => {
     visible = entries[entries.length-1]!.isIntersecting;
@@ -428,7 +448,6 @@ function mountHistory(
     const {historyLoaded, loadingEarlierHistory, entries, liveEntries, lastError} = snap;
     const changed = entries !== previous?.entries || snap.inheritedEntries !== previous.inheritedEntries ||
       snap.activeSessionRunning !== previous.activeSessionRunning;
-    const stick = !previous?.historyLoaded || (!previous.loadingEarlierHistory && body.scrollHeight - body.scrollTop <= body.clientHeight + 4);
     if (changed) renderHistory();
     if (liveEntries !== previous?.liveEntries) {
       live.textContent = liveEntries.length > 1 ? liveEntries.map(entry => entry.text || entry.reasoning).join("\n")
@@ -456,9 +475,10 @@ function mountHistory(
       composer?.refreshMeter(true);
     }
     const message = lastError ?? (historyLoaded && !rows.size && !liveEntries.length ? t("childChat.empty") : "");
-    if (notice.textContent !== message) notice.textContent = message;
-    notice.hidden = !message;
-    if (stick) body.scrollTop = body.scrollHeight;
+    if (notice.textContent !== message) {
+      notice.textContent = message;
+      notice.hidden = !message;
+    }
     previous = snap;
   }
   const unsubscribe = view.store.subscribe(render);
@@ -473,6 +493,7 @@ function mountHistory(
     unsubscribeDisplay();
     unsubscribeOwner();
     visibility.disconnect();
+    size.disconnect();
     composer?.dispose();
     composer = undefined;
     cards.dispose();

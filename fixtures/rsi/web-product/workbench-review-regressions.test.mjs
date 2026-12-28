@@ -20499,6 +20499,33 @@ async function checkSideMeterVisibility(context, origin) {
     await pane.locator('.rsi-stat-popup:popover-open').waitFor();
     await hide();
     await pane.locator('.rsi-stat-popup:popover-open').waitFor({state:"detached",timeout:3000});
+
+    await page.evaluate(() => window.__E2E__.app.dock.openChatTab(
+      {id:"paged-fixture",title:"History"}, {mode:"background-eager"}));
+    const history = page.locator('[data-sidebar-chat="paged-fixture"] .rsi-child-history');
+    await history.locator(".rsi-entry-user").last().waitFor({state:"attached"});
+    assert(await history.isHidden());
+    const show = () => page.evaluate(() => window.__E2E__.app.dock.selectRightTab({kind:"chat",id:"paged-fixture"}));
+    const atEnd = () => page.waitForFunction(() => {
+      const el = document.querySelector('[data-sidebar-chat="paged-fixture"] .rsi-child-history');
+      return el.clientHeight > 0 && el.scrollTop > 0 && el.scrollHeight - el.scrollTop - el.clientHeight <= 1;
+    });
+    await show();
+    await atEnd();
+    await page.setViewportSize({width:1440,height:650});
+    await atEnd();
+    const settledTop = () => history.evaluate(async el => {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      return el.scrollTop;
+    });
+    await history.evaluate(el => { el.scrollTop = 320; });
+    assert.equal(await settledTop(),320);
+    await hide();
+    await history.waitFor({state:"hidden"});
+    await show();
+    await history.waitFor();
+    await page.setViewportSize({width:1440,height:720});
+    assert.equal(await settledTop(),320,"a reader away from the end keeps their position");
   } finally { await page.close(); }
 }
 

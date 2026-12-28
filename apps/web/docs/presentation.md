@@ -2255,6 +2255,11 @@ window. Keep the token count visible in the shorter side action row. Narrow
 mouse-driven panes use closer spacing to fit the time and the full count.
 Larger targets or longer labels wrap onto a second line.
 Loading older history can complete an earlier partial Turn.
+A side conversation opens at the latest message, including when its
+history loaded in a background tab. While reading at the end, changes
+to content or pane size keep the latest line in view. Scrolling away
+preserves the reading position across tab switches until the reader
+returns to the end.
 A side follow-up keeps its target-specific model choice and quote action.
 Stop addresses the displayed running Turn, keeping queued inputs intact.
 One-shot and plugin records and children with unknown ownership omit
