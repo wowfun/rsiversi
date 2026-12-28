@@ -17962,6 +17962,14 @@ async function checkReadingColumn(page) {
   }
 }
 
+async function checkReplyAlignment(reply) {
+  const offset = await reply.evaluate(row => {
+    const glyph = row.querySelector(".rsi-entry-actions button .rsi-icon");
+    return glyph.getBoundingClientRect().left - row.getBoundingClientRect().left;
+  });
+  assert(Math.abs(offset) <= 1, `first reply action offset by ${offset}px`);
+}
+
 async function checkMessageTargets(row) {
   const targets = await row.locator(".rsi-entry-actions button:visible").evaluateAll(buttons => buttons.map(node => {
     const {x,y,width,height} = node.getBoundingClientRect();
@@ -17988,6 +17996,7 @@ async function checkAnswerActions(page, locale, crossMidnight = false) {
   const old = page.locator('[data-entry-id="answer-one"]');
   const last = page.locator('[data-entry-id="answer-two"]');
   const question = page.locator('[data-entry-id="question-two"]');
+  await checkReplyAlignment(last);
   const userTime = question.locator('.rsi-entry-actions > time:has(+ .rsi-copy-message)');
   const answerTime = last.locator('.rsi-entry-actions > time:last-child');
   assert.equal(await userTime.textContent(), '10:03');
@@ -20999,11 +21008,7 @@ async function checkChildFollowUp(context, origin, locale, compact = false) {
     const beforeUsage = await page.evaluate(() => window.__E2E__.rpcLog.length);
     assert.match(await usage.getAttribute("aria-label"),/50/);
     assert.match(await usage.innerText(),/50/);
-    assert(await usage.evaluate(el => {
-      const row = el.closest(".rsi-entry-assistant");
-      const glyph = row.querySelector(".rsi-entry-actions button .rsi-icon");
-      return Math.abs(row.getBoundingClientRect().left - glyph.getBoundingClientRect().left) <= 1;
-    }),"the first reply action lines up with the message");
+    await checkReplyAlignment(pane.locator(".rsi-entry-assistant"));
     if (compact) await checkMessageTargets(pane.locator('.rsi-entry-assistant'));
     await usage.press("Enter");
     await popup.waitFor();

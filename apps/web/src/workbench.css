@@ -4868,7 +4868,7 @@ button[data-ref-chip]:hover { text-decoration: underline; }
 .rsi-entry-user > .rsi-entry-actions { justify-content: flex-end; }
 .rsi-entry-actions > [data-slot], .rsi-entry-actions > [data-slot] > * { display: contents; }
 .rsi-entry-user > [data-slot] { text-align: end; color: var(--rsi-text-muted); }
-.rsi-entry-assistant > .rsi-entry-actions { margin-block-start: 16px; }
+.rsi-entry-assistant > .rsi-entry-actions { margin-block-start: 16px; margin-inline: -6px; }
 .rsi-entry-actions time { color: var(--rsi-text-muted); font-size: 0.85em; font-variant-numeric: tabular-nums; }
 .rsi-message-action {
   display: inline-grid;
@@ -4907,9 +4907,8 @@ button[data-ref-chip]:hover { text-decoration: underline; }
     opacity: 0;
   }
 }
-.rsi-child-history .rsi-entry-assistant > .rsi-entry-actions { margin-inline: -6px; }
 @media (pointer: coarse) {
-  .rsi-child-history .rsi-entry-assistant > .rsi-entry-actions { margin-inline: -10px 0; }
+  .rsi-entry-assistant > .rsi-entry-actions { margin-inline: -10px 0; }
   .rsi-entry-actions { row-gap: 16px; }
   .rsi-message-action {
     box-sizing: border-box;

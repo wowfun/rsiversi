@@ -303,8 +303,10 @@ label and panel. Releasing that registration reveals the next one.
 Below a user bubble, the source time and copy action stay together at its
 trailing edge. The optional Trajectory shortcut precedes them. It follows
 the row's visibility on both user and assistant messages.
-Settled assistant replies show their time after the message actions. Messages
-without a source time omit the clock. In the device's time zone, today's messages
+The first reply action glyph lines up with the response text in both
+main and side conversations. Settled replies show their time after the
+message actions. Messages without a source time omit the clock.
+In the device's time zone, today's messages
 show hours and minutes, older dates include the month and day, and dates from
 another year include the year. Open transcripts refresh at local midnight.
 
@@ -2293,8 +2295,7 @@ In Detailed mode the final reply of a complete side Turn opens the same token
 breakdown as the main transcript. Use the side conversation's own loaded
 history, excluding inherited records, and close its breakdown when the row
 or pane retires. The breakdown stays focusable when the side pane fills the
-window. Align the first reply action glyph with the response text and
-keep the token count visible in the shorter side action row. Longer
+window. Keep the token count visible in the shorter side action row. Longer
 labels or larger targets wrap onto a second line as needed. Touch targets
 on task notifications include the card's border.
 Loading older history can complete an earlier partial Turn.
