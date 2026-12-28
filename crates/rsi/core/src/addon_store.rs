@@ -139,7 +139,7 @@ pub struct NativeAddonReceipt {
     pub record: Option<NativeAddonRecord>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct State {
     format: u32,
@@ -157,6 +157,20 @@ impl Default for State {
             installed: BTreeMap::new(),
             enabled: BTreeMap::new(),
         }
+    }
+}
+
+impl State {
+    fn select(&mut self, id: &str) -> Result<(bool, Option<NativeAddonRecord>)> {
+        let record = self.installed.get(id).ok_or(NativeAddonError::Missing)?;
+        if record.target != native_addon_target() {
+            return Err(NativeAddonError::UnsupportedTarget);
+        }
+        let changed = self.enabled.get(id) != Some(record);
+        if changed {
+            self.enabled.insert(id.to_owned(), record.clone());
+        }
+        Ok((changed, Some(record.clone())))
     }
 }
 
@@ -226,37 +240,28 @@ impl NativeAddonStore {
         check: impl FnOnce() -> Result<()>,
     ) -> Result<NativeAddonReceipt> {
         let _lock = self.directory.lock()?;
-        let before = self.read_state()?;
-        before
+        let mut state = self.read_state()?;
+        state
             .revision
             .checked_add(1)
             .ok_or(NativeAddonError::Capacity("revision"))?;
-        if !before.installed.contains_key(&manifest.id)
-            && before.installed.len() >= MAXIMUM_NATIVE_ADDONS
+        if !state.installed.contains_key(&manifest.id)
+            && state.installed.len() >= MAXIMUM_NATIVE_ADDONS
         {
             return Err(NativeAddonError::Capacity("installed identities"));
         }
         let digest = self.directory.install_object(artifact, self.limits)?;
         let record = manifest.into_record(digest);
         check()?;
-        let mut after = before.clone();
-        after.installed.insert(record.id.clone(), record.clone());
-        self.publish(&before, after, Some(record))
+        let changed = state.installed.get(&record.id) != Some(&record);
+        if changed {
+            state.installed.insert(record.id.clone(), record.clone());
+        }
+        self.publish(state, changed, Some(record))
     }
     /// Selects the exact latest installed record for this process target.
     pub fn enable(&self, id: &str) -> Result<NativeAddonReceipt> {
-        self.mutate(id, |state| {
-            let record = state
-                .installed
-                .get(id)
-                .ok_or(NativeAddonError::Missing)?
-                .clone();
-            if record.target != native_addon_target() {
-                return Err(NativeAddonError::UnsupportedTarget);
-            }
-            state.enabled.insert(id.to_owned(), record.clone());
-            Ok(Some(record))
-        })
+        self.mutate(id, |state| state.select(id))
     }
     /// Selects this installed record only if both installation and prior selection match.
     /// A conflict preserves concurrent installs, selections and explicit disables.
@@ -271,18 +276,15 @@ impl NativeAddonStore {
             {
                 return Err(NativeAddonError::Conflict);
             }
-            if installed.target() != native_addon_target() {
-                return Err(NativeAddonError::UnsupportedTarget);
-            }
-            state
-                .enabled
-                .insert(installed.id().to_owned(), installed.clone());
-            Ok(Some(installed.clone()))
+            state.select(installed.id())
         })
     }
     /// Removes future selection while existing Runtime pins remain independent.
     pub fn disable(&self, id: &str) -> Result<NativeAddonReceipt> {
-        self.mutate(id, |state| Ok(state.enabled.remove(id)))
+        self.mutate(id, |state| {
+            let record = state.enabled.remove(id);
+            Ok((record.is_some(), record))
+        })
     }
     /// Removes a disabled installation record, retaining immutable source objects.
     pub fn uninstall(&self, id: &str) -> Result<NativeAddonReceipt> {
@@ -290,20 +292,20 @@ impl NativeAddonStore {
             if state.enabled.contains_key(id) {
                 return Err(NativeAddonError::Enabled);
             }
-            Ok(state.installed.remove(id))
+            let record = state.installed.remove(id);
+            Ok((record.is_some(), record))
         })
     }
     fn mutate(
         &self,
         id: &str,
-        change: impl FnOnce(&mut State) -> Result<Option<NativeAddonRecord>>,
+        change: impl FnOnce(&mut State) -> Result<(bool, Option<NativeAddonRecord>)>,
     ) -> Result<NativeAddonReceipt> {
         source::identifier(id, 64)?;
         let _lock = self.directory.lock()?;
-        let before = self.read_state()?;
-        let mut after = before.clone();
-        let record = change(&mut after)?;
-        self.publish(&before, after, record)
+        let mut state = self.read_state()?;
+        let (changed, record) = change(&mut state)?;
+        self.publish(state, changed, record)
     }
     fn read_state(&self) -> Result<State> {
         // Only the pinned root and its owned, no-follow index are used here.
@@ -330,27 +332,27 @@ impl NativeAddonStore {
     }
     fn publish(
         &self,
-        before: &State,
-        mut after: State,
+        mut state: State,
+        changed: bool,
         record: Option<NativeAddonRecord>,
     ) -> Result<NativeAddonReceipt> {
-        if before == &after {
+        if !changed {
             return Ok(NativeAddonReceipt {
-                revision: before.revision,
+                revision: state.revision,
                 changed: false,
                 directory_synced: None,
                 record,
             });
         }
-        after.revision = before
+        state.revision = state
             .revision
             .checked_add(1)
             .ok_or(NativeAddonError::Capacity("revision"))?;
-        let encoded = filesystem::encode_index(&after)?;
+        let encoded = filesystem::encode_index(&state)?;
         self.directory.check()?;
         let synced = self.directory.publish_index(&encoded)?;
         Ok(NativeAddonReceipt {
-            revision: after.revision,
+            revision: state.revision,
             changed: true,
             directory_synced: Some(synced),
             record,

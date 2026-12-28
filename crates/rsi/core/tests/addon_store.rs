@@ -46,6 +46,45 @@ fn install_is_non_executing_and_enabled_identity_changes_only_on_explicit_enable
 }
 
 #[test]
+fn repeated_operations_preserve_the_index_and_return_the_right_record() {
+    use std::os::unix::fs::MetadataExt as _;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let manifest = source(&root.join("source"), b"fixture");
+    let store = NativeAddonStore::open(root.join("store")).unwrap();
+    let record = store.install(&manifest).unwrap().record.unwrap();
+    let revision = store.enable(record.id()).unwrap().revision;
+    let index = root.join("store/state.json");
+    let pinned = fs::File::open(&index).unwrap();
+    for (receipt, expected) in [
+        (store.install(&manifest).unwrap(), Some(&record)),
+        (store.enable(record.id()).unwrap(), Some(&record)),
+        (
+            store.enable_exact(&record, Some(&record)).unwrap(),
+            Some(&record),
+        ),
+        (store.disable("unknown").unwrap(), None),
+        (store.uninstall("unknown").unwrap(), None),
+    ] {
+        assert!(!receipt.changed);
+        assert_eq!(receipt.record.as_ref(), expected);
+        assert_eq!(receipt.revision, revision);
+        assert!(receipt.directory_synced.is_none());
+    }
+    assert_eq!(
+        fs::metadata(&index).unwrap().ino(),
+        pinned.metadata().unwrap().ino()
+    );
+    assert_eq!(
+        store.disable(record.id()).unwrap().record.as_ref(),
+        Some(&record)
+    );
+    let removed = store.uninstall(record.id()).unwrap();
+    assert_eq!(removed.record, Some(record));
+    assert_eq!(removed.revision, revision + 2);
+}
+
+#[test]
 fn object_quotas_reject_without_publishing_a_new_installation() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();

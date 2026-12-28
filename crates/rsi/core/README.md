@@ -739,11 +739,15 @@ and arguments. Portable keys use the Agent catalog's key byte bound and reject
 duplicates and control characters.
 
 Installation and enablement are separate state changes. Enabling selects the
-exact installed record for the current target; reinstalling an id leaves its
+exact installed record for the current target. Reinstalling an id leaves its
 enabled record unchanged until another enable operation. Disabling stops future
-selection; uninstall requires the id to be disabled. These operations publish
-source intent, not a Runtime apply result. They retain content-addressed source
-objects, and never prune a live Loader's cache. Runtime loading separately checks
+selection. Uninstall requires the id to be disabled. Only the affected identity
+determines a change. Reinstalling an identical record, selecting the current
+version again or removing an absent selection leaves the revision and index
+file untouched. A no-op receipt carries no directory sync status. These
+operations publish source intent independently of Runtime activation. They
+retain content-addressed source objects and never prune a live Loader's cache.
+Runtime loading separately checks
 the recorded SHA through `NativeCatalog::load_exact` before code execution.
 
 The store owns at most 128 installed ids, 256 source objects and 2 GiB of source
