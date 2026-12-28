@@ -43,9 +43,9 @@ export function createContextMenu(doc: Document) {
     if (opener) menu.hidePopover();
   }
   function dismiss() {
-    const trigger = opener;
+    // Closing first can hide a row action that relies on :focus-within.
+    opener?.focus({preventScroll:true});
     close();
-    trigger?.focus({preventScroll:true});
   }
   function hideChild(restore = false) {
     clearTimeout(hoverTimer);

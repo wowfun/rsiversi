@@ -15339,7 +15339,76 @@ async function checkDirectoryFlows(context, origin, locale) {
 async function checkWorkspaceMenu(context, origin, locale) {
   const page = await context.newPage();
   try {
+    await page.setViewportSize({width:1440,height:900});
     await openWorkbench(page, origin);
+    await page.locator('[data-action="session-view-options"]').press("Enter");
+    await page.locator('[data-action="group-workspace"]').click();
+    const rowMenu = page.locator('[data-action="workspace-actions"]').first();
+    const edit = page.locator('[data-menu-action="edit"]');
+    const reveal = page.locator('[data-menu-action="reveal"]');
+    await page.evaluate(() => {
+      const {mux} = window.__E2E__.controller;
+      const original = mux.call.bind(mux);
+      window.__catalogReads = 0;
+      mux.call = (path, ...args) => {
+        if (!path.endsWith('/directory/open-targets/2/read')) return original(path, ...args);
+        window.__catalogReads++;
+        return new Promise((resolve,reject) => {
+          window.__finishCatalog = success => success ? resolve(original(path, ...args)) : reject(new Error('offline'));
+        });
+      };
+    });
+    await page.locator('[data-action="select-workspace"]').first().focus();
+    await rowMenu.press('Enter');
+    assert.equal(await page.evaluate(() => window.__catalogReads), 1);
+    assert(await edit.isVisible(), 'local app discovery cannot block workspace actions');
+    assert(await reveal.isDisabled());
+    await page.evaluate(() => window.__finishCatalog(false));
+    assert(await reveal.isDisabled());
+    await page.keyboard.press('Escape');
+    assert(await rowMenu.evaluate(el => el === document.activeElement));
+    await rowMenu.press('Enter');
+    assert.equal(await page.evaluate(() => window.__catalogReads), 2);
+    await page.keyboard.press('Escape');
+    await page.evaluate(() => window.__finishCatalog(true));
+    assert(!await edit.isVisible() && await rowMenu.evaluate(el => el === document.activeElement),
+      'a late reply cannot reopen a dismissed menu');
+    await rowMenu.press('Enter');
+    await page.locator('[data-menu-action="reveal"]:enabled').waitFor();
+    assert.equal(await page.evaluate(() => window.__catalogReads), 2);
+    const archiveAll = page.locator('[data-menu-action="archive-all"]');
+    const changeGrant = canArchive => page.evaluate(canArchive => {
+      window.__E2E__.controller.store.setState(s => ({...s,canArchive}));
+    }, canArchive);
+    await archiveAll.focus();
+    await changeGrant(false);
+    assert(await archiveAll.isDisabled() && await edit.evaluate(el => el === document.activeElement),
+      'loss of archive permission disables the focused action without losing keyboard focus');
+    await changeGrant(true);
+    assert(await archiveAll.isEnabled());
+    await page.evaluate(() => {
+      const {controller} = window.__E2E__;
+      controller.store.setState(s => ({...s,workspaces:s.workspaces.map(ws => ({...ws}))}));
+    });
+    assert(await edit.evaluate(el => el === document.activeElement),
+      'an unchanged workspace retains its open menu and keyboard focus');
+    const rename = name => rowMenu.evaluate((el,name) => {
+      const {store} = window.__E2E__.controller;
+      const oldName = store.getSnapshot().workspaces.find(ws => ws.id === el.dataset.workspaceId).name;
+      store.setState(s => ({...s,workspaces:s.workspaces.map(ws =>
+        ws.id === el.dataset.workspaceId ? {...ws,name} : ws)}));
+      return oldName;
+    },name);
+    const priorName = await rename('Renamed');
+    assert(!await edit.isVisible(), 'workspace replacement retires the previous actions');
+    await rename(priorName);
+
+    await page.locator('[data-action="select-workspace"]').first().focus();
+    await rowMenu.press('Enter');
+    assert(await edit.isVisible());
+    await page.setViewportSize({width:390,height:844});
+    await page.waitForFunction(() => !window.__E2E__.app.dock.store.getSnapshot().leftOpen);
+    assert(!await edit.isVisible(), 'the workspace menu closes with its directory');
     const trigger = page.locator('.rsi-workspace-chip');
     const menu = page.locator('.rsi-workspace-menu');
     await trigger.press('Enter');

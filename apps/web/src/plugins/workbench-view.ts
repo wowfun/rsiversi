@@ -1538,8 +1538,7 @@ export function mountWorkbenchApp(
       editWorkspace,
       deleteWorkspace: (ws, displayTitle) => { void import("./workspace-dialogs.ts").then(m => m.openDeleteWorkspace(shell, controller, ws, displayTitle)); },
       archiveWorkspace,
-      canRevealWorkspace: async ws => ws.location.kind === "local" && !!(await resolveFolderReveal()),
-      revealWorkspace: ws => revealFolder(ws.path),
+      resolveFolderReveal,
     });
   let workbenchDisposed = false;
   function openRootDirectory(mode: "recent" | "blank" | "create") {

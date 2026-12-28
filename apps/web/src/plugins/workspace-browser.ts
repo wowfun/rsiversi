@@ -34,14 +34,15 @@ import { createVirtualList, type VirtualListAnchor, type VirtualListController }
 
 export type { WorkspaceArchivedFilter, WorkspaceGroupBy, WorkspaceOrderBy, WorkspaceViewOptions };
 
+type RevealFolder = (path: string) => Promise<void>;
+
 export interface WorkspaceRowMenuCallbacks {
   fileTransfers?: FileTransferManager;
   openIn?: OpenInCommands;
   editWorkspace?(workspace: WorkspaceItem): void;
   deleteWorkspace?(workspace: WorkspaceItem, displayTitle: string): void;
   archiveWorkspace?(workspaceId: string, name: string): void;
-  revealWorkspace?(workspace: WorkspaceItem): Promise<void> | void;
-  canRevealWorkspace?(workspace: WorkspaceItem): boolean | Promise<boolean>;
+  resolveFolderReveal?(): Promise<RevealFolder | undefined>;
 }
 
 interface Group {
@@ -72,6 +73,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   handles: InstalledWorkbenchComposition["handles"], rename: (sessionId: string) => void,
   workspaceMenuCallbacks: WorkspaceRowMenuCallbacks = {}) {
   let wsContextMenu: ReturnType<typeof createContextMenu> | undefined;
+  let syncWorkspaceMenu: (() => void) | undefined;
   const root = doc.createElement("nav");
   root.className = "rsi-session-scroll";
   // An absent group follows the current workspace and pins. Zero folds the group.
@@ -434,6 +436,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   function suspend() {
     disarmRename();
     endSessionDrag();
+    wsContextMenu?.close();
     if (orderPage?.read) clearOrder();
     doc.defaultView?.removeEventListener?.("blur", disarmRename);
     editing?.close();
@@ -490,6 +493,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   }
 
   function clearSections() {
+    wsContextMenu?.close();
     if (hasEffects()) for (const view of sections.values()) view.release();
     sections.clear();
   }
@@ -1167,64 +1171,75 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       if (!key || !group.workspace || !group.record) return;
       const ws = group.record;
       const name = group.workspace.name;
-      const show = (canReveal: boolean) => {
-        if (!trigger.isConnected) return;
-        const canBulkArchive = Boolean(
-          workspaceMenuCallbacks.archiveWorkspace &&
-          controller.store.getSnapshot().canArchive &&
-          group.rows.some(row => !row.draftKind && !row.archived),
-        );
-        const actions: ContextAction[] = [
-          {
-            id: "edit",
-            label: t("workspace.edit"),
-            icon: "edit-outline",
-            disabled: !workspaceMenuCallbacks.editWorkspace,
-            onSelect: () => workspaceMenuCallbacks.editWorkspace?.(ws),
-          },
-        ];
-        if (ws.location.kind === "local" && workspaceMenuCallbacks.revealWorkspace) {
-          actions.push({
-            id: "reveal",
-            label: t("workspace.reveal"),
-            icon: "folder",
-            disabled: !canReveal,
-            onSelect: () => workspaceMenuCallbacks.revealWorkspace?.(ws),
+      const resolveReveal = ws.location.kind === "local" && workspaceMenuCallbacks.resolveFolderReveal;
+      let reveal: RevealFolder | undefined;
+      const actions: ContextAction[] = [
+        {
+          id: "edit",
+          label: t("workspace.edit"),
+          icon: "edit-outline",
+          disabled: !workspaceMenuCallbacks.editWorkspace,
+          onSelect: () => workspaceMenuCallbacks.editWorkspace?.(ws),
+        },
+      ];
+      if (resolveReveal) {
+        actions.push({
+          id: "reveal",
+          label: t("workspace.reveal"),
+          icon: "folder",
+          disabled: true,
+          onSelect: () => reveal?.(ws.path),
+        });
+      }
+      actions.push(
+        {
+          id: "archive-all",
+          label: t("workspace.archiveAll"),
+          icon: "archive",
+          onSelect: () => workspaceMenuCallbacks.archiveWorkspace?.(key, name),
+        },
+        {
+          id: "delete",
+          label: t("workspace.delete"),
+          icon: "trash",
+          danger: true,
+          separatorBefore: true,
+          disabled: !workspaceMenuCallbacks.deleteWorkspace,
+          onSelect: () => workspaceMenuCallbacks.deleteWorkspace?.(ws, name),
+        },
+      );
+      wsContextMenu ??= createContextMenu(doc);
+      wsContextMenu.open(trigger, actions, point, host => {
+        heading.classList.add("is-menu-open");
+        if (resolveReveal) {
+          const button = host.querySelector<HTMLButtonElement>('[data-menu-action="reveal"]')!;
+          void resolveReveal().then(launch => {
+            if (!launch || !button.isConnected) return;
+            reveal = launch;
+            button.disabled = false;
           });
         }
-        actions.push(
-          {
-            id: "archive-all",
-            label: t("workspace.archiveAll"),
-            icon: "archive",
-            disabled: !canBulkArchive,
-            onSelect: () => workspaceMenuCallbacks.archiveWorkspace?.(key, name),
-          },
-          {
-            id: "delete",
-            label: t("workspace.delete"),
-            icon: "trash",
-            danger: true,
-            separatorBefore: true,
-            disabled: !workspaceMenuCallbacks.deleteWorkspace,
-            onSelect: () => workspaceMenuCallbacks.deleteWorkspace?.(ws, name),
-          },
-        );
-        wsContextMenu ??= createContextMenu(doc);
-        wsContextMenu.open(trigger, actions, point, () => {
-          heading.classList.add("is-menu-open");
-          return () => heading.classList.remove("is-menu-open");
-        });
-      };
-      if (ws.location.kind === "local" && workspaceMenuCallbacks.revealWorkspace) {
-        const check = workspaceMenuCallbacks.canRevealWorkspace
-          ? workspaceMenuCallbacks.canRevealWorkspace(ws)
-          : true;
-        if (typeof check === "boolean") show(check);
-        else void check.then(show, () => show(false));
-      } else {
-        show(false);
-      }
+        const archiveAll = host.querySelector<HTMLButtonElement>('[data-menu-action="archive-all"]')!;
+        syncWorkspaceMenu = () => {
+          if (!trigger.isConnected || group.workspace?.name !== name ||
+              group.record?.environmentRevision !== ws.environmentRevision) {
+            wsContextMenu!.close();
+            return;
+          }
+          const disabled = !workspaceMenuCallbacks.archiveWorkspace ||
+            !controller.store.getSnapshot().canArchive || !group.rows.some(row => !row.archived);
+          if (archiveAll.disabled === disabled) return;
+          if (disabled && archiveAll === doc.activeElement) {
+            host.querySelector<HTMLButtonElement>('[data-menu-action="edit"]')!.focus();
+          }
+          archiveAll.disabled = disabled;
+        };
+        syncWorkspaceMenu();
+        return () => {
+          syncWorkspaceMenu = undefined;
+          heading.classList.remove("is-menu-open");
+        };
+      });
     }
 
     const updateHeader = key ? workspaceActions() : undefined;
@@ -1646,6 +1661,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
         if (branch && nested) branches.push([branch, nested]);
       }
     }
+    syncWorkspaceMenu?.();
     revealPage = session => {
       if (!session) return root.querySelector<HTMLElement>(".rsi-session-item");
       revealedSession = session;

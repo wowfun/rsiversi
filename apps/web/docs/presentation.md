@@ -1671,12 +1671,18 @@ The rows publish
 `application/x-rsi-session` drag payloads for composer `@session` drops, manual
 reordering, and right-sidebar subagent/session drops. Pin and archive icons
 sit at the center of their buttons. A saved pin stays visible.
-Pinning is independent of permission to archive. A registered workspace's
-context menu offers **Edit workspace…** (`workspace/update/7`), **Reveal in folder**
-(`directory-picker/reveal/1`, disabled when unavailable or for remote
-workspaces), **Archive all sessions** (`navigation/archive-workspace/1`,
-disabled when no active unarchived conversations exist or archiving is not
-permitted), and—after a separator—destructive **Delete workspace**
+Pinning is independent of permission to archive. Open the workspace menu
+immediately. For local folders, enable **Reveal in folder**
+(`directory-picker/reveal/1`) only when a file manager is available.
+Escape returns focus to the workspace's action button even when it is
+only visible on hover or focus. Late app discovery cannot reopen a
+dismissed menu or move focus. Unrelated directory changes preserve the
+menu. Close it when the workspace disappears, its name or folders change,
+or the directory closes. Keep **Archive all sessions**
+(`navigation/archive-workspace/1`) available only while the caller may
+archive and the group contains an active unarchived conversation.
+If it becomes unavailable while focused, return focus to **Edit workspace…**
+(`workspace/update/7`). After a separator, offer **Delete workspace**
 (`workspace/delete/7`, confirming before removing the registration while keeping
 folder files and moving its conversations to Ungrouped).
 

@@ -2313,8 +2313,7 @@ test("workspace browser aligns workspace header actions, menu, and blank rows", 
       editWorkspace: w => calls.push(["edit-ws", w.id]),
       deleteWorkspace: (w, title) => calls.push(["delete-ws", w.id, title]),
       archiveWorkspace: (id, name) => calls.push(["archive-ws", id, name]),
-      canRevealWorkspace: () => false,
-      revealWorkspace: w => calls.push(["reveal-ws", w.id]),
+      resolveFolderReveal: async () => undefined,
     },
   );
   doc.body.appendChild(browser.root);
