@@ -11982,7 +11982,13 @@ button.rsi-history-notice { cursor: pointer; }
 .rsi-schedule-editor p:empty { display: none; }
 .rsi-schedule-detail-body > p { font-size: 13px; color: var(--rsi-text-muted); }
 .rsi-schedule-detail-body > section > p { margin-block: 8px; color: var(--rsi-text-muted); font-size: 13px; }
-.rsi-schedule-detail-body [data-action="open-reminder-session"] { margin-bottom: 16px; }
+.rsi-schedule-detail-body [data-action="open-reminder-session"] {
+  max-width: 100%;
+  margin-bottom: 16px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .rsi-schedule-editor { min-width: 0; }
 .rsi-schedule-editor fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
 .rsi-schedule-editor .rsi-rule-field { display: grid; gap: 6px; margin-bottom: 14px; }

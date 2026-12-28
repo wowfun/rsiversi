@@ -162,10 +162,10 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
   option(delivery,"new",t("schedule.newEach"));
   if (!workspace) option(delivery,"linked",t("schedule.existing"));
   delivery.value=initial.target;
-  const destination=field("select","destination");
-  function loadConversations() {
+  const destination=entry ? undefined : field("select","destination");
+  function loadConversations(destination:HTMLSelectElement) {
     const {sessions}=controller.store.getSnapshot();
-    const fixed=linked ?? source.draft?.retry?.target ?? (source.draft?.saving ? initial.session : undefined);
+    const fixed=source.draft?.retry?.target ?? (source.draft?.saving ? initial.session : undefined);
     if (fixed) {
       const current=sessions.find(item=>item.sessionId===fixed);
       option(destination,fixed,conversationTitle(current?.title || current?.cwd || fixed));
@@ -185,38 +185,46 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
     destination.value=selected;
   }
 
-  const folder=field("select","workspace");
-  const host=doc.createElement("div");
-  const controls=doc.createElement("div");
-  controls.className="rsi-schedule-destination";
-  folder.replaceWith(host);
-  const choose=button("schedule-workspace",t("workspace.add"));
-  choose.title=t("workspace.add");
-  choose.setAttribute("aria-label",choose.title);
-  function loadWorkspaces(selected:string) {
-    folder.replaceChildren();
-    const labels=workspaceLabels(controller.store.getSnapshot().workspaces);
-    if (selected && !labels.has(selected)) option(folder,selected,t("schedule.unavailableWorkspace")).disabled=true;
-    if (!selected && labels.size) option(folder,"",t("workspace.choose")).disabled=true;
-    for (const [id, label] of labels) option(folder,id,label.name);
-    folder.value=selected;
-    if (folder.length && !choose.firstElementChild) choose.replaceChildren(icon(doc,"folder-plus"));
-    if (!folder.length) choose.textContent=choose.title;
+  const workspaceField = linked ? undefined : mountWorkspaceField();
+  function mountWorkspaceField() {
+    const folder=field("select","workspace");
+    const host=doc.createElement("div");
+    const controls=doc.createElement("div");
+    controls.className="rsi-schedule-destination";
+    folder.replaceWith(host);
+    const choose=button("schedule-workspace",t("workspace.add"));
+    choose.title=t("workspace.add");
+    choose.setAttribute("aria-label",choose.title);
+    function loadWorkspaces(selected:string) {
+      folder.replaceChildren();
+      const labels=workspaceLabels(controller.store.getSnapshot().workspaces);
+      if (selected && !labels.has(selected)) option(folder,selected,t("schedule.unavailableWorkspace")).disabled=true;
+      if (!selected && labels.size) option(folder,"",t("workspace.choose")).disabled=true;
+      for (const [id, label] of labels) option(folder,id,label.name);
+      folder.value=selected;
+      if (folder.length && !choose.firstElementChild) choose.replaceChildren(icon(doc,"folder-plus"));
+      if (!folder.length) choose.textContent=choose.title;
+    }
+    loadWorkspaces(initial.workspace);
+    controls.append(folder,choose);
+    let picker:HTMLDialogElement|undefined;
+    choose.onclick=()=>{
+      picker=source.pickWorkspace(id=>{
+        folder.value=id;
+        folder.dispatchEvent(new Event("input",{bubbles:true}));
+      });
+      picker.addEventListener("close",()=>{picker=undefined;},{once:true});
+    };
+    const release=source.slots.mountFactory("workspace.picker",host,valid=>({
+      get selectedId(){return folder.value;},
+      placeContent(parent:HTMLElement) {if(valid()) parent.append(controls);},
+    }),{requiredContent:controls,focusOnRemoval:()=>choose.focus()});
+    return {
+      folder, row:host.parentElement!,
+      refresh(){loadWorkspaces(folder.value);},
+      dispose(){release();picker?.close();},
+    };
   }
-  if (!linked) loadWorkspaces(initial.workspace);
-  controls.append(folder,choose);
-  let picker:HTMLDialogElement|undefined;
-  choose.onclick=()=>{
-    picker=source.pickWorkspace(id=>{
-      folder.value=id;
-      folder.dispatchEvent(new Event("input",{bubbles:true}));
-    });
-    picker.addEventListener("close",()=>{picker=undefined;},{once:true});
-  };
-  const release=linked?undefined:source.slots.mountFactory("workspace.picker",host,valid=>({
-    get selectedId(){return folder.value;},
-    placeContent(parent:HTMLElement) {if(valid()) parent.append(controls);},
-  }),{requiredContent:controls,focusOnRemoval:()=>choose.focus()});
 
   const gap=field("input","gap");
   gap.type="number"; gap.min="60"; gap.max="604800"; gap.value=String(initial.gap);
@@ -267,11 +275,12 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
   }
   function reveal() {
     const kind=frequency.value;
-    const showDestination=!!linked || delivery.value==="linked";
-    if (showDestination && !destination.length) loadConversations();
-    show(destination,showDestination);
-    destination.disabled=!!linked || delivery.value!=="linked";
-    host.parentElement!.hidden=folder.disabled=showDestination;
+    const showDestination=delivery.value==="linked";
+    if (destination) {
+      if (showDestination && !destination.length) loadConversations(destination);
+      show(destination,showDestination);
+    }
+    if (workspaceField) workspaceField.row.hidden=workspaceField.folder.disabled=showDestination;
     show(gap,delivery.value==="new");
     show(date,kind==="once");
     show(interval,kind==="interval");
@@ -287,7 +296,7 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
   function values():Fields {
     return {
       title:title.value,task:prompt.value,target:delivery.value as Destination,
-      session:destination.value,workspace:folder.value,
+      session:linked ?? destination?.value ?? "",workspace:workspaceField?.folder.value ?? "",
       frequency:frequency.value==="weekdays" ? "weekly" : frequency.value,date:date.value,time:time.value,zone:zone.value,
       mask,day:monthly.valueAsNumber,interval:interval.valueAsNumber,gap:gap.valueAsNumber,
       expression:expression.value,rrule:rrule.value,
@@ -318,7 +327,7 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
   function refresh(current=values()) {
     const busy=!!draft?.saving;
     const retry=draft?.retry;
-    const unavailable=!linked && current.target!=="linked" && folder.selectedOptions[0]?.disabled;
+    const unavailable=current.target!=="linked" && workspaceField?.folder.selectedOptions[0]?.disabled;
     const needsDestination=unavailable && (!workspace || current.workspace!==original.workspace ||
       changes(original,{...current,title:original.title}));
     const message=draft?.failure?.message ?? (draft && !busy && current.workspace && needsDestination
@@ -403,7 +412,7 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
       const target=check?.disabled ? notice : check ?? (draft?.retry ? save : title);
       target.focus();
     },
-    refreshWorkspaces(){if (!linked) {loadWorkspaces(folder.value);refresh();}},
+    refreshWorkspaces(){if (workspaceField) {workspaceField.refresh();refresh();}},
     setAvailable(allowed:boolean){if (allowed!==available) {available=allowed;refresh();}},
-    dispose(){release?.();picker?.close();form.remove();}};
+    dispose(){workspaceField?.dispose();form.remove();}};
 }

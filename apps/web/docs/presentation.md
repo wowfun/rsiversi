@@ -2440,6 +2440,11 @@ scheduled time in the reader’s labeled time zone. Paused rules show their
 scheduled time without implying that the reminder is running. Calendar
 rows retain their cron expression and IANA time zone.
 Selecting a row exposes its linked conversation, Run now and confirmed Delete.
+The action to open a conversation names it with the sidebar's masked title,
+or the Session ID when the conversation is outside the loaded directory.
+The label follows title changes and fits within the detail pane. A linked
+reminder has a fixed source. Its editor omits the destination picker.
+Choosing a Session is available when creating a reminder.
 A disconnected catalog keeps its last published rows, detail and unsent
 edits. Reconnecting the same device resumes the catalogs after navigation
 has confirmed the current role. A confirmed loss of owner access retires

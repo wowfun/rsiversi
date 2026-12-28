@@ -8963,9 +8963,20 @@ async function checkMaskedSessionTitle(context, origin, locale) {
     await action("open-schedules").click();
     await action("select-reminder").click();
     const destination = page.locator('.rsi-schedule-editor [name="destination"]');
+    const link = action("open-reminder-session");
+    const label = (locale === "en" ? "Open conversation" : "打开对话") + " · " + masked;
+    assert.equal(await link.innerText(), label);
+    assert.equal(await link.getAttribute("title"), label);
+    assert.equal(await destination.count(), 0);
+    const rename = value => page.evaluate(value => {
+      window.__E2E__.controller.store.setState(s => ({...s, sessions: s.sessions.map(item =>
+        item.sessionId === "sess_a" ? {...item, title:value} : item)}));
+    }, value);
+    await rename(title + " updated");
+    assert.equal(await link.innerText(), label + " updated");
+    assert.deepEqual(await exposed(), []);
+    await rename(title);
     const option = destination.locator('option[value="sess_a"]');
-    assert.equal(await option.textContent(), masked);
-    assert.equal(await destination.inputValue(), "sess_a");
     await action("reminder-options").click();
     await action("manual-reminder").click();
     await page.locator('.rsi-schedule-editor [name="delivery"]').selectOption("linked");
@@ -25727,7 +25738,7 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     await page.evaluate(()=>window.releaseWorkspaceSave());
     await page.locator('[data-task-id="task-1"]').waitFor();
     assert(await query.evaluate(field=>field===document.activeElement),"a late creation cannot take focus back from Search");
-    assert.equal(await field("destination").locator("option").count(),0);
+    assert.equal(await field("destination").count(),0);
     const first=await page.evaluate(()=>window.workspaceChanges[0]);
     assert.deepEqual(first.rule,{kind:"weekly",weekdays_mask:66,time:"12:15",time_zone:"America/New_York"});
     const label=await page.locator('[data-task-id="task-1"]').innerText();

@@ -2,6 +2,7 @@ import { showConfirmation } from "../features/composer/confirmation.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";
 import { scheduleEditor, reminderCommand, workspaceSchedule, type Draft } from "./schedule-editor.ts";
+import { conversationTitle } from "../models/navigation.ts";
 import { orderedTasks, reflectCatalog, sameReminder, type TaskEntry as Entry, type ScheduleLink, type ReminderDelivery, type ScheduleGroup, type WorkspaceTask } from "../models/schedule.ts";
 import { scheduleWeekdays } from "./schedule-pickers.ts";
 import { SESSION_API, type WorkbenchController } from "../models/session-store.ts";
@@ -29,7 +30,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   pickWorkspace: (picked: (id: string) => void) => HTMLDialogElement, reveal?:ScheduleLink) {
   const {mux} = controller;
   const {deviceId} = mux;
-  let {canArchive, workspaces}=controller.store.getSnapshot();
+  let {canArchive, workspaces, sessions}=controller.store.getSnapshot();
   const doc = root.ownerDocument;
   let disposed = false;
   function button(action: string, callback: (() => void) | undefined, style = "rsi-btn") {
@@ -444,13 +445,24 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     mountEditor();
     return true;
   }
+  function showSession(entry: Entry) {
+    const target = linkedSession(entry);
+    let label = "";
+    if (target) {
+      const row = sessions.find(item => item.sessionId === target);
+      const title = row ? conversationTitle(row.title, row.draftKind) : conversationTitle(target);
+      const action = entry.group && entry.rule.new_session_interval_secs ? "schedule.openSource" : "schedule.openSession";
+      label = t(action) + " · " + title;
+    }
+    if (session.hidden !== !target) session.hidden = !target;
+    if (session.title !== label) session.title = session.textContent = label;
+  }
   function showText(view: Row) {
-    const {rule,group,delivery}=view.entry;
+    const {rule,delivery}=view.entry;
     name.textContent=rule.title || rule.prompt;
     info.hidden=false;
     info.textContent=view.metadata.textContent;
-    session.hidden = !linkedSession(view.entry);
-    session.textContent=t(group && rule.new_session_interval_secs?"schedule.openSource":"schedule.openSession");
+    showSession(view.entry);
     if (delivery?.message_id !== lastShown) {
       resetHistory();
       lastShown = delivery?.message_id;
@@ -882,6 +894,10 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
       }
       canArchive=state.canArchive;
       observe();
+    }
+    if (sessions !== state.sessions) {
+      sessions = state.sessions;
+      if (selected) showSession(selected.entry);
     }
     if(workspaces!==state.workspaces) {
       workspaces=state.workspaces;
