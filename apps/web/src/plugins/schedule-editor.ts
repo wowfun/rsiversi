@@ -3,6 +3,7 @@ import { t } from "../kernel/i18n.ts";
 import { randomHex } from "../kernel/mux-client.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";
 import { SCHEDULE_API } from "../kernel/wire-contracts.ts";
+import { conversationTitle } from "../models/navigation.ts";
 import { uncertainCommandOutcome, type CommandInput, type WorkbenchController } from "../models/session-store.ts";
 import { icon } from "../primitives/icon.ts";
 import { schedulePicker, scheduleWeekdays, localParts } from "./schedule-pickers.ts";
@@ -164,7 +165,7 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
     const {sessions}=controller.store.getSnapshot();
     if (linked) {
       const current=sessions.find(item=>item.sessionId===linked);
-      option(destination,linked,current?.title || current?.cwd || linked);
+      option(destination,linked,conversationTitle(current?.title || current?.cwd || linked));
       return;
     }
     const conversations=new Map<string,string>();
@@ -175,7 +176,7 @@ export function scheduleEditor(doc:Document,controller:WorkbenchController,sourc
       const id=group.position.session_id;
       if (!group.archived && !conversations.has(id)) conversations.set(id,group.reminders[0]?.rule.title ?? id);
     }
-    for (const [id,label] of conversations) option(destination,id,label).selected=id===initial.session;
+    for (const [id,label] of conversations) option(destination,id,conversationTitle(label)).selected=id===initial.session;
   }
 
   const folder=field("select","workspace");

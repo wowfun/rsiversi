@@ -8081,6 +8081,19 @@ async function checkMaskedSessionTitle(context, origin, locale) {
     assert.ok(await edit.evaluate((el, original) => el.value === original, title));
     await edit.press("Escape");
     assert.deepEqual(await exposed(), []);
+    const action = name => page.locator('[data-action="'+name+'"]:visible').first();
+    await action("open-schedules").click();
+    await action("select-reminder").click();
+    const destination = page.locator('.rsi-schedule-editor [name="destination"]');
+    const option = destination.locator('option[value="sess_a"]');
+    assert.equal(await option.textContent(), masked);
+    assert.equal(await destination.inputValue(), "sess_a");
+    await action("reminder-options").click();
+    await action("manual-reminder").click();
+    await page.locator('.rsi-schedule-editor [name="delivery"]').selectOption("linked");
+    assert.equal(await option.textContent(), masked);
+    assert.equal(await destination.inputValue(), "sess_a");
+    await action("close-schedules").click();
     const search = page.locator("search.rsi-history-search");
     const recent = search.locator('[data-history=recent] [data-session-id="sess_a"]');
     async function searchTitle() {

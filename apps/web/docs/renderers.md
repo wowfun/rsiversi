@@ -777,7 +777,8 @@ and enforce the complete client composition contract:
   A clipped preview ends in an ellipsis without splitting a surrogate pair.
   Passive Session labels use the same masks before highlighting or rendering.
   This includes the sidebar and hover card, search results, headings, tab
-  titles, drag labels and names announced by assistive technology. Labels
+  titles, automation task destinations, drag labels and names announced
+  by assistive technology. Labels
   have no reveal action and do not populate the short-message cache.
   Explicit rename edits the original title and compares the original value
   when saving. A masked display string never replaces stored metadata.
