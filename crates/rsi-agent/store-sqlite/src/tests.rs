@@ -1403,8 +1403,7 @@ async fn reader_observes_complete_snapshots_across_an_uncommitted_writer() {
         .unwrap();
         entered_tx.send(()).unwrap();
         release_rx.recv().unwrap();
-        transaction.commit().unwrap();
-        journal.commit();
+        journal.commit(|| transaction.commit()).unwrap();
     });
 
     entered_rx.await.unwrap();
@@ -4202,8 +4201,7 @@ async fn atomic_append_reads_retirement_and_session_head_once() {
         .unwrap();
         assert_eq!(result.durable_fact_seq, seq);
         reads.push(READS.get());
-        transaction.commit().unwrap();
-        journal.commit();
+        journal.commit(|| transaction.commit()).unwrap();
     }
     assert_eq!(reads, [[1, 1, 0], [1, 1, 0]]);
 }

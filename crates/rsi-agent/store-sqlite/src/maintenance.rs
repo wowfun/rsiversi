@@ -436,11 +436,8 @@ impl StoreMaintenance for SqliteStore {
                 owner
                     .retirement_started
                     .store(true, std::sync::atomic::Ordering::Release);
-                let promoted_any = owner
-                    .blanks
-                    .commit(transaction, &promoted)
-                    .map_err(sql_error)?;
-                journal.commit();
+                let promoted_any =
+                    journal.commit(|| owner.blanks.commit(transaction, &promoted))?;
                 #[cfg(feature = "test-support")]
                 if fault == Some(true) {
                     owner

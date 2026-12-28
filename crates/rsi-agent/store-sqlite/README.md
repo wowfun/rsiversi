@@ -353,10 +353,14 @@ Only logs with a zero committed length may be created on append.
 Under the writer lease, intent publication writes and syncs a private
 `intent.tmp`, atomically renames it to its final name and syncs the staging directory
 before any log extension. Recovery discards an unpublished temporary file and
-reconciles every published intent. Rollback uses the same committed lengths as
-recovery. It trims only excess bytes and preserves the intent for exclusive
-recovery if the file is unavailable, shorter than the committed prefix or
-cannot be restored and synced. Single-session log extensions stage `<sha256>.intent`, while multi-session
+reconciles every published intent. Before SQLite commit starts, rollback
+uses the same committed lengths as recovery. It trims only excess bytes
+and preserves the intent for exclusive recovery if the file is unavailable,
+shorter than the committed prefix or cannot be restored and synced.
+A commit error can arrive after SQLite has published the new lengths.
+The writer leaves those logs and intents for recovery against the catalog.
+It removes a newly written checkpoint after such an error only when an
+autocommit read confirms the previous generation. Single-session log extensions stage `<sha256>.intent`, while multi-session
 tail-seal batches (`<= 4,096` sessions per batch) stage one newline-delimited
 `batch.intent`, write and sync `.log.zst` files concurrently through retained
 relative handles shared by all sessions in each shard. At most 16 execution lanes

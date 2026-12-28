@@ -915,11 +915,8 @@ impl SessionStore for SqliteStore {
                 let references = reference_index::Writer::new(&transaction, &batch.session_id)?;
                 let durable_seq =
                     append_facts(&owner.root, &transaction, &batch, &references, &mut journal)?;
-                let promoted_any = owner
-                    .blanks
-                    .commit(transaction, &promoted)
-                    .map_err(sql_error)?;
-                journal.commit();
+                let promoted_any =
+                    journal.commit(|| owner.blanks.commit(transaction, &promoted))?;
                 *active = journal.active.take();
                 Ok((AppendCommit { durable_seq }, promoted_any))
             })
@@ -992,11 +989,8 @@ impl SessionStore for SqliteStore {
                         promoted.contains(&g.session_id) || !owner.blanks.contains(&g.session_id)
                     });
                     validate_sqlite_quiescence_guard(&transaction, quiescence_target)?;
-                    let promoted_any = owner
-                        .blanks
-                        .commit(transaction, &promoted)
-                        .map_err(sql_error)?;
-                    journal.commit();
+                    let promoted_any =
+                        journal.commit(|| owner.blanks.commit(transaction, &promoted))?;
                     *active = journal.active.take();
                     if let Ok(mut cache) = owner.validated_sessions.lock() {
                         for id in &proofs {
@@ -3109,11 +3103,16 @@ impl SessionStore for SqliteStore {
                     return Err(error);
                 }
                 let promoted_any = owner.blanks.commit(transaction, &promoted).map_err(|error| {
-                    session_log::remove_checkpoint_file_best_effort(
-                        &owner.root,
-                        &write.session_id,
-                        next_gen,
-                    );
+                    if sync.is_autocommit()
+                        && let Ok(saved) = catalog_records::read_live_session_meta(&sync, &write.session_id)
+                        && saved.ck.as_ref().map_or(0, |ck| ck.generation) == old_gen
+                    {
+                        session_log::remove_checkpoint_file_best_effort(
+                            &owner.root,
+                            &write.session_id,
+                            next_gen,
+                        );
+                    }
                     sql_error(error)
                 })?;
                 if old_gen > 0 {

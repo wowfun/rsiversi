@@ -1175,7 +1175,6 @@ pub(super) struct LogRollbackJournal {
     staging_dir: Option<Directory>,
     entries: BTreeMap<String, RollbackEntry>,
     has_batch_intent: bool,
-    committed: bool,
 }
 
 impl LogRollbackJournal {
@@ -1186,7 +1185,6 @@ impl LogRollbackJournal {
             staging_dir: None,
             entries: BTreeMap::new(),
             has_batch_intent: false,
-            committed: false,
         }
     }
 
@@ -1285,15 +1283,18 @@ impl LogRollbackJournal {
         Ok(())
     }
 
-    /// Disarms rollback and removes staged `.intent` markers after a successful commit.
-    pub(super) fn commit(&mut self) {
-        self.committed = true;
-        self.clear_intents();
+    /// SQLite can report an error after publishing the new lengths. Once
+    /// commit starts, only catalog-based recovery may trim these files.
+    pub(super) fn commit<T>(&mut self, publish: impl FnOnce() -> rusqlite::Result<T>) -> Result<T> {
+        let entries = std::mem::take(&mut self.entries);
+        let outcome = publish().map_err(sql_error)?;
+        self.clear_intents(&entries);
+        Ok(outcome)
     }
 
-    fn clear_intents(&self) {
+    fn clear_intents(&self, entries: &BTreeMap<String, RollbackEntry>) {
         if let Some(staging_dir) = &self.staging_dir {
-            for entry in self.entries.values() {
+            for entry in entries.values() {
                 if !entry.intent_name.is_empty() {
                     let _ = staging_dir.remove_child(Path::new(&entry.intent_name));
                 }
@@ -1307,7 +1308,7 @@ impl LogRollbackJournal {
 
 impl Drop for LogRollbackJournal {
     fn drop(&mut self) {
-        if self.committed || self.entries.is_empty() {
+        if self.entries.is_empty() {
             return;
         }
         let mut restored = true;
@@ -1330,7 +1331,7 @@ impl Drop for LogRollbackJournal {
             restored &= dir.sync_all().is_ok();
         }
         if restored {
-            self.clear_intents();
+            self.clear_intents(&self.entries);
         }
     }
 }
@@ -2369,8 +2370,7 @@ pub(super) fn seal_all_open_tails_with_limit(
         }
         if batch_sealed > 0 {
             flush_pending_writes_batched(pending_writes, root, &mut journal)?;
-            tx.commit().map_err(sql_error)?;
-            journal.commit();
+            journal.commit(|| tx.commit())?;
             total_sealed += batch_sealed;
         }
     }
